@@ -30,6 +30,7 @@ import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e6a076c9018b';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=97d340c6ac8a';
 
 export { MAX_TAKES };
 
@@ -86,6 +87,99 @@ export function buildRunRequest({
   if (deferFullVideo) request.defer_full_video = true;
   if (unfreezeEnding) request.unfreeze_ending = true;
   return request;
+}
+
+function batchStepError(message) {
+  return Object.assign(new Error(message), {status: 400});
+}
+
+// Lazily prepares a single batch step right before posting so later clips stay untouched if an earlier step fails.
+// Returns target parameters for postRun plus a one-shot restore() handle for pre-/prompt rollback.
+export function prepareBatchStep({state, step, context = 39, undoStep = null, commit = null, nextSeed = model.newSeed} = {}) {
+  if (!step || !Array.isArray(state?.boxes)) {
+    throw batchStepError('Batch step is missing.');
+  }
+  if (step.kind === 'box') {
+    const idx = state.boxes.findIndex((item) => item.id === step.id);
+    if (idx < 0) {
+      throw batchStepError(`Clip ${step.number ?? step.id} (${step.id}) was removed before it could be rendered.`);
+    }
+    const box = state.boxes[idx];
+    const hasEdits = model.hasRenderableClipEdits(state, idx);
+    const editBackup = hasEdits ? structuredClone(box) : null;
+    const hadSeedProp = Object.hasOwn(box, 'seed');
+    const previousSeed = box.seed;
+    let changed = false;
+    let seedChanged = false;
+    if (hasEdits) {
+      undoStep?.();
+      model.commitClipEditsForRender(state, idx, context);
+      changed = true;
+    }
+    if (box.seed_mode === 'randomize' || box.seed == null) {
+      const prev = box.seed;
+      do { box.seed = nextSeed(); } while (box.seed === prev);
+      changed = true;
+      seedChanged = true;
+    }
+    if (changed) commit?.();
+    let restored = false;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      const curIdx = state.boxes.findIndex((item) => item.id === step.id);
+      if (curIdx < 0) return;
+      if (editBackup) {
+        state.boxes[curIdx] = editBackup;
+        commit?.();
+      } else if (seedChanged) {
+        if (hadSeedProp) state.boxes[curIdx].seed = previousSeed;
+        else delete state.boxes[curIdx].seed;
+        commit?.();
+      }
+    };
+    return {boxNum: idx + 1, displayBox: idx + 1, bridgeId: null, layerId: null, label: 'one box', changed, editBackup, restore};
+  }
+  if (step.kind === 'layer') {
+    const idx = state.boxes.findIndex((item) => item.id === step.box_id);
+    if (idx < 0) {
+      throw batchStepError(`Clip ${step.box_number ?? step.box_id} (${step.box_id}) was removed before video ${step.label ?? step.id} could be rendered.`);
+    }
+    const box = state.boxes[idx];
+    const layer = (box.layers ?? []).find((item) => item.id === step.id);
+    if (!layer) {
+      throw batchStepError(`Video ${step.label ?? step.id} (${step.id}) was removed from Clip ${idx + 1} before it could be rendered.`);
+    }
+    const seedMode = layer.seed_mode ?? box.seed_mode ?? 'fixed';
+    const hadSeedProp = Object.hasOwn(layer, 'seed');
+    const previousSeed = layer.seed;
+    let seedChanged = false;
+    if (seedMode === 'randomize' || layer.seed == null) {
+      do { layer.seed = nextSeed(); } while (layer.seed === previousSeed);
+      seedChanged = true;
+      commit?.();
+    }
+    let restored = false;
+    const restore = () => {
+      if (restored || !seedChanged) return;
+      restored = true;
+      const curBox = state.boxes.find((item) => item.id === step.box_id);
+      const curLayer = (curBox?.layers ?? []).find((item) => item.id === step.id);
+      if (!curLayer) return;
+      if (hadSeedProp) curLayer.seed = previousSeed;
+      else delete curLayer.seed;
+      commit?.();
+    };
+    return {boxNum: null, displayBox: idx + 1, bridgeId: null, layerId: layer.id, label: 'one video', changed: seedChanged, editBackup: null, restore};
+  }
+  if (step.kind === 'bridge') {
+    const bridge = model.keptBridges(state).find((item) => item.before === step.id && item.bypass !== true);
+    if (!bridge) {
+      throw batchStepError(`Bridge before Clip ${step.number ?? step.id} (${step.id}) was removed or bypassed before it could be rendered.`);
+    }
+    return {boxNum: null, displayBox: null, bridgeId: step.id, layerId: null, label: 'one bridge', changed: false, editBackup: null, restore: () => {}};
+  }
+  throw batchStepError(`Unsupported batch step kind: ${step.kind}`);
 }
 
 const STYLE_ID = 'h3ct-style';
@@ -596,6 +690,14 @@ function needsAutoRender(box, status) {
   return !hasTake(status);
 }
 
+// Whether batch outdated detection may include `box` (mirrors h3_continuity/batch_plan.py:_is_excluded).
+function isBatchEligible(box) {
+  if (!box || box.imported === true) return false;
+  if (typeof box.source_take === 'string' ? box.source_take.trim() : Boolean(box.source_take)) return false;
+  if (box.freeze) return false;
+  return true;
+}
+
 // The other videos of `box` without a take, by the status item of its clip (all of them before a status).
 function videosToRender(box, status) {
   return (box.layers ?? []).filter((layer) => !hasTake(status?.videos?.find((video) => video.id === layer.id)));
@@ -660,6 +762,7 @@ export class TimelineEditor {
     this.pendingGpuFlattens = new Map();
     this.stale = true;
     this.queuing = false;
+    this.batchBusy = false;
     this.importingVideos = false;
     this.importNote = '';
     this.importError = '';
@@ -1546,6 +1649,22 @@ export class TimelineEditor {
     };
     const videos = this.state.boxes.reduce((sum, box) => sum + videosToRender(box, this.statusOf(box)).length, 0);
     return this.state.boxes.filter((box) => needsAutoRender(box, this.statusOf(box))).length + videos + bridges.filter(queued).length;
+  }
+
+  // Eligible outdated boxes plus outdated video layers belonging to eligible boxes (0 when status is stale or missing).
+  outdatedCount() {
+    if (this.stale || !this.status?.ok) return 0;
+    let total = 0;
+    for (const box of this.state.boxes) {
+      if (!isBatchEligible(box)) continue;
+      const boxStatus = this.statusOf(box);
+      if (boxStatus?.status === 'outdated') total += 1;
+      for (const layer of box.layers ?? []) {
+        const video = boxStatus?.videos?.find((item) => item.id === layer.id);
+        if (video?.status === 'outdated') total += 1;
+      }
+    }
+    return total;
   }
 
   // The clip the next run renders: the other videos of the clips before the next box without a take come first.
@@ -3217,10 +3336,95 @@ export class TimelineEditor {
   }
 
   async queue() {
-    if(this.promptDraftsReady?.()===false)return;
+    if (this.promptDraftsReady?.() === false) return;
+    if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
     const remaining = this.remaining();
-    if (remaining > 0) await this.submit(remaining);
+    const outdated = this.outdatedCount();
+    if (!remaining && !outdated) return;
+    if (this.host.isManaged?.()) {
+      await this.submit(Math.max(1, remaining + outdated));
+      return;
+    }
+    if (!outdated) {
+      await this.submit(remaining);
+      return;
+    }
+    if (typeof this.host.batchPreflight !== 'function') {
+      if (remaining > 0) await this.submit(remaining);
+      return;
+    }
+    const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+      ? document.activeElement
+      : this.renderButton;
+    this.batchBusy = true;
+    this.renderHead();
+    let result = null;
+    let fallbackRemaining = 0;
+    try {
+      const preflight = await this.host.batchPreflight();
+      if (!preflight?.plan?.ok) {
+        this.setStatus({ok: false, error: preflight?.plan?.error ?? 'Could not inspect outdated clips for batch render.'});
+        return;
+      }
+      if (!preflight.plan.outdated_items?.length) {
+        fallbackRemaining = this.remaining();
+        if (!fallbackRemaining) return;
+      } else {
+        result = await openBatchRenderDialog({plan: preflight.plan, opener});
+        if (!result || result.action === 'cancel') return;
+        if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
+          this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
+          return;
+        }
+      }
+    } catch (error) {
+      this.setStatus({ok: false, error: `Could not prepare batch render: ${error?.message ?? error}`});
+      return;
+    } finally {
+      this.batchBusy = false;
+      this.renderHead();
+    }
+    if (fallbackRemaining > 0) {
+      await this.submit(fallbackRemaining);
+      return;
+    }
+    if (result.action === 'skip_outdated') {
+      const nextRemaining = this.remaining();
+      if (nextRemaining > 0) await this.submit(nextRemaining);
+      return;
+    }
+    if (result.action === 'render') {
+      const steps = result.steps ?? [];
+      if (!steps.length) return;
+      if (!steps.some((step) => step.role !== 'unrendered')) {
+        const nextRemaining = this.remaining();
+        if (nextRemaining > 0) await this.submit(nextRemaining);
+        return;
+      }
+      await this.submitSteps(steps);
+    }
+  }
+
+  async submitSteps(steps) {
+    if (this.promptDraftsReady?.() === false) return false;
+    if (this.readOnly?.length || this.queuing || !steps?.length) return false;
+    const needsSeedCheck = steps.some((step) => step.kind !== 'bridge');
+    if (needsSeedCheck && this.seedInput?.validity?.valid === false) return false;
+    this.queuing = true;
+    this.renderHead();
+    this.renderPanelInfo();
+    try {
+      await this.host.queueSteps(steps);
+      return true;
+    } catch (error) {
+      this.setStatus({ok: false, error: `Could not queue: ${error?.message ?? error}`});
+      return false;
+    } finally {
+      this.queuing = false;
+      this.renderHead();
+      this.renderPanelInfo();
+    }
   }
 
   async queueNext() {
@@ -4039,6 +4243,7 @@ export class TimelineEditor {
     const count = this.state.boxes.length;
     const ok = this.status?.ok === true;
     const remaining = this.remaining();
+    const outdated = this.outdatedCount();
     const bridges = model.keptBridges(this.state);
     const activeBridges = bridges.filter((bridge) => bridge.bypass !== true);
     const what = activeBridges.length ? 'clip or bridge' : 'clip';
@@ -4064,17 +4269,34 @@ export class TimelineEditor {
     else if (ok && !this.stale && this.status.preview_video_building) summary += ' · Building the video so far…';
     else if (ok && !this.stale && this.status.preview_error && !this.status.preview_video) summary += ` · ${this.status.preview_error}`;
     setText(this.summaryEl, summary);
-    setIconLabel(this.renderButton,count&&!remaining?'All rendered':`Render ${remaining} remaining`);
-    this.renderButton.disabled = this.host.hasVideo?.()===false || !remaining || this.queuing || this.host.feeding?.()
+    const renderLabelText = count && !remaining && !outdated
+      ? 'All rendered'
+      : remaining > 0 && outdated > 0
+        ? `Render ${remaining} remaining (+${outdated} outdated)`
+        : !remaining && outdated > 0
+          ? `Re-render ${outdated} outdated`
+          : `Render ${remaining} remaining`;
+    setIconLabel(this.renderButton, renderLabelText);
+    const blocked = this.host.hasVideo?.() === false || this.queuing || this.batchBusy || this.host.feeding?.()
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
+    this.renderButton.disabled = blocked || (!remaining && !outdated);
     this.addButton.disabled = this.readOnly.length > 0;
     const importDisabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
     this.laneEl?.querySelectorAll?.('.h3ct-video-drop-slot').forEach((slot) => { slot.disabled = importDisabled; });
-    this.renderButton.title = remaining
-      ? `Queue ${remaining} run${remaining === 1 ? '' : 's'}, one per ${what} that has no take yet (outdated takes are kept; regenerate those one by one)`
-      : `Every ${what} is rendered`;
-    this.renderNextButton.disabled = this.renderButton.disabled;
-    this.renderNextButton.title = remaining ? `Queue one run, for the next ${what} that is not rendered yet` : `Every ${what} is rendered`;
+    const outdatedWord = outdated === 1 ? 'item' : 'items';
+    this.renderButton.title = remaining > 0 && outdated > 0
+      ? `Review ${outdated} outdated ${outdatedWord} and queue ${remaining} unrendered ${what}${remaining === 1 ? '' : 's'}`
+      : !remaining && outdated > 0
+        ? `Review and re-render ${outdated} outdated ${outdatedWord}`
+        : remaining
+          ? `Queue ${remaining} run${remaining === 1 ? '' : 's'}, one per ${what} that has no take yet`
+          : `Every ${what} is rendered`;
+    this.renderNextButton.disabled = blocked || !remaining;
+    this.renderNextButton.title = remaining
+      ? `Queue one run, for the next ${what} that is not rendered yet`
+      : outdated > 0
+        ? `Every ${what} has a take; use Re-render ${outdated} outdated to rebuild outdated items`
+        : `Every ${what} is rendered`;
     // A stale status keeps its video too, or every pause in typing would take the full video off the player and back.
     const shown = ok && !this.queuing ? exportedVideo(this.status) : null;
     const full = shown?.file ?? null;

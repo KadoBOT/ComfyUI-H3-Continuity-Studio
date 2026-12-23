@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {installDom, findAll, buttonNamed} from './fake_dom.mjs';
-import {buildRunRequest} from '../../web/h3c_timeline_editor.mjs';
+import * as editorMod from '../../web/h3c_timeline_editor.mjs';
+import {TimelineFace} from '../../web/h3c_timeline_face.mjs';
+const {buildRunRequest, TimelineEditor} = editorMod;
 import {resolveBatchSteps, openBatchRenderDialog} from '../../web/h3c_batch_render.mjs';
 
 function setupDialogDom() {
@@ -17,8 +19,55 @@ function setupDialogDom() {
     this.dispatchEvent({type: 'close', bubbles: false, preventDefault() {}, stopPropagation() {}});
   };
   proto.focus ??= function focus() { document.activeElement = this; };
+  proto.getBoundingClientRect ??= () => ({left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100});
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', {get: () => ({valid: true})});
+  proto.querySelectorAll ??= () => [];
+  proto.querySelector ??= () => null;
+  proto.setCustomValidity ??= () => {};
+  proto.pause ??= () => {};
+  proto.load ??= () => {};
+  proto.play ??= () => Promise.resolve();
+  proto.closest ??= function closest(selector) {
+    const classes = String(selector || '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.startsWith('.'))
+      .map((part) => part.slice(1));
+    if (classes.length) {
+      let cur = this;
+      while (cur) {
+        if (classes.some((name) => cur.classList?.contains?.(name))) return cur;
+        cur = cur.parentNode;
+      }
+    }
+    return null;
+  };
   return body;
 }
+
+function makeEditor(doc, hostOverrides = {}) {
+  const calls = {queue: [], queueSteps: [], preflight: 0, refresh: 0, undo: 0, writes: 0};
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; calls.writes += 1; },
+    context: () => 22,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    hasVideo: () => true,
+    feeding: () => false,
+    undoStep: () => { calls.undo += 1; },
+    refresh: async () => { calls.refresh += 1; },
+    queue: async (...args) => { calls.queue.push(args); },
+    queueSteps: async (steps) => { calls.queueSteps.push(steps); },
+    ...hostOverrides,
+  };
+  const editor = new TimelineEditor(host);
+  return {editor, host, calls};
+}
+
+const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function baseBox(overrides = {}) {
   return {
@@ -477,4 +526,414 @@ test('openBatchRenderDialog collapses render order preview past 12 steps with +N
   assert.match(dialog.textContent, /Clip 14 \(new\)/);
   buttonNamed(dialog, 'Cancel').click();
   await p;
+});
+
+test('test_render_head_and_face_states_across_all_four_combinations', () => {
+  setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', layers: [{id: 'l1', prompt: 'Alt'}]},
+      {id: 'b2', frames: 39, prompt: 'Two'},
+      {id: 'b3', frames: 39, prompt: 'Three'},
+      {id: 'imp', frames: 39, prompt: '', imported: true},
+      {id: 'pin', frames: 39, prompt: 'Pinned', source_take: '2026-01-01T00-00-00'},
+      {id: 'frz', frames: 39, prompt: 'Frozen', freeze: {source_take: '2026-01-01T00-00-00', frame: 0}},
+    ],
+  };
+  const {editor} = makeEditor(doc);
+  const face = new TimelineFace({editor, open() {}, renderNext() {}, renderAll() {}});
+  const syncFace = () => face.update({
+    summary: editor.summaryEl.textContent,
+    progress: '',
+    allLabel: editor.renderButton.textContent,
+    canRender: !editor.renderButton.disabled,
+    canRenderNext: !editor.renderNextButton.disabled,
+    canRenderAll: !editor.renderButton.disabled,
+  });
+
+  // 1) (remaining=0, outdated=0) — imported/pinned/frozen outdated clips are excluded.
+  editor.setStatus({
+    ok: true,
+    message: '3/3 done',
+    boxes: [
+      {id: 'b1', status: 'done', videos: [{id: 'l1', status: 'done'}]},
+      {id: 'b2', status: 'done'},
+      {id: 'b3', status: 'done'},
+      {id: 'imp', status: 'outdated'},
+      {id: 'pin', status: 'outdated'},
+      {id: 'frz', status: 'outdated'},
+    ],
+  });
+  syncFace();
+  assert.equal(editor.outdatedCount(), 0);
+  assert.equal(editor.remaining(), 0);
+  assert.equal(editor.renderButton.textContent, 'All rendered');
+  assert.equal(editor.renderButton.disabled, true);
+  assert.equal(editor.renderNextButton.disabled, true);
+  assert.equal(face.allButton.disabled, true);
+  assert.equal(face.nextButton.disabled, true);
+
+  // 2) (remaining=3, outdated=0) — b1/b2/b3 pending (layer l1 on pending b1 counts -> 4? Use b1/b2 pending + b3 done, or no layer!).
+  const doc3 = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One'},
+      {id: 'b2', frames: 39, prompt: 'Two'},
+      {id: 'b3', frames: 39, prompt: 'Three'},
+      {id: 'imp', frames: 39, prompt: '', imported: true},
+      {id: 'pin', frames: 39, prompt: 'Pinned', source_take: '2026-01-01T00-00-00'},
+      {id: 'frz', frames: 39, prompt: 'Frozen', freeze: {source_take: '2026-01-01T00-00-00', frame: 0}},
+    ],
+  };
+  const {editor: ed3} = makeEditor(doc3);
+  const face3 = new TimelineFace({editor: ed3, open() {}, renderNext() {}, renderAll() {}});
+  const sync3 = () => face3.update({
+    summary: ed3.summaryEl.textContent,
+    progress: '',
+    allLabel: ed3.renderButton.textContent,
+    canRender: !ed3.renderButton.disabled,
+    canRenderNext: !ed3.renderNextButton.disabled,
+    canRenderAll: !ed3.renderButton.disabled,
+  });
+  ed3.setStatus({
+    ok: true,
+    message: '0/3 done',
+    boxes: [
+      {id: 'b1', status: 'pending'},
+      {id: 'b2', status: 'pending'},
+      {id: 'b3', status: 'pending'},
+      {id: 'imp', status: 'outdated'},
+      {id: 'pin', status: 'outdated'},
+      {id: 'frz', status: 'outdated'},
+    ],
+  });
+  sync3();
+  assert.equal(ed3.remaining(), 3);
+  assert.equal(ed3.outdatedCount(), 0);
+  assert.equal(ed3.renderButton.textContent, 'Render 3 remaining');
+  assert.equal(ed3.renderButton.disabled, false);
+  assert.equal(ed3.renderNextButton.disabled, false);
+  assert.equal(face3.allButton.disabled, false);
+  assert.equal(face3.nextButton.disabled, false);
+
+  // 3) (remaining=3, outdated=2) — 3 pending boxes + 1 outdated box + 1 outdated video layer (excluding imp/pin/frz).
+  const docMixed = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', layers: [{id: 'l1', prompt: 'Alt'}]},
+      {id: 'b2', frames: 39, prompt: 'Two'},
+      {id: 'b3', frames: 39, prompt: 'Three'},
+      {id: 'b4', frames: 39, prompt: 'Four'},
+      {id: 'imp', frames: 39, prompt: '', imported: true},
+      {id: 'pin', frames: 39, prompt: 'Pinned', source_take: '2026-01-01T00-00-00'},
+      {id: 'frz', frames: 39, prompt: 'Frozen', freeze: {source_take: '2026-01-01T00-00-00', frame: 0}},
+    ],
+  };
+  const {editor: edMix} = makeEditor(docMixed);
+  const faceMix = new TimelineFace({editor: edMix, open() {}, renderNext() {}, renderAll() {}});
+  edMix.setStatus({
+    ok: true,
+    message: '1/4 done',
+    boxes: [
+      {id: 'b1', status: 'outdated', videos: [{id: 'l1', status: 'outdated'}]},
+      {id: 'b2', status: 'pending'},
+      {id: 'b3', status: 'pending'},
+      {id: 'b4', status: 'pending'},
+      {id: 'imp', status: 'outdated'},
+      {id: 'pin', status: 'outdated'},
+      {id: 'frz', status: 'outdated'},
+    ],
+  });
+  faceMix.update({
+    summary: edMix.summaryEl.textContent,
+    progress: '',
+    allLabel: edMix.renderButton.textContent,
+    canRender: !edMix.renderButton.disabled,
+    canRenderNext: !edMix.renderNextButton.disabled,
+    canRenderAll: !edMix.renderButton.disabled,
+  });
+  assert.equal(edMix.remaining(), 3);
+  assert.equal(edMix.outdatedCount(), 2);
+  assert.equal(edMix.renderButton.textContent, 'Render 3 remaining (+2 outdated)');
+  assert.equal(edMix.renderButton.disabled, false);
+  assert.equal(edMix.renderNextButton.disabled, false);
+  assert.equal(faceMix.allButton.disabled, false);
+  assert.equal(faceMix.nextButton.disabled, false);
+
+  // 4) (remaining=0, outdated=2) — renderButton/face.allButton enabled, renderNextButton/face.nextButton disabled.
+  editor.setStatus({
+    ok: true,
+    message: '3/3 done',
+    boxes: [
+      {id: 'b1', status: 'outdated', videos: [{id: 'l1', status: 'outdated'}]},
+      {id: 'b2', status: 'done'},
+      {id: 'b3', status: 'done'},
+      {id: 'imp', status: 'outdated'},
+      {id: 'pin', status: 'outdated'},
+      {id: 'frz', status: 'outdated'},
+    ],
+  });
+  syncFace();
+  assert.equal(editor.remaining(), 0);
+  assert.equal(editor.outdatedCount(), 2);
+  assert.equal(editor.renderButton.textContent, 'Re-render 2 outdated');
+  assert.equal(editor.renderButton.disabled, false);
+  assert.equal(editor.renderNextButton.disabled, true);
+  assert.equal(face.allButton.disabled, false);
+  assert.equal(face.nextButton.disabled, true);
+
+  // Backward compatibility: omitting canRenderNext/canRenderAll falls back to canRender.
+  face.update({summary: 's', progress: '', allLabel: 'All', canRender: true});
+  assert.equal(face.allButton.disabled, false);
+  assert.equal(face.nextButton.disabled, false);
+  face.update({summary: 's', progress: '', allLabel: 'All', canRender: false});
+  assert.equal(face.allButton.disabled, true);
+  assert.equal(face.nextButton.disabled, true);
+});
+
+test('test_editor_queue_fast_path_when_no_outdated', async () => {
+  setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', seed: 10},
+      {id: 'b2', frames: 39, prompt: 'Two', seed: 20},
+    ],
+  };
+  const {editor, calls} = makeEditor(doc, {
+    batchPreflight: async () => {
+      calls.preflight += 1;
+      throw new Error('batchPreflight must not be called when outdated === 0');
+    },
+  });
+  editor.setStatus({
+    ok: true,
+    message: '0/2 done',
+    boxes: [
+      {id: 'b1', status: 'pending'},
+      {id: 'b2', status: 'pending'},
+    ],
+  });
+
+  await editor.queue();
+  assert.equal(calls.preflight, 0);
+  assert.equal(calls.queue.length, 1);
+  assert.equal(calls.queue[0][0], 2);
+  assert.equal(calls.queueSteps.length, 0);
+});
+
+test('test_editor_queue_managed_submits_directly', async () => {
+  const body = setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', seed: 10},
+      {id: 'b2', frames: 39, prompt: 'Two', seed: 20},
+    ],
+  };
+  const {editor, calls} = makeEditor(doc, {
+    isManaged: () => true,
+    batchPreflight: async () => {
+      calls.preflight += 1;
+      throw new Error('batchPreflight must not be called in managed mode');
+    },
+  });
+  editor.setStatus({
+    ok: true,
+    message: '2/2 done',
+    boxes: [
+      {id: 'b1', status: 'outdated'},
+      {id: 'b2', status: 'outdated'},
+    ],
+  });
+
+  await editor.queue();
+  assert.equal(calls.preflight, 0);
+  assert.equal(findAll(body, (n) => n.tagName === 'DIALOG').length, 0);
+  assert.equal(calls.queue.length, 1);
+  assert.equal(calls.queue[0][0], 2);
+  assert.equal(calls.queueSteps.length, 0);
+});
+
+test('test_editor_queue_dialog_paths_and_snapshot_guard', async () => {
+  const body = setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', seed: 10},
+      {id: 'b2', frames: 39, prompt: 'Two', seed: 20},
+      {id: 'b3', frames: 39, prompt: 'Three', seed: 30},
+    ],
+  };
+  const plan = makePlan({
+    order: ['b1', 'b2', 'b3'],
+    boxes: [
+      {id: 'b1', number: 1, status: 'outdated', reason: 'Prompt changed', following_id: 'b2'},
+      {id: 'b2', number: 2, status: 'done'},
+      {id: 'b3', number: 3, status: 'pending'},
+    ],
+  });
+  let snapshotValid = true;
+  const {editor, calls} = makeEditor(doc, {
+    batchPreflight: async () => {
+      calls.preflight += 1;
+      return {plan, snapshot: 'snap-1', isUnchanged: () => snapshotValid};
+    },
+  });
+  editor.setStatus({
+    ok: true,
+    message: '2/3 done',
+    boxes: [
+      {id: 'b1', status: 'outdated'},
+      {id: 'b2', status: 'done'},
+      {id: 'b3', status: 'pending'},
+    ],
+  });
+
+  // 1) 'cancel' -> queues nothing; buttons disabled while dialog is open and restored after.
+  let p = editor.queue();
+  await flushMicrotasks();
+  assert.equal(editor.renderButton.disabled, true);
+  assert.equal(editor.renderNextButton.disabled, true);
+  let dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  assert.ok(dialog);
+  buttonNamed(dialog, 'Cancel').click();
+  await p;
+  assert.equal(editor.renderButton.disabled, false);
+  assert.equal(editor.renderNextButton.disabled, false);
+  assert.equal(calls.queue.length, 0);
+  assert.equal(calls.queueSteps.length, 0);
+
+  // 2) 'skip_outdated' -> calls host.queue(remaining).
+  p = editor.queue();
+  await flushMicrotasks();
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  buttonNamed(dialog, 'Skip outdated (1)').click();
+  await p;
+  assert.equal(calls.queue.length, 1);
+  assert.equal(calls.queue[0][0], 1);
+  assert.equal(calls.queueSteps.length, 0);
+
+  // 3) 'render' with all outdated unchecked (unrendered > 0) -> falls back to host.queue(remaining).
+  p = editor.queue();
+  await flushMicrotasks();
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const cb = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox')[0];
+  cb.checked = false;
+  cb.fire('change');
+  buttonNamed(dialog, 'Render 1 in order').click();
+  await p;
+  assert.equal(calls.queue.length, 2);
+  assert.equal(calls.queue[1][0], 1);
+  assert.equal(calls.queueSteps.length, 0);
+
+  // 4) 'render' with mixed steps -> calls host.queueSteps(steps) in exact order.
+  p = editor.queue();
+  await flushMicrotasks();
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  buttonNamed(dialog, 'Render 2 in order').click();
+  await p;
+  assert.equal(calls.queueSteps.length, 1);
+  assert.deepEqual(calls.queueSteps[0].map((s) => [s.kind, s.id, s.role, s.defer_full_video]), [
+    ['box', 'b1', 'outdated', true],
+    ['box', 'b3', 'unrendered', false],
+  ]);
+
+  // 5) Snapshot mismatch while dialog is open -> reports error in status and queues nothing.
+  p = editor.queue();
+  await flushMicrotasks();
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  snapshotValid = false;
+  buttonNamed(dialog, 'Render 2 in order').click();
+  await p;
+  assert.equal(calls.queueSteps.length, 1);
+  assert.equal(calls.queue.length, 2);
+  assert.match(editor.status?.unavailable ?? editor.status?.error ?? '', /Timeline changed while reviewing the batch/);
+});
+
+test('test_lazy_per_step_preparation_and_rollback', () => {
+  const {prepareBatchStep} = editorMod;
+  assert.equal(typeof prepareBatchStep, 'function');
+
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 56, trim_out: 39, cut: true, seed: 111, seed_mode: 'randomize', prompt: 'One', layers: [{id: 'l1', seed: 333, seed_mode: 'randomize', prompt: 'Alt'}]},
+      {id: 'b2', frames: 56, trim_out: 39, cut: true, seed: 222, seed_mode: 'randomize', prompt: 'Two'},
+    ],
+    bridges: [{before: 'b2', mode: 'insert', frames: 12}],
+  };
+  const seeds = [9001, 9002, 9003, 9004];
+  let seedCursor = 0;
+  let commits = 0;
+  let undos = 0;
+  const nextSeed = () => seeds[seedCursor++];
+  const step0 = {kind: 'box', id: 'b1', number: 1, role: 'outdated', unfreeze_ending: false};
+  const step1 = {kind: 'box', id: 'b2', number: 2, role: 'outdated', unfreeze_ending: false};
+
+  // Before Step 0 posts: ONLY b1 has commitClipEditsForRender and seed roll applied; b2 retains trim_out and original seed.
+  const prep0 = prepareBatchStep({
+    state,
+    step: step0,
+    context: 22,
+    undoStep: () => { undos += 1; },
+    commit: () => { commits += 1; },
+    nextSeed,
+  });
+  assert.equal(prep0.boxNum, 1);
+  assert.equal(prep0.changed, true);
+  assert.equal(undos, 1);
+  assert.equal(commits, 1);
+  assert.equal(state.boxes[0].trim_out, undefined);
+  assert.equal(state.boxes[0].frames, 39);
+  assert.equal(state.boxes[0].seed, 9001);
+  assert.equal(state.boxes[1].trim_out, 39);
+  assert.equal(state.boxes[1].frames, 56);
+  assert.equal(state.boxes[1].seed, 222);
+
+  // If Step 0 fails before /prompt accepts it, b1's editBackup is restored and b2 is untouched.
+  prep0.restore();
+  assert.equal(state.boxes[0].trim_out, 39);
+  assert.equal(state.boxes[0].frames, 56);
+  assert.equal(state.boxes[0].seed, 111);
+  assert.equal(state.boxes[1].trim_out, 39);
+  assert.equal(state.boxes[1].seed, 222);
+  assert.equal(commits, 2);
+
+  // Layer step rolls randomized seed on that layer only and restores on failure.
+  const layerPrep = prepareBatchStep({
+    state,
+    step: {kind: 'layer', id: 'l1', box_id: 'b1', box_number: 1, label: '1.2', role: 'outdated'},
+    context: 22,
+    commit: () => { commits += 1; },
+    nextSeed,
+  });
+  assert.equal(layerPrep.layerId, 'l1');
+  assert.equal(layerPrep.boxNum, null);
+  assert.equal(layerPrep.displayBox, 1);
+  assert.equal(state.boxes[0].layers[0].seed, 9002);
+  layerPrep.restore();
+  assert.equal(state.boxes[0].layers[0].seed, 333);
+
+  // Bridge step resolves active kept bridge and throws clearly if missing/bypassed.
+  const bridgePrep = prepareBatchStep({
+    state,
+    step: {kind: 'bridge', id: 'b2', number: 2, mode: 'insert', role: 'affected'},
+    context: 22,
+  });
+  assert.equal(bridgePrep.bridgeId, 'b2');
+  state.bridges[0].bypass = true;
+  assert.throws(
+    () => prepareBatchStep({state, step: {kind: 'bridge', id: 'b2', number: 2, mode: 'insert', role: 'affected'}, context: 22}),
+    (err) => err.status === 400 && /b2/.test(err.message),
+  );
+
+  // Step 0 succeeds, then b2 is deleted before Step 1 posts -> throws clear error naming missing clip instead of wrong index.
+  prepareBatchStep({state, step: step0, context: 22, nextSeed});
+  state.boxes = state.boxes.filter((b) => b.id !== 'b2');
+  assert.throws(
+    () => prepareBatchStep({state, step: step1, context: 22, nextSeed}),
+    (err) => err.status === 400 && /Clip 2/.test(err.message) && /b2/.test(err.message),
+  );
 });

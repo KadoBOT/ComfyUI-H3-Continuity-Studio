@@ -125,15 +125,15 @@ export class TimelineFace {
     widgets.h3c_clip_refmods.value = !!box.flf_refmods;
   }
 
-  update({summary, progress, allLabel, canRender}) {
+  update({summary, progress, allLabel, canRender, canRenderNext, canRenderAll}) {
     this.settings();
     setText(this.summaryEl, summary);
     this.summaryEl.title = summary;
     this.progressEl.classList.remove('h3ct-face-error');
     setText(this.progressEl, this.seedError || progress);
     setText(this.allButton, allLabel);
-    this.nextButton.disabled = !canRender;
-    this.allButton.disabled = !canRender;
+    this.nextButton.disabled = !(canRenderNext ?? canRender);
+    this.allButton.disabled = !(canRenderAll ?? canRender);
   }
 
   showError(message) {
