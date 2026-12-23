@@ -125,7 +125,7 @@ class DomainTest(unittest.TestCase):
         self.assertTrue(self.tools.h3_checkpoints('delete', 'p1', checkpoint_id='cp2')['ok'])
 
     def test_library_manager_tools(self):
-        self.route('GET', '/h3c/library/projects?q=rain&view=pinned&folder=SciFi&sort=title&dir=asc', {'projects': [{'id': 'p1'}]})
+        self.route('GET', '/h3c/library/projects?q=rain&view=pinned&folder=SciFi&sort=title&dir=asc&include_projects=1', {'projects': [{'id': 'p1'}]})
         res = self.tools.h3_library_search(q='rain', view='pinned', folder='SciFi', sort='title', direction='asc')
         self.assertEqual(res['projects'][0]['id'], 'p1')
 

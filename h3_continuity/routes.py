@@ -1363,6 +1363,7 @@ async def project_save(request):
             story_settings=body.get("story_settings"),
             expected_revision=body.get("expected_revision"),
             client_id=str(body.get("client_id") or ""),
+            folder=body.get("folder"),
         )
         return web.json_response(result, status=409 if result.get("conflict") else 200)
     except (ValueError, OSError, KeyError, TypeError) as error:
@@ -1482,7 +1483,12 @@ async def project_import(request):
         body = await _object(request)
         if body is None:
             raise ValueError("Project import request must be a JSON object.")
-        project = await _run(_FAST_EXECUTOR, project_store.import_json, body)
+        project = await _run(
+            _FAST_EXECUTOR,
+            project_store.import_json,
+            body,
+            folder=body.get("folder"),
+        )
         return web.json_response({"project": project})
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
@@ -1499,6 +1505,7 @@ async def projects_migrate_legacy(request):
 async def library_projects_list(request):
     try:
         query = request.query
+        include_projects = str(query.get("include_projects", "1")).strip().lower() not in ("0", "false", "no")
         result = await _run(
             _FAST_EXECUTOR,
             library_service.list_projects,
@@ -1507,6 +1514,7 @@ async def library_projects_list(request):
             folder=query.get("folder", ""),
             sort=query.get("sort", "updated"),
             direction=query.get("dir", "desc"),
+            include_projects=include_projects,
         )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
@@ -1602,6 +1610,7 @@ async def library_folders_manage(request):
             body.get("action", ""),
             body.get("name", ""),
             body.get("new_name", ""),
+            body.get("move_to", ""),
         )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
