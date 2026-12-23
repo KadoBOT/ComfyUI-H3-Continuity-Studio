@@ -443,7 +443,10 @@ class NativeJobs:
             ))
             if not bp.get('ok'):
                 raise StudioError(str(bp.get('error') or 'Batch plan failed.'), code='invalid_native_state')
-            steps = bp.get('steps') or []
+            steps = [
+                step for step in (bp.get('steps') or [])
+                if not (step.get('kind') == 'bridge' and step.get('mode') not in ('insert', 'flf2va', 'edit'))
+            ]
             first_step = steps[0] if steps else None
             if first_step is not None:
                 step_kind = first_step.get('kind')

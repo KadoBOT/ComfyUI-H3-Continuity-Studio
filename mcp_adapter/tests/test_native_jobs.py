@@ -372,3 +372,38 @@ class NativeJobsTest(unittest.TestCase):
         with self.assertRaises(StudioError) as ctx:
             VideoSelection(kind='boxes', ids=['a'], unfreeze_ending=True).wire_managed()
         self.assertEqual(ctx.exception.code, 'unsupported_target_operation')
+
+    def test_all_selection_with_include_outdated_skips_legacy_replace_bridges(self):
+        sel = {'kind': 'all', 'include_outdated': True}
+        replace_step = dict(kind='bridge', id='b', number=2, mode='replace', role='unrendered', defer_full_video=True)
+        flf2va_step = dict(kind='bridge', id='c', number=3, mode='flf2va', role='unrendered', defer_full_video=False)
+
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = (
+            200,
+            dict(
+                ok=True,
+                outdated_items=[],
+                steps=[replace_step, flf2va_step],
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            ),
+        )
+        planned = self.jobs.prepare(self.target, self.revision, sel)
+        self.assertEqual(planned['plan']['unit'], {'kind': 'bridge', 'id': 'c'})
+        self.assertEqual(planned['plan']['batch_plan']['steps'], [flf2va_step])
+        self.assertEqual(planned['plan']['batch_plan']['total_steps'], 1)
+
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = (
+            200,
+            dict(
+                ok=True,
+                outdated_items=[],
+                steps=[replace_step],
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            ),
+        )
+        planned_empty = self.jobs.prepare(self.target, self.revision, sel)
+        self.assertIsNone(planned_empty['plan']['unit'])
+        self.assertEqual(planned_empty['plan']['batch_plan']['steps'], [])
+        self.assertEqual(planned_empty['plan']['batch_plan']['total_steps'], 0)
