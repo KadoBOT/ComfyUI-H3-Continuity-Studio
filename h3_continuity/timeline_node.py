@@ -521,6 +521,14 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     }
         if include_cached_videos and video_export is not None:
             status["video_export"] = video_export
+        if soundtrack:
+            soundtrack_files = {
+                clip["slot"]: dict(clip["file"])
+                for clip in soundtrack
+                if isinstance(clip, dict) and clip.get("slot") and isinstance(clip.get("file"), dict)
+            }
+            if soundtrack_files:
+                status["soundtrack_files"] = soundtrack_files
         if parsed.layers:
             found_layers = layers.states(folder, parsed, manifest, done | kept, known, known.get("context_frames"),
                                          next_index)

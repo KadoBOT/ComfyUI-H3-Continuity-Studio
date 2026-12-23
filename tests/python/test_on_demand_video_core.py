@@ -1,5 +1,6 @@
 """Tests for draft/master full-video tiers, zero-seam promotion, concurrency/stale safety, and no save auto-joins."""
 
+import json
 import os
 import shutil
 import tempfile
@@ -14,7 +15,8 @@ from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import media, nodes, store  # noqa: E402
+from h3_continuity import media, nodes, store, timeline_node  # noqa: E402
+from tests.python.helpers import box, document  # noqa: E402
 from tests.python.test_seam_transitions import moving_bar_frames  # noqa: E402
 
 RATE = 8000
@@ -275,6 +277,76 @@ class OnDemandVideoCoreTest(unittest.TestCase):
                 mock.patch("h3_continuity.nodes.timing.frames_for_tokens", return_value=22):
             nodes.H3C_SaveSegment.execute(legacy_segment, latent, 24.0, True, 16, images=frames, audio=audio)
             spy_rebuild.assert_called_once()
+
+    def test_status_exposes_soundtrack_files_for_uploaded_and_wired_audio(self):
+        seq_folder = tempfile.mkdtemp(prefix="h3c-soundtrack-status-")
+        self.addCleanup(lambda: shutil.rmtree(seq_folder, ignore_errors=True))
+        seq_name = os.path.basename(seq_folder)
+        manifest = _write_continuing_pair(seq_folder, with_overlap=False, context=5)
+
+        orig_file = {
+            "filename": "orig_placeholder.wav",
+            "subfolder": "",
+            "type": "input",
+        }
+        wired_file = {
+            "filename": "reference_audio_wired.flac",
+            "subfolder": f"h3_sequences/{seq_name}",
+            "type": "output",
+        }
+        uploaded_file = {
+            "filename": "uploaded_score.wav",
+            "subfolder": "",
+            "type": "input",
+        }
+        non_full_file = {
+            "filename": "reference_only.wav",
+            "subfolder": "",
+            "type": "input",
+        }
+        manifest["reference_audio"] = {
+            "audio4": {
+                "replacement": {"source": "audio1"},
+                "digest": "abc123",
+                "file": wired_file,
+                "stamp": [1, 1],
+            }
+        }
+        store.write_manifest(seq_folder, manifest)
+
+        doc = document(
+            [box("a", 22), box("b", 17)],
+            audio_clips=[
+                {"slot": "audio4", "start": 0.0, "source_start": 0.0, "duration": 2.0, "in_full_video": True, "file": orig_file},
+                {"slot": "audio5", "start": 0.0, "source_start": 0.0, "duration": 2.0, "in_full_video": True, "file": uploaded_file},
+                {"slot": "audio6", "start": 0.0, "source_start": 0.0, "duration": 2.0, "in_full_video": False, "file": non_full_file},
+            ],
+            reference_replacements={"audio4": {"source": "audio1"}},
+        )
+        body = {
+            "name": seq_name,
+            "timeline": json.dumps(doc),
+            "settings": {"width": 32, "height": 32, "context_frames": 5, "carry_audio": True, "audio_context_frames": 0},
+        }
+        with mock.patch("h3_continuity.nodes.sequences_root", return_value=os.path.dirname(seq_folder)):
+            st = timeline_node.request_status(body, materialize=False, include_cached_videos=False)
+
+        self.assertTrue(st["ok"], st)
+        self.assertIn("soundtrack_files", st)
+        self.assertEqual(st["soundtrack_files"].get("audio4"), wired_file)
+        self.assertEqual(st["soundtrack_files"].get("audio5"), uploaded_file)
+        self.assertNotIn("audio6", st["soundtrack_files"])
+
+        # Without any in_full_video soundtrack, soundtrack_files stays absent (strictly additive).
+        plain_body = {
+            "name": seq_name,
+            "timeline": json.dumps(document([box("a", 22), box("b", 17)])),
+            "settings": {"width": 32, "height": 32, "context_frames": 5, "carry_audio": True, "audio_context_frames": 0},
+        }
+        with mock.patch("h3_continuity.nodes.sequences_root", return_value=os.path.dirname(seq_folder)):
+            plain_st = timeline_node.request_status(plain_body, materialize=False, include_cached_videos=False)
+        self.assertTrue(plain_st["ok"], plain_st)
+        self.assertNotIn("soundtrack_files", plain_st)
 
 
 if __name__ == "__main__":
