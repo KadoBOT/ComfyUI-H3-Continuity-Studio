@@ -541,6 +541,12 @@
         "h3_story_run"
       ]
     },
+    "POST /h3c/timeline/batch-plan": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_plan_video"
+      ]
+    },
     "POST /h3c/timeline/bible": {
       "status": "mcp_covered",
       "tools": [

@@ -193,15 +193,15 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_plan_video`
 - **Safety**: `RO`, `IDEM`
-- **Parameters**: `target`, `expected_revision`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`)
-- **Routes**: `POST /h3c/api/v1/projects/{project_id}/plan`, `POST /h3c/timeline/prepare`, `POST /h3c/timeline/regeneration`
-- **Behavior**: Inspects render dependencies, reuse, continuity preflight, and `plan_sha256` without queueing GPU work. Managed projects support `all`, `boxes`, and `bridges` (layers, patches, and GPU flatten are native-only). `kind="all"` includes active `insert`, `flf2va`, and `edit` bridges while skipping legacy `replace` bridges and `bypass: true` bridges; explicit `kind="bridges"` can target a bypassed bridge on demand.
+- **Parameters**: `target`, `expected_revision`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`, `include_outdated?`, `unfreeze_ending?`)
+- **Routes**: `POST /h3c/api/v1/projects/{project_id}/plan`, `POST /h3c/timeline/prepare`, `POST /h3c/timeline/regeneration`, `POST /h3c/timeline/batch-plan`
+- **Behavior**: Inspects render dependencies, reuse, continuity preflight, and `plan_sha256` without queueing GPU work. Managed projects support `all`, `boxes`, and `bridges` (layers, patches, GPU flatten, and `unfreeze_ending` are native-only; managed `all` already includes outdated units and ignores `include_outdated`). `kind="all"` includes active `insert`, `flf2va`, and `edit` bridges while skipping legacy `replace` bridges and `bypass: true` bridges; explicit `kind="bridges"` can target a bypassed bridge on demand. On native targets, `kind="all"` with `include_outdated=true` calls `POST /h3c/timeline/batch-plan` to select the next step in canonical batch order (including outdated clips/layers, required rebuilds, and affected bridges), attaches a `batch_plan` summary (`total_steps`, `outdated_count`, `steps`, `affected_replacements`, `skip_outdated_blocked`), and skips blocking regeneration preflight when the first step sets `unfreeze_ending=true`. On native `kind="boxes"`, `unfreeze_ending=true` generates a fresh ending without freezing to the continuing follower (cannot be combined with `rebuild_continuity`).
 
 #### `h3_render_video`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target`, `expected_revision`, `request_key`, `plan_sha256`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`), `takes_count` (1–10, default `1`)
+- **Parameters**: `target`, `expected_revision`, `request_key`, `plan_sha256`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`, `include_outdated?`, `unfreeze_ending?`), `takes_count` (1–10, default `1`)
 - **Routes**: `POST /h3c/api/v1/projects/{project_id}/jobs`, `POST /prompt`
-- **Behavior**: Submits approved video render work under a permanent `request_key` and reviewed `plan_sha256`. Native renders submit one unit (or `takes_count` unique-seed runs with idempotent child keys) and return durable job handle(s); continuity rebuild receipts modify only the submitted run, never the saved Timeline.
+- **Behavior**: Submits approved video render work under a permanent `request_key` and reviewed `plan_sha256`. Native renders submit one unit (or `takes_count` unique-seed runs with idempotent child keys) and return durable job handle(s); continuity rebuild receipts and transient `unfreeze_ending` flags (from `include_outdated=true` on `kind="all"` or `unfreeze_ending=true` on `kind="boxes"`) modify only the submitted run, never the saved Timeline.
 
 #### `h3_timeline_build_video`
 - **Safety**: `WRITE`, `IDEM`

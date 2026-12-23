@@ -77,8 +77,8 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 
 | Button | Renders |
 | --- | --- |
-| **Render next** | The next clip that is not current, or once every clip is current, the next [bridge](../continuity/joins-and-bridges.md#bridges). |
-| **▶ Render N remaining** | Every clip that has no saved take, in Timeline order, then every bridge that needs a render. [Outdated](#outdated-clips) clips keep their take; regenerate them one by one. |
+| **Render next** | The next clip that is not current, or once every clip is current, the next [bridge](../continuity/joins-and-bridges.md#bridges). Stays disabled when only [outdated](#outdated-clips) clips remain. |
+| **▶ Render N remaining** / **Re-render N outdated** | Renders unrendered clips, video layers, and active bridges in canonical Timeline order. When [outdated](#outdated-clips) clips or video layers exist on a native timeline, opens a review dialog (all outdated items checked by default) so you can choose which outdated items to include, inspect locked prerequisites and auto-included rebuilds, preview the exact render order, or click **Skip outdated**. |
 | **Render clip N** | Only that clip, using its saved neighbours as anchors. |
 
 ComfyUI's **Run** button also works: each queued run renders the next clip that needs it.
@@ -104,7 +104,12 @@ Studio keeps your live draft in `user/__system/h3c_projects/<project_id>/` witho
 
 ### Outdated clips
 
-A clip whose prompt, length, settings or references changed after it rendered, or whose remembered clip was rendered again, is **outdated**: it keeps its picture and video, is drawn with a dashed border and ⟳, and plays in the full video until you regenerate it. Its tooltip says what changed. **Render N remaining** does not re-render outdated clips; select one and press **Render clip N** to update it.
+A clip whose prompt, length, settings or references changed after it rendered, or whose remembered clip was rendered again, is **outdated**: it keeps its picture and video, is drawn with a dashed border and ⟳, and plays in the full video until you regenerate it. Its tooltip says what changed. Clicking **Render N remaining (+M outdated)** or **Re-render M outdated** opens a pre-render review dialog with outdated clips and video layers checked by default:
+
+- **Selective inclusion & live order preview:** Uncheck any outdated clip or video layer you want to keep as-is, use **Select all** / **Select none**, and review the exact canonical render order before starting.
+- **Prerequisite locking:** Any outdated clip required by an unrendered or checked clip (for example, resolution, guide, plate, text, or visual-memory changes) stays checked and locked with the reason shown; **Skip outdated** is disabled when unrendered clips cannot legally run without outdated predecessors.
+- **Continuity-preserving rebuilds:** Compatible continuing followers stay untouched while earlier clips pin to their saved opening frames. Incompatible followers are pulled in automatically, and whenever a clip and its continuing follower both run in the batch, the earlier clip generates a fresh ending instead of freezing to the follower's old frames.
+- **Safe cancellation:** Untouched takes remain playable on disk, non-destructive trims and randomized seeds commit lazily right before each step runs, and mixed/re-render batches execute one step at a time (`ahead = 1`) so a failed or cancelled step never runs downstream clips against stale predecessors. You can also select a single clip and press **Render clip N** to update just that clip.
 
 Saved takes stay with their clip, not its position: inserting, removing or moving a clip never hides the clips after it, and rendering a clip normally moves only that clip's earlier take to `takes/`. Confirmed continuity recovery also archives the dependent clips named in the warning. Takes of a clip you removed stay in the folder and come back with the clip (for example through Undo).
 

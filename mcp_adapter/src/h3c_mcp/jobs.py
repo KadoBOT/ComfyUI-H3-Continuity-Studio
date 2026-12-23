@@ -31,7 +31,7 @@ _STORY_RESERVED = {
 }
 _TRANSIENT_RENDER_KEYS = (
     'render_box', 'render_bridge', 'render_layer', 'render_patch', 'render_flatten',
-    'rebuild_continuity', 'defer_full_video',
+    'rebuild_continuity', 'defer_full_video', 'unfreeze_ending',
 )
 
 
@@ -430,59 +430,100 @@ class NativeJobs:
             raise StudioError(str(status.get('error')), code='invalid_native_state')
         by_id = {row.get('id', row.get('box')): row for row in status.get('boxes', [])}
 
+        if selection.get('unfreeze_ending') and selection.get('rebuild_continuity') is not None:
+            raise StudioError('unfreeze_ending cannot be combined with rebuild_continuity.', code='invalid_arguments')
+
         unit = None
-        if kind in ('all', 'boxes'):
-            for index, box in enumerate(boxes):
-                if (kind == 'boxes' and box['id'] in ids) or (kind == 'all' and by_id.get(box['id'], {}).get('status') not in ('done', 'outdated')):
-                    unit = dict(kind='box', id=box['id'], index=index + 1)
-                    break
-        if unit is None and kind in ('all', 'bridges'):
-            bridge_by_before = {
-                b.get('before'): b
-                for b in (line.get('bridges') or [])
-                if isinstance(b, dict) and isinstance(b.get('before'), str)
-            }
-            for row in status.get('bridges', []):
-                identity = row.get('box', row.get('before'))
-                bridge_def = bridge_by_before.get(identity) or {}
-                mode = row.get('mode') or bridge_def.get('mode') or 'insert'
-                if mode not in ('insert', 'flf2va', 'edit'):
-                    continue
-                is_bypassed = (
-                    row.get('bypass') is True
-                    or (row.get('bypass') is None and bridge_def.get('bypass') is True)
-                    or row.get('status') == 'bypassed'
-                )
-                if kind == 'bridges' and identity in ids:
-                    unit = dict(kind='bridge', id=identity)
-                    break
-                if kind == 'all' and not is_bypassed and row.get('status') != 'done':
-                    unit = dict(kind='bridge', id=identity)
-                    break
-        if unit is None and kind == 'layers':
-            unit = dict(kind='layer', id=ids[0])
-        elif unit is None and kind == 'patches':
-            unit = dict(kind='patch', id=ids[0])
-        elif unit is None and kind == 'flatten':
-            unit = dict(kind='flatten', id=ids[0])
+        batch_plan_summary = None
+        use_unfreeze = False
+        if kind == 'all' and selection.get('include_outdated'):
+            bp = self._post('/h3c/timeline/batch-plan', dict(
+                name=context['name'], timeline=encoded(line).decode(),
+                settings=context['settings'], workflow=api, timeline_node=node,
+            ))
+            if not bp.get('ok'):
+                raise StudioError(str(bp.get('error') or 'Batch plan failed.'), code='invalid_native_state')
+            steps = bp.get('steps') or []
+            first_step = steps[0] if steps else None
+            if first_step is not None:
+                step_kind = first_step.get('kind')
+                step_id = first_step.get('id')
+                if step_kind == 'box':
+                    box_index = next((i + 1 for i, b in enumerate(boxes) if b.get('id') == step_id), first_step.get('number'))
+                    unit = dict(kind='box', id=step_id, index=box_index)
+                    use_unfreeze = bool(first_step.get('unfreeze_ending'))
+                elif step_kind == 'layer':
+                    unit = dict(kind='layer', id=step_id)
+                elif step_kind == 'bridge':
+                    unit = dict(kind='bridge', id=step_id)
+                else:
+                    raise StudioError(f'Unsupported batch plan step kind: {step_kind!r}.', code='invalid_native_state')
+            batch_plan_summary = dict(
+                total_steps=len(steps),
+                outdated_count=len(bp.get('outdated_items') or []),
+                steps=steps,
+                affected_replacements=bp.get('affected_replacements') or [],
+                skip_outdated_blocked=bp.get('skip_outdated_blocked') or {'blocked': False, 'blockers': []},
+            )
+        else:
+            if kind == 'boxes' and selection.get('unfreeze_ending'):
+                use_unfreeze = True
+            if kind in ('all', 'boxes'):
+                for index, box in enumerate(boxes):
+                    if (kind == 'boxes' and box['id'] in ids) or (kind == 'all' and by_id.get(box['id'], {}).get('status') not in ('done', 'outdated')):
+                        unit = dict(kind='box', id=box['id'], index=index + 1)
+                        break
+            if unit is None and kind in ('all', 'bridges'):
+                bridge_by_before = {
+                    b.get('before'): b
+                    for b in (line.get('bridges') or [])
+                    if isinstance(b, dict) and isinstance(b.get('before'), str)
+                }
+                for row in status.get('bridges', []):
+                    identity = row.get('box', row.get('before'))
+                    bridge_def = bridge_by_before.get(identity) or {}
+                    mode = row.get('mode') or bridge_def.get('mode') or 'insert'
+                    if mode not in ('insert', 'flf2va', 'edit'):
+                        continue
+                    is_bypassed = (
+                        row.get('bypass') is True
+                        or (row.get('bypass') is None and bridge_def.get('bypass') is True)
+                        or row.get('status') == 'bypassed'
+                    )
+                    if kind == 'bridges' and identity in ids:
+                        unit = dict(kind='bridge', id=identity)
+                        break
+                    if kind == 'all' and not is_bypassed and row.get('status') != 'done':
+                        unit = dict(kind='bridge', id=identity)
+                        break
+            if unit is None and kind == 'layers':
+                unit = dict(kind='layer', id=ids[0])
+            elif unit is None and kind == 'patches':
+                unit = dict(kind='patch', id=ids[0])
+            elif unit is None and kind == 'flatten':
+                unit = dict(kind='flatten', id=ids[0])
 
         preflight = None
-        if unit and unit['kind'] == 'box':
+        if unit and unit['kind'] == 'box' and not use_unfreeze:
             preflight = self._post('/h3c/timeline/regeneration', dict(
                 name=context['name'], timeline=encoded(line).decode(),
                 settings=context['settings'], box=unit['id'], workflow=api, timeline_node=node,
             ))
-        blocked = bool(preflight and preflight.get('needs_rebuild') and selection.get('rebuild_continuity') != preflight.get('receipt'))
+        blocked = bool(not use_unfreeze and preflight and preflight.get('needs_rebuild') and selection.get('rebuild_continuity') != preflight.get('receipt'))
         plan = dict(
             target=target.wire(), revision=revision, selection=selection, unit=unit,
             preparation_sha256=digest(prepared), authored_sha256=digest(context['timeline']),
             workflow_sha256=digest(api), preflight=preflight, blocked=blocked,
         )
+        if batch_plan_summary is not None:
+            plan['batch_plan'] = batch_plan_summary
         for transient in _TRANSIENT_RENDER_KEYS:
             line.pop(transient, None)
         if unit:
             if unit['kind'] == 'box':
                 line['render_box'] = unit['index']
+                if use_unfreeze:
+                    line['unfreeze_ending'] = True
             elif unit['kind'] == 'bridge':
                 line['render_bridge'] = unit['id']
             elif unit['kind'] == 'layer':
