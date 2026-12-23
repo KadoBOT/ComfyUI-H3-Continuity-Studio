@@ -2656,6 +2656,14 @@ class H3C_Timeline(io.ComfyNode):
         if render_seed is not None and (type(render_seed) is not int or not 0 <= render_seed <= rules.MAX_SEED):
             raise ValueError(f"H3 Timeline: render_seed must be a whole number from 0 to {rules.MAX_SEED}")
         defer_full_video = bool(raw_timeline.get("defer_full_video", False))
+        unfreeze_ending = raw_timeline.get("unfreeze_ending", False)
+        receipt = raw_timeline.get("rebuild_continuity")
+        if type(unfreeze_ending) is not bool:
+            raise ValueError("H3 Timeline: unfreeze_ending must be true or false")
+        if unfreeze_ending and parsed.render_box is None:
+            raise ValueError("H3 Timeline: unfreeze_ending requires render_box")
+        if unfreeze_ending and receipt is not None:
+            raise ValueError("H3 Timeline: unfreeze_ending cannot be combined with rebuild_continuity")
         if render_flatten is not None:
             if vae is None:
                 raise ValueError("H3 Timeline: GPU flatten requires an H3 VAE")
@@ -2702,10 +2710,11 @@ class H3C_Timeline(io.ComfyNode):
         name = os.path.basename(folder)
         manifest = saved_manifest(folder, parsed)
         recovery = None
-        receipt = json.loads(timeline).get("rebuild_continuity")
-        scheduled_next = (owner_job and parsed.render_box is not None and parsed.render_box < len(parsed.boxes)
-                          and any(attempt["unit_id"] == "box:" + parsed.boxes[parsed.render_box].id
-                                  and attempt["state"] == "pending" for attempt in owner_job["attempts"]))
+        scheduled_following = rules.following_index(parsed, parsed.render_box - 1) if parsed.render_box is not None else None
+        scheduled_next = bool(unfreeze_ending) or bool(
+            owner_job and scheduled_following is not None
+            and any(attempt["unit_id"] == "box:" + parsed.boxes[scheduled_following].id
+                    and attempt["state"] == "pending" for attempt in owner_job["attempts"]))
         if render_patch is None and parsed.render_box is not None and (receipt is not None or not scheduled_next):
             known = dict(width=width, height=height, context_frames=context, carry_audio=carry_audio,
                          ref_image_size=ref_image_size, audio_context_frames=audio_context_frames)
@@ -2717,7 +2726,7 @@ class H3C_Timeline(io.ComfyNode):
                 if receipt is None:
                     raise ValueError(f"H3 Timeline: {check['reason']} Regenerate this clip in the Studio and "
                                      "confirm rebuilding the affected clips.")
-                recovery = dict(timeline=json.loads(timeline), settings=known, box=box_id, receipt=receipt)
+                recovery = dict(timeline=raw_timeline, settings=known, box=box_id, receipt=receipt)
         elif render_patch is None and parsed.render_box is None and receipt is not None:
             raise ValueError("H3 Timeline: continuity recovery requires a selected clip")
         with continuity.sequence_lock(folder):
@@ -3054,15 +3063,18 @@ class H3C_Timeline(io.ComfyNode):
                           and following.get("context_frames", 0) > 0)
             text_changed = ((following.get("timeline") or {}).get("text_chain", "")
                             != rules.text_chain(parsed, following_index, context))
-            rebuilding_next = owner_job and any(
+            rebuilding_next_job = bool(owner_job and any(
                 attempt["unit_id"] == "box:" + parsed.boxes[following_index].id
-                and attempt["state"] == "pending" for attempt in owner_job["attempts"])
+                and attempt["state"] == "pending" for attempt in owner_job["attempts"]))
+            rebuilding_next = bool(unfreeze_ending) or rebuilding_next_job
             if recovery:
                 box.notes.append("Affected clips will move to Takes only after this render saves successfully.")
             elif rebuilding_next and not cut:
-                # The durable API plan owns this continuation's replacement.
+                # The durable API plan or ordered batch owns this continuation's replacement.
                 # Retain its old bytes as a take, but generate an unfrozen end.
-                box.notes.append("Following continuation is scheduled for rebuilding by the project job.")
+                box.notes.append("Following continuation is scheduled for rebuilding in this batch."
+                                 if unfreeze_ending else
+                                 "Following continuation is scheduled for rebuilding by the project job.")
             elif text_changed and not cut:
                 box.notes.append("Timed text changed; rebuild following continuations up to the next cut.")
             elif guides_changed and not cut:

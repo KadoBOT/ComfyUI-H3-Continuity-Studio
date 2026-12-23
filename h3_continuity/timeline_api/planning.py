@@ -412,7 +412,7 @@ class Planner:
         target = project["prepared"]["workflow"]["timeline_node"]
         line = copy.deepcopy(project["prepared"]["timeline"])
         line.pop("render_box", None); line.pop("render_bridge", None)
-        line.pop("rebuild_continuity", None)
+        line.pop("rebuild_continuity", None); line.pop("unfreeze_ending", None)
         if unit.get("rebuild_continuity"):
             line["rebuild_continuity"] = copy.deepcopy(unit["rebuild_continuity"])
         if unit["kind"] == "box":
