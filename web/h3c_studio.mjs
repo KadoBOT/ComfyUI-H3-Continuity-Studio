@@ -1,24 +1,24 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {LibraryManager} from './h3c_library_manager.mjs?v=17dab829d049';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=020c6bbdc755';
+import {LibraryManager} from './h3c_library_manager.mjs?v=9529c4328b8c';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=25ef78ed5517';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=faca18d5529a';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=e5ca11129215';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=bc57c5adc7c8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=0314a79379dc';
-import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=f9c22672badb';
-import {historyShortcut} from './h3c_history.mjs?v=fb76ed21f9c4';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=f3bd46c29885';
+import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=dfb35f9479e6';
+import {historyShortcut} from './h3c_history.mjs?v=0cdba37a91bf';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=c44da67058c1';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f95e27cbe579';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=e6a076c9018b';
+import {StageTransport} from './h3c_transport.mjs?v=842f231dc176';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=ed194f037b53';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=f606d9838307';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -140,6 +140,7 @@ const CSS = `
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:#4777c6;border-color:#6b97e0}
 .h3cx-studio .h3ci-button svg{width:16px;height:16px;flex:0 0 16px}
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
+.h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr){color:var(--h3b-muted);background:transparent;border-color:transparent;border-radius:5px;padding:4px!important}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a}
@@ -274,11 +275,29 @@ const CSS = `
 .h3cx-player > * { flex-shrink:0; }
 .h3cx-inspector { display: flex; flex-direction: column; gap: 6px; min-width:0; min-height: 0; overflow-y: auto; padding: 8px 10px;
   background: #1a1c22; border-left: 1px solid #2c313c; }
-.h3cx-switch { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cx-switch { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cx-switch-track { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px;
+  background: #101217; border: 1px solid #2c313c; max-width: 100%; }
+.h3cx-studio .h3cx-switch-track .h3ct-button { min-height: 24px; padding: 2px 10px; border: 1px solid transparent;
+  border-radius: 5px; background: transparent; color: var(--h3b-muted); font-size: 12px; font-weight: 500;
+  white-space: nowrap; }
+.h3cx-studio .h3cx-switch-track .h3ct-button:not([aria-pressed="true"]):hover:not(:disabled) { color: #e8ecf2; background: #ffffff0d; border-color: transparent; }
+.h3cx-studio .h3cx-switch-track .h3ct-button[aria-pressed="true"],
+.h3cx-studio .h3cx-switch-track .h3ct-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--h3b-pressed);
+  border-color: var(--h3b-pressed-line); color: #e3edff; }
+.h3cx-studio .h3cx-switch-track .h3ct-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
 .h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:#729cdd; }
-.h3cx-switch .h3ct-button[aria-pressed="true"] { background: #293e60; border-color: #729cdd; }
-.h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 10px; margin-left: 8px; }
+.h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
+.h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: 4px; padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
+.h3cx-links.h3cx-pin-menu .h3ct-button { min-height: 22px; padding: 1px 8px; font-size: 12px; }
+.h3cx-studio a.h3ci-button, .h3cx-studio a.h3ci-button:visited { position: relative; display: inline-flex; align-items: center;
+  justify-content: center; gap: 5px; min-width: 28px; min-height: 28px; border: 1px solid transparent; border-radius: 5px;
+  background: transparent; color: var(--h3b-muted); text-decoration: none; cursor: pointer;
+  transition: background-color .15s, border-color .15s, color .15s; }
+.h3cx-studio a.h3ci-button:hover { color: #e8ecf2; background: #ffffff12; border-color: transparent; text-decoration: none; }
+.h3cx-studio a.h3ci-button:active { background: #21252d; }
+.h3cx-studio a.h3ci-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3cx-stage { position: relative; flex: 1 1 auto; min-height: 120px; overflow: hidden;
   background: #0c0d10; border: 1px solid #2c313c; border-radius: 6px; }
 .h3cx-screen { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #aab1bd; }
@@ -398,7 +417,8 @@ const CSS = `
  .h3cx-player { padding:8px 12px; }
  .h3cx-stage { flex:1 0 120px; }
  .h3cx-switch { gap:6px; }
- .h3cx-links { gap:6px; margin-left:0; }
+ .h3cx-links { gap:4px; margin-left:0; }
+ .h3cx-studio a.h3ci-button { min-width:44px; min-height:44px; }
  .h3cx-focus-head { padding:8px 12px; }
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
  .h3cx-track { display:none; }
@@ -443,6 +463,7 @@ const CSS = `
  .h3cx-studio .h3cx-mobile-more .h3ci-sr { position:static; width:auto; height:auto; margin:0; padding:0; overflow:visible; clip:auto; clip-path:none; white-space:normal; }
 }
 @media ${MOBILE_QUERY}, (pointer: coarse) {
+ .h3cx-studio a.h3ci-button { min-width:44px; min-height:44px; }
  .h3cx-studio .h3ct-bridge-mark { width:14px; height:14px; min-width:0; min-height:0; padding:0; }
  .h3cx-studio .h3ct-bridge-mark::after { content:""; position:absolute; inset:-15px; }
  .h3cx-studio .h3ct-marker { width:11px; height:11px; min-width:0; min-height:0; padding:0; }
@@ -554,7 +575,8 @@ export class Studio {
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
     document.addEventListener('keydown', (event) => {
-      if (root.hidden || this.libraryManager?.isOpen || (event.target !== document.body && event.target !== document.documentElement)) return;
+      if (root.hidden || this.libraryManager?.isOpen || document.querySelector?.('dialog.h3cr-lightbox[open]')
+        || (event.target !== document.body && event.target !== document.documentElement)) return;
       root.focus({preventScroll: true});
       this.key(event);
     }, true);
@@ -730,24 +752,35 @@ export class Studio {
     this.notice = el('div', 'h3cx-notice');
 
     const views = el('div', 'h3cx-switch');
+    const viewTrack = this.viewTrack = el('div', 'h3cx-switch-track');
+    viewTrack.setAttribute('role', 'group');
+    viewTrack.setAttribute('aria-label', 'Viewer source');
     this.fullButton = button('Full video', 'Play the whole Timeline', () => this.openFullView());
     this.exportMasterButton = button('Export master',
       'Blend continuation seams and write the final full MP4 for download', () => this.requestExportMaster());
     this.exportMasterButton.hidden = true;
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
+    viewTrack.append(this.fullButton, this.takeButton);
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
     this.takeOpen = link('h3cx-take-open', 'Open in new tab', 'Open this take in a new tab');
     this.takeOpen.target = '_blank';
     this.takeOpen.rel = 'noopener';
+    decorateIcon(this.takeOpen, 'promote', 'Open in new tab');
+    this.takeOpen.title = 'Open this take in a new tab';
     this.takeDownload = link('h3cx-take-download', 'Download', 'Download this take');
+    decorateIcon(this.takeDownload, 'download', 'Download');
+    this.takeDownload.title = 'Download this take';
     this.pinButton = button('Pin moment for…', 'Remember the paused moment of this take for a character or place',
       () => this.togglePins(), 'h3cx-pin');
+    decorateIcon(this.pinButton, 'pin', 'Pin moment for…');
+    this.pinButton.title = 'Remember the paused moment of this take for a character or place';
+    this.pinButton.setAttribute('aria-expanded', 'false');
     this.takeLinks = el('span', 'h3cx-links');
     this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(this.fullButton, this.exportMasterButton, this.takeButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
+    views.append(viewTrack, this.exportMasterButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -1501,6 +1534,7 @@ export class Studio {
     setText(this.projectActionNote, '');
     this.moving = false;
     this.pinMenu.hidden = true;
+    this.pinButton?.setAttribute?.('aria-expanded', 'false');
     this._userToggledBackend = null;
     this.inspectorTarget = {kind: 'clip', box: host.editor?.box?.()?.id ?? null};
     this._storyAiControls?.reload?.();
@@ -1794,6 +1828,7 @@ export class Studio {
       this.reopened = false;
       this.moving = false;
       this.pinMenu.hidden = true;
+      this.pinButton?.setAttribute?.('aria-expanded', 'false');
       this.pinNote.textContent = '';
       this.pinNoteBox = null;
       this._userToggledBackend = null;
@@ -2341,11 +2376,34 @@ export class Studio {
     }
   }
 
+  _borrowLinkIcon(node, iconName, fallbackLabel) {
+    if (!node || node.classList?.contains('h3ci-button')) return;
+    const label = (node.textContent || fallbackLabel).trim() || fallbackLabel;
+    const prevTitle = node.title;
+    const prevAria = node.getAttribute?.('aria-label');
+    this._decoratedLinks ??= [];
+    this._decoratedLinks.push({node, label, prevAria});
+    decorateIcon(node, iconName, label);
+    if (prevTitle) node.title = prevTitle;
+  }
+
+  _restoreLinkIcons() {
+    for (const item of (this._decoratedLinks ?? [])) {
+      item.node.classList?.remove('h3ci-button');
+      item.node.textContent = item.label;
+      if (item.prevAria != null) item.node.setAttribute?.('aria-label', item.prevAria);
+      else item.node.removeAttribute?.('aria-label');
+    }
+    this._decoratedLinks = [];
+  }
+
   borrow() {
     const regions = this.host.editor.regions();
     this.place(regions.summary, this.summarySlot);
     this.place(this.host.savedBar, this.savedSlot);
     for (const name of ['add', 'next', 'all']) if (regions[name]) this.place(regions[name], this.actionsSlot);
+    this._borrowLinkIcon(regions.open, 'promote', 'Open in new tab');
+    this._borrowLinkIcon(regions.download, 'download', 'Download');
     this.place(regions.open, this.fullLinks);
     this.place(regions.download, this.fullLinks);
     this.place(regions.panel, this.pages.box);
@@ -2389,6 +2447,7 @@ export class Studio {
       this.host.editor.setPlayhead?.(null);
     }
     this.returnStory();
+    this._restoreLinkIcons();
     this.restore(this.borrowed);
     this.borrowed = [];
     this.endLive();
@@ -3459,10 +3518,16 @@ export class Studio {
       }
     }
     if (event.key === 'Escape') {
+      if (document.querySelector?.('dialog.h3cr-lightbox[open]')) return;
       event.preventDefault();
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
-      if (!this.pinMenu?.hidden) this.pinMenu.hidden = true;
+      if (this.host?.editor?.cast?.activePopover) {
+        this.host.editor.cast.closePopover?.({restoreFocus: true});
+      } else if (!this.pinMenu?.hidden) {
+        this.pinMenu.hidden = true;
+        this.pinButton?.setAttribute?.('aria-expanded', 'false');
+      }
       else if (this.host?.editor?.card?.root?.isConnected) this.host.editor.card.hide();
       else if (this.host?.editor?.clipActions?.open) this.host.editor.clipActions.open = false;
       else if (field) {
@@ -4255,6 +4320,7 @@ export class Studio {
       && editor.cast.pinTargets(editor.selected).length > 0;
     this.pinButton.hidden = !pinnable;
     if (!pinnable || this.pinMenu.dataset.box !== box.id) this.pinMenu.hidden = true;
+    this.pinButton?.setAttribute?.('aria-expanded', String(!this.pinMenu.hidden));
     if (this.pinNoteBox !== box?.id) [this.pinNoteBox, this.pinNote.textContent] = [null, ''];
     this.pinNote.hidden = !this.pinNote.textContent;
     setText(this.soundtrackNote, view === 'full' ? soundtrackLine(soundtrackSlots(editor.state)) : '');
@@ -4493,6 +4559,7 @@ export class Studio {
     const {editor} = this.host;
     const box = editor.box();
     this.pinMenu.hidden = !this.pinMenu.hidden;
+    this.pinButton?.setAttribute?.('aria-expanded', String(!this.pinMenu.hidden));
     if (this.pinMenu.hidden) return;
     this.pinMenu.dataset.box = box.id;
     this.pinMenu.replaceChildren(...editor.cast.pinTargets(editor.selected).map(({id, name}) =>
@@ -4504,6 +4571,7 @@ export class Studio {
     const {editor} = this.host;
     const video = this.activeVideo();
     this.pinMenu.hidden = true;
+    this.pinButton?.setAttribute?.('aria-expanded', 'false');
     await editor.cast.pin(entityId, boxId, video?.currentTime ?? 0);
     [this.pinNoteBox, this.pinNote.textContent] = [boxId, editor.cast.note];
     this.refresh();

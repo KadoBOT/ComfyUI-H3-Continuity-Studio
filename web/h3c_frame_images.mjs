@@ -1,10 +1,11 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=bc57c5adc7c8';
-import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=bc57c5adc7c8';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=1f0c3991f5e9';
+import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=116a2fce07e2';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=020c6bbdc755';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=54e74013640e';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
@@ -679,27 +680,24 @@ export class FrameImages {
   }
   previewImage(file,label,opener,url) {
     this.destroy();
-    const dialog=this.previewDialog=el('dialog',null,'h3ct-image-preview');dialog.setAttribute('aria-label',`${label} preview`);
-    dialog.style.cssText='width:min(1200px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:12px;box-sizing:border-box;overflow:auto;background:#15171c;color:var(--input-text,#ddd);border:1px solid #535b6c;border-radius:8px;font:14px/1.45 system-ui,sans-serif';
-    const finish=()=>{
-      dialog.remove();
-      if(this.previewDialog===dialog) {this.previewDialog=null;(opener.isConnected?opener:this.uploadButton.disabled?this.titleEl:this.uploadButton).focus({preventScroll:true});}
-    };
-    const dismiss=()=>{dialog.close();finish();};
-    const head=el('div');head.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px';
-    const close=button('Close',dismiss);head.append(el('strong',label),close);
-    const img=el('img');img.src=url??this.host.viewUrl(file);img.alt=label;
-    img.style.cssText='display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 96px);margin:auto;object-fit:contain';
-    dialog.append(head,img);
-    dialog.addEventListener('keydown',event=>{event.stopPropagation();if(event.key==='Escape') {event.preventDefault();dismiss();}});
-    dialog.addEventListener('cancel',event=>{event.preventDefault();event.stopPropagation();dismiss();});
-    dialog.addEventListener('close',finish);
-    document.body.append(dialog);dialog.showModal();close.focus();
+    const dialog=this.previewDialog=openImageLightbox({
+      src:url??this.host.viewUrl(file),
+      title:label,
+      opener:null,
+      className:'h3ct-image-preview',
+      mount:this.root,
+      onClose:()=>{
+        if(this.previewDialog===dialog) {
+          this.previewDialog=null;
+          (opener?.isConnected?opener:this.uploadButton.disabled?this.titleEl:this.uploadButton)?.focus?.({preventScroll:true});
+        }
+      },
+    });
   }
   destroy() {
     this.endingLoad?.abort();this.endingLoad=null;
     this.sourceLoad?.abort();this.sourceLoad=null;
-    const dialog=this.previewDialog;this.previewDialog=null;dialog?.close();dialog?.remove();
+    const dialog=this.previewDialog;this.previewDialog=null;dialog?.close?.();dialog?.remove?.();
   }
   chooseUpload() {
     const blocked=this.disabledLastMessage(this.boxId,this.target,'Edit');

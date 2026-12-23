@@ -1,6 +1,6 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=2123dfc8c97d';
+import {icon} from './h3c_icons.mjs?v=020c6bbdc755';
 
 const STYLE_ID = 'h3cl-style';
 const MOBILE_QUERY = '(max-width:600px)';

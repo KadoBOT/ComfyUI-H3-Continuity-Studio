@@ -627,3 +627,182 @@ test('Camera triggers use consistent Studio ghost icon buttons, section tabs scr
   const oneMenu=findAll(oneSubj.panel.root,n=>n.getAttribute?.('role')==='listbox'&&!n.hidden)[0];
   assert.match(oneMenu.textContent,/recommends 2 subjects/i);
 });
+
+test('Shot, Dialogue, Retention, and Alignment rows use consistent header ghost trash icons in both legacy and structured modes',()=>{
+  const assertTrashIcon=(btn,expectedLabel)=>{
+    assert.ok(btn,`Missing ${expectedLabel} button`);
+    assert.equal(btn.tagName,'BUTTON');
+    assert.equal(btn.textContent,expectedLabel);
+    assert.equal(btn.getAttribute('aria-label'),expectedLabel);
+    assert.equal(btn.title,expectedLabel);
+    assert.equal(btn.classList.contains('h3ci-button'),true);
+    assert.equal(btn.classList.contains('h3pf-icon-btn'),true);
+    assert.equal(btn.classList.contains('h3pf-icon-danger'),true);
+    assert.equal(btn.childNodes[0].tagName.toLowerCase(),'svg');
+    assert.equal(btn.childNodes[1].className,'h3ci-sr');
+  };
+
+  // 1. Legacy mode: Shot card, Dialogue row, Retention row, and Existing/Alignment row
+  const legacyPrompt=[
+    'subject_definitions:',
+    '<Subject 1> is Mara.',
+    '',
+    'retention_analysis:',
+    '<Subject 1> (appears in [Shot 1]): fully_preserved - Keeps coat.',
+    '',
+    'integrated_multimodal_description:',
+    '[Shot 1] Mara enters.',
+    '<Subject 1> (S1) says: <d>[English] Hello.</d>',
+    '[Shot 2] At 00:02.000, the camera cuts to a corridor.',
+    '',
+    'alignment:',
+    'Beat aligns at 00:02.000.',
+  ].join('\n');
+  const legacy=formHarness({prompt:legacyPrompt});
+  legacy.editor.video().dialogue='manual';
+  legacy.panel.section='integrated_multimodal_description';
+  legacy.panel.render();
+
+  const shot1Row=findAll(legacy.panel.root,n=>n.tagName==='SECTION'&&n.getAttribute('aria-label')==='Shot 1')[0];
+  const shot1Head=findAll(shot1Row,n=>n.className==='h3pf-row-head')[0];
+  const delShot1=buttonNamed(shot1Head,'Delete Shot 1');
+  assertTrashIcon(delShot1,'Delete Shot 1');
+  assert.equal(findAll(shot1Row,n=>n.tagName==='BUTTON'&&n.textContent==='Delete Shot 1').length,1);
+
+  const dlgRow=findAll(shot1Row,n=>n.tagName==='FIELDSET'&&n.classList?.contains('h3pf-dlg-row'))[0];
+  const dlgHead=findAll(dlgRow,n=>n.className==='h3pf-row-head')[0];
+  const delDlg=buttonNamed(dlgHead,'Remove dialogue');
+  assertTrashIcon(delDlg,'Remove dialogue');
+  delDlg.click();
+  assert.doesNotMatch(legacy.stored().boxes[0].prompt,/Hello\./);
+
+  openTab(legacy,'Reference retention');
+  const retLabelRow=findAll(legacy.panel.root,n=>n.className==='h3pf-label-row')[0];
+  const delRet=buttonNamed(retLabelRow,'Remove entry');
+  assertTrashIcon(delRet,'Remove entry');
+  delRet.click();
+  assert.doesNotMatch(legacy.stored().boxes[0].prompt,/Keeps coat\./);
+
+  // 2. Structured prompt_spec mode: Shot card (when >=2 shots), Dialogue, Retention, and Alignment
+  const specH=formHarness({prompt:''});
+  specH.editor.video().dialogue='manual';
+  specH.editor.box().prompt_spec={
+    version:1,
+    advanced:false,
+    subject_definitions:[{target:'<Subject 1>',description:'Mara',sources:[]}],
+    retention_analysis:[{target:'<Subject 1>',shots:[1],scope:'',relationship:'fully_preserved',detail:'Keep coat'}],
+    alignment:['00:01.000 accent beat'],
+    shots:[
+      {
+        number:1,start_ms:0,transition:'cut',
+        composition:{framing_id:'',shot_size:'',framing:''},
+        subject_state:{summary:'Mara stands',gaze:'',expression:'',breathing:'',posture:'',hands:''},
+        action_chain:{initial_state:'',trigger:'',primary_action:'Turns around',additional_actions:[],displacement:'',contact_or_reaction:'',final_state:''},
+        camera_chain:{movement_id:'',variant_id:'',position:'',movement:'',direction:'',speed:'',amplitude:'',subject_followed:'',secondary_movement_id:'',secondary_variant_id:'',secondary_movement:'',secondary_direction:'',focus:'',depth_of_field:''},
+        environment_feedback:{physical_response:'',effects:[]},
+        lighting:{lighting:'',light_direction:'',colour_contrast:'',reflections:'',atmosphere:'',materials:''},
+        continuity:{continuity:'',recovery:''},
+        style:'',scene_sound:'',
+        dialogue:[{speakers:['S1'],identity:'<Subject 1>',language:'English',text:'Wait.',delivery:'',voiceover:false,singing:false,from_previous:false,to_next:false,cutoff:false}],
+      },
+      {
+        number:2,start_ms:2000,transition:'cut',
+        composition:{framing_id:'',shot_size:'',framing:''},
+        subject_state:{summary:'',gaze:'',expression:'',breathing:'',posture:'',hands:''},
+        action_chain:{initial_state:'',trigger:'',primary_action:'Door opens',additional_actions:[],displacement:'',contact_or_reaction:'',final_state:''},
+        camera_chain:{movement_id:'',variant_id:'',position:'',movement:'',direction:'',speed:'',amplitude:'',subject_followed:'',secondary_movement_id:'',secondary_variant_id:'',secondary_movement:'',secondary_direction:'',focus:'',depth_of_field:''},
+        environment_feedback:{physical_response:'',effects:[]},
+        lighting:{lighting:'',light_direction:'',colour_contrast:'',reflections:'',atmosphere:'',materials:''},
+        continuity:{continuity:'',recovery:''},
+        style:'',scene_sound:'',dialogue:[],
+      },
+    ],
+  };
+  specH.panel.section='shots';
+  specH.panel.render();
+
+  const specShot2=findAll(specH.panel.root,n=>n.tagName==='SECTION'&&n.getAttribute('aria-label')==='Shot 2')[0];
+  const specShot2Head=findAll(specShot2,n=>n.className==='h3pf-row-head')[0];
+  assertTrashIcon(buttonNamed(specShot2Head,'Delete Shot 2'),'Delete Shot 2');
+
+  const specDlg=findAll(specH.panel.root,n=>n.tagName==='FIELDSET'&&n.classList?.contains('h3pf-dlg-row'))[0];
+  const specDlgHead=findAll(specDlg,n=>n.className==='h3pf-row-head')[0];
+  assertTrashIcon(buttonNamed(specDlgHead,'Remove dialogue'),'Remove dialogue');
+  buttonNamed(specDlgHead,'Remove dialogue').click();
+  assert.equal(specH.stored().boxes[0].prompt_spec.shots[0].dialogue.length,0);
+
+  openTab(specH,'Reference retention');
+  const specRetRow=findAll(specH.panel.root,n=>n.className==='h3pf-label-row')[0];
+  assertTrashIcon(buttonNamed(specRetRow,'Remove entry'),'Remove entry');
+  buttonNamed(specRetRow,'Remove entry').click();
+  assert.equal(specH.stored().boxes[0].prompt_spec.retention_analysis.length,0);
+
+  openTab(specH,'Alignment');
+  const alignLabelRow=findAll(specH.panel.root,n=>n.className==='h3pf-label-row')[0];
+  assertTrashIcon(buttonNamed(alignLabelRow,'Remove entry'),'Remove entry');
+  buttonNamed(alignLabelRow,'Remove entry').click();
+  assert.equal(specH.stored().boxes[0].prompt_spec.alignment.length,0);
+
+  // PromptForm icon SVG specificity beats Studio's generic .h3cx-studio .h3ci-button svg (16px) rule
+  const pfCss=document.getElementById('h3pf-style')?.textContent??'';
+  assert.match(pfCss,/\.h3cx-studio\s+\.h3pf-icon-btn\.h3ci-button\s+svg\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/i);
+});
+
+test('Camera summary bar renders interactive clickable Framing, Move, Angle, Lens, and empty pills that open CameraPickerModal directly',()=>{
+  // 1. Populated legacy shot renders clickable Framing, Move, Angle, and Lens pills routing to matching modal tabs
+  const prompt=[
+    'integrated_multimodal_description:',
+    '[Shot 1] Mara crosses the bridge.',
+    'Shot size: Medium close-up',
+    'Camera position: Low angle',
+    'Camera movement: Arc Shot',
+    'Depth of field: Shallow depth of field',
+  ].join('\n');
+  const h=formHarness({prompt});
+  openTab(h,'Shots');
+  const pills=findAll(h.panel.root,n=>n.classList?.contains('h3pf-cam-pill'));
+  assert.deepEqual(pills.map(p=>p.dataset.camKind),['framing','movement','angle','lens']);
+  for(const pill of pills) {
+    assert.equal(pill.tagName,'BUTTON');
+    assert.equal(pill.type,'button');
+    assert.ok(pill.title);
+    assert.ok(pill.getAttribute('aria-label'));
+  }
+
+  // Framing pill opens CameraPickerModal on framing tab
+  pills[0].click();
+  assert.equal(h.panel.cameraPicker.isOpen(),true);
+  assert.equal(h.panel.cameraPicker.mode,'framing');
+  h.panel.cameraPicker.close();
+
+  // Move pill opens CameraPickerModal directly on movement tab
+  pills[1].click();
+  assert.equal(h.panel.cameraPicker.isOpen(),true);
+  assert.equal(h.panel.cameraPicker.mode,'movement');
+  h.panel.cameraPicker.close();
+
+  // Angle & Lens pills open framing tab
+  pills[2].click();
+  assert.equal(h.panel.cameraPicker.mode,'framing');
+  h.panel.cameraPicker.close();
+  pills[3].click();
+  assert.equal(h.panel.cameraPicker.mode,'framing');
+  h.panel.cameraPicker.close();
+
+  // 2. Empty shot renders muted clickable pill opening framing tab and respects read-only lock
+  const empty=formHarness({prompt:''});
+  openTab(empty,'Shots');
+  const muted=findAll(empty.panel.root,n=>n.classList?.contains('h3pf-cam-pill'))[0];
+  assert.equal(muted.tagName,'BUTTON');
+  assert.equal(muted.classList.contains('muted'),true);
+  assert.equal(muted.textContent,'No camera cues set');
+  muted.click();
+  assert.equal(empty.panel.cameraPicker.isOpen(),true);
+  assert.equal(empty.panel.cameraPicker.mode,'framing');
+  empty.panel.cameraPicker.close();
+
+  Object.defineProperty(empty.editor,'readOnly',{value:['locked'],configurable:true});
+  empty.panel.render();
+  const lockedPill=findAll(empty.panel.root,n=>n.classList?.contains('h3pf-cam-pill'))[0];
+  assert.equal(lockedPill.disabled,true);
+});
