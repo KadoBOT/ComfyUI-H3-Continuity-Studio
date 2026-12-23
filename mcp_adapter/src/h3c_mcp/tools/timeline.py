@@ -1734,10 +1734,16 @@ class TimelineTools(ToolGroup):
         target: Target,
         expected_revision: dict[str, StrictInt],
         selection: VideoSelection = Field(default_factory=VideoSelection),
+        server_batch: bool = False,
     ) -> dict[str, Any]:
-        """Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten, include_outdated (native kind="all"), and unfreeze_ending (native kind="boxes")."""
+        """Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten, include_outdated (native kind="all"), unfreeze_ending (native kind="boxes"), and server_batch (native kind="all" via /h3c/timeline/batch-plan)."""
+        if server_batch and (target.kind != 'native' or selection.kind != 'all'):
+            raise StudioError(
+                'server_batch=True requires target.kind="native" and selection.kind="all".',
+                code='unsupported_target_operation',
+            )
         if target.kind == 'native':
-            return self.native_jobs.prepare(target, expected_revision, selection.wire_native())
+            return self.native_jobs.prepare(target, expected_revision, selection.wire_native(), server_batch=server_batch)
         if selection.kind in ('layers', 'patches', 'flatten'):
             raise StudioError(f'Managed projects do not support {selection.kind} selection; fork to native first.',
                               code='unsupported_target_operation')
@@ -1753,7 +1759,7 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/api/v1/projects/{project_id}/jobs', 'POST /prompt'),
+        routes=('POST /h3c/api/v1/projects/{project_id}/jobs', 'POST /h3c/timeline/batches', 'POST /prompt'),
     )
     def h3_render_video(
         self,
@@ -1763,11 +1769,18 @@ class TimelineTools(ToolGroup):
         plan_sha256: str,
         selection: VideoSelection = Field(default_factory=VideoSelection),
         takes_count: int = Field(1, ge=1, le=10),
+        server_batch: bool = False,
     ) -> dict[str, Any]:
-        """Submit approved video render work under a permanent request_key. Supports layers, patches, flatten, rebuild_continuity, defer_full_video, include_outdated (native kind="all"), unfreeze_ending (native kind="boxes"), and takes_count."""
+        """Submit approved video render work under a permanent request_key. Supports layers, patches, flatten, rebuild_continuity, defer_full_video, include_outdated (native kind="all"), unfreeze_ending (native kind="boxes"), takes_count, and server_batch (native kind="all", takes_count=1 via POST /h3c/timeline/batches returning JobHandle(kind='batch'))."""
+        if server_batch and (target.kind != 'native' or selection.kind != 'all' or takes_count != 1):
+            raise StudioError(
+                'server_batch=True requires target.kind="native", selection.kind="all", and takes_count=1.',
+                code='unsupported_target_operation',
+            )
         if target.kind == 'native':
             return self.native_jobs.submit_video(
-                target, expected_revision, selection.wire_native(), plan_sha256, request_key, takes_count=takes_count,
+                target, expected_revision, selection.wire_native(), plan_sha256, request_key,
+                takes_count=takes_count, server_batch=server_batch,
             )
         if takes_count != 1:
             raise StudioError('Managed renders accept takes_count=1 only.', code='unsupported_target_operation')

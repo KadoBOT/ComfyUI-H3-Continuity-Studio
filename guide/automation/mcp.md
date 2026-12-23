@@ -136,7 +136,7 @@ python "C:\AI Tools\Continuity Studio\skills\install.py" --target "$env:USERPROF
 
 It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Detailed per-tool parameter contracts and verification evidence are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
 
-## Tool reference (64 tools)
+## Tool reference (65 tools)
 
 | Category | Tools |
 | --- | --- |
@@ -148,7 +148,7 @@ It links all eight skills (Windows junctions), preserving ordinary existing fold
 | **Takes** | `h3_takes_list`, `h3_takes_use`, `h3_takes_clear`, `h3_takes_rate`, `h3_takes_delete` |
 | **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run`, `h3_story_draft`, `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_convert`, `h3_prompt_assist` |
 | **Stills, references & scene maps** | `h3_stills_sources`, `h3_stills_pin`, `h3_stills_prepare`, `h3_stills_generate`, `h3_stills_generate_batch`, `h3_references_catalog`, `h3_references_prepare`, `h3_references_generate`, `h3_references_approve`, `h3_still_prompt_instructions`, `h3_image_description_read`, `h3_image_description_update`, `h3_scene_map_images`, `h3_scene_map_preview` |
-| **Jobs** | `h3_job_status`, `h3_cancel_job`, `h3_resume_job`, `h3_abandon_job` |
+| **Jobs** | `h3_batch_jobs`, `h3_job_status`, `h3_cancel_job`, `h3_resume_job`, `h3_abandon_job` |
 
 ## Saved editing and recovery
 
@@ -175,7 +175,7 @@ Native projects saved before execution snapshots existed remain editable. To run
 
 There is no browser synchronization or automatic merge. An older browser save may overwrite newer work where existing guards allow it. A revision conflict requires rereading and a deliberate edit. Busy sequences, managed leases and checkpoints retain their guards. Restoring a named checkpoint via `h3_checkpoints` restores takes and `current.json` in-place after automatically saving a `"Before restore"` safety checkpoint; browser Undo is session history, not a remote revision rollback.
 
-Plan before rendering (`h3_plan_video`; pass `selection={"kind": "all", "include_outdated": true}` on native targets to walk outdated clips/layers, required rebuilds, and affected bridges in canonical batch order via `POST /h3c/timeline/batch-plan`, and `unfreeze_ending: true` on native `kind="boxes"` when a continuing follower is scheduled to rebuild next). A native `h3_render_video` submit queues **one eligible box, bridge, layer, patch, or flatten unit** (or `takes_count` unique-seed runs); `h3_job_status` (read-only, with optional `wait_seconds` up to 60s and MCP progress notifications) never queues the next unit. Managed jobs continue on the server. Retain each request key, job handle, plan and adapter state directory. Default receipts live under `%LOCALAPPDATA%\h3c-mcp` on Windows, `$XDG_STATE_HOME/h3c-mcp` or `~/.local/state/h3c-mcp` elsewhere; `--state-dir` overrides it. Reuse the same directory across restarts.
+Plan before rendering (`h3_plan_video`; pass `selection={"kind": "all", "include_outdated": true}` on native targets to walk outdated clips/layers, required rebuilds, and affected bridges in canonical batch order via `POST /h3c/timeline/batch-plan`, and `unfreeze_ending: true` on native `kind="boxes"` when a continuing follower is scheduled to rebuild next). A native `h3_render_video` submit with default `server_batch=false` queues **one eligible box, bridge, layer, patch, or flatten unit** (or `takes_count` unique-seed runs); `h3_job_status` (read-only, with optional `wait_seconds` up to 60s and MCP progress notifications) never queues the next unit. Pass `server_batch=true` on native `kind="all"` with `takes_count=1` to run a persistent multi-step batch on the ComfyUI server (`POST /h3c/timeline/batches`, returning `JobHandle(kind="batch")`); monitor, pause (graceful or `immediate=true`), resume, or cancel server batches with `h3_batch_jobs` (`list`, `get`, `pause`, `resume`, `cancel`) or pass `JobHandle(kind="batch")` directly to `h3_job_status` (stops waiting on `paused`), `h3_resume_job`, and `h3_cancel_job` without a local receipt. Managed jobs continue on the server. Retain each request key, job handle, plan and adapter state directory. Default receipts live under `%LOCALAPPDATA%\h3c-mcp` on Windows, `$XDG_STATE_HOME/h3c-mcp` or `~/.local/state/h3c-mcp` elsewhere; `--state-dir` overrides it. Reuse the same directory across restarts.
 
 A lost acknowledgement stays `needs_reconciliation` until queue/history or Story request attribution proves ownership. Poll (`h3_job_status`) or reconcile (`h3_resume_job`) the retained handle; do not create another key to hide uncertainty. No receipt expiry or automatic retry submits duplicate native work. Native global cancellation is unavailable through MCP; use Studio to stop the identified prompt. Scoped Story and managed cancellation (`h3_cancel_job`) are available.
 

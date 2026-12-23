@@ -199,6 +199,19 @@
         "h3_story_templates"
       ]
     },
+    "GET /h3c/timeline/batches": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_batch_jobs"
+      ]
+    },
+    "GET /h3c/timeline/batches/{id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_batch_jobs",
+        "h3_job_status"
+      ]
+    },
     "GET /h3c/timeline/instructions": {
       "status": "internal_mcp",
       "tools": [],
@@ -547,6 +560,32 @@
         "h3_plan_video"
       ]
     },
+    "POST /h3c/timeline/batches": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_render_video"
+      ]
+    },
+    "POST /h3c/timeline/batches/{id}/cancel": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_batch_jobs",
+        "h3_cancel_job"
+      ]
+    },
+    "POST /h3c/timeline/batches/{id}/pause": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_batch_jobs"
+      ]
+    },
+    "POST /h3c/timeline/batches/{id}/resume": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_batch_jobs",
+        "h3_resume_job"
+      ]
+    },
     "POST /h3c/timeline/bible": {
       "status": "mcp_covered",
       "tools": [
@@ -840,6 +879,7 @@
         "h3_plan_video",
         "h3_render_video",
         "h3_timeline_regeneration",
+        "h3_batch_jobs",
         "h3_job_status",
         "h3_cancel_job",
         "h3_resume_job",
