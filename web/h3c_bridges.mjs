@@ -1090,6 +1090,7 @@ export class BridgePanel {
     this.renderButton.textContent = replacing ? 'Render candidate' : 'Render bridge';
     let why;
     if (editor.queuing) why = 'Wait until the run is queued.';
+    else if (editor.host?.batchActive?.()) why = 'A server batch is running. Pause it first to render this bridge.';
     else if (problem) why = problem;
     else if (!item) why = WAIT;
     else if (replacing) {

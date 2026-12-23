@@ -11,8 +11,10 @@ import {
   isBatchNotice,
   isBatchPaused,
   listBatches,
+  normalizeBatchEvent,
   pauseBatch,
   resumeBatch,
+  stopScopedRuns,
 } from '../../web/h3c_batch_client.mjs';
 import {idleWatch, watchEvent, watchForPrompt} from '../../web/h3c_render_watch.mjs';
 
@@ -363,4 +365,73 @@ test('watchForPrompt isolates running progress, previews, queue remaining, and o
   assert.equal(otherFailed.stopped, false);
 
   assert.equal(watchForPrompt(failed, null).failure, null);
+});
+
+test('normalizeBatchEvent populates id from batch_id without overwriting explicit id', () => {
+  assert.equal(normalizeBatchEvent(null), null);
+  const fromWs = normalizeBatchEvent({batch_id: 'b-ws', sequence: 'main', state: 'running'});
+  assert.equal(fromWs.id, 'b-ws');
+  assert.equal(fromWs.batch_id, 'b-ws');
+  assert.equal(fromWs.state, 'running');
+
+  const withId = normalizeBatchEvent({id: 'b-explicit', batch_id: 'b-other', state: 'paused'});
+  assert.equal(withId.id, 'b-explicit');
+});
+
+test('stopScopedRuns cancels blocking server batch or deletes/interrupts only own direct prompt IDs', async () => {
+  // 1) Active server batch -> POST /h3c/timeline/batches/{id}/cancel only.
+  const batchCalls = [];
+  const batchRes = await stopScopedRuns({
+    batch: {id: 'batch-42', state: 'running'},
+    ownPromptIds: new Set(['p-should-not-hit']),
+    fetchImpl: async (url, init = {}) => {
+      batchCalls.push({url, init});
+      return {ok: true, status: 200, text: async () => JSON.stringify({ok: true, batch: {id: 'batch-42', state: 'cancelled', error: {code: 'cancelled'}}})};
+    },
+  });
+  assert.equal(batchRes.mode, 'batch');
+  assert.equal(batchCalls.length, 1);
+  assert.equal(batchCalls[0].url, '/h3c/timeline/batches/batch-42/cancel');
+  assert.equal(batchCalls[0].init.method, 'POST');
+
+  // 2) Paused server batch -> still cancels via batch endpoint.
+  const pausedCalls = [];
+  const pausedRes = await stopScopedRuns({
+    batch: {id: 'batch-p', state: 'paused'},
+    ownPromptIds: new Set(),
+    fetchImpl: async (url, init = {}) => {
+      pausedCalls.push({url, init});
+      return {ok: true, status: 200, text: async () => JSON.stringify({ok: true, batch: {id: 'batch-p', state: 'cancelled', error: {code: 'cancelled'}}})};
+    },
+  });
+  assert.equal(pausedRes.mode, 'batch');
+  assert.equal(pausedCalls[0].url, '/h3c/timeline/batches/batch-p/cancel');
+
+  // 3) Direct own prompts -> POST /queue {delete: [...]} then POST /interrupt {prompt_id} per id.
+  const directCalls = [];
+  const directRes = await stopScopedRuns({
+    batch: null,
+    ownPromptIds: new Set(['p-1', 'p-2', '']),
+    fetchImpl: async (url, init = {}) => {
+      directCalls.push({url, method: init.method, body: JSON.parse(init.body)});
+      return {ok: true, status: 200, text: async () => '{"ok":true}'};
+    },
+  });
+  assert.equal(directRes.mode, 'direct');
+  assert.deepEqual(directRes.promptIds, ['p-1', 'p-2']);
+  assert.deepEqual(directCalls, [
+    {url: '/queue', method: 'POST', body: {delete: ['p-1', 'p-2']}},
+    {url: '/interrupt', method: 'POST', body: {prompt_id: 'p-1'}},
+    {url: '/interrupt', method: 'POST', body: {prompt_id: 'p-2'}},
+  ]);
+
+  // 4) Idle (no blocking batch, no ownPromptIds) -> zero fetch calls.
+  let idleCount = 0;
+  const idleRes = await stopScopedRuns({
+    batch: {id: 'done', state: 'succeeded'},
+    ownPromptIds: new Set(),
+    fetchImpl: async () => { idleCount += 1; },
+  });
+  assert.equal(idleRes.mode, 'idle');
+  assert.equal(idleCount, 0);
 });

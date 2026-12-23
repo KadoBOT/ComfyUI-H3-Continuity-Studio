@@ -106,6 +106,42 @@ export async function cancelBatch(fetchImpl, id) {
   return data?.batch ?? null;
 }
 
+// WebSocket h3c-batch-updated payloads carry batch_id instead of id; normalize so control endpoints always see batch.id.
+export function normalizeBatchEvent(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+  return {
+    ...detail,
+    id: detail.id ?? detail.batch_id ?? null,
+  };
+}
+
+// Scoped cancellation for one workflow/sequence. Never calls global queue clear or untargeted interrupt.
+export async function stopScopedRuns({batch = null, ownPromptIds = [], fetchImpl} = {}) {
+  const doFetch = typeof fetchImpl === 'function' ? fetchImpl : (...args) => globalThis.fetch(...args);
+  if (isBatchBlocking(batch) && typeof batch.id === 'string' && batch.id.trim()) {
+    const cancelled = await cancelBatch(doFetch, batch.id);
+    return {mode: 'batch', batch: cancelled, promptIds: []};
+  }
+  const ids = [...new Set([...(ownPromptIds ?? [])].filter((id) => typeof id === 'string' && id.trim()))];
+  if (!ids.length) {
+    return {mode: 'idle', batch: null, promptIds: []};
+  }
+  // Delete queued items first so no next own prompt starts between delete and interrupt.
+  await doFetch('/queue', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({delete: ids}),
+  });
+  for (const id of ids) {
+    await doFetch('/interrupt', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({prompt_id: id}),
+    });
+  }
+  return {mode: 'direct', batch: null, promptIds: ids};
+}
+
 const cleanLine = (text, maxLength = 240) => {
   const line = String(text ?? '').replace(/\s+/g, ' ').trim();
   return line.length > maxLength ? `${line.slice(0, maxLength - 1)}…` : line;
