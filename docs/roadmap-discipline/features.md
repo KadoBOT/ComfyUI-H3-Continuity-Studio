@@ -1,6 +1,6 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 34 (`LF1`–`VG1`, Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes) in progress on `feat/library-full-video-queue-mobile`.
+**Status:** Phase 34 (`LF1`–`VG1`, Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes) complete and verified on `feat/library-full-video-queue-mobile`.
 **Current Phase:** Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes
 
 ## Phase Ledgers
@@ -77,37 +77,41 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 302,
+  "revision": 303,
   "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
-  "active_features": ["VG1"],
-  "focus_feature": "VG1",
+  "active_features": [],
+  "focus_feature": "None",
   "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
   "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
-  "last_completed": "MB1 (Task 7) passing and review-approved at 04d38fc.",
-  "in_progress": "Dispatching Task 8 (VG1: web module version stamping, user docs sync, and full repository verification gate).",
+  "last_completed": "VG1 (Task 8) + whole-branch final review & fix wave passing and re-review clean at 2ae027b.",
+  "in_progress": "None",
   "next": {
-    "action": "Run Task 8 (VG1) and whole-branch final review in worktree feat/library-full-video-queue-mobile.",
-    "reason": "All 7 implementation features LF1-MB1 are approved; Task 8 stamps module versions, syncs user docs, and proves full repo verification."
+    "action": "Await user integration choice (merge locally to main, push/PR, or keep branch as-is).",
+    "reason": "All 8 tasks (LF1-VG1), whole-branch review, final fix wave, and full verification gates passed cleanly."
   },
   "files": [
+    "h3_continuity/studio_db.py",
+    "h3_continuity/project_store.py",
+    "h3_continuity/library_service.py",
+    "h3_continuity/store.py",
+    "h3_continuity/timeline_node.py",
+    "h3_continuity/stacks.py",
+    "web/h3c_library_manager.mjs",
+    "web/h3c_sequence_player.mjs",
     "web/h3c_studio.mjs",
-    "web/h3c_timeline_editor.mjs",
-    "web/h3c_switch_section.mjs",
-    "web/h3c_bridges.mjs",
-    "tests/web/studio_navigation.test.mjs",
-    "tests/web/bridges_line.test.mjs"
+    "web/h3c_queue_feed.mjs"
   ],
   "repository": {
     "branch": "feat/library-full-video-queue-mobile",
-    "head": "04d38fc",
+    "head": "2ae027b",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Task 7: 20/20 targeted + 550/550 tests/web/*.test.mjs OK; review approved.",
+    "last_run": "2ae027b: module_versions --check PASS, JS 851/851 PASS, Python 1366/1372 PASS (6 pre-existing test_ph3_image_lazy.py errors), MCP guardrail 5/5 PASS, mcp_adapter 115/115 PASS, mkdocs --strict PASS.",
     "status": "passed",
-    "detail": "LF1-LF3, FV1-FV2, QH1, and MB1 passing and review-approved."
+    "detail": "Phase 34 (LF1-VG1) complete, whole-branch review + final fix wave re-review approved."
   },
   "blockers": [],
   "reload": [

@@ -28,6 +28,6 @@
   - *Behavior:* Mobile "More" page aligned icons/labels with desktop round-trip; Mobile Timeline bridge diamond/marker exemption + 44×44 `::after` touch targets + scrollIntoView + narrow-screen Bridge spacing.
   - *Evidence:* Commit `04d38fc`; 20/20 targeted + 550/550 `tests/web/*.test.mjs` OK; Task 7 review Spec ✅ + Quality Approved.
 
-- [ ] **VG1** (State: `active` | Verification: `node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site`)
+- [x] **VG1** (State: `passing` | Verification: `node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site`)
   - *Behavior:* Module version stamping, user docs sync (`docs/TIMELINE-FULL-VIDEO.md`, `guide/output/full-video-and-projects.md`), whole-branch final review, and full verification gate.
-  - *Evidence:* Pending Task 8.
+  - *Evidence:* Commits `93bc36f`, `2ae027b`; whole-branch review + final fix wave re-review clean (7/7 findings addressed, 0 breakage); `module_versions --check` PASS, JS 851/851 PASS, host Python 1366/1372 PASS (6 pre-existing `PromptExecutor.success` errors in `test_ph3_image_lazy.py:112` matching baseline `79bbcd1`), MCP guardrail 5/5 PASS, `mcp_adapter` 115/115 PASS, `mkdocs build --strict` PASS.
