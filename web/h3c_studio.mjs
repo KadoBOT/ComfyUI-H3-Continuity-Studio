@@ -413,8 +413,8 @@ const CSS = `
  .h3cx-track .h3ct-audio-lane { height:56px; }
  .h3cx-track .h3ct-audio-clip { height:48px; }
  .h3cx-track .h3ct-handle, .h3cx-track .h3ct-audio-handle { width:28px; touch-action:none; }
- .h3cx-studio button, .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
- .h3cx-studio button, .h3cx-studio summary { padding:8px 10px; }
+ .h3cx-studio button:not(.h3ct-bridge-mark):not(.h3ct-marker), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
+ .h3cx-studio button:not(.h3ct-bridge-mark):not(.h3ct-marker), .h3cx-studio summary { padding:8px 10px; }
  .h3cx-studio a.h3ct-link { display:inline-flex; align-items:center; }
  .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:16px; min-width:0; max-width:100%; }
  .h3cx-studio .h3ct-field { flex-wrap:wrap; }
@@ -425,8 +425,28 @@ const CSS = `
  .h3cx-mobile-nav button { padding:10px 2px; font-size:12px; border-color:transparent; background:transparent; }
  .h3cx-mobile-nav button[aria-pressed="true"] { background:#293e60; border-color:#729cdd; }
  .h3cx-mobile-more { display:flex; flex-direction:column; gap:12px; flex:1; min-width:0; overflow:auto; padding:16px; }
- .h3cx-mobile-more > button { text-align:left; }
- .h3cx-mobile-more .h3cx-project-actions { display:flex; flex-direction:column; }
+ .h3cx-mobile-more-section { display:flex; flex-direction:column; align-items:stretch; gap:8px; min-width:0; }
+ .h3cx-mobile-more .h3cx-project-actions { display:flex; flex-direction:column; align-items:stretch; gap:8px; padding-top:12px; border-top:1px solid var(--h3b-line, #3a414d); min-width:0; }
+ .h3cx-studio .h3cx-mobile-more .h3ct-button,
+ .h3cx-studio .h3cx-mobile-more .h3ci-button:not([role=tab]):has(>.h3ci-sr),
+ .h3cx-studio .h3cx-mobile-more .h3ci-button:has(>.h3ci-caption),
+ .h3cx-studio .h3cx-mobile-more .h3cx-project-actions .h3ct-button {
+  width:100%; min-width:0; min-height:44px; padding:10px 12px !important;
+  display:flex; align-items:center; justify-content:flex-start; gap:10px; text-align:left;
+  background:var(--h3b-bg, #252a33); border:1px solid var(--h3b-line, #3a414d); border-radius:8px; color:var(--h3b-text, #dfe3ea);
+ }
+ .h3cx-studio .h3cx-mobile-more .h3ct-button:hover:not(:disabled),
+ .h3cx-studio .h3cx-mobile-more .h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) {
+  background:var(--h3b-hover, #2e343f); border-color:var(--h3b-hover-line, #4b5363); color:#e8ecf2;
+ }
+ .h3cx-studio .h3cx-mobile-more .h3ct-button svg { width:18px; height:18px; flex:0 0 18px; }
+ .h3cx-studio .h3cx-mobile-more .h3ci-sr { position:static; width:auto; height:auto; margin:0; padding:0; overflow:visible; clip:auto; clip-path:none; white-space:normal; }
+}
+@media ${MOBILE_QUERY}, (pointer: coarse) {
+ .h3cx-studio .h3ct-bridge-mark { width:14px; height:14px; min-width:0; min-height:0; padding:0; }
+ .h3cx-studio .h3ct-bridge-mark::after { content:""; position:absolute; inset:-15px; }
+ .h3cx-studio .h3ct-marker { width:11px; height:11px; min-width:0; min-height:0; padding:0; }
+ .h3cx-studio .h3ct-marker::after { content:""; position:absolute; inset:-16px; }
 }
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
   padding:6px 12px; font-size:12px; border-bottom:1px solid #2c313c; }
@@ -921,10 +941,14 @@ export class Studio {
     this.mobileMore = el('section', 'h3cx-mobile-more');
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
     this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
-    for (const page of FOCUS.filter(name => name !== 'project')) {
-      const label=page==='assets'?'References':page[0].toUpperCase()+page.slice(1);
-      this.mobileMore.append(button(label, `Open ${label}`, () => this.openFocus(page)));
+    const moreWorkspace = el('div', 'h3cx-mobile-more-section');
+    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References']]) {
+      const btn = button(label, `Open ${label}`, () => this.openFocus(page));
+      decorateIcon(btn, iconName, label, {text: true});
+      btn.title = `Open ${label}`;
+      moreWorkspace.append(btn);
     }
+    this.mobileMore.append(moreWorkspace);
     main.append(this.mobileMore);
     this.mobileNav = el('nav', 'h3cx-mobile-nav');
     this.mobileNav.setAttribute('aria-label', 'Mobile Studio views');

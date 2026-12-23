@@ -4141,6 +4141,9 @@ export class TimelineEditor {
     hostEl.dispatchEvent(new CustomEvent('h3c-show-page', { bubbles: true, detail: { page: 'box' } }));
     this.select(index);
     this.inspect({ kind: 'clip', box: box.id });
+    const scrollToBridge = () => this.bridgeDetails?.root?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scrollToBridge);
+    else scrollToBridge();
   }
 
   buildBridgeOverlayNodes(span, { trackId = null, trackIndex = null } = {}) {
