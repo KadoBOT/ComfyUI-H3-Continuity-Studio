@@ -880,3 +880,235 @@ test('SequencePlayer edge cases: remaining <= 2.5s preload gate, loop wrap, pre-
     restoreClock();
   }
 });
+
+// Helper: make a fake <video> behave like Chromium before loadedmetadata
+// (changing src resets readyState=0 & currentTime=0; setting currentTime while readyState===0 is ignored).
+function makeChromiumStrictVideo(video) {
+  let internalTime = video.currentTime || 0;
+  Object.defineProperty(video, 'currentTime', {
+    configurable: true,
+    get() { return internalTime; },
+    set(val) {
+      if ((this.readyState ?? 0) === 0) return;
+      internalTime = val;
+    },
+  });
+  Object.defineProperty(video, 'src', {
+    configurable: true,
+    get() { return this.getAttribute('src') ?? ''; },
+    set(val) {
+      this.setAttribute('src', val);
+      this.srcHistory.push(val);
+      this.readyState = 0;
+      internalTime = 0;
+    },
+  });
+}
+
+test('Fix #1: _swapToStandby preserves pre-metadata seek when standby has readyState === 0', () => {
+  useFakeClock(8000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},                                // 0..2s
+        {id: 'b', frames: 72, exact: true, trim_in: 24, trim_out: 72},     // source 1..3s, output 2..4s
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 72})],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    makeChromiumStrictVideo(v0);
+    makeChromiumStrictVideo(v1);
+
+    // Clip 1 becomes ready -> standby v1 starts preloading b.mp4 with readyState === 0.
+    v0.readyState = 4;
+    v0.fire('loadeddata');
+    assert.equal(v1.getAttribute('src'), '/view/b.mp4');
+    assert.equal(v1.readyState, 0);
+    assert.equal(v1.currentTime, 0);
+
+    // Advance Clip 1 to its end -> swaps to v1 BEFORE loadedmetadata has fired on v1.
+    player.play();
+    v0.currentTime = 1.99;
+    stepRaf(16);
+    assert.equal(v1.classList.contains('h3csp-active'), true);
+    assert.equal(v1.currentTime, 0, 'strict Chromium ignores currentTime before loadedmetadata');
+
+    // Now loadedmetadata fires on v1 -> must seek to seg.sourceStartSec (1.0), NOT stay at 0.0!
+    v1.readyState = 1;
+    v1.fire('loadedmetadata');
+    assert.ok(Math.abs(v1.currentTime - 1.0) < 1e-6, `expected 1.0 after loadedmetadata, got ${v1.currentTime}`);
+
+    // Also verify seeking directly into middle of a preloaded-but-readyState-0 standby slot (t=2.5 -> source 1.5).
+    player.seek(0.5);
+    const curActive = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-active'));
+    const curStandby = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-standby'));
+    curActive.readyState = 4;
+    curActive.fire('loadeddata');
+    assert.equal(curStandby.getAttribute('src'), '/view/b.mp4');
+    assert.equal(curStandby.readyState, 0);
+    player.seek(2.5); // swaps to curStandby at localOffset=0.5 -> targetSourceSec=1.5 while readyState===0
+    assert.equal(curStandby.classList.contains('h3csp-active'), true);
+    curStandby.readyState = 1;
+    curStandby.fire('loadedmetadata');
+    assert.ok(Math.abs(curStandby.currentTime - 1.5) < 1e-6, `expected 1.5 after loadedmetadata, got ${curStandby.currentTime}`);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('Fix #2: _tick holds _outputTime and skips atSegEnd while active video awaits loadedmetadata', () => {
+  useFakeClock(9000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+      ],
+      audio_clips: [
+        {slot: 'audio1', start: 0, source_start: 0, duration: 4, in_full_video: true, file: {filename: 'ost.wav', subfolder: '', type: 'input'}},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 48})],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const updates = [];
+    const player = new SequencePlayer(pl, {onTimeUpdate: (t) => updates.push(t)});
+    const [v0, v1] = player.root.querySelectorAll('video');
+    const [audioEl] = player.root.querySelectorAll('audio');
+    makeChromiumStrictVideo(v0);
+    makeChromiumStrictVideo(v1);
+
+    // Cross-clip seek directly to t=3.0 (1.0s into Clip 2, targetSourceSec=1.0) on strict Chromium video (readyState=0).
+    player.seek(3.0);
+    player.play();
+    const active = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-active'));
+    assert.equal(active.getAttribute('src'), '/view/b.mp4');
+    assert.equal(active.readyState, 0);
+    assert.equal(active.currentTime, 0);
+    assert.ok(Math.abs(audioEl.currentTime - 3.0) < 1e-6);
+
+    // First: normal async load (ended === false, readyState === 0, currentTime === 0) must hold _outputTime at 3.0.
+    updates.length = 0;
+    stepRaf(120);
+    assert.equal(player.paused, false);
+    assert.ok(Math.abs(player.currentTime - 3.0) < 1e-6, `expected held outputTime 3.0, got ${player.currentTime}`);
+    assert.ok(Math.abs(audioEl.currentTime - 3.0) < 1e-6, `audio must not jump backwards, got ${audioEl.currentTime}`);
+    assert.equal(updates.some((t) => t < 2.5), false, 'must not emit bogus backwards onTimeUpdate');
+
+    // Second: stale ended flag while readyState is still 0 must NOT prematurely trigger atSegEnd.
+    active.ended = true;
+    stepRaf(120);
+    assert.equal(player.paused, false, 'must not end/advance while awaiting loadedmetadata');
+    assert.ok(Math.abs(player.currentTime - 3.0) < 1e-6, `expected held outputTime 3.0, got ${player.currentTime}`);
+
+    // Once metadata loads, pending seek applies and normal rAF playback resumes smoothly.
+    active.ended = false;
+    active.readyState = 1;
+    active.fire('loadedmetadata');
+    assert.ok(Math.abs(active.currentTime - 1.0) < 1e-6);
+    active.currentTime = 1.25;
+    stepRaf(16);
+    assert.ok(Math.abs(player.currentTime - 3.25) < 1e-6);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('Fix #3: onEnded between rAF ticks respects playRegion ending at a clip boundary without overshooting', () => {
+  useFakeClock(10000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 48})],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    v0.readyState = 4;
+    v0.fire('loadeddata');
+
+    // Non-looping region ending exactly at Clip 1 boundary (2.0s).
+    player.playRegion({start: 0.5, end: 2.0, loop: false});
+    v0.currentTime = 1.9;
+    stepRaf(16); // _outputTime is 1.9 (< 2.0 - 0.025)
+    assert.ok(Math.abs(player.currentTime - 1.9) < 1e-6);
+
+    // Active video fires 'ended' between rAF ticks -> must stop at 2.0 on Clip 1, NOT advance to Clip 2!
+    v0.fire('ended');
+    assert.equal(player.paused, true, 'non-looping region ending at clip boundary must pause');
+    assert.ok(Math.abs(player.currentTime - 2.0) < 1e-6, `expected 2.0, got ${player.currentTime}`);
+    assert.equal(v0.classList.contains('h3csp-active'), true, 'must not overshoot into Clip 2');
+    assert.equal(v1.paused, true);
+
+    // Looping region ending exactly at Clip 1 boundary (2.0s).
+    player.playRegion({start: 0.5, end: 2.0, loop: true});
+    v0.currentTime = 1.9;
+    stepRaf(16);
+    v0.fire('ended');
+    assert.equal(player.paused, false, 'looping region ending at clip boundary must keep playing');
+    assert.ok(Math.abs(player.currentTime - 0.5) < 1e-6, `expected loop back to 0.5, got ${player.currentTime}`);
+    assert.equal(v0.classList.contains('h3csp-active'), true, 'must stay in Clip 1 instead of overshooting to Clip 2');
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('Fix #4: buildSequencePlaylist treats status="missing" imported clips as unplayable and stops contiguous prefix', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, imported: true},
+      {id: 'c', frames: 48, exact: true},
+    ],
+  };
+  const statusWithMissingSecond = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      makeStatusBox('b', 'deleted_import.mp4', {frames: 48, status: 'missing'}),
+      makeStatusBox('c', 'c.mp4', {frames: 48}),
+    ],
+  };
+  const pl = buildSequencePlaylist(state, statusWithMissingSecond, viewUrl);
+  assert.equal(pl.mode, 'so_far');
+  assert.equal(pl.renderedBoxes, 1);
+  assert.equal(pl.totalBoxes, 3);
+  assert.deepEqual(pl.segments.map((s) => s.id), ['box:a']);
+
+  // Missing first clip (even with stack & video descriptors present) yields mode='none'.
+  const statusWithMissingFirst = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'deleted_first.mp4', {frames: 48, stackFilename: 'stack_a.mp4', status: 'missing'}),
+      makeStatusBox('b', 'b.mp4', {frames: 48}),
+      makeStatusBox('c', 'c.mp4', {frames: 48}),
+    ],
+  };
+  const plNone = buildSequencePlaylist(state, statusWithMissingFirst, viewUrl);
+  assert.equal(plNone.mode, 'none');
+  assert.equal(plNone.renderedBoxes, 0);
+  assert.equal(plNone.segments.length, 0);
+});

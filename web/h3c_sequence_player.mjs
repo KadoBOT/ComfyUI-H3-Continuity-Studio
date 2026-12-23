@@ -127,6 +127,7 @@ function emptyPlaylist(totalBoxes = 0) {
 
 function extractBoxFile(entry) {
   if (!entry || typeof entry !== 'object') return null;
+  if (entry.status === 'missing') return null;
   const stackFile = entry.stack?.file ?? (entry.stack?.filename ? entry.stack : null);
   if (stackFile) return {file: stackFile, stacked: true};
   const videoFile = entry.video?.file ?? (entry.video?.filename ? entry.video : null);
@@ -841,7 +842,12 @@ export class SequencePlayer {
     };
     const onEnded = () => {
       if (video === this._activeSlot() && this._playing && !this._destroyed) {
+        const seg = this.playlist?.segments?.[this._activeIndex];
+        if (seg && seg.kind !== 'gap') {
+          this._outputTime = seg.outputEndSec;
+        }
         this._advanceSegment();
+        if (this._playing) this._startTick();
       }
     };
     video.addEventListener('loadedmetadata', onLoadedMetadata);
@@ -1084,8 +1090,8 @@ export class SequencePlayer {
     const sameUrl = active.getAttribute('src') === seg.url;
     active.preload = 'auto';
     if (!sameUrl) {
-      this._pendingActiveSeek = targetSourceSec;
       setMediaSrc(active, seg.url);
+      this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
       safeSetCurrentTime(active, targetSourceSec);
     } else {
       this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
@@ -1104,12 +1110,12 @@ export class SequencePlayer {
     this._activeSlotIdx = 1 - this._activeSlotIdx;
     this._activeIndex = idx;
     this._standbyMeta = null;
-    this._pendingActiveSeek = null;
     this._gapOverlay.hidden = true;
     this._applySlotClasses();
 
     const newActive = this._activeSlot();
     const targetSourceSec = seg.sourceStartSec + localOffsetSec;
+    this._pendingActiveSeek = (newActive.readyState ?? 0) === 0 ? targetSourceSec : null;
     if (Math.abs((Number(newActive.currentTime) || 0) - targetSourceSec) > 0.03) {
       safeSetCurrentTime(newActive, targetSourceSec);
     }
@@ -1255,8 +1261,22 @@ export class SequencePlayer {
       const elapsed = Math.max(0, (performance.now() - this._gapAnchorPerfMs) / 1000) * this._playbackRate;
       this._outputTime = Math.min(seg.outputEndSec, this._gapAnchorTime + elapsed);
     } else {
+      const pendingSeek = this._pendingActiveSeek;
+      const curSource = Number(active.currentTime) || 0;
+      const awaitingMetadata = pendingSeek != null
+        && (active.readyState ?? 0) === 0
+        && (
+          curSource < pendingSeek - 0.03
+          || (pendingSeek === 0 && Boolean(active.ended) && curSource < seg.sourceEndSec - SEGMENT_END_EPSILON_SEC)
+        );
+      if (awaitingMetadata) {
+        this._maybePreloadStandby();
+        this._syncControls();
+        if (this._playing) this._startTick();
+        return;
+      }
       const segDur = Math.max(0, seg.sourceEndSec - seg.sourceStartSec);
-      const rawLocal = (Number(active.currentTime) || 0) - seg.sourceStartSec;
+      const rawLocal = curSource - seg.sourceStartSec;
       const clampedLocal = clamp(rawLocal, 0, segDur);
       this._outputTime = seg.outputStartSec + clampedLocal;
     }
