@@ -467,3 +467,44 @@ test('Studio.refresh toggles h3cx-progress-warn when host.feedNote is active', (
   Studio.prototype.refresh.call(fakeStudio);
   assert.equal(progressEl.classList.contains('h3cx-progress-warn'), false);
 });
+
+test('post receives the 0-based step index and ahead: 1 never posts step 2 after step 1 fails', async () => {
+  const handlers = new Map();
+  const calls = [];
+  const ends = [];
+  const feed = new QueueFeed({
+    total: 3,
+    ahead: 1,
+    retryDelays: [],
+    post: async (index) => {
+      calls.push(index);
+      return `step-${index}`;
+    },
+    cancel: async () => {},
+    lookup: async () => 'queued',
+    listen: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); },
+    onEnd: (outcome) => ends.push(outcome),
+  });
+  const send = (type, detail) => handlers.get(type)?.({detail});
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  await feed.start();
+  assert.deepEqual(calls, [0]);
+
+  send('execution_success', {prompt_id: 'step-0'});
+  await settle();
+  assert.deepEqual(calls, [0, 1]);
+
+  send('execution_error', {
+    prompt_id: 'step-1',
+    node_id: '42',
+    node_type: 'H3TimelineNode',
+    exception_message: 'Boom',
+  });
+  await settle();
+  assert.deepEqual(calls, [0, 1], 'step 2 must never be posted after step 1 fails');
+  assert.equal(ends.length, 1);
+  assert.equal(ends[0].reason, 'failed');
+  assert.equal(ends[0].succeeded, 1);
+  assert.equal(ends[0].left, 2);
+});

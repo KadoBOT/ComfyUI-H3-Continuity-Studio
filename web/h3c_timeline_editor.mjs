@@ -73,6 +73,7 @@ export function buildRunRequest({
   flatten = null,
   seedOverride = null,
   deferFullVideo = false,
+  unfreezeEnding = false,
 } = {}) {
   const request = {};
   if (flatten != null) request.render_flatten = flatten;
@@ -83,6 +84,7 @@ export function buildRunRequest({
   if (receipt) request.rebuild_continuity = receipt;
   if (seedOverride != null) request.render_seed = seedOverride;
   if (deferFullVideo) request.defer_full_video = true;
+  if (unfreezeEnding) request.unfreeze_ending = true;
   return request;
 }
 
