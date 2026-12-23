@@ -77,40 +77,37 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 301,
+  "revision": 302,
   "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
-  "active_features": ["MB1"],
-  "focus_feature": "MB1",
+  "active_features": ["VG1"],
+  "focus_feature": "VG1",
   "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
   "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
-  "last_completed": "QH1 (Task 6) passing and review-approved at 9b9e9b9.",
-  "in_progress": "Dispatching Task 7 (MB1: Mobile More page icon/label alignment and Mobile Timeline bridge fixes).",
+  "last_completed": "MB1 (Task 7) passing and review-approved at 04d38fc.",
+  "in_progress": "Dispatching Task 8 (VG1: web module version stamping, user docs sync, and full repository verification gate).",
   "next": {
-    "action": "Implement and review Task 7 (MB1) in worktree feat/library-full-video-queue-mobile.",
-    "reason": "Fixes the remaining two user-reported mobile UI regressions before Task 8 module stamping, docs sync, and full verification."
+    "action": "Run Task 8 (VG1) and whole-branch final review in worktree feat/library-full-video-queue-mobile.",
+    "reason": "All 7 implementation features LF1-MB1 are approved; Task 8 stamps module versions, syncs user docs, and proves full repo verification."
   },
   "files": [
-    "web/h3c_queue_feed.mjs",
-    "web/h3c_timeline.js",
-    "web/h3c_render_watch.mjs",
     "web/h3c_studio.mjs",
-    "h3_continuity/store.py",
-    "h3_continuity/timeline_node.py",
-    "h3_continuity/nodes.py",
-    "h3_continuity/media.py",
-    "h3_continuity/track_output.py"
+    "web/h3c_timeline_editor.mjs",
+    "web/h3c_switch_section.mjs",
+    "web/h3c_bridges.mjs",
+    "tests/web/studio_navigation.test.mjs",
+    "tests/web/bridges_line.test.mjs"
   ],
   "repository": {
     "branch": "feat/library-full-video-queue-mobile",
-    "head": "9b9e9b9",
+    "head": "04d38fc",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Task 6: 63/63 JS, 73/73 Python, 5/5 MCP guardrails OK; review approved.",
+    "last_run": "Task 7: 20/20 targeted + 550/550 tests/web/*.test.mjs OK; review approved.",
     "status": "passed",
-    "detail": "LF1-LF3, FV1-FV2, and QH1 passing and review-approved."
+    "detail": "LF1-LF3, FV1-FV2, QH1, and MB1 passing and review-approved."
   },
   "blockers": [],
   "reload": [

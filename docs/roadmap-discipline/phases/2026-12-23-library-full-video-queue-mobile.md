@@ -24,10 +24,10 @@
   - *Behavior:* Sequential `/queue`→`/history` `lookupRunState()`, single-flight `reconcile()`, 2-strike `'gone'`, transient `post()` retry, always-visible `feedNote`, `stacks.substitute` off `sequence_lock`, atomic `store._dump_manifest()` retry, bounded encoder threads.
   - *Evidence:* Commit `9b9e9b9`; 63/63 JS + 73/73 Python + 5/5 MCP guardrail OK; Task 6 review Spec ✅ + Quality Approved.
 
-- [ ] **MB1** (State: `active` | Verification: `node --test tests/web/studio_navigation.test.mjs tests/web/bridges_line.test.mjs`)
+- [x] **MB1** (State: `passing` | Verification: `node --test tests/web/studio_navigation.test.mjs tests/web/bridges_line.test.mjs`)
   - *Behavior:* Mobile "More" page aligned icons/labels with desktop round-trip; Mobile Timeline bridge diamond/marker exemption + 44×44 `::after` touch targets + scrollIntoView + narrow-screen Bridge spacing.
-  - *Evidence:* Pending Task 7.
+  - *Evidence:* Commit `04d38fc`; 20/20 targeted + 550/550 `tests/web/*.test.mjs` OK; Task 7 review Spec ✅ + Quality Approved.
 
-- [ ] **VG1** (State: `not_started` | Verification: `node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site`)
+- [ ] **VG1** (State: `active` | Verification: `node tools/module_versions.mjs --check && node tests/run.mjs && python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && uv run --with-requirements requirements-docs.txt python -m mkdocs build --strict --site-dir .tmp/site`)
   - *Behavior:* Module version stamping, user docs sync (`docs/TIMELINE-FULL-VIDEO.md`, `guide/output/full-video-and-projects.md`), whole-branch final review, and full verification gate.
   - *Evidence:* Pending Task 8.
