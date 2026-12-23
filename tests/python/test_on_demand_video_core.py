@@ -4,18 +4,20 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import av
 import torch
 
 from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import media, nodes, store, timeline_node  # noqa: E402
+from h3_continuity import media, nodes, stacks, store, timeline_node  # noqa: E402
 from tests.python.helpers import box, document  # noqa: E402
 from tests.python.test_seam_transitions import moving_bar_frames  # noqa: E402
 
@@ -347,6 +349,99 @@ class OnDemandVideoCoreTest(unittest.TestCase):
             plain_st = timeline_node.request_status(plain_body, materialize=False, include_cached_videos=False)
         self.assertTrue(plain_st["ok"], plain_st)
         self.assertNotIn("soundtrack_files", plain_st)
+
+    def test_dump_manifest_uses_unique_tmp_and_retries_windows_permission_error(self):
+        real_replace = os.replace
+        seen_srcs = []
+        attempts = {"n": 0}
+
+        def flaky_replace(src, dst):
+            seen_srcs.append(os.path.basename(src))
+            attempts["n"] += 1
+            if attempts["n"] <= 2:
+                raise PermissionError("manifest locked by reader")
+            return real_replace(src, dst)
+
+        manifest = {"version": 1, "name": "seq", "segments": [], "takes": []}
+        with mock.patch("h3_continuity.store.os.replace", side_effect=flaky_replace), \
+                mock.patch("h3_continuity.store.time.sleep", lambda _s: None):
+            store.write_manifest(self.folder, manifest)
+
+        self.assertEqual(attempts["n"], 3)
+        self.assertTrue(
+            seen_srcs[0].startswith(".manifest_") and seen_srcs[0].endswith(".tmp"),
+            f"expected unique .manifest_*.tmp filename, got {seen_srcs[0]!r}",
+        )
+        leftover_tmp = [name for name in os.listdir(self.folder) if name.endswith(".tmp")]
+        self.assertEqual(leftover_tmp, [], f"unexpected leftover temp files: {leftover_tmp}")
+        self.assertEqual(store.load_manifest(self.folder), manifest)
+
+        # Permanent failure cleans up its temp file in finally.
+        with mock.patch("h3_continuity.store.os.replace", side_effect=PermissionError("always locked")), \
+                mock.patch("h3_continuity.store.time.sleep", lambda _s: None):
+            with self.assertRaises(PermissionError):
+                store.write_manifest(self.folder, manifest)
+        leftover_after_err = [name for name in os.listdir(self.folder) if name.endswith(".tmp")]
+        self.assertEqual(leftover_after_err, [], f"temp file leaked on error: {leftover_after_err}")
+
+    def test_export_encoder_threads_bounded(self):
+        self.assertTrue(hasattr(media, "_export_encoder_threads"), "media._export_encoder_threads must exist")
+        threads = media._export_encoder_threads()
+        self.assertGreaterEqual(threads, 1)
+        self.assertLessEqual(threads, 4)
+
+        for cpu_count, expected in [(None, 2), (1, 1), (2, 1), (4, 2), (8, 4), (32, 4)]:
+            with mock.patch("h3_continuity.media.os.cpu_count", return_value=cpu_count):
+                self.assertEqual(media._export_encoder_threads(), expected)
+
+        out_h264 = os.path.join(self.folder, "threads_h264.mp4")
+        with av.open(out_h264, mode="w") as container:
+            stream = media._add_video_stream(container, 24, 32, 32, 16, codec="H.264", threads=2)
+            self.assertEqual(stream.options.get("threads"), "2")
+
+        out_hevc = os.path.join(self.folder, "threads_hevc.mp4")
+        with av.open(out_hevc, mode="w") as container:
+            stream = media._add_video_stream(container, 24, 32, 32, 16, codec="HEVC", threads=3)
+            self.assertEqual(stream.options.get("threads"), "3")
+            self.assertIn("pools=3", stream.options.get("x265-params", ""))
+
+    def test_request_video_build_does_not_call_stacks_make_under_sequence_lock(self):
+        _write_continuing_pair(self.folder, with_overlap=False, context=0)
+        seq_name = os.path.basename(self.folder)
+        doc = document([
+            {**box("a", 22, cut=True), "trim_in": 4, "trim_out": 18},
+            box("b", 22, cut=True),
+        ])
+        body = {
+            "name": seq_name,
+            "timeline": json.dumps(doc),
+            "settings": {"width": 32, "height": 32, "context_frames": 0, "carry_audio": True, "audio_context_frames": 0},
+            "quality": "draft",
+        }
+        orig_sub = stacks.substitute
+        calls = []
+
+        def spy_substitute(*args, **kwargs):
+            make = kwargs.get("make", args[6] if len(args) > 6 else True)
+            lock = nodes.sequence_lock(self.folder)
+            lock_held = (getattr(lock, "_writer", None) == threading.get_ident())
+            calls.append((bool(make), bool(lock_held)))
+            return orig_sub(*args, **kwargs)
+
+        with mock.patch("h3_continuity.nodes.sequences_root", return_value=os.path.dirname(self.folder)), \
+                mock.patch.object(stacks, "substitute", side_effect=spy_substitute):
+            res = timeline_node.request_video_build(body)
+            nodes.wait_full_video(self.folder, 30)
+
+        self.assertTrue(res["ok"], res)
+        make_under_lock = [c for c in calls if c == (True, True)]
+        self.assertEqual(
+            make_under_lock,
+            [],
+            f"stacks.substitute(make=True) must never be called under sequence_lock; observed calls: {calls}",
+        )
+        self.assertIn((False, True), calls, f"expected make=False validation under sequence_lock; calls: {calls}")
+        self.assertIn((True, False), calls, f"expected make=True build outside sequence_lock; calls: {calls}")
 
 
 if __name__ == "__main__":

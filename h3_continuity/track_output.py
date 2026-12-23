@@ -374,7 +374,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     blend_seams = (quality != 'draft')
     try:
         with av.open(temporary, mode='w') as container:
-            video = media._add_video_stream(container, out_rate, width, height, crf, 'sRGB', 'H.264', preset=preset)
+            video = media._add_video_stream(container, out_rate, width, height, crf, 'sRGB', 'H.264', preset=preset,
+                                            threads=media._export_encoder_threads())
             audio = media._add_audio_stream(container, *sound) if sound is not None else None
             pending_frames = pending_row = decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0

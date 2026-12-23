@@ -315,6 +315,7 @@ const CSS = `
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
 .h3cx-progress { white-space:normal; }
+.h3cx-progress-warn { color: #f0b86c; font-weight: 500; }
 .h3cx-title { margin:0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
 .h3cx-library { min-width:0; min-height:0; overflow:auto; padding:12px; border-right:1px solid #2c313c; background:#1a1c22; }
 .h3cx-library-nav { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
@@ -2277,6 +2278,7 @@ export class Studio {
     this.syncSaveStatus();
     this.refreshProjectTrigger();
     setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
+    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote ?? host.feedMessage));
     this.stopButton.hidden = host.editor.host.projectAttached === true || !(watch.running && !watch.turn);
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();

@@ -11,7 +11,7 @@ import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
-import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
+import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
 import { studio } from './h3c_studio.mjs?v=52bc4696874f';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=96a665c7f19b';
 import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=81abbc710cbd';
@@ -1927,6 +1927,8 @@ export class TimelineHost {
   // Whether a Render is still posting runs to ComfyUI a few at a time.
   feeding() { return !!this.feed; }
 
+  get feedNote() { return this.feedMessage ?? null; }
+
   // What Render shows beside the buttons: ComfyUI's progress, and how a Render that queues runs a few at a time stands.
   progress() {
     return progressText(watch, this.runningBox(), (id) => this.titleOf(id),
@@ -2810,17 +2812,13 @@ export class TimelineHost {
     const promptId=crypto.randomUUID();
     const queued=await this.stillRequest('/prompt',{prompt_id:promptId,prompt:prompt.output,
       partial_execution_targets:outputs,extra_data:{extra_pnginfo:{workflow:prompt.workflow}}});
-    if(queued.error) throw new Error(queued.error.message??String(queued.error));
+    if(queued.error) throw Object.assign(new Error(queued.error.message??String(queued.error)), {status: 400});
     return queued.prompt_id??promptId;
   }
 
   // Where ComfyUI has a run: still in its queue, or finished in its history.
   async runState(id) {
-    const queue = await (await api.fetchApi('/queue')).json();
-    if ([...(queue.queue_running ?? []), ...(queue.queue_pending ?? [])].some(row => row[1] === id)) return 'queued';
-    const item = (await (await api.fetchApi(`/history/${id}`)).json())[id];
-    if (!item) return 'gone';
-    return item.status?.status_str === 'success' ? 'success' : 'error';
+    return lookupRunState(id, (...args) => api.fetchApi(...args));
   }
 
   settingChanged(name) {

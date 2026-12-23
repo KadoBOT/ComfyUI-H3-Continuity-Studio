@@ -76,9 +76,35 @@ def write_manifest(folder, manifest):
 
 def _dump_manifest(folder, manifest):
     path = os.path.join(folder, MANIFEST)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
-    os.replace(path + ".tmp", path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=".manifest_", suffix=".tmp")
+    try:
+        f = os.fdopen(fd, "w", encoding="utf-8")
+        fd = None
+        with f:
+            json.dump(manifest, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(6):
+            try:
+                os.replace(tmp_path, path)
+                tmp_path = None
+                break
+            except (PermissionError, OSError):
+                if attempt >= 5:
+                    raise
+                time.sleep(0.015 * (2 ** attempt))
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 def manifest_fingerprint(folder):

@@ -1875,20 +1875,20 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
     if preset is None:
         preset = "medium" if kind == "full" else "veryfast"
     effective_loop_trim = bool(loop_trim) and kind in ("full", "draft")
+    from .timeline_api.service import authorize_sequence
+    authorize_sequence(name, managed_owner, "full_video")
+    if restack is not None:
+        manifest = restack(folder, manifest, crf)
+    if manifest.get('_track_timeline') is not None:
+        from . import track_output
+        mode = 'full' if kind in ('full', 'draft') else 'so_far'
+        quality = 'master' if kind == 'full' else 'draft'
+        record, building, note = track_output.ensure(
+            folder, name, manifest['_track_timeline'], manifest, crf, mode, quality=quality,
+            active_bridges={e['box'] for e in spliced} if spliced is not None else None,
+        )
+        return BUILDING if building else (f"Full video: {record['file']}" if record else note)
     with sequence_lock(folder):
-        from .timeline_api.service import authorize_sequence
-        authorize_sequence(name, managed_owner, "full_video")
-        if restack is not None:
-            manifest = restack(folder, manifest, crf)
-        if manifest.get('_track_timeline') is not None:
-            from . import track_output
-            mode = 'full' if kind in ('full', 'draft') else 'so_far'
-            quality = 'master' if kind == 'full' else 'draft'
-            record, building, note = track_output.ensure(
-                folder, name, manifest['_track_timeline'], manifest, crf, mode, quality=quality,
-                active_bridges={e['box'] for e in spliced} if spliced is not None else None,
-            )
-            return BUILDING if building else (f"Full video: {record['file']}" if record else note)
         if kind == "draft":
             try:
                 sources = audio_tracks.soundtrack_sources(soundtrack)

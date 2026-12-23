@@ -2314,6 +2314,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
                                     known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
     try:
+        # Hold sequence_lock ONLY for loading/aligning manifest and eligibility validation (make=False).
         with continuity.sequence_lock(folder):
             _check_cancelled(cancelled)
             manifest = store.load_manifest(folder)
@@ -2344,7 +2345,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
             if parsed.layers or has_edits:
                 restack = stacks.restacker(parsed, count, partial=True)
-                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=True)
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=False)
             complete = bool(count) and len(done | kept) == count and not missing and next_index is None
             track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
@@ -2358,25 +2359,30 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                 if waiting:
                     return {"ok": False, "error": " ".join(waiting)}
 
-            sync_error = ""
-            if track_mode:
-                active_bridge_ids = {e['box'] for e in spliced}
-                mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
-                build_q = quality if mode == 'full' else 'draft'
-                if mode == 'full' and build_q == 'draft':
-                    m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master',
-                                                      active_bridges=active_bridge_ids)
-                    if m_rec is None:
-                        rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft',
-                                                             active_bridges=active_bridge_ids)
-                        if rec is None and not bld and note:
-                            sync_error = note
-                else:
-                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q,
+        # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
+        _check_cancelled(cancelled)
+        sync_error = ""
+        if track_mode:
+            active_bridge_ids = {e['box'] for e in spliced}
+            mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
+            build_q = quality if mode == 'full' else 'draft'
+            if mode == 'full' and build_q == 'draft':
+                m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master',
+                                                  active_bridges=active_bridge_ids)
+                if m_rec is None:
+                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft',
                                                          active_bridges=active_bridge_ids)
                     if rec is None and not bld and note:
                         sync_error = note
-            elif complete and not waiting:
+            else:
+                rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q,
+                                                     active_bridges=active_bridge_ids)
+                if rec is None and not bld and note:
+                    sync_error = note
+        else:
+            if parsed.layers or has_edits:
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=True)
+            if complete and not waiting:
                 joined = {**view, "segments": store.placed(view, count)}
                 sources = audio_tracks.soundtrack_sources(soundtrack)
                 loop_trim = rules.is_loop_trim_active(parsed)
@@ -2404,10 +2410,18 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                 if sf_rec is None and not sf_bld and sf_note:
                     sync_error = sf_note
 
-            if sync_error:
-                return {"ok": False, "error": sync_error}
-            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
-                             managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
+        if sync_error:
+            return {"ok": False, "error": sync_error}
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            latest_manifest = store.load_manifest(folder)
+            store.align(latest_manifest, [box.id for box in parsed.boxes])
+            latest_entries = {entry["index"]: entry for entry in latest_manifest["segments"]}
+            latest_stale = {}
+            latest_done, latest_reasons = status_test(parsed, folder, latest_entries, known, context,
+                                                      stale_cache=latest_stale, manifest=latest_manifest)
+            status = _status(name, folder, parsed, latest_manifest, latest_done, latest_reasons, materialize=False,
+                             managed_owner=managed_owner, known=bridge_known, stale_cache=latest_stale,
                              cancelled=cancelled, _lock_held=True, materialize_video=False,
                              include_cached_videos=True, pin_target_audio=pin_audio)
         return _finish_status_timed_text(status, parsed, context)
