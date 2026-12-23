@@ -483,7 +483,10 @@ async def timeline_batches_create(request):
         )
     try:
         headers = getattr(request, "headers", None) or {}
-        request_key = body.get("request_key") or headers.get("Idempotency-Key")
+        request_key = (
+            studio_batches._normalize_request_key(body.get("request_key"))
+            or studio_batches._normalize_request_key(headers.get("Idempotency-Key"))
+        )
         summary, created = await _batch_runner().create_batch(body, request_key=request_key)
         return web.json_response({"ok": True, "batch": summary}, status=201 if created else 200)
     except studio_batches.BatchError as error:

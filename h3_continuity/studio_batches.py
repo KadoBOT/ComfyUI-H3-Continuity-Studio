@@ -108,7 +108,7 @@ def public_summary(row: dict[str, Any], *, include_steps: bool = False) -> dict[
         "state": row["state"],
         "mode": row["mode"],
         "timeline_node": row["timeline_node"],
-        "context_frames": int(row.get("context_frames") or 39),
+        "context_frames": int(row["context_frames"]) if row.get("context_frames") is not None else 39,
         "total_steps": int(row.get("total_steps") or 0),
         "current_index": current_index,
         "completed_steps": int(row.get("completed_steps") or 0),
@@ -1311,6 +1311,25 @@ def _extract_execution_error(exec_error: Any, status_info: dict[str, Any], *, st
     return result
 
 
+def _resolve_context_frames(prompt: dict[str, Any], timeline_node: str) -> int:
+    from . import timeline_prepare
+
+    target_node = prompt.get(timeline_node)
+    inputs = target_node.get("inputs") if isinstance(target_node, dict) else None
+    raw = inputs.get("context_frames") if isinstance(inputs, dict) else None
+    if raw is None or raw == "":
+        return 39
+    try:
+        resolved, _ = timeline_prepare.scalar(raw, prompt, "settings.context_frames")
+    except ValueError:
+        return 39
+    if isinstance(resolved, str) and resolved.strip().isdigit():
+        resolved = int(resolved.strip())
+    if _is_int(resolved) and resolved >= 0:
+        return resolved
+    return 39
+
+
 def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise BatchError("invalid_batch", "Batch request must be a JSON object.", status=400)
@@ -1345,10 +1364,6 @@ def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
         raise BatchError("invalid_batch", "Batch timeline_node is required.", status=400)
     timeline_node = timeline_node.strip()
 
-    context_frames = body.get("context_frames", 39)
-    if not _is_int(context_frames) or context_frames < 0:
-        raise BatchError("invalid_batch", "Batch context_frames must be a nonnegative integer.", status=400)
-
     prompt = body.get("prompt")
     if not isinstance(prompt, dict) or not prompt:
         raise BatchError("invalid_batch", "Batch prompt must be a non-empty JSON object.", status=400)
@@ -1366,6 +1381,14 @@ def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
             f"Prompt node {timeline_node!r} must have a JSON string 'timeline' input.",
             status=400,
         )
+
+    raw_context_frames = body.get("context_frames")
+    if raw_context_frames is None:
+        context_frames = _resolve_context_frames(prompt, timeline_node)
+    elif _is_int(raw_context_frames) and raw_context_frames >= 0:
+        context_frames = raw_context_frames
+    else:
+        raise BatchError("invalid_batch", "Batch context_frames must be a nonnegative integer.", status=400)
 
     outputs = body.get("outputs")
     if not isinstance(outputs, list) or not outputs or not all(isinstance(o, str) and o.strip() for o in outputs):
@@ -1601,7 +1624,10 @@ class StudioBatchRunner:
         context_frames: int,
     ) -> list[dict[str, Any]]:
         settings = {key: None for key in _SETTING_KEYS}
-        settings["context_frames"] = context_frames
+        target_node = (graph.get("prompt") or {}).get(timeline_node)
+        target_inputs = target_node.get("inputs") if isinstance(target_node, dict) else None
+        ctx_input = target_inputs.get("context_frames") if isinstance(target_inputs, dict) else None
+        settings["context_frames"] = None if isinstance(ctx_input, list) else context_frames
         plan_body = {
             "name": sequence,
             "timeline": _encode_json(base_timeline),

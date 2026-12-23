@@ -648,6 +648,65 @@ class ServerBatchesTest(unittest.TestCase):
                 finally:
                     self.context['name'] = prev_seq
 
+    def test_render_video_server_batch_forwards_none_for_linked_context_frames_and_preserves_zero(self):
+        step_a = dict(kind='box', id='a', number=1, role='unrendered', reason='', unfreeze_ending=False, defer_full_video=False)
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = lambda _req: (
+            200,
+            dict(
+                ok=True,
+                outdated_items=[],
+                steps=[step_a],
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            ),
+        )
+        create_calls = []
+
+        def create_handler(req):
+            body = json.loads(req['body'])
+            create_calls.append(body)
+            return 201, dict(
+                ok=True,
+                batch=_batch_summary(
+                    f'batch-ctx-{len(create_calls)}',
+                    state='running',
+                    sequence=body['sequence'],
+                    mode=body['mode'],
+                    total_steps=len(body['steps']),
+                    steps=body['steps'],
+                ),
+            )
+
+        self.host.routes[('POST', '/h3c/timeline/batches')] = create_handler
+        self.host.routes[('GET', '/h3c/timeline/batches?include_finished=1')] = (
+            200,
+            dict(ok=True, batches=[], active_batch_id=None),
+        )
+
+        # Linked context_frames -> context['settings']['context_frames'] is None -> forward None (never 39).
+        self.context['settings'] = {'context_frames': None}
+        self.api['2']['inputs']['context_frames'] = ['10', 0]
+        self.api['10'] = dict(class_type='PrimitiveInt', inputs={'value': 24})
+        sel = VideoSelection(kind='all', include_outdated=False)
+        plan_linked = self.tools.h3_plan_video(self.target, self.revision, sel, server_batch=True)
+        self.tools.h3_render_video(
+            self.target, self.revision, 'rk-ctx-linked', plan_linked['plan_sha256'], sel,
+            takes_count=1, server_batch=True,
+        )
+        self.assertIn('context_frames', create_calls[-1])
+        self.assertIsNone(create_calls[-1]['context_frames'])
+
+        # Literal context_frames=0 -> forward 0 (never 39).
+        self.context['settings'] = {'context_frames': 0}
+        self.api['2']['inputs']['context_frames'] = 0
+        self.api.pop('10', None)
+        plan_zero = self.tools.h3_plan_video(self.target, self.revision, sel, server_batch=True)
+        self.tools.h3_render_video(
+            self.target, self.revision, 'rk-ctx-zero', plan_zero['plan_sha256'], sel,
+            takes_count=1, server_batch=True,
+        )
+        self.assertEqual(create_calls[-1]['context_frames'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

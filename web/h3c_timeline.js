@@ -25,8 +25,8 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=f38b00469f9b';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c65ea0abdbf2';
+import { studio } from './h3c_studio.mjs?v=10cc81e97e6a';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c66dda3c9820';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7066f5bdbe72';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=79d38e5ef331';
@@ -2150,7 +2150,7 @@ export class TimelineHost {
     }
     const batchText = batchProgressText(this.serverBatch, scopedWatch);
     if (batchText) {
-      if (isBatchPaused(this.serverBatch) && scopedWatch.running) {
+      if (isBatchPaused(this.serverBatch) && (scopedWatch.running || scopedWatch.failure || scopedWatch.stopped)) {
         const directText = progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id),
           {held: this.feed?.held ?? 0, note});
         return `${directText} · ${batchText}`;
@@ -3010,14 +3010,23 @@ export class TimelineHost {
     if (typeof target?.inputs?.timeline !== 'string') {
       throw new Error('The Timeline boxes must be editable here to run a server batch.');
     }
-    const ctxVal = Number.parseInt(String(target.inputs.context_frames ?? widgetValue(this.node, 'context_frames') ?? '39'), 10);
+    const rawCtx = target.inputs.context_frames;
+    let contextFrames = null;
+    if (!Array.isArray(rawCtx)) {
+      const literalCtx = rawCtx === undefined ? widgetValue(this.node, 'context_frames') : rawCtx;
+      if (typeof literalCtx === 'number' && Number.isInteger(literalCtx) && literalCtx >= 0) {
+        contextFrames = literalCtx;
+      } else if (typeof literalCtx === 'string' && /^\s*\d+\s*$/.test(literalCtx)) {
+        contextFrames = Number.parseInt(literalCtx, 10);
+      }
+    }
     return {
       prompt: prompt.output,
       outputs,
       workflow: prompt.workflow,
       timeline_node: id,
       base_timeline: target.inputs.timeline,
-      context_frames: Number.isFinite(ctxVal) && ctxVal > 0 ? ctxVal : 39,
+      context_frames: contextFrames,
     };
   }
 
@@ -3688,6 +3697,7 @@ app.registerExtension({
           const prev = host.serverBatch;
           const wasBlocking = isBatchBlocking(prev);
           const isTerminal = ['succeeded', 'failed', 'cancelled'].includes(normalized.state);
+          if (isBatchBlocking(prev) && prev.id !== normalized.id && !isBatchBlocking(normalized)) continue;
           if (isBatchBlocking(normalized) || isBatchNotice(normalized)) {
             host.serverBatch = normalized;
           } else if (!prev || prev.id === normalized.id) {

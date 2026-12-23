@@ -122,7 +122,8 @@ export class TimelineFace {
   settings() {
     const editor = this.editor, box = editor.box(), widgets = this.controls;
     setText(this.generateButton, box ? `Generate clip ${editor.selected + 1}` : 'Generate clip');
-    this.generateButton.disabled = !box || editor.boxRenderButton.disabled || !!editor.queueBatch;
+    const batchState = typeof editor.host?.batchState === 'function' ? editor.host.batchState() : this._batchState;
+    this.generateButton.disabled = !box || editor.boxRenderButton.disabled || !!editor.queueBatch || isBatchActive(batchState);
     this.seedError = box ? editor.seedInput.validationMessage : '';
     if (!widgets) return;
     for (const widget of Object.values(widgets)) { widget.disabled = !box; widget.options.disabled = !box; }
@@ -144,11 +145,13 @@ export class TimelineFace {
     if (pauseBatch !== undefined) this._onPause = pauseBatch;
     if (resumeBatch !== undefined) this._onResume = resumeBatch;
     if (stopBatch !== undefined) this._onStop = stopBatch;
+    this._batchState = batchState;
     this.settings();
     setText(this.summaryEl, summary);
     this.summaryEl.title = summary;
     this.progressEl.classList.remove('h3ct-face-error');
     const active = isBatchActive(batchState);
+    if (active) this.generateButton.disabled = true;
     const paused = isBatchPaused(batchState);
     this.progressEl.classList.toggle('h3ct-face-warn', !this.seedError && (Boolean(warn) || isBatchNotice(batchState)));
     setText(this.progressEl, this.seedError || progress);

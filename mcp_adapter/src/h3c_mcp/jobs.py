@@ -675,7 +675,7 @@ class NativeJobs:
                 clean_api[node]['inputs']['timeline'] = encoded(base_timeline).decode()
                 clean_graph = closure(clean_api, outputs)
                 raw_ctx = (context.get('settings') or {}).get('context_frames')
-                context_frames = raw_ctx if type(raw_ctx) is int and raw_ctx >= 0 else 39
+                context_frames = raw_ctx if type(raw_ctx) is int and raw_ctx >= 0 else None
                 story = base_timeline.get('story')
                 raw_title = story.get('title') if isinstance(story, dict) else None
                 title = raw_title if isinstance(raw_title, str) and raw_title.strip() else context['name']

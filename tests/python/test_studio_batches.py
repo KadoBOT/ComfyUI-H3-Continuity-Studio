@@ -1263,6 +1263,15 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                 replay_data = await replay.json()
                 self.assertEqual(replay_data["batch"]["id"], batch_id)
 
+                # Whitespace-only body request_key must not mask Idempotency-Key header.
+                ws_replay = await client.post(
+                    "/h3c/timeline/batches",
+                    json={**body, "request_key": "   "},
+                    headers={"Idempotency-Key": "http-rk-1"},
+                )
+                self.assertEqual(ws_replay.status, 200)
+                self.assertEqual((await ws_replay.json())["batch"]["id"], batch_id)
+
                 # Different request without matching key on same active sequence -> 409 with top-level batch.
                 conflict = await client.post("/h3c/timeline/batches", json=body)
                 self.assertEqual(conflict.status, 409)
@@ -1443,6 +1452,72 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(final["current_prompt_id"])
         self.assertEqual(final["graph_json"], "{}")
         self.assertEqual(final["base_timeline_json"], "{}")
+
+    async def test_linked_context_frames_resolves_upstream_node_and_preserves_zero(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+            ],
+        }
+        # 1) Linked PrimitiveInt(24) with body context_frames=None resolves to 24 (never node ID 10 or 39),
+        # passes settings.context_frames=None to batch_plan.request(), and passes context_frames=24 to prepare_batch_step().
+        body = _make_batch_body(sequence="seq_linked_ctx", mode="unrendered", timeline_doc=tl, steps=[{"kind": "next", "label": "Run 1"}])
+        body["context_frames"] = None
+        body["prompt"]["1"]["inputs"]["context_frames"] = ["10", 0]
+        body["prompt"]["10"] = {"class_type": "PrimitiveInt", "inputs": {"value": 24}}
+
+        bp_seen = []
+        prep_seen = []
+        orig_prepare = studio_batches.prepare_batch_step
+
+        def fake_bp(plan_body):
+            bp_seen.append(copy.deepcopy(plan_body))
+            return {"ok": True, "steps": [{"kind": "box", "id": "b1", "number": 1, "role": "unrendered"}]}
+
+        def spy_prepare(*args, **kwargs):
+            prep_seen.append(kwargs.get("context_frames"))
+            return orig_prepare(*args, **kwargs)
+
+        with (
+            mock.patch("h3_continuity.batch_plan.request", side_effect=fake_bp),
+            mock.patch("h3_continuity.studio_batches.prepare_batch_step", side_effect=spy_prepare),
+        ):
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        self.assertEqual(batch["context_frames"], 24)
+        self.assertGreaterEqual(len(bp_seen), 1)
+        self.assertIsNone(bp_seen[0]["settings"]["context_frames"], "linked context_frames must stay None so batch_plan resolves live")
+        self.assertTrue(all(ctx == 24 for ctx in prep_seen), f"expected all prepare_batch_step calls to see 24, got {prep_seen}")
+
+        # 2) Linked STATIC_VALUES config node (e.g. OrreryRenderConfig) returning "22" resolves to 22.
+        class _FakeConfigNode:
+            @staticmethod
+            def STATIC_VALUES(**_kwargs):
+                return {0: "22"}
+
+        fake_nodes = types.SimpleNamespace(NODE_CLASS_MAPPINGS={"OrreryRenderConfig": _FakeConfigNode})
+        body_cfg = _make_batch_body(sequence="seq_cfg_ctx", mode="unrendered", timeline_doc=tl, steps=[{"kind": "next", "label": "Run 1"}])
+        body_cfg.pop("context_frames", None)
+        body_cfg["prompt"]["1"]["inputs"]["context_frames"] = ["10", 0]
+        body_cfg["prompt"]["10"] = {"class_type": "OrreryRenderConfig", "inputs": {}}
+        with (
+            mock.patch.dict(sys.modules, {"nodes": fake_nodes}),
+            mock.patch("h3_continuity.batch_plan.request", side_effect=fake_bp),
+        ):
+            cfg_batch, _ = await self.runner.create_batch(body_cfg)
+        self.assertEqual(cfg_batch["context_frames"], 22)
+
+        # 3) Explicit literal context_frames=0 survives create_batch -> public_summary -> prepare_batch_step.
+        prep_zero = []
+        body_zero = _make_batch_body(sequence="seq_zero_ctx", context_frames=0, timeline_doc=tl, steps=[{"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"}])
+        with mock.patch("h3_continuity.studio_batches.prepare_batch_step", side_effect=lambda *a, **kw: (prep_zero.append(kw.get("context_frames")), orig_prepare(*a, **kw))[1]):
+            zero_batch, _ = await self.runner.create_batch(body_zero)
+        self.assertEqual(zero_batch["context_frames"], 0)
+        self.assertEqual(studio_batches.get_batch(zero_batch["id"])["context_frames"], 0)
+        self.assertTrue(all(ctx == 0 for ctx in prep_zero), f"expected prepare_batch_step to see 0, got {prep_zero}")
 
 
 if __name__ == "__main__":

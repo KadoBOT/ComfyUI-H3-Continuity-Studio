@@ -1323,15 +1323,26 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
     stopBatch: (opts) => { stopCalls.push(opts); },
   });
 
-  // Idle -> all batch controls hidden, no warn class.
+  // Idle -> all batch controls hidden, no warn class, generateButton enabled for eligible clip.
   face.update({summary: '1 clip', progress: '', allLabel: 'All rendered', canRender: false, batchState: null});
   assert.equal(face.pauseButton.hidden, true);
   assert.equal(face.resumeButton.hidden, true);
   assert.equal(face.cancelBatchButton.hidden, true);
   assert.equal(face.stopButton.hidden, true);
+  assert.equal(face.generateButton.disabled, false);
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), false);
 
-  // Running -> Pause + Stop shown, Resume + Cancel batch hidden.
+  // Queued -> generateButton disabled while server batch is queued.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch queued (0/3)…',
+    allLabel: 'Render 3 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'queued', pause_requested: false},
+  });
+  assert.equal(face.generateButton.disabled, true);
+
+  // Running -> Pause + Stop shown, Resume + Cancel batch hidden, generateButton disabled.
   face.update({
     summary: '1 clip',
     progress: 'Batch 1/3 · Clip 1',
@@ -1339,6 +1350,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
     canRender: false,
     batchState: {id: 'b1', state: 'running', pause_requested: false},
   });
+  assert.equal(face.generateButton.disabled, true);
   assert.equal(face.pauseButton.hidden, false);
   assert.equal(face.pauseButton.disabled, false);
   assert.equal(face.pauseButton.textContent, 'Pause');
@@ -1350,7 +1362,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(paused, 1);
   assert.deepEqual(stopCalls.at(-1), {directOnly: false});
 
-  // Pause requested -> Pause button shows Pausing… and is disabled.
+  // Pause requested -> Pause button shows Pausing… and is disabled, generateButton stays disabled.
   face.update({
     summary: '1 clip',
     progress: 'Pausing after current clip (1/3)…',
@@ -1358,11 +1370,12 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
     canRender: false,
     batchState: {id: 'b1', state: 'running', pause_requested: true},
   });
+  assert.equal(face.generateButton.disabled, true);
   assert.equal(face.pauseButton.hidden, false);
   assert.equal(face.pauseButton.disabled, true);
   assert.equal(face.pauseButton.textContent, 'Pausing…');
 
-  // Paused (server_restarted, idle watch) -> Resume + Cancel batch shown, Pause + Stop hidden, warn styling set.
+  // Paused (server_restarted, idle watch) -> Resume + Cancel batch shown, Pause + Stop hidden, warn styling set, generateButton re-enabled.
   face.update({
     summary: '1 clip',
     progress: 'Batch paused after ComfyUI restart (1/3 done). Resume or cancel.',
@@ -1371,6 +1384,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
     batchState: {id: 'b1', state: 'paused', pause_reason: 'server_restarted'},
     directRunning: false,
   });
+  assert.equal(face.generateButton.disabled, false);
   assert.equal(face.pauseButton.hidden, true);
   assert.equal(face.resumeButton.hidden, false);
   assert.equal(face.cancelBatchButton.hidden, false);
@@ -1378,6 +1392,19 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
   face.resumeButton.click();
   assert.equal(resumed, 1);
+
+  // Paused with ineligible clip (boxRenderButton.disabled === true) -> generateButton stays disabled.
+  editor.boxRenderButton.disabled = true;
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch paused (1/3 done). Resume or cancel.',
+    allLabel: 'Render 2 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'paused', pause_reason: 'user_paused'},
+    directRunning: false,
+  });
+  assert.equal(face.generateButton.disabled, true);
+  editor.boxRenderButton.disabled = false;
 
   // Paused with an active direct single-clip run -> both Stop (directOnly: true) and Cancel batch (directOnly: false) shown.
   face.update({
@@ -1749,7 +1776,100 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
     host.feedMessage = null;
     mock.fetchImpl = baseFetch;
 
-    // 10) onRemoved calls feed.close() without cancelling server batch.
+    // 10) Regression (Final Review): captureBatchGraph() leaves linked context_frames null (no node ID parse, no stale widget fallback) and preserves literal 0.
+    const origGraphToPrompt = mock.graphToPrompt;
+    const ctxWidget = node.widgets.find((w) => w.name === 'context_frames');
+    ctxWidget.value = 22;
+    mock.graphToPrompt = async () => ({
+      workflow: {nodes: [{id: 1, type: 'H3C_Timeline'}, {id: 10, type: 'PrimitiveInt'}]},
+      output: {
+        '1': {
+          class_type: 'H3C_Timeline',
+          inputs: {name: 'seq-a', context_frames: ['10', 0], timeline: timelineText},
+        },
+        '10': {class_type: 'PrimitiveInt', inputs: {value: 24}},
+        '2': {class_type: 'H3C_SaveSegment', inputs: {images: ['1', 0]}},
+      },
+    });
+    const linkedGraph = await host.captureBatchGraph();
+    assert.equal(linkedGraph.context_frames, null, 'linked context_frames must be null, never node ID 10 or stale widget 22');
+
+    mock.graphToPrompt = async () => ({
+      workflow: {nodes: [{id: 1, type: 'H3C_Timeline'}]},
+      output: {
+        '1': {
+          class_type: 'H3C_Timeline',
+          inputs: {name: 'seq-a', context_frames: 0, timeline: timelineText},
+        },
+        '2': {class_type: 'H3C_SaveSegment', inputs: {images: ['1', 0]}},
+      },
+    });
+    const zeroGraph = await host.captureBatchGraph();
+    assert.equal(zeroGraph.context_frames, 0, 'literal context_frames 0 must be preserved, not coerced to 39');
+    mock.graphToPrompt = origGraphToPrompt;
+    ctxWidget.value = 39;
+
+    // 11) Regression (Final Review): delayed terminal h3c-batch-updated for batch A must not overwrite active batch B.
+    host.serverBatch = {
+      id: 'batch-b',
+      sequence: 'seq-a',
+      state: 'running',
+      total_steps: 3,
+      current_index: 0,
+      completed_steps: 0,
+      current_prompt_id: 'bp-b1',
+      error: null,
+    };
+    const schedulesBefore = schedules.length;
+    mock.emit('h3c-batch-updated', {
+      batch_id: 'batch-a',
+      sequence: 'seq-a',
+      state: 'failed',
+      error: {code: 'execution_error', message: 'Old batch A failed'},
+    });
+    assert.equal(host.serverBatch?.id, 'batch-b');
+    assert.equal(host.serverBatch?.state, 'running');
+    assert.equal(schedules.length, schedulesBefore);
+    mock.emit('h3c-batch-updated', {
+      batch_id: 'batch-a',
+      sequence: 'seq-a',
+      state: 'cancelled',
+      error: {code: 'interrupted', message: 'Old batch A interrupted'},
+    });
+    assert.equal(host.serverBatch?.id, 'batch-b');
+    assert.equal(host.serverBatch?.state, 'running');
+
+    // 12) Regression (Final Review): direct single-clip execution_error and execution_interrupted while paused show BOTH notices and keep warn styling.
+    host.serverBatch = {
+      id: 'srv-paused-err',
+      sequence: 'seq-a',
+      state: 'paused',
+      mode: 'unrendered',
+      total_steps: 4,
+      current_index: 1,
+      completed_steps: 1,
+      current_prompt_id: null,
+      pause_requested: false,
+      pause_reason: 'user_paused',
+      error: null,
+    };
+    await host.queue(1, 1);
+    mock.emit('execution_start', {prompt_id: 'direct-1'});
+    mock.emit('execution_error', {prompt_id: 'direct-1', node_id: '9', node_type: 'Sampler', exception_message: 'Direct boom'});
+    mock.emit('executing', null);
+    assert.match(host.progress(), /Direct boom/);
+    assert.match(host.progress(), /Batch paused/);
+    assert.equal(host.face.progressEl.classList.contains('h3ct-face-warn'), true);
+
+    await host.queue(1, 1);
+    mock.emit('execution_start', {prompt_id: 'direct-1'});
+    mock.emit('execution_interrupted', {prompt_id: 'direct-1'});
+    mock.emit('executing', null);
+    assert.match(host.progress(), /Stopped/i);
+    assert.match(host.progress(), /Batch paused/);
+    assert.equal(host.face.progressEl.classList.contains('h3ct-face-warn'), true);
+
+    // 13) onRemoved calls feed.close() without cancelling server batch.
     let feedClosed = 0;
     host.feed = {close() { feedClosed += 1; }, stop() {}};
     host.serverBatch = {id: 'srv-keep', sequence: 'seq-a', state: 'running'};

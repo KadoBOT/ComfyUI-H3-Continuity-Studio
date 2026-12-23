@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EditHistory, TimelineHistory, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=0cdba37a91bf';
-import {Studio} from '../../web/h3c_studio.mjs?v=f38b00469f9b';
+import {Studio} from '../../web/h3c_studio.mjs?v=10cc81e97e6a';
 
 const state = (prompt = '', boxes = [{id:'a', prompt, frames:124, seed:1}]) => ({timeline:{prompt:'', boxes}, settings:{width:960}});
 
