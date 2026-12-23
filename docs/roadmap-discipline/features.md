@@ -77,35 +77,34 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 298,
+  "revision": 299,
   "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
-  "active_features": ["FV1"],
-  "focus_feature": "FV1",
+  "active_features": ["FV2"],
+  "focus_feature": "FV2",
   "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
   "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
-  "last_completed": "LF3 (Task 3) passing and review-approved at 096bbd0 (all Library workstream tasks LF1-LF3 done).",
-  "in_progress": "Dispatching Task 4 (FV1: status.soundtrack_files and dual-video SequencePlayer module).",
+  "last_completed": "FV1 (Task 4) passing and review-approved at 69d81d9.",
+  "in_progress": "Dispatching Task 5 (FV2: Studio sequential Full Video integration, activePlayer transport, and explicit Export master/video).",
   "next": {
-    "action": "Implement and review Task 4 (FV1) in worktree feat/library-full-video-queue-mobile.",
-    "reason": "Task 5 (Studio Full Video integration) depends on buildSequencePlaylist() and SequencePlayer."
+    "action": "Implement and review Task 5 (FV2) in worktree feat/library-full-video-queue-mobile.",
+    "reason": "Wires Task 4's SequencePlayer into Studio and eliminates automatic buildVideo() calls on preview."
   },
   "files": [
-    "web/h3c_library_manager.mjs",
-    "web/h3c_studio.mjs",
-    "web/h3c_timeline.js",
-    "web/h3c_project_switch.mjs"
+    "h3_continuity/timeline_node.py",
+    "web/h3c_sequence_player.mjs",
+    "tests/web/sequence_player.test.mjs"
   ],
   "repository": {
     "branch": "feat/library-full-video-queue-mobile",
-    "head": "096bbd0",
+    "head": "69d81d9",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Task 3 Fix Round 1: 27/27 library_manager + project_store tests, web_syntax 1/1 OK; re-review clean.",
+    "last_run": "Task 4 Fix Round 1: 18/18 Node, 10/10 test_on_demand_video_core.py, 8/8 test_on_demand_status_and_route.py; re-review clean.",
     "status": "passed",
-    "detail": "LF1-LF3 passing and review-approved."
+    "detail": "LF1-LF3 and FV1 passing and review-approved."
   },
   "blockers": [],
   "reload": [

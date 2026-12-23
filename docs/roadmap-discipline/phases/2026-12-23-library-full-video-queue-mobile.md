@@ -12,11 +12,11 @@
   - *Behavior:* Folder-first `<details>` lazy accordion Library UI, single-folder expansion, destination folder picker on folder delete, mandatory folder picker on New Project preserving blank drafts.
   - *Evidence:* Commits `5f0b833`, `096bbd0`; 27/27 `library_manager` + `project_store`, 804/804 JS tests OK; Fix Round 1 re-review confirmed all 4 findings addressed with zero breakage.
 
-- [ ] **FV1** (State: `active` | Verification: `node --test tests/web/sequence_player.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
+- [x] **FV1** (State: `passing` | Verification: `node --test tests/web/sequence_player.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
   - *Behavior:* `status.soundtrack_files` additive status field, pure `buildSequencePlaylist()`, and dual-`<video>` `SequencePlayer` (`<=2` videos, gap timer, soundtrack replacement, live append, `release()`).
-  - *Evidence:* Pending Task 4.
+  - *Evidence:* Commits `8f3ec72`, `69d81d9`; 18/18 Node (`sequence_player.test.mjs` + `web_syntax.test.mjs`), 10/10 `test_on_demand_video_core.py`, 8/8 `test_on_demand_status_and_route.py` OK; Fix Round 1 re-review confirmed all 4 findings resolved.
 
-- [ ] **FV2** (State: `not_started` | Verification: `node --test tests/web/on_demand_video_ui.test.mjs tests/web/partial_video.test.mjs`)
+- [ ] **FV2** (State: `active` | Verification: `node --test tests/web/on_demand_video_ui.test.mjs tests/web/partial_video.test.mjs`)
   - *Behavior:* Instant sequential Full Video / Video so far / Play join in `Studio`, unified `activePlayer()` transport, and explicit `Export master` / `Export video`.
   - *Evidence:* Pending Task 5.
 
