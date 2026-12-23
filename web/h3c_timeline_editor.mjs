@@ -25,7 +25,7 @@ import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
 import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=d99bdaa8ce7c';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=a06adb5ceedf';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=5ed15282927f';
+import { exportedVideo, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=0314a79379dc';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=fc14a8489754';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -1353,12 +1353,53 @@ export class TimelineEditor {
   joinPreviewRegion(index = this.selected) {
     const box = this.state.boxes[index];
     if (!box || this.pickedLayer()) return null;
-    if (tracks.enabled(this.state) ? tracks.previousIndex(this.state, index, false) === null : index <= 0) return null;
+    const prevIndex = tracks.enabled(this.state) ? tracks.previousIndex(this.state, index, false) : index - 1;
+    if (prevIndex === null || prevIndex < 0) return null;
     if (this.status?.ok !== true || this.queuing) return null;
+    const boxStatus = (item, idx) => {
+      if (!item) return null;
+      if (this.statusById || this.statusOf !== TimelineEditor.prototype.statusOf) {
+        const found = this.statusOf(item);
+        if (found) return found;
+      }
+      const list = this.status?.boxes;
+      if (!Array.isArray(list)) return null;
+      const byId = list.find((entry) => entry && entry.id === item.id);
+      if (byId) return byId;
+      const pos = list[idx];
+      return pos && (!pos.id || pos.id === item.id) ? pos : null;
+    };
+    const hasMedia = (entry) => Boolean(
+      entry && entry.status !== 'missing'
+      && (entry.stack?.file || entry.stack?.filename || entry.video?.file || entry.video?.filename),
+    );
+    const prevBox = this.state.boxes[prevIndex];
+    let adjacentRendered = hasMedia(boxStatus(box, index)) && hasMedia(boxStatus(prevBox, prevIndex));
+    const seamFrame = tracks.startFrame(this.state, box.id);
+    if (adjacentRendered) {
+      if (tracks.enabled(this.state)) {
+        const spans = tracks.visibleSpans(this.state);
+        for (const span of spans) {
+          if (span.start >= seamFrame) break;
+          if (span.id == null) continue;
+          const spanIdx = this.state.boxes.findIndex((b) => b.id === span.id);
+          if (spanIdx < 0 || !hasMedia(boxStatus(this.state.boxes[spanIdx], spanIdx))) {
+            adjacentRendered = false;
+            break;
+          }
+        }
+      } else {
+        for (let i = 0; i < prevIndex; i++) {
+          if (!hasMedia(boxStatus(this.state.boxes[i], i))) {
+            adjacentRendered = false;
+            break;
+          }
+        }
+      }
+    }
     const shown = exportedVideo(this.status);
     const ve = this.status.video_export;
-    if (!shown?.file && !ve?.can_build) return null;
-    const seamFrame = tracks.startFrame(this.state, box.id);
+    if (!shown?.file && !ve?.can_build && !adjacentRendered) return null;
     if (!(seamFrame > 0)) return null;
     let at;
     if (shown?.file && this.videoClock?.length) {
@@ -1369,6 +1410,30 @@ export class TimelineEditor {
       const limit = shown.preview?.frames ?? model.totalFrames(this.state);
       if (seamFrame >= limit) return null;
       at = seamFrame / model.FPS;
+    } else if (adjacentRendered) {
+      const total = tracks.enabled(this.state)
+        ? tracks.durationFrames(this.state)
+        : model.totalFrames(this.state);
+      if (seamFrame >= total) return null;
+      const bridgeStatus = (id) => {
+        if (this.bridgeById || this.bridgeStatusOf !== TimelineEditor.prototype.bridgeStatusOf) {
+          const found = this.bridgeStatusOf(id);
+          if (found) return found;
+        }
+        return Array.isArray(this.status?.bridges)
+          ? this.status.bridges.find((entry) => entry && entry.box === id) ?? null
+          : null;
+      };
+      const renderedBridges = (this.state.bridges ?? []).filter((br) => {
+        if (!br || br.bypass === true || (br.mode ?? 'insert') === 'replace') return false;
+        const entry = bridgeStatus(br.before);
+        return Boolean(entry?.video?.file || entry?.video?.filename);
+      });
+      const effectiveState = renderedBridges.length === (this.state.bridges?.length ?? 0)
+        ? this.state
+        : {...this.state, bridges: renderedBridges};
+      const clock = videoClock(effectiveState);
+      at = videoSeconds(clock, seamFrame) ?? (seamFrame / model.FPS);
     } else {
       if (ve.mode === 'so_far' && !(index < ve.boxes)) return null;
       if (ve.mode === 'partial' && (this.status.boxes?.[index]?.status !== 'done' && this.status.boxes?.[index - 1]?.status !== 'done')) return null;

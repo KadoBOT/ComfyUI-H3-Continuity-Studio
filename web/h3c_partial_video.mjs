@@ -63,6 +63,22 @@ export function takeVideoSeconds(startFrame, visibleCount, trimIn, frame, { trim
 
 export const draftBadge = () => 'Draft preview · seams not blended';
 
+export function instantPreviewBadge(playlist) {
+  if (!playlist || playlist.mode === 'none' || !(playlist.renderedBoxes > 0)) return '';
+  const notes = [];
+  if (playlist.hasOverlapApprox) notes.push('overlap cuts approximated');
+  if (playlist.hasPendingBridge) notes.push('bridge pending');
+  const tail = notes.length ? ` · ${notes.join(' · ')}` : '';
+  if (playlist.mode === 'full') {
+    const count = playlist.renderedBoxes || playlist.totalBoxes || 0;
+    return `Instant preview · ${count === 1 ? '1 clip' : `${count} clips`}${tail}`;
+  }
+  const rendered = playlist.renderedBoxes;
+  const total = playlist.totalBoxes || rendered;
+  const range = rendered === 1 ? 'clip 1' : `clips 1–${rendered}`;
+  return `Video so far · ${range} of ${total} · instant preview${tail}`;
+}
+
 export function videoExport(status) {
   if (!status) return null;
   if (status.video_export) return status.video_export;
