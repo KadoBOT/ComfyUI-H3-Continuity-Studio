@@ -4,7 +4,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { liveBadge, progressText } from './h3c_render_watch.mjs?v=25ef78ed5517';
+import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=e5ca11129215';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';

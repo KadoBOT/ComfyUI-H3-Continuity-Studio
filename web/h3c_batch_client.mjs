@@ -1,0 +1,174 @@
+// Pure client and status-copy helpers for /h3c/timeline/batches*. Zero DOM and zero ComfyUI imports.
+export const BATCHES_URL = '/h3c/timeline/batches';
+
+const BLOCKING_STATES = new Set(['queued', 'running', 'paused']);
+const ACTIVE_STATES = new Set(['queued', 'running']);
+const NOTICE_CANCEL_CODES = new Set(['interrupted', 'removed_from_queue']);
+
+export function isBatchBlocking(batch) {
+  return Boolean(batch && BLOCKING_STATES.has(batch.state));
+}
+
+export function isBatchActive(batch) {
+  return Boolean(batch && ACTIVE_STATES.has(batch.state));
+}
+
+export function isBatchPaused(batch) {
+  return Boolean(batch && batch.state === 'paused');
+}
+
+export function isBatchNotice(batch) {
+  if (!batch) return false;
+  if (batch.state === 'paused' || batch.state === 'failed') return true;
+  return batch.state === 'cancelled' && NOTICE_CANCEL_CODES.has(batch.error?.code);
+}
+
+function requireBatchId(id) {
+  if (typeof id !== 'string' || !id.trim()) {
+    throw new Error('Batch id is required.');
+  }
+  return encodeURIComponent(id);
+}
+
+async function request(fetchImpl, path, {method = 'GET', headers = {}, body} = {}) {
+  const doFetch = typeof fetchImpl === 'function' ? fetchImpl : (...args) => globalThis.fetch(...args);
+  const init = {method, headers: {...headers}};
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const response = await doFetch(`${BATCHES_URL}${path}`, init);
+  let data = null;
+  let rawText = '';
+  if (typeof response.text === 'function') {
+    rawText = await response.text();
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+    }
+  } else if (typeof response.json === 'function') {
+    data = await response.json();
+  }
+  if (!response.ok || data?.ok === false) {
+    const error = new Error(data?.error || rawText || `HTTP ${response.status}`);
+    error.status = response.status;
+    if (data?.code !== undefined) error.code = data.code;
+    if (data?.batch !== undefined) error.batch = data.batch;
+    throw error;
+  }
+  return data;
+}
+
+export async function listBatches(fetchImpl, {sequence, includeFinished} = {}) {
+  const params = new URLSearchParams();
+  if (typeof sequence === 'string' && sequence !== '') {
+    params.set('sequence', sequence);
+  }
+  if (includeFinished !== undefined) {
+    params.set('include_finished', includeFinished ? '1' : '0');
+  }
+  const query = params.toString();
+  return request(fetchImpl, query ? `?${query}` : '', {method: 'GET'});
+}
+
+export async function createBatch(fetchImpl, payload, {requestKey} = {}) {
+  const headers = {};
+  if (typeof requestKey === 'string' && requestKey.trim()) {
+    headers['Idempotency-Key'] = requestKey.trim();
+  }
+  const data = await request(fetchImpl, '', {method: 'POST', headers, body: payload});
+  return data?.batch ?? null;
+}
+
+export async function getBatch(fetchImpl, id) {
+  const data = await request(fetchImpl, `/${requireBatchId(id)}`, {method: 'GET'});
+  return data?.batch ?? null;
+}
+
+export async function pauseBatch(fetchImpl, id, {immediate = false} = {}) {
+  const data = await request(fetchImpl, `/${requireBatchId(id)}/pause`, {
+    method: 'POST',
+    body: {immediate: Boolean(immediate)},
+  });
+  return data?.batch ?? null;
+}
+
+export async function resumeBatch(fetchImpl, id) {
+  const data = await request(fetchImpl, `/${requireBatchId(id)}/resume`, {method: 'POST'});
+  return data?.batch ?? null;
+}
+
+export async function cancelBatch(fetchImpl, id) {
+  const data = await request(fetchImpl, `/${requireBatchId(id)}/cancel`, {method: 'POST'});
+  return data?.batch ?? null;
+}
+
+const cleanLine = (text, maxLength = 240) => {
+  const line = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return line.length > maxLength ? `${line.slice(0, maxLength - 1)}…` : line;
+};
+
+const runCount = (n) => `${n} run${n === 1 ? '' : 's'}`;
+
+const nonNegInt = (value) => Math.max(0, Number.isFinite(Number(value)) ? Math.floor(Number(value)) : 0);
+
+function cancelReasonText(error) {
+  const raw = cleanLine(error?.message).replace(/^Stopped:\s*/i, '').replace(/\.+$/, '');
+  if (raw) return raw;
+  if (error?.code === 'interrupted') return 'the running prompt was interrupted';
+  if (error?.code === 'removed_from_queue') return "the queued run was removed from ComfyUI's queue";
+  return 'batch stopped';
+}
+
+export function batchProgressText(batch, watch = null) {
+  if (!batch) return null;
+  const total = nonNegInt(batch.total_steps);
+  const completed = nonNegInt(batch.completed_steps);
+  const currentIndex = nonNegInt(batch.current_index);
+
+  switch (batch.state) {
+    case 'running': {
+      const stepNum = total > 0 ? Math.min(total, currentIndex + 1) : 0;
+      const parts = [`${stepNum}/${total}`];
+      const label = cleanLine(batch.current_label);
+      if (label) parts.push(label);
+      const matchesPrompt = Boolean(
+        watch?.running &&
+        watch.promptId &&
+        batch.current_prompt_id &&
+        watch.promptId === batch.current_prompt_id &&
+        Number(watch.total) > 0,
+      );
+      if (matchesPrompt) {
+        parts.push(`step ${nonNegInt(watch.step)} of ${nonNegInt(watch.total)}`);
+      }
+      const detail = parts.join(' · ');
+      return batch.pause_requested ? `Pausing after current clip (${detail})…` : `Batch ${detail}`;
+    }
+    case 'queued':
+      return `Batch queued (${runCount(total)}) · waiting for another workflow`;
+    case 'paused':
+      return batch.pause_reason === 'server_restarted'
+        ? `Batch paused after ComfyUI restart (${completed}/${total} done). Resume or cancel.`
+        : `Batch paused (${completed}/${total} done). Resume or cancel.`;
+    case 'failed': {
+      const left = Math.max(0, total - completed);
+      const label = cleanLine(batch.current_label);
+      const message = cleanLine(batch.error?.message);
+      const detail = [label, message].filter(Boolean).join(': ');
+      const context = detail ? ` (${detail})` : '';
+      return `Batch stopped after a failed run${context}. ${runCount(left)} left; press Render to carry on.`;
+    }
+    case 'cancelled': {
+      if (!NOTICE_CANCEL_CODES.has(batch.error?.code)) return null;
+      const left = Math.max(0, total - completed);
+      return `Batch stopped: ${cancelReasonText(batch.error)}. ${runCount(left)} left; press Render to carry on.`;
+    }
+    case 'succeeded':
+    default:
+      return null;
+  }
+}
