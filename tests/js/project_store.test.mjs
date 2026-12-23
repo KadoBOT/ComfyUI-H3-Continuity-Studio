@@ -475,6 +475,57 @@ test('test_new_project_resets_to_unsaved_blank_draft_without_eagerly_posting_0_c
   assert.equal(calls.length, 0);
 });
 
+test('test_createTimelineProject_forwards_folder_on_titled_projects_and_preserves_pendingFolder_on_blank_draft', async () => {
+  const {createTimelineProject, bindProjectState} = await import('../../web/h3c_project_switch.mjs');
+
+  const {fetchImpl, calls} = mockFetch(() => ({status: 200, data: {ok: true, revision: 1, updated: 100, disk_sig: 'sig-1'}}));
+  const store = new ProjectStoreClient({fetchImpl, debounceMs: 10});
+  const nameWidget = {name: 'name', value: 'old_seq'};
+  const pidWidget = {name: 'project_id', value: 'old-proj'};
+  const timelineWidget = {name: 'timeline', value: '{"version":1,"boxes":[]}'};
+  const libraryCalls = [];
+  const host = {
+    project: null,
+    projectLoading: false,
+    removed: false,
+    node: {properties: {}, widgets: [nameWidget, pidWidget, timelineWidget]},
+    projectIdWidget: pidWidget,
+    widget: timelineWidget,
+    projectStore: store,
+    editor: {setStatus() {}, load() {}, cancelPendingTyping() {}},
+    saved: {hasConflict: false, flush: async () => {}, clearConflict() {}, cancelPending() {}},
+    libraryRequest: async (path, body) => { libraryCalls.push({path, body}); return {ok: true}; },
+    writeTimeline(text) { timelineWidget.value = text; },
+    historyState: () => ({}),
+    history: {reset() {}},
+    schedule() {},
+    _projectStatus() {},
+  };
+  const findWidget = (node, name) => node.widgets.find((w) => w.name === name);
+
+  // Untitled project with folder keeps blank draft (revision 0, zero /save POSTs) and stores _pendingFolder
+  const blank = await createTimelineProject(host, '', {folder: 'Commercials', createFolder: true, findWidget});
+  assert.equal(blank.unsaved, true);
+  assert.equal(blank.revision, 0);
+  assert.equal(calls.length, 0, 'untitled project must not POST /save');
+  assert.equal(host._pendingFolder, 'Commercials');
+  assert.deepEqual(libraryCalls, [{path: '/h3c/library/folders', body: {action: 'create', name: 'Commercials'}}]);
+
+  // Titled project forwards folder in saveNow payload and clears _pendingFolder once persisted
+  const titled = await createTimelineProject(host, 'Summer Spot', {folder: 'Album', findWidget});
+  assert.equal(titled.revision, 1);
+  assert.equal(host._pendingFolder, null, '_pendingFolder cleared once saved project has revision >= 1');
+  const saveCall = calls.find((c) => c.url.endsWith('/save'));
+  assert.ok(saveCall, 'titled project posts /save');
+  assert.equal(saveCall.body.folder, 'Album');
+  assert.equal(saveCall.body.title, 'Summer Spot');
+
+  // Binding a persisted project clears any stale _pendingFolder
+  host._pendingFolder = 'StaleFolder';
+  bindProjectState(host, {id: 'p-existing', sequence: 'seq_e', revision: 2, timeline: {version: 1, boxes: []}, record: {id: 'p-existing', revision: 2}}, {findWidget});
+  assert.equal(host._pendingFolder, null);
+});
+
 test('test_handleCurrentProjectRemoved_cancels_pending_autosave_and_switches_or_resets_to_blank_draft', async () => {
   const {handleCurrentProjectRemoved} = await import('../../web/h3c_project_switch.mjs');
 

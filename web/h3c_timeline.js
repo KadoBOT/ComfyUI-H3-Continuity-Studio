@@ -616,7 +616,9 @@ export class TimelineHost {
     const sequence = String(this.sequenceName() || 'timeline').trim() || 'timeline';
     let timeline = {};
     try { timeline = parseJSON(this.widget.value || '{}'); } catch { timeline = {}; }
-    return { title, sequence, timeline };
+    const payload = { title, sequence, timeline };
+    if (this._pendingFolder) payload.folder = this._pendingFolder;
+    return payload;
   }
 
   mountProjectPersistence(container) {
@@ -750,6 +752,10 @@ export class TimelineHost {
         if (typeof res?.revision === 'number') {
           this.node.properties ??= {};
           this.node.properties.h3c_project_revision = res.revision;
+          if (res.revision >= 1 && this._pendingFolder) {
+            this._currentFolder = this._pendingFolder;
+            this._pendingFolder = null;
+          }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
       }).catch((err) => setStatusLabel(err.message));
@@ -965,6 +971,10 @@ export class TimelineHost {
         if (typeof res.project.revision === 'number') {
           this.node.properties ??= {};
           this.node.properties.h3c_project_revision = res.project.revision;
+          if (res.project.revision >= 1 && this._pendingFolder) {
+            this._currentFolder = this._pendingFolder;
+            this._pendingFolder = null;
+          }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
         setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
@@ -974,6 +984,10 @@ export class TimelineHost {
       } else if (typeof res?.revision === 'number') {
         this.node.properties ??= {};
         this.node.properties.h3c_project_revision = res.revision;
+        if (res.revision >= 1 && this._pendingFolder) {
+          this._currentFolder = this._pendingFolder;
+          this._pendingFolder = null;
+        }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
       }
     };
@@ -1108,6 +1122,10 @@ export class TimelineHost {
             if (typeof res.project.revision === 'number') {
               this.node.properties ??= {};
               this.node.properties.h3c_project_revision = res.project.revision;
+              if (res.project.revision >= 1 && this._pendingFolder) {
+                this._currentFolder = this._pendingFolder;
+                this._pendingFolder = null;
+              }
             }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
             setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
@@ -1116,6 +1134,10 @@ export class TimelineHost {
           } else if (typeof res?.revision === 'number') {
             this.node.properties ??= {};
             this.node.properties.h3c_project_revision = res.revision;
+            if (res.revision >= 1 && this._pendingFolder) {
+              this._currentFolder = this._pendingFolder;
+              this._pendingFolder = null;
+            }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
           }
         }).catch(() => {});
@@ -1193,8 +1215,8 @@ export class TimelineHost {
     return switchTimelineProject(this, projectId, this._projectSwitchOptions());
   }
 
-  async createNewProject(title = '') {
-    return createTimelineProject(this, title, this._projectSwitchOptions());
+  async createNewProject(title = '', opts = {}) {
+    return createTimelineProject(this, title, {...this._projectSwitchOptions(), ...(opts && typeof opts === 'object' ? opts : {})});
   }
 
   applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null, resetHistory = false} = {}) {
@@ -1210,6 +1232,10 @@ export class TimelineHost {
     if (typeof project.revision === 'number') {
       this.node.properties ??= {};
       this.node.properties.h3c_project_revision = project.revision;
+      if (project.revision >= 1) this._pendingFolder = null;
+    }
+    if (typeof project.folder === 'string' && project.folder.trim()) {
+      this._currentFolder = project.folder.trim();
     }
     if (project.sequence && findWidget(this.node, 'name')) {
       findWidget(this.node, 'name').value = project.sequence;
@@ -1358,6 +1384,7 @@ export class TimelineHost {
     const graph = app.rootGraph ?? app.graph;
     if (this.node.graph !== graph) throw new Error('Open a root H3 workflow to start a project.');
     const cleanTitle = (typeof options === 'string' ? options : String(options?.title ?? '')).trim().slice(0, 120);
+    const cleanFolder = (typeof options === 'object' && options ? String(options.folder ?? '') : '').trim() || 'General';
     const check = () => {
       const reason = this.newProjectBusy();
       if (reason) throw new Error(reason);
@@ -1378,6 +1405,9 @@ export class TimelineHost {
         throw new Error('Resolve the saved draft conflict before creating a new project.');
       }
       check();
+      if (cleanFolder !== 'General' && typeof this.libraryRequest === 'function') {
+        await this.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
+      }
       const fresh = freshProject(this.widget.value, cleanTitle);
       recordStep();
       for (const [index, input] of (this.node?.inputs ?? []).entries()) {
@@ -1393,6 +1423,8 @@ export class TimelineHost {
       properties.h3c_project_id = newPid;
       delete properties.h3c_project_revision;
       this.projectStore.bind(newPid, 0);
+      this._pendingFolder = cleanFolder;
+      this._currentFolder = cleanFolder;
       findWidget(this.node, 'name').value = fresh.name;
       this.widget.value = fresh.timeline;
       this.configureProject();

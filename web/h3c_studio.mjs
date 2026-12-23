@@ -418,7 +418,7 @@ const CSS = `
  .h3cx-studio .h3ct-field { flex-wrap:wrap; }
  .h3cx-studio textarea { scroll-margin:12px; }
  .h3cx-new-project { max-height:calc(100dvh - 24px); padding:16px; }
- .h3cx-new-project button, .h3cx-new-project input { min-height:44px; font-size:16px; max-width:100%; }
+ .h3cx-new-project button, .h3cx-new-project input, .h3cx-new-project select { min-height:44px; font-size:16px; max-width:100%; }
  .h3cx-mobile-nav { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); flex:0 0 auto; gap:2px; padding:6px 4px calc(6px + env(safe-area-inset-bottom)); background:#1d2027; border-top:1px solid #343a46; }
  .h3cx-mobile-nav button { padding:10px 2px; font-size:12px; border-color:transparent; background:transparent; }
  .h3cx-mobile-nav button[aria-pressed="true"] { background:#293e60; border-color:#729cdd; }
@@ -1094,7 +1094,7 @@ export class Studio {
     this.setZoom(this.layout.zoom * factor, anchorX);
   }
 
-  openNewProject() {
+  openNewProject(options = {}) {
     if (!this.host || this.newProjectDialog?.open) return;
     const host = this.host;
     const dialog = this.newProjectDialog = el('dialog', 'h3cx-new-project');
@@ -1103,18 +1103,82 @@ export class Studio {
     const titleInput = Object.assign(el('input'), {type: 'text', placeholder: 'Optional project title'});
     titleInput.setAttribute('aria-label', 'Project title (optional)');
     titleField.append(el('span', 'h3cx-label', 'Title (optional)'), titleInput);
+
+    let defaultFolder = this.libraryManager?.defaultFolder || 'General';
+    const requestedFolder = String(options?.folder ?? '').trim();
+    const currentFolder = String(host._pendingFolder || host._currentFolder || host.projectStore?.lastLoaded?.folder || '').trim();
+    const initialFolder = requestedFolder || currentFolder || defaultFolder;
+
+    const folderField = el('label', 'h3cx-field');
+    const folderSelect = el('select', 'h3cx-new-project-folder');
+    folderSelect.setAttribute('aria-label', 'Project folder');
+    const newFolderInput = Object.assign(el('input', 'h3cx-new-folder-input'), {type: 'text', placeholder: 'New folder name'});
+    newFolderInput.setAttribute('aria-label', 'New folder name');
+    newFolderInput.hidden = true;
+
+    const populateFolderOptions = (folderList, fallbackDefault, selectedValue) => {
+      const names = [];
+      const seen = new Set();
+      const add = (value) => {
+        const clean = String(typeof value === 'string' ? value : value?.name ?? '').trim();
+        if (!clean || clean === '__new__' || seen.has(clean)) return;
+        seen.add(clean);
+        names.push(clean);
+      };
+      for (const item of folderList ?? []) add(item);
+      if (!seen.has(fallbackDefault)) names.unshift(fallbackDefault);
+      if (selectedValue && selectedValue !== '__new__') add(selectedValue);
+
+      folderSelect.replaceChildren();
+      for (const name of names) {
+        const opt = el('option', null, name);
+        opt.value = name;
+        folderSelect.append(opt);
+      }
+      const newOpt = el('option', null, '+ New folder…');
+      newOpt.value = '__new__';
+      folderSelect.append(newOpt);
+      folderSelect.value = selectedValue === '__new__' ? '__new__' : (seen.has(selectedValue) ? selectedValue : fallbackDefault);
+    };
+
+    const seedFolders = [
+      defaultFolder,
+      ...(this.libraryManager?.folders ?? []),
+      ...(this._knownFolders ?? []),
+      initialFolder,
+    ];
+    populateFolderOptions(seedFolders, defaultFolder, initialFolder);
+    folderField.append(el('span', 'h3cx-label', 'Folder'), folderSelect, newFolderInput);
+
     dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
       el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
       el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
-      titleField);
+      titleField,
+      folderField);
     const message = el('p', 'h3cx-note');
     message.setAttribute('aria-live', 'polite');
     const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
+    const reason = host.newProjectBusy?.();
+    folderSelect.addEventListener('change', () => {
+      const isNew = folderSelect.value === '__new__';
+      newFolderInput.hidden = !isNew;
+      if (!reason) message.textContent = '';
+      if (isNew) newFolderInput.focus?.();
+    });
     const submit = async () => {
       if (create.disabled) return;
+      const isCreatingFolder = folderSelect.value === '__new__';
+      const chosenFolder = isCreatingFolder
+        ? newFolderInput.value.trim()
+        : (String(folderSelect.value || '').trim() || defaultFolder);
+      if (isCreatingFolder && !chosenFolder) {
+        message.textContent = 'Enter a folder name.';
+        newFolderInput.focus?.();
+        return;
+      }
       create.disabled = true;
       try {
-        await host.newProject({title: titleInput.value.trim()});
+        await host.newProject({title: titleInput.value.trim(), folder: chosenFolder});
         dialog.close();
       } catch (error) {
         dialog.close();
@@ -1124,20 +1188,38 @@ export class Studio {
       }
     };
     const create = button('Create project', 'Reset this Timeline inside the current workflow', submit, 'h3ct-primary');
-    const reason = host.newProjectBusy?.();
     message.textContent = reason ?? '';
     create.disabled = !!reason;
-    titleInput.addEventListener('keydown', (event) => {
+    const submitOnEnter = (event) => {
       if (event.key === 'Enter') {
         event.preventDefault();
         submit();
       }
-    });
+    };
+    titleInput.addEventListener('keydown', submitOnEnter);
+    newFolderInput.addEventListener('keydown', submitOnEnter);
     dialog.append(message, cancel, create);
     dialog.addEventListener('close', () => { dialog.remove(); this.newProjectDialog = null; });
     this.root.append(dialog);
     dialog.showModal();
     titleInput.focus?.();
+
+    if (typeof host.libraryRequest === 'function') {
+      Promise.resolve(host.libraryRequest('/h3c/library/projects?view=active&include_projects=0'))
+        .then((data) => {
+          if (!dialog.open || this.newProjectDialog !== dialog) return;
+          if (!data || data.ok === false || !Array.isArray(data.folders)) return;
+          const names = data.folders
+            .map((f) => String(typeof f === 'string' ? f : f?.name ?? '').trim())
+            .filter(Boolean);
+          if (typeof data.default_folder === 'string' && data.default_folder.trim()) {
+            defaultFolder = data.default_folder.trim();
+          }
+          this._knownFolders = names;
+          populateFolderOptions(names, defaultFolder, folderSelect.value);
+        })
+        .catch(() => {});
+    }
   }
 
   showConflictBanner({
@@ -1279,8 +1361,13 @@ export class Studio {
         },
         canOpen: () => true,
         supportsDeleteMediaOption: () => true,
-        openProject: async (proj) => { await this.host?.switchProject?.(proj.id); },
-        createProject: async () => { this.libraryManager?.close(); this.openNewProject(); },
+        openProject: async (proj) => {
+          await this.host?.switchProject?.(proj.id);
+          if (this.host && typeof proj?.folder === 'string' && proj.folder.trim()) {
+            this.host._currentFolder = proj.folder.trim();
+          }
+        },
+        createProject: async (opts) => { this.libraryManager?.close(); this.openNewProject(opts); },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
         clientId: () => this.host?.projectStore?.clientId ?? null,
         onCurrentRenamed: async (title, updatedProject) => {
