@@ -1,5 +1,5 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {LibraryManager} from './h3c_library_manager.mjs?v=d48dde0d5bd2';
+import {LibraryManager} from './h3c_library_manager.mjs?v=17dab829d049';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -12,7 +12,7 @@ import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankT
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=0314a79379dc';
-import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=d104148b384d';
+import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=f9c22672badb';
 import {historyShortcut} from './h3c_history.mjs?v=fb76ed21f9c4';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
@@ -413,8 +413,8 @@ const CSS = `
  .h3cx-track .h3ct-audio-lane { height:56px; }
  .h3cx-track .h3ct-audio-clip { height:48px; }
  .h3cx-track .h3ct-handle, .h3cx-track .h3ct-audio-handle { width:28px; touch-action:none; }
- .h3cx-studio button:not(.h3ct-bridge-mark):not(.h3ct-marker), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
- .h3cx-studio button:not(.h3ct-bridge-mark):not(.h3ct-marker), .h3cx-studio summary { padding:8px 10px; }
+ .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
+ .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio summary { padding:8px 10px; }
  .h3cx-studio a.h3ct-link { display:inline-flex; align-items:center; }
  .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:16px; min-width:0; max-width:100%; }
  .h3cx-studio .h3ct-field { flex-wrap:wrap; }

@@ -17,7 +17,7 @@ from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import media, nodes, stacks, store, timeline_node  # noqa: E402
+from h3_continuity import media, nodes, stacks, store, timeline as timeline_model, timeline_node  # noqa: E402
 from tests.python.helpers import box, document  # noqa: E402
 from tests.python.test_seam_transitions import moving_bar_frames  # noqa: E402
 
@@ -442,6 +442,29 @@ class OnDemandVideoCoreTest(unittest.TestCase):
         )
         self.assertIn((False, True), calls, f"expected make=False validation under sequence_lock; calls: {calls}")
         self.assertIn((True, False), calls, f"expected make=True build outside sequence_lock; calls: {calls}")
+
+    def test_stacks_build_passes_bounded_export_encoder_threads(self):
+        manifest = _write_continuing_pair(self.folder, with_overlap=False, context=0)
+        doc = document([
+            {**box("a", 22, cut=True), "trim_in": 4, "trim_out": 18},
+            box("b", 22, cut=True),
+        ])
+        parsed = timeline_model.parse(json.dumps(doc))
+        orig_add = media._add_video_stream
+        seen_threads = []
+
+        def spy_add_video_stream(*args, **kwargs):
+            seen_threads.append(kwargs.get("threads"))
+            return orig_add(*args, **kwargs)
+
+        expected = media._export_encoder_threads()
+        with mock.patch.object(media, "_add_video_stream", side_effect=spy_add_video_stream):
+            stacks.substitute(self.folder, parsed, manifest, len(parsed.boxes), 16, False, make=True)
+
+        self.assertEqual(len(seen_threads), 1, f"expected 1 stack encode call, observed: {seen_threads}")
+        self.assertEqual(seen_threads[0], expected)
+        self.assertGreaterEqual(seen_threads[0], 1)
+        self.assertLessEqual(seen_threads[0], 4)
 
 
 if __name__ == "__main__":

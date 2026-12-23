@@ -154,14 +154,19 @@ test('test_mobile_css_exempts_bridge_mark_and_marker_with_touch_hit_targets', ()
   new Studio();
   const css = document.getElementById('h3cx-style')?.textContent ?? '';
 
-  // Blanket mobile button rules must exempt .h3ct-bridge-mark and .h3ct-marker.
+  // Blanket mobile button rules must wrap :not(...) in zero-specificity :where(...) so .h3cx-mobile-nav keeps 2px horizontal padding.
   assert.match(
     css,
-    /\.h3cx-studio\s+button:not\(\.h3ct-bridge-mark\):not\(\.h3ct-marker\)[^{]*\{\s*min-height:\s*44px/,
+    /\.h3cx-studio\s+button:where\(:not\(\.h3ct-bridge-mark\):not\(\.h3ct-marker\)\)[^{]*\{\s*min-height:\s*44px/,
   );
   assert.match(
     css,
-    /\.h3cx-studio\s+button:not\(\.h3ct-bridge-mark\):not\(\.h3ct-marker\)[^{]*\{\s*padding:\s*8px 10px/,
+    /\.h3cx-studio\s+button:where\(:not\(\.h3ct-bridge-mark\):not\(\.h3ct-marker\)\)[^{]*\{\s*padding:\s*8px 10px/,
+  );
+  assert.doesNotMatch(
+    css,
+    /\.h3cx-studio\s+button:not\(\.h3ct-bridge-mark\)/,
+    'Mobile blanket button exemption must use :where(...) so specificity stays (0,1,1) and does not override .h3cx-mobile-nav padding',
   );
   assert.doesNotMatch(
     css,

@@ -1160,3 +1160,133 @@ test('LibraryManager passes client_id on /meta mutations and Studio syncs active
     globalThis.MutationObserver = prevMutationObserver;
   }
 });
+
+test('mobile CSS restores 44px touch targets on .h3cl-folder-actions .h3cl-btn and .h3cl-actions .h3cl-btn', async () => {
+  const h = createHarness();
+  await h.manager.open();
+  const css = document.getElementById('h3cl-style')?.textContent ?? '';
+  const mobileMatch = /@media\s*\(\s*max-width:\s*600px\s*\)\s*\{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(mobileMatch, 'h3cl-style must include @media (max-width:600px) block');
+  const mobileCss = mobileMatch[1];
+  assert.match(
+    mobileCss,
+    /\.h3cl-folder-actions\s+\.h3cl-btn\s*,\s*\.h3cl-actions\s+\.h3cl-btn\s*\{[^}]*min-height:\s*44px[^}]*padding:\s*8px\s+10px/i,
+    'mobile CSS must override 26px specificity on folder and row action buttons to 44px touch targets',
+  );
+  h.manager.destroy();
+});
+
+test('toggleFolder preserves keyboard focus on toggled folder summary across expand (including async refresh) and collapse', async () => {
+  let resolveRefresh = null;
+  let holdNextFolderFetch = false;
+  const h = createHarness({
+    request: async (path) => {
+      if (holdNextFolderFetch && path.includes('folder=Album') && path.includes('include_projects=1')) {
+        holdNextFolderFetch = false;
+        await new Promise((r) => { resolveRefresh = r; });
+      }
+      return undefined;
+    },
+  });
+  await h.manager.open();
+
+  // Simulate real browser behavior: destroying the focused node via replaceChildren() drops activeElement to document.body.
+  const origReplace = h.manager.listEl.replaceChildren.bind(h.manager.listEl);
+  h.manager.listEl.replaceChildren = (...nodes) => {
+    const active = document.activeElement;
+    if (active && h.manager.listEl.contains(active)) {
+      document.activeElement = document.body;
+    }
+    return origReplace(...nodes);
+  };
+
+  // 1. Focus Album <summary> and toggle to expand (async fetch held).
+  try {
+    const initialSummary = folderSummaryByName(h.manager.dialog, 'Album');
+    initialSummary.focus();
+    assert.equal(document.activeElement, initialSummary);
+
+    holdNextFolderFetch = true;
+    initialSummary.click();
+    // Immediately after loading render, focus must be restored onto the NEW loading <summary>, not document.body.
+    const loadingSummary = folderSummaryByName(h.manager.dialog, 'Album');
+    assert.notEqual(loadingSummary, initialSummary);
+    assert.equal(document.activeElement, loadingSummary, 'focus must remain on Album summary during loading render');
+
+    // Resolve async refresh -> focus must remain on the final re-rendered Album <summary>.
+    resolveRefresh();
+    resolveRefresh = null;
+    await flush();
+    const expandedSummary = folderSummaryByName(h.manager.dialog, 'Album');
+    assert.notEqual(expandedSummary, loadingSummary);
+    assert.equal(document.activeElement, expandedSummary, 'focus must remain on Album summary after async refresh');
+
+    // 2. Toggle again to collapse -> focus must remain on the re-rendered collapsed Album <summary>.
+    expandedSummary.click();
+    await flush();
+    const collapsedSummary = folderSummaryByName(h.manager.dialog, 'Album');
+    assert.notEqual(collapsedSummary, expandedSummary);
+    assert.equal(document.activeElement, collapsedSummary, 'focus must remain on Album summary after collapse');
+
+    // 3. If user moves focus elsewhere (e.g. searchInput) while async expand refresh is pending, do NOT steal focus back.
+    holdNextFolderFetch = true;
+    collapsedSummary.click();
+    h.manager.searchInput.focus();
+    assert.equal(document.activeElement, h.manager.searchInput);
+    resolveRefresh();
+    resolveRefresh = null;
+    await flush();
+    assert.equal(document.activeElement, h.manager.searchInput, 'async refresh must not steal focus moved by user');
+  } finally {
+    resolveRefresh?.();
+    h.manager.destroy();
+  }
+});
+
+test('onKeydown does not hijack ArrowDown or ArrowUp on <select> or non-search/non-checkbox <input> controls', async () => {
+  const h = createHarness();
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  assert.equal(h.manager.projects.length, 2, 'General folder has 2 projects for arrow navigation');
+  assert.equal(h.manager.focusedIndex, 0);
+
+  // Folder filter <select> and Sort <select>
+  for (const selectEl of [h.manager.folderSelect, h.manager.sortSelect]) {
+    const down = keyEvent('ArrowDown', {target: selectEl});
+    h.manager.dialog.dispatchEvent(down);
+    assert.equal(down.prevented, false, 'ArrowDown on <select> must not call preventDefault()');
+    assert.equal(h.manager.focusedIndex, 0, 'ArrowDown on <select> must not move focusedIndex');
+
+    const up = keyEvent('ArrowUp', {target: selectEl});
+    h.manager.dialog.dispatchEvent(up);
+    assert.equal(up.prevented, false, 'ArrowUp on <select> must not call preventDefault()');
+    assert.equal(h.manager.focusedIndex, 0, 'ArrowUp on <select> must not move focusedIndex');
+  }
+
+  // Row Move <select>
+  const row2 = findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+  buttonNamed(row2, 'Move').click();
+  const moveSelect = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-move-select'))[0];
+  assert.ok(moveSelect);
+  const moveDown = keyEvent('ArrowDown', {target: moveSelect});
+  h.manager.dialog.dispatchEvent(moveDown);
+  assert.equal(moveDown.prevented, false);
+  assert.equal(h.manager.focusedIndex, 0);
+
+  // Generic non-search, non-checkbox <input type="text">
+  const textInput = document.createElement('input');
+  textInput.type = 'text';
+  const inputDown = keyEvent('ArrowDown', {target: textInput});
+  h.manager.dialog.dispatchEvent(inputDown);
+  assert.equal(inputDown.prevented, false, 'ArrowDown on text <input> must not call preventDefault()');
+  assert.equal(h.manager.focusedIndex, 0);
+
+  // Search <input type="search"> still supports ArrowDown / ArrowUp into the list
+  const searchDown = keyEvent('ArrowDown', {target: h.manager.searchInput});
+  h.manager.dialog.dispatchEvent(searchDown);
+  assert.equal(searchDown.prevented, true);
+  assert.equal(h.manager.focusedIndex, 1);
+
+  h.manager.destroy();
+});

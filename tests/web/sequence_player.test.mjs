@@ -1112,3 +1112,121 @@ test('Fix #4: buildSequencePlaylist treats status="missing" imported clips as un
   assert.equal(plNone.renderedBoxes, 0);
   assert.equal(plNone.segments.length, 0);
 });
+
+test('SequencePlayer injects @media (max-width: 600px) mobile reflow rules for controls, scrubber, and 44px touch targets', () => {
+  const pl = buildSequencePlaylist(
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]},
+    viewUrl,
+  );
+  const player = new SequencePlayer(pl);
+  const css = document.getElementById('h3csp-style')?.textContent ?? '';
+  const mobileBlockMatch = /@media\s*\(\s*max-width:\s*600px\s*\)\s*\{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(mobileBlockMatch, 'h3csp-style must include a @media (max-width: 600px) block');
+  const mobileCss = mobileBlockMatch[1];
+
+  assert.match(
+    mobileCss,
+    /\.h3csp-root\s+\.h3csp-controls\s*\{[^}]*flex-wrap:\s*wrap[^}]*gap:\s*4px[^}]*padding:\s*6px\s+8px/i,
+    'mobile controls must wrap with compact gap and padding',
+  );
+  assert.match(
+    mobileCss,
+    /\.h3csp-root\s+\.h3csp-scrubber-wrap\s*\{[^}]*flex:\s*1\s+1\s+100%[^}]*order:\s*-1[^}]*height:\s*auto[^}]*min-height:\s*36px/i,
+    'mobile scrubber-wrap must span full first row with auto height and min-height 36px',
+  );
+  assert.match(
+    mobileCss,
+    /\.h3csp-root\s+(?:\.h3csp-scrubber-wrap\s+)?\.h3csp-scrubber\s*\{[^}]*min-height:\s*36px/i,
+    'mobile scrubber must override Studio input min-height cleanly without overflowing wrap',
+  );
+  assert.match(
+    mobileCss,
+    /\.h3csp-root\s+\.h3csp-btn\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px[^}]*padding:\s*6px/i,
+    'mobile player buttons must keep 44x44 touch targets with compact padding',
+  );
+  player.destroy();
+});
+
+test('SequencePlayer updatePlaylist clamps active _region when duration shrinks and clears/pauses emptied region without looping', () => {
+  useFakeClock(11000);
+  try {
+    // 1. Shrinking-clamp: 2 clips (4s total), looping region [1.0, 3.8] -> clip B trimmed to 1s (3s total).
+    const twoFullState = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+      ],
+    };
+    const twoFullStatus = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 48})],
+    };
+    const pl4s = buildSequencePlaylist(twoFullState, twoFullStatus, viewUrl);
+    const player = new SequencePlayer(pl4s);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    v0.readyState = 4;
+    v0.fire('loadeddata');
+
+    player.playRegion({start: 1.0, end: 3.8, loop: true});
+    assert.equal(player.paused, false);
+    assert.deepEqual(player._region, {start: 1.0, end: 3.8, loop: true});
+
+    // Shrink clip B to 24 frames (1s) -> total duration becomes 3s; region must clamp end to 3.0.
+    const pl3s = buildSequencePlaylist(
+      {
+        version: 1,
+        boxes: [
+          {id: 'a', frames: 48, exact: true},
+          {id: 'b', frames: 48, exact: true, trim_in: 0, trim_out: 24},
+        ],
+      },
+      twoFullStatus,
+      viewUrl,
+    );
+    assert.equal(pl3s.totalDuration, 3);
+    player.updatePlaylist(pl3s);
+    assert.equal(player.paused, false, 'non-empty clamped region keeps playing');
+    assert.deepEqual(player._region, {start: 1.0, end: 3.0, loop: true});
+
+    // Advance into clip B and reach clamped end (3.0s = 1.0s into clip B) -> loops back to 1.0s.
+    player._seekInternal(2.5, {fromRegion: true, emit: false});
+    const activeInB = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-active'));
+    activeInB.currentTime = 0.99;
+    stepRaf(16);
+    assert.equal(player.paused, false);
+    assert.ok(Math.abs(player.currentTime - 1.0) < 0.02, `expected loop to 1.0, got ${player.currentTime}`);
+
+    // 2. Emptied-region clear: looping region [2.2, 2.9] inside clip B, then clip B deleted -> duration shrinks to 2s <= region.start.
+    player.playRegion({start: 2.2, end: 2.9, loop: true});
+    assert.equal(player.paused, false);
+    assert.deepEqual(player._region, {start: 2.2, end: 2.9, loop: true});
+
+    const pl2s = buildSequencePlaylist(
+      {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+      {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]},
+      viewUrl,
+    );
+    assert.equal(pl2s.totalDuration, 2);
+
+    const timeUpdates = [];
+    player.onTimeUpdate = (t) => timeUpdates.push(t);
+    player.updatePlaylist(pl2s);
+
+    assert.equal(player._region, null, 'emptied region must be cleared');
+    assert.equal(player.paused, true, 'playing past an emptied region must pause instead of seek-looping');
+    assert.equal(player.currentTime, 2, 'currentTime clamps to new duration');
+    assert.equal(rafQueue.size, 0, 'no rAF tick loop may remain scheduled after pausing emptied region');
+
+    // Stepping rAF repeatedly must not trigger any further seeks or updates.
+    const updatesAfterClear = timeUpdates.length;
+    for (let i = 0; i < 5; i++) stepRaf(16);
+    assert.equal(timeUpdates.length, updatesAfterClear, 'no infinite 60fps seek loop after emptied region');
+    assert.equal(player.paused, true);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});

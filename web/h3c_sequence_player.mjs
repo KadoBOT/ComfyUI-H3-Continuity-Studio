@@ -82,6 +82,23 @@ const CSS = `
 @media (pointer: coarse) {
   .h3csp-btn { min-width: 40px; min-height: 40px; }
 }
+@media (max-width: 600px) {
+  .h3csp-root .h3csp-controls {
+    flex-wrap: wrap; gap: 4px; padding: 6px 8px;
+  }
+  .h3csp-root .h3csp-scrubber-wrap {
+    flex: 1 1 100%; order: -1; min-width: 0; height: auto; min-height: 36px;
+  }
+  .h3csp-root .h3csp-scrubber-wrap .h3csp-scrubber {
+    height: 36px; min-height: 36px; padding: 0;
+  }
+  .h3csp-root .h3csp-btn {
+    min-width: 44px; min-height: 44px; padding: 6px;
+  }
+  .h3csp-root .h3csp-mute {
+    margin-left: auto;
+  }
+}
 `;
 
 function ensureStyle() {
@@ -1384,10 +1401,39 @@ export class SequencePlayer {
       return;
     }
 
-    const newIdx = this._findSegmentIndex(prevTime);
+    let pauseAfterRegionClear = false;
+    if (this._region) {
+      const clampedStart = clamp(this._region.start, 0, this.duration);
+      const clampedEnd = clamp(this._region.end, 0, this.duration);
+      if (clampedEnd <= clampedStart + REGION_END_EPSILON_SEC) {
+        this.clearRegion();
+        pauseAfterRegionClear = wasPlaying;
+      } else {
+        this._region = {start: clampedStart, end: clampedEnd, loop: this._region.loop};
+      }
+    }
+
+    const clampedTime = clamp(prevTime, 0, this.duration);
+    let targetTime = clampedTime;
+    if (this._region && clampedTime >= this._region.end - REGION_END_EPSILON_SEC) {
+      if (this._region.loop) {
+        targetTime = this._region.start;
+      } else {
+        targetTime = this._region.end;
+        this.clearRegion();
+        pauseAfterRegionClear = wasPlaying;
+      }
+    }
+    if (pauseAfterRegionClear) {
+      this.pause();
+    }
+    const shouldResume = wasPlaying && !pauseAfterRegionClear;
+
+    const newIdx = this._findSegmentIndex(targetTime);
     const newSeg = nextPlaylist.segments[newIdx];
     const sameActive = Boolean(
       prevActiveSeg && newSeg
+      && Math.abs(targetTime - prevTime) < 1e-4
       && prevActiveSeg.kind === newSeg.kind
       && prevActiveSeg.url === newSeg.url
       && Math.abs(prevActiveSeg.sourceStartSec - newSeg.sourceStartSec) < 1e-4
@@ -1397,7 +1443,7 @@ export class SequencePlayer {
 
     if (sameActive) {
       this._activeIndex = newIdx;
-      this._outputTime = prevTime;
+      this._outputTime = targetTime;
       const expectedNext = this._nextPreloadIndex();
       const expectedSeg = expectedNext >= 0 ? nextPlaylist.segments[expectedNext] : null;
       if (!expectedSeg || !this._standbyMeta || this._standbyMeta.index !== expectedNext
@@ -1411,11 +1457,10 @@ export class SequencePlayer {
       return;
     }
 
-    const clampedTime = clamp(prevTime, 0, this.duration);
     this._clearStandby();
     this._activeIndex = -1;
-    this._seekInternal(clampedTime, {fromRegion: true, emit: true});
-    if (wasPlaying) this.play();
+    this._seekInternal(targetTime, {fromRegion: true, emit: true});
+    if (shouldResume) this.play();
   }
 
   _renderTicks() {

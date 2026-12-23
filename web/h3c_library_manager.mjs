@@ -289,6 +289,7 @@ const CSS = `
   }
   .h3cl-search, .h3cl-rename-input, .h3cl-folder-input, .h3cl-select { font-size: 16px; min-height: 44px; }
   .h3cl-btn, .h3cl-pill, .h3cl-pin { min-height: 44px; }
+  .h3cl-folder-actions .h3cl-btn, .h3cl-actions .h3cl-btn { min-height: 44px; padding: 8px 10px; }
   .h3cl-pin { width: 44px; height: 44px; }
   .h3cl-row { flex-wrap: wrap; padding: 10px 12px; min-height: 52px; }
   .h3cl-actions { opacity: 1; width: 100%; justify-content: flex-end; }
@@ -1094,7 +1095,30 @@ export class LibraryManager {
     }
   }
 
+  _focusedFolderSummaryName() {
+    if (typeof document === 'undefined' || !this.listEl) return null;
+    const active = document.activeElement;
+    if (!active || !this.listEl.contains(active)) return null;
+    if (active.closest?.('button')) return null;
+    const summary = active.closest?.('.h3cl-folder-summary')
+      ?? (active.classList?.contains?.('h3cl-folder-summary') ? active : null);
+    if (!summary) return null;
+    const details = summary.closest?.('.h3cl-folder-group') ?? summary.parentNode;
+    return details?.dataset?.folder ?? null;
+  }
+
+  _findFolderSummary(folderName) {
+    if (!this.listEl || !folderName) return null;
+    for (const group of this.listEl.querySelectorAll?.('.h3cl-folder-group') ?? []) {
+      if (group?.dataset?.folder === folderName) {
+        return group.querySelector?.('.h3cl-folder-summary') ?? null;
+      }
+    }
+    return null;
+  }
+
   renderFolderGroups() {
+    const focusedSummaryFolder = this._focusedFolderSummaryName();
     this.listEl.replaceChildren();
     this.listEl.removeAttribute('role');
     this.listEl.setAttribute('aria-label', 'Project folders');
@@ -1177,6 +1201,9 @@ export class LibraryManager {
       }
 
       this.listEl.append(details);
+    }
+    if (focusedSummaryFolder && !this.renamingId) {
+      this._findFolderSummary(focusedSummaryFolder)?.focus?.();
     }
   }
 
@@ -1604,8 +1631,16 @@ export class LibraryManager {
       return;
     }
 
-    // Do not hijack navigation keys while editing rename or folder inputs.
+    // Do not hijack navigation keys while editing inputs or operating native selects/text controls.
     if (target?.classList?.contains('h3cl-rename-input') || target?.classList?.contains('h3cl-folder-input')) {
+      return;
+    }
+    const targetTag = String(target?.tagName ?? '').toUpperCase();
+    if (
+      targetTag === 'SELECT'
+      || targetTag === 'TEXTAREA'
+      || (targetTag === 'INPUT' && target.type !== 'search' && target.type !== 'checkbox')
+    ) {
       return;
     }
 
