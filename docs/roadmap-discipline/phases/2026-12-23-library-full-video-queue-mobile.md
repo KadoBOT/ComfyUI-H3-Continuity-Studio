@@ -8,11 +8,11 @@
   - *Behavior:* Scalar-only SQLite library listing, mtime `_RENDERED_CACHE`, `include_projects=0|1`, `O(1)` `_get_item()`, route updates, and MCP tool/doc/skill parity.
   - *Evidence:* Commit `e193b29`; `test_library_service.py` 13/13 OK, `test_mcp_coverage_guardrail.py` 5/5 OK, `mcp_adapter/tests` 115/115 OK, `mkdocs build --strict` OK; Task 2 review Spec ✅ + Quality Approved.
 
-- [ ] **LF3** (State: `active` | Verification: `node --test tests/web/library_manager.test.mjs`)
+- [x] **LF3** (State: `passing` | Verification: `node --test tests/web/library_manager.test.mjs`)
   - *Behavior:* Folder-first `<details>` lazy accordion Library UI, single-folder expansion, destination folder picker on folder delete, mandatory folder picker on New Project preserving blank drafts.
-  - *Evidence:* Pending Task 3.
+  - *Evidence:* Commits `5f0b833`, `096bbd0`; 27/27 `library_manager` + `project_store`, 804/804 JS tests OK; Fix Round 1 re-review confirmed all 4 findings addressed with zero breakage.
 
-- [ ] **FV1** (State: `not_started` | Verification: `node --test tests/web/sequence_player.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
+- [ ] **FV1** (State: `active` | Verification: `node --test tests/web/sequence_player.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
   - *Behavior:* `status.soundtrack_files` additive status field, pure `buildSequencePlaylist()`, and dual-`<video>` `SequencePlayer` (`<=2` videos, gap timer, soundtrack replacement, live append, `release()`).
   - *Evidence:* Pending Task 4.
 
