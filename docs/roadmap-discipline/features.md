@@ -77,34 +77,34 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 295,
+  "revision": 296,
   "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
-  "active_features": ["LF1"],
-  "focus_feature": "LF1",
+  "active_features": ["LF2"],
+  "focus_feature": "LF2",
   "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
   "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
-  "last_completed": "Approved design spec and 8-task implementation plan; isolated worktree created on feat/library-full-video-queue-mobile.",
-  "in_progress": "Dispatching Task 1 (LF1: SQLite mandatory folders schema, migration, and targeted FTS).",
+  "last_completed": "LF1 (Task 1) passing and review-approved at 0af3b38.",
+  "in_progress": "Dispatching Task 2 (LF2: fast scalar library service, rendered cache, O(1) mutations, routes, and MCP parity).",
   "next": {
-    "action": "Implement and review Task 1 (LF1) in worktree feat/library-full-video-queue-mobile.",
-    "reason": "Tasks 2 and 3 depend on studio_db.DEFAULT_FOLDER, checkpoint_name, and mandatory-folder semantics."
+    "action": "Implement and review Task 2 (LF2) in worktree feat/library-full-video-queue-mobile.",
+    "reason": "Task 3 (Folder-First Library UI) depends on include_projects=0|1, move_to, and optional folder on save/import."
   },
   "files": [
-    "docs/superpowers/specs/2026-12-23-library-full-video-queue-mobile-design.md",
-    "docs/superpowers/plans/2026-12-23-library-full-video-queue-mobile.md",
-    "docs/roadmap-discipline/phases/2026-12-23-library-full-video-queue-mobile.md"
+    "h3_continuity/studio_db.py",
+    "h3_continuity/project_store.py",
+    "tests/python/test_studio_db.py"
   ],
   "repository": {
     "branch": "feat/library-full-video-queue-mobile",
-    "head": "79bbcd1",
+    "head": "0af3b38",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Baseline node tests/run.mjs running in worktree.",
-    "status": "pending",
-    "detail": "Baseline test suite launched in isolated worktree."
+    "last_run": "Task 1: test_studio_db.py 16/16, test_project_store.py 26/26, test_mcp_coverage_guardrail.py 5/5.",
+    "status": "passed",
+    "detail": "LF1 passing and review-approved; baseline 806/806 JS, 1350/1356 Python (6 pre-existing test_ph3_image_lazy.py errors)."
   },
   "blockers": [],
   "reload": [

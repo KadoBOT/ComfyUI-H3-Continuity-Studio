@@ -1,10 +1,10 @@
 ### Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes
 
-- [ ] **LF1** (State: `active` | Verification: `python -m unittest tests/python/test_studio_db.py -v`)
+- [x] **LF1** (State: `passing` | Verification: `python -m unittest tests/python/test_studio_db.py -v`)
   - *Behavior:* Mandatory `"General"` folder migration, `checkpoint_name` column, non-empty folder enforcement, protected `"General"`, `move_to` on folder delete, and targeted in-tx FTS folder updates.
-  - *Evidence:* Pending implementation (Task 1).
+  - *Evidence:* Commit `0af3b38`; `test_studio_db.py` 16/16 OK, `test_project_store.py` 26/26 OK, `test_mcp_coverage_guardrail.py` 5/5 OK; Task 1 review Spec ✅ + Quality Approved.
 
-- [ ] **LF2** (State: `not_started` | Verification: `python -m unittest tests/python/test_library_service.py tests/test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v`)
+- [ ] **LF2** (State: `active` | Verification: `python -m unittest tests/python/test_library_service.py tests/test_mcp_coverage_guardrail.py -v && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v`)
   - *Behavior:* Scalar-only SQLite library listing, mtime `_RENDERED_CACHE`, `include_projects=0|1`, `O(1)` `_get_item()`, route updates, and MCP tool/doc/skill parity.
   - *Evidence:* Pending Task 2.
 
