@@ -77,34 +77,36 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 296,
+  "revision": 297,
   "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
-  "active_features": ["LF2"],
-  "focus_feature": "LF2",
+  "active_features": ["LF3"],
+  "focus_feature": "LF3",
   "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
   "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
-  "last_completed": "LF1 (Task 1) passing and review-approved at 0af3b38.",
-  "in_progress": "Dispatching Task 2 (LF2: fast scalar library service, rendered cache, O(1) mutations, routes, and MCP parity).",
+  "last_completed": "LF2 (Task 2) passing and review-approved at e193b29.",
+  "in_progress": "Dispatching Task 3 (LF3: folder-first lazy Library UI and mandatory folder picker on New project).",
   "next": {
-    "action": "Implement and review Task 2 (LF2) in worktree feat/library-full-video-queue-mobile.",
-    "reason": "Task 3 (Folder-First Library UI) depends on include_projects=0|1, move_to, and optional folder on save/import."
+    "action": "Implement and review Task 3 (LF3) in worktree feat/library-full-video-queue-mobile.",
+    "reason": "Completes the folder-first Project Library workstream before moving to SequencePlayer (Task 4)."
   },
   "files": [
-    "h3_continuity/studio_db.py",
-    "h3_continuity/project_store.py",
-    "tests/python/test_studio_db.py"
+    "h3_continuity/library_service.py",
+    "h3_continuity/routes.py",
+    "h3_continuity/agent_api/projects.py",
+    "mcp_adapter/src/h3c_mcp/tools/library.py",
+    "mcp_adapter/src/h3c_mcp/tools/projects.py"
   ],
   "repository": {
     "branch": "feat/library-full-video-queue-mobile",
-    "head": "0af3b38",
+    "head": "e193b29",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Task 1: test_studio_db.py 16/16, test_project_store.py 26/26, test_mcp_coverage_guardrail.py 5/5.",
+    "last_run": "Task 2: test_library_service.py 13/13, test_mcp_coverage_guardrail.py 5/5, mcp_adapter/tests 115/115, mkdocs --strict OK.",
     "status": "passed",
-    "detail": "LF1 passing and review-approved; baseline 806/806 JS, 1350/1356 Python (6 pre-existing test_ph3_image_lazy.py errors)."
+    "detail": "LF1-LF2 passing and review-approved."
   },
   "blockers": [],
   "reload": [
