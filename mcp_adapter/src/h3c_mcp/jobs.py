@@ -568,6 +568,49 @@ class NativeJobs:
         plan, _, _, _ = self._prepare(target, revision, selection, server_batch=server_batch)
         return dict(target=target.wire(), revision=revision, plan_sha256=digest(plan), plan=plan)
 
+    def _find_server_batch(self, request_key):
+        reply = self.client.json('/h3c/timeline/batches?include_finished=1')
+        for item in reply.get('batches') or ():
+            if isinstance(item, dict) and item.get('request_key') == request_key:
+                return item
+        return None
+
+    @staticmethod
+    def _check_batch_replay_match(batch, target, sequence, expected_mode, request_key):
+        if (
+            batch.get('mode') != expected_mode
+            or batch.get('project_id') != target.project_id
+            or batch.get('timeline_node') != target.timeline_node
+            or batch.get('sequence') != sequence
+        ):
+            raise StudioError(
+                f'Request key {request_key!r} already belongs to a different batch.',
+                code='idempotency_conflict',
+                status=409,
+            )
+
+    @staticmethod
+    def _batch_result(record):
+        batch = record.get('batch') if isinstance(record.get('batch'), dict) else record
+        return dict(
+            job=dict(kind='batch', id=record['id'], target=record['target'], request_key=record['request_key']),
+            state=batch.get('state', record['state']),
+            data=batch,
+        )
+
+    def _record_batch_receipt(self, request_key, request_hash, target, batch):
+        record = dict(
+            request_sha256=request_hash,
+            state=batch['state'],
+            kind='batch',
+            id=batch['id'],
+            target=target.wire(),
+            request_key=request_key,
+            batch=batch,
+        )
+        self.store.write(request_key, record)
+        return self._batch_result(record)
+
     def submit_video(self, target, revision, selection, plan_sha256, request_key, *, takes_count=1, server_batch=False):
         if server_batch:
             if target.kind != 'native' or selection.get('kind', 'all') != 'all' or takes_count != 1:
@@ -577,67 +620,90 @@ class NativeJobs:
                 )
             if not isinstance(request_key, str) or not request_key.strip():
                 raise StudioError('Submitting a server batch requires a non-empty request_key.', code='invalid_request_key')
-            plan, _, ui, outputs, context, base_timeline = self._prepare_impl(
-                target, revision, selection, server_batch=True,
-            )
-            if digest(plan) != plan_sha256:
-                raise StudioError('Native plan changed; inspect a fresh plan.', code='plan_conflict')
             include_outdated = bool(selection.get('include_outdated'))
-            batch_summary = plan.get('batch_plan') or {}
-            skip_blocked = batch_summary.get('skip_outdated_blocked') or {}
-            if not include_outdated and skip_blocked.get('blocked'):
-                blockers = skip_blocked.get('blockers') or []
-                reasons = [
-                    str(item.get('message') or item.get('reason') or item.get('id') or 'outdated prerequisite')
-                    for item in blockers if isinstance(item, dict)
-                ]
-                raise StudioError(
-                    'Cannot skip outdated items: ' + ('; '.join(reasons) or 'required outdated prerequisite exists.'),
-                    code='skip_outdated_blocked',
-                    details=skip_blocked,
+            expected_mode = 'steps' if include_outdated else 'unrendered'
+            request_hash = digest(dict(
+                kind='batch', target=target.wire(), revision=revision, selection=selection, plan_sha256=plan_sha256,
+            ))
+            with self.store.claim(request_key, request_hash) as record:
+                if record is not None:
+                    return self._batch_result(record)
+
+                existing_batch = self._find_server_batch(request_key)
+                if existing_batch is not None:
+                    context = self.ctx.context(target, revision, 'video_plan')
+                    self._check_batch_replay_match(existing_batch, target, context['name'], expected_mode, request_key)
+                    progressed = (
+                        existing_batch.get('state') in ('succeeded', 'failed', 'cancelled')
+                        or int(existing_batch.get('completed_steps') or 0) > 0
+                        or int(existing_batch.get('current_index') or 0) > 0
+                    )
+                    if not progressed:
+                        plan, _, _, _, _, _ = self._prepare_impl(target, revision, selection, server_batch=True)
+                        bp_len = len((plan.get('batch_plan') or {}).get('steps') or [])
+                        if bp_len == int(existing_batch.get('total_steps') or 0) and digest(plan) != plan_sha256:
+                            raise StudioError(
+                                f'Request key {request_key!r} already belongs to a different batch plan.',
+                                code='idempotency_conflict',
+                                status=409,
+                            )
+                    return self._record_batch_receipt(request_key, request_hash, target, existing_batch)
+
+                plan, _, ui, outputs, context, base_timeline = self._prepare_impl(
+                    target, revision, selection, server_batch=True,
                 )
-            bp_steps = batch_summary.get('steps') or []
-            if not bp_steps:
-                raise StudioError('No eligible native batch steps remain.', code='nothing_to_render')
-            mode = 'steps' if include_outdated else 'unrendered'
-            if mode == 'steps':
-                batch_steps = copy.deepcopy(bp_steps)
-            else:
-                count = len(bp_steps)
-                batch_steps = [
-                    {'kind': 'next', 'label': f'Run {i + 1}', 'defer_full_video': i < count - 1}
-                    for i in range(count)
-                ]
-            node = target.timeline_node
-            clean_api = copy.deepcopy(context['workflow']['api'])
-            clean_api[node]['inputs']['timeline'] = encoded(base_timeline).decode()
-            clean_graph = closure(clean_api, outputs)
-            raw_ctx = (context.get('settings') or {}).get('context_frames')
-            context_frames = raw_ctx if type(raw_ctx) is int and raw_ctx >= 0 else 39
-            story = base_timeline.get('story')
-            raw_title = story.get('title') if isinstance(story, dict) else None
-            title = raw_title if isinstance(raw_title, str) and raw_title.strip() else context['name']
-            body = dict(
-                sequence=context['name'],
-                project_id=target.project_id,
-                title=title,
-                mode=mode,
-                steps=batch_steps,
-                timeline_node=node,
-                context_frames=context_frames,
-                prompt=clean_graph,
-                outputs=list(outputs),
-                workflow=ui if isinstance(ui, dict) else None,
-                base_timeline=base_timeline,
-                request_key=request_key,
-            )
-            reply = self.client.json('/h3c/timeline/batches', method='POST', body=body, key=request_key)
-            batch = reply.get('batch') if isinstance(reply.get('batch'), dict) else reply
-            return dict(
-                job=dict(kind='batch', id=batch['id'], target=target.wire(), request_key=request_key),
-                state=batch['state'],
-                data=batch,
-            )
+                if digest(plan) != plan_sha256:
+                    raise StudioError('Native plan changed; inspect a fresh plan.', code='plan_conflict')
+                batch_summary = plan.get('batch_plan') or {}
+                skip_blocked = batch_summary.get('skip_outdated_blocked') or {}
+                if not include_outdated and skip_blocked.get('blocked'):
+                    blockers = skip_blocked.get('blockers') or []
+                    reasons = [
+                        str(item.get('message') or item.get('reason') or item.get('id') or 'outdated prerequisite')
+                        for item in blockers if isinstance(item, dict)
+                    ]
+                    raise StudioError(
+                        'Cannot skip outdated items: ' + ('; '.join(reasons) or 'required outdated prerequisite exists.'),
+                        code='skip_outdated_blocked',
+                        details=skip_blocked,
+                    )
+                bp_steps = batch_summary.get('steps') or []
+                if not bp_steps:
+                    raise StudioError('No eligible native batch steps remain.', code='nothing_to_render')
+                if expected_mode == 'steps':
+                    batch_steps = copy.deepcopy(bp_steps)
+                else:
+                    count = len(bp_steps)
+                    batch_steps = [
+                        {'kind': 'next', 'label': f'Run {i + 1}', 'defer_full_video': i < count - 1}
+                        for i in range(count)
+                    ]
+                node = target.timeline_node
+                clean_api = copy.deepcopy(context['workflow']['api'])
+                clean_api[node]['inputs']['timeline'] = encoded(base_timeline).decode()
+                clean_graph = closure(clean_api, outputs)
+                raw_ctx = (context.get('settings') or {}).get('context_frames')
+                context_frames = raw_ctx if type(raw_ctx) is int and raw_ctx >= 0 else 39
+                story = base_timeline.get('story')
+                raw_title = story.get('title') if isinstance(story, dict) else None
+                title = raw_title if isinstance(raw_title, str) and raw_title.strip() else context['name']
+                body = dict(
+                    sequence=context['name'],
+                    project_id=target.project_id,
+                    title=title,
+                    mode=expected_mode,
+                    steps=batch_steps,
+                    timeline_node=node,
+                    context_frames=context_frames,
+                    prompt=clean_graph,
+                    outputs=list(outputs),
+                    workflow=ui if isinstance(ui, dict) else None,
+                    base_timeline=base_timeline,
+                    request_key=request_key,
+                )
+                reply = self.client.json('/h3c/timeline/batches', method='POST', body=body, key=request_key)
+                batch = reply.get('batch') if isinstance(reply.get('batch'), dict) else reply
+                return self._record_batch_receipt(request_key, request_hash, target, batch)
 
         if type(takes_count) is not int or not 1 <= takes_count <= 10:
             raise StudioError('takes_count must be an integer between 1 and 10.', code='invalid_arguments')

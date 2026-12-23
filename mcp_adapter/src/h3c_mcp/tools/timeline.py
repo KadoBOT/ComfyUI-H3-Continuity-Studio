@@ -1759,7 +1759,12 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/api/v1/projects/{project_id}/jobs', 'POST /h3c/timeline/batches', 'POST /prompt'),
+        routes=(
+            'POST /h3c/api/v1/projects/{project_id}/jobs',
+            'GET /h3c/timeline/batches',
+            'POST /h3c/timeline/batches',
+            'POST /prompt',
+        ),
     )
     def h3_render_video(
         self,

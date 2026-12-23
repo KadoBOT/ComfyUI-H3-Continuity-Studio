@@ -250,6 +250,10 @@ class ServerBatchesTest(unittest.TestCase):
             return 201, dict(ok=True, batch=batch)
 
         self.host.routes[('POST', '/h3c/timeline/batches')] = create_handler
+        self.host.routes[('GET', '/h3c/timeline/batches?include_finished=1')] = lambda _req: (
+            200,
+            dict(ok=True, batches=list(created_batches.values()), active_batch_id=None),
+        )
 
         # Reject managed target, takes_count=2, and non-'all' selection.
         for label, call in (
@@ -289,7 +293,7 @@ class ServerBatchesTest(unittest.TestCase):
         self.assertNotIn('batch_plan', plan_non_batch['plan'])
         self.assertNotEqual(plan_unrendered['plan_sha256'], plan_non_batch['plan_sha256'])
 
-        # 2. Submit 1-step unrendered plan -> mode='unrendered' with 1 'next' slot, request_key forwarded, 201 + 200 replay.
+        # 2. Submit 1-step unrendered plan -> mode='unrendered' with 1 'next' slot, request_key forwarded.
         res1 = self.tools.h3_render_video(
             self.target, self.revision, 'rk-unrendered-1', plan_unrendered['plan_sha256'], sel_unrendered,
             takes_count=1, server_batch=True,
@@ -310,13 +314,13 @@ class ServerBatchesTest(unittest.TestCase):
         self.assertNotIn('render_box', body1['base_timeline'])
         self.assertNotIn('render_box', json.loads(body1['prompt']['2']['inputs']['timeline']))
 
-        # Replay with identical request_key gets HTTP 200 and returns same batch cleanly.
+        # Warm ReceiptStore replay with identical request_key short-circuits cleanly without extra POST.
         res1_replay = self.tools.h3_render_video(
             self.target, self.revision, 'rk-unrendered-1', plan_unrendered['plan_sha256'], sel_unrendered,
             takes_count=1, server_batch=True,
         )
         self.assertEqual(res1_replay['job']['id'], 'batch-1')
-        self.assertEqual(len(create_calls), 2)
+        self.assertEqual(len(create_calls), 1)
 
         # 3. Submit include_outdated=True -> mode='steps' with canonical filtered steps.
         sel_steps = VideoSelection(kind='all', include_outdated=True)
@@ -357,10 +361,169 @@ class ServerBatchesTest(unittest.TestCase):
                 takes_count=1, server_batch=True,
             )
         self.assertIn('Clip 2 requires Clip 1', str(ctx.exception))
-        self.assertEqual(len(create_calls), 3)
+        self.assertEqual(len(create_calls), 2)
 
-        # 5. Confirm direct /prompt is never called for server_batch=True.
+        # 5. Direct /prompt is never called for server_batch=True.
         self.assertEqual(self._requests('POST', '/prompt'), [])
+
+    def test_server_batch_replay_after_step_advances_and_dropped_ack_preserves_idempotency_conflict(self):
+        step_a = dict(kind='box', id='a', number=1, role='unrendered', reason='', unfreeze_ending=False, defer_full_video=True)
+        step_b = dict(kind='box', id='b', number=2, role='unrendered', reason='', unfreeze_ending=False, defer_full_video=False)
+        bp_state = {'steps': [step_a, step_b]}
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = lambda _req: (
+            200,
+            dict(
+                ok=True,
+                outdated_items=[],
+                steps=list(bp_state['steps']),
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            ),
+        )
+        created_batches = {}
+        drop_next = {'flag': True}
+        create_calls = []
+
+        def create_handler(req):
+            body = json.loads(req['body'])
+            create_calls.append(body)
+            key = body.get('request_key') or req['headers'].get('Idempotency-Key')
+            if key in created_batches:
+                return 200, dict(ok=True, batch=created_batches[key])
+            batch = _batch_summary(
+                f'batch-replay-{len(created_batches) + 1}',
+                state='running',
+                sequence=body['sequence'],
+                mode=body['mode'],
+                total_steps=len(body['steps']),
+                current_index=0,
+                completed_steps=0,
+                request_key=key,
+                steps=body['steps'],
+            )
+            created_batches[key] = batch
+            if drop_next['flag']:
+                drop_next['flag'] = False
+                return None  # simulate dropped 201 ack after server persisted batch
+            return 201, dict(ok=True, batch=batch)
+
+        self.host.routes[('POST', '/h3c/timeline/batches')] = create_handler
+        self.host.routes[('GET', '/h3c/timeline/batches?include_finished=1')] = lambda _req: (
+            200,
+            dict(ok=True, batches=list(created_batches.values()), active_batch_id=None),
+        )
+
+        sel_unrendered = VideoSelection(kind='all', include_outdated=False)
+        plan = self.tools.h3_plan_video(self.target, self.revision, sel_unrendered, server_batch=True)
+
+        # First call succeeds on the server, then drops the 201 acknowledgement mid-flight.
+        with self.assertRaises(StudioError) as ctx:
+            self.tools.h3_render_video(
+                self.target, self.revision, 'rk-drop-1', plan['plan_sha256'], sel_unrendered,
+                takes_count=1, server_batch=True,
+            )
+        self.assertEqual(ctx.exception.code, 'connection_error')
+        self.assertEqual(len(create_calls), 1)
+
+        # Before step 1 finishes, an empty ReceiptStore with a WRONG plan_sha256 must raise idempotency_conflict.
+        with tempfile.TemporaryDirectory() as fresh_dir:
+            fresh_tools = StudioTools(self.client, None, state_dir=Path(fresh_dir))
+            with self.assertRaises(StudioError) as ctx:
+                fresh_tools.h3_render_video(
+                    self.target, self.revision, 'rk-drop-1', '0' * 64, sel_unrendered,
+                    takes_count=1, server_batch=True,
+                )
+            self.assertEqual(ctx.exception.code, 'idempotency_conflict')
+
+        # Step 1 advances on disk -> batch-plan mutates and then becomes completely empty.
+        created_batches['rk-drop-1']['completed_steps'] = 2
+        created_batches['rk-drop-1']['current_index'] = 2
+        created_batches['rk-drop-1']['state'] = 'succeeded'
+        bp_state['steps'] = []
+
+        # Retry on fresh/empty ReceiptStore (adapter restart after dropped ack + finished batch) succeeds.
+        with tempfile.TemporaryDirectory() as restart_dir:
+            restarted_tools = StudioTools(self.client, None, state_dir=Path(restart_dir))
+            replayed_restart = restarted_tools.h3_render_video(
+                self.target, self.revision, 'rk-drop-1', plan['plan_sha256'], sel_unrendered,
+                takes_count=1, server_batch=True,
+            )
+            self.assertEqual(replayed_restart['job']['id'], 'batch-replay-1')
+            self.assertEqual(replayed_restart['state'], 'succeeded')
+            self.assertEqual(len(create_calls), 1)
+
+            # Reusing the same request_key with a different mode or sequence raises idempotency_conflict.
+            with self.assertRaises(StudioError) as ctx:
+                restarted_tools.h3_render_video(
+                    self.target, self.revision, 'rk-drop-1', plan['plan_sha256'],
+                    VideoSelection(kind='all', include_outdated=True),
+                    takes_count=1, server_batch=True,
+                )
+            self.assertEqual(ctx.exception.code, 'idempotency_conflict')
+
+            prev_name = self.context['name']
+            self.context['name'] = 'other-sequence'
+            try:
+                with tempfile.TemporaryDirectory() as seq_dir:
+                    seq_tools = StudioTools(self.client, None, state_dir=Path(seq_dir))
+                    with self.assertRaises(StudioError) as ctx:
+                        seq_tools.h3_render_video(
+                            self.target, self.revision, 'rk-drop-1', plan['plan_sha256'], sel_unrendered,
+                            takes_count=1, server_batch=True,
+                        )
+                    self.assertEqual(ctx.exception.code, 'idempotency_conflict')
+            finally:
+                self.context['name'] = prev_name
+
+        # Retry on the original warm ReceiptStore after batch-plan becomes empty also succeeds
+        # and still rejects a mismatched plan_sha256 with idempotency_conflict.
+        replayed_warm = self.tools.h3_render_video(
+            self.target, self.revision, 'rk-drop-1', plan['plan_sha256'], sel_unrendered,
+            takes_count=1, server_batch=True,
+        )
+        self.assertEqual(replayed_warm['job']['id'], 'batch-replay-1')
+
+        # Also test warm ReceiptStore directly from a normal 201 create -> mutate batch-plan -> replay + conflict.
+        bp_state['steps'] = [step_a]
+        plan2 = self.tools.h3_plan_video(self.target, self.revision, sel_unrendered, server_batch=True)
+        created2 = self.tools.h3_render_video(
+            self.target, self.revision, 'rk-warm-2', plan2['plan_sha256'], sel_unrendered,
+            takes_count=1, server_batch=True,
+        )
+        self.assertEqual(created2['job']['id'], 'batch-replay-2')
+        bp_state['steps'] = []
+        warm_replay = self.tools.h3_render_video(
+            self.target, self.revision, 'rk-warm-2', plan2['plan_sha256'], sel_unrendered,
+            takes_count=1, server_batch=True,
+        )
+        self.assertEqual(warm_replay['job']['id'], created2['job']['id'])
+        with self.assertRaises(StudioError) as ctx:
+            self.tools.h3_render_video(
+                self.target, self.revision, 'rk-warm-2', 'f' * 64, sel_unrendered,
+                takes_count=1, server_batch=True,
+            )
+        self.assertEqual(ctx.exception.code, 'idempotency_conflict')
+
+        # Direct HTTP 200 race replay from POST /h3c/timeline/batches also succeeds cleanly.
+        bp_state['steps'] = [step_a]
+        plan3 = self.tools.h3_plan_video(self.target, self.revision, sel_unrendered, server_batch=True)
+        self.host.routes[('GET', '/h3c/timeline/batches?include_finished=1')] = (
+            200,
+            dict(ok=True, batches=[], active_batch_id=None),
+        )
+        created_batches['rk-race-3'] = _batch_summary(
+            'batch-race-3',
+            state='running',
+            sequence='native-study',
+            mode='unrendered',
+            total_steps=1,
+            request_key='rk-race-3',
+        )
+        race_res = self.tools.h3_render_video(
+            self.target, self.revision, 'rk-race-3', plan3['plan_sha256'], sel_unrendered,
+            takes_count=1, server_batch=True,
+        )
+        self.assertEqual(race_res['job']['id'], 'batch-race-3')
 
 
 if __name__ == '__main__':

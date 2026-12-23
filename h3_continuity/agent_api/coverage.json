@@ -202,7 +202,8 @@
     "GET /h3c/timeline/batches": {
       "status": "mcp_covered",
       "tools": [
-        "h3_batch_jobs"
+        "h3_batch_jobs",
+        "h3_render_video"
       ]
     },
     "GET /h3c/timeline/batches/{id}": {
