@@ -1399,17 +1399,22 @@ export class TimelineEditor {
     }
     const shown = exportedVideo(this.status);
     const ve = this.status.video_export;
+    const hasCurrentMp4 = Boolean(shown?.file && ve?.ready !== false);
     if (!shown?.file && !ve?.can_build && !adjacentRendered) return null;
     if (!(seamFrame > 0)) return null;
-    let at;
-    if (shown?.file && this.videoClock?.length) {
-      const covered = this.videoClock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
-      if (seamFrame >= covered) return null;
-      at = videoSeconds(this.videoClock, seamFrame);
-    } else if (shown?.file) {
+    const shownAt = () => {
+      if (this.videoClock?.length) {
+        const covered = this.videoClock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
+        if (seamFrame >= covered) return null;
+        return videoSeconds(this.videoClock, seamFrame);
+      }
       const limit = shown.preview?.frames ?? model.totalFrames(this.state);
       if (seamFrame >= limit) return null;
-      at = seamFrame / model.FPS;
+      return seamFrame / model.FPS;
+    };
+    let at;
+    if (hasCurrentMp4) {
+      at = shownAt();
     } else if (adjacentRendered) {
       const total = tracks.enabled(this.state)
         ? tracks.durationFrames(this.state)
@@ -1434,11 +1439,13 @@ export class TimelineEditor {
         : {...this.state, bridges: renderedBridges};
       const clock = videoClock(effectiveState);
       at = videoSeconds(clock, seamFrame) ?? (seamFrame / model.FPS);
-    } else {
+    } else if (ve?.can_build) {
       if (ve.mode === 'so_far' && !(index < ve.boxes)) return null;
       if (ve.mode === 'partial' && (this.status.boxes?.[index]?.status !== 'done' && this.status.boxes?.[index - 1]?.status !== 'done')) return null;
       if (seamFrame >= model.totalFrames(this.state)) return null;
       at = seamFrame / model.FPS;
+    } else if (shown?.file) {
+      at = shownAt();
     }
     if (at == null) return null;
     return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};

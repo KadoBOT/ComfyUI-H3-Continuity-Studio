@@ -740,3 +740,109 @@ test('stale MP4 does not seek/stutter active SequencePlayer during status polls,
   studio.setScreen();
 });
 
+test('Fix #1: joinPreviewRegion ignores stale MP4 clock (ready:false) and uses SequencePlayer seam timing', () => {
+  const boxes = [
+    {id: 'a', frames: 48, exact: true, prompt: 'First'},
+    {id: 'b', frames: 48, exact: true, prompt: 'Second'},
+    {id: 'c', frames: 48, exact: true, prompt: 'Third'},
+  ];
+  // Stale 1-clip preview_video (clock only covers frames 0..48) after Clip 2 has rendered.
+  const staleSoFarStatus = {
+    ok: true,
+    preview_video: {file: {filename: 'seq_sofar_1.mp4'}, boxes: 1, total: 3, frames: 48, clock: [[0, 48, 0, 1]]},
+    boxes: [
+      {id: 'a', status: 'done', video: {file: {filename: 'a.mp4'}}},
+      {id: 'b', status: 'done', video: {file: {filename: 'b.mp4'}}},
+      {id: 'c', status: 'pending'},
+    ],
+    video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 3, ready: false, building: false},
+  };
+  const editor = editorWithStatus(boxes, staleSoFarStatus);
+  assert.deepEqual(
+    editor.joinPreviewRegion(1),
+    {start: 0.25, end: 3.75},
+    'must not be shadowed/hidden by stale 1-clip preview_video clock when Clip 2 is rendered',
+  );
+
+  // Stale full_video with outdated clock (e.g., before an insertion bridge rendered) must use updated SequencePlayer clock.
+  const bridgeBoxes = [
+    {id: 'a', frames: 48, exact: true, prompt: 'First'},
+    {id: 'b', frames: 48, exact: true, prompt: 'Second'},
+  ];
+  const staleBridgeEditor = editorWithStatus(bridgeBoxes, {
+    ok: true,
+    full_video: {filename: 'seq_old_full.mp4'},
+    full_video_clock: [[0, 96, 0, 1]],
+    boxes: [
+      {id: 'a', status: 'done', video: {file: {filename: 'a.mp4'}}},
+      {id: 'b', status: 'done', video: {file: {filename: 'b.mp4'}}},
+    ],
+    bridges: [{box: 'b', status: 'done', video: {file: {filename: 'br_b.mp4'}, frames: 24}}],
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, building: false},
+  });
+  staleBridgeEditor.state.bridges = [{before: 'b', frames: 24, mode: 'insert', prompt: 'Bridge'}];
+  // With rendered 24f insertion bridge, Clip 2 starts at output frame 72 (3.0s) -> [1.25, 4.75].
+  assert.deepEqual(
+    staleBridgeEditor.joinPreviewRegion(1),
+    {start: 1.25, end: 4.75},
+    'must compute seam time from updated clock rather than stale full_video_clock',
+  );
+});
+
+test('Fix #2: playActiveRangeLoop uses SequencePlayer playlist.clock when on-disk MP4 is stale (ready:false)', () => {
+  const {studio, editor, buildCalls} = makeStudio({
+    ok: true,
+    preview_video: {file: {filename: 'seq_sofar_1.mp4'}, boxes: 1, total: 2, frames: 48, clock: [[0, 48, 0, 1]]},
+    boxes: [
+      {id: 'a', status: 'done', video: {file: {filename: 'a.mp4'}}},
+      {id: 'b', status: 'done', video: {file: {filename: 'b.mp4'}}},
+    ],
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, quality: 'draft', master_ready: false, needs_master: true, building: false, building_quality: null, error: ''},
+  }, {
+    fullHref: '/view/seq_sofar_1.mp4',
+    boxes: [{id: 'a', frames: 48, exact: true}, {id: 'b', frames: 48, exact: true}],
+  });
+  // Stale editor.videoClock only covers Clip 1 (0..48), whereas Clip 2 (48..96) is now rendered.
+  editor.videoClock = [[0, 48, 0, 1]];
+  editor.activeRange = () => ({inFrame: 24, outFrame: 72});
+  editor.classifyActiveRange = () => ({kind: 'multi'});
+  editor.loopRange = true;
+
+  studio.playActiveRangeLoop();
+  assert.deepEqual(buildCalls, [], 'looping across rendered clips must not invoke buildVideo');
+  assert.equal(studio.view, 'full');
+  assert.ok(studio.sequencePlayer, 'SequencePlayer must be mounted for stale-MP4 range loop');
+  assert.equal(studio.sequencePlayer.paused, false);
+  assert.ok(Math.abs(studio.sequencePlayer.currentTime - 1.0) < 1e-6, 'range starts at frame 24 (1.0s)');
+  assert.equal(studio.sequencePlayer._region?.loop, true);
+  assert.ok(Math.abs(studio.sequencePlayer._region.end - 3.0) < 1e-6, 'range ends at frame 72 (3.0s) via playlist.clock');
+
+  studio.setScreen();
+});
+
+test('Fix #3: playRegion is a no-op while studio.moving is true after letGo() (Windows file-handle safety)', () => {
+  const {studio, buildCalls} = makeStudio({
+    ok: true,
+    full_video: null,
+    boxes: [
+      {id: 'a', status: 'done', video: {file: {filename: 'a.mp4'}}},
+      {id: 'b', status: 'done', video: {file: {filename: 'b.mp4'}}},
+    ],
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, quality: null, master_ready: false, needs_master: true, building: false, building_quality: null, error: ''},
+  }, {boxes: [{id: 'a', frames: 48, exact: true}, {id: 'b', frames: 48, exact: true}]});
+
+  studio.openFullView();
+  assert.ok(studio.sequencePlayer);
+  studio.letGo();
+  assert.equal(studio.moving, true);
+  assert.equal(studio.sequencePlayer, null);
+  assert.equal(studio.screen.firstElementChild.className, 'h3cx-message');
+
+  // Attempting playRegion while takes are moving must NOT remount SequencePlayer or open media handles.
+  studio.playRegion({start: 0.5, end: 2.5, view: 'full', loop: true});
+  assert.equal(studio.sequencePlayer, null, 'must not mount SequencePlayer while moving');
+  assert.equal(studio.screen.querySelectorAll('video').length, 0, 'must not open any <video> handles while moving');
+  assert.equal(studio.screen.firstElementChild.className, 'h3cx-message', 'MOVING message must stay intact');
+  assert.deepEqual(buildCalls, []);
+});
+

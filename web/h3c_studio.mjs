@@ -3754,7 +3754,9 @@ export class Studio {
       }
     }
     if (hasFull) {
-      const clock = !editor.fullLink?.hidden
+      const exportState = videoExport(editor.status);
+      const hasCurrentMp4 = Boolean(!editor.fullLink?.hidden && exportState?.ready !== false);
+      const clock = hasCurrentMp4 || (playlist.segments.length === 0 && !editor.fullLink?.hidden)
         ? (editor.videoClock ?? (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null))
         : (playlist.clock?.length ? playlist.clock : (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null));
       const startSec = videoSeconds(clock, range.inFrame);
@@ -3994,6 +3996,7 @@ export class Studio {
   // Plays `[start, end]` seconds in `'full'` (default) or `'take'`/`'chosen'` view, using SequencePlayer directly when
   // no current MP4 exists, or building on demand only when no sequential segments can play.
   playRegion({start, end, view = 'full', loop = false} = {}) {
+    if (this.moving) return;
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
