@@ -1,0 +1,1535 @@
+// Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
+// Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=bc57c5adc7c8';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import {timelineAudioParts, resolveWindows, outputWindows} from './h3c_audio_windows.mjs?v=54feb4d97176';
+import {icon} from './h3c_icons.mjs?v=2123dfc8c97d';
+import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+
+const STYLE_ID = 'h3csp-style';
+const PRELOAD_REMAINING_SEC = 2.5;
+const SEGMENT_END_EPSILON_SEC = 0.025;
+const REGION_END_EPSILON_SEC = 0.015;
+const GAP_END_EPSILON_SEC = 0.005;
+const AUDIO_SYNC_INTERVAL_MS = 100;
+const AUDIO_DRIFT_TOLERANCE_SEC = 0.12;
+const MAX_AUDIO_ELEMENTS = 2;
+const DEFAULT_VIDEO_WIDTH = 1280;
+const DEFAULT_VIDEO_HEIGHT = 720;
+
+const CSS = `
+.h3csp-root {
+  position: relative; display: flex; flex-direction: column;
+  width: 100%; height: 100%; min-width: 0; min-height: 0;
+  background: #000; color: #dfe3ea; font: 12px/1.3 system-ui, sans-serif;
+  user-select: none;
+}
+.h3csp-root * { box-sizing: border-box; }
+.h3csp-root [hidden] { display: none !important; }
+.h3csp-stage {
+  position: relative; flex: 1 1 auto; min-width: 0; min-height: 0;
+  overflow: hidden; background: #000; cursor: pointer;
+}
+.h3csp-video {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; background: #000;
+}
+.h3csp-active { opacity: 1; z-index: 2; visibility: visible; }
+.h3csp-standby { opacity: 0; z-index: 1; visibility: hidden; pointer-events: none; }
+.h3csp-gap-overlay {
+  position: absolute; inset: 0; z-index: 3; background: #000; pointer-events: none;
+}
+.h3csp-controls {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
+  padding: 5px 8px; background: rgba(20, 22, 28, 0.94);
+  border-top: 1px solid #2c313c; z-index: 4;
+}
+.h3csp-root:fullscreen .h3csp-controls { padding: 8px 12px; }
+.h3csp-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 28px; min-height: 28px; padding: 4px;
+  border: 1px solid transparent; border-radius: 5px;
+  background: transparent; color: #dfe3ea; cursor: pointer;
+}
+.h3csp-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); }
+.h3csp-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3csp-btn svg { width: 16px; height: 16px; }
+.h3csp-btn.is-muted { color: #e28b8b; }
+.h3csp-scrubber-wrap {
+  position: relative; flex: 1 1 auto; min-width: 60px;
+  display: flex; align-items: center; height: 24px;
+}
+.h3csp-ticks {
+  position: absolute; inset: 0; pointer-events: none; overflow: hidden;
+}
+.h3csp-tick {
+  position: absolute; top: 4px; bottom: 4px; width: 1px;
+  background: rgba(223, 227, 234, 0.32); transform: translateX(-0.5px);
+}
+.h3csp-tick-bridge { background: rgba(114, 156, 221, 0.65); width: 2px; }
+.h3csp-tick-gap { background: rgba(230, 192, 123, 0.45); }
+.h3csp-scrubber {
+  position: relative; z-index: 1; width: 100%; margin: 0;
+  accent-color: #729cdd; cursor: pointer;
+}
+.h3csp-time, .h3csp-clip {
+  flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums;
+  color: #c3cad4; font-size: 11px;
+}
+.h3csp-clip { color: #9aa3b2; }
+.h3csp-clip:empty { display: none; }
+.h3csp-audio-bin { display: none; }
+@media (pointer: coarse) {
+  .h3csp-btn { min-width: 40px; min-height: 40px; }
+}
+@media (max-width: 600px) {
+  .h3csp-root .h3csp-controls {
+    flex-wrap: wrap; gap: 4px; padding: 6px 8px;
+  }
+  .h3csp-root .h3csp-scrubber-wrap {
+    flex: 1 1 100%; order: -1; min-width: 0; height: auto; min-height: 36px;
+  }
+  .h3csp-root .h3csp-scrubber-wrap .h3csp-scrubber {
+    height: 36px; min-height: 36px; padding: 0;
+  }
+  .h3csp-root .h3csp-btn {
+    min-width: 44px; min-height: 44px; padding: 6px;
+  }
+  .h3csp-root .h3csp-mute {
+    margin-left: auto;
+  }
+}
+`;
+
+function ensureStyle() {
+  if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
+
+function slotNumber(slot) {
+  const match = /\d+/.exec(String(slot ?? ''));
+  return match ? Number(match[0]) : 0;
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function formatTime(sec) {
+  const safe = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+function emptyPlaylist(totalBoxes = 0) {
+  return {
+    mode: 'none',
+    segments: [],
+    audioTracks: [],
+    replacesClipAudio: false,
+    totalDuration: 0,
+    totalFrames: 0,
+    renderedBoxes: 0,
+    totalBoxes,
+    hasOverlapApprox: false,
+    hasPendingBridge: false,
+    clock: [],
+    key: `none|${totalBoxes}`,
+  };
+}
+
+function extractBoxFile(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (entry.status === 'missing') return null;
+  const stackFile = entry.stack?.file ?? (entry.stack?.filename ? entry.stack : null);
+  if (stackFile) return {file: stackFile, stacked: true};
+  const videoFile = entry.video?.file ?? (entry.video?.filename ? entry.video : null);
+  if (videoFile) return {file: videoFile, stacked: false};
+  return null;
+}
+
+function extractBridgeFile(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  return entry.video?.file ?? (entry.video?.filename ? entry.video : null);
+}
+
+function resolveSoundtrackFile(state, status, clip) {
+  const slot = clip?.slot;
+  if (!slot) return null;
+  const fromStatus = status?.soundtrack_files?.[slot];
+  if (fromStatus && typeof fromStatus === 'object' && (fromStatus.filename || fromStatus.download_url)) {
+    return fromStatus;
+  }
+  const replacements = state?.reference_replacements;
+  if (replacements && Object.hasOwn(replacements, slot)) {
+    let cur = slot;
+    const seen = new Set();
+    while (replacements[cur] && !seen.has(cur)) {
+      seen.add(cur);
+      const rep = replacements[cur];
+      if (rep?.file) return rep.file;
+      if (!rep?.source) return null;
+      cur = rep.source;
+    }
+    const found = [...(state.audio_clips ?? []), ...(state.voice_clips ?? [])].find((c) => c?.slot === cur)?.file;
+    return found ?? null;
+  }
+  return clip.file ?? null;
+}
+
+function buildAudioBoxSpans(state, trackIndex) {
+  return state.boxes.map((box, index) => {
+    const p = trackIndex.placements[index];
+    const vis = Math.max(0, p.end - p.start);
+    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const baseFrames = Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0
+      ? box.freeze.frames
+      : Math.max(vis + tIn, Number(box.frames) || vis);
+    return {id: box.id, start: p.start / FPS, duration: baseFrames / FPS};
+  });
+}
+
+function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDuration) {
+  const marked = [...(state.audio_clips ?? [])]
+    .filter((clip) => clip && clip.in_full_video === true)
+    .sort((a, b) => slotNumber(a.slot) - slotNumber(b.slot));
+  if (!marked.length) return {audioTracks: [], replacesClipAudio: false};
+
+  const boxSpans = buildAudioBoxSpans(state, trackIndex);
+  const audioTracks = [];
+  for (const clip of marked) {
+    const file = resolveSoundtrackFile(state, status, clip);
+    if (!file) continue;
+    const url = viewUrl(file);
+    if (!url) continue;
+    const resolved = resolveWindows(clip, boxSpans);
+    const projected = outputWindows(clip, resolved, parts);
+    const windows = [];
+    for (const w of projected) {
+      const rawStart = Number(w.start) || 0;
+      const rawDur = Number(w.duration) || 0;
+      const rawEnd = rawStart + rawDur;
+      const outputStartSec = clamp(rawStart, 0, totalDuration);
+      const outputEndSec = clamp(rawEnd, 0, totalDuration);
+      if (outputEndSec <= outputStartSec + 1e-6) continue;
+      const sourceStartSec = (Number(w.source_start) || 0) + (outputStartSec - rawStart);
+      windows.push({outputStartSec, outputEndSec, sourceStartSec});
+    }
+    audioTracks.push({slot: clip.slot, url, windows});
+  }
+  return {audioTracks, replacesClipAudio: audioTracks.length > 0};
+}
+
+/**
+ * Pure playlist builder mirroring timeline playback order, trims, stacks, bridges, loop trim,
+ * multi-track visibleSpans (gaps & overlap switches), contiguous rendered prefix, and soundtrack windows.
+ */
+export function buildSequencePlaylist(state, status, viewUrl) {
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  if (!boxes.length) return emptyPlaylist(0);
+  const toUrl = typeof viewUrl === 'function' ? viewUrl : (file) => file?.download_url ?? file?.filename ?? '';
+
+  const statusById = new Map();
+  const statusBoxes = Array.isArray(status?.boxes) ? status.boxes : [];
+  for (const item of statusBoxes) {
+    if (item && typeof item === 'object' && item.id) statusById.set(item.id, item);
+  }
+  const boxFilesById = new Map();
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    const positional = statusBoxes[i];
+    const entry = statusById.get(box.id) ?? (positional && (!positional.id || positional.id === box.id) ? positional : null);
+    const media = extractBoxFile(entry);
+    if (media) boxFilesById.set(box.id, media);
+  }
+
+  const bridgeStatusByBoxId = new Map();
+  for (const item of Array.isArray(status?.bridges) ? status.bridges : []) {
+    if (item && typeof item === 'object' && item.box) bridgeStatusByBoxId.set(item.box, item);
+  }
+
+  const durationFn = (box, index) => visibleFrames(state, index);
+  const trackIndex = tracks.buildIndex(state, durationFn);
+  const rawSpans = tracks.visibleSpans(state, trackIndex);
+
+  // 1. Collect contiguous rendered prefix along playback order.
+  const prefixSpans = [];
+  const coveredBoxIds = new Set();
+  let stoppedEarly = false;
+  for (const span of rawSpans) {
+    if (span.end <= span.start) continue;
+    if (span.id == null) {
+      prefixSpans.push({kind: 'gap', start: span.start, end: span.end, boxId: null});
+      continue;
+    }
+    if (!boxFilesById.has(span.id)) {
+      stoppedEarly = true;
+      break;
+    }
+    coveredBoxIds.add(span.id);
+    prefixSpans.push({kind: 'box', start: span.start, end: span.end, boxId: span.id});
+  }
+  if (stoppedEarly) {
+    while (prefixSpans.length && prefixSpans[prefixSpans.length - 1].kind === 'gap') {
+      prefixSpans.pop();
+    }
+  }
+  if (coveredBoxIds.size === 0 || prefixSpans.length === 0) {
+    return emptyPlaylist(boxes.length);
+  }
+
+  const prefixTimelineEnd = prefixSpans[prefixSpans.length - 1].end;
+
+  // 2. Partition active bridges into rendered insertion bridges, rendered edit bridges, or pending bridges.
+  const insertBridges = [];
+  const editBridges = [];
+  let hasPendingBridge = false;
+
+  for (const bridge of Array.isArray(state.bridges) ? state.bridges : []) {
+    if (!bridge || !bridge.before || bridge.bypass === true) continue;
+    const bMode = bridge.mode ?? 'insert';
+    if (bMode === 'replace') continue;
+    const targetIdx = trackIndex.indexById.get(bridge.before);
+    if (targetIdx == null) continue;
+    const seamFrame = trackIndex.startById.get(bridge.before);
+    const bStatus = bridgeStatusByBoxId.get(bridge.before);
+    const bFile = extractBridgeFile(bStatus);
+
+    if (bMode === 'edit') {
+      const prevIdx = tracks.previousIndex(state, targetIdx, true, trackIndex);
+      if (prevIdx == null) continue;
+      const prevId = boxes[prevIdx].id;
+      if (!coveredBoxIds.has(prevId) || !coveredBoxIds.has(bridge.before)) continue;
+      if (!bFile) {
+        hasPendingBridge = true;
+        continue;
+      }
+      const left = Math.max(0, Math.round(Number(bridge.left) || 0));
+      const right = Math.max(0, Math.round(Number(bridge.right) || 0));
+      if (left + right <= 0) continue;
+      const prevP = trackIndex.placementById.get(prevId);
+      const afterP = trackIndex.placementById.get(bridge.before);
+      if (!prevP || !afterP || (prevP.end - prevP.start) < left || (afterP.end - afterP.start) < right) continue;
+      editBridges.push({
+        beforeId: prevId,
+        afterId: bridge.before,
+        clipNumber: targetIdx + 1,
+        seamFrame,
+        ebStart: seamFrame - left,
+        ebEnd: seamFrame + right,
+        left,
+        right,
+        url: toUrl(bFile),
+      });
+    } else {
+      if (!coveredBoxIds.has(bridge.before) || seamFrame > prefixTimelineEnd) continue;
+      const frames = Number.isFinite(Number(bridge.frames)) && Number(bridge.frames) > 0
+        ? Math.round(Number(bridge.frames))
+        : Math.round(Number(bStatus?.video?.frames) || 0);
+      if (!bFile || frames <= 0) {
+        hasPendingBridge = true;
+        continue;
+      }
+      insertBridges.push({
+        boxId: bridge.before,
+        clipNumber: targetIdx + 1,
+        seamFrame,
+        frames,
+        url: toUrl(bFile),
+      });
+    }
+  }
+  insertBridges.sort((a, b) => a.seamFrame - b.seamFrame || a.clipNumber - b.clipNumber);
+
+  // 3. Splice rendered edit bridges into prefixSpans (trimming preceding clip by left & advancing following clip by right).
+  const splicedPieces = [];
+  for (const span of prefixSpans) {
+    if (span.kind !== 'box' || !editBridges.length) {
+      splicedPieces.push(span);
+      continue;
+    }
+    const matching = editBridges
+      .filter((eb) => (eb.beforeId === span.boxId || eb.afterId === span.boxId)
+        && eb.ebStart < span.end && eb.ebEnd > span.start)
+      .sort((a, b) => a.ebStart - b.ebStart);
+    if (!matching.length) {
+      splicedPieces.push(span);
+      continue;
+    }
+    let cursor = span.start;
+    for (const eb of matching) {
+      const ovStart = Math.max(cursor, eb.ebStart);
+      const ovEnd = Math.min(span.end, eb.ebEnd);
+      if (ovStart > cursor) {
+        splicedPieces.push({kind: 'box', start: cursor, end: ovStart, boxId: span.boxId});
+      }
+      if (ovEnd > ovStart) {
+        splicedPieces.push({
+          kind: 'edit_bridge',
+          start: ovStart,
+          end: ovEnd,
+          boxId: eb.afterId,
+          clipNumber: eb.clipNumber,
+          url: eb.url,
+          sourceStartFrames: ovStart - eb.ebStart,
+          eb,
+        });
+        cursor = ovEnd;
+      }
+    }
+    if (cursor < span.end) {
+      splicedPieces.push({kind: 'box', start: cursor, end: span.end, boxId: span.boxId});
+    }
+  }
+
+  // Coalesce contiguous edit_bridge slices belonging to the same edit bridge.
+  const mergedPieces = [];
+  for (const piece of splicedPieces) {
+    const prev = mergedPieces.length ? mergedPieces[mergedPieces.length - 1] : null;
+    if (prev && prev.kind === 'edit_bridge' && piece.kind === 'edit_bridge'
+      && prev.eb === piece.eb && prev.end === piece.start
+      && prev.sourceStartFrames + (prev.end - prev.start) === piece.sourceStartFrames) {
+      prev.end = piece.end;
+    } else {
+      mergedPieces.push({...piece});
+    }
+  }
+
+  // 4. Interleave insertion bridges at their exact seamFrame (splitting any spanning piece if needed).
+  const orderedPieces = [];
+  let bridgeCursor = 0;
+  for (const piece of mergedPieces) {
+    while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame <= piece.start) {
+      orderedPieces.push({kind: 'insert_bridge', bridge: insertBridges[bridgeCursor++]});
+    }
+    let cur = piece;
+    while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame < cur.end) {
+      const ib = insertBridges[bridgeCursor++];
+      const splitAt = ib.seamFrame;
+      if (splitAt > cur.start) {
+        orderedPieces.push({...cur, end: splitAt});
+      }
+      orderedPieces.push({kind: 'insert_bridge', bridge: ib});
+      const delta = splitAt - cur.start;
+      cur = cur.kind === 'edit_bridge'
+        ? {...cur, start: splitAt, sourceStartFrames: cur.sourceStartFrames + delta}
+        : {...cur, start: splitAt};
+    }
+    if (cur.end > cur.start) orderedPieces.push(cur);
+  }
+
+  // Count box spans per boxId so unsplit clips always keep clean "box:<id>" IDs.
+  const boxSpanCounts = new Map();
+  for (const piece of orderedPieces) {
+    if (piece.kind === 'box') boxSpanCounts.set(piece.boxId, (boxSpanCounts.get(piece.boxId) ?? 0) + 1);
+  }
+
+  // 5. Emit segments, unified 24fps clock, and per-segment audio coverage parts.
+  const segments = [];
+  const clock = [];
+  const segmentAudioParts = [];
+  let outputFrameCursor = 0;
+  const boxEmitSeen = new Map();
+
+  for (const piece of orderedPieces) {
+    if (piece.kind === 'insert_bridge') {
+      const ib = piece.bridge;
+      const frames = ib.frames;
+      segments.push({
+        id: `bridge:${ib.boxId}`,
+        kind: 'bridge',
+        boxId: ib.boxId,
+        clipNumber: ib.clipNumber,
+        url: ib.url,
+        sourceStartSec: 0,
+        sourceEndSec: frames / FPS,
+        outputStartSec: outputFrameCursor / FPS,
+        outputEndSec: (outputFrameCursor + frames) / FPS,
+        timelineStartFrame: ib.seamFrame,
+        timelineFrames: 0,
+        movesTimeline: false,
+      });
+      clock.push([outputFrameCursor, frames, ib.seamFrame, 0]);
+      segmentAudioParts.push({frames, coverage: []});
+      outputFrameCursor += frames;
+    } else if (piece.kind === 'edit_bridge') {
+      const frames = piece.end - piece.start;
+      const srcStart = piece.sourceStartFrames;
+      segments.push({
+        id: `bridge:${piece.boxId}`,
+        kind: 'bridge',
+        boxId: piece.boxId,
+        clipNumber: piece.clipNumber,
+        url: piece.url,
+        sourceStartSec: srcStart / FPS,
+        sourceEndSec: (srcStart + frames) / FPS,
+        outputStartSec: outputFrameCursor / FPS,
+        outputEndSec: (outputFrameCursor + frames) / FPS,
+        timelineStartFrame: piece.start,
+        timelineFrames: frames,
+        movesTimeline: true,
+      });
+      clock.push([outputFrameCursor, frames, piece.start, 1]);
+      // Map edit bridge coverage back to the underlying boxes for box-bound audio windows.
+      const eb = piece.eb;
+      const coverage = [];
+      const leftEnd = Math.min(piece.end, eb.seamFrame);
+      if (leftEnd > piece.start) {
+        const bIdx = trackIndex.indexById.get(eb.beforeId);
+        const bBox = boxes[bIdx];
+        const bPlacement = trackIndex.placementById.get(eb.beforeId);
+        const bTrim = Number.isInteger(bBox?.trim_in) && bBox.trim_in > 0 ? bBox.trim_in : 0;
+        coverage.push({box: eb.beforeId, first: bTrim + (piece.start - bPlacement.start), frames: leftEnd - piece.start});
+      }
+      const rightStart = Math.max(piece.start, eb.seamFrame);
+      if (piece.end > rightStart) {
+        const aIdx = trackIndex.indexById.get(eb.afterId);
+        const aBox = boxes[aIdx];
+        const aPlacement = trackIndex.placementById.get(eb.afterId);
+        const aTrim = Number.isInteger(aBox?.trim_in) && aBox.trim_in > 0 ? aBox.trim_in : 0;
+        coverage.push({box: eb.afterId, first: aTrim + (rightStart - aPlacement.start), frames: piece.end - rightStart});
+      }
+      segmentAudioParts.push({frames, coverage});
+      outputFrameCursor += frames;
+    } else if (piece.kind === 'box') {
+      const frames = piece.end - piece.start;
+      const boxIdx = trackIndex.indexById.get(piece.boxId);
+      const box = boxes[boxIdx];
+      const placement = trackIndex.placementById.get(piece.boxId);
+      const {file, stacked} = boxFilesById.get(piece.boxId);
+      const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      const baseTrimIn = stacked ? 0 : tIn;
+      const spanOffset = piece.start - placement.start;
+      const srcStart = baseTrimIn + spanOffset;
+      const seenCount = boxEmitSeen.get(piece.boxId) ?? 0;
+      boxEmitSeen.set(piece.boxId, seenCount + 1);
+      const multiSpan = (boxSpanCounts.get(piece.boxId) ?? 1) > 1;
+      segments.push({
+        id: multiSpan && seenCount > 0 ? `box:${piece.boxId}@${spanOffset}` : `box:${piece.boxId}`,
+        kind: 'box',
+        boxId: piece.boxId,
+        clipNumber: boxIdx + 1,
+        url: toUrl(file),
+        sourceStartSec: srcStart / FPS,
+        sourceEndSec: (srcStart + frames) / FPS,
+        outputStartSec: outputFrameCursor / FPS,
+        outputEndSec: (outputFrameCursor + frames) / FPS,
+        timelineStartFrame: piece.start,
+        timelineFrames: frames,
+        movesTimeline: true,
+      });
+      clock.push([outputFrameCursor, frames, piece.start, 1]);
+      segmentAudioParts.push({frames, coverage: [{box: piece.boxId, first: tIn + spanOffset, frames}]});
+      outputFrameCursor += frames;
+    } else {
+      const frames = piece.end - piece.start;
+      segments.push({
+        id: `gap:${piece.start}`,
+        kind: 'gap',
+        boxId: null,
+        clipNumber: null,
+        url: null,
+        sourceStartSec: 0,
+        sourceEndSec: frames / FPS,
+        outputStartSec: outputFrameCursor / FPS,
+        outputEndSec: (outputFrameCursor + frames) / FPS,
+        timelineStartFrame: piece.start,
+        timelineFrames: frames,
+        movesTimeline: true,
+      });
+      clock.push([outputFrameCursor, frames, piece.start, 1]);
+      segmentAudioParts.push({frames, coverage: [{box: null, first: 0, frames}]});
+      outputFrameCursor += frames;
+    }
+  }
+
+  // 6. Apply 1-frame loop-to-start trim on the final segment when the final box is included.
+  let loopTrimApplied = false;
+  if (!stoppedEarly && segments.length > 0 && isLoopTrimActive(state, trackIndex)) {
+    const lastSeg = segments[segments.length - 1];
+    const lastRow = clock[clock.length - 1];
+    const lastPart = segmentAudioParts[segmentAudioParts.length - 1];
+    if (lastRow && lastRow[3] === 1) {
+      if (lastRow[1] > 1) {
+        lastRow[1] -= 1;
+        lastSeg.sourceEndSec = Math.max(lastSeg.sourceStartSec, lastSeg.sourceEndSec - 1 / FPS);
+        lastSeg.outputEndSec = Math.max(lastSeg.outputStartSec, lastSeg.outputEndSec - 1 / FPS);
+        lastSeg.timelineFrames = Math.max(0, lastSeg.timelineFrames - 1);
+        lastPart.frames -= 1;
+        if (lastPart.coverage.length) {
+          const cov = lastPart.coverage[lastPart.coverage.length - 1];
+          if (cov.frames > 1) cov.frames -= 1;
+        }
+        outputFrameCursor -= 1;
+        loopTrimApplied = true;
+      } else if (segments.length > 1 && lastRow[1] === 1) {
+        segments.pop();
+        clock.pop();
+        segmentAudioParts.pop();
+        outputFrameCursor -= 1;
+        loopTrimApplied = true;
+      }
+    }
+  }
+
+  const totalBoxes = boxes.length;
+  const renderedBoxes = coveredBoxIds.size;
+  const mode = renderedBoxes === 0 ? 'none' : (!stoppedEarly && renderedBoxes === totalBoxes) ? 'full' : 'so_far';
+  const totalFrames = outputFrameCursor;
+  const totalDuration = totalFrames / FPS;
+
+  const hasOverlapApprox = Boolean(
+    tracks.enabled(state)
+    && Array.isArray(state.overlap_switches)
+    && state.overlap_switches.some((sw) => (Number(sw?.fade) || 0) > 0
+      && (coveredBoxIds.has(sw.from) || coveredBoxIds.has(sw.to))),
+  );
+
+  // 7. Resolve in_full_video soundtracks & output playback windows.
+  const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && !hasPendingBridge
+    && editBridges.length === 0 && !loopTrimApplied;
+  const audioParts = canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
+  const {audioTracks, replacesClipAudio} = buildAudioTracks(
+    state, status, toUrl, trackIndex, audioParts, totalDuration,
+  );
+
+  // 8. Deterministic signature for live updatePlaylist() diffing.
+  const segSig = segments.map((s) => (
+    `${s.id}|${s.kind}|${s.url ?? ''}|${s.sourceStartSec.toFixed(4)}|${s.sourceEndSec.toFixed(4)}|`
+    + `${s.outputStartSec.toFixed(4)}|${s.outputEndSec.toFixed(4)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}`
+  )).join(';');
+  const audioSig = audioTracks.map((t) => (
+    `${t.slot}|${t.url}|${t.windows.map((w) => (
+      `${w.outputStartSec.toFixed(4)}:${w.outputEndSec.toFixed(4)}:${w.sourceStartSec.toFixed(4)}`
+    )).join(',')}`
+  )).join(';');
+  const key = `${mode}|${replacesClipAudio ? 1 : 0}|${hasOverlapApprox ? 1 : 0}|${hasPendingBridge ? 1 : 0}|${segSig}||${audioSig}`;
+
+  return {
+    mode,
+    segments,
+    audioTracks,
+    replacesClipAudio,
+    totalDuration,
+    totalFrames,
+    renderedBoxes,
+    totalBoxes,
+    hasOverlapApprox,
+    hasPendingBridge,
+    clock,
+    key,
+  };
+}
+
+// ============================================================================
+// Dual-<video> Sequential Player Controller
+// ============================================================================
+
+function setMediaSrc(el, url) {
+  if (!el) return;
+  if (el.getAttribute('src') === url) return;
+  const isNative = typeof HTMLMediaElement !== 'undefined' && el instanceof HTMLMediaElement;
+  if (isNative) {
+    el.src = url;
+  } else {
+    const desc = Object.getOwnPropertyDescriptor(el, 'src');
+    if (desc && typeof desc.set === 'function') {
+      el.src = url;
+    } else {
+      el.setAttribute('src', url);
+      el.src = url;
+    }
+  }
+}
+
+function releaseMediaElement(el) {
+  if (!el) return;
+  el.pause?.();
+  el.removeAttribute('src');
+  const isNative = typeof HTMLMediaElement !== 'undefined' && el instanceof HTMLMediaElement;
+  if (!isNative) {
+    const desc = Object.getOwnPropertyDescriptor(el, 'src');
+    if (desc && !desc.set && !desc.get) delete el.src;
+  }
+  el.load?.();
+}
+
+function safeSetCurrentTime(el, sec) {
+  if (!el || !Number.isFinite(sec)) return;
+  try {
+    el.currentTime = Math.max(0, sec);
+  } catch { /* ignore browsers throwing before loadedmetadata */ }
+}
+
+function safePlay(el) {
+  if (!el || typeof el.play !== 'function') return;
+  try {
+    const res = el.play();
+    if (res && typeof res.catch === 'function') res.catch(() => {});
+  } catch { /* ignore autoplay policy rejections */ }
+}
+
+function scheduleRaf(cb) {
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    return {kind: 'raf', id: globalThis.requestAnimationFrame(cb)};
+  }
+  const timer = setTimeout(() => cb(performance.now()), 16);
+  timer.unref?.();
+  return {kind: 'timeout', id: timer};
+}
+
+function cancelRaf(handle) {
+  if (!handle) return;
+  if (handle.kind === 'raf' && typeof globalThis.cancelAnimationFrame === 'function') {
+    globalThis.cancelAnimationFrame(handle.id);
+  } else {
+    clearTimeout(handle.id);
+  }
+}
+
+export class SequencePlayer {
+  constructor(playlist, options = {}) {
+    ensureStyle();
+    this.playlist = playlist ?? emptyPlaylist(0);
+    this.onTimeUpdate = typeof options.onTimeUpdate === 'function' ? options.onTimeUpdate : null;
+    this.onPlayStateChange = typeof options.onPlayStateChange === 'function' ? options.onPlayStateChange : null;
+    this.onEnded = typeof options.onEnded === 'function' ? options.onEnded : null;
+
+    const width = Number.isInteger(options.width) && options.width > 0 ? options.width : DEFAULT_VIDEO_WIDTH;
+    const height = Number.isInteger(options.height) && options.height > 0 ? options.height : DEFAULT_VIDEO_HEIGHT;
+
+    this._playing = false;
+    this._destroyed = false;
+    this._loop = Boolean(options.loop);
+    this._muted = Boolean(options.muted);
+    this._volume = Number.isFinite(Number(options.volume)) ? clamp(Number(options.volume), 0, 1) : 1;
+    this._playbackRate = Number.isFinite(Number(options.playbackRate)) && Number(options.playbackRate) > 0
+      ? clamp(Number(options.playbackRate), 0.25, 4) : 1;
+
+    this._outputTime = 0;
+    this._activeIndex = -1;
+    this._activeSlotIdx = 0;
+    this._standbyMeta = null;
+    this._pendingActiveSeek = null;
+    this._region = null;
+    this._rafHandle = null;
+    this._gapAnchorPerfMs = 0;
+    this._gapAnchorTime = 0;
+    this._lastAudioSyncMs = -Infinity;
+    this._audioElements = new Map();
+    this._slotListeners = [];
+
+    // Build DOM: .h3csp-root > (.h3csp-stage + .h3csp-controls + hidden .h3csp-audio-bin)
+    this.root = document.createElement('div');
+    this.root.className = 'h3csp-root';
+    this.root.dataset.view = 'full';
+    this.dataset = this.root.dataset;
+
+    this._stage = document.createElement('div');
+    this._stage.className = 'h3csp-stage';
+    this._stage.addEventListener('click', () => {
+      if (this._playing) this.pause();
+      else this.play();
+    });
+
+    // Strictly 2 <video> elements (active + standby preloader) with explicit integer width/height.
+    this._slots = [this._createVideoSlot(width, height, true), this._createVideoSlot(width, height, false)];
+    this._gapOverlay = document.createElement('div');
+    this._gapOverlay.className = 'h3csp-gap-overlay';
+    this._gapOverlay.hidden = true;
+    this._stage.append(this._slots[0], this._slots[1], this._gapOverlay);
+
+    // Compact unified control bar
+    this._controls = document.createElement('div');
+    this._controls.className = 'h3csp-controls';
+
+    this._playBtn = document.createElement('button');
+    this._playBtn.type = 'button';
+    this._playBtn.className = 'h3csp-btn h3csp-play';
+    this._playBtn.setAttribute('aria-label', 'Play');
+    this._playBtn.append(icon('play'));
+    this._playBtn.addEventListener('click', () => {
+      if (this._playing) this.pause();
+      else this.play();
+    });
+
+    this._scrubberWrap = document.createElement('div');
+    this._scrubberWrap.className = 'h3csp-scrubber-wrap';
+    this._ticksEl = document.createElement('div');
+    this._ticksEl.className = 'h3csp-ticks';
+    this._scrubber = document.createElement('input');
+    this._scrubber.type = 'range';
+    this._scrubber.className = 'h3csp-scrubber';
+    this._scrubber.min = '0';
+    this._scrubber.max = String(this.duration);
+    this._scrubber.step = 'any';
+    this._scrubber.value = '0';
+    this._scrubber.setAttribute('aria-label', 'Seek timeline');
+    const onScrub = () => {
+      const target = Number(this._scrubber.value);
+      if (Number.isFinite(target)) this.seek(target);
+    };
+    this._scrubber.addEventListener('input', onScrub);
+    this._scrubber.addEventListener('change', onScrub);
+    this._scrubberWrap.append(this._ticksEl, this._scrubber);
+
+    this._timeEl = document.createElement('span');
+    this._timeEl.className = 'h3csp-time';
+
+    this._clipEl = document.createElement('span');
+    this._clipEl.className = 'h3csp-clip';
+
+    this._muteBtn = document.createElement('button');
+    this._muteBtn.type = 'button';
+    this._muteBtn.className = 'h3csp-btn h3csp-mute';
+    this._muteBtn.setAttribute('aria-label', 'Mute');
+    this._muteBtn.setAttribute('aria-pressed', String(this._muted));
+    this._muteBtn.append(icon('sound'));
+    this._muteBtn.addEventListener('click', () => {
+      this.muted = !this._muted;
+    });
+
+    this._fullscreenBtn = document.createElement('button');
+    this._fullscreenBtn.type = 'button';
+    this._fullscreenBtn.className = 'h3csp-btn h3csp-fullscreen';
+    this._fullscreenBtn.setAttribute('aria-label', 'Fullscreen');
+    this._fullscreenBtn.append(icon('viewer'));
+    this._fullscreenBtn.addEventListener('click', () => {
+      if (typeof document !== 'undefined' && document.fullscreenElement === this.root) {
+        document.exitFullscreen?.();
+      } else {
+        this.root.requestFullscreen?.();
+      }
+    });
+
+    this._controls.append(
+      this._playBtn,
+      this._scrubberWrap,
+      this._timeEl,
+      this._clipEl,
+      this._muteBtn,
+      this._fullscreenBtn,
+    );
+
+    this._audioBin = document.createElement('div');
+    this._audioBin.className = 'h3csp-audio-bin';
+    this._audioBin.hidden = true;
+
+    this.root.append(this._stage, this._controls, this._audioBin);
+
+    this._syncAudioElements();
+    this._renderTicks();
+    if (this.playlist.segments.length > 0) {
+      this._seekInternal(0, {fromRegion: true, emit: false});
+    } else {
+      this._syncControls();
+    }
+  }
+
+  _createVideoSlot(width, height, isActive) {
+    const video = document.createElement('video');
+    video.className = `h3csp-video ${isActive ? 'h3csp-active' : 'h3csp-standby'}`;
+    video.playsInline = true;
+    video.controls = false;
+    video.muted = !isActive;
+    video.preload = isActive ? 'auto' : 'none';
+    video.setAttribute('width', String(width));
+    video.setAttribute('height', String(height));
+
+    const onLoadedMetadata = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        video.setAttribute('width', String(video.videoWidth));
+        video.setAttribute('height', String(video.videoHeight));
+      }
+      if (video === this._activeSlot() && this._pendingActiveSeek != null) {
+        const target = this._pendingActiveSeek;
+        this._pendingActiveSeek = null;
+        safeSetCurrentTime(video, target);
+      } else if (video === this._standbySlot() && this._standbyMeta
+        && video.getAttribute('src') === this._standbyMeta.url) {
+        safeSetCurrentTime(video, this._standbyMeta.sourceStartSec);
+      }
+    };
+    const onReady = () => {
+      if (video === this._activeSlot()) this._maybePreloadStandby();
+    };
+    const onEnded = () => {
+      if (video === this._activeSlot() && this._playing && !this._destroyed) {
+        const seg = this.playlist?.segments?.[this._activeIndex];
+        if (seg && seg.kind !== 'gap') {
+          this._outputTime = seg.outputEndSec;
+        }
+        this._advanceSegment();
+        if (this._playing) this._startTick();
+      }
+    };
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
+    video.addEventListener('loadeddata', onReady);
+    video.addEventListener('canplay', onReady);
+    video.addEventListener('ended', onEnded);
+    this._slotListeners.push([video, 'loadedmetadata', onLoadedMetadata],
+      [video, 'loadeddata', onReady],
+      [video, 'canplay', onReady],
+      [video, 'ended', onEnded]);
+    return video;
+  }
+
+  _activeSlot() { return this._slots[this._activeSlotIdx]; }
+  _standbySlot() { return this._slots[1 - this._activeSlotIdx]; }
+
+  get currentTime() { return this._outputTime; }
+  set currentTime(sec) { this.seek(sec); }
+
+  get duration() { return this.playlist?.totalDuration ?? 0; }
+  get paused() { return !this._playing; }
+
+  get playbackRate() { return this._playbackRate; }
+  set playbackRate(rate) {
+    const num = Number(rate);
+    if (!Number.isFinite(num) || num <= 0) return;
+    const prevRate = this._playbackRate;
+    this._playbackRate = clamp(num, 0.25, 4);
+    const seg = this.playlist?.segments?.[this._activeIndex];
+    if (seg?.kind === 'gap' && this._playing && prevRate !== this._playbackRate) {
+      const now = performance.now();
+      this._gapAnchorTime = this._outputTime;
+      this._gapAnchorPerfMs = now;
+    }
+    this._applyAudioSettings();
+  }
+
+  get loop() { return this._loop; }
+  set loop(value) {
+    this._loop = Boolean(value);
+    this._maybePreloadStandby();
+  }
+
+  get muted() { return this._muted; }
+  set muted(value) {
+    this._muted = Boolean(value);
+    this._applyAudioSettings();
+    this._syncControls();
+  }
+
+  get volume() { return this._volume; }
+  set volume(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return;
+    this._volume = clamp(num, 0, 1);
+    this._applyAudioSettings();
+  }
+
+  _applyAudioSettings() {
+    const replaces = Boolean(this.playlist?.replacesClipAudio);
+    const active = this._activeSlot();
+    const standby = this._standbySlot();
+    if (active) {
+      active.muted = replaces ? true : this._muted;
+      active.volume = this._volume;
+      active.playbackRate = this._playbackRate;
+    }
+    if (standby) {
+      standby.muted = true;
+      standby.playbackRate = this._playbackRate;
+    }
+    for (const audio of this._audioElements.values()) {
+      audio.muted = this._muted;
+      audio.volume = this._volume;
+      audio.playbackRate = this._playbackRate;
+    }
+  }
+
+  _syncAudioElements() {
+    const desired = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
+    const desiredBySlot = new Map(desired.map((t) => [t.slot, t]));
+
+    for (const [slot, el] of [...this._audioElements.entries()]) {
+      const next = desiredBySlot.get(slot);
+      if (!next) {
+        releaseMediaElement(el);
+        el.remove?.();
+        this._audioElements.delete(slot);
+      } else if (el.getAttribute('src') !== next.url) {
+        el.pause?.();
+        setMediaSrc(el, next.url);
+      }
+    }
+    for (const track of desired) {
+      if (this._audioElements.has(track.slot)) continue;
+      const audio = document.createElement('audio');
+      audio.preload = 'metadata';
+      audio.hidden = true;
+      audio.muted = this._muted;
+      audio.volume = this._volume;
+      audio.playbackRate = this._playbackRate;
+      setMediaSrc(audio, track.url);
+      this._audioBin.append(audio);
+      this._audioElements.set(track.slot, audio);
+    }
+    this._applyAudioSettings();
+  }
+
+  _syncAudio(force = false) {
+    if (!this._audioElements.size) return;
+    const now = performance.now();
+    if (!force && now - this._lastAudioSyncMs < AUDIO_SYNC_INTERVAL_MS) return;
+    this._lastAudioSyncMs = now;
+    const tracksList = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
+    const t = this._outputTime;
+    for (const track of tracksList) {
+      const audio = this._audioElements.get(track.slot);
+      if (!audio) continue;
+      audio.muted = this._muted;
+      audio.volume = this._volume;
+      audio.playbackRate = this._playbackRate;
+      const win = track.windows.find((w) => t >= w.outputStartSec - 0.005 && t < w.outputEndSec - 0.005);
+      if (win && this._playing) {
+        const expected = Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec));
+        const cur = Number(audio.currentTime) || 0;
+        if (force || Math.abs(cur - expected) > AUDIO_DRIFT_TOLERANCE_SEC) {
+          safeSetCurrentTime(audio, expected);
+        }
+        if (audio.paused !== false) safePlay(audio);
+      } else {
+        audio.pause?.();
+        if (win && force) {
+          safeSetCurrentTime(audio, Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec)));
+        }
+      }
+    }
+  }
+
+  _findSegmentIndex(outputSec) {
+    const segments = this.playlist?.segments ?? [];
+    if (!segments.length) return -1;
+    const clamped = clamp(outputSec, 0, this.duration);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (clamped >= seg.outputStartSec && clamped < seg.outputEndSec) return i;
+    }
+    return segments.length - 1;
+  }
+
+  _nextPreloadIndex() {
+    const segments = this.playlist?.segments ?? [];
+    if (segments.length <= 1 || this._activeIndex < 0) return -1;
+    const nextIdx = this._activeIndex + 1;
+    if (nextIdx < segments.length) {
+      return segments[nextIdx].kind === 'gap' ? -1 : nextIdx;
+    }
+    if (this._loop && segments[0]?.kind !== 'gap') return 0;
+    return -1;
+  }
+
+  _clearStandby() {
+    const standby = this._standbySlot();
+    this._standbyMeta = null;
+    if (!standby) return;
+    standby.pause?.();
+    standby.muted = true;
+    standby.preload = 'none';
+    if (standby.getAttribute('src') != null) {
+      releaseMediaElement(standby);
+    }
+  }
+
+  _maybePreloadStandby() {
+    if (this._destroyed) return;
+    const segments = this.playlist?.segments ?? [];
+    if (segments.length <= 1 || this._activeIndex < 0) {
+      this._clearStandby();
+      return;
+    }
+    const activeSeg = segments[this._activeIndex];
+    const activeSlot = this._activeSlot();
+    if (activeSeg && activeSeg.kind !== 'gap') {
+      const ready = (activeSlot?.readyState ?? 0) >= 2;
+      const remaining = Math.max(0, activeSeg.outputEndSec - this._outputTime);
+      if (!ready && remaining > PRELOAD_REMAINING_SEC) return;
+    }
+
+    const nextIdx = this._nextPreloadIndex();
+    if (nextIdx < 0) {
+      this._clearStandby();
+      return;
+    }
+    const nextSeg = segments[nextIdx];
+    if (!nextSeg?.url) {
+      this._clearStandby();
+      return;
+    }
+    if (this._standbyMeta && this._standbyMeta.index === nextIdx
+      && this._standbyMeta.url === nextSeg.url
+      && Math.abs(this._standbyMeta.sourceStartSec - nextSeg.sourceStartSec) < 1e-4) {
+      return;
+    }
+
+    const standby = this._standbySlot();
+    standby.pause?.();
+    standby.muted = true;
+    standby.preload = 'auto';
+    this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextSeg.sourceStartSec};
+    if (standby.getAttribute('src') === nextSeg.url) {
+      safeSetCurrentTime(standby, nextSeg.sourceStartSec);
+    } else {
+      setMediaSrc(standby, nextSeg.url);
+      if ((standby.readyState ?? 0) >= 1) safeSetCurrentTime(standby, nextSeg.sourceStartSec);
+    }
+  }
+
+  _applySlotClasses() {
+    const active = this._activeSlot();
+    const standby = this._standbySlot();
+    active.classList.add('h3csp-active');
+    active.classList.remove('h3csp-standby');
+    standby.classList.add('h3csp-standby');
+    standby.classList.remove('h3csp-active');
+  }
+
+  _loadSegmentIntoActive(seg, idx, localOffsetSec) {
+    const active = this._activeSlot();
+    const targetSourceSec = seg.sourceStartSec + localOffsetSec;
+    this._activeIndex = idx;
+    if (seg.kind === 'gap') {
+      active.pause?.();
+      this._gapOverlay.hidden = false;
+      this._gapAnchorPerfMs = performance.now();
+      this._gapAnchorTime = seg.outputStartSec + localOffsetSec;
+      this._applyAudioSettings();
+      this._maybePreloadStandby();
+      return;
+    }
+    this._gapOverlay.hidden = true;
+    const sameUrl = active.getAttribute('src') === seg.url;
+    active.preload = 'auto';
+    if (!sameUrl) {
+      setMediaSrc(active, seg.url);
+      this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
+      safeSetCurrentTime(active, targetSourceSec);
+    } else {
+      this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
+      safeSetCurrentTime(active, targetSourceSec);
+    }
+    this._applyAudioSettings();
+    if (this._playing) safePlay(active);
+    this._maybePreloadStandby();
+  }
+
+  _swapToStandby(seg, idx, localOffsetSec) {
+    const oldActive = this._activeSlot();
+    oldActive.pause?.();
+    oldActive.muted = true;
+
+    this._activeSlotIdx = 1 - this._activeSlotIdx;
+    this._activeIndex = idx;
+    this._standbyMeta = null;
+    this._gapOverlay.hidden = true;
+    this._applySlotClasses();
+
+    const newActive = this._activeSlot();
+    const targetSourceSec = seg.sourceStartSec + localOffsetSec;
+    this._pendingActiveSeek = (newActive.readyState ?? 0) === 0 ? targetSourceSec : null;
+    if (Math.abs((Number(newActive.currentTime) || 0) - targetSourceSec) > 0.03) {
+      safeSetCurrentTime(newActive, targetSourceSec);
+    }
+    this._applyAudioSettings();
+    if (this._playing) safePlay(newActive);
+    this._maybePreloadStandby();
+  }
+
+  _seekInternal(outputSec, {fromRegion = false, emit = true} = {}) {
+    const segments = this.playlist?.segments ?? [];
+    if (!segments.length) {
+      this._outputTime = 0;
+      this._activeIndex = -1;
+      this._syncControls();
+      return;
+    }
+    const target = clamp(Number(outputSec) || 0, 0, this.duration);
+    if (!fromRegion && this._region && (target < this._region.start - 0.001 || target > this._region.end + 0.001)) {
+      this._region = null;
+    }
+    const idx = this._findSegmentIndex(target);
+    const seg = segments[idx];
+    const segDur = Math.max(0, seg.outputEndSec - seg.outputStartSec);
+    const localOffset = clamp(target - seg.outputStartSec, 0, segDur);
+    this._outputTime = target;
+
+    if ((this.playlist?.audioTracks?.length ?? 0) > 0 && this._audioElements.size === 0) {
+      this._syncAudioElements();
+    }
+    if (seg.kind === 'gap') {
+      this._loadSegmentIntoActive(seg, idx, localOffset);
+    } else if (idx === this._activeIndex && this._activeSlot().getAttribute('src') === seg.url) {
+      const active = this._activeSlot();
+      const targetSourceSec = seg.sourceStartSec + localOffset;
+      this._gapOverlay.hidden = true;
+      this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
+      safeSetCurrentTime(active, targetSourceSec);
+      this._applyAudioSettings();
+      if (this._playing) safePlay(active);
+      this._maybePreloadStandby();
+    } else if (this._standbyMeta && this._standbyMeta.index === idx && this._standbyMeta.url === seg.url) {
+      this._swapToStandby(seg, idx, localOffset);
+    } else {
+      this._clearStandby();
+      this._loadSegmentIntoActive(seg, idx, localOffset);
+    }
+
+    this._syncAudio(true);
+    this._syncControls();
+    if (emit) this.onTimeUpdate?.(this._outputTime);
+  }
+
+  seek(outputSec) {
+    this._seekInternal(outputSec, {fromRegion: false, emit: true});
+  }
+
+  play() {
+    if (this._destroyed) return Promise.resolve();
+    const segments = this.playlist?.segments ?? [];
+    if (!segments.length) return Promise.resolve();
+    if ((this.playlist?.audioTracks?.length ?? 0) > 0 && this._audioElements.size === 0) {
+      this._syncAudioElements();
+    }
+    if (!this._region && this._outputTime >= this.duration - 0.005) {
+      this._seekInternal(0, {fromRegion: true, emit: false});
+    }
+    const wasPlaying = this._playing;
+    this._playing = true;
+    const seg = segments[this._activeIndex];
+    if (!seg) {
+      this._seekInternal(this._outputTime, {fromRegion: true, emit: false});
+    } else if (seg.kind === 'gap') {
+      this._gapAnchorPerfMs = performance.now();
+      this._gapAnchorTime = this._outputTime;
+      this._maybePreloadStandby();
+    } else {
+      const active = this._activeSlot();
+      if (!active.getAttribute('src')) {
+        this._loadSegmentIntoActive(seg, this._activeIndex, Math.max(0, this._outputTime - seg.outputStartSec));
+      } else {
+        this._applyAudioSettings();
+        safePlay(active);
+      }
+    }
+    this._syncAudio(true);
+    this._startTick();
+    this._syncControls();
+    if (!wasPlaying) this.onPlayStateChange?.(true);
+    return Promise.resolve();
+  }
+
+  pause() {
+    const wasPlaying = this._playing;
+    this._playing = false;
+    this._stopTick();
+    for (const slot of this._slots) slot.pause?.();
+    for (const audio of this._audioElements.values()) audio.pause?.();
+    this._syncControls();
+    if (wasPlaying) this.onPlayStateChange?.(false);
+  }
+
+  playRegion({start, end, loop = false} = {}) {
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+    const clampedStart = clamp(start, 0, this.duration);
+    const clampedEnd = clamp(end, 0, this.duration);
+    if (clampedEnd <= clampedStart) return;
+    this._region = {start: clampedStart, end: clampedEnd, loop: Boolean(loop)};
+    this._seekInternal(clampedStart, {fromRegion: true, emit: true});
+    this.play();
+  }
+
+  clearRegion() {
+    this._region = null;
+  }
+
+  _startTick() {
+    if (this._rafHandle != null || !this._playing || this._destroyed) return;
+    const step = () => {
+      this._rafHandle = null;
+      this._tick();
+    };
+    this._rafHandle = scheduleRaf(step);
+  }
+
+  _stopTick() {
+    if (this._rafHandle != null) {
+      cancelRaf(this._rafHandle);
+      this._rafHandle = null;
+    }
+  }
+
+  _tick() {
+    if (!this._playing || this._destroyed) return;
+    const segments = this.playlist?.segments ?? [];
+    const seg = segments[this._activeIndex];
+    if (!seg) {
+      this.pause();
+      return;
+    }
+
+    const active = this._activeSlot();
+    if (seg.kind === 'gap') {
+      const elapsed = Math.max(0, (performance.now() - this._gapAnchorPerfMs) / 1000) * this._playbackRate;
+      this._outputTime = Math.min(seg.outputEndSec, this._gapAnchorTime + elapsed);
+    } else {
+      const pendingSeek = this._pendingActiveSeek;
+      const curSource = Number(active.currentTime) || 0;
+      const awaitingMetadata = pendingSeek != null
+        && (active.readyState ?? 0) === 0
+        && (
+          curSource < pendingSeek - 0.03
+          || (pendingSeek === 0 && Boolean(active.ended) && curSource < seg.sourceEndSec - SEGMENT_END_EPSILON_SEC)
+        );
+      if (awaitingMetadata) {
+        this._maybePreloadStandby();
+        this._syncControls();
+        if (this._playing) this._startTick();
+        return;
+      }
+      const segDur = Math.max(0, seg.sourceEndSec - seg.sourceStartSec);
+      const rawLocal = curSource - seg.sourceStartSec;
+      const clampedLocal = clamp(rawLocal, 0, segDur);
+      this._outputTime = seg.outputStartSec + clampedLocal;
+    }
+
+    // Check active playRegion boundary first.
+    if (this._region && this._outputTime >= this._region.end - REGION_END_EPSILON_SEC) {
+      if (this._region.loop) {
+        this._seekInternal(this._region.start, {fromRegion: true, emit: true});
+        if (this._playing) this._startTick();
+        return;
+      }
+      this._outputTime = this._region.end;
+      this.clearRegion();
+      this.pause();
+      this._syncControls();
+      this.onTimeUpdate?.(this._outputTime);
+      return;
+    }
+
+    // Check segment end boundary.
+    const atSegEnd = seg.kind === 'gap'
+      ? this._outputTime >= seg.outputEndSec - GAP_END_EPSILON_SEC
+      : ((Number(active.currentTime) || 0) >= seg.sourceEndSec - SEGMENT_END_EPSILON_SEC || Boolean(active.ended));
+
+    if (atSegEnd) {
+      this._advanceSegment();
+      if (this._playing) this._startTick();
+      return;
+    }
+
+    this._maybePreloadStandby();
+    this._syncAudio(false);
+    this._syncControls();
+    this.onTimeUpdate?.(this._outputTime);
+    if (this._playing) this._startTick();
+  }
+
+  _advanceSegment() {
+    const segments = this.playlist?.segments ?? [];
+    if (this._region && this._outputTime >= this._region.end - SEGMENT_END_EPSILON_SEC) {
+      if (this._region.loop) {
+        this._seekInternal(this._region.start, {fromRegion: true, emit: true});
+        return;
+      }
+      this._outputTime = this._region.end;
+      this.clearRegion();
+      this.pause();
+      this._syncControls();
+      this.onTimeUpdate?.(this._outputTime);
+      return;
+    }
+
+    const nextIdx = this._activeIndex + 1;
+    if (nextIdx < segments.length) {
+      const nextSeg = segments[nextIdx];
+      this._outputTime = nextSeg.outputStartSec;
+      if (nextSeg.kind === 'gap') {
+        this._loadSegmentIntoActive(nextSeg, nextIdx, 0);
+      } else if (this._standbyMeta && this._standbyMeta.index === nextIdx && this._standbyMeta.url === nextSeg.url) {
+        this._swapToStandby(nextSeg, nextIdx, 0);
+      } else {
+        this._clearStandby();
+        this._loadSegmentIntoActive(nextSeg, nextIdx, 0);
+      }
+      this._syncAudio(true);
+      this._syncControls();
+      this.onTimeUpdate?.(this._outputTime);
+      return;
+    }
+
+    // End of final segment.
+    if (this._region?.loop) {
+      this._seekInternal(this._region.start, {fromRegion: true, emit: true});
+      return;
+    }
+    if (this._loop && !this._region) {
+      this._seekInternal(0, {fromRegion: true, emit: true});
+      return;
+    }
+    this._outputTime = this.duration;
+    this.clearRegion();
+    this.pause();
+    this._syncControls();
+    this.onTimeUpdate?.(this._outputTime);
+    this.onEnded?.();
+  }
+
+  updatePlaylist(nextPlaylist) {
+    if (!nextPlaylist || this._destroyed) return;
+    if (this.playlist && nextPlaylist.key === this.playlist.key) return;
+
+    const prevPlaylist = this.playlist;
+    const prevTime = this._outputTime;
+    const wasPlaying = this._playing;
+    const prevActiveSeg = prevPlaylist?.segments?.[this._activeIndex] ?? null;
+
+    this.playlist = nextPlaylist;
+    this._syncAudioElements();
+    this._renderTicks();
+
+    if (!nextPlaylist.segments.length) {
+      this.release();
+      this._outputTime = 0;
+      this._syncControls();
+      return;
+    }
+
+    let pauseAfterRegionClear = false;
+    if (this._region) {
+      const clampedStart = clamp(this._region.start, 0, this.duration);
+      const clampedEnd = clamp(this._region.end, 0, this.duration);
+      if (clampedEnd <= clampedStart + REGION_END_EPSILON_SEC) {
+        this.clearRegion();
+        pauseAfterRegionClear = wasPlaying;
+      } else {
+        this._region = {start: clampedStart, end: clampedEnd, loop: this._region.loop};
+      }
+    }
+
+    const clampedTime = clamp(prevTime, 0, this.duration);
+    let targetTime = clampedTime;
+    if (this._region && clampedTime >= this._region.end - REGION_END_EPSILON_SEC) {
+      if (this._region.loop) {
+        targetTime = this._region.start;
+      } else {
+        targetTime = this._region.end;
+        this.clearRegion();
+        pauseAfterRegionClear = wasPlaying;
+      }
+    }
+    if (pauseAfterRegionClear) {
+      this.pause();
+    }
+    const shouldResume = wasPlaying && !pauseAfterRegionClear;
+
+    const newIdx = this._findSegmentIndex(targetTime);
+    const newSeg = nextPlaylist.segments[newIdx];
+    const sameActive = Boolean(
+      prevActiveSeg && newSeg
+      && Math.abs(targetTime - prevTime) < 1e-4
+      && prevActiveSeg.kind === newSeg.kind
+      && prevActiveSeg.url === newSeg.url
+      && Math.abs(prevActiveSeg.sourceStartSec - newSeg.sourceStartSec) < 1e-4
+      && Math.abs(prevActiveSeg.sourceEndSec - newSeg.sourceEndSec) < 1e-4
+      && Math.abs(prevActiveSeg.outputStartSec - newSeg.outputStartSec) < 1e-4,
+    );
+
+    if (sameActive) {
+      this._activeIndex = newIdx;
+      this._outputTime = targetTime;
+      const expectedNext = this._nextPreloadIndex();
+      const expectedSeg = expectedNext >= 0 ? nextPlaylist.segments[expectedNext] : null;
+      if (!expectedSeg || !this._standbyMeta || this._standbyMeta.index !== expectedNext
+        || this._standbyMeta.url !== expectedSeg.url
+        || Math.abs(this._standbyMeta.sourceStartSec - expectedSeg.sourceStartSec) >= 1e-4) {
+        this._standbyMeta = null;
+        this._maybePreloadStandby();
+      }
+      this._syncAudio(false);
+      this._syncControls();
+      return;
+    }
+
+    this._clearStandby();
+    this._activeIndex = -1;
+    this._seekInternal(targetTime, {fromRegion: true, emit: true});
+    if (shouldResume) this.play();
+  }
+
+  _renderTicks() {
+    this._scrubber.max = String(this.duration);
+    const segments = this.playlist?.segments ?? [];
+    const total = this.duration;
+    const nodes = [];
+    if (total > 0) {
+      for (let i = 1; i < segments.length; i++) {
+        const seg = segments[i];
+        const pct = clamp((seg.outputStartSec / total) * 100, 0, 100);
+        const tick = document.createElement('span');
+        tick.className = seg.kind === 'bridge' ? 'h3csp-tick h3csp-tick-bridge'
+          : seg.kind === 'gap' ? 'h3csp-tick h3csp-tick-gap' : 'h3csp-tick';
+        tick.style.left = `${pct.toFixed(3)}%`;
+        nodes.push(tick);
+      }
+    }
+    this._ticksEl.replaceChildren(...nodes);
+  }
+
+  _syncControls() {
+    const playing = this._playing;
+    const wantLabel = playing ? 'Pause' : 'Play';
+    if (this._playBtn.getAttribute('aria-label') !== wantLabel) {
+      this._playBtn.setAttribute('aria-label', wantLabel);
+      this._playBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
+    }
+    this._scrubber.max = String(this.duration);
+    this._scrubber.value = String(this._outputTime);
+    setText(this._timeEl, `${formatTime(this._outputTime)} / ${formatTime(this.duration)}`);
+
+    const seg = this.playlist?.segments?.[this._activeIndex] ?? null;
+    const totalBoxes = this.playlist?.totalBoxes ?? 0;
+    const clipText = !seg ? ''
+      : seg.kind === 'gap' ? 'Gap'
+      : seg.kind === 'bridge' ? `Bridge ${seg.clipNumber ?? ''}`.trim()
+      : `Clip ${seg.clipNumber ?? 1}/${totalBoxes || 1}`;
+    setText(this._clipEl, clipText);
+
+    this._muteBtn.setAttribute('aria-label', this._muted ? 'Unmute' : 'Mute');
+    this._muteBtn.setAttribute('aria-pressed', String(this._muted));
+    this._muteBtn.classList.toggle('is-muted', this._muted);
+  }
+
+  release() {
+    const wasPlaying = this._playing;
+    this._playing = false;
+    this._stopTick();
+    this._region = null;
+    this._standbyMeta = null;
+    this._pendingActiveSeek = null;
+    this._activeIndex = -1;
+    this._gapOverlay.hidden = true;
+    for (const slot of this._slots) releaseMediaElement(slot);
+    for (const audio of this._audioElements.values()) {
+      releaseMediaElement(audio);
+      audio.remove?.();
+    }
+    this._audioElements.clear();
+    this._syncControls();
+    if (wasPlaying) this.onPlayStateChange?.(false);
+  }
+
+  destroy() {
+    this._destroyed = true;
+    this.release();
+    for (const [el, type, fn] of this._slotListeners) el.removeEventListener(type, fn);
+    this._slotListeners.length = 0;
+    this.root.remove?.();
+  }
+}

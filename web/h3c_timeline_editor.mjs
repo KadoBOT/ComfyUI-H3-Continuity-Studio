@@ -1,19 +1,19 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {TrackEditor} from './h3c_track_editor.mjs?v=80d9fc8e2bae';
-import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6bb58b9c6070';
+import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=624755207113';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=4876365c2e14';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=d4e222583bc6';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=7d0de7a7a1a6';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=bc57c5adc7c8';
 import * as videoLayers from './h3c_layers.mjs?v=bc57c5adc7c8';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=e1753534e4e6';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=bc57c5adc7c8';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=870c471a7852';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=495ba6597816';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=1ad979024465';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=b9d5ef4f28cf';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=55015a3ca0fa';
@@ -22,10 +22,10 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=4932554837e7';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=acd50b9da7ae';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=d99bdaa8ce7c';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=153ca311f51c';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=a06adb5ceedf';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, videoSeconds } from './h3c_partial_video.mjs?v=5ed15282927f';
+import { exportedVideo, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=0314a79379dc';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=fc14a8489754';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -1353,27 +1353,99 @@ export class TimelineEditor {
   joinPreviewRegion(index = this.selected) {
     const box = this.state.boxes[index];
     if (!box || this.pickedLayer()) return null;
-    if (tracks.enabled(this.state) ? tracks.previousIndex(this.state, index, false) === null : index <= 0) return null;
+    const prevIndex = tracks.enabled(this.state) ? tracks.previousIndex(this.state, index, false) : index - 1;
+    if (prevIndex === null || prevIndex < 0) return null;
     if (this.status?.ok !== true || this.queuing) return null;
+    const boxStatus = (item, idx) => {
+      if (!item) return null;
+      if (this.statusById || this.statusOf !== TimelineEditor.prototype.statusOf) {
+        const found = this.statusOf(item);
+        if (found) return found;
+      }
+      const list = this.status?.boxes;
+      if (!Array.isArray(list)) return null;
+      const byId = list.find((entry) => entry && entry.id === item.id);
+      if (byId) return byId;
+      const pos = list[idx];
+      return pos && (!pos.id || pos.id === item.id) ? pos : null;
+    };
+    const hasMedia = (entry) => Boolean(
+      entry && entry.status !== 'missing'
+      && (entry.stack?.file || entry.stack?.filename || entry.video?.file || entry.video?.filename),
+    );
+    const prevBox = this.state.boxes[prevIndex];
+    let adjacentRendered = hasMedia(boxStatus(box, index)) && hasMedia(boxStatus(prevBox, prevIndex));
+    const seamFrame = tracks.startFrame(this.state, box.id);
+    if (adjacentRendered) {
+      if (tracks.enabled(this.state)) {
+        const spans = tracks.visibleSpans(this.state);
+        for (const span of spans) {
+          if (span.start >= seamFrame) break;
+          if (span.id == null) continue;
+          const spanIdx = this.state.boxes.findIndex((b) => b.id === span.id);
+          if (spanIdx < 0 || !hasMedia(boxStatus(this.state.boxes[spanIdx], spanIdx))) {
+            adjacentRendered = false;
+            break;
+          }
+        }
+      } else {
+        for (let i = 0; i < prevIndex; i++) {
+          if (!hasMedia(boxStatus(this.state.boxes[i], i))) {
+            adjacentRendered = false;
+            break;
+          }
+        }
+      }
+    }
     const shown = exportedVideo(this.status);
     const ve = this.status.video_export;
-    if (!shown?.file && !ve?.can_build) return null;
-    const seamFrame = tracks.startFrame(this.state, box.id);
+    const hasCurrentMp4 = Boolean(shown?.file && ve?.ready !== false);
+    if (!shown?.file && !ve?.can_build && !adjacentRendered) return null;
     if (!(seamFrame > 0)) return null;
-    let at;
-    if (shown?.file && this.videoClock?.length) {
-      const covered = this.videoClock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
-      if (seamFrame >= covered) return null;
-      at = videoSeconds(this.videoClock, seamFrame);
-    } else if (shown?.file) {
+    const shownAt = () => {
+      if (this.videoClock?.length) {
+        const covered = this.videoClock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
+        if (seamFrame >= covered) return null;
+        return videoSeconds(this.videoClock, seamFrame);
+      }
       const limit = shown.preview?.frames ?? model.totalFrames(this.state);
       if (seamFrame >= limit) return null;
-      at = seamFrame / model.FPS;
-    } else {
+      return seamFrame / model.FPS;
+    };
+    let at;
+    if (hasCurrentMp4) {
+      at = shownAt();
+    } else if (adjacentRendered) {
+      const total = tracks.enabled(this.state)
+        ? tracks.durationFrames(this.state)
+        : model.totalFrames(this.state);
+      if (seamFrame >= total) return null;
+      const bridgeStatus = (id) => {
+        if (this.bridgeById || this.bridgeStatusOf !== TimelineEditor.prototype.bridgeStatusOf) {
+          const found = this.bridgeStatusOf(id);
+          if (found) return found;
+        }
+        return Array.isArray(this.status?.bridges)
+          ? this.status.bridges.find((entry) => entry && entry.box === id) ?? null
+          : null;
+      };
+      const renderedBridges = (this.state.bridges ?? []).filter((br) => {
+        if (!br || br.bypass === true || (br.mode ?? 'insert') === 'replace') return false;
+        const entry = bridgeStatus(br.before);
+        return Boolean(entry?.video?.file || entry?.video?.filename);
+      });
+      const effectiveState = renderedBridges.length === (this.state.bridges?.length ?? 0)
+        ? this.state
+        : {...this.state, bridges: renderedBridges};
+      const clock = videoClock(effectiveState);
+      at = videoSeconds(clock, seamFrame) ?? (seamFrame / model.FPS);
+    } else if (ve?.can_build) {
       if (ve.mode === 'so_far' && !(index < ve.boxes)) return null;
       if (ve.mode === 'partial' && (this.status.boxes?.[index]?.status !== 'done' && this.status.boxes?.[index - 1]?.status !== 'done')) return null;
       if (seamFrame >= model.totalFrames(this.state)) return null;
       at = seamFrame / model.FPS;
+    } else if (shown?.file) {
+      at = shownAt();
     }
     if (at == null) return null;
     return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};
@@ -4069,6 +4141,9 @@ export class TimelineEditor {
     hostEl.dispatchEvent(new CustomEvent('h3c-show-page', { bubbles: true, detail: { page: 'box' } }));
     this.select(index);
     this.inspect({ kind: 'clip', box: box.id });
+    const scrollToBridge = () => this.bridgeDetails?.root?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scrollToBridge);
+    else scrollToBridge();
   }
 
   buildBridgeOverlayNodes(span, { trackId = null, trackIndex = null } = {}) {

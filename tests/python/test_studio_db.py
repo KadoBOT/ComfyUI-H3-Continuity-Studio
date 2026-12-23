@@ -209,7 +209,7 @@ class StudioDbTest(unittest.TestCase):
     def test_library_meta_and_folders_lifecycle(self):
         studio_db.folder_create("  Album   Cuts ")
         studio_db.folder_create("Shorts")
-        self.assertEqual(studio_db.folders_list(), ["Album Cuts", "Shorts"])
+        self.assertEqual(studio_db.folders_list(), ["Album Cuts", "General", "Shorts"])
 
         meta = studio_db.meta_upsert(
             "p1",
@@ -234,15 +234,15 @@ class StudioDbTest(unittest.TestCase):
 
         # Rename folder updates member projects.
         studio_db.folder_rename("Album Cuts", "Albums")
-        self.assertEqual(studio_db.folders_list(), ["Albums", "Shorts"])
+        self.assertEqual(studio_db.folders_list(), ["Albums", "General", "Shorts"])
         self.assertEqual(studio_db.meta_get("p1")["folder"], "Albums")
 
-        # Deleting a folder clears folder='' on member projects and NEVER deletes projects.
+        # Deleting a folder moves member projects to General and NEVER deletes projects.
         studio_db.folder_delete("Albums")
-        self.assertEqual(studio_db.folders_list(), ["Shorts"])
+        self.assertEqual(studio_db.folders_list(), ["General", "Shorts"])
         p1 = studio_db.meta_get("p1")
         self.assertIsNotNone(p1)
-        self.assertEqual(p1["folder"], "")
+        self.assertEqual(p1["folder"], "General")
         self.assertEqual(p1["custom_title"], "My Custom Cut")
 
     def test_fts_search_and_special_character_sanitization(self):
@@ -311,6 +311,204 @@ class StudioDbTest(unittest.TestCase):
             t.join(timeout=30)
             self.assertFalse(t.is_alive())
         self.assertEqual(errors, [])
+
+    def test_mandatory_folders_migration_assigns_general_and_backfills_checkpoint_name(self):
+        # Seed a raw pre-migration DB without projects.checkpoint_name, without General folder,
+        # with one project having folder='', one with whitespace folder + existing FTS + corrupt
+        # timeline_json (proving zero timeline_json reads on already-indexed rows), one with NO
+        # library_meta row, and one already in 'Shorts'.
+        db_file = studio_db.db_path()
+        os.makedirs(os.path.dirname(db_file), exist_ok=True)
+        raw = sqlite3.connect(db_file)
+        try:
+            raw.executescript(
+                """
+                CREATE TABLE studio_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE library_meta (
+                    project_key TEXT PRIMARY KEY,
+                    folder TEXT NOT NULL DEFAULT '',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    trashed_at REAL,
+                    custom_title TEXT NOT NULL DEFAULT '',
+                    origin TEXT NOT NULL DEFAULT 'studio',
+                    content_hash TEXT NOT NULL DEFAULT '',
+                    created REAL NOT NULL,
+                    updated REAL NOT NULL
+                );
+                CREATE TABLE library_folders (name TEXT PRIMARY KEY, created REAL NOT NULL);
+                CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    sequence TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    disk_sig TEXT NOT NULL DEFAULT '',
+                    box_count INTEGER NOT NULL DEFAULT 0,
+                    duration_s REAL NOT NULL DEFAULT 0.0,
+                    timeline_json TEXT NOT NULL DEFAULT '{}',
+                    story_settings_json TEXT NOT NULL DEFAULT '{}',
+                    workflow_snapshot_json TEXT,
+                    created REAL NOT NULL,
+                    updated REAL NOT NULL
+                );
+                CREATE VIRTUAL TABLE projects_fts USING fts5(
+                    project_key UNINDEXED,
+                    title,
+                    sequence,
+                    folder,
+                    body,
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_state_migrated_v1', '1');
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_agent_migrated_v1', '1');
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_projects_migrated_v1', '1');
+                INSERT INTO library_folders (name, created) VALUES ('Shorts', 1700000000.0);
+
+                INSERT INTO projects
+                    (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                     timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
+                VALUES
+                    ('p-empty-folder', 'Pass One Film', 'seq_pass1', 1, 'sig1', 1, 1.0,
+                     '{"boxes":[{"id":"b1","prompt":"Sunset bridge","frames":22}]}',
+                     '{"legacy_checkpoint_name": "Pass 1"}', NULL, 1700000001.0, 1700000010.0),
+                    ('p-no-meta', 'Orphan Film', 'seq_orphan', 1, 'sig2', 0, 0.0,
+                     '{"boxes":[]}', '{}', NULL, 1700000002.0, 1700000011.0),
+                    ('p-indexed-empty', 'Indexed Empty', 'seq_idx', 1, 'sig3', 1, 1.0,
+                     '{corrupt-must-not-parse', '{}', NULL, 1700000003.0, 1700000012.0),
+                    ('p-shorts', 'Shorts Film', 'seq_shorts', 1, 'sig4', 1, 1.0,
+                     '{corrupt-untouched', '{}', NULL, 1700000004.0, 1700000013.0);
+
+                INSERT INTO library_meta
+                    (project_key, folder, pinned, archived, trashed_at, custom_title,
+                     origin, content_hash, created, updated)
+                VALUES
+                    ('p-empty-folder', '', 0, 0, NULL, '', 'legacy', 'h1', 1700000001.0, 1700000010.0),
+                    ('p-indexed-empty', '   ', 0, 0, NULL, '', 'studio', 'h3', 1700000003.0, 1700000012.0),
+                    ('p-shorts', 'Shorts', 0, 0, NULL, '', 'studio', 'h4', 1700000004.0, 1700000013.0);
+
+                INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+                VALUES
+                    ('p-indexed-empty', 'Indexed Empty', 'seq_idx', '', 'preserved fts body'),
+                    ('p-shorts', 'Shorts Film', 'seq_shorts', 'Shorts', 'untouched shorts body');
+                """
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        studio_db._SCHEMA_READY.clear()
+        studio_db._MIGRATED_PATHS.clear()
+
+        with studio_db.connect() as db:
+            cp_row = db.execute(
+                "SELECT checkpoint_name FROM projects WHERE id = ?", ("p-empty-folder",)
+            ).fetchone()
+            no_meta_cp = db.execute(
+                "SELECT checkpoint_name FROM projects WHERE id = ?", ("p-no-meta",)
+            ).fetchone()
+            idx_row = db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_projects_rev_updated'"
+            ).fetchone()
+
+        self.assertEqual(studio_db.DEFAULT_FOLDER, "General")
+        self.assertIsNotNone(idx_row)
+        self.assertEqual(cp_row["checkpoint_name"], "Pass 1")
+        self.assertEqual(no_meta_cp["checkpoint_name"], "")
+        self.assertIn("General", studio_db.folders_list())
+        self.assertIn("Shorts", studio_db.folders_list())
+
+        self.assertEqual(studio_db.meta_get("p-empty-folder")["folder"], "General")
+        no_meta = studio_db.meta_get("p-no-meta")
+        self.assertIsNotNone(no_meta)
+        self.assertEqual(no_meta["folder"], "General")
+        self.assertTrue(no_meta["content_hash"])
+        self.assertEqual(studio_db.meta_get("p-indexed-empty")["folder"], "General")
+        self.assertEqual(studio_db.meta_get("p-shorts")["folder"], "Shorts")
+
+        general_hits = set(studio_db.fts_search("General"))
+        self.assertTrue({"p-empty-folder", "p-no-meta", "p-indexed-empty"}.issubset(general_hits))
+        self.assertNotIn("p-shorts", general_hits)
+        self.assertIn("p-indexed-empty", studio_db.fts_search("preserved fts body"))
+        self.assertIn("p-shorts", studio_db.fts_search("untouched shorts body"))
+        self.assertEqual(studio_db.migrate_mandatory_folders_if_needed(), 0)
+
+    def test_meta_upsert_rejects_empty_folder_and_defaults_to_general(self):
+        meta = studio_db.meta_upsert("p1")
+        self.assertEqual(meta["folder"], "General")
+        self.assertIn("General", studio_db.folders_list())
+
+        with self.assertRaises(ValueError):
+            studio_db.meta_upsert("p1", folder="")
+        with self.assertRaises(ValueError):
+            studio_db.meta_upsert("p1", folder="   ")
+
+        moved = studio_db.meta_upsert("p1", folder="Shorts")
+        self.assertEqual(moved["folder"], "Shorts")
+        kept = studio_db.meta_upsert("p1", pinned=True)
+        self.assertEqual(kept["folder"], "Shorts")
+        self.assertTrue(kept["pinned"])
+
+    def test_general_folder_protected_from_rename_and_delete(self):
+        with self.assertRaisesRegex(ValueError, "cannot be renamed"):
+            studio_db.folder_rename("General", "Other")
+        with self.assertRaisesRegex(ValueError, "cannot be renamed"):
+            studio_db.folder_rename("  General  ", "Other")
+        with self.assertRaisesRegex(ValueError, "cannot be deleted"):
+            studio_db.folder_delete("General")
+        with self.assertRaisesRegex(ValueError, "cannot be deleted"):
+            studio_db.folder_delete("General", move_to="Other")
+        self.assertIn("General", studio_db.folders_list())
+
+    def test_folder_delete_moves_projects_to_target_or_general_and_updates_fts(self):
+        studio_db.folder_create("Client A")
+        studio_db.folder_create("Archive Box")
+        studio_db.folder_create("Keep Folder")
+        studio_db.meta_upsert("p1", folder="Client A")
+        studio_db.fts_upsert(
+            "p1",
+            title="Neon Heist",
+            sequence="seq_heist",
+            folder="Client A",
+            body="rooftop chase in rain",
+        )
+        studio_db.meta_upsert("p2", folder="Keep Folder")
+        studio_db.fts_upsert(
+            "p2",
+            title="Quiet Garden",
+            sequence="seq_garden",
+            folder="Keep Folder",
+            body="morning birds",
+        )
+
+        # Delete Client A -> move_to Archive Box updates meta + FTS atomically.
+        dest = studio_db.folder_delete("Client A", move_to="Archive Box")
+        self.assertEqual(dest, "Archive Box")
+        self.assertNotIn("Client A", studio_db.folders_list())
+        self.assertEqual(studio_db.meta_get("p1")["folder"], "Archive Box")
+        self.assertIn("p1", studio_db.fts_search("Archive Box"))
+        self.assertNotIn("p1", studio_db.fts_search("Client A"))
+        self.assertIn("p1", studio_db.fts_search("rooftop chase"))
+        self.assertEqual(studio_db.meta_get("p2")["folder"], "Keep Folder")
+
+        # Delete Archive Box with default move_to=None -> moves to General and updates FTS.
+        dest_default = studio_db.folder_delete("Archive Box")
+        self.assertEqual(dest_default, "General")
+        self.assertNotIn("Archive Box", studio_db.folders_list())
+        self.assertEqual(studio_db.meta_get("p1")["folder"], "General")
+        self.assertIn("p1", studio_db.fts_search("General"))
+        self.assertNotIn("p1", studio_db.fts_search("Archive Box"))
+
+        # Rename updates meta + FTS atomically and returns str.
+        studio_db.meta_upsert("p1", folder="VendorX")
+        renamed = studio_db.folder_rename("VendorX", "PartnerY")
+        self.assertEqual(renamed, "PartnerY")
+        self.assertEqual(studio_db.meta_get("p1")["folder"], "PartnerY")
+        self.assertIn("p1", studio_db.fts_search("PartnerY"))
+        self.assertEqual(studio_db.fts_search("VendorX"), [])
+
+        # Deleting into self must be rejected.
+        with self.assertRaises(ValueError):
+            studio_db.folder_delete("Client B", move_to="Client B")
 
 
 class SqliteBackedModulesTest(unittest.TestCase):
@@ -593,6 +791,84 @@ class SqliteBackedModulesTest(unittest.TestCase):
         # Original v1.7 files remain untouched on disk
         self.assertTrue((state_dir / f"{lib_hash}.json").is_file())
         self.assertTrue((agent_dir / f"{standalone_hash}.json").is_file())
+
+    def test_save_current_import_and_duplicate_preserve_mandatory_folder(self):
+        from h3_continuity import project_store
+
+        tl = {
+            "version": 1,
+            "story": {"title": "Short Cut"},
+            "boxes": [{"id": "b1", "frames": 22, "seed": 1, "prompt": "Fast skyline pan"}],
+        }
+        project_store.save_current(
+            "proj-shorts",
+            title="Short Cut",
+            sequence="Seq-Shorts",
+            timeline=tl,
+            story_settings={"legacy_checkpoint_name": "Cut 2"},
+            folder="Shorts",
+            _notify=False,
+        )
+        self.assertEqual(studio_db.meta_get("proj-shorts")["folder"], "Shorts")
+        self.assertIn("Shorts", studio_db.folders_list())
+        self.assertIn("proj-shorts", studio_db.fts_search("Shorts"))
+        with studio_db.connect() as db:
+            cp_name = db.execute(
+                "SELECT checkpoint_name FROM projects WHERE id = ?", ("proj-shorts",)
+            ).fetchone()["checkpoint_name"]
+        self.assertEqual(cp_name, "Cut 2")
+
+        # Subsequent save without folder preserves existing folder; save on new project defaults to General.
+        project_store.save_current(
+            "proj-shorts",
+            title="Short Cut",
+            sequence="Seq-Shorts",
+            timeline=tl,
+            _notify=False,
+        )
+        self.assertEqual(studio_db.meta_get("proj-shorts")["folder"], "Shorts")
+
+        project_store.save_current(
+            "proj-default",
+            title="Default Cut",
+            sequence="Seq-Default",
+            timeline=tl,
+            _notify=False,
+        )
+        self.assertEqual(studio_db.meta_get("proj-default")["folder"], "General")
+
+        with self.assertRaises(ValueError):
+            project_store.save_current(
+                "proj-default",
+                title="Default Cut",
+                sequence="Seq-Default",
+                timeline=tl,
+                folder="",
+                _notify=False,
+            )
+
+        # Duplicate preserves source project's folder.
+        dup = project_store.duplicate_project("proj-shorts")
+        self.assertEqual(studio_db.meta_get(dup["id"])["folder"], "Shorts")
+        self.assertIn(dup["id"], studio_db.fts_search("Shorts"))
+
+        # Import respects explicit folder, payload/metadata folder, and defaults to General.
+        archive = project_store.export_json("proj-shorts")
+        imp_explicit = project_store.import_json(archive, folder="Imported")
+        self.assertEqual(studio_db.meta_get(imp_explicit["id"])["folder"], "Imported")
+        self.assertIn(imp_explicit["id"], studio_db.fts_search("Imported"))
+
+        imp_default = project_store.import_json(archive)
+        self.assertEqual(studio_db.meta_get(imp_default["id"])["folder"], "General")
+        self.assertIn(imp_default["id"], studio_db.fts_search("General"))
+
+        imp_payload = project_store.import_json({**archive, "folder": "From Payload"})
+        self.assertEqual(studio_db.meta_get(imp_payload["id"])["folder"], "From Payload")
+
+        imp_meta = project_store.import_json(
+            {**archive, "metadata": {**archive["metadata"], "folder": "From Metadata"}}
+        )
+        self.assertEqual(studio_db.meta_get(imp_meta["id"])["folder"], "From Metadata")
 
 
 if __name__ == "__main__":

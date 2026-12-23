@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import json
+import os
+import threading
 import time
 from typing import Any
 
@@ -14,6 +15,20 @@ VALID_SORTS = ("updated", "created", "title", "clips")
 VALID_BULK_ACTIONS = ("archive", "unarchive", "trash", "restore", "delete", "move")
 MAX_TITLE = 120
 
+_RENDERED_CACHE_LOCK = threading.Lock()
+_RENDERED_CACHE: dict[str, tuple[int, int, int | None]] = {}
+
+_SCALAR_SELECT_SQL = """
+    SELECT p.id, p.title, p.sequence, p.box_count, p.duration_s,
+           p.checkpoint_name, p.created AS p_created, p.updated AS p_updated,
+           m.project_key AS has_meta,
+           m.folder, m.pinned, m.archived, m.trashed_at,
+           m.custom_title, m.origin, m.content_hash,
+           m.created AS m_created, m.updated AS m_updated
+    FROM projects p
+    LEFT JOIN library_meta m ON m.project_key = p.id
+"""
+
 
 def _norm_title(title: str) -> str:
     return " ".join(str(title or "").strip().lower().split())
@@ -23,18 +38,45 @@ def _is_empty(item: dict[str, Any]) -> bool:
     return item["trashed_at"] is None and item["boxes"] == 0 and (item["rendered"] or 0) == 0
 
 
-def _rendered(sequence: str, cache: dict[str, int | None]) -> int | None:
+def _rendered(sequence: str, cache: dict[str, int | None] | None = None) -> int | None:
     if not sequence:
         return 0
-    if sequence not in cache:
+    if cache is not None and sequence in cache:
+        return cache[sequence]
+    cache_key: str | None = None
+    try:
+        seq_dir = store.sequence_dir(nodes.sequences_root(), sequence)
+        cache_key = os.path.normcase(os.path.abspath(seq_dir))
+        manifest_path = os.path.join(seq_dir, store.MANIFEST)
         try:
-            manifest = store.load_manifest(store.sequence_dir(nodes.sequences_root(), sequence))
-            cache[sequence] = sum(
+            st = os.stat(manifest_path)
+        except FileNotFoundError:
+            with _RENDERED_CACHE_LOCK:
+                _RENDERED_CACHE.pop(cache_key, None)
+            if cache is not None:
+                cache[sequence] = 0
+            return 0
+        mtime_ns = st.st_mtime_ns
+        size = st.st_size
+        with _RENDERED_CACHE_LOCK:
+            cached = _RENDERED_CACHE.get(cache_key)
+        if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+            count = cached[2]
+        else:
+            manifest = store.load_manifest(seq_dir)
+            count = sum(
                 1 for entry in manifest.get("segments", []) if isinstance(entry, dict) and entry.get("video")
             )
-        except (OSError, ValueError, TypeError, AttributeError):
-            cache[sequence] = None
-    return cache[sequence]
+            with _RENDERED_CACHE_LOCK:
+                _RENDERED_CACHE[cache_key] = (mtime_ns, size, count)
+    except (OSError, ValueError, TypeError, AttributeError):
+        if cache_key is not None:
+            with _RENDERED_CACHE_LOCK:
+                _RENDERED_CACHE.pop(cache_key, None)
+        count = None
+    if cache is not None:
+        cache[sequence] = count
+    return count
 
 
 def _annotate_duplicates(items: list[dict[str, Any]]) -> None:
@@ -104,92 +146,133 @@ def _annotate_duplicates(items: list[dict[str, Any]]) -> None:
             items[i]["duplicate_group"] = group_key
 
 
-def _load_all_items() -> list[dict[str, Any]]:
+def _scalar_row_to_item(row: Any) -> dict[str, Any]:
+    pid = row["id"]
+    title = row["title"] or "Untitled project"
+    sequence = row["sequence"] or ""
+    checkpoint_name = str(row["checkpoint_name"] or "")
+    if row["has_meta"] is None:
+        project_store.sync_project_index(pid)
+        meta = studio_db.meta_get(pid) or {}
+        folder = (meta.get("folder") or "").strip() or studio_db.DEFAULT_FOLDER
+        pinned = bool(meta.get("pinned"))
+        archived = bool(meta.get("archived"))
+        trashed_at = meta.get("trashed_at")
+        custom_title = meta.get("custom_title") or ""
+        origin = meta.get("origin") or ("legacy" if checkpoint_name else "studio")
+        content_hash = meta.get("content_hash") or ""
+        m_updated = meta.get("updated")
+        m_created = meta.get("created")
+    else:
+        folder = (row["folder"] or "").strip() or studio_db.DEFAULT_FOLDER
+        pinned = bool(row["pinned"])
+        archived = bool(row["archived"])
+        trashed_at = float(row["trashed_at"]) if row["trashed_at"] is not None else None
+        custom_title = row["custom_title"] or ""
+        origin = row["origin"] or ("legacy" if checkpoint_name else "studio")
+        content_hash = row["content_hash"] or ""
+        m_updated = row["m_updated"]
+        m_created = row["m_created"]
+
+    display_title = custom_title or title
+    updated = float(row["p_updated"] or m_updated or 0.0)
+    created = float(m_created or row["p_created"] or updated)
+
+    return {
+        "id": pid,
+        "title": title,
+        "display_title": display_title,
+        "sequence": sequence,
+        "boxes": int(row["box_count"] or 0),
+        "rendered": None,
+        "duration_s": float(row["duration_s"] or 0.0),
+        "updated": updated,
+        "created": created,
+        "folder": folder,
+        "pinned": pinned,
+        "archived": archived,
+        "trashed_at": trashed_at,
+        "is_checkpoint": bool(checkpoint_name),
+        "checkpoint_name": checkpoint_name,
+        "is_duplicate": False,
+        "duplicate_group": "",
+        "origin": origin,
+        "status": "saved",
+        "_content_hash": content_hash,
+    }
+
+
+def _load_scalar_rows() -> list[dict[str, Any]]:
     with project_store.LOCK:
         with studio_db.connect() as db:
             rows = db.execute(
-                """
-                SELECT id, title, sequence, revision, box_count, duration_s,
-                       timeline_json, story_settings_json, created, updated
-                FROM projects
-                WHERE revision > 0
-                ORDER BY updated DESC, id ASC
-                """
+                _SCALAR_SELECT_SQL
+                + " WHERE p.revision > 0 ORDER BY p.updated DESC, p.id ASC"
             ).fetchall()
-        project_ids = [row["id"] for row in rows]
-        meta_map = studio_db.meta_get_many(project_ids)
-        rendered_counts: dict[str, int | None] = {}
-        items: list[dict[str, Any]] = []
+        return [_scalar_row_to_item(row) for row in rows]
 
-        for row in rows:
-            pid = row["id"]
-            title = row["title"] or "Untitled project"
-            sequence = row["sequence"] or ""
-            try:
-                ss = json.loads(row["story_settings_json"] or "{}")
-                if not isinstance(ss, dict):
-                    ss = {}
-            except ValueError:
-                ss = {}
-            meta = meta_map.get(pid)
-            if meta is None:
-                project_store.sync_project_index(pid)
-                meta = studio_db.meta_get(pid) or {}
 
-            custom_title = meta.get("custom_title") or ""
-            display_title = custom_title or title
-            checkpoint_name = str(ss.get("legacy_checkpoint_name") or "")
-            updated = float(row["updated"] or meta.get("updated") or 0.0)
-            created = float(meta.get("created") or row["created"] or updated)
-            rendered = _rendered(sequence, rendered_counts)
-            content_hash = meta.get("content_hash") or ""
-            if not content_hash:
-                try:
-                    tl = json.loads(row["timeline_json"] or "{}")
-                    boxes = tl.get("boxes") if isinstance(tl, dict) and isinstance(tl.get("boxes"), list) else []
-                except ValueError:
-                    boxes = []
-                content_hash = studio_db.compute_content_hash(title, sequence, boxes)
+def _filter_by_view(items: list[dict[str, Any]], view_norm: str) -> list[dict[str, Any]]:
+    if view_norm == "active":
+        return [p for p in items if p["trashed_at"] is None and not p["archived"]]
+    if view_norm == "pinned":
+        return [p for p in items if p["trashed_at"] is None and not p["archived"] and p["pinned"]]
+    if view_norm == "archived":
+        return [p for p in items if p["trashed_at"] is None and p["archived"]]
+    if view_norm == "trash":
+        return [p for p in items if p["trashed_at"] is not None]
+    if view_norm == "duplicates":
+        return [p for p in items if p["trashed_at"] is None and p["is_duplicate"]]
+    if view_norm == "empty":
+        return [p for p in items if _is_empty(p)]
+    return list(items)
 
-            items.append(
-                {
-                    "id": pid,
-                    "title": title,
-                    "display_title": display_title,
-                    "sequence": sequence,
-                    "boxes": int(row["box_count"] or 0),
-                    "rendered": rendered,
-                    "duration_s": float(row["duration_s"] or 0.0),
-                    "updated": updated,
-                    "created": created,
-                    "folder": meta.get("folder") or "",
-                    "pinned": bool(meta.get("pinned")),
-                    "archived": bool(meta.get("archived")),
-                    "trashed_at": meta.get("trashed_at"),
-                    "is_checkpoint": bool(checkpoint_name),
-                    "checkpoint_name": checkpoint_name,
-                    "is_duplicate": False,
-                    "duplicate_group": "",
-                    "origin": meta.get("origin") or ("legacy" if checkpoint_name else "studio"),
-                    "status": "saved",
-                    "_content_hash": content_hash,
-                }
-            )
 
-        _annotate_duplicates(items)
+def _folders_summary(
+    items: list[dict[str, Any]] | None = None, *, view: str = "active"
+) -> list[dict[str, Any]]:
+    if items is not None:
+        view_items = _filter_by_view(items, view)
+        view_counts: dict[str, int] = {}
+        for item in view_items:
+            if item["folder"]:
+                view_counts[item["folder"]] = view_counts.get(item["folder"], 0) + 1
+        total_counts: dict[str, int] = {}
         for item in items:
-            item.pop("_content_hash", None)
-        return items
+            if item["trashed_at"] is None and item["folder"]:
+                total_counts[item["folder"]] = total_counts.get(item["folder"], 0) + 1
+        return [
+            {
+                "name": name,
+                "count": view_counts.get(name, 0),
+                "total": total_counts.get(name, 0),
+            }
+            for name in studio_db.folders_list()
+        ]
 
-
-def _folders_summary(items: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    if items is None:
-        items = _load_all_items()
-    counts: dict[str, int] = {}
-    for item in items:
-        if item["trashed_at"] is None and item["folder"]:
-            counts[item["folder"]] = counts.get(item["folder"], 0) + 1
-    return [{"name": name, "count": counts.get(name, 0)} for name in studio_db.folders_list()]
+    with studio_db.connect() as db:
+        rows = db.execute(
+            """
+            SELECT COALESCE(NULLIF(TRIM(m.folder, ' ' || char(9) || char(10) || char(13)), ''), ?) AS folder,
+                   SUM(CASE WHEN m.trashed_at IS NULL AND COALESCE(m.archived, 0) = 0 THEN 1 ELSE 0 END) AS active_count,
+                   SUM(CASE WHEN m.trashed_at IS NULL THEN 1 ELSE 0 END) AS total_count
+            FROM projects p
+            LEFT JOIN library_meta m ON m.project_key = p.id
+            WHERE p.revision > 0
+            GROUP BY COALESCE(NULLIF(TRIM(m.folder, ' ' || char(9) || char(10) || char(13)), ''), ?)
+            """,
+            (studio_db.DEFAULT_FOLDER, studio_db.DEFAULT_FOLDER),
+        ).fetchall()
+    active_counts = {row["folder"]: int(row["active_count"] or 0) for row in rows}
+    total_counts = {row["folder"]: int(row["total_count"] or 0) for row in rows}
+    return [
+        {
+            "name": name,
+            "count": active_counts.get(name, 0),
+            "total": total_counts.get(name, 0),
+        }
+        for name in studio_db.folders_list()
+    ]
 
 
 def _counts(items: list[dict[str, Any]]) -> dict[str, int]:
@@ -257,11 +340,77 @@ def _sort_items(
     return sorted(items, key=field_key, reverse=reverse)
 
 
+def _project_exists(project_id: str) -> bool:
+    with studio_db.connect() as db:
+        row = db.execute(
+            "SELECT 1 FROM projects WHERE id = ? AND revision > 0",
+            (project_id,),
+        ).fetchone()
+        return row is not None
+
+
 def _get_item(project_id: str) -> dict[str, Any]:
-    for item in _load_all_items():
-        if item["id"] == project_id:
-            return item
-    raise ValueError(f"Project {project_id!r} not found.")
+    with project_store.LOCK:
+        with studio_db.connect() as db:
+            row = db.execute(
+                _SCALAR_SELECT_SQL + " WHERE p.id = ? AND p.revision > 0",
+                (project_id,),
+            ).fetchone()
+        if row is None:
+            raise ValueError(f"Project {project_id!r} not found.")
+        item = _scalar_row_to_item(row)
+        chash = item.get("_content_hash") or ""
+        boxes = int(item["boxes"])
+        norm_title = _norm_title(item["title"])
+
+        if item["trashed_at"] is None:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if chash:
+                clauses.append("m.content_hash = ?")
+                params.append(chash)
+            if boxes > 0 and norm_title:
+                clauses.append("(p.box_count > 0 AND p.box_count = ? AND LOWER(TRIM(p.title)) = ?)")
+                params.extend([boxes, norm_title])
+            if clauses:
+                with studio_db.connect() as db:
+                    peer_rows = db.execute(
+                        f"""
+                        SELECT p.id, p.title, p.box_count, m.trashed_at, m.content_hash
+                        FROM projects p
+                        LEFT JOIN library_meta m ON m.project_key = p.id
+                        WHERE p.revision > 0
+                          AND m.trashed_at IS NULL
+                          AND ({' OR '.join(clauses)})
+                        """,
+                        params,
+                    ).fetchall()
+                candidates: list[dict[str, Any]] = []
+                seen_self = False
+                for peer in peer_rows:
+                    if peer["id"] == item["id"]:
+                        candidates.append(item)
+                        seen_self = True
+                    else:
+                        candidates.append(
+                            {
+                                "id": peer["id"],
+                                "title": peer["title"] or "Untitled project",
+                                "boxes": int(peer["box_count"] or 0),
+                                "trashed_at": None,
+                                "_content_hash": peer["content_hash"] or "",
+                                "is_duplicate": False,
+                                "duplicate_group": "",
+                            }
+                        )
+                if not seen_self:
+                    candidates.append(item)
+                if len(candidates) >= 2:
+                    _annotate_duplicates(candidates)
+
+        item.pop("_content_hash", None)
+        item["rendered"] = _rendered(item["sequence"], {})
+        return item
 
 
 def list_projects(
@@ -271,6 +420,7 @@ def list_projects(
     folder: str = "",
     sort: str = "updated",
     direction: str = "desc",
+    include_projects: bool = True,
 ) -> dict[str, Any]:
     view_norm = (view or "active").strip().lower()
     if view_norm not in VALID_VIEWS:
@@ -283,25 +433,29 @@ def list_projects(
         dir_norm = "desc"
     folder_norm = " ".join((folder or "").split())
 
-    all_items = _load_all_items()
+    all_items = _load_scalar_rows()
+    _annotate_duplicates(all_items)
+    for item in all_items:
+        item.pop("_content_hash", None)
+
+    rendered_cache: dict[str, int | None] = {}
+    for item in all_items:
+        if item["trashed_at"] is None and item["boxes"] == 0:
+            item["rendered"] = _rendered(item["sequence"], rendered_cache)
+
     counts = _counts(all_items)
-    folders = _folders_summary(all_items)
+    folders = _folders_summary(all_items, view=view_norm)
 
-    if view_norm == "active":
-        filtered = [p for p in all_items if p["trashed_at"] is None and not p["archived"]]
-    elif view_norm == "pinned":
-        filtered = [p for p in all_items if p["trashed_at"] is None and not p["archived"] and p["pinned"]]
-    elif view_norm == "archived":
-        filtered = [p for p in all_items if p["trashed_at"] is None and p["archived"]]
-    elif view_norm == "trash":
-        filtered = [p for p in all_items if p["trashed_at"] is not None]
-    elif view_norm == "duplicates":
-        filtered = [p for p in all_items if p["trashed_at"] is None and p["is_duplicate"]]
-    elif view_norm == "empty":
-        filtered = [p for p in all_items if _is_empty(p)]
-    else:
-        filtered = list(all_items)
+    if not include_projects:
+        return {
+            "ok": True,
+            "projects": [],
+            "folders": folders,
+            "counts": counts,
+            "default_folder": studio_db.DEFAULT_FOLDER,
+        }
 
+    filtered = _filter_by_view(all_items, view_norm)
     if folder_norm:
         filtered = [p for p in filtered if p["folder"] == folder_norm]
 
@@ -311,11 +465,16 @@ def list_projects(
         filtered = [p for p in filtered if p["id"] in fts_hits or _substring_match(p, q_text)]
 
     ordered = _sort_items(filtered, view=view_norm, sort=sort_norm, direction=dir_norm)
+    for item in ordered:
+        if item["rendered"] is None:
+            item["rendered"] = _rendered(item["sequence"], rendered_cache)
+
     return {
         "ok": True,
         "projects": ordered,
         "folders": folders,
         "counts": counts,
+        "default_folder": studio_db.DEFAULT_FOLDER,
     }
 
 
@@ -337,14 +496,16 @@ def update_meta(
         if len(cleaned) > MAX_TITLE:
             raise ValueError(f"A project title can have at most {MAX_TITLE} characters.")
         custom_title = cleaned
+    norm_folder: str | None = None
+    if folder is not None:
+        norm_folder = studio_db._validate_mandatory_folder(folder)
 
     notify_payload: dict[str, Any] | None = None
     with project_store.LOCK:
-        current = project_store.load_current(pid)
-        if current is None:
-            raise ValueError(f"Project {pid!r} not found.")
-
         if custom_title:
+            current = project_store.load_current(pid)
+            if current is None:
+                raise ValueError(f"Project {pid!r} not found.")
             # Bidirectional rename on RC: sync projects.title + timeline.story.title + custom_title + revision.
             tl = dict(current.get("timeline") or {})
             story = dict(tl.get("story")) if isinstance(tl.get("story"), dict) else {}
@@ -372,7 +533,7 @@ def update_meta(
             studio_db.meta_upsert(
                 pid,
                 custom_title=custom_title,
-                folder=folder,
+                folder=norm_folder,
                 pinned=pinned,
                 archived=archived,
                 updated=now,
@@ -385,14 +546,18 @@ def update_meta(
                 "title": custom_title,
             }
         else:
+            if not _project_exists(pid):
+                raise ValueError(f"Project {pid!r} not found.")
+            had_meta = studio_db.meta_get(pid) is not None
             studio_db.meta_upsert(
                 pid,
                 custom_title=custom_title,
-                folder=folder,
+                folder=norm_folder,
                 pinned=pinned,
                 archived=archived,
             )
-            project_store.sync_project_index(pid)
+            if title is not None or not had_meta:
+                project_store.sync_project_index(pid)
 
     if notify_payload is not None:
         project_store._notify_project_updated(
@@ -407,7 +572,7 @@ def update_meta(
 
 def trash_project(project_id: str) -> dict[str, Any]:
     pid = project_store._validate_id(project_id, "project_id")
-    if project_store.load_current(pid) is None:
+    if not _project_exists(pid):
         raise ValueError(f"Project {pid!r} not found.")
     studio_db.meta_upsert(pid, trashed_at=time.time())
     return {"ok": True, "project": _get_item(pid)}
@@ -415,7 +580,7 @@ def trash_project(project_id: str) -> dict[str, Any]:
 
 def restore_project(project_id: str) -> dict[str, Any]:
     pid = project_store._validate_id(project_id, "project_id")
-    if project_store.load_current(pid) is None:
+    if not _project_exists(pid):
         raise ValueError(f"Project {pid!r} not found.")
     studio_db.meta_upsert(pid, trashed_at=None, archived=False)
     return {"ok": True, "project": _get_item(pid)}
@@ -427,11 +592,15 @@ def delete_project(project_id: str, *, delete_media: bool = False) -> dict[str, 
 
 def duplicate_project(project_id: str) -> dict[str, Any]:
     pid = project_store._validate_id(project_id, "project_id")
-    source = project_store.load_current(pid)
-    if source is None:
+    with project_store.LOCK, studio_db.connect() as db:
+        row = db.execute(
+            "SELECT title FROM projects WHERE id = ? AND revision > 0",
+            (pid,),
+        ).fetchone()
+    if row is None:
         raise ValueError(f"Project {pid!r} not found.")
     source_meta = studio_db.meta_get(pid) or {}
-    base_title = (source_meta.get("custom_title") or source.get("title") or "Untitled project").strip()
+    base_title = (source_meta.get("custom_title") or row["title"] or "Untitled project").strip()
     suffix = " (Copy)"
     copy_title = (
         base_title[: MAX_TITLE - len(suffix)].rstrip() + suffix
@@ -439,11 +608,7 @@ def duplicate_project(project_id: str) -> dict[str, Any]:
         else (base_title + suffix)
     )
     created = project_store.duplicate_project(pid, copy_title)
-    new_id = created["id"]
-    if source_meta.get("folder"):
-        studio_db.meta_upsert(new_id, folder=source_meta["folder"])
-        project_store.sync_project_index(new_id)
-    return {"ok": True, "project": _get_item(new_id)}
+    return {"ok": True, "project": _get_item(created["id"])}
 
 
 def bulk_action(
@@ -479,6 +644,8 @@ def bulk_action(
             elif action == "restore":
                 restore_project(pid)
             elif action == "move":
+                if not isinstance(folder, str) or not folder.strip():
+                    raise ValueError("Every project must belong to a folder.")
                 update_meta(pid, folder=folder)
             elif action == "delete":
                 delete_project(pid, delete_media=delete_media)
@@ -489,16 +656,16 @@ def bulk_action(
     return {"ok": True, "succeeded": succeeded, "failed": failed}
 
 
-def manage_folder(action: str, name: str, new_name: str = "") -> dict[str, Any]:
+def manage_folder(
+    action: str, name: str, new_name: str = "", move_to: str = ""
+) -> dict[str, Any]:
     if action == "create":
         created = studio_db.folder_create(name)
         return {"ok": True, "folder": created, "folders": _folders_summary()}
     if action == "rename":
         renamed = studio_db.folder_rename(name, new_name)
-        project_store.sync_all_fts()
         return {"ok": True, "folder": renamed, "folders": _folders_summary()}
     if action == "delete":
-        studio_db.folder_delete(name)
-        project_store.sync_all_fts()
-        return {"ok": True, "folders": _folders_summary()}
+        dest = studio_db.folder_delete(name, move_to=move_to)
+        return {"ok": True, "moved_to": dest, "folders": _folders_summary()}
     raise ValueError(f"Unknown folder action: {action}")

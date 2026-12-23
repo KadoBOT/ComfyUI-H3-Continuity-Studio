@@ -77,7 +77,8 @@ export function progressText(watch, box, titleOf = () => '', feed = null) {
   if (watch.turn) return 'ComfyUI’s queue is held while the Story writes';
   if (watch.running) {
     const waiting = Math.max(0, watch.remaining - 1);
-    return `Rendering${box ? ` box ${box}` : ''}${steps(watch.step, watch.total)}${waiting ? ` · ${waiting} more queued` : ''}${held}`;
+    const note = feed?.note ? ` · ${feed.note}` : '';
+    return `Rendering${box ? ` box ${box}` : ''}${steps(watch.step, watch.total)}${waiting ? ` · ${waiting} more queued` : ''}${held}${note}`;
   }
   if (watch.failure) {
     const { node, type, message } = watch.failure;

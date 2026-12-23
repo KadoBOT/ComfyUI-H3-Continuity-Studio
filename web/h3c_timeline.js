@@ -5,23 +5,23 @@ import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=8d6dcbc923c0';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
 import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
-import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio } from './h3c_studio.mjs?v=52bc4696874f';
+import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=25ef78ed5517';
+import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=c78f8f5d9087';
+import { studio } from './h3c_studio.mjs?v=a74f443253e6';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=96a665c7f19b';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=81abbc710cbd';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=7e4309265c4f';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=bc57c5adc7c8';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=38cc798de5d6';
 import { pictureRefs } from './h3c_pictures.mjs?v=acd50b9da7ae';
 import { voiceRefs } from './h3c_voices.mjs?v=d48a25518c88';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
 import {StillBatchClient} from './h3c_still_batch.mjs?v=1ad979024465';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=870c471a7852';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=495ba6597816';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
 import { TakesClient } from './h3c_takes.mjs?v=fc14a8489754';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
@@ -616,7 +616,9 @@ export class TimelineHost {
     const sequence = String(this.sequenceName() || 'timeline').trim() || 'timeline';
     let timeline = {};
     try { timeline = parseJSON(this.widget.value || '{}'); } catch { timeline = {}; }
-    return { title, sequence, timeline };
+    const payload = { title, sequence, timeline };
+    if (this._pendingFolder) payload.folder = this._pendingFolder;
+    return payload;
   }
 
   mountProjectPersistence(container) {
@@ -750,6 +752,10 @@ export class TimelineHost {
         if (typeof res?.revision === 'number') {
           this.node.properties ??= {};
           this.node.properties.h3c_project_revision = res.revision;
+          if (res.revision >= 1 && this._pendingFolder) {
+            this._currentFolder = this._pendingFolder;
+            this._pendingFolder = null;
+          }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
       }).catch((err) => setStatusLabel(err.message));
@@ -965,6 +971,10 @@ export class TimelineHost {
         if (typeof res.project.revision === 'number') {
           this.node.properties ??= {};
           this.node.properties.h3c_project_revision = res.project.revision;
+          if (res.project.revision >= 1 && this._pendingFolder) {
+            this._currentFolder = this._pendingFolder;
+            this._pendingFolder = null;
+          }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
         setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
@@ -974,6 +984,10 @@ export class TimelineHost {
       } else if (typeof res?.revision === 'number') {
         this.node.properties ??= {};
         this.node.properties.h3c_project_revision = res.revision;
+        if (res.revision >= 1 && this._pendingFolder) {
+          this._currentFolder = this._pendingFolder;
+          this._pendingFolder = null;
+        }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
       }
     };
@@ -1108,6 +1122,10 @@ export class TimelineHost {
             if (typeof res.project.revision === 'number') {
               this.node.properties ??= {};
               this.node.properties.h3c_project_revision = res.project.revision;
+              if (res.project.revision >= 1 && this._pendingFolder) {
+                this._currentFolder = this._pendingFolder;
+                this._pendingFolder = null;
+              }
             }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
             setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
@@ -1116,6 +1134,10 @@ export class TimelineHost {
           } else if (typeof res?.revision === 'number') {
             this.node.properties ??= {};
             this.node.properties.h3c_project_revision = res.revision;
+            if (res.revision >= 1 && this._pendingFolder) {
+              this._currentFolder = this._pendingFolder;
+              this._pendingFolder = null;
+            }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
           }
         }).catch(() => {});
@@ -1193,14 +1215,18 @@ export class TimelineHost {
     return switchTimelineProject(this, projectId, this._projectSwitchOptions());
   }
 
-  async createNewProject(title = '') {
-    return createTimelineProject(this, title, this._projectSwitchOptions());
+  async createNewProject(title = '', opts = {}) {
+    return createTimelineProject(this, title, {...this._projectSwitchOptions(), ...(opts && typeof opts === 'object' ? opts : {})});
   }
 
   applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null, resetHistory = false} = {}) {
     if (!project || typeof project !== 'object') return;
     const prevSelectedId = preserveSelection ? (this.editor?.box?.()?.id ?? null) : null;
+    const prevProjectId = this.projectStore?.projectId ?? null;
     if (project.id) {
+      if (project.id !== prevProjectId && !(typeof project.folder === 'string' && project.folder.trim())) {
+        this._currentFolder = null;
+      }
       if (this.projectIdWidget) this.projectIdWidget.value = project.id;
       this.node.properties ??= {};
       this.node.properties.h3c_project_id = project.id;
@@ -1210,6 +1236,10 @@ export class TimelineHost {
     if (typeof project.revision === 'number') {
       this.node.properties ??= {};
       this.node.properties.h3c_project_revision = project.revision;
+      if (project.revision >= 1) this._pendingFolder = null;
+    }
+    if (typeof project.folder === 'string' && project.folder.trim()) {
+      this._currentFolder = project.folder.trim();
     }
     if (project.sequence && findWidget(this.node, 'name')) {
       findWidget(this.node, 'name').value = project.sequence;
@@ -1358,6 +1388,8 @@ export class TimelineHost {
     const graph = app.rootGraph ?? app.graph;
     if (this.node.graph !== graph) throw new Error('Open a root H3 workflow to start a project.');
     const cleanTitle = (typeof options === 'string' ? options : String(options?.title ?? '')).trim().slice(0, 120);
+    const cleanFolder = (typeof options === 'object' && options ? String(options.folder ?? '') : '').trim() || 'General';
+    const createFolder = Boolean(typeof options === 'object' && options && options.createFolder);
     const check = () => {
       const reason = this.newProjectBusy();
       if (reason) throw new Error(reason);
@@ -1378,6 +1410,9 @@ export class TimelineHost {
         throw new Error('Resolve the saved draft conflict before creating a new project.');
       }
       check();
+      if (createFolder && cleanFolder && typeof this.libraryRequest === 'function') {
+        await this.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
+      }
       const fresh = freshProject(this.widget.value, cleanTitle);
       recordStep();
       for (const [index, input] of (this.node?.inputs ?? []).entries()) {
@@ -1393,6 +1428,8 @@ export class TimelineHost {
       properties.h3c_project_id = newPid;
       delete properties.h3c_project_revision;
       this.projectStore.bind(newPid, 0);
+      this._pendingFolder = cleanFolder;
+      this._currentFolder = cleanFolder;
       findWidget(this.node, 'name').value = fresh.name;
       this.widget.value = fresh.timeline;
       this.configureProject();
@@ -1889,6 +1926,8 @@ export class TimelineHost {
 
   // Whether a Render is still posting runs to ComfyUI a few at a time.
   feeding() { return !!this.feed; }
+
+  get feedNote() { return this.feedMessage ?? null; }
 
   // What Render shows beside the buttons: ComfyUI's progress, and how a Render that queues runs a few at a time stands.
   progress() {
@@ -2773,17 +2812,13 @@ export class TimelineHost {
     const promptId=crypto.randomUUID();
     const queued=await this.stillRequest('/prompt',{prompt_id:promptId,prompt:prompt.output,
       partial_execution_targets:outputs,extra_data:{extra_pnginfo:{workflow:prompt.workflow}}});
-    if(queued.error) throw new Error(queued.error.message??String(queued.error));
+    if(queued.error) throw Object.assign(new Error(queued.error.message??String(queued.error)), {status: 400});
     return queued.prompt_id??promptId;
   }
 
   // Where ComfyUI has a run: still in its queue, or finished in its history.
   async runState(id) {
-    const queue = await (await api.fetchApi('/queue')).json();
-    if ([...(queue.queue_running ?? []), ...(queue.queue_pending ?? [])].some(row => row[1] === id)) return 'queued';
-    const item = (await (await api.fetchApi(`/history/${id}`)).json())[id];
-    if (!item) return 'gone';
-    return item.status?.status_str === 'success' ? 'success' : 'error';
+    return lookupRunState(id, (...args) => api.fetchApi(...args));
   }
 
   settingChanged(name) {

@@ -82,9 +82,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_save_project`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target`, `expected_revision`, `document_json`
+- **Parameters**: `target`, `expected_revision`, `document_json`, `folder?` (native targets only; non-empty Library folder name)
 - **Routes**: `PUT /h3c/api/v1/projects/{project_id}`, `POST /h3c/agent/projects/save`
-- **Behavior**: Replaces saved authored data under its current revision. Native saves authoritatively compile structured `prompt_spec` clips and attach `prompt_warnings` whenever structured boxes/layers have lint warnings (including `non_camera_field_camera_leak` and `summary_camera_leak`). Reread on `409` revision or busy conflicts; no automatic merge.
+- **Behavior**: Replaces saved authored data under its current revision. Native saves accept an optional non-empty `folder` (defaults to the project's existing folder or `"General"` on new projects; passing `folder` on a managed target fails with `unsupported_target_operation`), authoritatively compile structured `prompt_spec` clips, and attach `prompt_warnings` whenever structured boxes/layers have lint warnings (including `non_camera_field_camera_leak` and `summary_camera_leak`). Reread on `409` revision or busy conflicts; no automatic merge.
 
 #### `h3_register_workflow`
 - **Safety**: `WRITE`, `IDEM`
@@ -106,9 +106,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_project_import_json`
 - **Safety**: `WRITE`
-- **Parameters**: `archive_json`, `timeline_node` (default `"1"`)
+- **Parameters**: `archive_json`, `timeline_node` (default `"1"`), `folder?` (optional non-empty Library folder name; defaults to archive `folder` or `"General"`)
 - **Routes**: `POST /h3c/projects/import`
-- **Behavior**: Imports a lightweight `h3c-project-json` archive into a new independent native project and returns its new native target.
+- **Behavior**: Imports a lightweight `h3c-project-json` archive into a new independent native project (placed in `folder` when given, otherwise the archive's `folder` or `"General"`) and returns its new native target.
 
 #### `h3_project_manage`
 - **Safety**: `DESTRUCTIVE`
@@ -126,27 +126,27 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_library_search`
 - **Safety**: `RO`, `IDEM`
-- **Parameters**: `q` (default `""`), `view` (`active` | `pinned` | `archived` | `trash` | `duplicates` | `empty` | `all`, default `active`), `folder` (default `""`), `sort` (`updated` | `created` | `title` | `clips`, default `updated`), `direction` (`asc` | `desc`, default `desc`)
+- **Parameters**: `q` (default `""`), `view` (`active` | `pinned` | `archived` | `trash` | `duplicates` | `empty` | `all`, default `active`), `folder` (default `""`), `sort` (`updated` | `created` | `title` | `clips`, default `updated`), `direction` (`asc` | `desc`, default `desc`), `include_projects` (default `true`)
 - **Routes**: `GET /h3c/library/projects`
-- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, and sort order.
+- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, and sort order. Pass `include_projects=false` for a fast folder-first summary (`projects: []`, `default_folder: "General"`, view `counts`, and per-view `folders` counts without reading per-project manifests), then expand one folder with `folder="<name>"` and `include_projects=true`.
 
 #### `h3_library_update_meta`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `project_id`, `title?`, `folder?`, `pinned?`, `archived?`
+- **Parameters**: `project_id`, `title?`, `folder?` (must be non-empty when supplied), `pinned?`, `archived?`
 - **Routes**: `POST /h3c/library/projects/{id}/meta`
-- **Behavior**: Updates Library Manager metadata (`title` performs bidirectional rename syncing `timeline.story.title` and project revision, `folder`, `pinned`, `archived`).
+- **Behavior**: Updates Library Manager metadata (`title` performs bidirectional rename syncing `timeline.story.title` and project revision, non-empty `folder` since every project belongs to a folder defaulting to `"General"`, `pinned`, `archived`).
 
 #### `h3_library_lifecycle`
 - **Safety**: `DESTRUCTIVE`
-- **Parameters**: `action` (`archive` | `unarchive` | `trash` | `restore` | `duplicate` | `delete` | `move`), `project_ids` (list of IDs), `folder` (default `""`), `delete_media` (default `false`)
+- **Parameters**: `action` (`archive` | `unarchive` | `trash` | `restore` | `duplicate` | `delete` | `move`), `project_ids` (list of IDs), `folder` (default `""`; must be non-empty when `action="move"`), `delete_media` (default `false`)
 - **Routes**: `POST /h3c/library/projects/{id}/trash`, `POST /h3c/library/projects/{id}/restore`, `POST /h3c/library/projects/{id}/duplicate`, `POST /h3c/library/projects/{id}/delete`, `POST /h3c/library/bulk`
-- **Behavior**: Performs single-project or bulk Library lifecycle actions (archive/unarchive, soft trash/restore, duplicate, move to folder, or permanent delete with optional `delete_media`).
+- **Behavior**: Performs single-project or bulk Library lifecycle actions (archive/unarchive, soft trash/restore, duplicate, move to a non-empty folder, or permanent delete with optional `delete_media`).
 
 #### `h3_library_folders`
 - **Safety**: `DESTRUCTIVE`
-- **Parameters**: `action` (`create` | `rename` | `delete`), `name`, `new_name` (default `""`)
+- **Parameters**: `action` (`create` | `rename` | `delete`), `name`, `new_name` (default `""`), `move_to` (default `""`; destination folder when `action="delete"`, defaults to `"General"`)
 - **Routes**: `POST /h3c/library/folders`
-- **Behavior**: Creates, renames, or deletes a Library Manager folder.
+- **Behavior**: Creates, renames, or deletes a Library Manager folder. The default `"General"` folder is protected and cannot be renamed or deleted; deleting a custom folder moves its projects to `move_to` (or `"General"` when omitted) and returns updated folder counts.
 
 ### Timeline & render tools
 

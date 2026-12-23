@@ -36,6 +36,20 @@ const CSS = `
 .h3cb-pill-btn:hover:not(:disabled) { border-color: #617396; color: #f3f7ff; }
 .h3cb-pill-btn[aria-pressed="true"] { background: #263c5e; border-color: #6ea5ff; color: #f3f8ff; }
 .h3cb-bypass[aria-pressed="true"] { background: #3b2d18; border-color: #d9a04a; color: #f6e3bf; }
+@media (max-width:600px) {
+  .h3cb-wrap, .h3cb-root, .h3cb-prompt { min-width: 0; }
+  .h3cb-head, .h3cb-row, .h3cb-fields, .h3cb-actions, .h3cb-split-wrap, .h3cb-cand-foot, .h3cb-badges, .h3cb-pills, .h3cb-prompt-head, .h3cb-migration {
+    display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%;
+  }
+  .h3cb-title { flex: 1 1 100%; min-width: 0; }
+  .h3cb-split-wrap { flex: 1 1 100%; min-width: 0; }
+  .h3cb-slider { flex: 1 1 100%; min-width: 0; width: 100%; }
+  .h3cb-root .h3ct-field, .h3cx-inspector .h3cb-root .h3ct-field { flex: 1 1 100%; flex-wrap: wrap; min-width: 0; }
+  .h3cb-root .h3ct-field > .h3ct-label, .h3cx-inspector .h3cb-root .h3ct-field > .h3ct-label { flex: 0 1 auto; min-width: 0; }
+  .h3cb-root input:not([type="checkbox"]), .h3cb-root select, .h3cb-root textarea { min-width: 0; max-width: 100%; }
+  .h3cb-badge, .h3cb-cam-pill { max-width: 100%; overflow-wrap: break-word; }
+  .h3cb-cand-vid, .h3cb-root video { max-width: 100%; height: auto; }
+}
 `;
 
 export const BRIDGE_QUICK_MOVEMENT_IDS = [

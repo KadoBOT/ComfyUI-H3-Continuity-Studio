@@ -136,6 +136,60 @@ const CSS = `
   padding: 36px 20px; text-align: center; color: #aab1bd; font-size: 13px;
 }
 
+.h3cl-folder-group {
+  border-bottom: 1px solid #2c313c;
+  background: #15171c;
+}
+.h3cl-folder-summary {
+  list-style: none;
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px;
+  background: #1a1c22; color: #dfe3ea;
+  cursor: pointer; user-select: none;
+  transition: background-color 0.1s;
+}
+.h3cl-folder-summary::-webkit-details-marker { display: none; }
+.h3cl-folder-summary:hover { background: #222630; }
+.h3cl-folder-summary:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cl-folder-chevron {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; color: #aab1bd;
+  rotate: -90deg;
+}
+.h3cl-folder-summary:dir(rtl) .h3cl-folder-chevron { rotate: 90deg; }
+.h3cl-folder-group[open] > .h3cl-folder-summary .h3cl-folder-chevron { rotate: 0deg; }
+@media (prefers-reduced-motion: no-preference) {
+  .h3cl-folder-chevron { transition: rotate 0.18s ease; }
+}
+.h3cl-folder-chevron svg { width: 14px; height: 14px; }
+.h3cl-folder-icon {
+  flex: 0 0 auto; display: inline-flex; align-items: center; color: #aab1bd;
+}
+.h3cl-folder-icon svg { width: 15px; height: 15px; }
+.h3cl-folder-name {
+  font-size: 14px; font-weight: 600; color: #dfe3ea;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.h3cl-folder-count {
+  flex: 0 0 auto; font-size: 12px; color: #aab1bd; font-variant-numeric: tabular-nums;
+}
+.h3cl-folder-actions {
+  margin-left: auto; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+}
+.h3cl-folder-actions .h3cl-btn { min-height: 26px; padding: 2px 7px; font-size: 12px; }
+.h3cl-folder-body {
+  background: #15171c;
+  border-top: 1px solid #262b35;
+}
+.h3cl-folder-body .h3cl-row { padding-left: 28px; }
+.h3cl-folder-body .h3cl-row:last-child { border-bottom: 0; }
+.h3cl-folder-loading, .h3cl-folder-empty {
+  padding: 14px 28px; font-size: 12px; color: #aab1bd;
+}
+.h3cl-delete-folder-copy {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+
 .h3cl-row {
   display: flex; align-items: center; gap: 8px;
   padding: 9px 14px; border-bottom: 1px solid #2c313c;
@@ -235,9 +289,12 @@ const CSS = `
   }
   .h3cl-search, .h3cl-rename-input, .h3cl-folder-input, .h3cl-select { font-size: 16px; min-height: 44px; }
   .h3cl-btn, .h3cl-pill, .h3cl-pin { min-height: 44px; }
+  .h3cl-folder-actions .h3cl-btn, .h3cl-actions .h3cl-btn { min-height: 44px; padding: 8px 10px; }
   .h3cl-pin { width: 44px; height: 44px; }
   .h3cl-row { flex-wrap: wrap; padding: 10px 12px; min-height: 52px; }
   .h3cl-actions { opacity: 1; width: 100%; justify-content: flex-end; }
+  .h3cl-folder-summary { min-height: 44px; padding: 10px 12px; flex-wrap: wrap; }
+  .h3cl-folder-body .h3cl-row { padding-left: 16px; }
 }
 `;
 
@@ -318,6 +375,9 @@ export class LibraryManager {
     this.query = '';
     this.view = 'active';
     this.folder = '';
+    this.expandedFolder = null;
+    this.defaultFolder = 'General';
+    this.folderLoading = null;
     this.sort = 'updated';
     this.dir = 'desc';
     this.projects = [];
@@ -325,11 +385,12 @@ export class LibraryManager {
     this.counts = {active: 0, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 0};
     this.selected = new Set();
     this.focusedIndex = 0;
+    this._renderedRows = [];
     this.renamingId = null;
     this.menuOpenId = null;
     this.moveOpenId = null;
     this.pendingMoveId = null;
-    this.folderEditor = null; // { mode: 'create' | 'rename', oldName?: string, moveProjectId?: string }
+    this.folderEditor = null; // { mode: 'create' | 'rename', oldName?: string, moveProjectId?: string, moveProjectIds?: string[] }
     this.confirmState = null; // { kind: 'delete-projects' | 'delete-folder', projects?: [], folder?: string }
     this.statusMessage = '';
     this.statusIsError = false;
@@ -337,6 +398,23 @@ export class LibraryManager {
     this.searchTimer = null;
     this.loading = false;
     this.build();
+  }
+
+  isFolderFirstMode() {
+    return !this.query.trim() && this.view !== 'duplicates';
+  }
+
+  folderOptionNames() {
+    const names = [];
+    const seen = new Set();
+    for (const folder of this.folders ?? []) {
+      const clean = String(typeof folder === 'string' ? folder : folder?.name ?? '').trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      names.push(clean);
+    }
+    if (!seen.has(this.defaultFolder)) names.unshift(this.defaultFolder);
+    return names;
   }
 
   get isOpen() {
@@ -379,7 +457,17 @@ export class LibraryManager {
     searchInput.placeholder = 'Search projects…';
     searchInput.setAttribute('aria-label', 'Search projects');
     searchInput.addEventListener('input', () => {
+      const prevEmpty = !this.query.trim();
       this.query = searchInput.value;
+      const nowEmpty = !this.query.trim();
+      if (prevEmpty && !nowEmpty) {
+        this.expandedFolder = null;
+        this.folderLoading = null;
+      } else if (!prevEmpty && nowEmpty) {
+        this.expandedFolder = this.folder || null;
+        this.folderLoading = null;
+        this.projects = [];
+      }
       clearTimeout(this.searchTimer);
       this.searchTimer = setTimeout(() => {
         this.searchTimer = null;
@@ -389,9 +477,10 @@ export class LibraryManager {
     searchWrap.append(searchIcon, searchInput);
 
     this.newProjectButton = makeButton('+ New project', 'h3cl-btn h3cl-btn-primary', async () => {
+      const folder = this.expandedFolder || this.folder || this.defaultFolder;
       try {
         this.close();
-        await this.adapter.createProject?.();
+        await this.adapter.createProject?.({folder});
       } catch (error) {
         this.showStatus(error?.message ?? String(error), true);
       }
@@ -444,20 +533,32 @@ export class LibraryManager {
     folderSelect.addEventListener('change', () => {
       this.folder = folderSelect.value;
       this.folderEditor = null;
+      if (this.isFolderFirstMode()) {
+        this.expandedFolder = this.folder || null;
+        this.selected.clear();
+        this.focusedIndex = 0;
+        this.renamingId = null;
+        this.menuOpenId = null;
+        this.moveOpenId = null;
+        this.projects = [];
+        this.folderLoading = this.expandedFolder;
+      }
       this.renderFolderBar();
       this.renderFolderButtons();
+      this.renderBulkBar();
+      if (this.isFolderFirstMode() && this.folderLoading) this.renderList();
       this.refresh();
     });
     this.addFolderButton = makeButton('+ Folder', 'h3cl-btn h3cl-btn-quiet', () => {
       this.openFolderEditor('create');
     }, {title: 'Create a folder'});
     this.renameFolderButton = makeButton('Rename folder', 'h3cl-btn h3cl-btn-quiet', () => {
-      if (this.folder) this.openFolderEditor('rename', this.folder);
+      if (this.folder && this.folder !== this.defaultFolder) this.openFolderEditor('rename', this.folder);
     }, {title: 'Rename the selected folder'});
     this.renameFolderButton.hidden = true;
     this.deleteFolderButton = makeButton('Delete folder', 'h3cl-btn h3cl-btn-danger-quiet', () => {
-      if (this.folder) this.openConfirm({kind: 'delete-folder', folder: this.folder});
-    }, {title: 'Delete this folder without deleting its projects'});
+      if (this.folder && this.folder !== this.defaultFolder) this.openConfirm({kind: 'delete-folder', folder: this.folder});
+    }, {title: 'Delete this folder and move its projects to another folder'});
     this.deleteFolderButton.hidden = true;
     folderGroup.append(folderSelect, this.addFolderButton, this.renameFolderButton, this.deleteFolderButton);
 
@@ -537,6 +638,10 @@ export class LibraryManager {
 
   async open() {
     if (this.mount && !this.dialog.parentNode) this.mount.append(this.dialog);
+    this.expandedFolder = null;
+    this.folder = '';
+    this.folderLoading = null;
+    this.projects = [];
     this.renamingId = null;
     this.menuOpenId = null;
     this.moveOpenId = null;
@@ -586,6 +691,10 @@ export class LibraryManager {
   setView(view) {
     if (this.view === view) return;
     this.view = view;
+    this.folder = '';
+    this.expandedFolder = null;
+    this.folderLoading = null;
+    this.projects = [];
     this.selected.clear();
     this.focusedIndex = 0;
     this.renamingId = null;
@@ -595,6 +704,7 @@ export class LibraryManager {
     this.renderConfirmBar();
     this.renderBulkBar();
     this.renderViews();
+    this.renderFolders();
     this.refresh();
   }
 
@@ -661,13 +771,14 @@ export class LibraryManager {
   }
 
   renderFolderButtons() {
-    const hasFolder = Boolean(this.folder);
-    this.renameFolderButton.hidden = !hasFolder;
-    this.deleteFolderButton.hidden = !hasFolder;
+    const hasCustomFolder = Boolean(this.folder && this.folder !== this.defaultFolder);
+    this.renameFolderButton.hidden = !hasCustomFolder;
+    this.deleteFolderButton.hidden = !hasCustomFolder;
   }
 
-  openFolderEditor(mode, oldName = '', moveProjectId = null) {
-    this.folderEditor = {mode, oldName, moveProjectId};
+  openFolderEditor(mode, oldName = '', moveProjectId = null, moveProjectIds = null) {
+    if (mode === 'rename' && oldName === this.defaultFolder) return;
+    this.folderEditor = {mode, oldName, moveProjectId, moveProjectIds};
     this.confirmState = null;
     this.renderConfirmBar();
     this.renderFolderBar();
@@ -689,21 +800,30 @@ export class LibraryManager {
       const name = input.value.trim();
       if (!name) return;
       try {
+        let alreadyRefreshed = false;
         if (editor.mode === 'rename') {
           if (name !== editor.oldName) {
             await this.post('/h3c/library/folders', {action: 'rename', name: editor.oldName, new_name: name});
             if (this.folder === editor.oldName) this.folder = name;
+            if (this.expandedFolder === editor.oldName) this.expandedFolder = name;
           }
         } else {
           await this.post('/h3c/library/folders', {action: 'create', name});
           if (editor.moveProjectId) {
             await this.postMeta(editor.moveProjectId, {folder: name});
+          } else if (Array.isArray(editor.moveProjectIds) && editor.moveProjectIds.length) {
+            this.folderEditor = null;
+            this.renderFolderBar();
+            await this.runBulk(editor.moveProjectIds, 'move', {folder: name});
+            alreadyRefreshed = true;
           }
         }
-        this.folderEditor = null;
-        this.renderFolderBar();
-        this.adapter.onMutated?.();
-        await this.refresh();
+        if (!alreadyRefreshed) {
+          this.folderEditor = null;
+          this.renderFolderBar();
+          this.adapter.onMutated?.();
+          await this.refresh();
+        }
       } catch (error) {
         this.showStatus(error?.message ?? String(error), true);
       }
@@ -734,6 +854,7 @@ export class LibraryManager {
   }
 
   openConfirm(state) {
+    if (state?.kind === 'delete-folder' && state.folder === this.defaultFolder) return;
     this.confirmState = state;
     this.folderEditor = null;
     this.renderFolderBar();
@@ -747,7 +868,22 @@ export class LibraryManager {
     if (!state) return;
 
     if (state.kind === 'delete-folder') {
-      const msg = el('span', null, `Delete folder “${state.folder}”? Projects inside it stay in your library.`);
+      const destinations = this.folderOptionNames().filter((name) => name !== state.folder);
+      if (!destinations.length) destinations.push(this.defaultFolder);
+      const defaultDest = destinations.includes(this.defaultFolder) ? this.defaultFolder : destinations[0];
+
+      const copy = el('div', 'h3cl-delete-folder-copy');
+      const msg = el('span', null, `Delete folder “${state.folder}”? Move its projects to:`);
+      const destSelect = el('select', 'h3cl-select h3cl-delete-folder-dest');
+      destSelect.setAttribute('aria-label', `Move projects from ${state.folder} to folder`);
+      for (const name of destinations) {
+        const opt = el('option', null, name);
+        opt.value = name;
+        destSelect.append(opt);
+      }
+      destSelect.value = defaultDest;
+      copy.append(msg, destSelect);
+
       const actions = el('div', 'h3cl-banner-actions');
       actions.append(
         makeButton('Cancel', 'h3cl-btn', () => {
@@ -755,9 +891,14 @@ export class LibraryManager {
           this.renderConfirmBar();
         }),
         makeButton('Delete folder', 'h3cl-btn h3cl-btn-danger', async () => {
+          const moveTo = destSelect.value || defaultDest;
           try {
-            await this.post('/h3c/library/folders', {action: 'delete', name: state.folder});
+            await this.post('/h3c/library/folders', {action: 'delete', name: state.folder, move_to: moveTo});
             if (this.folder === state.folder) this.folder = '';
+            if (this.expandedFolder === state.folder) {
+              this.expandedFolder = null;
+              this.projects = [];
+            }
             this.confirmState = null;
             this.renderConfirmBar();
             this.adapter.onMutated?.();
@@ -767,7 +908,7 @@ export class LibraryManager {
           }
         }),
       );
-      this.confirmBar.append(msg, actions);
+      this.confirmBar.append(copy, actions);
       return;
     }
 
@@ -820,25 +961,80 @@ export class LibraryManager {
     return this.post(`/h3c/library/projects/${encodeURIComponent(id)}/meta`, body);
   }
 
+  toggleFolder(folderName) {
+    if (this.expandedFolder === folderName) {
+      this.expandedFolder = null;
+      this.folder = '';
+      this.folderLoading = null;
+      this.projects = [];
+      this.selected.clear();
+      this.focusedIndex = 0;
+      this.renamingId = null;
+      this.menuOpenId = null;
+      this.moveOpenId = null;
+      this.requestSeq += 1;
+      this.renderFolders();
+      this.renderBulkBar();
+      this.renderList();
+      return null;
+    }
+    if (this.folder && this.folder !== folderName) {
+      this.folder = '';
+    }
+    this.expandedFolder = folderName;
+    this.folderLoading = folderName;
+    this.projects = [];
+    this.selected.clear();
+    this.focusedIndex = 0;
+    this.renamingId = null;
+    this.menuOpenId = null;
+    this.moveOpenId = null;
+    this.renderFolders();
+    this.renderBulkBar();
+    this.renderList();
+    return this.refresh();
+  }
+
   async refresh() {
     const seq = ++this.requestSeq;
     this.loading = true;
+    const folderFirst = this.isFolderFirstMode();
+    const targetFolder = folderFirst ? (this.expandedFolder || '') : this.folder;
+    const includeProjects = folderFirst ? Boolean(this.expandedFolder) : true;
     const params = new URLSearchParams({
       q: this.query,
       view: this.view,
-      folder: this.folder,
+      folder: targetFolder,
       sort: this.sort,
       dir: this.dir,
+      include_projects: includeProjects ? '1' : '0',
     });
     try {
       const data = await this.adapter.request(`/h3c/library/projects?${params.toString()}`);
       if (seq !== this.requestSeq) return data;
       if (data && data.ok === false) throw new Error(data.error || 'Could not load projects.');
-      this.projects = Array.isArray(data?.projects) ? data.projects : [];
+      if (typeof data?.default_folder === 'string' && data.default_folder.trim()) {
+        this.defaultFolder = data.default_folder.trim();
+      }
       this.folders = Array.isArray(data?.folders) ? data.folders : [];
       if (data?.counts && typeof data.counts === 'object') {
         this.counts = {...this.counts, ...data.counts};
       }
+      const showEmptyFolders = this.view === 'active' || this.view === 'all';
+      const expandedEntry = folderFirst && this.expandedFolder
+        ? this.folders.find((f) => (typeof f === 'string' ? f : f?.name) === this.expandedFolder)
+        : null;
+      if (folderFirst && this.expandedFolder && this.folders.length > 0
+        && (!expandedEntry || (!showEmptyFolders && expandedEntry.count === 0))) {
+        this.expandedFolder = null;
+        this.folder = '';
+      }
+      if (folderFirst && !this.expandedFolder) {
+        this.projects = [];
+      } else {
+        this.projects = Array.isArray(data?.projects) ? data.projects : [];
+      }
+      this.folderLoading = null;
       const visibleIds = new Set(this.projects.map((p) => p.id));
       for (const id of [...this.selected]) {
         if (!visibleIds.has(id)) this.selected.delete(id);
@@ -854,7 +1050,9 @@ export class LibraryManager {
       return data;
     } catch (error) {
       if (seq === this.requestSeq) {
+        this.folderLoading = null;
         this.showStatus(error?.message ?? String(error), true);
+        if (this.isFolderFirstMode()) this.renderList();
       }
       return null;
     } finally {
@@ -862,224 +1060,349 @@ export class LibraryManager {
     }
   }
 
+  emptyMessage() {
+    return this.query.trim()
+      ? `No projects match “${this.query.trim()}”.`
+      : this.view === 'trash' ? 'Trash is empty.'
+      : this.view === 'archived' ? 'No archived projects.'
+      : this.view === 'pinned' ? 'No pinned projects.'
+      : this.view === 'duplicates' ? 'No duplicate projects found.'
+      : this.view === 'empty' ? 'No empty projects found.'
+      : 'No projects yet. Start with + New project.';
+  }
+
   renderList() {
+    this._renderedRows = [];
+    if (this.isFolderFirstMode()) {
+      this.renderFolderGroups();
+      return;
+    }
     this.listEl.replaceChildren();
+    this.listEl.setAttribute('role', 'listbox');
+    this.listEl.setAttribute('aria-label', 'Projects');
     const currentId = this.adapter.currentId?.() ?? null;
     const canOpen = this.canOpen();
 
     if (!this.projects.length) {
-      const emptyMsg = this.query.trim()
-        ? `No projects match “${this.query.trim()}”.`
-        : this.view === 'trash' ? 'Trash is empty.'
-        : this.view === 'archived' ? 'No archived projects.'
-        : this.view === 'pinned' ? 'No pinned projects.'
-        : this.view === 'duplicates' ? 'No duplicate projects found.'
-        : this.view === 'empty' ? 'No empty projects found.'
-        : 'No projects yet. Start with + New project.';
-      this.listEl.append(el('div', 'h3cl-empty', emptyMsg));
+      this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
       return;
     }
 
     for (let index = 0; index < this.projects.length; index += 1) {
-      const project = this.projects[index];
-      const title = displayTitleOf(project);
-      const isCurrent = Boolean(currentId && project.id === currentId);
-      const isTrashed = this.view === 'trash' || project.trashed_at != null;
-      const isRenaming = this.renamingId === project.id;
-      const isMenuOpen = this.menuOpenId === project.id;
-      const isMoveOpen = this.moveOpenId === project.id;
-
-      const row = el('div', 'h3cl-row');
-      row.dataset.id = project.id;
-      row.dataset.index = String(index);
-      row.dataset.focused = String(index === this.focusedIndex);
-      if (isCurrent) row.dataset.current = 'true';
-      if (isMenuOpen || isMoveOpen) row.dataset.menuOpen = 'true';
-      row.setAttribute('role', 'option');
-      row.setAttribute('aria-selected', String(this.selected.has(project.id)));
-
-      const checkbox = el('input', 'h3cl-check');
-      checkbox.type = 'checkbox';
-      checkbox.dataset.id = project.id;
-      checkbox.checked = this.selected.has(project.id);
-      checkbox.setAttribute('aria-label', `Select ${title}`);
-      checkbox.addEventListener('click', (event) => event.stopPropagation());
-      checkbox.addEventListener('change', () => {
-        if (checkbox.checked) this.selected.add(project.id);
-        else this.selected.delete(project.id);
-        row.setAttribute('aria-selected', String(checkbox.checked));
-        this.renderBulkBar();
-      });
-
-      const pinBtn = el('button', 'h3cl-pin');
-      pinBtn.type = 'button';
-      pinBtn.setAttribute('aria-pressed', String(Boolean(project.pinned)));
-      pinBtn.setAttribute('aria-label', project.pinned ? `Unpin ${title}` : `Pin ${title}`);
-      pinBtn.title = project.pinned ? 'Unpin project' : 'Pin project';
-      pinBtn.append(icon('pin'));
-      pinBtn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.togglePin(project);
-      });
-
-      const main = el('div', 'h3cl-main');
-      if (!canOpen || isTrashed) {
-        main.setAttribute('aria-disabled', 'true');
-        if (!canOpen) main.title = this.openDisabledReason();
-      } else {
-        main.title = `Open ${title}`;
-      }
-      main.addEventListener('click', () => {
-        this.focusedIndex = index;
-        if (this.renamingId === project.id || !canOpen || isTrashed) return;
-        this.openRow(project);
-      });
-
-      const titleLine = el('div', 'h3cl-title-line');
-      if (isRenaming) {
-        const renameWrap = el('div', 'h3cl-rename-wrap');
-        const renameInput = el('input', 'h3cl-rename-input');
-        renameInput.type = 'text';
-        renameInput.value = title;
-        renameInput.setAttribute('aria-label', 'Rename project');
-        renameInput.addEventListener('click', (event) => event.stopPropagation());
-        renameInput.addEventListener('keydown', (event) => {
-          event.stopPropagation();
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            this.commitRename(project, renameInput.value);
-          } else if (event.key === 'Escape') {
-            event.preventDefault();
-            this.renamingId = null;
-            this.renderList();
-          }
-        });
-        renameWrap.append(
-          renameInput,
-          makeButton('Save', 'h3cl-btn h3cl-btn-primary', () => this.commitRename(project, renameInput.value)),
-          makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
-            this.renamingId = null;
-            this.renderList();
-          }),
-        );
-        titleLine.append(renameWrap);
-        queueMicrotask(() => {
-          renameInput.focus?.();
-          renameInput.select?.();
-        });
-      } else {
-        titleLine.append(el('span', 'h3cl-title', title));
-        if (isCurrent) titleLine.append(el('span', 'h3cl-current', 'Current'));
-        if (project.is_checkpoint && project.checkpoint_name) {
-          titleLine.append(el('span', 'h3cl-tag', `Checkpoint: ${project.checkpoint_name}`));
-        }
-        if (project.is_duplicate) {
-          titleLine.append(el('span', 'h3cl-tag h3cl-tag-dup', 'Duplicate'));
-        }
-      }
-
-      const sub = el('div', 'h3cl-sub');
-      if (project.folder) {
-        const pill = el('span', 'h3cl-folder-pill');
-        pill.append(icon('folder'), el('span', null, project.folder));
-        sub.append(pill);
-      }
-      if (project.rendered != null) {
-        sub.append(el('span', null, `${project.rendered} rendered`));
-      }
-      if (project.status && !['saved', 'ok'].includes(project.status)) {
-        sub.append(el('span', null, project.status));
-      }
-      main.append(titleLine, sub);
-
-      const stats = el('div', 'h3cl-stats');
-      const clips = Number(project.boxes ?? 0);
-      stats.append(el('span', 'h3cl-clips', `${clips} ${clips === 1 ? 'clip' : 'clips'}`));
-      const rel = formatRelativeTime(project.updated);
-      if (rel) stats.append(el('span', null, rel));
-
-      const actions = el('div', 'h3cl-actions');
-      if (isTrashed) {
-        actions.append(
-          makeButton('Restore', 'h3cl-btn h3cl-btn-quiet', () => this.restoreProject(project.id)),
-          makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger-quiet', () => {
-            this.openConfirm({kind: 'delete-projects', projects: [project]});
-          }),
-        );
-      } else {
-        actions.append(
-          makeButton('Rename', 'h3cl-btn h3cl-btn-quiet', () => {
-            this.renamingId = project.id;
-            this.menuOpenId = null;
-            this.moveOpenId = null;
-            this.renderList();
-          }),
-        );
-        if (isMoveOpen) {
-          const moveSelect = el('select', 'h3cl-select h3cl-move-select');
-          moveSelect.setAttribute('aria-label', `Move ${title} to folder`);
-          const promptOpt = el('option', null, 'Move to…');
-          promptOpt.value = '__prompt__';
-          const noneOpt = el('option', null, '(No folder)');
-          noneOpt.value = '';
-          moveSelect.append(promptOpt, noneOpt);
-          for (const folder of this.folders) {
-            const opt = el('option', null, folder.name);
-            opt.value = folder.name;
-            moveSelect.append(opt);
-          }
-          const newOpt = el('option', null, '+ New folder…');
-          newOpt.value = '__new__';
-          moveSelect.append(newOpt);
-          moveSelect.value = '__prompt__';
-          moveSelect.addEventListener('click', (event) => event.stopPropagation());
-          moveSelect.addEventListener('change', async () => {
-            const chosen = moveSelect.value;
-            this.moveOpenId = null;
-            if (chosen === '__prompt__') return;
-            if (chosen === '__new__') {
-              this.openFolderEditor('create', '', project.id);
-              this.renderList();
-              return;
-            }
-            await this.moveProject(project.id, chosen);
-          });
-          actions.append(moveSelect);
-        } else {
-          actions.append(
-            makeButton('Move', 'h3cl-btn h3cl-btn-quiet', () => {
-              this.moveOpenId = project.id;
-              this.menuOpenId = null;
-              this.renderList();
-            }),
-          );
-        }
-
-        const moreBtn = makeButton('', 'h3cl-btn h3cl-btn-quiet h3cl-more-btn', () => {
-          this.menuOpenId = isMenuOpen ? null : project.id;
-          this.moveOpenId = null;
-          this.renderList();
-        }, {title: 'More actions', ariaLabel: `More actions for ${title}`, iconName: 'more'});
-        moreBtn.setAttribute('aria-expanded', String(isMenuOpen));
-        actions.append(moreBtn);
-
-        if (isMenuOpen) {
-          const menu = el('div', 'h3cl-menu');
-          menu.setAttribute('role', 'menu');
-          menu.append(
-            makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () => this.duplicateProject(project.id)),
-            makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
-              this.setArchived(project.id, !project.archived)),
-            makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () => this.trashProject(project.id)),
-          );
-          actions.append(menu);
-        }
-      }
-
-      row.append(checkbox, pinBtn, main, stats, actions);
+      const row = this.renderProjectRow(this.projects[index], index, currentId, canOpen);
+      this._renderedRows.push(row);
       this.listEl.append(row);
     }
+  }
+
+  _focusedFolderSummaryName() {
+    if (typeof document === 'undefined' || !this.listEl) return null;
+    const active = document.activeElement;
+    if (!active || !this.listEl.contains(active)) return null;
+    if (active.closest?.('button')) return null;
+    const summary = active.closest?.('.h3cl-folder-summary')
+      ?? (active.classList?.contains?.('h3cl-folder-summary') ? active : null);
+    if (!summary) return null;
+    const details = summary.closest?.('.h3cl-folder-group') ?? summary.parentNode;
+    return details?.dataset?.folder ?? null;
+  }
+
+  _findFolderSummary(folderName) {
+    if (!this.listEl || !folderName) return null;
+    for (const group of this.listEl.querySelectorAll?.('.h3cl-folder-group') ?? []) {
+      if (group?.dataset?.folder === folderName) {
+        return group.querySelector?.('.h3cl-folder-summary') ?? null;
+      }
+    }
+    return null;
+  }
+
+  renderFolderGroups() {
+    const focusedSummaryFolder = this._focusedFolderSummaryName();
+    this.listEl.replaceChildren();
+    this.listEl.removeAttribute('role');
+    this.listEl.setAttribute('aria-label', 'Project folders');
+    const currentId = this.adapter.currentId?.() ?? null;
+    const canOpen = this.canOpen();
+
+    const showEmptyFolders = this.view === 'active' || this.view === 'all';
+    const visibleFolders = (this.folders ?? []).filter((folder) =>
+      showEmptyFolders || folder.count == null || folder.count > 0);
+
+    if (!visibleFolders.length) {
+      this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
+      return;
+    }
+
+    for (const folder of visibleFolders) {
+      const isDefault = folder.name === this.defaultFolder;
+      const isExpanded = this.expandedFolder === folder.name;
+      const details = el('details', 'h3cl-folder-group');
+      details.dataset.folder = folder.name;
+      if (isExpanded) {
+        details.open = true;
+        details.setAttribute('open', '');
+      } else {
+        details.open = false;
+        details.removeAttribute('open');
+      }
+
+      const summary = el('summary', 'h3cl-folder-summary');
+      const chevron = el('span', 'h3cl-folder-chevron');
+      chevron.append(icon('chevron'));
+      const folderIcon = el('span', 'h3cl-folder-icon');
+      folderIcon.append(icon('folder'));
+      const folderName = el('span', 'h3cl-folder-name', folder.name);
+      summary.append(chevron, folderIcon, folderName);
+
+      if (folder.count != null) {
+        const countLabel = `${folder.count} ${folder.count === 1 ? 'project' : 'projects'}`;
+        summary.append(el('span', 'h3cl-folder-count', countLabel));
+      }
+
+      const folderActions = el('span', 'h3cl-folder-actions');
+      if (isDefault) {
+        folderActions.append(el('span', 'h3cl-tag h3cl-folder-default', 'Default'));
+      } else {
+        folderActions.append(
+          makeButton('Rename', 'h3cl-btn h3cl-btn-quiet', () => {
+            this.openFolderEditor('rename', folder.name);
+          }, {title: `Rename folder ${folder.name}`, ariaLabel: `Rename folder ${folder.name}`}),
+          makeButton('Delete', 'h3cl-btn h3cl-btn-danger-quiet', () => {
+            this.openConfirm({kind: 'delete-folder', folder: folder.name});
+          }, {title: `Delete folder ${folder.name}`, ariaLabel: `Delete folder ${folder.name}`}),
+        );
+      }
+      summary.append(folderActions);
+      summary.addEventListener('click', (event) => {
+        if (event.target?.closest?.('button')) return;
+        event.preventDefault();
+        this.toggleFolder(folder.name);
+      });
+
+      details.append(summary);
+
+      if (isExpanded) {
+        const body = el('div', 'h3cl-folder-body');
+        body.setAttribute('role', 'listbox');
+        body.setAttribute('aria-label', `${folder.name} projects`);
+        if (this.folderLoading === folder.name) {
+          body.append(el('div', 'h3cl-folder-loading', 'Loading…'));
+        } else if (!this.projects.length) {
+          body.append(el('div', 'h3cl-folder-empty', 'No projects in this folder.'));
+        } else {
+          for (let index = 0; index < this.projects.length; index += 1) {
+            const row = this.renderProjectRow(this.projects[index], index, currentId, canOpen);
+            this._renderedRows.push(row);
+            body.append(row);
+          }
+        }
+        details.append(body);
+      }
+
+      this.listEl.append(details);
+    }
+    if (focusedSummaryFolder && !this.renamingId) {
+      this._findFolderSummary(focusedSummaryFolder)?.focus?.();
+    }
+  }
+
+  renderProjectRow(project, index, currentId, canOpen) {
+    const title = displayTitleOf(project);
+    const isCurrent = Boolean(currentId && project.id === currentId);
+    const isTrashed = this.view === 'trash' || project.trashed_at != null;
+    const isRenaming = this.renamingId === project.id;
+    const isMenuOpen = this.menuOpenId === project.id;
+    const isMoveOpen = this.moveOpenId === project.id;
+
+    const row = el('div', 'h3cl-row');
+    row.dataset.id = project.id;
+    row.dataset.index = String(index);
+    row.dataset.focused = String(index === this.focusedIndex);
+    if (isCurrent) row.dataset.current = 'true';
+    if (isMenuOpen || isMoveOpen) row.dataset.menuOpen = 'true';
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(this.selected.has(project.id)));
+
+    const checkbox = el('input', 'h3cl-check');
+    checkbox.type = 'checkbox';
+    checkbox.dataset.id = project.id;
+    checkbox.checked = this.selected.has(project.id);
+    checkbox.setAttribute('aria-label', `Select ${title}`);
+    checkbox.addEventListener('click', (event) => event.stopPropagation());
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) this.selected.add(project.id);
+      else this.selected.delete(project.id);
+      row.setAttribute('aria-selected', String(checkbox.checked));
+      this.renderBulkBar();
+    });
+
+    const pinBtn = el('button', 'h3cl-pin');
+    pinBtn.type = 'button';
+    pinBtn.setAttribute('aria-pressed', String(Boolean(project.pinned)));
+    pinBtn.setAttribute('aria-label', project.pinned ? `Unpin ${title}` : `Pin ${title}`);
+    pinBtn.title = project.pinned ? 'Unpin project' : 'Pin project';
+    pinBtn.append(icon('pin'));
+    pinBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.togglePin(project);
+    });
+
+    const main = el('div', 'h3cl-main');
+    if (!canOpen || isTrashed) {
+      main.setAttribute('aria-disabled', 'true');
+      if (!canOpen) main.title = this.openDisabledReason();
+    } else {
+      main.title = `Open ${title}`;
+    }
+    main.addEventListener('click', () => {
+      this.focusedIndex = index;
+      if (this.renamingId === project.id || !canOpen || isTrashed) return;
+      this.openRow(project);
+    });
+
+    const titleLine = el('div', 'h3cl-title-line');
+    if (isRenaming) {
+      const renameWrap = el('div', 'h3cl-rename-wrap');
+      const renameInput = el('input', 'h3cl-rename-input');
+      renameInput.type = 'text';
+      renameInput.value = title;
+      renameInput.setAttribute('aria-label', 'Rename project');
+      renameInput.addEventListener('click', (event) => event.stopPropagation());
+      renameInput.addEventListener('keydown', (event) => {
+        event.stopPropagation();
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          this.commitRename(project, renameInput.value);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          this.renamingId = null;
+          this.renderList();
+        }
+      });
+      renameWrap.append(
+        renameInput,
+        makeButton('Save', 'h3cl-btn h3cl-btn-primary', () => this.commitRename(project, renameInput.value)),
+        makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
+          this.renamingId = null;
+          this.renderList();
+        }),
+      );
+      titleLine.append(renameWrap);
+      queueMicrotask(() => {
+        renameInput.focus?.();
+        renameInput.select?.();
+      });
+    } else {
+      titleLine.append(el('span', 'h3cl-title', title));
+      if (isCurrent) titleLine.append(el('span', 'h3cl-current', 'Current'));
+      if (project.is_checkpoint && project.checkpoint_name) {
+        titleLine.append(el('span', 'h3cl-tag', `Checkpoint: ${project.checkpoint_name}`));
+      }
+      if (project.is_duplicate) {
+        titleLine.append(el('span', 'h3cl-tag h3cl-tag-dup', 'Duplicate'));
+      }
+    }
+
+    const sub = el('div', 'h3cl-sub');
+    if (project.folder) {
+      const pill = el('span', 'h3cl-folder-pill');
+      pill.append(icon('folder'), el('span', null, project.folder));
+      sub.append(pill);
+    }
+    if (project.rendered != null) {
+      sub.append(el('span', null, `${project.rendered} rendered`));
+    }
+    if (project.status && !['saved', 'ok'].includes(project.status)) {
+      sub.append(el('span', null, project.status));
+    }
+    main.append(titleLine, sub);
+
+    const stats = el('div', 'h3cl-stats');
+    const clips = Number(project.boxes ?? 0);
+    stats.append(el('span', 'h3cl-clips', `${clips} ${clips === 1 ? 'clip' : 'clips'}`));
+    const rel = formatRelativeTime(project.updated);
+    if (rel) stats.append(el('span', null, rel));
+
+    const actions = el('div', 'h3cl-actions');
+    if (isTrashed) {
+      actions.append(
+        makeButton('Restore', 'h3cl-btn h3cl-btn-quiet', () => this.restoreProject(project.id)),
+        makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger-quiet', () => {
+          this.openConfirm({kind: 'delete-projects', projects: [project]});
+        }),
+      );
+    } else {
+      actions.append(
+        makeButton('Rename', 'h3cl-btn h3cl-btn-quiet', () => {
+          this.renamingId = project.id;
+          this.menuOpenId = null;
+          this.moveOpenId = null;
+          this.renderList();
+        }),
+      );
+      if (isMoveOpen) {
+        const moveSelect = el('select', 'h3cl-select h3cl-move-select');
+        moveSelect.setAttribute('aria-label', `Move ${title} to folder`);
+        const promptOpt = el('option', null, 'Move to…');
+        promptOpt.value = '__prompt__';
+        moveSelect.append(promptOpt);
+        for (const folderName of this.folderOptionNames()) {
+          const opt = el('option', null, folderName);
+          opt.value = folderName;
+          moveSelect.append(opt);
+        }
+        const newOpt = el('option', null, '+ New folder…');
+        newOpt.value = '__new__';
+        moveSelect.append(newOpt);
+        moveSelect.value = '__prompt__';
+        moveSelect.addEventListener('click', (event) => event.stopPropagation());
+        moveSelect.addEventListener('change', async () => {
+          const chosen = moveSelect.value;
+          this.moveOpenId = null;
+          if (chosen === '__prompt__') return;
+          if (chosen === '__new__') {
+            this.openFolderEditor('create', '', project.id);
+            this.renderList();
+            return;
+          }
+          await this.moveProject(project.id, chosen);
+        });
+        actions.append(moveSelect);
+      } else {
+        actions.append(
+          makeButton('Move', 'h3cl-btn h3cl-btn-quiet', () => {
+            this.moveOpenId = project.id;
+            this.menuOpenId = null;
+            this.renderList();
+          }),
+        );
+      }
+
+      const moreBtn = makeButton('', 'h3cl-btn h3cl-btn-quiet h3cl-more-btn', () => {
+        this.menuOpenId = isMenuOpen ? null : project.id;
+        this.moveOpenId = null;
+        this.renderList();
+      }, {title: 'More actions', ariaLabel: `More actions for ${title}`, iconName: 'more'});
+      moreBtn.setAttribute('aria-expanded', String(isMenuOpen));
+      actions.append(moreBtn);
+
+      if (isMenuOpen) {
+        const menu = el('div', 'h3cl-menu');
+        menu.setAttribute('role', 'menu');
+        menu.append(
+          makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () => this.duplicateProject(project.id)),
+          makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
+            this.setArchived(project.id, !project.archived)),
+          makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () => this.trashProject(project.id)),
+        );
+        actions.append(menu);
+      }
+    }
+
+    row.append(checkbox, pinBtn, main, stats, actions);
+    return row;
   }
 
   renderBulkBar() {
@@ -1103,19 +1426,24 @@ export class LibraryManager {
       moveSelect.setAttribute('aria-label', 'Move selected to folder');
       const placeholder = el('option', null, 'Move to folder…');
       placeholder.value = '__prompt__';
-      const noneOpt = el('option', null, '(No folder)');
-      noneOpt.value = '';
-      moveSelect.append(placeholder, noneOpt);
-      for (const folder of this.folders) {
-        const opt = el('option', null, folder.name);
-        opt.value = folder.name;
+      moveSelect.append(placeholder);
+      for (const folderName of this.folderOptionNames()) {
+        const opt = el('option', null, folderName);
+        opt.value = folderName;
         moveSelect.append(opt);
       }
+      const newOpt = el('option', null, '+ New folder…');
+      newOpt.value = '__new__';
+      moveSelect.append(newOpt);
       moveSelect.value = '__prompt__';
       moveSelect.addEventListener('change', () => {
         if (moveSelect.value === '__prompt__') return;
         const folder = moveSelect.value;
         moveSelect.value = '__prompt__';
+        if (folder === '__new__') {
+          this.openFolderEditor('create', '', null, ids);
+          return;
+        }
         this.runBulk(ids, 'move', {folder});
       });
       actions.append(
@@ -1286,7 +1614,7 @@ export class LibraryManager {
   }
 
   updateFocusStyles() {
-    const rows = this.listEl.children;
+    const rows = this._renderedRows ?? [];
     for (let i = 0; i < rows.length; i += 1) {
       rows[i].dataset.focused = String(i === this.focusedIndex);
     }
@@ -1303,8 +1631,16 @@ export class LibraryManager {
       return;
     }
 
-    // Do not hijack navigation keys while editing rename or folder inputs.
+    // Do not hijack navigation keys while editing inputs or operating native selects/text controls.
     if (target?.classList?.contains('h3cl-rename-input') || target?.classList?.contains('h3cl-folder-input')) {
+      return;
+    }
+    const targetTag = String(target?.tagName ?? '').toUpperCase();
+    if (
+      targetTag === 'SELECT'
+      || targetTag === 'TEXTAREA'
+      || (targetTag === 'INPUT' && target.type !== 'search' && target.type !== 'checkbox')
+    ) {
       return;
     }
 
@@ -1334,7 +1670,7 @@ export class LibraryManager {
     }
     if (event.key === 'Enter') {
       const tag = target?.tagName;
-      if (tag === 'BUTTON' || tag === 'SELECT' || (tag === 'INPUT' && target.type === 'checkbox')) return;
+      if (tag === 'BUTTON' || tag === 'SELECT' || tag === 'SUMMARY' || (tag === 'INPUT' && target.type === 'checkbox')) return;
       if (target === this.searchInput && this.searchTimer) {
         event.preventDefault();
         clearTimeout(this.searchTimer);
