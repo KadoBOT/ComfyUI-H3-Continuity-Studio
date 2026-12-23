@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {findAll, installDom} from './fake_dom.mjs';
+import {buttonNamed, findAll, installDom} from './fake_dom.mjs';
 
 installDom();
 const element = Object.getPrototypeOf(document.createElement('div'));
@@ -10,7 +10,17 @@ element.querySelectorAll ??= () => [];
 element.querySelector ??= () => null;
 element.setCustomValidity ??= () => {};
 element.focus ??= () => {};
+element.closest ??= function closest(selector) {
+  const classes = selector.split(',').map((part) => part.trim()).filter((part) => part.startsWith('.')).map((part) => part.slice(1));
+  for (let node = this; node; node = node.parentNode) {
+    if (classes.some((cls) => node.classList?.contains?.(cls))) return node;
+  }
+  return null;
+};
 const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+const {icon} = await import('../../web/h3c_icons.mjs');
+const {SceneMapPage, SceneMapSection} = await import('../../web/h3c_scene_map_panel.mjs');
+const {SceneMapEditor} = await import('../../web/h3c_scene_map_editor.mjs');
 
 const PROMPT = 'subject_definitions:\n<Subject 1> is Mara, a traveler.\nsummary:\nShe climbs the deck.\n'
   + 'retention_analysis:\n<Subject 1> keeps her coat.\ndetailed_description:\nWarm light.\n[Shot 1] Wide on the deck.\n'
@@ -49,4 +59,156 @@ test('turning a section tab off clears it, marks the tab empty, and on brings th
   assert.equal(shown(timeline)[0].getAttribute('aria-label'), 'Summary');
   toggle().click();
   assert.match(JSON.parse(timeline.host.text).boxes[0].prompt, /She climbs the deck/);
+});
+
+test('Clip prompt Sections / Raw text toggle uses compact icon-only segmented buttons with .h3ci-sr and aria-pressed', () => {
+  const timeline = editor();
+  const modeGroup = findAll(timeline.panelEl, (node) => node.classList?.contains('h3ct-prompt-mode'))[0];
+  assert.ok(modeGroup, 'segmented icon pill track .h3ct-prompt-mode must exist');
+  assert.equal(modeGroup.getAttribute('role'), 'group');
+
+  const sectionsBtn = buttonNamed(modeGroup, 'Sections');
+  const rawBtn = buttonNamed(modeGroup, 'Raw text');
+  assert.equal(sectionsBtn, timeline.sectionsButton);
+  assert.equal(rawBtn, timeline.rawButton);
+
+  for (const [btn, label, iconName] of [[sectionsBtn, 'Sections', 'sections'], [rawBtn, 'Raw text', 'rawText']]) {
+    assert.equal(btn.classList.contains('h3ci-button'), true);
+    assert.equal(btn.getAttribute('aria-label'), label);
+    assert.equal(btn.textContent, label);
+    assert.equal(btn.children[0].tagName, 'SVG');
+    assert.equal(btn.children[0].firstChild.getAttribute('d'), icon(iconName).firstChild.getAttribute('d'));
+    assert.equal(btn.children[1].className, 'h3ci-sr');
+  }
+  assert.notEqual(icon('sections').firstChild.getAttribute('d'), icon('more').firstChild.getAttribute('d'));
+  assert.notEqual(icon('rawText').firstChild.getAttribute('d'), icon('text').firstChild.getAttribute('d'));
+  assert.notEqual(icon('rawText').firstChild.getAttribute('d'), icon('story').firstChild.getAttribute('d'));
+
+  assert.equal(sectionsBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(rawBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(timeline.structureEl.hidden, false);
+
+  rawBtn.click();
+  assert.equal(sectionsBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(rawBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(timeline.structureEl.hidden, true);
+  assert.equal(timeline.promptMarks.root.hidden, false);
+
+  sectionsBtn.click();
+  assert.equal(sectionsBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(rawBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(sectionsBtn.getAttribute('aria-label'), 'Sections');
+  assert.equal(sectionsBtn.textContent, 'Sections');
+});
+
+test('Clip inspector header trims redundant Clip N prefix in Studio inspector and groups Takes + Generate in a split pill', () => {
+  const timeline = editor();
+  assert.match(timeline.titleEl.textContent, /^Clip 1 · 2\.00 s · 48 frames/);
+
+  const inspector = document.createElement('section');
+  inspector.className = 'h3cx-inspector';
+  inspector.append(timeline.panelEl);
+  timeline.renderPanelInfo();
+  assert.doesNotMatch(timeline.titleEl.textContent, /^Clip 1 · /);
+  assert.match(timeline.titleEl.textContent, /^2\.00 s · 48 frames/);
+
+  const pill = findAll(timeline.panelEl, (node) => node.classList?.contains('h3ct-generate-pill'))[0];
+  assert.ok(pill, 'split-CTA .h3ct-generate-pill must wrap Takes select and Generate button');
+  assert.equal(pill.contains(timeline.countInput), true);
+  assert.equal(pill.contains(timeline.boxRenderButton), true);
+  assert.equal(timeline.boxRebuildButton.parentNode, timeline.boxRenderButton.parentNode);
+  assert.equal(timeline.countInput.getAttribute('aria-label'), 'Takes');
+  assert.match(timeline.countInput.title, /Takes/);
+  assert.deepEqual(timeline.countInput.options.map((opt) => [opt.value, opt.textContent]),
+    [['1', '1×'], ['2', '2×'], ['3', '3×'], ['4', '4×'], ['5', '5×'], ['6', '6×']]);
+  timeline.countInput.value = '3';
+  timeline.countInput.fire('change');
+  assert.equal(timeline.boxRenderButton.textContent, 'Generate 3 takes');
+});
+
+test('renderPromptReferences forwards host.viewUrl to referenceChip for subpath-safe audio auditioning', () => {
+  const seen = [];
+  const state = {version: 1, prompt: '', boxes: [{id: 'a1', frames: 48, exact: true, prompt: 'Listen to @audio1.', seed: 7, cut: true, memory: 'off'}]};
+  const host = {
+    text: JSON.stringify(state), read() { return this.text; }, write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({images: [], audios: [{name: 'audio1', title: 'score.wav', mediaFile: {filename: 'score.wav', type: 'input', subfolder: 'h3c'}}]}),
+    viewUrl: (file) => { seen.push(file); return `/subpath/view?filename=${file.filename}`; },
+    changed() {}, async queue() {},
+  };
+  const timeline = new TimelineEditor(host);
+  assert.equal(seen.length > 0, true, 'host.viewUrl must be called when rendering @audio reference chips');
+  const playBtn = findAll(timeline.promptRefsEl, (n) => n.classList?.contains('h3cp-audio-play'))[0];
+  assert.ok(playBtn, 'audio reference chip must render inline audition play button when viewUrl resolves mediaFile');
+});
+
+test('Single-track timeline clips toggle has-thumb class for full-bleed scrim readability', () => {
+  const timeline = editor();
+  const boxEl = () => findAll(timeline.trackEl, (node) => node.classList?.contains('h3ct-box'))[0];
+  assert.equal(boxEl().classList.contains('has-thumb'), false);
+
+  timeline.setStatus({ok: true, boxes: [{id: 'a1', status: 'done', thumb: {filename: 'thumb.png', type: 'output', subfolder: ''}}]});
+  assert.equal(boxEl().classList.contains('has-thumb'), true);
+  assert.equal(findAll(boxEl(), (node) => node.tagName === 'IMG').length, 1);
+});
+
+test('Scene map panel and editor apply dark-studio button and segmented-tab chrome', () => {
+  const timeline = editor();
+  const section = new SceneMapSection(timeline);
+  assert.equal(section.editButton.classList.contains('h3ct-button'), true);
+
+  const pageRoot = document.createElement('div');
+  const page = new SceneMapPage(pageRoot);
+  const tabTrack = findAll(pageRoot, (node) => node.classList?.contains('h3csm-tabs'))[0];
+  assert.ok(tabTrack);
+  assert.equal(tabTrack.getAttribute('role'), 'tablist');
+  assert.equal(page.tabs.opening.classList.contains('h3ct-button'), true);
+  assert.equal(page.tabs.opening.getAttribute('role'), 'tab');
+  assert.equal(page.tabs.end.classList.contains('h3ct-button'), true);
+
+  // Render an absent marker chip and a decorated inherited marker panel.
+  const ctx = new Proxy(() => {}, {get: (_t, key) => (key === 'measureText' ? () => ({width: 10}) : ctx), apply: () => ctx});
+  const origCreate = document.createElement;
+  document.createElement = (tag) => Object.assign(origCreate(tag), {getContext: () => ctx});
+  globalThis.window = {devicePixelRatio: 1};
+  try {
+    const mapState = {
+      version: 1,
+      boxes: [
+        {id: 'b1', frames: 48, cut: true, prompt: '', seed: 1, scene_map: {
+          on: true, markers: [{id: 'm1', label: 'MARA', icon: 'dot', color: '#e63946', size: 1, legend: true, text: ''}],
+          opening: {markers: {m1: [0.3, 0.5]}, camera: null}, end: {markers: {m1: [0.4, 0.5]}, camera: null}, absent: [],
+        }},
+        {id: 'b2', frames: 48, cut: false, prompt: '', seed: 2, scene_map: {
+          on: true, markers: [], opening: {markers: {}, camera: null}, end: {markers: {}, camera: null}, absent: ['m1'],
+        }},
+      ],
+    };
+    const fakeTimeline = {
+      state: mapState, selected: 1, readOnly: [],
+      box: () => mapState.boxes[1],
+      commit() {},
+      host: {api: {apiURL: (p) => p, fetchApi: async () => ({json: async () => ({images: []})})}},
+    };
+    page.refresh(fakeTimeline);
+    assert.equal(page.tabs.opening.getAttribute('aria-selected'), 'true');
+    assert.equal(page.tabs.end.getAttribute('aria-selected'), 'false');
+    const bringBack = buttonNamed(page.absentRow, 'MARA · Bring back');
+    assert.equal(bringBack.classList.contains('h3ct-button'), true);
+
+    const markerPanel = document.createElement('div');
+    page.decorate(markerPanel, {id: 'm1'});
+    assert.equal(buttonNamed(markerPanel, 'Not in this clip').classList.contains('h3ct-button'), true);
+
+    const mapEditor = new SceneMapEditor({api: fakeTimeline.host.api, layout: {markers: [], camera: null}});
+    const modeTrack = findAll(mapEditor.root, (node) => node.classList?.contains('h3csm-modes'))[0];
+    assert.ok(modeTrack);
+    assert.equal(mapEditor.modeButtons[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(mapEditor.modeButtons[1].getAttribute('aria-pressed'), 'false');
+    mapEditor.modeButtons[1].click();
+    assert.equal(mapEditor.modeButtons[0].getAttribute('aria-pressed'), 'false');
+    assert.equal(mapEditor.modeButtons[1].getAttribute('aria-pressed'), 'true');
+  } finally {
+    document.createElement = origCreate;
+  }
 });
