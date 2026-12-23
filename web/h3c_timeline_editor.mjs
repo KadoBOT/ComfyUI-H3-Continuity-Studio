@@ -1,35 +1,36 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
-import {TrackEditor} from './h3c_track_editor.mjs?v=80d9fc8e2bae';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=020c6bbdc755';
+import {TrackEditor} from './h3c_track_editor.mjs?v=36348a110f82';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=624755207113';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=9d6adf6da87c';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=4876365c2e14';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=c1f1699f7146';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=7d0de7a7a1a6';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=a4c201a23d96';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=bc57c5adc7c8';
-import * as videoLayers from './h3c_layers.mjs?v=bc57c5adc7c8';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=e1753534e4e6';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=bc57c5adc7c8';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=495ba6597816';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=1ad979024465';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=b9d5ef4f28cf';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=55015a3ca0fa';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=6f3e099eafb3';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { CastPage } from './h3c_cast.mjs?v=4932554837e7';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=acd50b9da7ae';
+import * as model from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
+import * as videoLayers from './h3c_layers.mjs?v=1f0c3991f5e9';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=296807e6d278';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=1f0c3991f5e9';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=33947490c264';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=a360ccf870b9';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=9be02ea4db70';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=5bf38a523711';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=e876532795b7';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=54e74013640e';
+import { CastPage } from './h3c_cast.mjs?v=63cfd3513b16';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=05439693a772';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=153ca311f51c';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=a06adb5ceedf';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=fb3c1fc70e6f';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=5f102f02c272';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=0314a79379dc';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=fc14a8489754';
+import { exportedVideo, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=f3bd46c29885';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=decab91f0065';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e6a076c9018b';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=f606d9838307';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=c9c4f88b0baf';
 
 export { MAX_TAKES };
 
@@ -73,6 +74,7 @@ export function buildRunRequest({
   flatten = null,
   seedOverride = null,
   deferFullVideo = false,
+  unfreezeEnding = false,
 } = {}) {
   const request = {};
   if (flatten != null) request.render_flatten = flatten;
@@ -83,7 +85,107 @@ export function buildRunRequest({
   if (receipt) request.rebuild_continuity = receipt;
   if (seedOverride != null) request.render_seed = seedOverride;
   if (deferFullVideo) request.defer_full_video = true;
+  if (unfreezeEnding) request.unfreeze_ending = true;
   return request;
+}
+
+function batchStepError(message) {
+  return Object.assign(new Error(message), {status: 400});
+}
+
+// Lazily prepares a single batch step right before posting so later clips stay untouched if an earlier step fails.
+// Returns target parameters for postRun plus a one-shot restore() handle for pre-/prompt rollback.
+export function prepareBatchStep({state, step, context = 39, undoStep = null, commit = null, nextSeed = model.newSeed} = {}) {
+  if (!step || !Array.isArray(state?.boxes)) {
+    throw batchStepError('Batch step is missing.');
+  }
+  if (step.kind === 'box') {
+    const idx = state.boxes.findIndex((item) => item.id === step.id);
+    if (idx < 0) {
+      throw batchStepError(`Clip ${step.number ?? step.id} (${step.id}) was removed before it could be rendered.`);
+    }
+    const box = state.boxes[idx];
+    if (!isBatchEligible(box)) {
+      throw batchStepError(`Clip ${step.number ?? idx + 1} (${step.id}) is no longer eligible for batch rendering.`);
+    }
+    const hasEdits = model.hasRenderableClipEdits(state, idx);
+    const editBackup = hasEdits ? structuredClone(box) : null;
+    const hadSeedProp = Object.hasOwn(box, 'seed');
+    const previousSeed = box.seed;
+    let changed = false;
+    let seedChanged = false;
+    if (hasEdits) {
+      undoStep?.();
+      model.commitClipEditsForRender(state, idx, context);
+      changed = true;
+    }
+    if (box.seed_mode === 'randomize' || box.seed == null) {
+      const prev = box.seed;
+      do { box.seed = nextSeed(); } while (box.seed === prev);
+      changed = true;
+      seedChanged = true;
+    }
+    if (changed) commit?.();
+    let restored = false;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      const curIdx = state.boxes.findIndex((item) => item.id === step.id);
+      if (curIdx < 0) return;
+      if (editBackup) {
+        state.boxes[curIdx] = editBackup;
+        commit?.();
+      } else if (seedChanged) {
+        if (hadSeedProp) state.boxes[curIdx].seed = previousSeed;
+        else delete state.boxes[curIdx].seed;
+        commit?.();
+      }
+    };
+    return {boxNum: idx + 1, displayBox: idx + 1, bridgeId: null, layerId: null, label: 'one box', changed, editBackup, restore};
+  }
+  if (step.kind === 'layer') {
+    const idx = state.boxes.findIndex((item) => item.id === step.box_id);
+    if (idx < 0) {
+      throw batchStepError(`Clip ${step.box_number ?? step.box_id} (${step.box_id}) was removed before video ${step.label ?? step.id} could be rendered.`);
+    }
+    const box = state.boxes[idx];
+    if (!isBatchEligible(box)) {
+      throw batchStepError(`Clip ${step.box_number ?? idx + 1} (${step.box_id}) is no longer eligible for batch rendering video ${step.label ?? step.id}.`);
+    }
+    const layer = (box.layers ?? []).find((item) => item.id === step.id);
+    if (!layer) {
+      throw batchStepError(`Video ${step.label ?? step.id} (${step.id}) was removed from Clip ${idx + 1} before it could be rendered.`);
+    }
+    const seedMode = layer.seed_mode ?? box.seed_mode ?? 'fixed';
+    const hadSeedProp = Object.hasOwn(layer, 'seed');
+    const previousSeed = layer.seed;
+    let seedChanged = false;
+    if (seedMode === 'randomize' || layer.seed == null) {
+      do { layer.seed = nextSeed(); } while (layer.seed === previousSeed);
+      seedChanged = true;
+      commit?.();
+    }
+    let restored = false;
+    const restore = () => {
+      if (restored || !seedChanged) return;
+      restored = true;
+      const curBox = state.boxes.find((item) => item.id === step.box_id);
+      const curLayer = (curBox?.layers ?? []).find((item) => item.id === step.id);
+      if (!curLayer) return;
+      if (hadSeedProp) curLayer.seed = previousSeed;
+      else delete curLayer.seed;
+      commit?.();
+    };
+    return {boxNum: null, displayBox: idx + 1, bridgeId: null, layerId: layer.id, label: 'one video', changed: seedChanged, editBackup: null, restore};
+  }
+  if (step.kind === 'bridge') {
+    const bridge = model.keptBridges(state).find((item) => item.before === step.id && item.bypass !== true);
+    if (!bridge) {
+      throw batchStepError(`Bridge before Clip ${step.number ?? step.id} (${step.id}) was removed or bypassed before it could be rendered.`);
+    }
+    return {boxNum: null, displayBox: null, bridgeId: step.id, layerId: null, label: 'one bridge', changed: false, editBackup: null, restore: () => {}};
+  }
+  throw batchStepError(`Unsupported batch step kind: ${step.kind}`);
 }
 
 const STYLE_ID = 'h3ct-style';
@@ -256,13 +358,15 @@ const CSS = `
 .h3ct-audio-settings { padding: 3px; } .h3ct-audio-settings > * { margin-bottom: 4px; }
 .h3ct-audio-settings audio { width: min(100%, 340px); height: 30px; }
 .h3ct-box { position: absolute; top: 6px; bottom: 6px; overflow: hidden; cursor: pointer;
-  background: #34405a; border: 1px solid #4a5877; border-radius: 4px; }
+  background: #232a38; border: 1px solid #3c465a; border-radius: 5px;
+  transition: border-color .14s ease, filter .14s ease; }
+.h3ct-box:hover { border-color: #5b6b88; }
 .h3ct-box:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 2px; }
-.h3ct-box.done { background: #25473a; border-color: #3f7a5d; }
-.h3ct-box.next { background: #574820; border-color: #c49a3a; }
-.h3ct-box.pending { background: #2c3342; border-color: #465066; }
-.h3ct-box.outdated { background: #3a3a2a; border-color: #8a7a3a; border-style: dashed; }
-.h3ct-box.missing { background: #3a2b1c; border-color: #d9a04a; border-style: dashed; }
+.h3ct-box.done { background: #1e382e; border-color: #3a6e54; }
+.h3ct-box.next { background: #463a1b; border-color: #b89135; }
+.h3ct-box.pending { background: #242a37; border-color: #3f485c; }
+.h3ct-box.outdated { background: #333124; border-color: #8a7a3a; border-style: dashed; }
+.h3ct-box.missing { background: #36271a; border-color: #d9a04a; border-style: dashed; }
 .h3ct-box.cut { border-left: 3px solid #e6e6e6; }
 .h3ct-box.new-scene { border-left: 3px double #f0c674; }
 .h3ct-box.problem { border-color: #e0605a; box-shadow: inset 0 0 0 1px #e0605a; }
@@ -271,16 +375,25 @@ const CSS = `
 .h3ct-box.multi-selected { z-index: 2; outline: 2px dashed #9dbef1; outline-offset: 1px; }
 .h3ct-box.trimmed-left { border-left: 2px dotted #9dbef1; }
 .h3ct-box.trimmed-right { border-right: 2px dotted #9dbef1; }
-.h3ct-box img { position: absolute; top: 0; right: 0; height: 100%; max-width: 50%; object-fit: cover; opacity: .7;
+.h3ct-box img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .75; z-index: 0;
   pointer-events: none; }
-.h3ct-boxlabel { position: relative; display: block; padding: 3px 10px 0 6px; overflow: hidden; font-size: 11px;
-  white-space: nowrap; text-overflow: ellipsis; text-shadow: 0 1px 2px #000; pointer-events: none; }
-.h3ct-imported-badge { display: inline-flex; align-items: center; margin-left: 5px; padding: 0 5px; border-radius: 999px;
-  background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
-.h3ct-missing-badge { display: inline-flex; align-items: center; margin-left: 5px; padding: 0 5px; border-radius: 999px;
-  background: #4b3117; border: 1px solid #d9a04a; color: #f9dfb4; font-size: 10px; font-weight: 600; line-height: 14px; }
-.h3ct-loop-badge { display: inline-flex; align-items: center; margin-left: 5px; padding: 0 5px; border-radius: 999px;
-  background: #1b3648; border: 1px solid #5292b8; color: #cdeeff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-box.has-thumb::before { content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: linear-gradient(90deg, rgba(14,16,22,.88) 0%, rgba(14,16,22,.56) 48%, rgba(14,16,22,.18) 100%); }
+.h3ct-boxlabel { position: relative; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 4px 10px 0 6px; overflow: hidden;
+  font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; color: #eef2f8;
+  white-space: nowrap; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0,0,0,.85); pointer-events: none; }
+.h3ct-box:is(.done,.next,.outdated,.missing,.pending,.problem) .h3ct-boxlabel::before { content: ''; width: 6px; height: 6px;
+  border-radius: 50%; flex: 0 0 6px; background: #7a8599; box-shadow: 0 0 0 1px rgba(0,0,0,.45); }
+.h3ct-box.done .h3ct-boxlabel::before { background: #52c48c; }
+.h3ct-box.next .h3ct-boxlabel::before { background: #e8bc54; }
+.h3ct-box.outdated .h3ct-boxlabel::before { background: #d9a04a; }
+.h3ct-box.missing .h3ct-boxlabel::before, .h3ct-box.problem .h3ct-boxlabel::before { background: #ef6c66; }
+.h3ct-imported-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
+  background: rgba(24,44,62,.88); border: 1px solid #4d7ea8; color: #cfe8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-missing-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
+  background: rgba(68,42,18,.9); border: 1px solid #d9a04a; color: #f9dfb4; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-loop-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
+  background: rgba(24,52,70,.88); border: 1px solid #5292b8; color: #cdeeff; font-size: 10px; font-weight: 600; line-height: 14px; }
 .h3ct-loop-badge.warn, .h3ct-loop-badge.stale { background: #4a3216; border-color: #d9a04a; color: #f6e3bf; }
 .h3ct-loop-body { display: flex; flex-direction: column; gap: 8px; }
 .h3ct-loop-card { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; align-items: center; padding: 6px;
@@ -326,7 +439,7 @@ const CSS = `
 }
 .h3ct-video-drop-slot:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3ct-video-drop-slot:disabled, .h3cx-studio .h3ct-video-drop-slot:disabled { opacity: .45; cursor: default; }
-.h3ct-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; cursor: ew-resize; background: rgba(255,255,255,.1); z-index: 2; }
+.h3ct-handle { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; cursor: ew-resize; background: rgba(255,255,255,.08); z-index: 3; transition: background-color .12s ease; }
 .h3ct-handle.left { left: 0; right: auto; }
 .h3ct-handle.right { right: 0; left: auto; }
 .h3ct-seam-handle { position: absolute; top: 4px; bottom: 4px; width: 10px; margin-left: -5px; cursor: ew-resize; z-index: 4; background: transparent; }
@@ -356,7 +469,7 @@ const CSS = `
 .h3ct-seam-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3ct-stack-badge { display: inline-block; margin-left: 5px; padding: 0 4px; border: 1px solid #8fbcff; border-radius: 3px;
   background: #0009; font-size: 10px; line-height: 13px; }
-.h3ct-stripes { position: absolute; left: 0; right: 0; bottom: 1px; z-index: 1; pointer-events: none; }
+.h3ct-stripes { position: absolute; left: 0; right: 0; bottom: 1px; z-index: 2; pointer-events: none; }
 .h3ct-stripe { position: relative; height: 5px; margin-top: 1px; }
 .h3ct-stripe > .on { position: absolute; top: 0; bottom: 0; }
 .h3ct-still-caption small.under { color: #f0b45a; }
@@ -411,9 +524,72 @@ const CSS = `
 .h3ct-chip { padding: 0 7px; font-size: 11px; border-radius: 10px; }
 .h3ct-mode { font-size: 12px; }
 .h3ct-shared { display: flex; flex-direction: column; gap: 3px; }
-.h3ct-prompt-tabs { display: flex; align-items: center; gap: 4px; }
+.h3ct-prompt-tabs { display: flex; align-items: center; gap: 6px; }
 .h3ct-prompt-tabs .h3ct-label { margin-right: auto; }
-.h3ct-prompt-tabs [aria-pressed="true"] { background: #293e60; border-color: #729cdd; }
+.h3ct-prompt-mode { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 6px;
+  background: #14161b; border: 1px solid #2e3440; flex-shrink: 0; }
+.h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button,
+.h3cx-studio .h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button:not([role=tab]):has(>.h3ci-sr) {
+  width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 0 !important;
+  border: 1px solid transparent; border-radius: 4px; background: transparent; color: #9aa3b2;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
+.h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button svg,
+.h3cx-studio .h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button svg { width: 15px; height: 15px; flex: 0 0 15px; }
+.h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button:not([aria-pressed="true"]):hover:not(:disabled),
+.h3cx-studio .h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button:not([role=tab]):has(>.h3ci-sr):not([aria-pressed="true"]):hover:not(:disabled) {
+  color: #e8ecf2; background: #ffffff12; border-color: transparent; filter: none; }
+.h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button[aria-pressed="true"],
+.h3cx-studio .h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button:not([role=tab]):has(>.h3ci-sr)[aria-pressed="true"] {
+  color: #9dbef1; background: #9dbef124; border-color: #9dbef140; }
+.h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cx-studio .h3cx-inspector .h3ct-panelhead > .h3ct-title { color: #9aa3b2; font-variant-numeric: tabular-nums; }
+.h3ctk-render.h3ct-generate-pill { display: inline-flex; align-items: stretch; gap: 0; border-radius: 6px; background: #14171d;
+  border: 1px solid #354155; overflow: hidden; transition: border-color .14s ease; }
+.h3ct-generate-pill:hover, .h3ct-generate-pill:focus-within { border-color: #4f6f9f; }
+.h3ct-generate-pill .h3ctk-takes,
+.h3cx-inspector .h3ct-generate-pill .h3ct-field.h3ctk-takes { gap: 0; margin: 0; }
+.h3ct-generate-pill .h3ct-select.h3ctk-count,
+.h3cx-inspector .h3ct-generate-pill select.h3ctk-count {
+  width: auto; min-width: 44px; min-height: 26px; height: 26px; padding: 0 5px 0 7px; border: 0; border-right: 1px solid #2b3444;
+  border-radius: 0; background: transparent; color: #c7d1e0; font-size: 12px; font-weight: 500;
+  font-variant-numeric: tabular-nums; cursor: pointer; }
+.h3ct-generate-pill .h3ct-select.h3ctk-count:hover:not(:disabled),
+.h3cx-inspector .h3ct-generate-pill select.h3ctk-count:hover:not(:disabled) { background: #ffffff0a; color: #eef3fb; }
+.h3ct-generate-pill .h3ct-select.h3ctk-count:focus-visible,
+.h3cx-inspector .h3ct-generate-pill select.h3ctk-count:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3ct-generate-pill .h3ct-select.h3ctk-count option { background: #1a1d24; color: #dfe3ea; }
+.h3ct-generate-pill .h3ct-primary.h3ci-button,
+.h3cx-studio .h3ct-generate-pill .h3ci-button.h3ct-primary:not([role=tab]):has(>.h3ci-sr) {
+  min-width: 30px; min-height: 26px; height: 26px; padding: 0 8px !important; border: 0; border-radius: 0;
+  background: rgba(61,107,184,.28); color: #b9d4ff; transition: background-color .14s ease, color .14s ease; }
+.h3ct-generate-pill .h3ct-primary.h3ci-button:hover:not(:disabled),
+.h3cx-studio .h3ct-generate-pill .h3ci-button.h3ct-primary:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) {
+  background: #3d6bb8; color: #ffffff; filter: none; }
+.h3ct-generate-pill .h3ct-primary.h3ci-button:active:not(:disabled) { background: #335c9f; color: #ffffff; }
+.h3ct-generate-pill .h3ct-primary.h3ci-button:disabled,
+.h3cx-studio .h3ct-generate-pill .h3ci-button.h3ct-primary:not([role=tab]):has(>.h3ci-sr):disabled {
+  background: transparent; color: #7e8999; opacity: .38; }
+.h3ct-generate-pill .h3ct-primary.h3ci-button:focus-visible,
+.h3ct-generate-pill .h3ct-rebuild.h3ci-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3ct-generate-pill .h3ct-rebuild.h3ci-button,
+.h3cx-studio .h3ct-generate-pill .h3ci-button.h3ct-rebuild:not([role=tab]):has(>.h3ci-sr) {
+  min-width: 28px; min-height: 26px; height: 26px; padding: 0 7px !important; border: 0; border-left: 1px solid #2b3444;
+  border-radius: 0; background: transparent; color: #9fb0c7; transition: background-color .14s ease, color .14s ease; }
+.h3ct-generate-pill .h3ct-rebuild.h3ci-button:hover:not(:disabled),
+.h3cx-studio .h3ct-generate-pill .h3ci-button.h3ct-rebuild:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) {
+  background: #ffffff12; color: #eef3fb; border-color: transparent; border-left-color: #2b3444; filter: none; }
+@media (pointer: coarse) {
+  .h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button,
+  .h3cx-studio .h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button:not([role=tab]):has(>.h3ci-sr) {
+    width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+  .h3ct-generate-pill .h3ct-select.h3ctk-count,
+  .h3cx-inspector .h3ct-generate-pill select.h3ctk-count,
+  .h3ct-generate-pill .h3ct-primary.h3ci-button,
+  .h3cx-studio .h3ct-generate-pill .h3ci-button.h3ct-primary:not([role=tab]):has(>.h3ci-sr),
+  .h3ct-generate-pill .h3ct-rebuild.h3ci-button,
+  .h3cx-studio .h3ct-generate-pill .h3ci-button.h3ct-rebuild:not([role=tab]):has(>.h3ci-sr) {
+    min-height: 36px; height: 36px; }
+}
 .h3ct-structure { display: flex; flex-direction: column; gap: 6px; }
 .h3ct-structure[hidden], .h3ct-panel .h3cm-wrap[hidden] { display: none; }
 .h3ct-structure > .h3sw-section { border-top: 0; }
@@ -594,6 +770,14 @@ function needsAutoRender(box, status) {
   return !hasTake(status);
 }
 
+// Whether batch outdated detection may include `box` (mirrors h3_continuity/batch_plan.py:_is_excluded).
+function isBatchEligible(box) {
+  if (!box || box.imported === true) return false;
+  if (typeof box.source_take === 'string' ? box.source_take.trim() : Boolean(box.source_take)) return false;
+  if (box.freeze) return false;
+  return true;
+}
+
 // The other videos of `box` without a take, by the status item of its clip (all of them before a status).
 function videosToRender(box, status) {
   return (box.layers ?? []).filter((layer) => !hasTake(status?.videos?.find((video) => video.id === layer.id)));
@@ -658,6 +842,7 @@ export class TimelineEditor {
     this.pendingGpuFlattens = new Map();
     this.stale = true;
     this.queuing = false;
+    this.batchBusy = false;
     this.importingVideos = false;
     this.importNote = '';
     this.importError = '';
@@ -797,20 +982,21 @@ export class TimelineEditor {
     this.deleteButton = button('Delete', 'Delete the clip', () => this.remove());
     this.countInput = el('select', 'h3ct-select h3ctk-count');
     for (let n = 1; n <= MAX_TAKES; n += 1) {
-      const choice = el('option', null, String(n));
+      const choice = el('option', null, `${n}×`);
       choice.value = String(n);
       this.countInput.append(choice);
     }
     this.countInput.value = '1';
-    this.countInput.setAttribute('aria-label', 'Takes to render');
-    this.countInput.title = `How many takes to render (1–${MAX_TAKES}); fixed seed stays on take 1 and extra takes get unique random seeds`;
+    this.countInput.setAttribute('aria-label', 'Takes');
+    this.countInput.title = `Takes — How many takes to render (1–${MAX_TAKES}); fixed seed stays on take 1 and extra takes get unique random seeds`;
     const onCountChange = () => {
       setIconLabel(this.boxRenderButton, this.generateLabel());
     };
     this.countInput.addEventListener('change', onCountChange);
     this.countInput.addEventListener('input', onCountChange);
     this.takesField = el('label', 'h3ct-field h3ctk-takes');
-    this.takesField.append(el('span', 'h3ct-label', 'Takes'), this.countInput);
+    this.takesField.title = 'Takes';
+    this.takesField.append(el('span', 'h3ct-label h3ci-sr', 'Takes'), this.countInput);
     const runGenerate = async (rebuild) => {
       const outcome = await this.queueBox(this.takeCount(), {rebuild});
       if (outcome.queued === outcome.requested) this.countInput.value = '1';
@@ -819,9 +1005,9 @@ export class TimelineEditor {
     };
     // Ctrl or ⌘ with Generate gives the clip a new ending, even when the next clip continues the one it has.
     this.boxRenderButton = button('Generate clip', '', (event) => runGenerate(!!(event.ctrlKey || event.metaKey)), 'h3ct-primary');
-    this.boxRebuildButton = button('Rebuild ending', '', () => runGenerate(true));
+    this.boxRebuildButton = button('Rebuild ending', '', () => runGenerate(true), 'h3ct-rebuild');
     this.boxRebuildButton.hidden = true;
-    const render = el('span', 'h3ctk-render');
+    const render = el('span', 'h3ctk-render h3ct-generate-pill');
     render.append(this.takesField, this.boxRenderButton, this.boxRebuildButton);
     this.playJoinButton = button('Play join', 'Play across the join into this clip in the Studio viewer', () => {
       const region = this.joinPreviewRegion();
@@ -883,17 +1069,25 @@ export class TimelineEditor {
     });
     this.promptEl.addEventListener('focus', () => { this.activePromptEl = this.promptEl; });
     const promptTabs = el('div', 'h3ct-prompt-tabs');
-    this.sectionsButton = button('Sections', 'Edit subjects, shots and sound separately', () => {
+    this.sectionsButton = button('Sections', 'Sections — Edit optional subjects, shots and sound fields', () => {
       if(this.promptDraftsReady?.()===false)return;
       this.rawPrompt = false;
       this.renderPrompt();
     });
-    this.rawButton = button('Raw text', 'Edit the complete H3 prompt', () => {
+    this.rawButton = button('Raw text', 'Raw text — Edit the complete H3 prompt', () => {
       if(this.promptDraftsReady?.()===false)return;
       this.rawPrompt = true;
       this.renderPrompt();
     });
-    promptTabs.append(el('span', 'h3ct-label', 'Clip prompt'), this.sectionsButton, this.rawButton);
+    decorateIcon(this.sectionsButton, 'sections', 'Sections');
+    decorateIcon(this.rawButton, 'rawText', 'Raw text');
+    this.sectionsButton.title = 'Sections — Edit optional subjects, shots and sound fields';
+    this.rawButton.title = 'Raw text — Edit the complete H3 prompt';
+    const promptMode = el('div', 'h3ct-prompt-mode');
+    promptMode.setAttribute('role', 'group');
+    promptMode.setAttribute('aria-label', 'Clip prompt view');
+    promptMode.append(this.sectionsButton, this.rawButton);
+    promptTabs.append(el('span', 'h3ct-label', 'Clip prompt'), promptMode);
     this.promptRefsEl = el('div', 'h3cp-strip');
     this.promptRefsEl.setAttribute('aria-label', 'References in this prompt');
     this.structureEl = el('div', 'h3ct-structure');
@@ -1544,6 +1738,22 @@ export class TimelineEditor {
     };
     const videos = this.state.boxes.reduce((sum, box) => sum + videosToRender(box, this.statusOf(box)).length, 0);
     return this.state.boxes.filter((box) => needsAutoRender(box, this.statusOf(box))).length + videos + bridges.filter(queued).length;
+  }
+
+  // Eligible outdated boxes plus outdated video layers belonging to eligible boxes (0 when status is stale or missing).
+  outdatedCount() {
+    if (this.stale || !this.status?.ok) return 0;
+    let total = 0;
+    for (const box of this.state.boxes) {
+      if (!isBatchEligible(box)) continue;
+      const boxStatus = this.statusOf(box);
+      if (boxStatus?.status === 'outdated') total += 1;
+      for (const layer of box.layers ?? []) {
+        const video = boxStatus?.videos?.find((item) => item.id === layer.id);
+        if (video?.status === 'outdated') total += 1;
+      }
+    }
+    return total;
   }
 
   // The clip the next run renders: the other videos of the clips before the next box without a take come first.
@@ -3215,10 +3425,96 @@ export class TimelineEditor {
   }
 
   async queue() {
-    if(this.promptDraftsReady?.()===false)return;
+    if (this.promptDraftsReady?.() === false) return;
+    if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    if (this.promptDraftsReady?.() === false || this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     const remaining = this.remaining();
-    if (remaining > 0) await this.submit(remaining);
+    const outdated = this.outdatedCount();
+    if (!remaining && !outdated) return;
+    if (this.host.isManaged?.()) {
+      await this.submit(Math.max(1, remaining + outdated));
+      return;
+    }
+    if (!outdated) {
+      await this.submit(remaining);
+      return;
+    }
+    if (typeof this.host.batchPreflight !== 'function') {
+      if (remaining > 0) await this.submit(remaining);
+      return;
+    }
+    const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+      ? document.activeElement
+      : this.renderButton;
+    this.batchBusy = true;
+    this.renderHead();
+    let result = null;
+    let fallbackRemaining = 0;
+    try {
+      const preflight = await this.host.batchPreflight();
+      if (!preflight?.plan?.ok) {
+        this.setStatus({ok: false, error: preflight?.plan?.error ?? 'Could not inspect outdated clips for batch render.'});
+        return;
+      }
+      if (!preflight.plan.outdated_items?.length) {
+        fallbackRemaining = this.remaining();
+        if (!fallbackRemaining) return;
+      } else {
+        result = await openBatchRenderDialog({plan: preflight.plan, opener});
+        if (!result || result.action === 'cancel') return;
+        if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
+          this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
+          return;
+        }
+      }
+    } catch (error) {
+      this.setStatus({ok: false, error: `Could not prepare batch render: ${error?.message ?? error}`});
+      return;
+    } finally {
+      this.batchBusy = false;
+      this.renderHead();
+    }
+    if (fallbackRemaining > 0) {
+      await this.submit(fallbackRemaining);
+      return;
+    }
+    if (result.action === 'skip_outdated') {
+      const nextRemaining = this.remaining();
+      if (nextRemaining > 0) await this.submit(nextRemaining);
+      return;
+    }
+    if (result.action === 'render') {
+      const steps = result.steps ?? [];
+      if (!steps.length) return;
+      if (!steps.some((step) => step.role !== 'unrendered')) {
+        const nextRemaining = this.remaining();
+        if (nextRemaining > 0) await this.submit(nextRemaining);
+        return;
+      }
+      await this.submitSteps(steps);
+    }
+  }
+
+  async submitSteps(steps) {
+    if (this.promptDraftsReady?.() === false) return false;
+    if (this.readOnly?.length || this.queuing || !steps?.length) return false;
+    const needsSeedCheck = steps.some((step) => step.kind !== 'bridge');
+    if (needsSeedCheck && this.seedInput?.validity?.valid === false) return false;
+    this.queuing = true;
+    this.renderHead();
+    this.renderPanelInfo();
+    try {
+      await this.host.queueSteps(steps);
+      return true;
+    } catch (error) {
+      this.setStatus({ok: false, error: `Could not queue: ${error?.message ?? error}`});
+      return false;
+    } finally {
+      this.queuing = false;
+      this.renderHead();
+      this.renderPanelInfo();
+    }
   }
 
   async queueNext() {
@@ -4037,6 +4333,7 @@ export class TimelineEditor {
     const count = this.state.boxes.length;
     const ok = this.status?.ok === true;
     const remaining = this.remaining();
+    const outdated = this.outdatedCount();
     const bridges = model.keptBridges(this.state);
     const activeBridges = bridges.filter((bridge) => bridge.bypass !== true);
     const what = activeBridges.length ? 'clip or bridge' : 'clip';
@@ -4062,17 +4359,34 @@ export class TimelineEditor {
     else if (ok && !this.stale && this.status.preview_video_building) summary += ' · Building the video so far…';
     else if (ok && !this.stale && this.status.preview_error && !this.status.preview_video) summary += ` · ${this.status.preview_error}`;
     setText(this.summaryEl, summary);
-    setIconLabel(this.renderButton,count&&!remaining?'All rendered':`Render ${remaining} remaining`);
-    this.renderButton.disabled = this.host.hasVideo?.()===false || !remaining || this.queuing || this.host.feeding?.()
+    const renderLabelText = count && !remaining && !outdated
+      ? 'All rendered'
+      : remaining > 0 && outdated > 0
+        ? `Render ${remaining} remaining (+${outdated} outdated)`
+        : !remaining && outdated > 0
+          ? `Re-render ${outdated} outdated`
+          : `Render ${remaining} remaining`;
+    setIconLabel(this.renderButton, renderLabelText);
+    const blocked = this.host.hasVideo?.() === false || this.queuing || this.batchBusy || this.host.feeding?.()
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
+    this.renderButton.disabled = blocked || (!remaining && !outdated);
     this.addButton.disabled = this.readOnly.length > 0;
     const importDisabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
     this.laneEl?.querySelectorAll?.('.h3ct-video-drop-slot').forEach((slot) => { slot.disabled = importDisabled; });
-    this.renderButton.title = remaining
-      ? `Queue ${remaining} run${remaining === 1 ? '' : 's'}, one per ${what} that has no take yet (outdated takes are kept; regenerate those one by one)`
-      : `Every ${what} is rendered`;
-    this.renderNextButton.disabled = this.renderButton.disabled;
-    this.renderNextButton.title = remaining ? `Queue one run, for the next ${what} that is not rendered yet` : `Every ${what} is rendered`;
+    const outdatedWord = outdated === 1 ? 'item' : 'items';
+    this.renderButton.title = remaining > 0 && outdated > 0
+      ? `Review ${outdated} outdated ${outdatedWord} and queue ${remaining} unrendered ${what}${remaining === 1 ? '' : 's'}`
+      : !remaining && outdated > 0
+        ? `Review and re-render ${outdated} outdated ${outdatedWord}`
+        : remaining
+          ? `Queue ${remaining} run${remaining === 1 ? '' : 's'}, one per ${what} that has no take yet`
+          : `Every ${what} is rendered`;
+    this.renderNextButton.disabled = blocked || !remaining;
+    this.renderNextButton.title = remaining
+      ? `Queue one run, for the next ${what} that is not rendered yet`
+      : outdated > 0
+        ? `Every ${what} has a take; use Re-render ${outdated} outdated to rebuild outdated items`
+        : `Every ${what} is rendered`;
     // A stale status keeps its video too, or every pause in typing would take the full video off the player and back.
     const shown = ok && !this.queuing ? exportedVideo(this.status) : null;
     const full = shown?.file ?? null;
@@ -4321,6 +4635,7 @@ export class TimelineEditor {
       item.classList.toggle('new-scene', index > 0 && !!box.cut && !!box.new_scene);
       item.style.left = percent(start / span);
       item.style.width = percent(visible / span);
+      item.classList.toggle('has-thumb', Boolean(status?.thumb));
       if (status?.thumb) {
         const image = el('img');
         image.dataset.src = this.host.viewUrl(status.thumb);
@@ -5690,7 +6005,8 @@ export class TimelineEditor {
     const box = this.box();
     const names = box ? [box.prompt, this.state.prompt].flatMap(text => model.mentions(text ?? '').map(ref => ref.name)) : [];
     const refs = mentionedReferences(names, this.referenceOptions(connected));
-    replaceChanged(this.promptRefsEl, refs.map(ref => referenceChip(ref)));
+    const viewUrl = typeof this.host?.viewUrl === 'function' ? (file) => this.host.viewUrl(file) : undefined;
+    replaceChanged(this.promptRefsEl, refs.map(ref => referenceChip(ref, {viewUrl})));
     this.promptRefsEl.hidden = !refs.length;
   }
 
@@ -5814,7 +6130,7 @@ export class TimelineEditor {
       : box.prompt;
     const structured = !this.rawPrompt;
     this.sectionsButton.disabled = false;
-    this.sectionsButton.title = 'Edit optional subjects, shots and sound fields';
+    this.sectionsButton.title = 'Sections — Edit optional subjects, shots and sound fields';
     this.sectionsButton.setAttribute('aria-pressed', String(structured));
     this.rawButton.setAttribute('aria-pressed', String(!structured));
     this.structureEl.hidden = !structured;
@@ -6321,7 +6637,9 @@ export class TimelineEditor {
     const renderIndex = cache?.renderIndex ?? model.buildAudioIndex(this.state);
     const trackIndex = renderIndex.trackIndex;
     const connectedSets = cache?.connectedSets ?? this.connectedSets();
-    setText(this.titleEl, `Clip ${this.selected + 1} · ${model.lengthLabel(this.state, this.selected, context)}`);
+    const lengthMeta = model.lengthLabel(this.state, this.selected, context);
+    const inStudioInspector = Boolean(this.titleEl?.closest?.('.h3cx-inspector'));
+    setText(this.titleEl, inStudioInspector ? lengthMeta : `Clip ${this.selected + 1} · ${lengthMeta}`);
     this.clipActions.setAttribute('aria-label',`Clip ${this.selected+1} actions`);
     const layer = this.pickedLayer(), label = this.pickedLabel();
     const info = this.pickedInfo(connectedSets, context, renderIndex);

@@ -158,6 +158,7 @@ UNSAVED = (
     "stack_video",
     "patch_ids",
     "loop_trim",
+    "unfreeze_ending",
 )
 # Sentinel distinguishing an omitted/unconnected optional lazy socket from a connected unevaluated one (None).
 _UNCONNECTED = object()

@@ -133,7 +133,7 @@ export class QueueFeed {
     let attempt = 0;
     while (true) {
       try {
-        return await this.post();
+        return await this.post(this.posted);
       } catch (error) {
         const status = Number(error?.status);
         const clientError = Number.isFinite(status) && status >= 400 && status < 500;

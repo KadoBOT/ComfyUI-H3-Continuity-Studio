@@ -232,7 +232,8 @@ def _schemas():
                     "video_slices": _array({"type": "string", "pattern": "^video[1-9][0-9]*$"}, uniqueItems=True)},
                    ("boxes",), extra=True)
     line["not"] = {"anyOf": [{"required": ["render_box"]}, {"required": ["render_bridge"]},
-                              {"required": ["render_layer"]}, {"required": ["rebuild_continuity"]}]}
+                              {"required": ["render_layer"]}, {"required": ["rebuild_continuity"]},
+                              {"required": ["unfreeze_ending"]}]}
     binding = {"oneOf": [
         _object({"kind": {"const": "reference_replacement"}, "slot": SLOT}, ("kind", "slot")),
         _object({"kind": {"const": "picture"}, "slot": IMAGE,

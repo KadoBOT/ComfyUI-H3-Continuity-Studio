@@ -1,34 +1,64 @@
 // Shared controls; the linked Timeline owns the saved reference selection.
+import { decorateIcon, icon } from './h3c_icons.mjs?v=020c6bbdc755';
+
 const CSS = `
-.h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#444); border-radius:8px; }
+.h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }
 .h3cr-switches > summary { cursor:pointer; font-weight:600; }
 .h3cx-library .h3cr-switches > summary { display:none; }
 .h3cr-hint { margin:6px 0; font-size:11px; color:#aab1bd; }
 .h3cr-actions { display:flex; gap:6px; margin:8px 0; }
-.h3cr-actions button { padding:3px 8px; font:inherit; color:inherit; background:var(--comfy-input-bg,#222); border:1px solid var(--border-color,#444); border-radius:5px; cursor:pointer; }
-.h3cr-actions button:hover { border-color:#8fbcff; }
-.h3cr-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,112px),1fr)); gap:8px; }
-.h3cr-card { display:block; min-width:0; overflow:hidden; border:2px solid var(--border-color,#444); border-radius:8px; background:var(--comfy-input-bg,#222); }
-.h3cr-card:hover { border-color:#8fbcff; }
-.h3cr-card:has(input:checked) { border-color:#74a7ff; }
-.h3cr-card:focus-within { outline:2px solid #b7d2ff; outline-offset:2px; }
-.h3cr-preview { position:relative; display:flex; width:100%; padding:0; border:0; color:inherit; align-items:center; justify-content:center; aspect-ratio:4/3; background:#141820; cursor:pointer; }
-.h3cr-kind { font-size:11px; color:#aab1bd; }
-.h3cr-preview img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
-.h3cr-enable { display:flex; align-items:center; gap:4px; padding:4px 7px; font-size:11px; cursor:pointer; }
-.h3cr-enable input { width:18px; height:18px; margin:0; color-scheme:dark; accent-color:#74a7ff; cursor:pointer; }
-.h3cr-card .h3cr-actions { flex-wrap:wrap; margin:4px 7px; font-size:11px; }
-.h3cr-group-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; margin:10px 0 6px; }
-.h3cr-group-head h3 { margin:0; font-size:12px; }
-.h3cr-group-head button { border:0; padding:0; background:transparent; color:#a9c8ff; text-decoration:underline; font-size:11px; }
-.h3cr-replaced { display:block; padding:0 7px 4px; font-size:11px; color:#aab1bd; }
-.h3cr-slot { position:absolute; bottom:6px; left:6px; max-width:calc(100% - 12px); padding:2px 5px; border-radius:4px; background:rgba(10,13,19,.85); color:#e7edfa; font-size:11px; font-weight:600; }
-.h3cr-title { display:block; padding:6px 7px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; }
+.h3cr-actions button { padding:3px 8px; font:inherit; color:inherit; background:var(--comfy-input-bg,#252a33); border:1px solid var(--border-color,#3a414d); border-radius:5px; cursor:pointer; }
+.h3cr-actions button:hover { border-color:#5b84c9; }
+.h3cr-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,104px),1fr)); gap:6px; }
+.h3cr-card { position:relative; display:flex; flex-direction:column; min-width:0; overflow:hidden;
+  border:1px solid #2c313c; border-radius:6px; background:#1a1c22; transition:border-color 120ms ease; }
+.h3cr-card:hover { border-color:#5b84c9; }
+.h3cr-card:has(input:checked) { border-color:#3d6bb8; }
+.h3cr-card:focus-within { outline:2px solid #8fbcff; outline-offset:1px; }
+.h3cr-media { position:relative; width:100%; aspect-ratio:4/3; background:#15171c; overflow:hidden; }
+.h3cr-preview,
+.h3cx-studio .h3cr-preview { position:relative; display:flex; width:100%; height:100%; min-height:0; padding:0 !important; border:0;
+  color:inherit; align-items:center; justify-content:center; background:#15171c; cursor:pointer; }
+.h3cr-kind { display:inline-flex; flex-direction:column; align-items:center; gap:3px; font-size:10px; color:#9aa3b2; }
+.h3cr-kind svg { width:16px; height:16px; opacity:.75; }
+.h3cr-preview img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.h3cr-enable { position:absolute; top:4px; left:4px; z-index:2; display:inline-flex; align-items:center; justify-content:center;
+  padding:3px; border-radius:999px; background:rgba(13,15,20,.82); border:1px solid rgba(255,255,255,.16);
+  color:#dfe3ea; font-size:10px; line-height:1; cursor:pointer; }
+.h3cr-enable input { width:13px; height:13px; margin:0; color-scheme:dark; accent-color:#3d6bb8; cursor:pointer; }
+.h3cr-card-actions { position:absolute; top:4px; right:4px; z-index:2; display:inline-flex; gap:3px;
+  opacity:0; pointer-events:none; transition:opacity 120ms ease; }
+.h3cr-card:hover .h3cr-card-actions,
+.h3cr-card:focus-within .h3cr-card-actions { opacity:1; pointer-events:auto; }
+.h3cr-card-act,
+.h3cx-studio .h3cr-card-actions .h3cr-card-act.h3ci-button:not([role=tab]):has(>.h3ci-sr) {
+  width:20px; height:20px; min-width:20px; min-height:20px; padding:0 !important; margin:0;
+  display:inline-flex; align-items:center; justify-content:center; border-radius:50%;
+  border:1px solid rgba(255,255,255,.2); background:rgba(13,15,20,.86); color:#dfe3ea; cursor:pointer;
+  transition:background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.h3cr-card-act svg,
+.h3cx-studio .h3cr-card-actions .h3cr-card-act.h3ci-button svg { width:11px; height:11px; flex:0 0 11px; }
+.h3cr-card-act:hover:not(:disabled),
+.h3cx-studio .h3cr-card-actions .h3cr-card-act.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) { background:#3d6bb8; border-color:#6b97e0; color:#fff; }
+.h3cr-card-act:disabled { opacity:.35; cursor:default; }
+.h3cr-group-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; margin:8px 0 5px; }
+.h3cr-group-head h3 { margin:0; font-size:12px; color:#dfe3ea; }
+.h3cr-group-head button { border:0; padding:0; background:transparent; color:#9dbef1; text-decoration:underline; font-size:11px; cursor:pointer; }
+.h3cr-slot { position:absolute; bottom:4px; left:4px; max-width:calc(100% - 8px); padding:1px 5px; border-radius:4px;
+  background:rgba(10,13,19,.86); color:#e7edfa; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:10px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }
+.h3cr-foot { display:flex; align-items:center; gap:4px; padding:4px 6px; min-width:0; background:#1a1c22; border-top:1px solid #262b36; }
+.h3cr-title { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:#cdd4e0; }
+.h3cr-replaced { flex:none; padding:0 4px; border-radius:3px; background:#252a33; border:1px solid #3a414d; font-size:9px; color:#aab1bd; }
+@media (pointer: coarse) {
+  .h3cr-card-actions { opacity:1; pointer-events:auto; }
+}
 `;
 
 export function fillReferenceSwitches(root, refs, disabled, changed, {replace, restore, preview: showPreview, clearDescriptions, replacementProblem} = {}) {
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
-  if (!document.getElementById('h3cr-style')) {
+  if (!document.getElementById?.('h3cr-style')) {
     const style = element('style', CSS); style.id = 'h3cr-style'; document.head.append(style);
   }
   root.classList.add('h3cr-switches');
@@ -56,12 +86,16 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
   for (const ref of unique) {
     const card = element('div'); card.className = 'h3cr-card'; card.dataset.name = ref.name;
     card.title = `@${ref.name} · ${ref.refmod ? 'RefMod · ' : ''}${ref.title || ref.name}`;
+    const media = element('div'); media.className = 'h3cr-media';
     const preview = element('button'); preview.type = 'button'; preview.className = 'h3cr-preview';
     preview.setAttribute('aria-label', `Preview reference ${ref.name}`);
     preview.addEventListener('click', () => showPreview?.(ref));
-    const kind = element('span', ref.refmod ? 'RefMod' : ref.name.startsWith('video_audio') ? 'Video soundtrack'
-      : ref.name.startsWith('video') ? 'Video' : ref.name.startsWith('audio') ? 'Audio' : 'Image');
-    kind.className = 'h3cr-kind';
+    const kindText = ref.refmod ? 'RefMod' : ref.name.startsWith('video_audio') ? 'Video soundtrack'
+      : ref.name.startsWith('video') ? 'Video' : ref.name.startsWith('audio') ? 'Audio' : 'Image';
+    const kindGlyph = ref.name.startsWith('audio') || ref.name.startsWith('video_audio') ? 'audio'
+      : ref.name.startsWith('video') ? 'play' : 'image';
+    const kind = element('span'); kind.className = 'h3cr-kind';
+    kind.append(icon(kindGlyph), element('span', kindText));
     const input = element('input'); input.type = 'checkbox'; input.checked = !disabled.includes(ref.name) && !blocked(ref.name);
     input.disabled = blocked(ref.name);
     if (input.disabled) card.title += ' · Enable its video to use this soundtrack.';
@@ -75,25 +109,41 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
       preview.prepend(image);
       image.src = ref.preview;
     }
-    const title = element('span', ref.title || ref.name); title.className = 'h3cr-title';
     const enable = element('label'); enable.className = 'h3cr-enable';
-    enable.append(input, element('span', input.checked ? 'Enabled' : 'Enable'));
-    card.append(preview, title, enable);
-    if (ref.replaced) {
-      const marker = element('span', `Replaced${ref.replacementSource ? ` · ${ref.replacementSource}` : ''}`);
-      marker.className = 'h3cr-replaced'; card.append(marker);
-    }
+    enable.title = input.checked ? `Disable @${ref.name}` : `Enable @${ref.name}`;
+    enable.append(input);
+    media.append(preview, enable);
+
     if (replace || (restore && ref.replaced)) {
-      const controls = element('div'); controls.className = 'h3cr-actions';
-      for (const [label, action] of [['Replace', replace], ['Restore', ref.replaced && restore]]) {
+      const controls = element('div'); controls.className = 'h3cr-card-actions';
+      for (const [label, iconName, action] of [['Replace', 'upload', replace], ['Restore', 'restore', ref.replaced && restore]]) {
         if (!action) continue;
-        const control = element('button', label); control.type = 'button';
-        control.setAttribute('aria-label', `${label} reference ${ref.name}`);
-        control.title=replacementProblem?.(ref)??'';control.disabled=!!control.title;
-        control.addEventListener('click', () => action(ref)); controls.append(control);
+        const control = element('button'); control.type = 'button'; control.className = 'h3cr-card-act';
+        decorateIcon(control, iconName, `${label} reference ${ref.name}`);
+        const problem = replacementProblem?.(ref) ?? '';
+        control.title = problem || `${label} @${ref.name}`;
+        control.disabled = !!problem;
+        control.addEventListener('click', (event) => {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          action(ref);
+        });
+        controls.append(control);
       }
-      card.append(controls);
+      media.append(controls);
     }
+
+    const foot = element('div'); foot.className = 'h3cr-foot';
+    const title = element('span', ref.title || ref.name); title.className = 'h3cr-title';
+    title.title = ref.title || ref.name;
+    foot.append(title);
+    if (ref.replaced) {
+      const marker = element('span', 'Replaced');
+      marker.className = 'h3cr-replaced';
+      marker.title = `Replaced${ref.replacementSource ? ` · ${ref.replacementSource}` : ''}`;
+      foot.append(marker);
+    }
+    card.append(media, foot);
     groups[input.checked ? 'enabled' : 'disabled'].append(card);
   }
 }

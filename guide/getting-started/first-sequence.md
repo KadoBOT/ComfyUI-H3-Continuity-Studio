@@ -75,7 +75,7 @@ Everything you do in the Studio is saved in the Timeline node, so it saves with 
 ## 5. Render
 
 - **Render next** renders the next clip that needs it.
-- **Render N remaining** renders every clip that has no take yet, in order. A clip you changed after it rendered keeps its take and shows as outdated; regenerate it to update it.
+- **Render N remaining** (or **Re-render N outdated** when every clip already has a take) renders unrendered clips in order. When any clip or video layer is outdated on a native timeline, a review dialog opens so you can selectively include or skip outdated items, inspect locked prerequisites, and confirm the exact render order.
 - **Generate clip N** (in the clip panel) renders just that clip. The number beside it sets how many [takes](../continuity/takes.md) to make.
 
 You can also queue the workflow with ComfyUI's own **Run** button; every queued run renders the next clip that needs it.

@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from tests.support import FixtureStudio
+from h3c_mcp.context import VideoSelection
 from h3c_mcp.jobs import NativeJobs
 from h3c_mcp.tools import JobHandle, Target
 from h3c_mcp.transport import StudioClient, StudioError
@@ -266,3 +267,143 @@ class NativeJobsTest(unittest.TestCase):
         # Explicit kind='bridges' on legacy replace (b) stays skipped (unit=None).
         plan_replace = self.plan({'kind': 'bridges', 'ids': ['b']})
         self.assertIsNone(plan_replace['plan']['unit'])
+
+    def test_all_selection_with_include_outdated_uses_batch_plan_and_sets_unfreeze_ending(self):
+        self.line['boxes'].append(dict(id='b', frames=34, seed=3, prompt='B'))
+        self.context['native_status']['boxes'] = [
+            dict(id='a', status='outdated', index=1),
+            dict(id='b', status='missing', index=2),
+        ]
+        self.host.routes[('POST', '/h3c/timeline/regeneration')] = (
+            200,
+            dict(ok=True, needs_rebuild=True, receipt=dict(box='a', fingerprint='c' * 64)),
+        )
+        steps = [
+            dict(kind='box', id='a', number=1, role='outdated', reason='Prompt changed', unfreeze_ending=True, defer_full_video=True),
+            dict(kind='box', id='b', number=2, role='unrendered', reason='', unfreeze_ending=False, defer_full_video=False),
+        ]
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = (
+            200,
+            dict(
+                ok=True,
+                outdated_items=[dict(key='box:a', kind='box', id='a', number=1, label='Clip 1', reason='Prompt changed', deferred=False)],
+                steps=steps,
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            ),
+        )
+        sel = VideoSelection(kind='all', include_outdated=True).wire_native()
+        self.assertEqual(sel, {'kind': 'all', 'include_outdated': True})
+        planned = self.jobs.prepare(self.target, self.revision, sel)
+        self.assertEqual(planned['plan']['unit'], {'kind': 'box', 'id': 'a', 'index': 1})
+        self.assertFalse(planned['plan']['blocked'])
+        self.assertIsNone(planned['plan']['preflight'])
+        self.assertEqual(
+            planned['plan']['batch_plan'],
+            dict(
+                total_steps=2,
+                outdated_count=1,
+                steps=steps,
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            ),
+        )
+        res = self.jobs.submit_video(self.target, self.revision, sel, planned['plan_sha256'], 'batch-outdated-1')
+        self.assertEqual(res['state'], 'accepted')
+        submitted_tl = json.loads(self.submitted['prompt']['2']['inputs']['timeline'])
+        self.assertEqual(submitted_tl['render_box'], 1)
+        self.assertTrue(submitted_tl['unfreeze_ending'])
+        self.assertNotIn('unfreeze_ending', self.line)
+        self.assertNotIn('render_box', self.line)
+        self.assertFalse(any(r['path'] == '/h3c/timeline/regeneration' for r in self.host.requests))
+        bp_req = next(r for r in self.host.requests if r['path'] == '/h3c/timeline/batch-plan')
+        bp_body = json.loads(bp_req['body'])
+        self.assertEqual(bp_body['name'], 'native-study')
+        self.assertEqual(bp_body['timeline_node'], '2')
+        self.assertEqual(json.loads(bp_body['timeline'])['boxes'][0]['id'], 'a')
+
+    def test_all_selection_with_include_outdated_maps_layer_bridge_empty_and_error(self):
+        sel = {'kind': 'all', 'include_outdated': True}
+        for step, expected_unit in (
+            (dict(kind='layer', id='layer-b', box_id='a', box_number=1, label='1.2', role='outdated', defer_full_video=False), {'kind': 'layer', 'id': 'layer-b'}),
+            (dict(kind='bridge', id='b', number=2, mode='edit', role='affected', defer_full_video=False), {'kind': 'bridge', 'id': 'b'}),
+            (None, None),
+        ):
+            with self.subTest(step=step):
+                self.host.routes[('POST', '/h3c/timeline/batch-plan')] = (
+                    200,
+                    dict(ok=True, outdated_items=[], steps=[step] if step else [], affected_replacements=[], skip_outdated_blocked=dict(blocked=False, blockers=[])),
+                )
+                planned = self.jobs.prepare(self.target, self.revision, sel)
+                self.assertEqual(planned['plan']['unit'], expected_unit)
+                self.assertFalse(planned['plan']['blocked'])
+
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = (200, dict(ok=False, error='boom'))
+        with self.assertRaisesRegex(StudioError, 'boom'):
+            self.jobs.prepare(self.target, self.revision, sel)
+
+    def test_boxes_selection_with_unfreeze_ending_and_conflict_with_rebuild_continuity(self):
+        receipt = dict(box='a', fingerprint='c' * 64)
+        self.host.routes[('POST', '/h3c/timeline/regeneration')] = (
+            200,
+            dict(ok=True, needs_rebuild=True, receipt=receipt),
+        )
+        sel = VideoSelection(kind='boxes', ids=['a'], unfreeze_ending=True).wire_native()
+        self.assertEqual(sel, {'kind': 'boxes', 'ids': ['a'], 'unfreeze_ending': True})
+        planned = self.jobs.prepare(self.target, self.revision, sel)
+        self.assertEqual(planned['plan']['unit'], {'kind': 'box', 'id': 'a', 'index': 1})
+        self.assertFalse(planned['plan']['blocked'])
+        self.assertIsNone(planned['plan']['preflight'])
+        res = self.jobs.submit_video(self.target, self.revision, sel, planned['plan_sha256'], 'unfreeze-box-a')
+        self.assertEqual(res['state'], 'accepted')
+        submitted_tl = json.loads(self.submitted['prompt']['2']['inputs']['timeline'])
+        self.assertEqual(submitted_tl['render_box'], 1)
+        self.assertTrue(submitted_tl['unfreeze_ending'])
+        self.assertNotIn('unfreeze_ending', self.line)
+        self.assertFalse(any(r['path'] == '/h3c/timeline/regeneration' for r in self.host.requests))
+
+        conflict_sel = VideoSelection(kind='boxes', ids=['a'], unfreeze_ending=True, rebuild_continuity=receipt).wire_native()
+        with self.assertRaises(StudioError) as ctx:
+            self.jobs.prepare(self.target, self.revision, conflict_sel)
+        self.assertEqual(ctx.exception.code, 'invalid_arguments')
+
+    def test_managed_selection_rejects_unfreeze_ending_and_accepts_include_outdated(self):
+        self.assertEqual(VideoSelection(kind='all', include_outdated=True).wire_managed(), {'kind': 'all'})
+        with self.assertRaises(StudioError) as ctx:
+            VideoSelection(kind='boxes', ids=['a'], unfreeze_ending=True).wire_managed()
+        self.assertEqual(ctx.exception.code, 'unsupported_target_operation')
+
+    def test_all_selection_with_include_outdated_skips_legacy_replace_bridges(self):
+        sel = {'kind': 'all', 'include_outdated': True}
+        replace_step = dict(kind='bridge', id='b', number=2, mode='replace', role='unrendered', defer_full_video=True)
+        flf2va_step = dict(kind='bridge', id='c', number=3, mode='flf2va', role='unrendered', defer_full_video=False)
+
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = (
+            200,
+            dict(
+                ok=True,
+                outdated_items=[],
+                steps=[replace_step, flf2va_step],
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            ),
+        )
+        planned = self.jobs.prepare(self.target, self.revision, sel)
+        self.assertEqual(planned['plan']['unit'], {'kind': 'bridge', 'id': 'c'})
+        self.assertEqual(planned['plan']['batch_plan']['steps'], [flf2va_step])
+        self.assertEqual(planned['plan']['batch_plan']['total_steps'], 1)
+
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = (
+            200,
+            dict(
+                ok=True,
+                outdated_items=[],
+                steps=[replace_step],
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            ),
+        )
+        planned_empty = self.jobs.prepare(self.target, self.revision, sel)
+        self.assertIsNone(planned_empty['plan']['unit'])
+        self.assertEqual(planned_empty['plan']['batch_plan']['steps'], [])
+        self.assertEqual(planned_empty['plan']['batch_plan']['total_steps'], 0)

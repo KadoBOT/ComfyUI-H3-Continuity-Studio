@@ -1722,7 +1722,12 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/api/v1/projects/{project_id}/plan', 'POST /h3c/timeline/prepare', 'POST /h3c/timeline/regeneration'),
+        routes=(
+            'POST /h3c/api/v1/projects/{project_id}/plan',
+            'POST /h3c/timeline/prepare',
+            'POST /h3c/timeline/regeneration',
+            'POST /h3c/timeline/batch-plan',
+        ),
     )
     def h3_plan_video(
         self,
@@ -1730,7 +1735,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         selection: VideoSelection = Field(default_factory=VideoSelection),
     ) -> dict[str, Any]:
-        """Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten."""
+        """Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten, include_outdated (native kind="all"), and unfreeze_ending (native kind="boxes")."""
         if target.kind == 'native':
             return self.native_jobs.prepare(target, expected_revision, selection.wire_native())
         if selection.kind in ('layers', 'patches', 'flatten'):
@@ -1759,7 +1764,7 @@ class TimelineTools(ToolGroup):
         selection: VideoSelection = Field(default_factory=VideoSelection),
         takes_count: int = Field(1, ge=1, le=10),
     ) -> dict[str, Any]:
-        """Submit approved video render work under a permanent request_key. Supports layers, patches, flatten, rebuild_continuity, defer_full_video, and takes_count."""
+        """Submit approved video render work under a permanent request_key. Supports layers, patches, flatten, rebuild_continuity, defer_full_video, include_outdated (native kind="all"), unfreeze_ending (native kind="boxes"), and takes_count."""
         if target.kind == 'native':
             return self.native_jobs.submit_video(
                 target, expected_revision, selection.wire_native(), plan_sha256, request_key, takes_count=takes_count,

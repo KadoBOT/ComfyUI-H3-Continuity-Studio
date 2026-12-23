@@ -144,6 +144,7 @@ STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
+BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
@@ -435,6 +436,14 @@ async def timeline_regeneration(request):
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: regeneration requires a JSON object"}, status=400)
     return web.json_response(await _run_cancellable(_SEQUENCE_EXECUTOR, regeneration.request, body))
+
+
+async def timeline_batch_plan(request):
+    from . import batch_plan
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "H3 Timeline: batch plan requires a JSON object"}, status=400)
+    return web.json_response(await _run_cancellable(_SEQUENCE_EXECUTOR, batch_plan.request, body))
 
 
 async def timeline_flatten(request):
@@ -1632,6 +1641,7 @@ def register():
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
+    routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)

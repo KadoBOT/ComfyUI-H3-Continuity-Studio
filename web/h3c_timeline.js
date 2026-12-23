@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=c8ecf583320b';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=8612d71fe9c9';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=8d6dcbc923c0';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=a621161a7cb9';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -11,21 +11,21 @@ import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=25ef78ed5517';
-import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=c78f8f5d9087';
-import { studio } from './h3c_studio.mjs?v=a74f443253e6';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=96a665c7f19b';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=7e4309265c4f';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=bc57c5adc7c8';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=38cc798de5d6';
-import { pictureRefs } from './h3c_pictures.mjs?v=acd50b9da7ae';
-import { voiceRefs } from './h3c_voices.mjs?v=d48a25518c88';
+import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
+import { studio } from './h3c_studio.mjs?v=04e1ce93ef70';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c7d058a129c0';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=a0ea4a002a88';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=79d38e5ef331';
+import { pictureRefs } from './h3c_pictures.mjs?v=05439693a772';
+import { voiceRefs } from './h3c_voices.mjs?v=6a64c3a1eb64';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=1ad979024465';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=495ba6597816';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=001385a4bad4';
-import { TakesClient } from './h3c_takes.mjs?v=fc14a8489754';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=a360ccf870b9';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=33947490c264';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=116a2fce07e2';
+import { TakesClient } from './h3c_takes.mjs?v=decab91f0065';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=fb76ed21f9c4';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0cdba37a91bf';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -344,6 +344,9 @@ export class TimelineHost {
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
+      isManaged: () => Boolean(this.project),
+      batchPreflight: () => this.batchPreflight(),
+      queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
       preflight: (box, count, rebuild) => this.prepareRegeneration(box, count, rebuild),
       draftBridge: (payload) => this.draftBridge(payload),
@@ -1948,6 +1951,8 @@ export class TimelineHost {
       progress: this.progress(),
       allLabel: editor.renderButton.textContent,
       canRender: !editor.renderButton.disabled,
+      canRenderNext: !editor.renderNextButton.disabled,
+      canRenderAll: !editor.renderButton.disabled,
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
@@ -2741,6 +2746,30 @@ export class TimelineHost {
     }
   }
 
+  async batchPreflight() {
+    if (this.project) await this.project.save();
+    else await this.saved.flush({ifDirty: true});
+    const body = this.project
+      ? {
+          name: this.project.project.sequence,
+          timeline: stringifyJSON(this.project.project.inspection.timeline),
+          settings: this.project.project.inspection.settings,
+        }
+      : this.requestBody();
+    const snapshot = stringifyJSON([this.requestBody(), this.project?.project?.revision]);
+    if (Object.values(body.settings).some((value) => value == null)) {
+      const graphSnapshot = await app.graphToPrompt();
+      body.workflow = graphSnapshot.output;
+      body.timeline_node = captureTimelineId(graphSnapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+    }
+    const plan = await this.stillRequest('/h3c/timeline/batch-plan', body);
+    return {
+      plan,
+      snapshot,
+      isUnchanged: () => stringifyJSON([this.requestBody(), this.project?.project?.revision]) === snapshot,
+    };
+  }
+
   // `layer` / `patch` render one of a clip's other videos or patches; `options` carries `{ flatten, seedOverride, deferFullVideo }`.
   async queue(count, box, bridge, receipt, layer = null, patch = null, options = {}) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
@@ -2794,8 +2823,94 @@ export class TimelineHost {
     } finally { this.submitting = false; this.showProgress(); }
   }
 
+  // Runs an explicit ordered batch sequentially (ahead = 1) with lazy per-step trim/seed preparation and rollback.
+  async queueSteps(steps) {
+    if (this.editor?.promptDraftsReady?.() === false) throw new Error('Finish or discard the unsaved prompt fields before generating.');
+    if (this.feed) throw new Error('A Render is still queueing runs. Press Stop first, or wait for it to finish.');
+    if (!Array.isArray(steps) || !steps.length) return;
+    if (this.project) throw new Error('Managed jobs use queue() directly.');
+    this.submitting = true;
+    this.requested = null;
+    this.requestedBridge = null;
+    this.feedMessage = null;
+    try {
+      const definitions = await (await api.fetchApi('/object_info')).json();
+      const postStep = async (stepIndex) => {
+        const step = steps[stepIndex];
+        if (!step) throw Object.assign(new Error(`Batch step ${stepIndex + 1} is missing.`), {status: 400});
+        const prepared = prepareBatchStep({
+          state: this.editor.state,
+          step,
+          context: this.editor.host.context?.() ?? 39,
+          undoStep: () => this.editor.host.undoStep?.(),
+          commit: () => this.editor.commit(),
+        });
+        this.requested = prepared.displayBox ?? prepared.boxNum ?? null;
+        this.requestedBridge = prepared.bridgeId ?? null;
+        this.showProgress();
+        try {
+          if (prepared.changed) await this.saved.flush({ifDirty: true});
+          return await this.postRun(
+            definitions,
+            prepared.boxNum,
+            prepared.bridgeId,
+            prepared.label,
+            null,
+            prepared.layerId,
+            {
+              unfreezeEnding: step.kind === 'box' && Boolean(step.unfreeze_ending),
+              deferFullVideo: stepIndex < steps.length - 1,
+            },
+          );
+        } catch (error) {
+          prepared.restore();
+          if (prepared.changed) await this.saved.flush({ifDirty: true}).catch(() => {});
+          throw error;
+        }
+      };
+      if (steps.length === 1) {
+        await postStep(0);
+        return;
+      }
+      this.feed = new QueueFeed({
+        total: steps.length,
+        ahead: 1,
+        post: postStep,
+        cancel: (ids) => api.fetchApi('/queue', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({delete: ids}),
+        }),
+        lookup: (id) => this.runState(id),
+        listen: (type, handler) => {
+          const listener = (event) => handler(event.detail);
+          api.addEventListener(type, listener);
+          return () => api.removeEventListener(type, listener);
+        },
+        onChange: () => this.showProgress(),
+        onEnd: (outcome) => {
+          this.feed = null;
+          this.requested = null;
+          this.requestedBridge = null;
+          this.feedMessage = feedNote(outcome);
+          if (!this.removed) this.editor.renderHead();
+          this.showProgress();
+        },
+      });
+      await this.feed.start();
+    } catch (error) {
+      this.requested = null;
+      this.requestedBridge = null;
+      this.feed = null;
+      throw error;
+    } finally {
+      this.submitting = false;
+      this.showProgress();
+    }
+  }
+
   // Posts one run of the Timeline's video outputs to ComfyUI and returns its prompt id.
-  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, seedOverride = null, deferFullVideo = false } = {}) {
+  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, seedOverride = null, deferFullVideo = false, unfreezeEnding = false } = {}) {
     if(receipt?.editor) await this.saved.flush();
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
@@ -2804,7 +2919,7 @@ export class TimelineHost {
     }
     const outputs=videoOutputs(snapshot,id,definitions),prompt=isolateVideoPrompt(snapshot,id,outputs);
     const target=prompt.output[id];
-    const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,seedOverride,deferFullVideo});
+    const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,seedOverride,deferFullVideo,unfreezeEnding});
     if(Object.keys(request).length) {
       if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline boxes must be editable here to render ${one}.`);
       target.inputs.timeline=stringifyJSON({...parseJSON(target.inputs.timeline),...request});
