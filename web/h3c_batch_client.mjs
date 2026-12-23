@@ -115,10 +115,37 @@ export function normalizeBatchEvent(detail) {
   };
 }
 
+async function assertOk(response, label) {
+  if (!response || response.ok !== false) return;
+  let message = '';
+  if (typeof response.text === 'function') {
+    const raw = await response.text();
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        message = parsed?.error || raw;
+      } catch {
+        message = raw;
+      }
+    }
+  } else if (typeof response.json === 'function') {
+    try {
+      const parsed = await response.json();
+      message = parsed?.error || '';
+    } catch {
+      message = '';
+    }
+  }
+  const error = new Error(message || `${label} failed (HTTP ${response.status})`);
+  error.status = response.status;
+  throw error;
+}
+
 // Scoped cancellation for one workflow/sequence. Never calls global queue clear or untargeted interrupt.
-export async function stopScopedRuns({batch = null, ownPromptIds = [], fetchImpl} = {}) {
+// Pass directOnly: true to stop only direct/non-batch prompts while leaving a paused server batch intact.
+export async function stopScopedRuns({batch = null, ownPromptIds = [], fetchImpl, directOnly = false} = {}) {
   const doFetch = typeof fetchImpl === 'function' ? fetchImpl : (...args) => globalThis.fetch(...args);
-  if (isBatchBlocking(batch) && typeof batch.id === 'string' && batch.id.trim()) {
+  if (!directOnly && isBatchBlocking(batch) && typeof batch.id === 'string' && batch.id.trim()) {
     const cancelled = await cancelBatch(doFetch, batch.id);
     return {mode: 'batch', batch: cancelled, promptIds: []};
   }
@@ -127,17 +154,19 @@ export async function stopScopedRuns({batch = null, ownPromptIds = [], fetchImpl
     return {mode: 'idle', batch: null, promptIds: []};
   }
   // Delete queued items first so no next own prompt starts between delete and interrupt.
-  await doFetch('/queue', {
+  const queueRes = await doFetch('/queue', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({delete: ids}),
   });
+  await assertOk(queueRes, 'Queue delete');
   for (const id of ids) {
-    await doFetch('/interrupt', {
+    const interruptRes = await doFetch('/interrupt', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({prompt_id: id}),
     });
+    await assertOk(interruptRes, 'Interrupt');
   }
   return {mode: 'direct', batch: null, promptIds: ids};
 }

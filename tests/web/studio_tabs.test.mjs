@@ -313,7 +313,27 @@ test('Studio activity bar renders Pause / Resume / Cancel batch controls, restar
   assert.equal(studio.pauseButton.hidden, true);
   assert.equal(studio.stopButton.hidden, true);
 
-  // 3) Unrelated workflow running (scoped watch idle, batchState null) -> idle UI, no Stop, no preview.
+  // 3) Paused batch + active direct single-clip run -> Stop (directOnly: true), Resume, and Cancel batch (directOnly: false) all visible.
+  const stopCalls = [];
+  realStudio.host = {
+    batchState: () => currentBatch,
+    stop: async (opts) => { stopCalls.push(opts); },
+  };
+  currentBatch = {id: 'b1', state: 'paused', pause_requested: false, pause_reason: 'user_paused'};
+  currentProgress = 'Rendering box 2 · step 1 of 4 · Batch paused (1/5 done). Resume or cancel.';
+  currentWatch = {...idleWatch(), running: true, promptId: 'direct-2', step: 1, total: 4};
+  studio.refresh();
+  assert.equal(studio.stopButton.hidden, false);
+  assert.match(studio.stopButton.title, /without cancelling the paused batch/i);
+  assert.equal(studio.resumeButton.hidden, false);
+  assert.equal(studio.cancelBatchButton.hidden, false);
+  assert.equal(studio.pauseButton.hidden, true);
+  const fireClick = (btn) => btn.dispatchEvent({type: 'click', target: btn, bubbles: true, preventDefault() {}, stopPropagation() {}});
+  fireClick(realStudio.stopButton);
+  fireClick(realStudio.cancelBatchButton);
+  assert.deepEqual(stopCalls, [{directOnly: true}, {directOnly: false}]);
+
+  // 4) Unrelated workflow running (scoped watch idle, batchState null) -> idle UI, no Stop, no preview.
   currentBatch = null;
   currentProgress = '';
   currentWatch = idleWatch();

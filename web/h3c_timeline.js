@@ -23,10 +23,10 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=1507f277873f';
+} from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=93c622028ec6';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=561d8954da85';
+import { studio } from './h3c_studio.mjs?v=f38b00469f9b';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c65ea0abdbf2';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7066f5bdbe72';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=79d38e5ef331';
@@ -234,7 +234,8 @@ export class TimelineHost {
     this.request = 0;
     this.statusRetries = 0;
     this.serverBatch = null;
-    this.ownPromptIds = new Set();
+    this.directPromptIds = new Set();
+    this.sequencePromptIds = new Set();
     this.lastEndedPromptId = null;
     this._batchDismissedAt = 0;
     this._batchSyncToken = 0;
@@ -465,7 +466,7 @@ export class TimelineHost {
       renderAll: () => editor.queue(),
       pauseBatch: () => this.pauseBatch().catch(() => {}),
       resumeBatch: () => this.resumeBatch().catch(() => {}),
-      stopBatch: () => this.stop().catch(() => {}),
+      stopBatch: (opts) => this.stop(opts).catch(() => {}),
     });
     this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
@@ -607,9 +608,18 @@ export class TimelineHost {
   }
 
   ownedPromptIds() {
-    const ids = new Set(this.ownPromptIds);
+    const ids = new Set(this.directPromptIds);
+    for (const id of this.sequencePromptIds ?? []) ids.add(id);
     if (this.serverBatch?.current_prompt_id) ids.add(this.serverBatch.current_prompt_id);
     if (this.lastEndedPromptId) ids.add(this.lastEndedPromptId);
+    return ids;
+  }
+
+  directOnlyPromptIds() {
+    const batchPid = this.serverBatch?.current_prompt_id ?? null;
+    const ids = new Set(this.directPromptIds);
+    for (const id of this.sequencePromptIds ?? []) ids.add(id);
+    if (batchPid) ids.delete(batchPid);
     return ids;
   }
 
@@ -622,7 +632,8 @@ export class TimelineHost {
   }
 
   _resetBatchState() {
-    this.ownPromptIds?.clear?.();
+    this.directPromptIds?.clear?.();
+    this.sequencePromptIds?.clear?.();
     this.lastEndedPromptId = null;
     this.serverBatch = null;
     this._batchDismissedAt = 0;
@@ -665,9 +676,13 @@ export class TimelineHost {
       const data = await listBatches(this._batchFetch(), {sequence: seq, includeFinished: true});
       if (this.removed || token !== this._batchSyncToken || this.sequenceName() !== seq) return null;
       if (Array.isArray(data?.sequence_prompts)) {
+        const nextSequenceIds = new Set();
         for (const id of data.sequence_prompts) {
-          if (typeof id === 'string' && id) this.ownPromptIds.add(id);
+          if (typeof id === 'string' && id) nextSequenceIds.add(id);
         }
+        this.sequencePromptIds = nextSequenceIds;
+      } else {
+        this.sequencePromptIds.clear();
       }
       const batches = Array.isArray(data?.batches) ? data.batches : [];
       const active = (data?.active_batch_id ? batches.find((b) => b.id === data.active_batch_id) : null)
@@ -692,11 +707,13 @@ export class TimelineHost {
     if (!isBatchActive(batch) || !batch?.id) return null;
     try {
       const updated = await pauseServerBatch(this._batchFetch(), batch.id, {immediate});
+      this.feedMessage = null;
       this.serverBatch = updated;
       this._refreshBatchUi();
       return updated;
     } catch (error) {
-      this.editor?.setStatus?.({ok: false, error: `Could not pause batch: ${error?.message ?? error}`});
+      this.feedMessage = `Could not pause batch: ${error?.message ?? error}`;
+      this.showProgress();
       this.syncServerBatch().catch(() => {});
       throw error;
     }
@@ -708,11 +725,13 @@ export class TimelineHost {
     try {
       await this.saved?.flush?.({ifDirty: true});
       const updated = await resumeServerBatch(this._batchFetch(), batch.id);
+      this.feedMessage = null;
       this.serverBatch = updated;
       this._refreshBatchUi();
       return updated;
     } catch (error) {
-      this.editor?.setStatus?.({ok: false, error: `Could not resume batch: ${error?.message ?? error}`});
+      this.feedMessage = `Could not resume batch: ${error?.message ?? error}`;
+      this.showProgress();
       this.syncServerBatch().catch(() => {});
       throw error;
     }
@@ -1520,7 +1539,7 @@ export class TimelineHost {
     const busy = this.project?.busy || this.project?.project?.active_job || this.project?.project?.active_operation
       || Boolean(this.storyJob) || Boolean(this.checkJob) || Boolean(this.editor?.queuing)
       || Boolean(this.editor?.queueBatch) || Boolean(this.submitting) || Boolean(this.feed)
-      || (this.ownPromptIds?.size ?? 0) > 0
+      || (this.directPromptIds?.size ?? 0) > 0
       || Boolean(this.referenceClient?.busy) || Boolean(this.stillBatchClient?.busy)
       || Boolean(this.stillClient?.active?.size) || Boolean(this.stillClient?.recovering)
       || Boolean(this.editor?.frameImages?.generating)
@@ -2003,27 +2022,47 @@ export class TimelineHost {
     return this.runCheck(boxes, onProgress);
   }
 
-  // Scoped stop: cancels only this sequence's server batch or direct own prompt IDs.
-  async stop() {
+  // Scoped stop: cancels only this sequence's server batch or direct/non-batch prompt IDs.
+  // Pass {directOnly: true} to stop an active single-clip run without cancelling a paused server batch.
+  async stop({directOnly = false} = {}) {
     if (this.project) throw new Error('API jobs retain their queue receipts. Follow this job in the project status.');
-    this.feed?.stop();
+    if (!directOnly) this.feed?.stop();
     this.stillBatchClient?.stopAfterCurrent();
-    const result = await stopScopedRuns({
-      batch: this.serverBatch,
-      ownPromptIds: this.ownPromptIds,
-      fetchImpl: this._batchFetch(),
-    });
+    const cancellingBatch = !directOnly && isBatchBlocking(this.serverBatch);
+    const prevBatchPromptId = this.serverBatch?.current_prompt_id ?? null;
+    let result;
+    try {
+      result = await stopScopedRuns({
+        batch: directOnly ? null : this.serverBatch,
+        ownPromptIds: this.directOnlyPromptIds(),
+        fetchImpl: this._batchFetch(),
+        directOnly,
+      });
+    } catch (error) {
+      this.feedMessage = cancellingBatch
+        ? `Could not cancel batch: ${error?.message ?? error}`
+        : `Could not stop render: ${error?.message ?? error}`;
+      this.showProgress();
+      if (cancellingBatch) this.syncServerBatch().catch(() => {});
+      throw error;
+    }
+    this.feedMessage = null;
     if (result.mode === 'batch') {
-      if (result.batch) {
-        this.serverBatch = isBatchNotice(result.batch) ? result.batch : null;
-      } else {
-        this.serverBatch = null;
+      if (prevBatchPromptId) {
+        this.sequencePromptIds?.delete?.(prevBatchPromptId);
+        this.directPromptIds?.delete?.(prevBatchPromptId);
       }
+      if (result.batch?.current_prompt_id) {
+        this.sequencePromptIds?.delete?.(result.batch.current_prompt_id);
+        this.directPromptIds?.delete?.(result.batch.current_prompt_id);
+      }
+      this.serverBatch = (result.batch && isBatchNotice(result.batch)) ? result.batch : null;
       this._refreshBatchUi();
     } else if (result.mode === 'direct') {
       for (const id of result.promptIds) {
         if (watch.running && watch.promptId === id) continue;
-        this.ownPromptIds.delete(id);
+        this.directPromptIds?.delete?.(id);
+        this.sequencePromptIds?.delete?.(id);
       }
       this.showProgress();
     }
@@ -2104,10 +2143,22 @@ export class TimelineHost {
   // What Render shows beside the buttons: server batch status or prompt-scoped ComfyUI progress.
   progress() {
     const scopedWatch = this.watch();
+    const note = this.feedMessage;
+    if (scopedWatch.turn) {
+      return progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id),
+        {held: this.feed?.held ?? 0, note});
+    }
     const batchText = batchProgressText(this.serverBatch, scopedWatch);
-    if (batchText && !scopedWatch.turn) return batchText;
+    if (batchText) {
+      if (isBatchPaused(this.serverBatch) && scopedWatch.running) {
+        const directText = progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id),
+          {held: this.feed?.held ?? 0, note});
+        return `${directText} · ${batchText}`;
+      }
+      return note ? `${batchText} · ${note}` : batchText;
+    }
     return progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id),
-      {held: this.feed?.held ?? 0, note: this.feedMessage});
+      {held: this.feed?.held ?? 0, note});
   }
 
   showProgress() {
@@ -2118,6 +2169,7 @@ export class TimelineHost {
     syncImageOutputs(this.node, this.editor?.state, this.editor ? this.widget.value : undefined);
     if (!this.face) return;
     const editor = this.editor;
+    const scopedWatch = this.watch();
     this.face.update({
       summary: editor.summaryEl.textContent,
       progress: this.progress(),
@@ -2126,6 +2178,8 @@ export class TimelineHost {
       canRenderNext: !editor.renderNextButton.disabled,
       canRenderAll: !editor.renderButton.disabled,
       batchState: this.serverBatch,
+      directRunning: Boolean(scopedWatch.running && !scopedWatch.turn),
+      warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch),
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
@@ -3154,7 +3208,7 @@ export class TimelineHost {
     if(queued.error) throw Object.assign(new Error(queued.error.message??String(queued.error)), {status: 400});
     const assignedId = queued.prompt_id ?? promptId;
     this.lastEndedPromptId = null;
-    this.ownPromptIds.add(assignedId);
+    this.directPromptIds.add(assignedId);
     return assignedId;
   }
 
@@ -3607,8 +3661,9 @@ app.registerExtension({
         for (const host of mounted) {
           try {
             if (RUN_ENDS.has(type)) {
-              if (endedPromptId && host.ownPromptIds.has(endedPromptId)) {
-                host.ownPromptIds.delete(endedPromptId);
+              if (endedPromptId && (host.directPromptIds?.has?.(endedPromptId) || host.sequencePromptIds?.has?.(endedPromptId))) {
+                host.directPromptIds?.delete?.(endedPromptId);
+                host.sequencePromptIds?.delete?.(endedPromptId);
                 host.lastEndedPromptId = endedPromptId;
               }
               host.requested = host.requestedBridge = null;
@@ -3636,6 +3691,10 @@ app.registerExtension({
           if (isBatchBlocking(normalized) || isBatchNotice(normalized)) {
             host.serverBatch = normalized;
           } else if (!prev || prev.id === normalized.id) {
+            if (prev?.current_prompt_id) {
+              host.sequencePromptIds?.delete?.(prev.current_prompt_id);
+              host.directPromptIds?.delete?.(prev.current_prompt_id);
+            }
             host.serverBatch = null;
           }
           if (normalized.step_completed || (wasBlocking && isTerminal)) {

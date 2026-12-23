@@ -434,4 +434,41 @@ test('stopScopedRuns cancels blocking server batch or deletes/interrupts only ow
   });
   assert.equal(idleRes.mode, 'idle');
   assert.equal(idleCount, 0);
+
+  // 5) directOnly: true leaves a paused server batch untouched and stops only own direct prompt IDs.
+  const directOnlyCalls = [];
+  const directOnlyRes = await stopScopedRuns({
+    batch: {id: 'batch-paused', state: 'paused'},
+    ownPromptIds: new Set(['p-single']),
+    directOnly: true,
+    fetchImpl: async (url, init = {}) => {
+      directOnlyCalls.push({url, method: init.method, body: JSON.parse(init.body)});
+      return {ok: true, status: 200, text: async () => '{"ok":true}'};
+    },
+  });
+  assert.equal(directOnlyRes.mode, 'direct');
+  assert.deepEqual(directOnlyCalls, [
+    {url: '/queue', method: 'POST', body: {delete: ['p-single']}},
+    {url: '/interrupt', method: 'POST', body: {prompt_id: 'p-single'}},
+  ]);
+
+  // 6) Non-2xx /queue or /interrupt rejects with status + message instead of silently succeeding.
+  await assert.rejects(
+    stopScopedRuns({
+      batch: null,
+      ownPromptIds: new Set(['p-fail-q']),
+      fetchImpl: async () => ({ok: false, status: 500, text: async () => 'queue down'}),
+    }),
+    (err) => err.status === 500 && /queue down/.test(err.message),
+  );
+  await assert.rejects(
+    stopScopedRuns({
+      batch: null,
+      ownPromptIds: new Set(['p-fail-i']),
+      fetchImpl: async (url) => (url === '/queue'
+        ? {ok: true, status: 200, text: async () => '{"ok":true}'}
+        : {ok: false, status: 503, text: async () => JSON.stringify({error: 'busy'})}),
+    }),
+    (err) => err.status === 503 && /busy/.test(err.message),
+  );
 });

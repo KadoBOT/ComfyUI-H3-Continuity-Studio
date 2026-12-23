@@ -1,7 +1,7 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
 import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {isBatchActive, isBatchNotice, isBatchPaused} from './h3c_batch_client.mjs?v=1507f277873f';
+import {isBatchActive, isBatchNotice, isBatchPaused} from './h3c_batch_client.mjs?v=7e79d74f39f5';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
 const CSS = `
@@ -68,15 +68,19 @@ export class TimelineFace {
     this.pauseButton.hidden = true;
     this.resumeButton = button('Resume', 'Resume the paused server batch', () => this._onResume?.(), 'h3ct-primary');
     this.resumeButton.hidden = true;
-    this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows', () => this._onStop?.());
+    this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows', () => this._onStop?.({directOnly: false}));
+    this.cancelBatchButton.hidden = true;
+    this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
+      () => this._onStop?.({directOnly: Boolean(this._stopDirectOnly)}));
     this.stopButton.hidden = true;
+    this._stopDirectOnly = false;
     const actions = el('div', 'h3ct-face-actions');
     actions.append(button('Open Studio', 'Edit this Timeline in a full-window Studio', open));
     if (typeof openStory === 'function') {
       this.storyButton = button('Story', 'Open Studio directly on the AI Story workspace', openStory);
       actions.append(this.storyButton);
     }
-    actions.append(this.nextButton, this.allButton, this.generateButton, this.pauseButton, this.resumeButton, this.stopButton);
+    actions.append(this.nextButton, this.allButton, this.generateButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.stopButton);
     this.root.append(this.summaryEl, this.progressEl, actions);
     this.editor = editor;
   }
@@ -136,7 +140,7 @@ export class TimelineFace {
     widgets.h3c_clip_refmods.value = !!box.flf_refmods;
   }
 
-  update({summary, progress, allLabel, canRender, canRenderNext, canRenderAll, batchState = null, pauseBatch, resumeBatch, stopBatch}) {
+  update({summary, progress, allLabel, canRender, canRenderNext, canRenderAll, batchState = null, directRunning = false, warn = false, pauseBatch, resumeBatch, stopBatch}) {
     if (pauseBatch !== undefined) this._onPause = pauseBatch;
     if (resumeBatch !== undefined) this._onResume = resumeBatch;
     if (stopBatch !== undefined) this._onStop = stopBatch;
@@ -146,7 +150,7 @@ export class TimelineFace {
     this.progressEl.classList.remove('h3ct-face-error');
     const active = isBatchActive(batchState);
     const paused = isBatchPaused(batchState);
-    this.progressEl.classList.toggle('h3ct-face-warn', !this.seedError && isBatchNotice(batchState));
+    this.progressEl.classList.toggle('h3ct-face-warn', !this.seedError && (Boolean(warn) || isBatchNotice(batchState)));
     setText(this.progressEl, this.seedError || progress);
     this.progressEl.title = this.seedError || progress || '';
     setText(this.allButton, allLabel);
@@ -160,7 +164,12 @@ export class TimelineFace {
       ? 'Waiting for the current clip to finish before pausing'
       : 'Pause after the current clip finishes';
     this.resumeButton.hidden = !paused;
-    this.stopButton.hidden = !(active || paused);
+    this.cancelBatchButton.hidden = !paused;
+    this._stopDirectOnly = Boolean(paused && directRunning);
+    this.stopButton.hidden = !(active || directRunning);
+    this.stopButton.title = this._stopDirectOnly
+      ? 'Stop the active single-clip render without cancelling the paused batch'
+      : 'Stop this workflow’s active render or batch without affecting other workflows';
   }
 
   showError(message) {
@@ -177,6 +186,7 @@ export class TimelineFace {
     this.generateButton.disabled = true;
     this.pauseButton.hidden = true;
     this.resumeButton.hidden = true;
+    this.cancelBatchButton.hidden = true;
     this.stopButton.hidden = true;
   }
 }
