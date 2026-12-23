@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import hashlib
 import json
 import logging
 import math
 import os
 import secrets
+import sys
 import time
 import uuid
 from typing import Any, Callable
 
-from . import nodes as continuity
-from . import project_store, store, studio_db, timeline as rules
+from . import batch_plan, nodes as continuity
+from . import project_store, store, story_vram, studio_db, timeline as rules
 
 logger = logging.getLogger(__name__)
 
@@ -1073,3 +1076,1572 @@ def merge_step_mutation_to_project(project_id: str, sequence: str, mutation: dic
         sequence,
     )
     return False
+
+
+# ---------------------------------------------------------------------------
+# Per-sequence prompt discovery, scoped cancellation, & StudioBatchRunner
+# ---------------------------------------------------------------------------
+
+_SEQUENCE_NODES = ("H3C_Timeline", "H3C_Sequence")
+_PRIMITIVE_STRING_NODES = ("PrimitiveString", "PrimitiveStringMultiline")
+_TRANSIENT_REQUEST_KEYS = (
+    "render_box",
+    "render_layer",
+    "render_bridge",
+    "render_patch",
+    "render_flatten",
+    "unfreeze_ending",
+    "defer_full_video",
+    "rebuild_continuity",
+    "flatten_box",
+)
+_MISSING_STRIKE_LIMIT = 2
+_SETTING_KEYS = (
+    "width",
+    "height",
+    "context_frames",
+    "carry_audio",
+    "ref_image_size",
+    "audio_context_frames",
+    "pin_target_audio",
+)
+
+
+def _resolve_node_sequence_name(node: dict[str, Any], graph: dict[str, Any]) -> str | None:
+    name = (node.get("inputs") or {}).get("name")
+    if isinstance(name, list):
+        if len(name) != 2 or type(name[1]) is not int or name[1] != 0:
+            return None
+        source = graph.get(str(name[0]))
+        if not isinstance(source, dict) or source.get("class_type") not in _PRIMITIVE_STRING_NODES:
+            return None
+        name = (source.get("inputs") or {}).get("value")
+    return name if isinstance(name, str) and name.strip() else None
+
+
+def _get_queue_snapshot(queue) -> tuple[list[Any], list[Any]]:
+    lock = getattr(queue, "mutex", None)
+    if lock is not None:
+        with lock:
+            return queue.get_current_queue_volatile()
+    return queue.get_current_queue_volatile()
+
+
+def _inspect_prompt_unlocked(queue, prompt_id: str) -> tuple[str, dict[str, Any] | None]:
+    running, pending = queue.get_current_queue_volatile()
+    if any(isinstance(row, (list, tuple)) and len(row) > 1 and row[1] == prompt_id for row in running):
+        return "running", None
+    if any(isinstance(row, (list, tuple)) and len(row) > 1 and row[1] == prompt_id for row in pending):
+        return "pending", None
+    history = queue.get_history(prompt_id=prompt_id)
+    if isinstance(history, dict) and prompt_id in history:
+        return "history", history[prompt_id]
+    return "missing", None
+
+
+def active_sequence_prompts(instance, sequence: str, *, exclude_ids=()) -> list[str]:
+    """Return prompt_ids running or queued that target `sequence`, excluding `exclude_ids`."""
+    if instance is None or not isinstance(sequence, str) or not sequence.strip():
+        return []
+    queue = getattr(instance, "prompt_queue", None)
+    if queue is None:
+        return []
+    seq_root = continuity.sequences_root()
+    try:
+        target_dir = os.path.normcase(os.path.normpath(store.sequence_dir(seq_root, sequence)))
+    except ValueError:
+        return []
+
+    excluded = {pid for pid in (exclude_ids or ()) if isinstance(pid, str) and pid}
+    running, pending = _get_queue_snapshot(queue)
+    found: list[str] = []
+    seen: set[str] = set()
+    for row in [*running, *pending]:
+        if not isinstance(row, (list, tuple)) or len(row) <= 2:
+            continue
+        prompt_id, graph = row[1], row[2]
+        if not isinstance(prompt_id, str) or not prompt_id or prompt_id in excluded or prompt_id in seen:
+            continue
+        if not isinstance(graph, dict):
+            continue
+        for node in graph.values():
+            if not isinstance(node, dict) or node.get("class_type") not in _SEQUENCE_NODES:
+                continue
+            name = _resolve_node_sequence_name(node, graph)
+            if name is None:
+                continue
+            try:
+                node_dir = os.path.normcase(os.path.normpath(store.sequence_dir(seq_root, name)))
+            except ValueError:
+                continue
+            if node_dir == target_dir:
+                found.append(prompt_id)
+                seen.add(prompt_id)
+                break
+    return found
+
+
+def cancel_prompt(instance, prompt_id: str) -> bool:
+    """Remove `prompt_id` from pending queue and interrupt it ONLY if it is the running prompt."""
+    if instance is None or not isinstance(prompt_id, str) or not prompt_id:
+        return False
+    queue = getattr(instance, "prompt_queue", None)
+    if queue is None:
+        return False
+    removed = bool(
+        queue.delete_queue_item(
+            lambda row: isinstance(row, (list, tuple)) and len(row) > 1 and row[1] == prompt_id
+        )
+    )
+    interrupted = False
+    if hasattr(queue, "interrupt_if_running"):
+        interrupted = bool(queue.interrupt_if_running(prompt_id))
+    else:
+        def _interrupt_if_sole_owner() -> bool:
+            running, _ = queue.get_current_queue_volatile()
+            if (
+                len(running) == 1
+                and isinstance(running[0], (list, tuple))
+                and len(running[0]) > 1
+                and running[0][1] == prompt_id
+            ):
+                try:
+                    import nodes as comfy_nodes
+
+                    interrupt_fn = getattr(comfy_nodes, "interrupt_processing", None)
+                    if callable(interrupt_fn):
+                        interrupt_fn()
+                        return True
+                except ImportError:
+                    return False
+            return False
+
+        lock = getattr(queue, "mutex", None)
+        if lock is not None:
+            with lock:
+                interrupted = _interrupt_if_sole_owner()
+        else:
+            interrupted = _interrupt_if_sole_owner()
+    return removed or interrupted
+
+
+def _canonical_request_digest(body: dict[str, Any]) -> str:
+    payload = {
+        "sequence": body.get("sequence"),
+        "project_id": body.get("project_id") or "",
+        "title": body.get("title") or "",
+        "mode": body.get("mode"),
+        "timeline_node": body.get("timeline_node"),
+        "context_frames": body.get("context_frames", 39),
+        "steps": body.get("steps"),
+        "prompt": body.get("prompt"),
+        "outputs": body.get("outputs"),
+        "workflow": body.get("workflow"),
+        "base_timeline": body.get("base_timeline"),
+    }
+    try:
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise BatchError("invalid_batch", f"Batch request payload is not valid JSON: {exc}", status=400) from exc
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _format_error_reason(reason: Any) -> str:
+    if isinstance(reason, dict):
+        message = str(reason.get("message") or "").strip()
+        details = str(reason.get("details") or "").strip()
+        if message and details:
+            return f"{message}: {details}"
+        return message or details
+    return str(reason or "").strip()
+
+
+def _extract_validation_error(error: Any, node_errors: Any, *, step_index: int) -> dict[str, Any]:
+    node_id = None
+    node_type = None
+    message = ""
+    if isinstance(node_errors, dict):
+        for nid, entry in node_errors.items():
+            if not isinstance(entry, dict):
+                continue
+            errors = entry.get("errors") or []
+            if not errors:
+                continue
+            node_id = str(nid)
+            raw_type = entry.get("class_type")
+            node_type = str(raw_type) if raw_type else None
+            message = _format_error_reason(errors[0])
+            break
+    if not message:
+        message = _format_error_reason(error) or "Prompt validation failed."
+    result: dict[str, Any] = {
+        "code": "validation_failed",
+        "message": message,
+        "step_index": step_index,
+    }
+    if node_id is not None:
+        result["node_id"] = node_id
+    if node_type is not None:
+        result["node_type"] = node_type
+    return result
+
+
+def _extract_execution_error(exec_error: Any, status_info: dict[str, Any], *, step_index: int) -> dict[str, Any]:
+    node_id = None
+    node_type = None
+    message = ""
+    if isinstance(exec_error, (list, tuple)) and len(exec_error) > 1 and isinstance(exec_error[1], dict):
+        info = exec_error[1]
+        if info.get("node_id") is not None:
+            node_id = str(info["node_id"])
+        if info.get("node_type"):
+            node_type = str(info["node_type"])
+        message = str(info.get("exception_message") or info.get("message") or "").strip()
+    if not message:
+        message = str(status_info.get("exception_message") or "Execution failed.").strip()
+    result: dict[str, Any] = {
+        "code": "execution_error",
+        "message": message,
+        "step_index": step_index,
+    }
+    if node_id is not None:
+        result["node_id"] = node_id
+    if node_type is not None:
+        result["node_type"] = node_type
+    return result
+
+
+def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(body, dict):
+        raise BatchError("invalid_batch", "Batch request must be a JSON object.", status=400)
+
+    raw_sequence = body.get("sequence")
+    if not isinstance(raw_sequence, str) or not raw_sequence.strip():
+        raise BatchError("invalid_batch", "Batch sequence is required.", status=400)
+    try:
+        sequence = store.validate_name(raw_sequence.strip())
+    except ValueError as exc:
+        raise BatchError("invalid_batch", str(exc), status=400) from exc
+
+    project_id = body.get("project_id")
+    if project_id is None:
+        project_id = ""
+    elif not isinstance(project_id, str):
+        raise BatchError("invalid_batch", "Batch project_id must be a string.", status=400)
+    project_id = project_id.strip()
+
+    title = body.get("title")
+    if title is None:
+        title = ""
+    elif not isinstance(title, str):
+        raise BatchError("invalid_batch", "Batch title must be a string.", status=400)
+
+    mode = body.get("mode")
+    if mode not in VALID_MODES:
+        raise BatchError("invalid_batch", f"Batch mode must be one of {sorted(VALID_MODES)}.", status=400)
+
+    timeline_node = body.get("timeline_node")
+    if not isinstance(timeline_node, str) or not timeline_node.strip():
+        raise BatchError("invalid_batch", "Batch timeline_node is required.", status=400)
+    timeline_node = timeline_node.strip()
+
+    context_frames = body.get("context_frames", 39)
+    if not _is_int(context_frames) or context_frames < 0:
+        raise BatchError("invalid_batch", "Batch context_frames must be a nonnegative integer.", status=400)
+
+    prompt = body.get("prompt")
+    if not isinstance(prompt, dict) or not prompt:
+        raise BatchError("invalid_batch", "Batch prompt must be a non-empty JSON object.", status=400)
+    target_node = prompt.get(timeline_node)
+    if not isinstance(target_node, dict) or target_node.get("class_type") != "H3C_Timeline":
+        raise BatchError(
+            "invalid_batch",
+            f"Prompt node {timeline_node!r} must be an H3C_Timeline node.",
+            status=400,
+        )
+    target_inputs = target_node.get("inputs")
+    if not isinstance(target_inputs, dict) or not isinstance(target_inputs.get("timeline"), str):
+        raise BatchError(
+            "invalid_batch",
+            f"Prompt node {timeline_node!r} must have a JSON string 'timeline' input.",
+            status=400,
+        )
+
+    outputs = body.get("outputs")
+    if not isinstance(outputs, list) or not outputs or not all(isinstance(o, str) and o.strip() for o in outputs):
+        raise BatchError("invalid_batch", "Batch outputs must be a non-empty list of node IDs.", status=400)
+    outputs = [o.strip() for o in outputs]
+
+    workflow = body.get("workflow")
+    if workflow is not None and not isinstance(workflow, dict):
+        raise BatchError("invalid_batch", "Batch workflow metadata must be a JSON object or null.", status=400)
+
+    raw_base = body.get("base_timeline")
+    if raw_base is None:
+        try:
+            base_timeline = json.loads(target_inputs["timeline"])
+        except (TypeError, ValueError) as exc:
+            raise BatchError("invalid_batch", "Prompt timeline input is not valid JSON.", status=400) from exc
+    elif isinstance(raw_base, str):
+        try:
+            base_timeline = json.loads(raw_base)
+        except (TypeError, ValueError) as exc:
+            raise BatchError("invalid_batch", "Batch base_timeline is not valid JSON.", status=400) from exc
+    elif isinstance(raw_base, dict):
+        base_timeline = copy.deepcopy(raw_base)
+    else:
+        raise BatchError("invalid_batch", "Batch base_timeline must be a JSON object or string.", status=400)
+    if not isinstance(base_timeline, dict) or not isinstance(base_timeline.get("boxes"), list):
+        raise BatchError("invalid_batch", "Batch base_timeline must contain a 'boxes' list.", status=400)
+
+    raw_steps = body.get("steps")
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise BatchError("invalid_batch", "Batch steps must be a non-empty list.", status=400)
+
+    last_idx = len(raw_steps) - 1
+    steps: list[dict[str, Any]] = []
+    for idx, raw in enumerate(raw_steps):
+        if not isinstance(raw, dict):
+            raise BatchError("invalid_batch", f"Batch step {idx + 1} must be a JSON object.", status=400)
+        if mode == "unrendered":
+            kind = raw.get("kind", "next")
+            if kind != "next":
+                raise BatchError(
+                    "invalid_batch",
+                    f"Unrendered batch step {idx + 1} must have kind 'next', got {kind!r}.",
+                    status=400,
+                )
+            steps.append(
+                {
+                    "index": idx,
+                    "kind": "next",
+                    "id": None,
+                    "number": None,
+                    "box_id": None,
+                    "box_number": None,
+                    "label": str(raw.get("label") or f"Run {idx + 1}"),
+                    "role": "unrendered",
+                    "reason": "",
+                    "unfreeze_ending": False,
+                    "defer_full_video": idx < last_idx,
+                    "state": "pending",
+                    "prompt_id": None,
+                    "error": None,
+                }
+            )
+            continue
+
+        kind = raw.get("kind")
+        if kind not in ("box", "layer", "bridge"):
+            raise BatchError(
+                "invalid_batch",
+                f"Batch step {idx + 1} has unsupported kind {kind!r}.",
+                status=400,
+            )
+        step_id = raw.get("id")
+        if not isinstance(step_id, str) or not step_id.strip():
+            raise BatchError("invalid_batch", f"Batch step {idx + 1} requires a non-empty 'id'.", status=400)
+        step_id = step_id.strip()
+        box_id = raw.get("box_id")
+        if kind == "layer":
+            if not isinstance(box_id, str) or not box_id.strip():
+                raise BatchError("invalid_batch", f"Layer batch step {idx + 1} requires 'box_id'.", status=400)
+            box_id = box_id.strip()
+        else:
+            box_id = box_id.strip() if isinstance(box_id, str) and box_id.strip() else None
+
+        number = raw.get("number")
+        box_number = raw.get("box_number")
+        if kind == "box":
+            default_label = f"Clip {number or step_id}"
+        elif kind == "layer":
+            default_label = f"Clip {box_number or box_id} · {step_id}"
+        else:
+            default_label = f"Bridge before Clip {number or step_id}"
+
+        steps.append(
+            {
+                "index": idx,
+                "kind": kind,
+                "id": step_id,
+                "number": number,
+                "box_id": box_id,
+                "box_number": box_number,
+                "label": str(raw.get("label") or default_label),
+                "role": str(raw.get("role") or ""),
+                "reason": str(raw.get("reason") or ""),
+                "unfreeze_ending": bool(raw.get("unfreeze_ending", False)) if kind == "box" else False,
+                "defer_full_video": bool(raw.get("defer_full_video", idx < last_idx)),
+                "state": "pending",
+                "prompt_id": None,
+                "error": None,
+            }
+        )
+
+    return {
+        "sequence": sequence,
+        "project_id": project_id,
+        "title": title,
+        "mode": mode,
+        "timeline_node": timeline_node,
+        "context_frames": context_frames,
+        "graph": {
+            "prompt": copy.deepcopy(prompt),
+            "outputs": outputs,
+            "workflow": copy.deepcopy(workflow) if workflow is not None else None,
+        },
+        "base_timeline": base_timeline,
+        "steps": steps,
+    }
+
+
+def _find_active_batch_for_sequence(sequence: str) -> dict[str, Any] | None:
+    with studio_db.connect() as db:
+        row = db.execute(
+            """
+            SELECT * FROM studio_batches
+            WHERE sequence = ? AND state IN ('queued', 'running', 'paused')
+            LIMIT 1
+            """,
+            (sequence,),
+        ).fetchone()
+    return public_summary(dict(row), include_steps=True) if row is not None else None
+
+
+def _get_running_batch() -> dict[str, Any] | None:
+    with studio_db.connect() as db:
+        row = db.execute(
+            "SELECT * FROM studio_batches WHERE state = 'running' ORDER BY created ASC LIMIT 1"
+        ).fetchone()
+    if row is None:
+        return None
+    data = dict(row)
+    summary = public_summary(data, include_steps=True)
+    summary["graph_json"] = data["graph_json"]
+    summary["base_timeline_json"] = data["base_timeline_json"]
+    return summary
+
+
+def _get_next_queued_batch() -> dict[str, Any] | None:
+    with studio_db.connect() as db:
+        row = db.execute(
+            "SELECT * FROM studio_batches WHERE state = 'queued' ORDER BY created ASC LIMIT 1"
+        ).fetchone()
+    if row is None:
+        return None
+    data = dict(row)
+    summary = public_summary(data, include_steps=True)
+    summary["graph_json"] = data["graph_json"]
+    summary["base_timeline_json"] = data["base_timeline_json"]
+    return summary
+
+
+def _list_unfinished_batches() -> list[dict[str, Any]]:
+    with studio_db.connect() as db:
+        rows = db.execute(
+            "SELECT * FROM studio_batches WHERE state IN ('queued', 'running') ORDER BY created ASC"
+        ).fetchall()
+    return [public_summary(dict(row), include_steps=True) for row in rows]
+
+
+class StudioBatchRunner:
+    """Server-owned FIFO coordinator for multi-step Studio batch renders."""
+
+    def __init__(self, instance, *, poll_interval: float = 1.0, validator=None) -> None:
+        self.instance = instance
+        self._poll_interval = float(poll_interval)
+        self._validator = validator
+        self._lock = asyncio.Lock()
+        self._wake = asyncio.Event()
+        self._task: asyncio.Task | None = None
+        self._closing = False
+        self._missing_strikes: dict[str, int] = {}
+
+    def _emit_updated(self, summary: dict[str, Any], *, step_completed: bool = False) -> None:
+        send = getattr(self.instance, "send_sync", None)
+        if not callable(send):
+            return
+        payload = {
+            "batch_id": summary["id"],
+            "sequence": summary["sequence"],
+            "project_id": summary["project_id"],
+            "state": summary["state"],
+            "mode": summary["mode"],
+            "current_index": summary["current_index"],
+            "completed_steps": summary["completed_steps"],
+            "total_steps": summary["total_steps"],
+            "current_prompt_id": summary["current_prompt_id"],
+            "current_label": summary["current_label"],
+            "pause_requested": summary["pause_requested"],
+            "pause_reason": summary["pause_reason"],
+            "step_completed": bool(step_completed),
+            "error": summary["error"],
+        }
+        try:
+            send("h3c-batch-updated", payload, None)
+        except TypeError:
+            send("h3c-batch-updated", payload)
+        except Exception:
+            logger.debug("studio_batches: failed to broadcast h3c-batch-updated", exc_info=True)
+
+    def _inspect_prompt(self, prompt_id: str) -> tuple[str, dict[str, Any] | None]:
+        queue = self.instance.prompt_queue
+        lock = getattr(queue, "mutex", None)
+        if lock is not None:
+            with lock:
+                return _inspect_prompt_unlocked(queue, prompt_id)
+        return _inspect_prompt_unlocked(queue, prompt_id)
+
+    def _resolve_unrendered_items(
+        self,
+        graph: dict[str, Any],
+        base_timeline: dict[str, Any],
+        sequence: str,
+        timeline_node: str,
+        context_frames: int,
+    ) -> list[dict[str, Any]]:
+        settings = {key: None for key in _SETTING_KEYS}
+        settings["context_frames"] = context_frames
+        plan_body = {
+            "name": sequence,
+            "timeline": _encode_json(base_timeline),
+            "settings": settings,
+            "workflow": graph.get("prompt") or {},
+            "timeline_node": timeline_node,
+            "selected_outdated": [],
+        }
+        plan = batch_plan.request(plan_body)
+        if not isinstance(plan, dict) or not plan.get("ok"):
+            message = plan.get("error") if isinstance(plan, dict) else None
+            raise BatchError(
+                "batch_plan_failed",
+                str(message or "Could not inspect unrendered items."),
+                status=400,
+            )
+        steps = plan.get("steps") or []
+        return [s for s in steps if isinstance(s, dict) and s.get("role") == "unrendered"]
+
+    async def _validate_step_prompt(
+        self,
+        *,
+        batch_id: str,
+        sequence: str,
+        step_index: int,
+        graph: dict[str, Any],
+        timeline_node: str,
+        prepared: dict[str, Any],
+    ) -> dict[str, Any]:
+        prompt = copy.deepcopy(graph.get("prompt") or {})
+        outputs = list(graph.get("outputs") or [])
+        workflow_meta = copy.deepcopy(graph.get("workflow"))
+
+        target = prompt.get(timeline_node)
+        if not isinstance(target, dict) or target.get("class_type") != "H3C_Timeline":
+            raise BatchError(
+                "invalid_batch",
+                f"Prompt node {timeline_node!r} must be an H3C_Timeline node.",
+                status=422,
+            )
+        inputs = target.setdefault("inputs", {})
+        if not isinstance(inputs.get("timeline"), str):
+            raise BatchError(
+                "invalid_batch",
+                f"Prompt node {timeline_node!r} must have a JSON string 'timeline' input.",
+                status=422,
+            )
+
+        effective_tl = copy.deepcopy(prepared["timeline"])
+        for key in _TRANSIENT_REQUEST_KEYS:
+            effective_tl.pop(key, None)
+        effective_tl.update(prepared["request"])
+        inputs["timeline"] = _encode_json(effective_tl)
+
+        prompt_id = str(uuid.uuid4())
+        extra_data: dict[str, Any] = {
+            "h3c_batch": {
+                "batch_id": batch_id,
+                "sequence": sequence,
+                "step_index": step_index,
+            },
+        }
+        if workflow_meta is not None:
+            extra_data["extra_pnginfo"] = {"workflow": workflow_meta}
+
+        payload = {
+            "prompt_id": prompt_id,
+            "prompt": prompt,
+            "partial_execution_targets": outputs,
+            "extra_data": extra_data,
+        }
+        trigger = getattr(self.instance, "trigger_on_prompt", None)
+        if callable(trigger):
+            data = trigger(payload)
+            if not isinstance(data, dict) or not isinstance(data.get("prompt"), dict) or not data["prompt"]:
+                raise BatchError(
+                    "prompt_rejected",
+                    "ComfyUI prompt hooks rejected this batch step.",
+                    status=422,
+                )
+            effective_prompt = data["prompt"]
+            effective_outputs = list(data.get("partial_execution_targets") or outputs)
+            effective_extra = copy.deepcopy(data.get("extra_data") or extra_data)
+            prompt_id = str(data.get("prompt_id") or prompt_id)
+        else:
+            effective_prompt = prompt
+            effective_outputs = outputs
+            effective_extra = extra_data
+
+        # Never bind server-side batch prompts to a browser tab client_id.
+        effective_extra.pop("client_id", None)
+
+        replace_mgr = getattr(self.instance, "node_replace_manager", None)
+        if replace_mgr is not None and callable(getattr(replace_mgr, "apply_replacements", None)):
+            replace_mgr.apply_replacements(effective_prompt)
+
+        sensitive: dict[str, Any] = {}
+        if self._validator is not None:
+            valid = await self._validator(prompt_id, effective_prompt, effective_outputs)
+        else:
+            import execution
+
+            for key in getattr(execution, "SENSITIVE_EXTRA_DATA_KEYS", ()):
+                if key in effective_extra:
+                    sensitive[key] = effective_extra.pop(key)
+            valid = await execution.validate_prompt(prompt_id, effective_prompt, effective_outputs)
+
+        if not valid or not valid[0]:
+            err_obj = _extract_validation_error(
+                valid[1] if valid and len(valid) > 1 else None,
+                valid[3] if valid and len(valid) > 3 else None,
+                step_index=step_index,
+            )
+            raise BatchError(
+                "validation_failed",
+                err_obj["message"],
+                status=422,
+                details={"diagnostics": err_obj},
+            )
+
+        outputs_to_execute = list(valid[2]) if len(valid) > 2 and valid[2] is not None else effective_outputs
+        return {
+            "prompt_id": prompt_id,
+            "prompt": effective_prompt,
+            "extra_data": effective_extra,
+            "outputs_to_execute": outputs_to_execute,
+            "sensitive": sensitive,
+        }
+
+    async def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self._closing = False
+        await self.recover_on_startup()
+        self._task = asyncio.create_task(self._run(), name="h3c-studio-batches")
+
+    async def _run(self) -> None:
+        while not self._closing:
+            try:
+                progressed = await self.tick()
+            except Exception:
+                logger.exception("studio_batches: tick failed")
+                progressed = False
+            if not progressed:
+                self._wake.clear()
+                if self._closing:
+                    break
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=self._poll_interval)
+                except asyncio.TimeoutError:
+                    pass
+
+    async def close(self) -> None:
+        self._closing = True
+        self._wake.set()
+        task = self._task
+        self._task = None
+        if task is not None and task is not asyncio.current_task():
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    async def recover_on_startup(self) -> list[dict[str, Any]]:
+        """Pause all unfinished running/queued batches on boot without submitting any prompts."""
+        recovered: list[dict[str, Any]] = []
+        async with self._lock:
+            rows = await asyncio.to_thread(_list_unfinished_batches)
+            for row in rows:
+                steps = copy.deepcopy(row["steps"])
+                idx = int(row["current_index"])
+                if 0 <= idx < len(steps) and steps[idx].get("state") in ("running", "queued"):
+                    steps[idx]["state"] = "pending"
+                    steps[idx]["prompt_id"] = None
+                    steps[idx]["error"] = None
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    row["id"],
+                    {
+                        "state": "paused",
+                        "current_prompt_id": None,
+                        "pause_requested": False,
+                        "cancel_requested": False,
+                        "pause_reason": "server_restarted",
+                        "steps": steps,
+                    },
+                )
+                self._missing_strikes.pop(row["id"], None)
+                self._emit_updated(summary, step_completed=False)
+                recovered.append(summary)
+        return recovered
+
+    async def create_batch(
+        self,
+        body: dict[str, Any],
+        *,
+        request_key: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Validate Step 0 synchronously, persist a new batch, and kick the coordinator."""
+        if not isinstance(body, dict):
+            raise BatchError("invalid_batch", "Batch request must be a JSON object.", status=400)
+
+        eff_key = _normalize_request_key(request_key) or _normalize_request_key(body.get("request_key"))
+        request_digest = _canonical_request_digest(body) if eff_key is not None else None
+
+        # Fast-path idempotency check BEFORE Step 0 validation (atomic check still runs inside insert_batch).
+        if eff_key is not None:
+            existing = await asyncio.to_thread(find_by_request_key, eff_key)
+            if existing is not None:
+                if existing["request_digest"] == request_digest:
+                    return public_summary(existing, include_steps=True), False
+                raise BatchError(
+                    "idempotency_conflict",
+                    f"Request key {eff_key!r} was already used with a different batch payload.",
+                    status=409,
+                )
+
+        normalized = _normalize_create_payload(body)
+
+        # Reject duplicate active batch before spending time validating Step 0.
+        existing_active = await asyncio.to_thread(_find_active_batch_for_sequence, normalized["sequence"])
+        if existing_active is not None:
+            raise BatchError(
+                "sequence_batch_active",
+                f"Sequence {normalized['sequence']!r} already has an active batch ({existing_active['id']}).",
+                status=409,
+                details={"batch": existing_active},
+            )
+
+        # Synchronous Step 0 preparation & validation without committing any mutations.
+        if normalized["mode"] == "unrendered":
+            remaining = await asyncio.to_thread(
+                self._resolve_unrendered_items,
+                normalized["graph"],
+                normalized["base_timeline"],
+                normalized["sequence"],
+                normalized["timeline_node"],
+                normalized["context_frames"],
+            )
+            if not remaining:
+                raise BatchError("nothing_to_render", "No unrendered items remain to render.", status=400)
+            step0 = {k: v for k, v in remaining[0].items() if k != "unfreeze_ending"}
+            defer0 = len(remaining) > 1 and len(normalized["steps"]) > 1
+            prepared0 = prepare_batch_step(
+                normalized["base_timeline"],
+                step0,
+                context_frames=normalized["context_frames"],
+                defer_full_video=defer0,
+            )
+        else:
+            prepared0 = prepare_batch_step(
+                normalized["base_timeline"],
+                normalized["steps"][0],
+                context_frames=normalized["context_frames"],
+            )
+
+        batch_id = uuid.uuid4().hex[:16]
+        await self._validate_step_prompt(
+            batch_id=batch_id,
+            sequence=normalized["sequence"],
+            step_index=0,
+            graph=normalized["graph"],
+            timeline_node=normalized["timeline_node"],
+            prepared=prepared0,
+        )
+
+        record = {
+            "id": batch_id,
+            "sequence": normalized["sequence"],
+            "project_id": normalized["project_id"],
+            "title": normalized["title"],
+            "state": "queued",
+            "mode": normalized["mode"],
+            "timeline_node": normalized["timeline_node"],
+            "context_frames": normalized["context_frames"],
+            "total_steps": len(normalized["steps"]),
+            "request_key": eff_key,
+            "request_digest": request_digest,
+            "steps": normalized["steps"],
+            "graph": normalized["graph"],
+            "base_timeline": normalized["base_timeline"],
+        }
+        summary, created = await asyncio.to_thread(insert_batch, record)
+        if not created:
+            return summary, False
+
+        self._emit_updated(summary, step_completed=False)
+        self._wake.set()
+        await self.tick()
+        fresh = await asyncio.to_thread(get_batch, summary["id"], include_graph=False)
+        return (fresh if fresh is not None else summary), True
+
+    async def list_batches(
+        self,
+        *,
+        sequence: str | None = None,
+        include_finished: bool = False,
+    ) -> dict[str, Any]:
+        batches = await asyncio.to_thread(
+            list_batches,
+            sequence=sequence,
+            include_finished=include_finished,
+        )
+        active_batch_id = next((b["id"] for b in batches if b["state"] in ACTIVE_STATES), None)
+        result: dict[str, Any] = {
+            "ok": True,
+            "batches": batches,
+            "active_batch_id": active_batch_id,
+        }
+        if sequence:
+            all_active = await asyncio.to_thread(list_batches, include_finished=False)
+            exclude_ids = {b["current_prompt_id"] for b in all_active if b.get("current_prompt_id")}
+            result["sequence_prompts"] = active_sequence_prompts(
+                self.instance,
+                sequence,
+                exclude_ids=exclude_ids,
+            )
+        return result
+
+    async def get_batch(self, batch_id: str) -> dict[str, Any]:
+        summary = await asyncio.to_thread(get_batch, batch_id, include_graph=False)
+        if summary is None:
+            raise BatchError("batch_not_found", f"Batch {batch_id!r} not found.", status=404)
+        return summary
+
+    async def pause_batch(self, batch_id: str, *, immediate: bool = False) -> dict[str, Any]:
+        async with self._lock:
+            batch = await asyncio.to_thread(get_batch, batch_id, include_graph=False)
+            if batch is None:
+                raise BatchError("batch_not_found", f"Batch {batch_id!r} not found.", status=404)
+            state = batch["state"]
+            if state == "paused":
+                return batch
+            if state in TERMINAL_STATES:
+                raise BatchError(
+                    "batch_not_active",
+                    f"Batch {batch_id!r} cannot be paused from state {state!r}.",
+                    status=409,
+                )
+            if state == "queued":
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    batch_id,
+                    {
+                        "state": "paused",
+                        "pause_requested": False,
+                        "pause_reason": "user_paused",
+                        "current_prompt_id": None,
+                    },
+                )
+                self._emit_updated(summary, step_completed=False)
+                self._wake.set()
+                return summary
+
+            # state == "running"
+            prompt_id = batch.get("current_prompt_id")
+            if not prompt_id:
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    batch_id,
+                    {
+                        "state": "paused",
+                        "pause_requested": False,
+                        "pause_reason": "user_paused",
+                        "current_prompt_id": None,
+                    },
+                )
+                self._emit_updated(summary, step_completed=False)
+                self._wake.set()
+                return summary
+
+            queue_state, _ = self._inspect_prompt(prompt_id)
+            if queue_state == "pending":
+                self.instance.prompt_queue.delete_queue_item(
+                    lambda row: isinstance(row, (list, tuple)) and len(row) > 1 and row[1] == prompt_id
+                )
+                after_state, _ = self._inspect_prompt(prompt_id)
+                if after_state == "missing":
+                    steps = copy.deepcopy(batch["steps"])
+                    idx = int(batch["current_index"])
+                    if 0 <= idx < len(steps):
+                        steps[idx]["state"] = "pending"
+                        steps[idx]["prompt_id"] = None
+                        steps[idx]["error"] = None
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "paused",
+                            "pause_requested": False,
+                            "pause_reason": "user_paused",
+                            "current_prompt_id": None,
+                            "steps": steps,
+                        },
+                    )
+                    self._missing_strikes.pop(batch_id, None)
+                    self._emit_updated(summary, step_completed=False)
+                    self._wake.set()
+                    return summary
+
+            summary = await asyncio.to_thread(update_batch, batch_id, {"pause_requested": True})
+            if immediate:
+                cancel_prompt(self.instance, prompt_id)
+            self._emit_updated(summary, step_completed=False)
+            self._wake.set()
+            return summary
+
+    async def resume_batch(self, batch_id: str) -> dict[str, Any]:
+        async with self._lock:
+            batch = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
+            if batch is None:
+                raise BatchError("batch_not_found", f"Batch {batch_id!r} not found.", status=404)
+            if batch["state"] != "paused":
+                raise BatchError(
+                    "batch_not_paused",
+                    f"Batch {batch_id!r} cannot be resumed from state {batch['state']!r}.",
+                    status=409,
+                )
+
+            base_timeline = _decode_json(batch["base_timeline_json"], {})
+            project_id = batch.get("project_id") or ""
+            if project_id:
+                latest = await asyncio.to_thread(project_store.load_current, project_id)
+                if (
+                    latest is not None
+                    and (latest.get("sequence") or "") == batch["sequence"]
+                    and isinstance(latest.get("timeline"), dict)
+                ):
+                    base_timeline = copy.deepcopy(latest["timeline"])
+
+            if batch["mode"] == "steps":
+                idx = int(batch["current_index"])
+                steps = batch["steps"]
+                if 0 <= idx < len(steps):
+                    try:
+                        prepare_batch_step(
+                            base_timeline,
+                            steps[idx],
+                            context_frames=int(batch["context_frames"]),
+                        )
+                    except BatchError as err:
+                        raise BatchError(
+                            "step_unavailable",
+                            str(err),
+                            status=409,
+                            details=err.details,
+                        ) from err
+
+            summary = await asyncio.to_thread(
+                update_batch,
+                batch_id,
+                {
+                    "state": "queued",
+                    "pause_requested": False,
+                    "cancel_requested": False,
+                    "pause_reason": "",
+                    "current_prompt_id": None,
+                    "base_timeline_json": _encode_json(base_timeline),
+                },
+            )
+            self._missing_strikes.pop(batch_id, None)
+            self._emit_updated(summary, step_completed=False)
+            self._wake.set()
+            return summary
+
+    async def cancel_batch(self, batch_id: str) -> dict[str, Any]:
+        async with self._lock:
+            batch = await asyncio.to_thread(get_batch, batch_id, include_graph=False)
+            if batch is None:
+                raise BatchError("batch_not_found", f"Batch {batch_id!r} not found.", status=404)
+            if batch["state"] in TERMINAL_STATES:
+                return batch
+
+            prompt_id = batch.get("current_prompt_id")
+            if batch["state"] == "running" and prompt_id:
+                cancel_prompt(self.instance, prompt_id)
+                after_state, _ = self._inspect_prompt(prompt_id)
+                if after_state == "running":
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {"cancel_requested": True, "pause_requested": False},
+                    )
+                    self._emit_updated(summary, step_completed=False)
+                    self._wake.set()
+                    return summary
+
+            steps = copy.deepcopy(batch["steps"])
+            idx = int(batch["current_index"])
+            if 0 <= idx < len(steps) and steps[idx].get("state") in ("pending", "queued", "running"):
+                steps[idx]["state"] = "cancelled"
+            error_obj = {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx}
+            summary = await asyncio.to_thread(
+                update_batch,
+                batch_id,
+                {
+                    "state": "cancelled",
+                    "current_prompt_id": None,
+                    "pause_requested": False,
+                    "cancel_requested": False,
+                    "pause_reason": "",
+                    "error": error_obj,
+                    "steps": steps,
+                },
+                prune_terminal=True,
+            )
+            self._missing_strikes.pop(batch_id, None)
+            self._emit_updated(summary, step_completed=False)
+            self._wake.set()
+            return summary
+
+    async def tick(self) -> bool:
+        """Advance the FIFO batch runner by one transition; returns True when state progressed."""
+        async with self._lock:
+            running = await asyncio.to_thread(_get_running_batch)
+            if running is not None:
+                return await self._tick_running(running)
+
+            nxt = await asyncio.to_thread(_get_next_queued_batch)
+            if nxt is None:
+                return False
+            batch_id = nxt["id"]
+            if nxt["cancel_requested"]:
+                steps = copy.deepcopy(nxt["steps"])
+                idx = int(nxt["current_index"])
+                if 0 <= idx < len(steps) and steps[idx].get("state") in ("pending", "queued", "running"):
+                    steps[idx]["state"] = "cancelled"
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    batch_id,
+                    {
+                        "state": "cancelled",
+                        "current_prompt_id": None,
+                        "pause_requested": False,
+                        "cancel_requested": False,
+                        "pause_reason": "",
+                        "error": {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx},
+                        "steps": steps,
+                    },
+                    prune_terminal=True,
+                )
+                self._emit_updated(summary, step_completed=False)
+                return True
+            if nxt["pause_requested"]:
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    batch_id,
+                    {
+                        "state": "paused",
+                        "current_prompt_id": None,
+                        "pause_requested": False,
+                        "pause_reason": "user_paused",
+                    },
+                )
+                self._emit_updated(summary, step_completed=False)
+                return True
+
+            return await self._submit_current_step(nxt)
+
+    async def _tick_running(self, batch: dict[str, Any]) -> bool:
+        batch_id = batch["id"]
+        prompt_id = batch.get("current_prompt_id")
+        if not prompt_id:
+            return await self._submit_current_step(batch)
+
+        status, entry = self._inspect_prompt(prompt_id)
+        idx = int(batch["current_index"])
+        steps = copy.deepcopy(batch["steps"])
+
+        if status in ("running", "pending"):
+            self._missing_strikes.pop(batch_id, None)
+            if batch["cancel_requested"]:
+                cancel_prompt(self.instance, prompt_id)
+                after_state, _ = self._inspect_prompt(prompt_id)
+                if after_state == "missing":
+                    if 0 <= idx < len(steps):
+                        steps[idx]["state"] = "cancelled"
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "cancelled",
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "",
+                            "error": {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx},
+                            "steps": steps,
+                        },
+                        prune_terminal=True,
+                    )
+                    self._emit_updated(summary, step_completed=False)
+                    return True
+                return False
+
+            if batch["pause_requested"] and status == "pending":
+                self.instance.prompt_queue.delete_queue_item(
+                    lambda row: isinstance(row, (list, tuple)) and len(row) > 1 and row[1] == prompt_id
+                )
+                after_state, _ = self._inspect_prompt(prompt_id)
+                if after_state == "missing":
+                    if 0 <= idx < len(steps):
+                        steps[idx]["state"] = "pending"
+                        steps[idx]["prompt_id"] = None
+                        steps[idx]["error"] = None
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "paused",
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "pause_reason": "user_paused",
+                            "steps": steps,
+                        },
+                    )
+                    self._emit_updated(summary, step_completed=False)
+                    return True
+                return False
+
+            if status == "running" and 0 <= idx < len(steps) and steps[idx].get("state") != "running":
+                steps[idx]["state"] = "running"
+                summary = await asyncio.to_thread(update_batch, batch_id, {"steps": steps})
+                self._emit_updated(summary, step_completed=False)
+            return False
+
+        if status == "history":
+            self._missing_strikes.pop(batch_id, None)
+            status_info = (entry or {}).get("status") or {}
+            messages = status_info.get("messages") or []
+            exec_error = next(
+                (m for m in messages if isinstance(m, (list, tuple)) and m and m[0] == "execution_error"),
+                None,
+            )
+            exec_interrupted = next(
+                (m for m in messages if isinstance(m, (list, tuple)) and m and m[0] == "execution_interrupted"),
+                None,
+            )
+
+            if exec_error is not None or status_info.get("status_str") == "error":
+                # Keep execution_interrupted distinct from execution_error when status_str is "error".
+                if exec_error is None and exec_interrupted is not None:
+                    return await self._handle_interrupted(batch, steps, idx)
+                error_obj = _extract_execution_error(exec_error, status_info, step_index=idx)
+                if 0 <= idx < len(steps):
+                    steps[idx]["state"] = "failed"
+                    steps[idx]["error"] = error_obj
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    batch_id,
+                    {
+                        "state": "failed",
+                        "current_prompt_id": None,
+                        "pause_requested": False,
+                        "cancel_requested": False,
+                        "pause_reason": "",
+                        "error": error_obj,
+                        "steps": steps,
+                    },
+                    prune_terminal=True,
+                )
+                self._emit_updated(summary, step_completed=False)
+                return True
+
+            if exec_interrupted is not None:
+                return await self._handle_interrupted(batch, steps, idx)
+
+            if status_info.get("status_str") == "success" and status_info.get("completed") is True:
+                if 0 <= idx < len(steps):
+                    steps[idx]["state"] = "succeeded"
+                    steps[idx]["error"] = None
+                completed_steps = int(batch["completed_steps"]) + 1
+                next_index = idx + 1
+
+                if batch["cancel_requested"]:
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "cancelled",
+                            "completed_steps": completed_steps,
+                            "current_index": next_index,
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "",
+                            "error": {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx},
+                            "steps": steps,
+                        },
+                        prune_terminal=True,
+                    )
+                    self._emit_updated(summary, step_completed=True)
+                    return True
+
+                if batch["pause_requested"]:
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "paused",
+                            "completed_steps": completed_steps,
+                            "current_index": next_index,
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "user_paused",
+                            "steps": steps,
+                        },
+                    )
+                    self._emit_updated(summary, step_completed=True)
+                    return True
+
+                if next_index >= int(batch["total_steps"]):
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "succeeded",
+                            "completed_steps": completed_steps,
+                            "current_index": next_index,
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "",
+                            "steps": steps,
+                        },
+                        prune_terminal=True,
+                    )
+                    self._emit_updated(summary, step_completed=True)
+                    return True
+
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    batch_id,
+                    {
+                        "completed_steps": completed_steps,
+                        "current_index": next_index,
+                        "current_prompt_id": None,
+                        "steps": steps,
+                    },
+                )
+                self._emit_updated(summary, step_completed=True)
+                updated_row = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
+                if updated_row is not None:
+                    await self._submit_current_step(updated_row)
+                return True
+
+            return False
+
+        # status == "missing"
+        strikes = self._missing_strikes.get(batch_id, 0) + 1
+        self._missing_strikes[batch_id] = strikes
+        if strikes < _MISSING_STRIKE_LIMIT:
+            return False
+
+        self._missing_strikes.pop(batch_id, None)
+        if batch["pause_requested"] and not batch["cancel_requested"]:
+            if 0 <= idx < len(steps):
+                steps[idx]["state"] = "pending"
+                steps[idx]["prompt_id"] = None
+                steps[idx]["error"] = None
+            summary = await asyncio.to_thread(
+                update_batch,
+                batch_id,
+                {
+                    "state": "paused",
+                    "current_prompt_id": None,
+                    "pause_requested": False,
+                    "pause_reason": "user_paused",
+                    "steps": steps,
+                },
+            )
+            self._emit_updated(summary, step_completed=False)
+            return True
+
+        code = "cancelled" if batch["cancel_requested"] else "removed_from_queue"
+        message = (
+            "Batch cancelled."
+            if code == "cancelled"
+            else "Stopped: the queued run was removed from ComfyUI's queue."
+        )
+        error_obj = {"code": code, "message": message, "step_index": idx}
+        if 0 <= idx < len(steps):
+            steps[idx]["state"] = "cancelled"
+            steps[idx]["error"] = error_obj
+        summary = await asyncio.to_thread(
+            update_batch,
+            batch_id,
+            {
+                "state": "cancelled",
+                "current_prompt_id": None,
+                "pause_requested": False,
+                "cancel_requested": False,
+                "pause_reason": "",
+                "error": error_obj,
+                "steps": steps,
+            },
+            prune_terminal=True,
+        )
+        self._emit_updated(summary, step_completed=False)
+        return True
+
+    async def _handle_interrupted(
+        self,
+        batch: dict[str, Any],
+        steps: list[dict[str, Any]],
+        idx: int,
+    ) -> bool:
+        batch_id = batch["id"]
+        if batch["pause_requested"] and not batch["cancel_requested"]:
+            if 0 <= idx < len(steps):
+                steps[idx]["state"] = "pending"
+                steps[idx]["prompt_id"] = None
+                steps[idx]["error"] = None
+            summary = await asyncio.to_thread(
+                update_batch,
+                batch_id,
+                {
+                    "state": "paused",
+                    "current_prompt_id": None,
+                    "pause_requested": False,
+                    "cancel_requested": False,
+                    "pause_reason": "user_paused",
+                    "steps": steps,
+                },
+            )
+            self._emit_updated(summary, step_completed=False)
+            return True
+
+        code = "cancelled" if batch["cancel_requested"] else "interrupted"
+        message = "Batch cancelled." if code == "cancelled" else "Stopped: the running prompt was interrupted."
+        error_obj = {"code": code, "message": message, "step_index": idx}
+        if 0 <= idx < len(steps):
+            steps[idx]["state"] = "cancelled"
+            steps[idx]["error"] = error_obj
+        summary = await asyncio.to_thread(
+            update_batch,
+            batch_id,
+            {
+                "state": "cancelled",
+                "current_prompt_id": None,
+                "pause_requested": False,
+                "cancel_requested": False,
+                "pause_reason": "",
+                "error": error_obj,
+                "steps": steps,
+            },
+            prune_terminal=True,
+        )
+        self._emit_updated(summary, step_completed=False)
+        return True
+
+    async def _submit_current_step(self, batch: dict[str, Any]) -> bool:
+        batch_id = batch["id"]
+        graph = _decode_json(batch.get("graph_json"), {})
+        base_timeline = _decode_json(batch.get("base_timeline_json"), {})
+        steps = copy.deepcopy(batch["steps"])
+        idx = int(batch["current_index"])
+        total = int(batch["total_steps"])
+        context_frames = int(batch["context_frames"])
+
+        if idx >= total or idx >= len(steps):
+            summary = await asyncio.to_thread(
+                update_batch,
+                batch_id,
+                {
+                    "state": "succeeded",
+                    "current_prompt_id": None,
+                    "pause_requested": False,
+                    "cancel_requested": False,
+                    "pause_reason": "",
+                    "steps": steps,
+                },
+                prune_terminal=True,
+            )
+            self._emit_updated(summary, step_completed=False)
+            return True
+
+        step = copy.deepcopy(steps[idx])
+        try:
+            if batch["mode"] == "unrendered" or step.get("kind") == "next":
+                remaining = await asyncio.to_thread(
+                    self._resolve_unrendered_items,
+                    graph,
+                    base_timeline,
+                    batch["sequence"],
+                    batch["timeline_node"],
+                    context_frames,
+                )
+                if not remaining:
+                    for j in range(idx, len(steps)):
+                        if steps[j].get("state") in ("pending", "queued", "running"):
+                            steps[j]["state"] = "skipped"
+                            steps[j]["prompt_id"] = None
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "succeeded",
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "",
+                            "steps": steps,
+                        },
+                        prune_terminal=True,
+                    )
+                    self._missing_strikes.pop(batch_id, None)
+                    self._emit_updated(summary, step_completed=False)
+                    return True
+
+                next_item = {k: v for k, v in remaining[0].items() if k != "unfreeze_ending"}
+                defer_flag = len(remaining) > 1 and idx < total - 1
+                prepared = prepare_batch_step(
+                    base_timeline,
+                    next_item,
+                    context_frames=context_frames,
+                    defer_full_video=defer_flag,
+                )
+                step["label"] = prepared["display_label"]
+                step["resolved_kind"] = next_item.get("kind")
+                step["id"] = next_item.get("id")
+                step["number"] = next_item.get("number")
+                step["box_id"] = next_item.get("box_id")
+                step["box_number"] = next_item.get("box_number")
+                step["defer_full_video"] = defer_flag
+            else:
+                prepared = prepare_batch_step(
+                    base_timeline,
+                    step,
+                    context_frames=context_frames,
+                )
+                step["label"] = prepared["display_label"]
+
+            validated = await self._validate_step_prompt(
+                batch_id=batch_id,
+                sequence=batch["sequence"],
+                step_index=idx,
+                graph=graph,
+                timeline_node=batch["timeline_node"],
+                prepared=prepared,
+            )
+
+            number = getattr(self.instance, "number", 0)
+            self.instance.number = number + 1
+            story_vram.enqueue_release_gate_if_needed(
+                self.instance,
+                validated["prompt_id"],
+                validated["prompt"],
+                outputs_to_execute=validated["outputs_to_execute"],
+                assigned_number=number,
+            )
+            validated["extra_data"]["create_time"] = int(time.time() * 1000)
+            self.instance.prompt_queue.put(
+                (
+                    number,
+                    validated["prompt_id"],
+                    validated["prompt"],
+                    validated["extra_data"],
+                    validated["outputs_to_execute"],
+                    validated["sensitive"],
+                )
+            )
+
+            # Commit mutated timeline only AFTER validation and enqueue succeeded.
+            step["state"] = "queued"
+            step["prompt_id"] = validated["prompt_id"]
+            step["error"] = None
+            steps[idx] = step
+            updates: dict[str, Any] = {
+                "state": "running",
+                "current_prompt_id": validated["prompt_id"],
+                "steps": steps,
+            }
+            if prepared["changed"]:
+                updates["base_timeline_json"] = _encode_json(prepared["timeline"])
+            summary = await asyncio.to_thread(update_batch, batch_id, updates)
+            self._missing_strikes.pop(batch_id, None)
+
+            if prepared["changed"] and prepared["mutation"] and batch.get("project_id"):
+                try:
+                    await asyncio.to_thread(
+                        merge_step_mutation_to_project,
+                        batch["project_id"],
+                        batch["sequence"],
+                        prepared["mutation"],
+                    )
+                except Exception:
+                    logger.exception(
+                        "studio_batches: write-back failed for %s (sequence %r)",
+                        batch["project_id"],
+                        batch["sequence"],
+                    )
+
+            self._emit_updated(summary, step_completed=False)
+            return True
+        except Exception as err:
+            if isinstance(err, BatchError) and isinstance(err.details, dict) and isinstance(err.details.get("diagnostics"), dict):
+                error_obj = {**err.details["diagnostics"], "step_index": idx}
+            elif isinstance(err, BatchError):
+                error_obj = {"code": err.code, "message": str(err), "step_index": idx}
+            else:
+                error_obj = {"code": "submit_failed", "message": str(err), "step_index": idx}
+            step["state"] = "failed"
+            step["prompt_id"] = None
+            step["error"] = error_obj
+            steps[idx] = step
+            summary = await asyncio.to_thread(
+                update_batch,
+                batch_id,
+                {
+                    "state": "failed",
+                    "current_prompt_id": None,
+                    "pause_requested": False,
+                    "cancel_requested": False,
+                    "pause_reason": "",
+                    "error": error_obj,
+                    "steps": steps,
+                },
+                prune_terminal=True,
+            )
+            self._missing_strikes.pop(batch_id, None)
+            self._emit_updated(summary, step_completed=False)
+            return True
+
+
+def get_runner(instance=None) -> StudioBatchRunner:
+    """Return the singleton StudioBatchRunner attached to `PromptServer.instance`."""
+    if instance is None:
+        server_mod = sys.modules.get("server")
+        prompt_server = getattr(server_mod, "PromptServer", None) if server_mod is not None else None
+        instance = getattr(prompt_server, "instance", None) if prompt_server is not None else None
+        if instance is None:
+            from server import PromptServer
+
+            instance = getattr(PromptServer, "instance", None)
+    if instance is None:
+        raise RuntimeError("PromptServer instance is not available.")
+    runner = getattr(instance, "_h3c_studio_batches", None)
+    if runner is None:
+        runner = StudioBatchRunner(instance)
+        instance._h3c_studio_batches = runner
+    return runner
