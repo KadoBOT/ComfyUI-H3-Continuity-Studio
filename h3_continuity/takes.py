@@ -88,7 +88,8 @@ def busy(folder):
                     return True
             except ValueError:
                 continue
-    return False
+    from . import studio_batches
+    return studio_batches.has_active_batch(folder)
 
 
 def read_entry(path, *, _stat=None):

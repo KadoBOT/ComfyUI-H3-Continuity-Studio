@@ -22,7 +22,7 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=63cfd3513b16';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=05439693a772';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=fb3c1fc70e6f';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=60efc7a59ad9';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=5f102f02c272';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
 import { exportedVideo, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=f3bd46c29885';
@@ -3536,7 +3536,7 @@ export class TimelineEditor {
     if (this.promptDraftsReady?.() === false) return outcome;
     const box = this.state?.boxes?.[boxIndex];
     if (!box || (typeof this.host.hasVideo === 'function' && !this.host.hasVideo())
-        || this.readOnly?.length || this.queuing || this.queueBatch
+        || this.readOnly?.length || this.queuing || this.queueBatch || this.host.batchActive?.()
         || this.seedInput?.validity?.valid === false) {
       return outcome;
     }
@@ -3671,7 +3671,7 @@ export class TimelineEditor {
 
   async queueBridge() {
     const bridge = model.bridgeOf(this.state, this.selected);
-    if (!bridge || this.queuing) return;
+    if (!bridge || this.queuing || this.host.batchActive?.()) return;
     await this.submit(1, null, bridge.before);
   }
 
@@ -3685,7 +3685,15 @@ export class TimelineEditor {
     this.renderPanelInfo();
     try {
       const hasPreallocated = options != null && options.seedOverride != null;
-      if (!hasPreallocated && !this.queueBatch) {
+      // Multi-step non-managed whole-sequence batches run on the server, which prepares trims/seeds lazily per step.
+      const isServerBatch = !this.host.isManaged?.()
+        && count >= 2
+        && box == null
+        && bridge == null
+        && layer == null
+        && patch == null
+        && options?.flatten == null;
+      if (!hasPreallocated && !this.queueBatch && !isServerBatch) {
         const targets = bridge != null || layer != null || patch != null || options?.flatten != null ? [] : box != null ? [this.state.boxes[box - 1]]
           : this.state.boxes.filter(item => needsAutoRender(item, this.statusOf(item))).slice(0, count);
         let changed = false;
@@ -4367,14 +4375,21 @@ export class TimelineEditor {
           ? `Re-render ${outdated} outdated`
           : `Render ${remaining} remaining`;
     setIconLabel(this.renderButton, renderLabelText);
-    const blocked = this.host.hasVideo?.() === false || this.queuing || this.batchBusy || this.host.feeding?.()
+    const feeding = Boolean(this.host.feeding?.());
+    const batchPaused = feeding && this.host.batchState?.()?.state === 'paused';
+    const feedingHint = batchPaused
+      ? 'Resume or cancel the paused server batch first'
+      : 'A batch is already queued or running';
+    const blocked = this.host.hasVideo?.() === false || this.queuing || this.batchBusy || feeding
       || !this.seedInput.validity.valid || this.readOnly.length > 0;
     this.renderButton.disabled = blocked || (!remaining && !outdated);
     this.addButton.disabled = this.readOnly.length > 0;
     const importDisabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
     this.laneEl?.querySelectorAll?.('.h3ct-video-drop-slot').forEach((slot) => { slot.disabled = importDisabled; });
     const outdatedWord = outdated === 1 ? 'item' : 'items';
-    this.renderButton.title = remaining > 0 && outdated > 0
+    this.renderButton.title = feeding
+      ? feedingHint
+      : remaining > 0 && outdated > 0
       ? `Review ${outdated} outdated ${outdatedWord} and queue ${remaining} unrendered ${what}${remaining === 1 ? '' : 's'}`
       : !remaining && outdated > 0
         ? `Review and re-render ${outdated} outdated ${outdatedWord}`
@@ -4382,7 +4397,9 @@ export class TimelineEditor {
           ? `Queue ${remaining} run${remaining === 1 ? '' : 's'}, one per ${what} that has no take yet`
           : `Every ${what} is rendered`;
     this.renderNextButton.disabled = blocked || !remaining;
-    this.renderNextButton.title = remaining
+    this.renderNextButton.title = feeding
+      ? feedingHint
+      : remaining
       ? `Queue one run, for the next ${what} that is not rendered yet`
       : outdated > 0
         ? `Every ${what} has a take; use Re-render ${outdated} outdated to rebuild outdated items`
@@ -6709,7 +6726,7 @@ export class TimelineEditor {
       + 'in the takes folder.' : '');
     this.layerShotsNote.hidden = this.layerTakesNote.hidden = !layer;
     this.clipShotsEl.hidden = this.clipTakesEl.hidden = !!layer;
-    this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || blocking.length > 0
+    this.boxRenderButton.disabled = this.host.hasVideo?.()===false || this.queuing || this.queueBatch || Boolean(this.host.batchActive?.()) || blocking.length > 0
       || tooLongForH3 || !this.seedInput.validity.valid || this.readOnly.length > 0;
     if (this.boxRebuildButton) {
       this.boxRebuildButton.hidden = !keptEnding || !!layer;

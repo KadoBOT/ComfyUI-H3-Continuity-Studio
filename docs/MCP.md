@@ -17,14 +17,14 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 ## Identity and exact documents
 
 - **Target (`Target`)**: Managed target: `{"kind":"managed","id":"<project UUID>"}`. Native target: `{"kind":"native","project_id":"<saved project id>","timeline_node":"2"}`. Legacy `story_node` and `graph` target fields are retired.
-- **Job handle (`JobHandle`)**: `{"kind":"managed"|"video"|"story"|"still"|"reference","id":"...","target":...,"request_key":...}`.
+- **Job handle (`JobHandle`)**: `{"kind":"managed"|"video"|"story"|"still"|"reference"|"batch","id":"...","target":...,"request_key":...}`.
 - **Exact documents & `uint64` seeds**: `h3_get_project` returns `document_json` (a JSON **string**), `revision`, and for native targets a lightweight `checkpoints` summary list. Managed revisions are `{"project":N}`; native revisions are `{"project":N,"snapshot":M}`. Pass revisions unchanged. Parse/edit/stringify `document_json` with arbitrary-precision integers (seeds can reach `18446744073709551615`) and preserve unknown creative/consumer fields. For structured NLE or settings mutations without manual full-document editing, use `h3_timeline_edit`.
 - **Direct structured outputs**: All metadata, list, plan, status, take, job, and inspection tools return direct structured JSON objects (no opaque `arguments_json` or `data_json` wrappers). `document_json` and `workflow_json` remain JSON strings specifically for lossless `uint64` and opaque-field round-trips.
 - **Native document shape**: `{title,sequence,timeline,settings,story_settings,extra_widgets,...}`. Story brief (`title`, `premise`, `rules`, `format`, `template`, `total_seconds`, `pacing`, `clip_count`, `dialogue_mode`, `dialogue_language`, `audio_mood`, `prompt_detail`, `continuity_notes`, `idea_images`), per-clip `beat`, `ending_summary`, `story_outdated`, `prompt_origin`, `cast`, `schedule`, and Cast entities/style live directly on `timeline` (`timeline.story`, `timeline.boxes[]`, `timeline.bible`). `settings` includes `width`, `height`, `context_frames`, `carry_audio`, `ref_image_size`, `audio_context_frames`, and `pin_target_audio`. Other captured workflow widget inputs live in `extra_widgets` (`node_id/type/widget_name`).
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (64 tools)
+## Tool catalog (65 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -193,15 +193,15 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_plan_video`
 - **Safety**: `RO`, `IDEM`
-- **Parameters**: `target`, `expected_revision`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`, `include_outdated?`, `unfreeze_ending?`)
+- **Parameters**: `target`, `expected_revision`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`, `include_outdated?`, `unfreeze_ending?`), `server_batch` (default `false`)
 - **Routes**: `POST /h3c/api/v1/projects/{project_id}/plan`, `POST /h3c/timeline/prepare`, `POST /h3c/timeline/regeneration`, `POST /h3c/timeline/batch-plan`
-- **Behavior**: Inspects render dependencies, reuse, continuity preflight, and `plan_sha256` without queueing GPU work. Managed projects support `all`, `boxes`, and `bridges` (layers, patches, GPU flatten, and `unfreeze_ending` are native-only; managed `all` already includes outdated units and ignores `include_outdated`). `kind="all"` includes active `insert`, `flf2va`, and `edit` bridges while skipping legacy `replace` bridges and `bypass: true` bridges; explicit `kind="bridges"` can target a bypassed bridge on demand. On native targets, `kind="all"` with `include_outdated=true` calls `POST /h3c/timeline/batch-plan` to select the next step in canonical batch order (including outdated clips/layers, required rebuilds, and affected bridges), attaches a `batch_plan` summary (`total_steps`, `outdated_count`, `steps`, `affected_replacements`, `skip_outdated_blocked`), and skips blocking regeneration preflight when the first step sets `unfreeze_ending=true`. On native `kind="boxes"`, `unfreeze_ending=true` generates a fresh ending without freezing to the continuing follower (cannot be combined with `rebuild_continuity`).
+- **Behavior**: Inspects render dependencies, reuse, continuity preflight, and `plan_sha256` without queueing GPU work. Managed projects support `all`, `boxes`, and `bridges` (layers, patches, GPU flatten, and `unfreeze_ending` are native-only; managed `all` already includes outdated units and ignores `include_outdated`). `kind="all"` includes active `insert`, `flf2va`, and `edit` bridges while skipping legacy `replace` bridges and `bypass: true` bridges; explicit `kind="bridges"` can target a bypassed bridge on demand. On native targets, `kind="all"` with `include_outdated=true` or `server_batch=true` calls `POST /h3c/timeline/batch-plan` to compute canonical batch order, attaches a `batch_plan` summary (`total_steps`, `outdated_count`, `steps`, `affected_replacements`, `skip_outdated_blocked`) included in `plan_sha256`, and skips blocking regeneration preflight when the first step sets `unfreeze_ending=true` (or when `server_batch=true`). When `server_batch=true` and `include_outdated=false`, `batch-plan` is called with `selected_outdated=[]` so `batch_plan.steps` lists unrendered items only (excluding `forced_outdated` and legacy `replace` bridges) and `plan.blocked` reflects `skip_outdated_blocked.blocked`. `server_batch=true` requires `target.kind="native"` and `selection.kind="all"`. On native `kind="boxes"`, `unfreeze_ending=true` generates a fresh ending without freezing to the continuing follower (cannot be combined with `rebuild_continuity`).
 
 #### `h3_render_video`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target`, `expected_revision`, `request_key`, `plan_sha256`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`, `include_outdated?`, `unfreeze_ending?`), `takes_count` (1–10, default `1`)
-- **Routes**: `POST /h3c/api/v1/projects/{project_id}/jobs`, `POST /prompt`
-- **Behavior**: Submits approved video render work under a permanent `request_key` and reviewed `plan_sha256`. Native renders submit one unit (or `takes_count` unique-seed runs with idempotent child keys) and return durable job handle(s); continuity rebuild receipts and transient `unfreeze_ending` flags (from `include_outdated=true` on `kind="all"` or `unfreeze_ending=true` on `kind="boxes"`) modify only the submitted run, never the saved Timeline.
+- **Parameters**: `target`, `expected_revision`, `request_key`, `plan_sha256`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`, `include_outdated?`, `unfreeze_ending?`), `takes_count` (1–10, default `1`), `server_batch` (default `false`)
+- **Routes**: `POST /h3c/api/v1/projects/{project_id}/jobs`, `GET /h3c/projects/{id}`, `GET /h3c/timeline/batches`, `POST /h3c/timeline/batches`, `POST /prompt`
+- **Behavior**: Submits approved video render work under a permanent `request_key` and reviewed `plan_sha256`. Native renders with `server_batch=false` submit one unit (or `takes_count` unique-seed runs with idempotent child keys) and return durable job handle(s); continuity rebuild receipts and transient `unfreeze_ending` flags (from `include_outdated=true` on `kind="all"` or `unfreeze_ending=true` on `kind="boxes"`) modify only the submitted run, never the saved Timeline. With `server_batch=true` (strictly `target.kind="native"`, `selection.kind="all"`, `takes_count=1`), claims the trimmed `request_key` in the local `ReceiptStore` and reconciles existing server batches via `GET /h3c/timeline/batches?include_finished=1` plus revision-free `GET /h3c/projects/{id}?meta=1` before re-running `batch-plan` (so retries after Step 0 write-back revision/seed mutations, step progress, completion, or dropped `201` acknowledgements replay cleanly while mismatched `mode`/`project_id`/`timeline_node`/`sequence` or warm-store `plan_sha256` still raise `idempotency_conflict`), submits new batches via `POST /h3c/timeline/batches` (mode `"steps"` when `include_outdated=true`, mode `"unrendered"` with `"next"` slots when `include_outdated=false`, even for 1-step plans), rejects when `include_outdated=false` and `skip_outdated_blocked.blocked` is true, forwards `request_key` in both body and `Idempotency-Key` header (handling both `201` creation and `200` idempotent replay), and returns `JobHandle(kind="batch")`.
 
 #### `h3_timeline_build_video`
 - **Safety**: `WRITE`, `IDEM`
@@ -438,20 +438,26 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 #### `h3_job_status`
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `job` (`JobHandle`), `wait_seconds` (0–60, default `0`), `include_history` (default `false`)
-- **Routes**: `GET /h3c/api/v1/jobs/{job_id}`, `GET /h3c/story/job`, `POST /h3c/stills/result`, `POST /h3c/reference-assets/result`, `GET /history/{id}`, `GET /queue`
-- **Behavior**: Polls job status once (or waits up to 60 seconds while emitting MCP progress notifications). Retains evidence/proposals and returns a concise `history_summary` unless `include_history=true`. Never submits new native work.
+- **Routes**: `GET /h3c/api/v1/jobs/{job_id}`, `GET /h3c/story/job`, `GET /h3c/timeline/batches/{id}`, `POST /h3c/stills/result`, `POST /h3c/reference-assets/result`, `GET /history/{id}`, `GET /queue`
+- **Behavior**: Polls job status once (or waits up to 60 seconds while emitting MCP progress notifications). Server batch handles (`kind="batch"`) query `GET /h3c/timeline/batches/{id}` directly without requiring a local receipt and treat `paused`, `succeeded`, `failed`, and `cancelled` as settled (stopping `wait_seconds` immediately). Retains evidence/proposals and returns a concise `history_summary` unless `include_history=true`. Never submits new native work.
 
 #### `h3_cancel_job`
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `job` (`JobHandle`)
-- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/cancel`, `POST /h3c/story/cancel`
-- **Behavior**: Requests scoped cancellation of a managed or Story job. Never clears the global ComfyUI queue.
+- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/cancel`, `POST /h3c/story/cancel`, `POST /h3c/timeline/batches/{id}/cancel`
+- **Behavior**: Requests scoped cancellation of a managed, Story, or server batch job (no local receipt required for `kind="batch"`). Never clears the global ComfyUI queue.
 
 #### `h3_resume_job`
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `job` (`JobHandle`)
-- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/resume`
-- **Behavior**: Reconciles retained evidence for a held job without rerunning uncertain or failed work.
+- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/resume`, `POST /h3c/timeline/batches/{id}/resume`
+- **Behavior**: Resumes a `paused` server batch job (directly against `/h3c/timeline/batches/{id}/resume`, no local receipt required) or reconciles retained evidence for a held job without rerunning uncertain or failed work.
+
+#### `h3_batch_jobs`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `action` (`list` | `get` | `pause` | `resume` | `cancel`), `batch_id?` (required for `get`/`pause`/`resume`/`cancel`), `sequence?` (optional filter for `list`), `immediate` (default `false`; for `pause`, interrupt active clip instead of waiting for it to finish), `include_finished` (default `false`; for `list`)
+- **Routes**: `GET /h3c/timeline/batches`, `GET /h3c/timeline/batches/{id}`, `POST /h3c/timeline/batches/{id}/pause`, `POST /h3c/timeline/batches/{id}/resume`, `POST /h3c/timeline/batches/{id}/cancel`
+- **Behavior**: Host-global management tool for server-side Studio batch renders (no dummy `target` or local receipt required). Lists active/paused (or finished) batches and sequence-matched direct prompts (`sequence_prompts` when `sequence` is supplied), inspects full per-step batch state, pauses gracefully after the current clip (or immediately when `immediate=true`), resumes a `paused` batch (refreshing saved project timeline edits), or performs a scoped cancel affecting only that batch's queued/running prompt.
 
 #### `h3_abandon_job`
 - **Safety**: `DESTRUCTIVE`, `IDEM`

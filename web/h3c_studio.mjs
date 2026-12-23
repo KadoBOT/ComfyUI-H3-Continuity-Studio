@@ -4,7 +4,8 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { liveBadge, progressText } from './h3c_render_watch.mjs?v=25ef78ed5517';
+import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
+import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=e5ca11129215';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -679,8 +680,17 @@ export class Studio {
     this.savedSlot = el('span', 'h3cx-slot');
     this.progressEl = el('span', 'h3cx-progress');
     this.progressEl.setAttribute('aria-live', 'polite');
-    this.stopButton = button('Stop', 'Stop this render and clear every pending run in ComfyUI’s queue, including runs that are not H3’s',
-      () => this.host?.stop(), 'h3cx-stop');
+    this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
+      () => this.host?.stop?.({directOnly: isBatchPaused(this.host?.batchState?.())})?.catch?.(() => {}), 'h3cx-stop');
+    this.pauseButton = button('Pause', 'Pause after the current clip finishes',
+      () => this.host?.pauseBatch?.()?.catch?.(() => {}), 'h3cx-pause');
+    this.pauseButton.hidden = true;
+    this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped',
+      () => this.host?.resumeBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-resume');
+    this.resumeButton.hidden = true;
+    this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
+      () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
+    this.cancelBatchButton.hidden = true;
     this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
@@ -747,7 +757,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.progressEl, this.stopButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.progressEl, this.stopButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1385,6 +1395,9 @@ export class Studio {
     const empty = !this.progressEl?.textContent
       && !this.writerMessage?.textContent
       && (this.stopButton?.hidden ?? true)
+      && (this.pauseButton?.hidden ?? true)
+      && (this.resumeButton?.hidden ?? true)
+      && (this.cancelBatchButton?.hidden ?? true)
       && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
@@ -2333,12 +2346,32 @@ export class Studio {
     if (this.inspectorTarget.kind === 'clip')
       this.inspectorTarget = {kind: 'clip', box: host.editor.box()?.id ?? null};
     const watch = host.watch();
+    const batch = host.batchState?.() ?? null;
+    const batchActive = isBatchActive(batch);
+    const batchPaused = isBatchPaused(batch);
+    const batchWarn = isBatchNotice(batch);
+    const managed = host.editor.host.projectAttached === true;
     this.showStory(host);
     this.syncSaveStatus();
     this.refreshProjectTrigger();
     setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
-    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote ?? host.feedMessage));
-    this.stopButton.hidden = host.editor.host.projectAttached === true || !(watch.running && !watch.turn);
+    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn));
+    const directRunning = Boolean(watch.running && !watch.turn);
+    this.stopButton.hidden = managed || !(batchActive || directRunning);
+    this.stopButton.title = (batchPaused && directRunning)
+      ? 'Stop the active single-clip render without cancelling the paused batch'
+      : 'Stop this workflow’s active render or batch without affecting other workflows';
+    if (this.pauseButton) {
+      this.pauseButton.hidden = managed || !batchActive;
+      const pausing = Boolean(batch?.pause_requested);
+      setText(this.pauseButton, pausing ? 'Pausing…' : 'Pause');
+      this.pauseButton.disabled = pausing;
+      this.pauseButton.title = pausing
+        ? 'Waiting for the current clip to finish before pausing'
+        : 'Pause after the current clip finishes';
+    }
+    if (this.resumeButton) this.resumeButton.hidden = managed || !batchPaused;
+    if (this.cancelBatchButton) this.cancelBatchButton.hidden = managed || !batchPaused;
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();

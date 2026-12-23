@@ -135,6 +135,37 @@ CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
     tokenize='unicode61 remove_diacritics 2'
 );
 
+CREATE TABLE IF NOT EXISTS studio_batches (
+    id TEXT PRIMARY KEY,
+    sequence TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,                  -- queued | running | paused | succeeded | failed | cancelled
+    mode TEXT NOT NULL,                   -- steps | unrendered
+    timeline_node TEXT NOT NULL,
+    context_frames INTEGER NOT NULL DEFAULT 39,
+    total_steps INTEGER NOT NULL,
+    current_index INTEGER NOT NULL DEFAULT 0,
+    completed_steps INTEGER NOT NULL DEFAULT 0,
+    current_prompt_id TEXT,
+    pause_requested INTEGER NOT NULL DEFAULT 0,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    pause_reason TEXT NOT NULL DEFAULT '',
+    request_key TEXT,                     -- optional idempotency key (MCP / retries)
+    request_digest TEXT,                  -- canonical SHA-256 of request payload for request_key
+    error_json TEXT,                      -- {"code", "message", "node_id"?, "node_type"?, "step_index"?}
+    steps_json TEXT NOT NULL,             -- JSON list of step dicts with per-step state/prompt_id/error
+    graph_json TEXT NOT NULL,             -- {"prompt": {...}, "outputs": [...], "workflow": {...} | null}
+    base_timeline_json TEXT NOT NULL,     -- Current timeline JSON string carried by the batch
+    created REAL NOT NULL,
+    updated REAL NOT NULL,
+    finished REAL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_batches_state ON studio_batches(state, created ASC);
+CREATE INDEX IF NOT EXISTS idx_studio_batches_sequence ON studio_batches(sequence, updated DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_batches_request_key
+    ON studio_batches(request_key) WHERE request_key IS NOT NULL AND request_key != '';
+
 PRAGMA user_version = 1;
 """
 

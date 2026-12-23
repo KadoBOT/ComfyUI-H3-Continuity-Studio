@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {registerHooks} from 'node:module';
 import {installDom, findAll, buttonNamed} from './fake_dom.mjs';
 import * as editorMod from '../../web/h3c_timeline_editor.mjs';
 import {TimelineFace} from '../../web/h3c_timeline_face.mjs';
@@ -27,6 +28,15 @@ function setupDialogDom() {
   proto.pause ??= () => {};
   proto.load ??= () => {};
   proto.play ??= () => Promise.resolve();
+  const origCreate = document.createElement.bind(document);
+  document.createElement = function (...args) {
+    const el = origCreate(...args);
+    if (el.style && typeof el.style.removeProperty !== 'function') {
+      el.style.removeProperty = (k) => { delete el.style[k]; };
+      el.style.setProperty ??= (k, v) => { el.style[k] = v; };
+    }
+    return el;
+  };
   proto.closest ??= function closest(selector) {
     const classes = String(selector || '')
       .split(',')
@@ -1189,5 +1199,685 @@ test('test_prepare_batch_step_rejects_mid_batch_ineligible_box_and_layer_without
     assert.deepEqual(state, before, `layer step must leave ${label} parent clip unmodified`);
     assert.equal(commits, 0);
     assert.equal(undos, 0);
+  }
+});
+
+test('editor.submit skips upfront trim/seed mutation for multi-step Render all but mutates locally for single-clip runs', async () => {
+  setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 56, trim_out: 39, cut: true, seed: 111, seed_mode: 'randomize', prompt: 'One'},
+      {id: 'b2', frames: 56, trim_out: 39, cut: true, seed: 222, seed_mode: 'randomize', prompt: 'Two'},
+      {id: 'b3', frames: 56, trim_out: 39, cut: true, seed: 333, seed_mode: 'randomize', prompt: 'Three'},
+    ],
+  };
+  const {editor, calls} = makeEditor(doc);
+  editor.setStatus({
+    ok: true,
+    message: '0/3 done',
+    boxes: [
+      {id: 'b1', status: 'pending'},
+      {id: 'b2', status: 'pending'},
+      {id: 'b3', status: 'pending'},
+    ],
+  });
+
+  // Whole-sequence multi-step Render all -> server prepares each step lazily, browser must NOT mutate trims/seeds upfront.
+  await editor.submit(3);
+  assert.equal(calls.writes, 0, 'submit(3) must not write upfront trim/seed mutations');
+  assert.equal(calls.queue.length, 1);
+  assert.equal(calls.queue[0][0], 3);
+  for (const [idx, expectedSeed] of [[0, 111], [1, 222], [2, 333]]) {
+    assert.equal(editor.state.boxes[idx].frames, 56);
+    assert.equal(editor.state.boxes[idx].trim_out, 39);
+    assert.equal(editor.state.boxes[idx].seed, expectedSeed);
+  }
+
+  // Single-clip submit(1, 1) -> still commits trims and randomizes seed locally before direct /prompt.
+  await editor.submit(1, 1);
+  assert.ok(calls.writes > 0, 'single-clip submit(1, 1) must persist local trim/seed mutation');
+  assert.equal(editor.state.boxes[0].trim_out, undefined);
+  assert.equal(editor.state.boxes[0].frames, 39);
+  assert.notEqual(editor.state.boxes[0].seed, 111);
+  assert.equal(editor.state.boxes[1].trim_out, 39);
+  assert.equal(editor.state.boxes[1].seed, 222);
+});
+
+test('editor render gating distinguishes paused batch (feeding only) from running batch (batchActive)', async () => {
+  setupDialogDom();
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', seed: 10},
+      {id: 'b2', frames: 39, cut: true, prompt: 'Two', seed: 20},
+    ],
+    bridges: [{before: 'b2', mode: 'insert', frames: 22, prompt: 'Smooth transition'}],
+  };
+  let isFeeding = true;
+  let isBatchActive = false;
+  let batchObj = {id: 'batch-1', state: 'paused'};
+  const {editor, calls} = makeEditor(doc, {
+    feeding: () => isFeeding,
+    batchActive: () => isBatchActive,
+    batchState: () => batchObj,
+  });
+  editor.select(1);
+  editor.setStatus({
+    ok: true,
+    message: '1/2 done',
+    boxes: [
+      {id: 'b1', status: 'done'},
+      {id: 'b2', status: 'pending'},
+    ],
+    bridges: [{box: 'b2', mode: 'insert', status: 'pending'}],
+  });
+
+  // Paused batch: Render / Render next disabled, single-clip Generate / queueBatchTarget / queueBridge enabled.
+  assert.equal(editor.renderButton.disabled, true);
+  assert.equal(editor.renderNextButton.disabled, true);
+  assert.equal(editor.boxRenderButton.disabled, false);
+  assert.equal(editor.bridges.renderButton.disabled, false);
+
+  await editor.queueBridge();
+  assert.equal(calls.queue.length, 1);
+  assert.equal(calls.queue[0][2], 'b2');
+
+  const pausedOutcome = await editor.queueBatchTarget({count: 1, boxIndex: 1});
+  assert.equal(pausedOutcome.queued, 1);
+  assert.equal(calls.queue.length, 2);
+
+  // Active (running/queued) batch: single-clip Generate / queueBatchTarget / queueBridge are also disabled.
+  isBatchActive = true;
+  batchObj = {id: 'batch-1', state: 'running'};
+  editor.renderHead();
+  editor.renderPanelInfo();
+  editor.bridges.render();
+
+  assert.equal(editor.renderButton.disabled, true);
+  assert.equal(editor.renderNextButton.disabled, true);
+  assert.equal(editor.boxRenderButton.disabled, true);
+  assert.equal(editor.bridges.renderButton.disabled, true);
+
+  await editor.queueBridge();
+  assert.equal(calls.queue.length, 2, 'queueBridge must be blocked while batchActive() is true');
+  const activeOutcome = await editor.queueBatchTarget({count: 1, boxIndex: 1});
+  assert.equal(activeOutcome.queued, 0, 'queueBatchTarget must be blocked while batchActive() is true');
+  assert.equal(calls.queue.length, 2);
+});
+
+test('TimelineFace renders Pause / Resume / Stop actions for active and paused batches and hides them when idle', () => {
+  setupDialogDom();
+  const doc = {version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One', seed: 10}]};
+  const {editor} = makeEditor(doc);
+  let paused = 0;
+  let resumed = 0;
+  const stopCalls = [];
+  const face = new TimelineFace({
+    editor,
+    open() {},
+    renderNext() {},
+    renderAll() {},
+    pauseBatch: () => { paused += 1; },
+    resumeBatch: () => { resumed += 1; },
+    stopBatch: (opts) => { stopCalls.push(opts); },
+  });
+
+  // Idle -> all batch controls hidden, no warn class, generateButton enabled for eligible clip.
+  face.update({summary: '1 clip', progress: '', allLabel: 'All rendered', canRender: false, batchState: null});
+  assert.equal(face.pauseButton.hidden, true);
+  assert.equal(face.resumeButton.hidden, true);
+  assert.equal(face.cancelBatchButton.hidden, true);
+  assert.equal(face.stopButton.hidden, true);
+  assert.equal(face.generateButton.disabled, false);
+  assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), false);
+
+  // Queued -> generateButton disabled while server batch is queued.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch queued (0/3)…',
+    allLabel: 'Render 3 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'queued', pause_requested: false},
+  });
+  assert.equal(face.generateButton.disabled, true);
+
+  // Running -> Pause + Stop shown, Resume + Cancel batch hidden, generateButton disabled.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch 1/3 · Clip 1',
+    allLabel: 'Render 3 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'running', pause_requested: false},
+  });
+  assert.equal(face.generateButton.disabled, true);
+  assert.equal(face.pauseButton.hidden, false);
+  assert.equal(face.pauseButton.disabled, false);
+  assert.equal(face.pauseButton.textContent, 'Pause');
+  assert.equal(face.resumeButton.hidden, true);
+  assert.equal(face.cancelBatchButton.hidden, true);
+  assert.equal(face.stopButton.hidden, false);
+  face.pauseButton.click();
+  face.stopButton.click();
+  assert.equal(paused, 1);
+  assert.deepEqual(stopCalls.at(-1), {directOnly: false});
+
+  // Pause requested -> Pause button shows Pausing… and is disabled, generateButton stays disabled.
+  face.update({
+    summary: '1 clip',
+    progress: 'Pausing after current clip (1/3)…',
+    allLabel: 'Render 3 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'running', pause_requested: true},
+  });
+  assert.equal(face.generateButton.disabled, true);
+  assert.equal(face.pauseButton.hidden, false);
+  assert.equal(face.pauseButton.disabled, true);
+  assert.equal(face.pauseButton.textContent, 'Pausing…');
+
+  // Paused (server_restarted, idle watch) -> Resume + Cancel batch shown, Pause + Stop hidden, warn styling set, generateButton re-enabled.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch paused after ComfyUI restart (1/3 done). Resume or cancel.',
+    allLabel: 'Render 2 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'paused', pause_reason: 'server_restarted'},
+    directRunning: false,
+  });
+  assert.equal(face.generateButton.disabled, false);
+  assert.equal(face.pauseButton.hidden, true);
+  assert.equal(face.resumeButton.hidden, false);
+  assert.equal(face.cancelBatchButton.hidden, false);
+  assert.equal(face.stopButton.hidden, true);
+  assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
+  face.resumeButton.click();
+  assert.equal(resumed, 1);
+
+  // Paused with ineligible clip (boxRenderButton.disabled === true) -> generateButton stays disabled.
+  editor.boxRenderButton.disabled = true;
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch paused (1/3 done). Resume or cancel.',
+    allLabel: 'Render 2 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'paused', pause_reason: 'user_paused'},
+    directRunning: false,
+  });
+  assert.equal(face.generateButton.disabled, true);
+  editor.boxRenderButton.disabled = false;
+
+  // Paused with an active direct single-clip run -> both Stop (directOnly: true) and Cancel batch (directOnly: false) shown.
+  face.update({
+    summary: '1 clip',
+    progress: 'Rendering box 1 · Batch paused (1/3 done). Resume or cancel.',
+    allLabel: 'Render 2 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'paused', pause_reason: 'user_paused'},
+    directRunning: true,
+  });
+  assert.equal(face.resumeButton.hidden, false);
+  assert.equal(face.cancelBatchButton.hidden, false);
+  assert.equal(face.stopButton.hidden, false);
+  face.stopButton.click();
+  assert.deepEqual(stopCalls.at(-1), {directOnly: true});
+  face.cancelBatchButton.click();
+  assert.deepEqual(stopCalls.at(-1), {directOnly: false});
+});
+
+test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEndedPromptId, and non-blocking newProjectBusy', async () => {
+  setupDialogDom();
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= globalThis;
+  globalThis.window.addEventListener ??= () => {};
+  globalThis.window.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.innerWidth ??= 1280;
+  globalThis.innerHeight ??= 800;
+
+  const mock = globalThis.__h3cBatchHostMock = {
+    extensions: [],
+    listeners: new Map(),
+    rootGraph: null,
+    clearQueueCalls: 0,
+    untargetedInterruptCalls: 0,
+    fetchCalls: [],
+    fetchImpl: null,
+    emit(type, detail) {
+      for (const fn of this.listeners.get(type) ?? []) fn({detail});
+    },
+    async graphToPrompt() {
+      return {
+        workflow: {nodes: [{id: 1, type: 'H3C_Timeline'}]},
+        output: {
+          '1': {
+            class_type: 'H3C_Timeline',
+            inputs: {
+              name: 'seq-a',
+              context_frames: 39,
+              timeline: JSON.stringify({
+                version: 1,
+                boxes: [
+                  {id: 'b1', frames: 39, prompt: 'One', seed: 1},
+                  {id: 'b2', frames: 39, prompt: 'Two', seed: 2},
+                ],
+              }),
+            },
+          },
+          '2': {class_type: 'H3C_SaveSegment', inputs: {images: ['1', 0]}},
+        },
+      };
+    },
+  };
+
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith('/scripts/app.js')) return {shortCircuit: true, url: 'h3c-batch-mock://app.js'};
+      if (specifier.endsWith('/scripts/api.js')) return {shortCircuit: true, url: 'h3c-batch-mock://api.js'};
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'h3c-batch-mock://app.js') {
+        return {
+          shortCircuit: true,
+          format: 'module',
+          source: `
+            const m = globalThis.__h3cBatchHostMock;
+            export const app = {
+              get rootGraph() { return m.rootGraph; },
+              get graph() { return m.rootGraph; },
+              canvas: { pause_rendering: false, setDirty() {} },
+              ui: { settings: { getSettingValue() { return false; }, setSettingValue() {} } },
+              registerExtension(ext) { m.extensions.push(ext); },
+              graphToPrompt: (...args) => m.graphToPrompt(...args),
+            };
+          `,
+        };
+      }
+      if (url === 'h3c-batch-mock://api.js') {
+        return {
+          shortCircuit: true,
+          format: 'module',
+          source: `
+            const m = globalThis.__h3cBatchHostMock;
+            export const api = {
+              clientId: 'batch-test-client',
+              apiURL(path) { return path; },
+              addEventListener(type, fn) {
+                if (!m.listeners.has(type)) m.listeners.set(type, new Set());
+                m.listeners.get(type).add(fn);
+              },
+              removeEventListener(type, fn) { m.listeners.get(type)?.delete(fn); },
+              async clearItems(kind) { m.clearQueueCalls += 1; return kind; },
+              async interrupt() { m.untargetedInterruptCalls += 1; },
+              async fetchApi(url, init = {}) {
+                m.fetchCalls.push({url, init});
+                if (m.fetchImpl) return m.fetchImpl(url, init);
+                return {ok: true, status: 200, json: async () => ({ok: true}), text: async () => '{"ok":true}'};
+              },
+            };
+          `,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  const {TimelineHost} = await import('../../web/h3c_timeline.js');
+  const ext = mock.extensions.find((item) => item.name === 'h3c.timeline');
+  assert.ok(ext);
+  ext.setup();
+
+  const timelineText = JSON.stringify({
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', seed: 1},
+      {id: 'b2', frames: 39, prompt: 'Two', seed: 2},
+    ],
+  });
+  const node = {
+    id: 1,
+    type: 'H3C_Timeline',
+    title: 'Timeline',
+    inputs: [],
+    outputs: [],
+    properties: {},
+    size: [420, 120],
+    widgets: [
+      {name: 'name', value: 'seq-a'},
+      {name: 'timeline', value: timelineText},
+      {name: 'context_frames', value: 39},
+    ],
+    addWidget(type, name, value, cb, options = {}) { return {type, name, value, callback: cb, options}; },
+    addDOMWidget(name, type, element, options = {}) { return {name, type, element, options}; },
+    setDirtyCanvas() {},
+  };
+  mock.rootGraph = {_nodes: [node], links: new Map(), getNodeById: (id) => (id === 1 ? node : null)};
+  node.graph = mock.rootGraph;
+
+  const jsonResp = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+  mock.fetchImpl = async (url, init = {}) => {
+    if (url === '/object_info') {
+      return jsonResp(200, {H3C_SaveSegment: {output_node: true}});
+    }
+    if (url === '/h3c/timeline/batches' && init.method === 'POST') {
+      const payload = JSON.parse(init.body);
+      return jsonResp(201, {
+        ok: true,
+        batch: {
+          id: 'srv-1',
+          sequence: payload.sequence,
+          state: 'running',
+          mode: payload.mode,
+          total_steps: payload.steps.length,
+          current_index: 0,
+          completed_steps: 0,
+          current_prompt_id: 'bp-1',
+          current_label: 'Clip 1',
+          pause_requested: false,
+          pause_reason: '',
+          error: null,
+        },
+      });
+    }
+    if (url === '/h3c/timeline/batches/srv-1/cancel' && init.method === 'POST') {
+      return jsonResp(200, {
+        ok: true,
+        batch: {id: 'srv-1', sequence: 'seq-a', state: 'cancelled', error: {code: 'cancelled'}},
+      });
+    }
+    if (url.startsWith('/h3c/timeline/batches?')) {
+      return jsonResp(200, {ok: true, batches: [], active_batch_id: null, sequence_prompts: []});
+    }
+    if (url === '/prompt') {
+      return jsonResp(200, {prompt_id: 'direct-1'});
+    }
+    return jsonResp(200, {ok: true});
+  };
+
+  const host = new TimelineHost(node);
+  try {
+    // 1) Multi-step queue(2) submits a server batch.
+    const created = await host.queue(2);
+    assert.equal(created.id, 'srv-1');
+    assert.equal(host.batchState()?.id, 'srv-1');
+    assert.equal(host.feeding(), true);
+    assert.equal(host.batchActive(), true);
+
+    // 2) Running server batch MUST NOT block switching stories (newProjectBusy() === null).
+    assert.equal(host.newProjectBusy(), null);
+
+    // 3) h3c-batch-updated normalizes batch_id -> id, ignores other sequences, schedules status on step_completed.
+    const schedules = [];
+    host.schedule = (delay, opts) => { schedules.push({delay, opts}); };
+    mock.emit('h3c-batch-updated', {batch_id: 'other-seq-batch', sequence: 'seq-other', state: 'paused'});
+    assert.equal(host.batchState()?.id, 'srv-1', 'unrelated sequence event must be ignored');
+
+    mock.emit('h3c-batch-updated', {
+      batch_id: 'srv-1',
+      sequence: 'seq-a',
+      state: 'running',
+      current_index: 1,
+      completed_steps: 1,
+      total_steps: 2,
+      current_prompt_id: 'bp-2',
+      current_label: 'Clip 2',
+      pause_requested: false,
+      pause_reason: '',
+      step_completed: true,
+      error: null,
+    });
+    assert.equal(host.batchState()?.id, 'srv-1');
+    assert.equal(host.batchState()?.completed_steps, 1);
+    assert.ok(schedules.some((s) => s.opts?.force === true));
+
+    // 4) Scoped stop on server batch calls /cancel and NEVER calls clearItems or untargeted interrupt.
+    await host.stop();
+    assert.equal(host.serverBatch, null);
+    assert.equal(mock.clearQueueCalls, 0);
+    assert.equal(mock.untargetedInterruptCalls, 0);
+    assert.ok(mock.fetchCalls.some((c) => c.url === '/h3c/timeline/batches/srv-1/cancel'));
+
+    // 5) Direct run error persists via lastEndedPromptId after RUN_ENDS + trailing executing: null.
+    await host.queue(1, 1);
+    assert.equal(host.directPromptIds.has('direct-1'), true);
+    assert.match(host.newProjectBusy() ?? '', /active render|Story/i);
+    mock.emit('execution_start', {prompt_id: 'direct-1'});
+    mock.emit('execution_error', {prompt_id: 'direct-1', node_id: '9', node_type: 'Sampler', exception_message: 'Boom'});
+    mock.emit('executing', null);
+    assert.equal(host.directPromptIds.has('direct-1'), false);
+    assert.equal(host.watch().failure?.message, 'Boom');
+    assert.match(host.progress(), /Boom/);
+
+    // 6) Scoped stop on direct owned prompt calls /queue {delete} + /interrupt {prompt_id} without global clear/interrupt.
+    mock.fetchCalls.length = 0;
+    await host.queue(1, 1);
+    mock.emit('execution_start', {prompt_id: 'direct-1'});
+    await host.stop();
+    assert.equal(mock.clearQueueCalls, 0);
+    assert.equal(mock.untargetedInterruptCalls, 0);
+    assert.ok(mock.fetchCalls.some((c) => c.url === '/queue' && JSON.parse(c.init.body).delete.includes('direct-1')));
+    assert.ok(mock.fetchCalls.some((c) => c.url === '/interrupt' && JSON.parse(c.init.body).prompt_id === 'direct-1'));
+
+    // 7) Regression (Finding 1): syncServerBatch() replaces sequencePromptIds (never poisons directPromptIds or newProjectBusy).
+    mock.emit('execution_success', {prompt_id: 'direct-1'});
+    const baseFetch = mock.fetchImpl;
+    let syncSeqPrompts = ['bp-sync-1', 'stale-99'];
+    let syncBatch = {
+      id: 'srv-sync',
+      sequence: 'seq-a',
+      state: 'running',
+      mode: 'unrendered',
+      total_steps: 2,
+      current_index: 0,
+      completed_steps: 0,
+      current_prompt_id: 'bp-sync-1',
+      current_label: 'Clip 1',
+      pause_requested: false,
+      pause_reason: '',
+      error: null,
+    };
+    mock.fetchImpl = async (url, init = {}) => {
+      if (url.startsWith('/h3c/timeline/batches?')) {
+        return jsonResp(200, {
+          ok: true,
+          batches: syncBatch ? [syncBatch] : [],
+          active_batch_id: syncBatch?.id ?? null,
+          sequence_prompts: syncSeqPrompts,
+        });
+      }
+      if (url === '/h3c/timeline/batches/srv-sync/cancel' && init.method === 'POST') {
+        return jsonResp(200, {ok: true, batch: {id: 'srv-sync', sequence: 'seq-a', state: 'cancelled', current_prompt_id: null, error: {code: 'cancelled'}}});
+      }
+      return baseFetch(url, init);
+    };
+    await host.syncServerBatch();
+    assert.equal(host.directPromptIds.size, 0, 'hydrated sequence_prompts must never enter directPromptIds');
+    assert.deepEqual([...host.sequencePromptIds].sort(), ['bp-sync-1', 'stale-99']);
+    assert.equal(host.newProjectBusy(), null, 'server batch + hydrated sequence_prompts must NOT block newProjectBusy()');
+
+    // Subsequent sync replaces stale-99 instead of accumulating forever.
+    syncSeqPrompts = ['bp-sync-1'];
+    await host.syncServerBatch();
+    assert.deepEqual([...host.sequencePromptIds], ['bp-sync-1']);
+
+    // Cancelling the server batch prunes its prompt ID from sequencePromptIds as well.
+    await host.stop();
+    assert.equal(host.sequencePromptIds.has('bp-sync-1'), false);
+    assert.equal(host.serverBatch, null);
+
+    // 8) Regression (Finding 2): stopping an active direct run while a server batch is paused leaves the paused batch intact.
+    host.serverBatch = {
+      id: 'srv-paused',
+      sequence: 'seq-a',
+      state: 'paused',
+      mode: 'unrendered',
+      total_steps: 4,
+      current_index: 1,
+      completed_steps: 1,
+      current_prompt_id: null,
+      pause_requested: false,
+      pause_reason: 'user_paused',
+      error: null,
+    };
+    mock.fetchCalls.length = 0;
+    await host.queue(1, 1);
+    mock.emit('execution_start', {prompt_id: 'direct-1'});
+    assert.match(host.progress(), /Rendering box 1/);
+    assert.match(host.progress(), /Batch paused/);
+    await host.stop({directOnly: true});
+    assert.equal(host.serverBatch?.id, 'srv-paused', 'directOnly stop must keep paused server batch intact');
+    assert.equal(host.serverBatch?.state, 'paused');
+    assert.equal(mock.fetchCalls.some((c) => c.url.includes('/cancel')), false);
+    assert.ok(mock.fetchCalls.some((c) => c.url === '/interrupt' && JSON.parse(c.init.body).prompt_id === 'direct-1'));
+    mock.emit('execution_interrupted', {prompt_id: 'direct-1'});
+
+    // 9) Regression (Finding 3): failed /pause, /resume, /cancel, and direct stop surface non-destructive feedMessage without wiping editor.status.boxes.
+    const savedBoxes = [{id: 'b1', status: 'done'}, {id: 'b2', status: 'pending'}];
+    host.editor.setStatus({ok: true, message: '1/2 done', boxes: savedBoxes});
+    mock.fetchImpl = async (url) => {
+      if (url.startsWith('/h3c/timeline/batches?')) {
+        return jsonResp(200, {ok: true, batches: host.serverBatch ? [host.serverBatch] : [], active_batch_id: host.serverBatch?.id ?? null, sequence_prompts: []});
+      }
+      if (url.endsWith('/pause')) return jsonResp(500, {ok: false, error: 'pause boom'});
+      if (url.endsWith('/resume')) return jsonResp(409, {ok: false, error: 'clip deleted'});
+      if (url.endsWith('/cancel')) return jsonResp(500, {ok: false, error: 'cancel boom'});
+      if (url === '/queue') return jsonResp(500, {ok: false, error: 'queue boom'});
+      return baseFetch(url);
+    };
+    host.serverBatch = {id: 'srv-err', sequence: 'seq-a', state: 'running', total_steps: 2, current_index: 0, completed_steps: 0};
+    await assert.rejects(host.pauseBatch(), /pause boom/);
+    assert.match(host.feedNote ?? '', /Could not pause batch: pause boom/);
+    assert.match(host.progress(), /pause boom/);
+    assert.deepEqual(host.editor.status?.boxes, savedBoxes);
+
+    host.serverBatch = {id: 'srv-err', sequence: 'seq-a', state: 'paused', total_steps: 2, current_index: 0, completed_steps: 0};
+    await assert.rejects(host.resumeBatch(), /clip deleted/);
+    assert.match(host.feedNote ?? '', /Could not resume batch: clip deleted/);
+    assert.match(host.progress(), /clip deleted/);
+    assert.deepEqual(host.editor.status?.boxes, savedBoxes);
+
+    await assert.rejects(host.stop(), /cancel boom/);
+    assert.match(host.feedNote ?? '', /Could not cancel batch: cancel boom/);
+    assert.match(host.progress(), /cancel boom/);
+    assert.deepEqual(host.editor.status?.boxes, savedBoxes);
+
+    host.directPromptIds.add('direct-err');
+    await assert.rejects(host.stop({directOnly: true}), /queue boom/);
+    assert.match(host.feedNote ?? '', /Could not stop render: queue boom/);
+    assert.deepEqual(host.editor.status?.boxes, savedBoxes);
+    host.directPromptIds.clear();
+    host.feedMessage = null;
+    mock.fetchImpl = baseFetch;
+
+    // 10) Regression (Final Review): captureBatchGraph() leaves linked context_frames null (no node ID parse, no stale widget fallback) and preserves literal 0.
+    const origGraphToPrompt = mock.graphToPrompt;
+    const ctxWidget = node.widgets.find((w) => w.name === 'context_frames');
+    ctxWidget.value = 22;
+    mock.graphToPrompt = async () => ({
+      workflow: {nodes: [{id: 1, type: 'H3C_Timeline'}, {id: 10, type: 'PrimitiveInt'}]},
+      output: {
+        '1': {
+          class_type: 'H3C_Timeline',
+          inputs: {name: 'seq-a', context_frames: ['10', 0], timeline: timelineText},
+        },
+        '10': {class_type: 'PrimitiveInt', inputs: {value: 24}},
+        '2': {class_type: 'H3C_SaveSegment', inputs: {images: ['1', 0]}},
+      },
+    });
+    const linkedGraph = await host.captureBatchGraph();
+    assert.equal(linkedGraph.context_frames, null, 'linked context_frames must be null, never node ID 10 or stale widget 22');
+
+    mock.graphToPrompt = async () => ({
+      workflow: {nodes: [{id: 1, type: 'H3C_Timeline'}]},
+      output: {
+        '1': {
+          class_type: 'H3C_Timeline',
+          inputs: {name: 'seq-a', context_frames: 0, timeline: timelineText},
+        },
+        '2': {class_type: 'H3C_SaveSegment', inputs: {images: ['1', 0]}},
+      },
+    });
+    const zeroGraph = await host.captureBatchGraph();
+    assert.equal(zeroGraph.context_frames, 0, 'literal context_frames 0 must be preserved, not coerced to 39');
+    mock.graphToPrompt = origGraphToPrompt;
+    ctxWidget.value = 39;
+
+    // 11) Regression (Final Review): delayed terminal h3c-batch-updated for batch A must not overwrite active batch B.
+    host.serverBatch = {
+      id: 'batch-b',
+      sequence: 'seq-a',
+      state: 'running',
+      total_steps: 3,
+      current_index: 0,
+      completed_steps: 0,
+      current_prompt_id: 'bp-b1',
+      error: null,
+    };
+    const schedulesBefore = schedules.length;
+    mock.emit('h3c-batch-updated', {
+      batch_id: 'batch-a',
+      sequence: 'seq-a',
+      state: 'failed',
+      error: {code: 'execution_error', message: 'Old batch A failed'},
+    });
+    assert.equal(host.serverBatch?.id, 'batch-b');
+    assert.equal(host.serverBatch?.state, 'running');
+    assert.equal(schedules.length, schedulesBefore);
+    mock.emit('h3c-batch-updated', {
+      batch_id: 'batch-a',
+      sequence: 'seq-a',
+      state: 'cancelled',
+      error: {code: 'interrupted', message: 'Old batch A interrupted'},
+    });
+    assert.equal(host.serverBatch?.id, 'batch-b');
+    assert.equal(host.serverBatch?.state, 'running');
+
+    // 12) Regression (Final Review): direct single-clip execution_error and execution_interrupted while paused show BOTH notices and keep warn styling.
+    host.serverBatch = {
+      id: 'srv-paused-err',
+      sequence: 'seq-a',
+      state: 'paused',
+      mode: 'unrendered',
+      total_steps: 4,
+      current_index: 1,
+      completed_steps: 1,
+      current_prompt_id: null,
+      pause_requested: false,
+      pause_reason: 'user_paused',
+      error: null,
+    };
+    await host.queue(1, 1);
+    mock.emit('execution_start', {prompt_id: 'direct-1'});
+    mock.emit('execution_error', {prompt_id: 'direct-1', node_id: '9', node_type: 'Sampler', exception_message: 'Direct boom'});
+    mock.emit('executing', null);
+    assert.match(host.progress(), /Direct boom/);
+    assert.match(host.progress(), /Batch paused/);
+    assert.equal(host.face.progressEl.classList.contains('h3ct-face-warn'), true);
+
+    await host.queue(1, 1);
+    mock.emit('execution_start', {prompt_id: 'direct-1'});
+    mock.emit('execution_interrupted', {prompt_id: 'direct-1'});
+    mock.emit('executing', null);
+    assert.match(host.progress(), /Stopped/i);
+    assert.match(host.progress(), /Batch paused/);
+    assert.equal(host.face.progressEl.classList.contains('h3ct-face-warn'), true);
+
+    // 13) onRemoved calls feed.close() without cancelling server batch.
+    let feedClosed = 0;
+    host.feed = {close() { feedClosed += 1; }, stop() {}};
+    host.serverBatch = {id: 'srv-keep', sequence: 'seq-a', state: 'running'};
+    mock.fetchCalls.length = 0;
+    node.onRemoved();
+    assert.equal(feedClosed, 1);
+    assert.equal(mock.fetchCalls.some((c) => c.url.includes('/cancel')), false);
+  } finally {
+    if (!host.removed) node.onRemoved?.();
   }
 });

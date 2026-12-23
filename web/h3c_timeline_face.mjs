@@ -1,6 +1,7 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
 import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {isBatchActive, isBatchNotice, isBatchPaused} from './h3c_batch_client.mjs?v=7e79d74f39f5';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
 const CSS = `
@@ -10,6 +11,7 @@ const CSS = `
 .h3ct-face [hidden] { display: none !important; }
 .h3ct-face-summary, .h3ct-face-progress { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3ct-face-progress { min-height: 1.45em; color: #aab1bd; }
+.h3ct-face-progress.h3ct-face-warn { color: #f0b86c; white-space: normal; }
 .h3ct-face-progress.h3ct-face-error { color: #ff8a80; white-space: normal; }
 .h3ct-face-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .h3ct-conflict-actions { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
@@ -40,13 +42,16 @@ function button(text, title, onClick, className = '') {
 }
 
 export class TimelineFace {
-  constructor({open, openStory, renderNext, renderAll, editor}) {
+  constructor({open, openStory, renderNext, renderAll, editor, pauseBatch, resumeBatch, stopBatch}) {
     if (!document.getElementById(STYLE_ID)) {
       const style = el('style');
       style.id = STYLE_ID;
       style.textContent = CSS;
       document.head.append(style);
     }
+    this._onPause = pauseBatch ?? null;
+    this._onResume = resumeBatch ?? null;
+    this._onStop = stopBatch ?? null;
     this.root = el('div', 'h3ct-face');
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
     this.root.addEventListener('keydown', (event) => {
@@ -59,13 +64,23 @@ export class TimelineFace {
     this.allButton = button('▶ Render', 'Queue one run per box that is not rendered yet', renderAll, 'h3ct-primary');
     this.generateButton = button('Generate clip', 'Generate the selected clip using its seed mode',
       (event) => editor.queueBox(1, {rebuild: !!(event?.ctrlKey || event?.metaKey)}));
+    this.pauseButton = button('Pause', 'Pause after the current clip finishes', () => this._onPause?.());
+    this.pauseButton.hidden = true;
+    this.resumeButton = button('Resume', 'Resume the paused server batch', () => this._onResume?.(), 'h3ct-primary');
+    this.resumeButton.hidden = true;
+    this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows', () => this._onStop?.({directOnly: false}));
+    this.cancelBatchButton.hidden = true;
+    this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
+      () => this._onStop?.({directOnly: Boolean(this._stopDirectOnly)}));
+    this.stopButton.hidden = true;
+    this._stopDirectOnly = false;
     const actions = el('div', 'h3ct-face-actions');
     actions.append(button('Open Studio', 'Edit this Timeline in a full-window Studio', open));
     if (typeof openStory === 'function') {
       this.storyButton = button('Story', 'Open Studio directly on the AI Story workspace', openStory);
       actions.append(this.storyButton);
     }
-    actions.append(this.nextButton, this.allButton, this.generateButton);
+    actions.append(this.nextButton, this.allButton, this.generateButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.stopButton);
     this.root.append(this.summaryEl, this.progressEl, actions);
     this.editor = editor;
   }
@@ -107,7 +122,8 @@ export class TimelineFace {
   settings() {
     const editor = this.editor, box = editor.box(), widgets = this.controls;
     setText(this.generateButton, box ? `Generate clip ${editor.selected + 1}` : 'Generate clip');
-    this.generateButton.disabled = !box || editor.boxRenderButton.disabled || !!editor.queueBatch;
+    const batchState = typeof editor.host?.batchState === 'function' ? editor.host.batchState() : this._batchState;
+    this.generateButton.disabled = !box || editor.boxRenderButton.disabled || !!editor.queueBatch || isBatchActive(batchState);
     this.seedError = box ? editor.seedInput.validationMessage : '';
     if (!widgets) return;
     for (const widget of Object.values(widgets)) { widget.disabled = !box; widget.options.disabled = !box; }
@@ -125,15 +141,38 @@ export class TimelineFace {
     widgets.h3c_clip_refmods.value = !!box.flf_refmods;
   }
 
-  update({summary, progress, allLabel, canRender, canRenderNext, canRenderAll}) {
+  update({summary, progress, allLabel, canRender, canRenderNext, canRenderAll, batchState = null, directRunning = false, warn = false, pauseBatch, resumeBatch, stopBatch}) {
+    if (pauseBatch !== undefined) this._onPause = pauseBatch;
+    if (resumeBatch !== undefined) this._onResume = resumeBatch;
+    if (stopBatch !== undefined) this._onStop = stopBatch;
+    this._batchState = batchState;
     this.settings();
     setText(this.summaryEl, summary);
     this.summaryEl.title = summary;
     this.progressEl.classList.remove('h3ct-face-error');
+    const active = isBatchActive(batchState);
+    if (active) this.generateButton.disabled = true;
+    const paused = isBatchPaused(batchState);
+    this.progressEl.classList.toggle('h3ct-face-warn', !this.seedError && (Boolean(warn) || isBatchNotice(batchState)));
     setText(this.progressEl, this.seedError || progress);
+    this.progressEl.title = this.seedError || progress || '';
     setText(this.allButton, allLabel);
     this.nextButton.disabled = !(canRenderNext ?? canRender);
     this.allButton.disabled = !(canRenderAll ?? canRender);
+    this.pauseButton.hidden = !active;
+    const pausing = Boolean(batchState?.pause_requested);
+    setText(this.pauseButton, pausing ? 'Pausing…' : 'Pause');
+    this.pauseButton.disabled = pausing;
+    this.pauseButton.title = pausing
+      ? 'Waiting for the current clip to finish before pausing'
+      : 'Pause after the current clip finishes';
+    this.resumeButton.hidden = !paused;
+    this.cancelBatchButton.hidden = !paused;
+    this._stopDirectOnly = Boolean(paused && directRunning);
+    this.stopButton.hidden = !(active || directRunning);
+    this.stopButton.title = this._stopDirectOnly
+      ? 'Stop the active single-clip render without cancelling the paused batch'
+      : 'Stop this workflow’s active render or batch without affecting other workflows';
   }
 
   showError(message) {
@@ -141,11 +180,16 @@ export class TimelineFace {
     const detail = String(message || 'Unexpected Timeline error; check browser console.');
     setText(this.summaryEl, summary);
     this.summaryEl.title = summary;
+    this.progressEl.classList.remove('h3ct-face-warn');
     this.progressEl.classList.add('h3ct-face-error');
     setText(this.progressEl, detail);
     this.progressEl.title = detail;
     this.nextButton.disabled = true;
     this.allButton.disabled = true;
     this.generateButton.disabled = true;
+    this.pauseButton.hidden = true;
+    this.resumeButton.hidden = true;
+    this.cancelBatchButton.hidden = true;
+    this.stopButton.hidden = true;
   }
 }

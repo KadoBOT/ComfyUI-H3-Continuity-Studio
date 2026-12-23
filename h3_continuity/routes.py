@@ -36,6 +36,7 @@ from . import (
     story_templates,
     story_vram,
     story_writer,
+    studio_batches,
     takes,
     timeline_prepare as preparation,
 )
@@ -145,6 +146,11 @@ IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
+BATCHES_ROUTE = "/h3c/timeline/batches"
+BATCH_ROUTE = "/h3c/timeline/batches/{id}"
+BATCH_PAUSE_ROUTE = "/h3c/timeline/batches/{id}/pause"
+BATCH_RESUME_ROUTE = "/h3c/timeline/batches/{id}/resume"
+BATCH_CANCEL_ROUTE = "/h3c/timeline/batches/{id}/cancel"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
@@ -444,6 +450,99 @@ async def timeline_batch_plan(request):
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: batch plan requires a JSON object"}, status=400)
     return web.json_response(await _run_cancellable(_SEQUENCE_EXECUTOR, batch_plan.request, body))
+
+
+def _batch_error_response(error):
+    payload = {"ok": False, "error": str(error), "code": error.code}
+    if isinstance(error.details, dict):
+        payload.update(error.details)
+    return web.json_response(payload, status=error.status)
+
+
+def _batch_runner():
+    return studio_batches.get_runner()
+
+
+async def timeline_batches_list(request):
+    try:
+        query = getattr(request, "query", None) or {}
+        sequence = query.get("sequence") or None
+        include_finished = str(query.get("include_finished", "")).lower() in ("1", "true", "yes")
+        result = await _batch_runner().list_batches(sequence=sequence, include_finished=include_finished)
+        return web.json_response(result)
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batches_create(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response(
+            {"ok": False, "error": "H3 Timeline: batch request requires a JSON object", "code": "invalid_batch"},
+            status=400,
+        )
+    try:
+        headers = getattr(request, "headers", None) or {}
+        request_key = (
+            studio_batches._normalize_request_key(body.get("request_key"))
+            or studio_batches._normalize_request_key(headers.get("Idempotency-Key"))
+        )
+        summary, created = await _batch_runner().create_batch(body, request_key=request_key)
+        return web.json_response({"ok": True, "batch": summary}, status=201 if created else 200)
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batch_get(request):
+    try:
+        summary = await _batch_runner().get_batch(request.match_info["id"])
+        return web.json_response({"ok": True, "batch": summary})
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batch_pause(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: pause request is not valid JSON", "code": "invalid_batch"},
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: pause request requires a JSON object", "code": "invalid_batch"},
+                    status=400,
+                )
+            body = parsed
+    try:
+        summary = await _batch_runner().pause_batch(
+            request.match_info["id"],
+            immediate=bool(body.get("immediate", False)),
+        )
+        return web.json_response({"ok": True, "batch": summary})
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batch_resume(request):
+    try:
+        summary = await _batch_runner().resume_batch(request.match_info["id"])
+        return web.json_response({"ok": True, "batch": summary})
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batch_cancel(request):
+    try:
+        summary = await _batch_runner().cancel_batch(request.match_info["id"])
+        return web.json_response({"ok": True, "batch": summary})
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
 
 
 async def timeline_flatten(request):
@@ -1642,6 +1741,12 @@ def register():
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
+    routes.get(BATCHES_ROUTE)(timeline_batches_list)
+    routes.post(BATCHES_ROUTE)(timeline_batches_create)
+    routes.get(BATCH_ROUTE)(timeline_batch_get)
+    routes.post(BATCH_PAUSE_ROUTE)(timeline_batch_pause)
+    routes.post(BATCH_RESUME_ROUTE)(timeline_batch_resume)
+    routes.post(BATCH_CANCEL_ROUTE)(timeline_batch_cancel)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
@@ -1717,4 +1822,17 @@ def register():
     story_vram.register_prompt_hook(instance)
     from .agent_api import routes as agent_routes
     agent_routes.register(instance)
+    if hasattr(instance, "app") and hasattr(instance.app, "on_startup") and hasattr(instance.app, "on_cleanup"):
+        runner = studio_batches.get_runner(instance)
+
+        async def _batches_start(app):
+            await runner.start()
+
+        async def _batches_close(app):
+            await runner.close()
+
+        if not getattr(instance, "_h3c_studio_batches_hooks", False):
+            instance.app.on_startup.append(_batches_start)
+            instance.app.on_cleanup.append(_batches_close)
+            instance._h3c_studio_batches_hooks = True
     return True

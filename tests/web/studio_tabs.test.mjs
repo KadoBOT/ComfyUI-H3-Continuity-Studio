@@ -18,6 +18,8 @@ element.closest ??= function closest(selector) {
   return null;
 };
 const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+const {Studio} = await import('../../web/h3c_studio.mjs');
+const {idleWatch} = await import('../../web/h3c_render_watch.mjs');
 const {icon} = await import('../../web/h3c_icons.mjs');
 const {SceneMapPage, SceneMapSection} = await import('../../web/h3c_scene_map_panel.mjs');
 const {SceneMapEditor} = await import('../../web/h3c_scene_map_editor.mjs');
@@ -211,4 +213,137 @@ test('Scene map panel and editor apply dark-studio button and segmented-tab chro
   } finally {
     document.createElement = origCreate;
   }
+});
+
+test('Studio activity bar renders Pause / Resume / Cancel batch controls, restart warning, scoped Stop tooltip, and isolates unrelated workflows', () => {
+  const studio = Object.create(Studio.prototype);
+  studio.build = Studio.prototype.build;
+  studio.root = {hidden: false};
+  studio.inspectorTarget = {kind: 'story'};
+  studio.progressEl = document.createElement('span');
+  studio.stopButton = Object.assign(document.createElement('button'), {
+    hidden: true,
+    title: '',
+  });
+  studio.pauseButton = Object.assign(document.createElement('button'), {hidden: true});
+  studio.resumeButton = Object.assign(document.createElement('button'), {hidden: true});
+  studio.cancelBatchButton = Object.assign(document.createElement('button'), {hidden: true});
+  studio.activity = document.createElement('div');
+  studio.writerCancel = document.createElement('span');
+  studio.writerMessage = document.createElement('span');
+  studio.activityStopBtn = Object.assign(document.createElement('button'), {hidden: true});
+  studio.activityActionBtn = Object.assign(document.createElement('button'), {hidden: true});
+  studio.downloadVideo = {disabled: false, title: '', dataset: {}};
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio._syncStillBatchActivity = () => {};
+  studio.renderNavigation = () => {};
+  const playerWatches = [];
+  studio.refreshPlayer = (w) => { playerWatches.push(w); };
+
+  // Also verify build()'s Stop button tooltip uses scoped wording (never claims global queue clear).
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= globalThis;
+  globalThis.window.addEventListener ??= () => {};
+  globalThis.window.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.innerWidth ??= 1280;
+  const origCreate = document.createElement.bind(document);
+  document.createElement = function (...args) {
+    const el = origCreate(...args);
+    if (el.style && typeof el.style.removeProperty !== 'function') {
+      el.style.removeProperty = (k) => { delete el.style[k]; };
+      el.style.setProperty ??= (k, v) => { el.style[k] = v; };
+    }
+    return el;
+  };
+  const realStudio = new Studio();
+  assert.doesNotMatch(realStudio.stopButton.title, /every pending run|not H3/i);
+  assert.match(realStudio.stopButton.title, /other workflows/i);
+  assert.ok(realStudio.pauseButton, 'Studio must construct pauseButton');
+  assert.ok(realStudio.resumeButton, 'Studio must construct resumeButton');
+  assert.ok(realStudio.cancelBatchButton, 'Studio must construct cancelBatchButton');
+
+  let currentBatch = null;
+  let currentProgress = '';
+  let currentWatch = idleWatch();
+  studio.host = {
+    feedNote: null,
+    batchState: () => currentBatch,
+    watch: () => currentWatch,
+    runningBox: () => null,
+    titleOf: () => '',
+    progress: () => currentProgress,
+    editor: {
+      host: {projectAttached: false},
+      box: () => null,
+      fullLink: {hidden: true, getAttribute: () => null},
+      fullDownloadLink: {download: ''},
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+
+  // 1) Running batch -> batch progress, Pause + Stop visible, Resume + Cancel batch hidden.
+  currentBatch = {id: 'b1', state: 'running', pause_requested: false, pause_reason: ''};
+  currentProgress = 'Batch 2/5 · Clip 2 · step 3 of 8';
+  currentWatch = {...idleWatch(), running: true, promptId: 'bp-2', step: 3, total: 8};
+  studio.refresh();
+  assert.equal(studio.progressEl.textContent, 'Batch 2/5 · Clip 2 · step 3 of 8');
+  assert.equal(studio.progressEl.classList.contains('h3cx-progress-warn'), false);
+  assert.equal(studio.pauseButton.hidden, false);
+  assert.equal(studio.stopButton.hidden, false);
+  assert.equal(studio.resumeButton.hidden, true);
+  assert.equal(studio.cancelBatchButton.hidden, true);
+
+  // 2) Paused after server restart -> amber warn notice, Resume + Cancel batch visible, Pause + Stop hidden.
+  currentBatch = {id: 'b1', state: 'paused', pause_requested: false, pause_reason: 'server_restarted'};
+  currentProgress = 'Batch paused after ComfyUI restart (2/5 done). Resume or cancel.';
+  currentWatch = idleWatch();
+  studio.refresh();
+  assert.equal(studio.progressEl.textContent, 'Batch paused after ComfyUI restart (2/5 done). Resume or cancel.');
+  assert.equal(studio.progressEl.classList.contains('h3cx-progress-warn'), true);
+  assert.equal(studio.resumeButton.hidden, false);
+  assert.equal(studio.cancelBatchButton.hidden, false);
+  assert.equal(studio.pauseButton.hidden, true);
+  assert.equal(studio.stopButton.hidden, true);
+
+  // 3) Paused batch + active direct single-clip run -> Stop (directOnly: true), Resume, and Cancel batch (directOnly: false) all visible.
+  const stopCalls = [];
+  realStudio.host = {
+    batchState: () => currentBatch,
+    stop: async (opts) => { stopCalls.push(opts); },
+  };
+  currentBatch = {id: 'b1', state: 'paused', pause_requested: false, pause_reason: 'user_paused'};
+  currentProgress = 'Rendering box 2 · step 1 of 4 · Batch paused (1/5 done). Resume or cancel.';
+  currentWatch = {...idleWatch(), running: true, promptId: 'direct-2', step: 1, total: 4};
+  studio.refresh();
+  assert.equal(studio.stopButton.hidden, false);
+  assert.match(studio.stopButton.title, /without cancelling the paused batch/i);
+  assert.equal(studio.resumeButton.hidden, false);
+  assert.equal(studio.cancelBatchButton.hidden, false);
+  assert.equal(studio.pauseButton.hidden, true);
+  const fireClick = (btn) => btn.dispatchEvent({type: 'click', target: btn, bubbles: true, preventDefault() {}, stopPropagation() {}});
+  fireClick(realStudio.stopButton);
+  fireClick(realStudio.cancelBatchButton);
+  assert.deepEqual(stopCalls, [{directOnly: true}, {directOnly: false}]);
+
+  // 4) Unrelated workflow running (scoped watch idle, batchState null) -> idle UI, no Stop, no preview.
+  currentBatch = null;
+  currentProgress = '';
+  currentWatch = idleWatch();
+  studio.refresh();
+  assert.equal(studio.progressEl.textContent, '');
+  assert.equal(studio.progressEl.classList.contains('h3cx-progress-warn'), false);
+  assert.equal(studio.stopButton.hidden, true);
+  assert.equal(studio.pauseButton.hidden, true);
+  assert.equal(studio.resumeButton.hidden, true);
+  assert.equal(studio.cancelBatchButton.hidden, true);
+  assert.equal(playerWatches.at(-1)?.running, false);
+  assert.equal(playerWatches.at(-1)?.preview, null);
 });

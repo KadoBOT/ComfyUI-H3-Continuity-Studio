@@ -33,7 +33,7 @@ class Target(BaseModel):
 class JobHandle(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
-    kind: Literal['managed', 'video', 'story', 'still', 'reference']
+    kind: Literal['managed', 'video', 'story', 'still', 'reference', 'batch']
     id: str
     target: Target | None = None
     request_key: str | None = None

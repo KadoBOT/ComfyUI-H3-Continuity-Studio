@@ -83,7 +83,11 @@ A **bridge** is a generated move between two rendered clips; see [Joins and brid
 
 ComfyUI's **Run** button also works: each queued run renders the next clip that needs it.
 
-A long Render keeps only three runs in ComfyUI's queue. It adds one as each finishes, and stops at the first run that fails, so a clip that cannot render is not retried down the whole queue. The progress line shows how many runs are still to be queued. Keep the page open while it works; if the page closes, the runs already in ComfyUI's queue finish and the rest wait for the next **Render**. After a failure, fix the cause and press **Render** again: it carries on with the clips that are not rendered yet. **Settings → H3 Continuity → Timeline** sets the number of runs kept queued; 0 queues every run at once.
+Multi-step Studio batch renders run on the **ComfyUI server** (persisted in `studio.sqlite3` with one active batch per sequence and FIFO scheduling across workflows). Closing the browser tab, reloading, or switching to another workflow or story does not interrupt a running batch; each step's trim baking and randomized seed allocation run lazily on the server right before submission, and only one prompt sits in ComfyUI's queue at a time so ad-hoc renders from other workflows interleave cleanly.
+
+- **Pause, Resume & Scoped Stop:** Use **Pause** in Studio (or on the Timeline node face) to finish the current clip and pause before the next step, or **Stop** to cancel only this workflow's active render or batch without clearing or interrupting other workflows. While a batch is paused, you can edit clips or render single clips manually, then press **Resume** to pick up saved edits and continue.
+- **Restart safety:** If ComfyUI restarts while a batch is queued or running, the batch recovers safely as **paused** (never auto-starting GPU work on boot) with one-click **Resume** and **Cancel** controls.
+- **After a failure:** Fix the cause and press **Render** again: it carries on with the clips that are not rendered yet.
 
 A clip is **current** when its saved render still matches its prompt, seed, length, join, pictures, memory and the node's settings. Change any of those and the clip needs a render again; the Timeline says why when you point at it. A clip that **continues** another also needs a render when the clip before it renders again.
 
