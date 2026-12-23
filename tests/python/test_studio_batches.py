@@ -23,7 +23,7 @@ if "COMFY_ROOT" not in os.environ:
 
 enable_comfy_cpu()
 
-from h3_continuity import project_store, routes, store, studio_batches, studio_db, takes, timeline  # noqa: E402
+from h3_continuity import project_store, routes, store, story_vram, studio_batches, studio_db, takes, timeline  # noqa: E402
 
 
 def _sample_record(
@@ -1315,6 +1315,134 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsInstance(bad_data["error"], str)
                 self.assertIn("Bad graph", bad_data["error"])
                 self.assertEqual(bad_data["diagnostics"]["step_index"], 0)
+
+    async def test_validation_suppresses_story_vram_hook_without_bypassing_admission(self):
+        from h3_continuity import vram_fit
+        from h3_continuity.timeline_api import native_queue
+
+        fake_server_mod = types.ModuleType("server")
+        fake_server_mod.PromptServer = types.SimpleNamespace(instance=self.server)
+        fake_nodes_mod = types.ModuleType("nodes")
+        fake_nodes_mod.NODE_CLASS_MAPPINGS = {story_vram.RELEASE: object}
+        resident = story_vram.ResidentLLM(
+            base_url="http://127.0.0.1:11434",
+            model="qwen-test",
+            key=None,
+            host="127.0.0.1:11434",
+            marked_at=0.0,
+        )
+        internal_flags = []
+        reject_admission = False
+
+        def _combined_hook(json_data):
+            internal_flags.append(native_queue._internal_validation.get())
+            if reject_admission:
+                out = copy.deepcopy(json_data)
+                out["prompt"] = {}
+                return out
+            return story_vram.on_prompt_handler(json_data)
+
+        self.server.on_prompt_hook = _combined_hook
+        estimate = vram_fit.PromptVramEstimate(
+            needs_gpu=True,
+            is_video=True,
+            peak_stage_bytes=4 * 1024**3,
+            unknown=False,
+            reason="test",
+        )
+        story_vram.RELEASES.clear()
+        self.addCleanup(story_vram.RELEASES.clear)
+
+        with (
+            mock.patch.dict(sys.modules, {"server": fake_server_mod, "nodes": fake_nodes_mod}),
+            mock.patch("h3_continuity.story_vram.get_resident", return_value=resident),
+            mock.patch("h3_continuity.vram_fit.estimate_prompt_vram", return_value=estimate),
+            mock.patch("h3_continuity.vram_fit.should_unload_local_llm", return_value=(True, "test")),
+        ):
+            # 1) Failing validation enqueues zero orphaned release gates and never bypasses admission.
+            async def _reject(prompt_id, prompt, outputs):
+                return (False, {"message": "bad"}, [], {})
+
+            self.runner._validator = _reject
+            with self.assertRaises(studio_batches.BatchError) as ctx:
+                await self.runner.create_batch(_make_batch_body(sequence="seq_vram_bad"))
+            self.assertEqual(ctx.exception.status, 422)
+            self.assertEqual(len(self.server.prompt_queue.queue), 0)
+            self.assertEqual(len(story_vram.RELEASES), 0)
+            self.assertEqual(internal_flags, [False])
+
+            # 2) Passing create_batch enqueues EXACTLY 1 gate for the real submitted prompt_id (none from Step 0 validation).
+            self.runner._validator = self.validator
+            batch, created = await self.runner.create_batch(_make_batch_body(sequence="seq_vram_ok"))
+            self.assertTrue(created)
+            self.assertEqual(batch["state"], "running")
+            self.assertEqual(len(self.server.prompt_queue.queue), 2)
+            gate_rows = [
+                row for row in self.server.prompt_queue.queue
+                if any(isinstance(n, dict) and n.get("class_type") == story_vram.RELEASE for n in row[2].values())
+            ]
+            step_rows = [
+                row for row in self.server.prompt_queue.queue
+                if not any(isinstance(n, dict) and n.get("class_type") == story_vram.RELEASE for n in row[2].values())
+            ]
+            self.assertEqual(len(gate_rows), 1)
+            self.assertEqual(len(step_rows), 1)
+            self.assertEqual(step_rows[0][1], batch["current_prompt_id"])
+            self.assertEqual(len(story_vram.RELEASES), 1)
+            rel_req = next(iter(story_vram.RELEASES.values()))
+            self.assertEqual(rel_req.target_prompt_id, batch["current_prompt_id"])
+            self.assertTrue(all(flag is False for flag in internal_flags))
+
+            # 3) Managed-API-style admission rejection still triggers because _internal_validation stays False.
+            reject_admission = True
+            with self.assertRaises(studio_batches.BatchError) as adm_ctx:
+                await self.runner.create_batch(_make_batch_body(sequence="seq_vram_managed"))
+            self.assertEqual(adm_ctx.exception.code, "prompt_rejected")
+            self.assertEqual(len(self.server.prompt_queue.queue), 2)
+            self.assertTrue(all(flag is False for flag in internal_flags))
+
+    async def test_graceful_pause_during_final_step_succeeds_and_prunes(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+        batch, _ = await self.runner.create_batch(
+            _make_batch_body(sequence="seq_final_pause", timeline_doc=tl, steps=steps)
+        )
+        pid0 = batch["current_prompt_id"]
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0)
+        self.assertTrue(await self.runner.tick())
+
+        step1_batch = studio_batches.get_batch(batch["id"])
+        pid1 = step1_batch["current_prompt_id"]
+        self.assertEqual(step1_batch["current_index"], 1)
+        self.server.prompt_queue.start_prompt(pid1)
+
+        pausing = await self.runner.pause_batch(batch["id"], immediate=False)
+        self.assertEqual(pausing["state"], "running")
+        self.assertTrue(pausing["pause_requested"])
+
+        self.server.prompt_queue.complete_prompt(pid1)
+        self.assertTrue(await self.runner.tick())
+
+        final = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(final["state"], "succeeded")
+        self.assertEqual(final["completed_steps"], 2)
+        self.assertEqual(final["current_index"], 2)
+        self.assertFalse(final["pause_requested"])
+        self.assertEqual(final["pause_reason"], "")
+        self.assertIsNone(final["current_prompt_id"])
+        self.assertEqual(final["graph_json"], "{}")
+        self.assertEqual(final["base_timeline_json"], "{}")
 
 
 if __name__ == "__main__":

@@ -1675,7 +1675,10 @@ class StudioBatchRunner:
         }
         trigger = getattr(self.instance, "trigger_on_prompt", None)
         if callable(trigger):
-            data = trigger(payload)
+            # Suppress story_vram's release-gate hook during validation without touching
+            # native_queue._internal_validation so Managed API admission() still runs.
+            with story_vram.suppress_prompt_hook():
+                data = trigger(payload)
             if not isinstance(data, dict) or not isinstance(data.get("prompt"), dict) or not data["prompt"]:
                 raise BatchError(
                     "prompt_rejected",
@@ -2296,24 +2299,6 @@ class StudioBatchRunner:
                     self._emit_updated(summary, step_completed=True)
                     return True
 
-                if batch["pause_requested"]:
-                    summary = await asyncio.to_thread(
-                        update_batch,
-                        batch_id,
-                        {
-                            "state": "paused",
-                            "completed_steps": completed_steps,
-                            "current_index": next_index,
-                            "current_prompt_id": None,
-                            "pause_requested": False,
-                            "cancel_requested": False,
-                            "pause_reason": "user_paused",
-                            "steps": steps,
-                        },
-                    )
-                    self._emit_updated(summary, step_completed=True)
-                    return True
-
                 if next_index >= int(batch["total_steps"]):
                     summary = await asyncio.to_thread(
                         update_batch,
@@ -2329,6 +2314,24 @@ class StudioBatchRunner:
                             "steps": steps,
                         },
                         prune_terminal=True,
+                    )
+                    self._emit_updated(summary, step_completed=True)
+                    return True
+
+                if batch["pause_requested"]:
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "paused",
+                            "completed_steps": completed_steps,
+                            "current_index": next_index,
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "user_paused",
+                            "steps": steps,
+                        },
                     )
                     self._emit_updated(summary, step_completed=True)
                     return True
