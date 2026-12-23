@@ -569,19 +569,22 @@ class NativeJobs:
         return dict(target=target.wire(), revision=revision, plan_sha256=digest(plan), plan=plan)
 
     def _find_server_batch(self, request_key):
+        needle = request_key.strip()
         reply = self.client.json('/h3c/timeline/batches?include_finished=1')
         for item in reply.get('batches') or ():
-            if isinstance(item, dict) and item.get('request_key') == request_key:
+            raw_key = item.get('request_key') if isinstance(item, dict) else None
+            if isinstance(raw_key, str) and raw_key.strip() == needle:
                 return item
         return None
 
     @staticmethod
     def _check_batch_replay_match(batch, target, sequence, expected_mode, request_key):
+        batch_pid = batch.get('project_id')
         if (
             batch.get('mode') != expected_mode
-            or batch.get('project_id') != target.project_id
+            or (batch_pid and target.project_id and batch_pid != target.project_id)
             or batch.get('timeline_node') != target.timeline_node
-            or batch.get('sequence') != sequence
+            or (sequence and batch.get('sequence') != sequence)
         ):
             raise StudioError(
                 f'Request key {request_key!r} already belongs to a different batch.',
@@ -620,34 +623,23 @@ class NativeJobs:
                 )
             if not isinstance(request_key, str) or not request_key.strip():
                 raise StudioError('Submitting a server batch requires a non-empty request_key.', code='invalid_request_key')
+            clean_key = request_key.strip()
             include_outdated = bool(selection.get('include_outdated'))
             expected_mode = 'steps' if include_outdated else 'unrendered'
             request_hash = digest(dict(
                 kind='batch', target=target.wire(), revision=revision, selection=selection, plan_sha256=plan_sha256,
             ))
-            with self.store.claim(request_key, request_hash) as record:
+            with self.store.claim(clean_key, request_hash) as record:
                 if record is not None:
                     return self._batch_result(record)
 
-                existing_batch = self._find_server_batch(request_key)
+                existing_batch = self._find_server_batch(clean_key)
                 if existing_batch is not None:
-                    context = self.ctx.context(target, revision, 'video_plan')
-                    self._check_batch_replay_match(existing_batch, target, context['name'], expected_mode, request_key)
-                    progressed = (
-                        existing_batch.get('state') in ('succeeded', 'failed', 'cancelled')
-                        or int(existing_batch.get('completed_steps') or 0) > 0
-                        or int(existing_batch.get('current_index') or 0) > 0
+                    meta = self.client.json('/h3c/projects/' + quote(target.project_id, safe='') + '?meta=1')
+                    self._check_batch_replay_match(
+                        existing_batch, target, meta.get('sequence') or '', expected_mode, clean_key,
                     )
-                    if not progressed:
-                        plan, _, _, _, _, _ = self._prepare_impl(target, revision, selection, server_batch=True)
-                        bp_len = len((plan.get('batch_plan') or {}).get('steps') or [])
-                        if bp_len == int(existing_batch.get('total_steps') or 0) and digest(plan) != plan_sha256:
-                            raise StudioError(
-                                f'Request key {request_key!r} already belongs to a different batch plan.',
-                                code='idempotency_conflict',
-                                status=409,
-                            )
-                    return self._record_batch_receipt(request_key, request_hash, target, existing_batch)
+                    return self._record_batch_receipt(clean_key, request_hash, target, existing_batch)
 
                 plan, _, ui, outputs, context, base_timeline = self._prepare_impl(
                     target, revision, selection, server_batch=True,
@@ -699,11 +691,11 @@ class NativeJobs:
                     outputs=list(outputs),
                     workflow=ui if isinstance(ui, dict) else None,
                     base_timeline=base_timeline,
-                    request_key=request_key,
+                    request_key=clean_key,
                 )
-                reply = self.client.json('/h3c/timeline/batches', method='POST', body=body, key=request_key)
+                reply = self.client.json('/h3c/timeline/batches', method='POST', body=body, key=clean_key)
                 batch = reply.get('batch') if isinstance(reply.get('batch'), dict) else reply
-                return self._record_batch_receipt(request_key, request_hash, target, batch)
+                return self._record_batch_receipt(clean_key, request_hash, target, batch)
 
         if type(takes_count) is not int or not 1 <= takes_count <= 10:
             raise StudioError('takes_count must be an integer between 1 and 10.', code='invalid_arguments')

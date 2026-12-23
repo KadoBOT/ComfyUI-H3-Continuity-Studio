@@ -1761,6 +1761,7 @@ class TimelineTools(ToolGroup):
         open_world=False,
         routes=(
             'POST /h3c/api/v1/projects/{project_id}/jobs',
+            'GET /h3c/projects/{id}',
             'GET /h3c/timeline/batches',
             'POST /h3c/timeline/batches',
             'POST /prompt',

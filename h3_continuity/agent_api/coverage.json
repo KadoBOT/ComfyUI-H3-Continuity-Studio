@@ -148,7 +148,8 @@
     "GET /h3c/projects/{id}": {
       "status": "mcp_covered",
       "tools": [
-        "h3_get_project"
+        "h3_get_project",
+        "h3_render_video"
       ]
     },
     "GET /h3c/projects/{id}/export": {
