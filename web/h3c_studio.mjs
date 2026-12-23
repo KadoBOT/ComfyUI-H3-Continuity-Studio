@@ -1109,14 +1109,18 @@ export class Studio {
     const currentFolder = String(host._pendingFolder || host._currentFolder || host.projectStore?.lastLoaded?.folder || '').trim();
     const initialFolder = requestedFolder || currentFolder || defaultFolder;
 
-    const folderField = el('label', 'h3cx-field');
+    const folderField = el('div', 'h3cx-field');
+    const folderSelectId = 'h3cx-new-project-folder';
+    const folderLabel = el('label', 'h3cx-label', 'Folder');
+    folderLabel.setAttribute('for', folderSelectId);
     const folderSelect = el('select', 'h3cx-new-project-folder');
+    folderSelect.id = folderSelectId;
     folderSelect.setAttribute('aria-label', 'Project folder');
     const newFolderInput = Object.assign(el('input', 'h3cx-new-folder-input'), {type: 'text', placeholder: 'New folder name'});
     newFolderInput.setAttribute('aria-label', 'New folder name');
     newFolderInput.hidden = true;
 
-    const populateFolderOptions = (folderList, fallbackDefault, selectedValue) => {
+    const populateFolderOptions = (folderList, fallbackDefault, selectedValue, {preserveMissing = false} = {}) => {
       const names = [];
       const seen = new Set();
       const add = (value) => {
@@ -1126,8 +1130,11 @@ export class Studio {
         names.push(clean);
       };
       for (const item of folderList ?? []) add(item);
-      if (!seen.has(fallbackDefault)) names.unshift(fallbackDefault);
-      if (selectedValue && selectedValue !== '__new__') add(selectedValue);
+      if (!seen.has(fallbackDefault)) {
+        seen.add(fallbackDefault);
+        names.unshift(fallbackDefault);
+      }
+      if (preserveMissing && selectedValue && selectedValue !== '__new__') add(selectedValue);
 
       folderSelect.replaceChildren();
       for (const name of names) {
@@ -1147,8 +1154,8 @@ export class Studio {
       ...(this._knownFolders ?? []),
       initialFolder,
     ];
-    populateFolderOptions(seedFolders, defaultFolder, initialFolder);
-    folderField.append(el('span', 'h3cx-label', 'Folder'), folderSelect, newFolderInput);
+    populateFolderOptions(seedFolders, defaultFolder, initialFolder, {preserveMissing: true});
+    folderField.append(folderLabel, folderSelect, newFolderInput);
 
     dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
       el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
@@ -1178,7 +1185,11 @@ export class Studio {
       }
       create.disabled = true;
       try {
-        await host.newProject({title: titleInput.value.trim(), folder: chosenFolder});
+        await host.newProject({
+          title: titleInput.value.trim(),
+          folder: chosenFolder,
+          ...(isCreatingFolder ? {createFolder: true} : {}),
+        });
         dialog.close();
       } catch (error) {
         dialog.close();
@@ -1216,7 +1227,7 @@ export class Studio {
             defaultFolder = data.default_folder.trim();
           }
           this._knownFolders = names;
-          populateFolderOptions(names, defaultFolder, folderSelect.value);
+          populateFolderOptions(names, defaultFolder, folderSelect.value, {preserveMissing: false});
         })
         .catch(() => {});
     }

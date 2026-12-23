@@ -476,7 +476,7 @@ test('test_new_project_resets_to_unsaved_blank_draft_without_eagerly_posting_0_c
 });
 
 test('test_createTimelineProject_forwards_folder_on_titled_projects_and_preserves_pendingFolder_on_blank_draft', async () => {
-  const {createTimelineProject, bindProjectState} = await import('../../web/h3c_project_switch.mjs');
+  const {createTimelineProject, bindProjectState, resetToBlankDraft} = await import('../../web/h3c_project_switch.mjs');
 
   const {fetchImpl, calls} = mockFetch(() => ({status: 200, data: {ok: true, revision: 1, updated: 100, disk_sig: 'sig-1'}}));
   const store = new ProjectStoreClient({fetchImpl, debounceMs: 10});
@@ -503,27 +503,49 @@ test('test_createTimelineProject_forwards_folder_on_titled_projects_and_preserve
   };
   const findWidget = (node, name) => node.widgets.find((w) => w.name === name);
 
-  // Untitled project with folder keeps blank draft (revision 0, zero /save POSTs) and stores _pendingFolder
+  // Untitled project with new folder creates folder immediately, keeps blank draft (revision 0, zero /save POSTs), stores _pendingFolder & _currentFolder
   const blank = await createTimelineProject(host, '', {folder: 'Commercials', createFolder: true, findWidget});
   assert.equal(blank.unsaved, true);
   assert.equal(blank.revision, 0);
   assert.equal(calls.length, 0, 'untitled project must not POST /save');
   assert.equal(host._pendingFolder, 'Commercials');
+  assert.equal(host._currentFolder, 'Commercials');
   assert.deepEqual(libraryCalls, [{path: '/h3c/library/folders', body: {action: 'create', name: 'Commercials'}}]);
 
-  // Titled project forwards folder in saveNow payload and clears _pendingFolder once persisted
+  // Untitled project in an EXISTING custom folder (createFolder omitted) must NOT POST /h3c/library/folders
+  libraryCalls.length = 0;
+  const blankExisting = await createTimelineProject(host, '', {folder: 'Album', findWidget});
+  assert.equal(blankExisting.unsaved, true);
+  assert.equal(libraryCalls.length, 0, 'existing folder selection must NOT call POST /h3c/library/folders');
+  assert.equal(host._pendingFolder, 'Album');
+  assert.equal(host._currentFolder, 'Album');
+
+  // Titled project forwards folder in saveNow payload, clears _pendingFolder, and sets _currentFolder
   const titled = await createTimelineProject(host, 'Summer Spot', {folder: 'Album', findWidget});
   assert.equal(titled.revision, 1);
   assert.equal(host._pendingFolder, null, '_pendingFolder cleared once saved project has revision >= 1');
+  assert.equal(host._currentFolder, 'Album', '_currentFolder updated from saved record');
+  assert.equal(libraryCalls.length, 0, 'titled project in existing folder must NOT call POST /h3c/library/folders');
   const saveCall = calls.find((c) => c.url.endsWith('/save'));
   assert.ok(saveCall, 'titled project posts /save');
   assert.equal(saveCall.body.folder, 'Album');
   assert.equal(saveCall.body.title, 'Summer Spot');
 
-  // Binding a persisted project clears any stale _pendingFolder
+  // Binding a persisted project without record.folder clears stale _pendingFolder AND _currentFolder
   host._pendingFolder = 'StaleFolder';
+  host._currentFolder = 'Album';
   bindProjectState(host, {id: 'p-existing', sequence: 'seq_e', revision: 2, timeline: {version: 1, boxes: []}, record: {id: 'p-existing', revision: 2}}, {findWidget});
   assert.equal(host._pendingFolder, null);
+  assert.equal(host._currentFolder, null, 'bindProjectState clears stale _currentFolder when record lacks folder');
+
+  // Binding a persisted project WITH record.folder updates _currentFolder
+  bindProjectState(host, {id: 'p-shorts', sequence: 'seq_s', revision: 3, timeline: {version: 1, boxes: []}, record: {id: 'p-shorts', revision: 3, folder: 'Shorts'}}, {findWidget});
+  assert.equal(host._currentFolder, 'Shorts');
+
+  // resetToBlankDraft without folder clears stale _currentFolder to null
+  resetToBlankDraft(host, {findWidget});
+  assert.equal(host._pendingFolder, null);
+  assert.equal(host._currentFolder, null, 'resetToBlankDraft clears stale _currentFolder when no folder provided');
 });
 
 test('test_handleCurrentProjectRemoved_cancels_pending_autosave_and_switches_or_resets_to_blank_draft', async () => {

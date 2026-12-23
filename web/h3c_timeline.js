@@ -1222,7 +1222,11 @@ export class TimelineHost {
   applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null, resetHistory = false} = {}) {
     if (!project || typeof project !== 'object') return;
     const prevSelectedId = preserveSelection ? (this.editor?.box?.()?.id ?? null) : null;
+    const prevProjectId = this.projectStore?.projectId ?? null;
     if (project.id) {
+      if (project.id !== prevProjectId && !(typeof project.folder === 'string' && project.folder.trim())) {
+        this._currentFolder = null;
+      }
       if (this.projectIdWidget) this.projectIdWidget.value = project.id;
       this.node.properties ??= {};
       this.node.properties.h3c_project_id = project.id;
@@ -1385,6 +1389,7 @@ export class TimelineHost {
     if (this.node.graph !== graph) throw new Error('Open a root H3 workflow to start a project.');
     const cleanTitle = (typeof options === 'string' ? options : String(options?.title ?? '')).trim().slice(0, 120);
     const cleanFolder = (typeof options === 'object' && options ? String(options.folder ?? '') : '').trim() || 'General';
+    const createFolder = Boolean(typeof options === 'object' && options && options.createFolder);
     const check = () => {
       const reason = this.newProjectBusy();
       if (reason) throw new Error(reason);
@@ -1405,7 +1410,7 @@ export class TimelineHost {
         throw new Error('Resolve the saved draft conflict before creating a new project.');
       }
       check();
-      if (cleanFolder !== 'General' && typeof this.libraryRequest === 'function') {
+      if (createFolder && cleanFolder && typeof this.libraryRequest === 'function') {
         await this.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
       }
       const fresh = freshProject(this.widget.value, cleanTitle);

@@ -690,6 +690,7 @@ export class LibraryManager {
   setView(view) {
     if (this.view === view) return;
     this.view = view;
+    this.folder = '';
     this.expandedFolder = null;
     this.folderLoading = null;
     this.projects = [];
@@ -702,6 +703,7 @@ export class LibraryManager {
     this.renderConfirmBar();
     this.renderBulkBar();
     this.renderViews();
+    this.renderFolders();
     this.refresh();
   }
 
@@ -1024,6 +1026,7 @@ export class LibraryManager {
       if (folderFirst && this.expandedFolder && this.folders.length > 0
         && (!expandedEntry || (!showEmptyFolders && expandedEntry.count === 0))) {
         this.expandedFolder = null;
+        this.folder = '';
       }
       if (folderFirst && !this.expandedFolder) {
         this.projects = [];

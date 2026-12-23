@@ -366,13 +366,17 @@ test('search queries include_projects=1 across all folders with folder pills and
   await flush();
   assert.match(h.calls.at(-1).path, /sort=title&dir=asc/);
 
-  // Reset folder filter to All folders, then open Duplicates view (flat mode with include_projects=1)
-  h.manager.folderSelect.value = '';
-  h.manager.folderSelect.fire('change');
-  await flush();
+  // Switching view tabs while folderSelect is set to 'Album' clears folder filter, hides toolbar Rename/Delete, and does NOT scope Duplicates to 'Album'
+  assert.equal(h.manager.folderSelect.value, 'Album');
+  assert.equal(h.manager.renameFolderButton.hidden, false);
   dupTab.click();
   await flush();
+  assert.equal(h.manager.folder, '', 'setView clears active folder filter');
+  assert.equal(h.manager.folderSelect.value, '', 'setView resets folderSelect to All folders');
+  assert.equal(h.manager.renameFolderButton.hidden, true, 'setView hides toolbar Rename folder button');
+  assert.equal(h.manager.deleteFolderButton.hidden, true, 'setView hides toolbar Delete folder button');
   assert.match(h.calls.at(-1).path, /view=duplicates/);
+  assert.match(h.calls.at(-1).path, /folder=(&|$)/, 'Duplicates query is not silently scoped to previous folder');
   assert.match(h.calls.at(-1).path, /include_projects=1/);
 
   // Duplicates view exposes "Select extras" helper checking all non-newest copies
@@ -383,6 +387,24 @@ test('search queries include_projects=1 across all folders with folder pills and
   assert.deepEqual(checked, ['p3']);
   assert.equal(h.manager.bulkBar.hidden, false);
   assert.match(h.manager.bulkBar.textContent, /1 selected/);
+
+  // Auto-collapse in refresh() when expanded folder becomes empty in a filtered view (Trash) also clears folder & folderSelect
+  const trashTab = findAll(h.manager.dialog, (n) => n.dataset.view === 'trash')[0];
+  h.setFolders([{name: 'General', count: 1, total: 2}, {name: 'Album', count: 1, total: 1}]);
+  trashTab.click();
+  await flush();
+  h.manager.folderSelect.value = 'Album';
+  h.manager.folderSelect.fire('change');
+  await flush();
+  assert.equal(h.manager.expandedFolder, 'Album');
+  assert.equal(h.manager.folder, 'Album');
+  // Last trashed project in Album restored -> Album count drops to 0 in Trash
+  h.setFolders([{name: 'General', count: 1, total: 2}, {name: 'Album', count: 0, total: 1}]);
+  await h.manager.refresh();
+  assert.equal(h.manager.expandedFolder, null, 'auto-collapse clears expandedFolder');
+  assert.equal(h.manager.folder, '', 'auto-collapse clears this.folder');
+  assert.equal(h.manager.folderSelect.value, '', 'auto-collapse resets folderSelect to All folders');
+  assert.equal(h.manager.renameFolderButton.hidden, true);
   h.manager.destroy();
 });
 
@@ -938,20 +960,30 @@ test('RC Studio renders ONE header project trigger (no duplicate select), wires 
     const folderSelect = studioInstance.newProjectDialog.querySelector('select');
     assert.ok(titleInput, 'New project dialog includes optional title input');
     assert.ok(folderSelect, 'New project dialog includes Folder <select>');
+    // Valid HTML: folder field is a <div> with explicit <label for="..."> pointing to folderSelect (never a <label> wrapping two controls)
+    assert.equal(folderSelect.parentNode.tagName, 'DIV', 'folder field wrapper must be a <div>, not a <label> wrapping multiple controls');
+    assert.equal(folderSelect.closest('label'), null, 'folderSelect must not be wrapped inside a <label> with sibling input');
+    assert.ok(folderSelect.id, 'folderSelect has an id for explicit <label for=...>');
+    const folderLabel = folderSelect.parentNode.querySelector('label');
+    assert.ok(folderLabel, 'folder field has an explicit <label>');
+    assert.equal(folderLabel.getAttribute('for'), folderSelect.id, 'folder <label> for attribute points to folderSelect.id');
     assert.equal(folderSelect.value, 'Album', 'Folder <select> pre-selects folder passed from LibraryManager');
     assert.ok(folderSelect.options.some((o) => o.value === 'General'));
     assert.ok(folderSelect.options.some((o) => o.value === '__new__'));
     titleInput.value = 'Fresh Draft';
     buttonNamed(studioInstance.newProjectDialog, 'Create project').click();
     await flush();
+    // Selecting an existing folder passes {title, folder} WITHOUT createFolder: true
     assert.deepEqual(newProjectArgs, {title: 'Fresh Draft', folder: 'Album'});
+    assert.equal(newProjectArgs.createFolder, undefined, 'existing folder selection must NOT pass createFolder: true');
 
-    // + New folder… option reveals inline input and passes typed folder name
+    // + New folder… option reveals inline input and passes createFolder: true with typed folder name
     studioInstance.openNewProject();
     await flush();
     const folderSelect2 = studioInstance.newProjectDialog.querySelector('select');
     const newFolderInput = studioInstance.newProjectDialog.querySelector('.h3cx-new-folder-input');
     assert.ok(newFolderInput && newFolderInput.hidden === true, 'new folder input hidden until + New folder… chosen');
+    assert.equal(newFolderInput.closest('label'), null, 'newFolderInput is a sibling control outside <label>');
     folderSelect2.value = '__new__';
     folderSelect2.fire('change');
     assert.equal(newFolderInput.hidden, false, 'selecting + New folder… reveals folder-name input');
@@ -964,7 +996,19 @@ test('RC Studio renders ONE header project trigger (no duplicate select), wires 
     newFolderInput.value = 'Commercials';
     buttonNamed(studioInstance.newProjectDialog, 'Create project').click();
     await flush();
-    assert.deepEqual(newProjectArgs, {title: '', folder: 'Commercials'});
+    assert.deepEqual(newProjectArgs, {title: '', folder: 'Commercials', createFolder: true});
+
+    // Authoritative server refresh prunes stale/deleted folders back to defaultFolder ('General')
+    host._currentFolder = 'DeletedFolder';
+    studioInstance.openNewProject();
+    const folderSelect3 = studioInstance.newProjectDialog.querySelector('select');
+    assert.equal(folderSelect3.value, 'DeletedFolder', 'optimistically seeded before async server refresh');
+    await flush();
+    const refreshedValues = folderSelect3.options.map((o) => o.value);
+    assert.ok(!refreshedValues.includes('DeletedFolder'), 'authoritative server refresh prunes deleted/stale folder');
+    assert.equal(folderSelect3.value, 'General', 'pruned deleted folder falls back to defaultFolder');
+    studioInstance.newProjectDialog.close();
+    host._currentFolder = null;
 
     // Project settings omits redundant "+ New story" and includes "Manage library…"
     await studioInstance.refreshProjectActions();

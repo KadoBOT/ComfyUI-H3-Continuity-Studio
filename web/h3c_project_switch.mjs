@@ -111,7 +111,12 @@ export function bindProjectState(host, {id, sequence, revision = 0, timeline, re
   if (sequence && nameWidget) nameWidget.value = sequence;
   host.projectStore.bind(id, revision, record?.disk_sig);
   if (record) host.projectStore.lastLoaded = record;
-  if (record || revision > 0) host._pendingFolder = null;
+  if (record || revision > 0) {
+    host._pendingFolder = null;
+    host._currentFolder = typeof record?.folder === 'string' && record.folder.trim()
+      ? record.folder.trim()
+      : null;
+  }
   const text = typeof timeline === 'string'
     ? timeline
     : stringifyJSON(timeline && typeof timeline === 'object' ? timeline : {version: 1, prompt: '', boxes: []});
@@ -166,6 +171,7 @@ export function resetToBlankDraft(host, {
     status: '',
   }, {findWidget, stringifyJSON, onSwitched});
   host._pendingFolder = cleanFolder || null;
+  host._currentFolder = cleanFolder || null;
   return {
     id: newPid,
     title: cleanTitle || sequence,
