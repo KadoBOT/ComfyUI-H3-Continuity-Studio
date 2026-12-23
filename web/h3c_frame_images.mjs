@@ -6,7 +6,7 @@ import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_pre
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=2123dfc8c97d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
+import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 
 const MEMORY_LABELS = {scene: 'Same scene', scene_tail: 'Scene tail', selected: 'Selected moments', cast: 'Cast'};
