@@ -20,11 +20,11 @@
   - *Behavior:* Instant sequential Full Video / Video so far / Play join in `Studio`, unified `activePlayer()` transport, and explicit `Export master` / `Export video`.
   - *Evidence:* Commits `e700d73`, `04667e2`; 45/45 targeted + 540/540 `tests/web/*.test.mjs` OK; Fix Round 1 re-review confirmed all 3 findings addressed cleanly.
 
-- [ ] **QH1** (State: `active` | Verification: `node --test tests/web/queue_feed.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
+- [x] **QH1** (State: `passing` | Verification: `node --test tests/web/queue_feed.test.mjs && python -m unittest tests/python/test_on_demand_video_core.py -v`)
   - *Behavior:* Sequential `/queue`→`/history` `lookupRunState()`, single-flight `reconcile()`, 2-strike `'gone'`, transient `post()` retry, always-visible `feedNote`, `stacks.substitute` off `sequence_lock`, atomic `store._dump_manifest()` retry, bounded encoder threads.
-  - *Evidence:* Pending Task 6.
+  - *Evidence:* Commit `9b9e9b9`; 63/63 JS + 73/73 Python + 5/5 MCP guardrail OK; Task 6 review Spec ✅ + Quality Approved.
 
-- [ ] **MB1** (State: `not_started` | Verification: `node --test tests/web/studio_navigation.test.mjs tests/web/bridges_line.test.mjs`)
+- [ ] **MB1** (State: `active` | Verification: `node --test tests/web/studio_navigation.test.mjs tests/web/bridges_line.test.mjs`)
   - *Behavior:* Mobile "More" page aligned icons/labels with desktop round-trip; Mobile Timeline bridge diamond/marker exemption + 44×44 `::after` touch targets + scrollIntoView + narrow-screen Bridge spacing.
   - *Evidence:* Pending Task 7.
 

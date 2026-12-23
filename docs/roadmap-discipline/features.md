@@ -77,35 +77,40 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 300,
+  "revision": 301,
   "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
-  "active_features": ["QH1"],
-  "focus_feature": "QH1",
+  "active_features": ["MB1"],
+  "focus_feature": "MB1",
   "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
   "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
-  "last_completed": "FV2 (Task 5) passing and review-approved at 04667e2 (Full Video sequential playback workstream FV1-FV2 done).",
-  "in_progress": "Dispatching Task 6 (QH1: QueueFeed/lookupRunState/progressText reliability and backend export concurrency hardening).",
+  "last_completed": "QH1 (Task 6) passing and review-approved at 9b9e9b9.",
+  "in_progress": "Dispatching Task 7 (MB1: Mobile More page icon/label alignment and Mobile Timeline bridge fixes).",
   "next": {
-    "action": "Implement and review Task 6 (QH1) in worktree feat/library-full-video-queue-mobile.",
-    "reason": "Eliminates silent QueueFeed stalls and isolates explicit Master/Video export from active render queues."
+    "action": "Implement and review Task 7 (MB1) in worktree feat/library-full-video-queue-mobile.",
+    "reason": "Fixes the remaining two user-reported mobile UI regressions before Task 8 module stamping, docs sync, and full verification."
   },
   "files": [
+    "web/h3c_queue_feed.mjs",
+    "web/h3c_timeline.js",
+    "web/h3c_render_watch.mjs",
     "web/h3c_studio.mjs",
-    "web/h3c_timeline_editor.mjs",
-    "web/h3c_partial_video.mjs",
-    "tests/web/on_demand_video_ui.test.mjs"
+    "h3_continuity/store.py",
+    "h3_continuity/timeline_node.py",
+    "h3_continuity/nodes.py",
+    "h3_continuity/media.py",
+    "h3_continuity/track_output.py"
   ],
   "repository": {
     "branch": "feat/library-full-video-queue-mobile",
-    "head": "04667e2",
+    "head": "9b9e9b9",
     "dirty": [],
     "dirty_hash": ""
   },
   "verification": {
     "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
-    "last_run": "Task 5 Fix Round 1: 45/45 targeted + 540/540 tests/web/*.test.mjs OK; re-review clean.",
+    "last_run": "Task 6: 63/63 JS, 73/73 Python, 5/5 MCP guardrails OK; review approved.",
     "status": "passed",
-    "detail": "LF1-LF3 and FV1-FV2 passing and review-approved."
+    "detail": "LF1-LF3, FV1-FV2, and QH1 passing and review-approved."
   },
   "blockers": [],
   "reload": [
