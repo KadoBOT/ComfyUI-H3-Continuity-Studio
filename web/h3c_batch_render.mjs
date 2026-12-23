@@ -66,6 +66,7 @@ const CSS = `
 .h3cb-item-row { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
 .h3cb-item-row input[type="checkbox"] { margin: 3px 0 0; accent-color: #3d6bb8; flex: 0 0 auto; }
 .h3cb-item-row input[type="checkbox"]:disabled { cursor: default; }
+.h3cb-item-row:has(input:disabled) { cursor: default; }
 .h3cb-item-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .h3cb-item-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3cb-item-label { font-weight: 600; color: #dfe3ea; }
@@ -233,20 +234,20 @@ export function resolveBatchSteps(plan, selectedKeys) {
     boxMeta,
     new Set([...unrenderedSeeds, ...userSelectedBoxes]),
   );
-  const {included: unrenderedHardInc} = expandBoxes(order, boxMeta, unrenderedSeeds, {includeSoft: false});
-  const hardReach = new Map();
+  const {included: unrenderedInc} = expandBoxes(order, boxMeta, unrenderedSeeds, {includeSoft: true});
+  const reach = new Map();
 
   const mutualGroupFor = (boxId) => {
     if (!userSelectedBoxes.has(boxId)) return [];
-    if (!hardReach.size) {
+    if (!reach.size) {
       for (const sid of userSelectedBoxes) {
-        hardReach.set(sid, expandBoxes(order, boxMeta, new Set([sid]), {includeSoft: false}).included);
+        reach.set(sid, expandBoxes(order, boxMeta, new Set([sid]), {includeSoft: true}).included);
       }
     }
     const group = order.filter((otherId) =>
       userSelectedBoxes.has(otherId)
-      && hardReach.get(otherId)?.has(boxId)
-      && hardReach.get(boxId)?.has(otherId));
+      && reach.get(otherId)?.has(boxId)
+      && reach.get(boxId)?.has(otherId));
     return group.length >= 2 ? group : [];
   };
 
@@ -270,11 +271,39 @@ export function resolveBatchSteps(plan, selectedKeys) {
       reasonInfo = fullHard[boxId];
     }
     if (reasonInfo !== null) {
-      const byUnrendered = unrenderedHardInc.has(boxId);
+      const byUnrendered = unrenderedInc.has(boxId);
+      let group = byUnrendered ? [] : mutualGroupFor(boxId);
+      if (group.length) {
+        const groupSet = new Set(group);
+        const outsideSeeds = new Set(unrenderedSeeds);
+        for (const sid of userSelectedBoxes) {
+          if (!groupSet.has(sid)) outsideSeeds.add(sid);
+        }
+        const {included: outsideInc, hardReasons: outsideHard} = expandBoxes(
+          order,
+          boxMeta,
+          outsideSeeds,
+          {includeSoft: true},
+        );
+        if (outsideInc.has(boxId)) {
+          group = [];
+          let outsideReason = outsideHard[boxId] ?? null;
+          if (outsideReason !== null) {
+            const seenCause = new Set([boxId]);
+            while (groupSet.has(outsideReason.caused_by_id) && !seenCause.has(outsideReason.caused_by_id)) {
+              const nxt = outsideHard[outsideReason.caused_by_id];
+              if (!nxt) break;
+              seenCause.add(outsideReason.caused_by_id);
+              outsideReason = nxt;
+            }
+            reasonInfo = outsideReason;
+          }
+        }
+      }
       lockedRequired[boxId] = {
         ...reasonInfo,
         by_unrendered: byUnrendered,
-        mutual_group: byUnrendered ? [] : mutualGroupFor(boxId),
+        mutual_group: group,
       };
     }
   }
@@ -307,11 +336,16 @@ export function resolveBatchSteps(plan, selectedKeys) {
     }
   }
 
-  const {included: unrenderedInc, hardReasons: unrenderedHard} = expandBoxes(order, boxMeta, unrenderedSeeds);
+  const {included: skipInc, hardReasons: skipHard} = expandBoxes(
+    order,
+    boxMeta,
+    unrenderedSeeds,
+    {includeSoft: false},
+  );
   const blockers = [];
   for (const boxId of order) {
-    if (unrenderedInc.has(boxId) && !unrenderedSeeds.has(boxId) && boxMeta[boxId]?.status === 'outdated') {
-      const info = unrenderedHard[boxId] ?? {};
+    if (skipInc.has(boxId) && !unrenderedSeeds.has(boxId) && boxMeta[boxId]?.status === 'outdated') {
+      const info = skipHard[boxId] ?? {};
       const causedN = info.caused_by_number;
       const reason = info.reason || boxMeta[boxId]?.reason || '';
       const message = causedN != null && reason
@@ -452,12 +486,12 @@ function mutualPartnersFor(plan, boxId) {
   const order = plan?.order ?? [];
   const boxMeta = plan?.box_meta ?? {};
   if (boxMeta[boxId]?.status !== 'outdated') return [];
-  const startReach = expandBoxes(order, boxMeta, new Set([boxId]), {includeSoft: false}).included;
+  const startReach = expandBoxes(order, boxMeta, new Set([boxId]), {includeSoft: true}).included;
   const partners = [];
   for (const otherId of order) {
     if (otherId === boxId || boxMeta[otherId]?.status !== 'outdated') continue;
     if (!startReach.has(otherId)) continue;
-    const otherReach = expandBoxes(order, boxMeta, new Set([otherId]), {includeSoft: false}).included;
+    const otherReach = expandBoxes(order, boxMeta, new Set([otherId]), {includeSoft: true}).included;
     if (otherReach.has(boxId)) partners.push(otherId);
   }
   return partners;

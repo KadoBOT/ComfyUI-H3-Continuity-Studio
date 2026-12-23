@@ -280,20 +280,20 @@ def resolve_steps(
         if meta.get("status") == "outdated" and f"box:{box_id}" in selected
     }
     included_boxes, full_hard, full_auto = expand(unrendered_seeds | user_selected_boxes)
-    unrendered_hard_inc, _, _ = expand(unrendered_seeds, include_soft=False)
-    hard_reach: dict[str, set[str]] = {}
+    unrendered_inc, _, _ = expand(unrendered_seeds, include_soft=True)
+    reach: dict[str, set[str]] = {}
 
     def mutual_group_for(box_id: str) -> list[str]:
         if box_id not in user_selected_boxes:
             return []
-        if not hard_reach:
+        if not reach:
             for sid in user_selected_boxes:
-                hard_reach[sid], _, _ = expand({sid}, include_soft=False)
+                reach[sid], _, _ = expand({sid}, include_soft=True)
         group = [
             other_id for other_id in order
             if other_id in user_selected_boxes
-            and box_id in hard_reach[other_id]
-            and other_id in hard_reach[box_id]
+            and box_id in reach[other_id]
+            and other_id in reach[box_id]
         ]
         return group if len(group) >= 2 else []
 
@@ -310,11 +310,33 @@ def resolve_steps(
         elif meta.get("status") == "done" and box_id in full_hard:
             reason_info = full_hard[box_id]
         if reason_info is not None:
-            by_unrendered = box_id in unrendered_hard_inc
+            by_unrendered = box_id in unrendered_inc
+            group = [] if by_unrendered else mutual_group_for(box_id)
+            if group:
+                group_set = set(group)
+                outside_inc, outside_hard, _ = expand(
+                    unrendered_seeds | (user_selected_boxes - group_set),
+                    include_soft=True,
+                )
+                if box_id in outside_inc:
+                    group = []
+                    outside_reason = outside_hard.get(box_id)
+                    if outside_reason is not None:
+                        seen_cause = {box_id}
+                        while (
+                            outside_reason.get("caused_by_id") in group_set
+                            and outside_reason["caused_by_id"] not in seen_cause
+                        ):
+                            nxt = outside_hard.get(outside_reason["caused_by_id"])
+                            if nxt is None:
+                                break
+                            seen_cause.add(outside_reason["caused_by_id"])
+                            outside_reason = nxt
+                        reason_info = outside_reason
             locked_required[box_id] = {
                 **reason_info,
                 "by_unrendered": by_unrendered,
-                "mutual_group": [] if by_unrendered else mutual_group_for(box_id),
+                "mutual_group": group,
             }
 
     auto_dependents = {
@@ -323,11 +345,11 @@ def resolve_steps(
         if box_id in included_boxes and box_id not in locked_required and box_meta[box_id].get("status") == "done"
     }
 
-    unrendered_inc, unrendered_hard, _ = expand(unrendered_seeds)
+    skip_inc, skip_hard, _ = expand(unrendered_seeds, include_soft=False)
     blockers = []
     for box_id in order:
-        if box_id in unrendered_inc and box_id not in unrendered_seeds and box_meta[box_id].get("status") == "outdated":
-            info = unrendered_hard.get(box_id) or {}
+        if box_id in skip_inc and box_id not in unrendered_seeds and box_meta[box_id].get("status") == "outdated":
+            info = skip_hard.get(box_id) or {}
             caused_n = info.get("caused_by_number")
             reason = info.get("reason") or box_meta[box_id].get("reason") or ""
             message = (
@@ -464,6 +486,9 @@ def inspect(
     raw_ctx = known.get("context_frames")
     context = None if raw_ctx in (None, "") else int(raw_ctx)
     known["context_frames"] = context
+    raw_audio_ctx = known.get("audio_context_frames")
+    audio_ctx = 0 if raw_audio_ctx in (None, "") else int(raw_audio_ctx)
+    known["audio_context_frames"] = audio_ctx
     eff_ctx = context if context is not None else 39
 
     manifest = store.load_manifest(folder)
@@ -528,7 +553,10 @@ def inspect(
                 deferred = True
             else:
                 effective_parsed = _simulate_post_commit_parsed(parsed, idx, resolved_known["context_frames"])
-                incompat = regeneration._reason(folder, effective_parsed, resolved_known, idx, entries.get(after + 1))
+                try:
+                    incompat = regeneration._reason(folder, effective_parsed, resolved_known, idx, entries.get(after + 1))
+                except ValueError as err:
+                    incompat = str(err).removeprefix("H3 Timeline: ")
                 if incompat:
                     incompatible_rebuild = True
                     incompatible_reason = incompat
@@ -568,7 +596,6 @@ def inspect(
                 "reason": state.note,
             })
 
-    audio_ctx = 0 if known.get("audio_context_frames") is None else int(known.get("audio_context_frames"))
     bridge_known = bridges.settings(
         known.get("width"), known.get("height"), context, known.get("carry_audio"),
         audio_context_frames=audio_ctx,
@@ -701,8 +728,17 @@ def request(body: dict, *, cancelled=None) -> dict:
         parsed, folder, known, _ = timeline_node.read_request(body)
         takes._check_cancelled(cancelled)
         known = dict(known)
-        graph = body.get("workflow") or {}
-        inputs = graph.get(str(body.get("timeline_node")), {}).get("inputs", {})
+        raw_graph = body.get("workflow")
+        if raw_graph is not None and not isinstance(raw_graph, dict):
+            return {"ok": False, "error": "H3 Timeline: workflow must be a JSON object"}
+        graph = raw_graph or {}
+        node_entry = graph.get(str(body.get("timeline_node")))
+        if node_entry is not None and not isinstance(node_entry, dict):
+            return {"ok": False, "error": "H3 Timeline: workflow node must be a JSON object"}
+        raw_inputs = node_entry.get("inputs") if node_entry is not None else None
+        if raw_inputs is not None and not isinstance(raw_inputs, dict):
+            return {"ok": False, "error": "H3 Timeline: workflow node inputs must be a JSON object"}
+        inputs = raw_inputs or {}
         for key, value in list(known.items()):
             if value is None and key in inputs:
                 try:

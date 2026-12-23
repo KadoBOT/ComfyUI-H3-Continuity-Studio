@@ -30,7 +30,7 @@ import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e6a076c9018b';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=97d340c6ac8a';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=c9c4f88b0baf';
 
 export { MAX_TAKES };
 

@@ -269,6 +269,143 @@ test('resolveBatchSteps emits mutual_group for mutual hard-dependency cycle when
   assert.deepEqual(both.locked_required.b2.mutual_group, ['b1', 'b2']);
 });
 
+test('resolveBatchSteps and openBatchRenderDialog lock externally required cycle until outer clip is unchecked', async () => {
+  const body = setupDialogDom();
+  const plan = makePlan({
+    order: ['A', 'B', 'C'],
+    boxes: [
+      {
+        id: 'A', number: 1, status: 'outdated', reason: 'Resolution changed',
+        following_id: 'B', incompatible_rebuild: true,
+        incompatible_reason: 'Overlap changed', required_continuations: ['B'],
+      },
+      {
+        id: 'B', number: 2, status: 'outdated', reason: 'Resolution changed',
+        upstream_prerequisites: [{id: 'A', number: 1, reason: 'Resolution changed'}],
+      },
+      {
+        id: 'C', number: 3, status: 'outdated', reason: 'Visual memory source resolution changed',
+        upstream_prerequisites: [{id: 'A', number: 1, reason: 'Visual memory source resolution changed'}],
+      },
+    ],
+  });
+
+  const allThree = resolveBatchSteps(plan, new Set(['box:A', 'box:B', 'box:C']));
+  assert.deepEqual(allThree.locked_required.A.mutual_group, []);
+  assert.equal(allThree.locked_required.A.caused_by_id, 'C');
+  assert.deepEqual(allThree.locked_required.B.mutual_group, []);
+  assert.equal(allThree.locked_required.B.caused_by_id, 'C');
+  assert.equal(allThree.locked_required.C, undefined);
+
+  const promise = openBatchRenderDialog({plan, mount: body});
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  let checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(checkboxes.length, 3);
+  assert.equal(checkboxes[0].disabled, true);
+  assert.equal(checkboxes[1].disabled, true);
+  assert.equal(checkboxes[2].disabled, false);
+  assert.match(dialog.textContent, /Required by Clip 3/);
+
+  // Unchecking C unlocks A and B into a mutual cycle without losing them from selectedKeys.
+  checkboxes[2].checked = false;
+  checkboxes[2].fire('change');
+  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(checkboxes[0].checked, true);
+  assert.equal(checkboxes[1].checked, true);
+  assert.equal(checkboxes[2].checked, false);
+  assert.equal(checkboxes[0].disabled, false);
+  assert.equal(checkboxes[1].disabled, false);
+  assert.match(dialog.textContent, /Linked with Clip 2/);
+  assert.match(dialog.textContent, /Linked with Clip 1/);
+
+  // Unchecking A now cleanly unchecks both A and B.
+  checkboxes[0].checked = false;
+  checkboxes[0].fire('change');
+  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(checkboxes[0].checked, false);
+  assert.equal(checkboxes[1].checked, false);
+  assert.equal(checkboxes[2].checked, false);
+  assert.equal(buttonNamed(dialog, 'Re-render 0 in order').disabled, true);
+
+  buttonNamed(dialog, 'Cancel').click();
+  await promise;
+});
+
+test('resolveBatchSteps and openBatchRenderDialog handle soft cycles and keep Skip outdated enabled for soft pending chains', async () => {
+  const body = setupDialogDom();
+
+  // 1) outdated A --(soft)--> done D --(hard)--> outdated B --(hard)--> outdated A (unrendered == 0)
+  const softCyclePlan = makePlan({
+    order: ['A', 'D', 'B'],
+    boxes: [
+      {
+        id: 'A', number: 1, status: 'outdated', reason: 'Resolution changed',
+        memory_loop_dependents: [{id: 'D', number: 2, kind: 'memory', reason: 'Uses visual memory from Clip 1'}],
+      },
+      {
+        id: 'D', number: 2, status: 'done',
+        upstream_prerequisites: [{id: 'B', number: 3, reason: 'Resolution changed'}],
+      },
+      {
+        id: 'B', number: 3, status: 'outdated', reason: 'Resolution changed',
+        upstream_prerequisites: [{id: 'A', number: 1, reason: 'Resolution changed'}],
+      },
+    ],
+  });
+  const softCycle = resolveBatchSteps(softCyclePlan, new Set(['box:A', 'box:B']));
+  assert.equal(softCycle.locked_required.A.by_unrendered, false);
+  assert.deepEqual(softCycle.locked_required.A.mutual_group, ['A', 'B']);
+  assert.equal(softCycle.locked_required.B.by_unrendered, false);
+  assert.deepEqual(softCycle.locked_required.B.mutual_group, ['A', 'B']);
+
+  const pCycle = openBatchRenderDialog({plan: softCyclePlan, mount: body});
+  let dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  let cbs = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(cbs[0].disabled, false);
+  assert.equal(cbs[1].disabled, false);
+  cbs[0].checked = false;
+  cbs[0].fire('change');
+  cbs = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(cbs[0].checked, false);
+  assert.equal(cbs[1].checked, false);
+  cbs[0].checked = true;
+  cbs[0].fire('change');
+  cbs = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(cbs[0].checked, true);
+  assert.equal(cbs[1].checked, true);
+  buttonNamed(dialog, 'Cancel').click();
+  await pCycle;
+
+  // 2) pending P --(soft)--> done D --(hard)--> outdated A
+  const softPendingPlan = makePlan({
+    order: ['A', 'D', 'P'],
+    boxes: [
+      {id: 'A', number: 1, status: 'outdated', reason: 'Resolution changed'},
+      {
+        id: 'D', number: 2, status: 'done',
+        upstream_prerequisites: [{id: 'A', number: 1, reason: 'Resolution changed'}],
+      },
+      {
+        id: 'P', number: 3, status: 'pending',
+        memory_loop_dependents: [{id: 'D', number: 2, kind: 'memory', reason: 'Uses visual memory from Clip 3'}],
+      },
+    ],
+  });
+  const softPending = resolveBatchSteps(softPendingPlan, new Set(['box:A']));
+  assert.equal(softPending.locked_required.A.by_unrendered, true);
+  assert.deepEqual(softPending.locked_required.A.mutual_group, []);
+  assert.equal(softPending.skip_outdated_blocked.blocked, false);
+
+  const pPending = openBatchRenderDialog({plan: softPendingPlan, mount: body});
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  cbs = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(cbs[0].disabled, true);
+  const skipBtn = buttonNamed(dialog, 'Skip outdated (1)');
+  assert.equal(skipBtn.disabled, false);
+  buttonNamed(dialog, 'Cancel').click();
+  await pPending;
+});
+
 test('resolveBatchSteps unchecking all outdated items keeps only unrendered steps with zero unfreeze_ending flags', () => {
   const plan = makePlan({
     order: ['b1', 'b2', 'b3'],
@@ -574,7 +711,7 @@ test('test_render_head_and_face_states_across_all_four_combinations', () => {
   assert.equal(face.allButton.disabled, true);
   assert.equal(face.nextButton.disabled, true);
 
-  // 2) (remaining=3, outdated=0) — b1/b2/b3 pending (layer l1 on pending b1 counts -> 4? Use b1/b2 pending + b3 done, or no layer!).
+  // 2) (remaining=3, outdated=0) — b1/b2/b3 pending with imported/pinned/frozen outdated clips excluded.
   const doc3 = {
     version: 1,
     boxes: [

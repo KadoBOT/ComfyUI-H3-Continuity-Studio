@@ -874,6 +874,149 @@ class BatchPlanTest(unittest.TestCase):
         self.assertTrue(plan_pending["locked_required"]["b2"]["by_unrendered"])
         self.assertEqual(plan_pending["locked_required"]["b2"]["mutual_group"], [])
 
+    def test_batch_plan_externally_required_cycle_stays_locked_until_outer_unchecked(self):
+        # b3 -> b1 <-> b2: Clips 1-2 continue each other and Clip 3 (Cut) pulls visual memory from Clip 1.
+        line = document([
+            box("b1", 107, prompt="Start"),
+            box("b2", 102, prompt="Continue"),
+            box("b3", 107, cut=True, memory="selected", memories=[{"box": "b1", "frame": 0, "label": "start"}]),
+        ])
+        parsed = rules.parse(json.dumps(line))
+        manifest = self._manifest()
+        _save_box(self.folder, manifest, parsed, 0, width=64, height=64)
+        _save_box(self.folder, manifest, parsed, 1, width=64, height=64)
+        _save_box(self.folder, manifest, parsed, 2, width=64, height=64)
+        store.write_manifest(self.folder, manifest)
+
+        # Shorten b1 so b1 <-> b2 forms a real mutual hard cycle under the resolution change.
+        line["boxes"][0]["frames"] = 22
+        new_known = {**KNOWN, "width": 96, "height": 96}
+
+        all_three = self._plan(line, known=new_known, selected_outdated=["box:b1", "box:b2", "box:b3"])
+        self.assertEqual(all_three["unrendered_count"], 0)
+        self.assertEqual(all_three["locked_required"]["b1"]["mutual_group"], [])
+        self.assertEqual(all_three["locked_required"]["b1"]["caused_by_id"], "b3")
+        self.assertEqual(all_three["locked_required"]["b2"]["mutual_group"], [])
+        self.assertEqual(all_three["locked_required"]["b2"]["caused_by_id"], "b3")
+        self.assertNotIn("b3", all_three["locked_required"])
+
+        without_outer = self._plan(line, known=new_known, selected_outdated=["box:b1", "box:b2"])
+        self.assertFalse(without_outer["locked_required"]["b1"]["by_unrendered"])
+        self.assertEqual(without_outer["locked_required"]["b1"]["mutual_group"], ["b1", "b2"])
+        self.assertFalse(without_outer["locked_required"]["b2"]["by_unrendered"])
+        self.assertEqual(without_outer["locked_required"]["b2"]["mutual_group"], ["b1", "b2"])
+
+    def test_batch_plan_soft_cycle_and_pending_soft_chain_skip_semantics(self):
+        with self.subTest("soft_cycle_unlockable_no_deadlock"):
+            box_meta = {
+                "a": {
+                    "id": "a", "number": 1, "status": "outdated", "reason": "Resolution changed",
+                    "following_id": None, "incompatible_rebuild": False, "incompatible_reason": "",
+                    "required_continuations": [], "upstream_prerequisites": [],
+                    "memory_loop_dependents": [
+                        {"id": "d", "number": 2, "kind": "memory", "reason": "Uses visual memory from Clip 1"},
+                    ],
+                },
+                "d": {
+                    "id": "d", "number": 2, "status": "done", "reason": "",
+                    "following_id": None, "incompatible_rebuild": False, "incompatible_reason": "",
+                    "required_continuations": [],
+                    "upstream_prerequisites": [{"id": "b", "number": 3, "reason": "Resolution changed"}],
+                    "memory_loop_dependents": [],
+                },
+                "b": {
+                    "id": "b", "number": 3, "status": "outdated", "reason": "Resolution changed",
+                    "following_id": None, "incompatible_rebuild": False, "incompatible_reason": "",
+                    "required_continuations": [],
+                    "upstream_prerequisites": [{"id": "a", "number": 1, "reason": "Resolution changed"}],
+                    "memory_loop_dependents": [],
+                },
+            }
+            res = batch_plan.resolve_steps(["a", "d", "b"], box_meta, [], [], ["box:a", "box:b"])
+            self.assertFalse(res["locked_required"]["a"]["by_unrendered"])
+            self.assertEqual(res["locked_required"]["a"]["mutual_group"], ["a", "b"])
+            self.assertFalse(res["locked_required"]["b"]["by_unrendered"])
+            self.assertEqual(res["locked_required"]["b"]["mutual_group"], ["a", "b"])
+
+        with self.subTest("pending_soft_done_hard_outdated_allows_skip"):
+            box_meta = {
+                "a": {
+                    "id": "a", "number": 1, "status": "outdated", "reason": "Resolution changed",
+                    "following_id": None, "incompatible_rebuild": False, "incompatible_reason": "",
+                    "required_continuations": [], "upstream_prerequisites": [],
+                    "memory_loop_dependents": [],
+                },
+                "d": {
+                    "id": "d", "number": 2, "status": "done", "reason": "",
+                    "following_id": None, "incompatible_rebuild": False, "incompatible_reason": "",
+                    "required_continuations": [],
+                    "upstream_prerequisites": [{"id": "a", "number": 1, "reason": "Resolution changed"}],
+                    "memory_loop_dependents": [],
+                },
+                "p": {
+                    "id": "p", "number": 3, "status": "pending", "reason": "",
+                    "following_id": None, "incompatible_rebuild": False, "incompatible_reason": "",
+                    "required_continuations": [], "upstream_prerequisites": [],
+                    "memory_loop_dependents": [
+                        {"id": "d", "number": 2, "kind": "memory", "reason": "Uses visual memory from Clip 3"},
+                    ],
+                },
+            }
+            res = batch_plan.resolve_steps(["a", "d", "p"], box_meta, [], [], ["box:a"])
+            self.assertTrue(res["locked_required"]["a"]["by_unrendered"])
+            self.assertEqual(res["locked_required"]["a"]["mutual_group"], [])
+            self.assertFalse(res["skip_outdated_blocked"]["blocked"])
+            self.assertEqual(res["skip_outdated_blocked"]["blockers"], [])
+
+    def test_batch_plan_handles_box_length_value_error_from_regeneration_reason(self):
+        line = document([
+            box("b1", 107, prompt="Start"),
+            box("b2", 306, prompt="Long continuation"),
+            box("b3", 102, prompt="Follower"),
+        ])
+        parsed = rules.parse(json.dumps(line))
+        manifest = self._manifest()
+        _save_box(self.folder, manifest, parsed, 0)
+        _save_box(self.folder, manifest, parsed, 1)
+        _save_box(self.folder, manifest, parsed, 2)
+        store.write_manifest(self.folder, manifest)
+
+        # Raising context_frames to 90 pushes continuing b2 past max_frames - context_frames (306 + 90 > 362).
+        plan = self._plan(line, known={**KNOWN, "context_frames": 90})
+        self.assertTrue(plan["ok"])
+        self.assertTrue(plan["box_meta"]["b2"]["incompatible_rebuild"])
+        self.assertFalse(plan["box_meta"]["b2"]["incompatible_reason"].startswith("H3 Timeline: "))
+        self.assertIn("306", plan["box_meta"]["b2"]["incompatible_reason"])
+        self.assertEqual(plan["box_meta"]["b2"]["required_continuations"], ["b3"])
+
+    def test_batch_plan_request_guards_malformed_workflow_and_empty_audio_context(self):
+        line = document([box("b1", 107, prompt="Start")])
+        parsed = rules.parse(json.dumps(line))
+        manifest = self._manifest()
+        _save_box(self.folder, manifest, parsed, 0)
+        store.write_manifest(self.folder, manifest)
+
+        plan = self._plan(line, known={**KNOWN, "audio_context_frames": ""})
+        self.assertTrue(plan["ok"])
+
+        with mock.patch.object(nodes, "sequences_root", return_value=os.path.dirname(self.folder)):
+            bad_graph = batch_plan.request({
+                "name": os.path.basename(self.folder),
+                "timeline": json.dumps(line),
+                "settings": {**KNOWN},
+                "workflow": ["not-a-dict"],
+                "timeline_node": "1",
+            })
+            self.assertFalse(bad_graph["ok"])
+            bad_node = batch_plan.request({
+                "name": os.path.basename(self.folder),
+                "timeline": json.dumps(line),
+                "settings": {**KNOWN},
+                "workflow": {"1": "not-a-dict"},
+                "timeline_node": "1",
+            })
+            self.assertFalse(bad_node["ok"])
+
     def test_batch_plan_route_registered(self):
         self.assertEqual(routes.BATCH_PLAN_ROUTE, "/h3c/timeline/batch-plan")
 
