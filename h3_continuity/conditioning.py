@@ -1,6 +1,6 @@
 """A timeline box's H3 conditioning and empty latent, built with the core MiniMax H3 nodes."""
 
-from . import frame_refmods, latents, refmods, store, timing
+from . import frame_refmods, latents, refmods, store, timing, trajectory_carry
 
 
 def _core():
@@ -61,7 +61,8 @@ def memory_references(clip, vae, memories, *, memory_frames=(), memory_pixels=()
 
 
 def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, audios, memories=(), *,
-           endpoint_images=None, memory_frames=(), memory_pixels=(), continuation_image=None, skip_ref_audios=()):
+           endpoint_images=None, memory_frames=(), memory_pixels=(), continuation_image=None, skip_ref_audios=(),
+           carried_video=None, exit_motion=None):
     """(positive, latent) for `plan`, a timeline.BoxPlan; `images` / `audios` map slot names to inputs."""
     core = _core()
     slots = plan.slots
@@ -106,7 +107,10 @@ def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, au
             positive = [[embedding, {**meta, "minimax_refs": blocks + memory_blocks}] for embedding, meta in positive]
         if last is not None and end != -1 and native_last is None:
             positive = core.MiniMaxH3AddGuide.execute(positive, latent, end, vae=vae, image=last).args[0]
-        return continuation_guide(positive, latent, vae, plan.carried, continuation_image), latent
+        return continuation_guide(
+            positive, latent, vae, plan.carried, continuation_image,
+            carried_video=carried_video, exit_motion=exit_motion,
+        ), latent
     blocks = []
     if slots.refmods:
         clip, blocks = refmods.prepare(clip, vae, slots.refmods)
@@ -126,15 +130,42 @@ def encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, au
     for frame_idx, image in ((0, first), (end, last)):
         if image is not None:
             positive = core.MiniMaxH3AddGuide.execute(positive, latent, frame_idx, vae=vae, image=image).args[0]
-    return continuation_guide(positive, latent, vae, plan.carried, continuation_image), latent
+    return continuation_guide(
+        positive, latent, vae, plan.carried, continuation_image,
+        carried_video=carried_video, exit_motion=exit_motion,
+    ), latent
 
 
-def continuation_guide(positive, latent, vae, carried, image):
-    """The frozen replay does not constrain the first free frame's visible pose."""
-    if not carried or image is None or any(kf['resolved_frame_index'] == carried
+def continuation_guide(positive, latent, vae, carried, image, *, carried_video=None, exit_motion=None):
+    """The frozen replay does not constrain the first free frame's visible pose.
+
+    Preserves exact static `prev[-1]` guide behavior when trailing motion is stationary, while
+    kinematically forward-warping the guide latent when outgoing motion is active so moving
+    continuations advance smoothly across `carried` instead of freezing for 1 frame (`v = 0`).
+    """
+    if not carried or any(kf['resolved_frame_index'] == carried
             for _, meta in positive for kf in meta.get('minimax_keyframes', [])):
         return positive
-    return _core().MiniMaxH3AddGuide.execute(positive, latent, carried, vae=vae, image=image[:1]).args[0]
+    if image is None and carried_video is None:
+        return positive
+    estimate = (
+        trajectory_carry.estimate_trailing_trajectory(carried_video, exit_motion=exit_motion)
+        if carried_video is not None
+        else None
+    )
+    if image is not None:
+        positive = _core().MiniMaxH3AddGuide.execute(positive, latent, carried, vae=vae, image=image[:1]).args[0]
+        if estimate is None or not estimate.is_moving:
+            return positive
+        return trajectory_carry.apply_kinematic_guide_to_conditioning(
+            positive, carried, carried_video, estimate=estimate
+        )
+    if estimate is None or not estimate.is_moving:
+        return positive
+    guide_latent, _ = trajectory_carry.extrapolate_kinematic_guide_latent(
+        None, carried_video, estimate=estimate, lead_frames=1.0
+    )
+    return trajectory_carry.inject_latent_guide_keyframe(positive, carried, guide_latent)
 
 
 def _insert_after_images(items, new_item, *, key="type"):
