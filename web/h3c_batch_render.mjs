@@ -105,6 +105,7 @@ const CSS = `
   white-space: nowrap;
 }
 .h3cb-chip-outdated { border-color: rgba(240, 196, 122, 0.45); color: #f0c47a; }
+.h3cb-chip-rerender { border-color: rgba(143, 188, 255, 0.45); color: #b7d2ff; }
 .h3cb-chip-forced { border-color: rgba(61, 107, 184, 0.55); color: #b7d2ff; }
 .h3cb-chip-new { border-color: #3f4756; color: #dfe3ea; }
 .h3cb-arrow { color: #6e7685; user-select: none; }
@@ -114,6 +115,19 @@ const CSS = `
 }
 .h3cb-more:hover { background: #2e343f; }
 .h3cb-order-empty { font-size: 12px; color: #aab1bd; }
+.h3cb-empty-note {
+  padding: 8px 10px; border: 1px solid #2c313c; border-radius: 6px;
+  background: #15171c; color: #aab1bd; font-size: 12px;
+}
+.h3cb-options {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding: 8px 16px; border-top: 1px solid #2c313c; background: #1a1c22; font-size: 12px;
+}
+.h3cb-option {
+  display: inline-flex; align-items: center; gap: 7px; cursor: pointer; color: #dfe3ea;
+}
+.h3cb-option input[type="checkbox"] { margin: 0; accent-color: #3d6bb8; flex: 0 0 auto; }
+.h3cb-option-hint { color: #aab1bd; }
 
 .h3cb-foot {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
@@ -147,7 +161,7 @@ function el(tag, className = '', text = '') {
   return node;
 }
 
-function expandBoxes(order, boxMeta, seedBoxes, {includeSoft = true} = {}) {
+function expandBoxes(order, boxMeta, seedBoxes, {includeSoft = true, selectableDone = false} = {}) {
   const included = new Set(seedBoxes);
   const hardReasons = {};
   const autoDeps = {};
@@ -191,7 +205,7 @@ function expandBoxes(order, boxMeta, seedBoxes, {includeSoft = true} = {}) {
           changed = true;
         }
       }
-      if (includeSoft) {
+      if (includeSoft && !selectableDone) {
         for (const dep of meta.memory_loop_dependents ?? []) {
           const depId = dep.id;
           const depMeta = boxMeta[depId];
@@ -215,7 +229,11 @@ function expandBoxes(order, boxMeta, seedBoxes, {includeSoft = true} = {}) {
   return {included, hardReasons, autoDeps};
 }
 
-export function resolveBatchSteps(plan, selectedKeys) {
+export function resolveBatchSteps(
+  plan,
+  selectedKeys,
+  {selectableDone = false, includeRenderedBridges = false, selectableBridges = false} = {},
+) {
   const order = plan?.order ?? [];
   const boxMeta = plan?.box_meta ?? {};
   const layersMeta = plan?.layers_meta ?? [];
@@ -226,22 +244,30 @@ export function resolveBatchSteps(plan, selectedKeys) {
   const userSelectedBoxes = new Set();
   for (const [boxId, meta] of Object.entries(boxMeta)) {
     if (meta?.status === 'pending') unrenderedSeeds.add(boxId);
-    else if (meta?.status === 'outdated' && selected.has(`box:${boxId}`)) userSelectedBoxes.add(boxId);
+    else if ((meta?.status === 'outdated' || meta?.status === 'done') && selected.has(`box:${boxId}`)) {
+      userSelectedBoxes.add(boxId);
+    }
   }
 
   const {included: includedBoxes, hardReasons: fullHard, autoDeps: fullAuto} = expandBoxes(
     order,
     boxMeta,
     new Set([...unrenderedSeeds, ...userSelectedBoxes]),
+    {includeSoft: true, selectableDone},
   );
-  const {included: unrenderedInc} = expandBoxes(order, boxMeta, unrenderedSeeds, {includeSoft: true});
+  const {included: unrenderedInc} = expandBoxes(
+    order,
+    boxMeta,
+    unrenderedSeeds,
+    {includeSoft: true, selectableDone},
+  );
   const reach = new Map();
 
   const mutualGroupFor = (boxId) => {
     if (!userSelectedBoxes.has(boxId)) return [];
     if (!reach.size) {
       for (const sid of userSelectedBoxes) {
-        reach.set(sid, expandBoxes(order, boxMeta, new Set([sid]), {includeSoft: true}).included);
+        reach.set(sid, expandBoxes(order, boxMeta, new Set([sid]), {includeSoft: true, selectableDone}).included);
       }
     }
     const group = order.filter((otherId) =>
@@ -256,13 +282,15 @@ export function resolveBatchSteps(plan, selectedKeys) {
     const meta = boxMeta[boxId];
     if (!meta) continue;
     let reasonInfo = null;
-    if (meta.status === 'outdated') {
+    const isSelectable = meta.status === 'outdated' || (selectableDone && meta.status === 'done');
+    if (isSelectable) {
       const without = new Set(userSelectedBoxes);
       without.delete(boxId);
       const {included: withoutInc, hardReasons: withoutHard} = expandBoxes(
         order,
         boxMeta,
         new Set([...unrenderedSeeds, ...without]),
+        {includeSoft: true, selectableDone},
       );
       if (withoutInc.has(boxId) && Object.hasOwn(withoutHard, boxId)) {
         reasonInfo = withoutHard[boxId];
@@ -283,7 +311,7 @@ export function resolveBatchSteps(plan, selectedKeys) {
           order,
           boxMeta,
           outsideSeeds,
-          {includeSoft: true},
+          {includeSoft: true, selectableDone},
         );
         if (outsideInc.has(boxId)) {
           group = [];
@@ -323,7 +351,8 @@ export function resolveBatchSteps(plan, selectedKeys) {
     for (const dep of meta.memory_loop_dependents ?? []) {
       const depId = dep.id;
       const depMeta = boxMeta[depId];
-      if (!depMeta || depMeta.status !== 'outdated' || includedBoxes.has(depId)) continue;
+      const depSelectable = depMeta && (depMeta.status === 'outdated' || (selectableDone && depMeta.status === 'done'));
+      if (!depSelectable || includedBoxes.has(depId)) continue;
       if (!Object.hasOwn(softWarnings, depId)) {
         softWarnings[depId] = {
           caused_by_id: boxId,
@@ -388,6 +417,9 @@ export function resolveBatchSteps(plan, selectedKeys) {
           role = 'outdated';
           reason = meta.reason || '';
         }
+      } else if (userSelectedBoxes.has(boxId) && !Object.hasOwn(lockedRequired, boxId)) {
+        role = 'rerender';
+        reason = '';
       } else {
         role = 'forced';
         reason = (lockedRequired[boxId] ?? autoDependents[boxId] ?? {}).reason || '';
@@ -421,6 +453,15 @@ export function resolveBatchSteps(plan, selectedKeys) {
           box_number: meta.number,
           label: layer.label,
           role: 'outdated',
+        });
+      } else if (layer.status === 'done' && selected.has(`layer:${layer.id}`)) {
+        steps.push({
+          kind: 'layer',
+          id: layer.id,
+          box_id: boxId,
+          box_number: meta.number,
+          label: layer.label,
+          role: 'rerender',
         });
       }
     }
@@ -463,6 +504,14 @@ export function resolveBatchSteps(plan, selectedKeys) {
         mode: bridge.mode,
         role: 'affected',
       });
+    } else if (bridge.status === 'done' && (selectableBridges ? selected.has(`bridge:${bridge.id}`) : includeRenderedBridges)) {
+      steps.push({
+        kind: 'bridge',
+        id: bridge.id,
+        number: bridge.number,
+        mode: bridge.mode,
+        role: 'rerender',
+      });
     }
   }
 
@@ -482,16 +531,17 @@ export function resolveBatchSteps(plan, selectedKeys) {
   };
 }
 
-function mutualPartnersFor(plan, boxId) {
+function mutualPartnersFor(plan, boxId, {selectableDone = false} = {}) {
   const order = plan?.order ?? [];
   const boxMeta = plan?.box_meta ?? {};
-  if (boxMeta[boxId]?.status !== 'outdated') return [];
-  const startReach = expandBoxes(order, boxMeta, new Set([boxId]), {includeSoft: true}).included;
+  const isSelectable = (status) => status === 'outdated' || (selectableDone && status === 'done');
+  if (!isSelectable(boxMeta[boxId]?.status)) return [];
+  const startReach = expandBoxes(order, boxMeta, new Set([boxId]), {includeSoft: true, selectableDone}).included;
   const partners = [];
   for (const otherId of order) {
-    if (otherId === boxId || boxMeta[otherId]?.status !== 'outdated') continue;
+    if (otherId === boxId || !isSelectable(boxMeta[otherId]?.status)) continue;
     if (!startReach.has(otherId)) continue;
-    const otherReach = expandBoxes(order, boxMeta, new Set([otherId]), {includeSoft: true}).included;
+    const otherReach = expandBoxes(order, boxMeta, new Set([otherId]), {includeSoft: true, selectableDone}).included;
     if (otherReach.has(boxId)) partners.push(otherId);
   }
   return partners;
@@ -505,27 +555,52 @@ function formatStepText(step, boxMeta, bridgePrevById) {
     return `${base} ⟳`;
   }
   if (step.kind === 'layer') {
-    return `Clip ${step.box_number} · Video ${step.label}${step.role === 'outdated' ? ' ⟳' : ' (new)'}`;
+    return `Clip ${step.box_number} · Video ${step.label}${step.role === 'outdated' || step.role === 'rerender' ? ' ⟳' : ' (new)'}`;
   }
   const prevId = bridgePrevById.get(step.id);
   const prevNum = prevId ? boxMeta[prevId]?.number : null;
   const base = prevNum != null ? `Bridge ${prevNum}→${step.number}` : `Bridge ${step.number}`;
-  return step.role === 'affected' ? `${base} ⟳` : base;
+  return step.role === 'affected' || step.role === 'rerender' ? `${base} ⟳` : base;
 }
 
 export function openBatchRenderDialog({
   plan,
+  mode = 'outdated',
   mount = typeof document !== 'undefined' ? document.body : null,
   opener = null,
 } = {}) {
   ensureStyle();
+  const isRerenderAll = mode === 'rerender_all';
+  const resolveOpts = isRerenderAll ? {selectableDone: true, selectableBridges: true} : {};
   const order = plan?.order ?? [];
   const boxMeta = plan?.box_meta ?? {};
-  const outdatedItems = plan?.outdated_items ?? [];
   const bridgePrevById = new Map((plan?.bridges_meta ?? []).map((b) => [b.id, b.prev_id ?? null]));
-  const selectedKeys = new Set(outdatedItems.map((item) => item.key));
+  const baseListedItems = isRerenderAll ? (plan?.rendered_items ?? []) : (plan?.outdated_items ?? []);
+  const listedItems = [...baseListedItems];
+  if (isRerenderAll) {
+    const seenKeys = new Set(listedItems.map((item) => item.key));
+    for (const bridge of plan?.bridges_meta ?? []) {
+      if (!bridge || bridge.is_replacement || bridge.status !== 'done') continue;
+      const key = `bridge:${bridge.id}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const prevNum = bridge.prev_id != null ? boxMeta[bridge.prev_id]?.number : null;
+      listedItems.push({
+        key,
+        kind: 'bridge',
+        id: bridge.id,
+        prev_id: bridge.prev_id ?? null,
+        number: bridge.number,
+        label: prevNum != null ? `Bridge ${prevNum}→${bridge.number}` : `Bridge ${bridge.number}`,
+        reason: '',
+        deferred: false,
+      });
+    }
+  }
+  const selectedKeys = new Set(listedItems.map((item) => item.key));
+  let keepSeeds = isRerenderAll;
   let orderExpanded = false;
-  let currentResolved = resolveBatchSteps(plan, selectedKeys);
+  let currentResolved = resolveBatchSteps(plan, selectedKeys, resolveOpts);
 
   const restoreFocus = opener ?? (typeof document !== 'undefined' ? document.activeElement : null);
   const titleId = `h3cb-batch-title-${++dialogSeq}`;
@@ -535,15 +610,19 @@ export function openBatchRenderDialog({
 
   const head = el('div', 'h3cb-head');
   const titleWrap = el('div');
-  const titleText = (plan?.unrendered_count ?? 0) > 0
-    ? 'Include outdated clips in this batch?'
-    : 'Re-render outdated clips?';
+  const titleText = isRerenderAll
+    ? 'Re-render all clips?'
+    : (plan?.unrendered_count ?? 0) > 0
+      ? 'Include outdated clips in this batch?'
+      : 'Re-render outdated clips?';
   const titleEl = el('h1', 'h3cb-title', titleText);
   titleEl.id = titleId;
   const subtitleEl = el(
     'p',
     'h3cb-subtitle',
-    'Choose which outdated clips and video layers to rebuild in render order.',
+    isRerenderAll
+      ? 'Re-run rendered clips and video layers in order (for example, to apply a second pass). Uncheck any you want to skip.'
+      : 'Choose which outdated clips and video layers to rebuild in render order.',
   );
   titleWrap.append(titleEl, subtitleEl);
   const closeBtn = el('button', 'h3cb-close', '×');
@@ -552,12 +631,12 @@ export function openBatchRenderDialog({
   head.append(titleWrap, closeBtn);
 
   let selBar = null;
-  if (outdatedItems.length >= 2) {
+  if (listedItems.length >= 2) {
     selBar = el('div', 'h3cb-selbar');
     const selectAllBtn = el('button', 'h3cb-link', 'Select all');
     selectAllBtn.type = 'button';
     selectAllBtn.addEventListener('click', () => {
-      for (const item of outdatedItems) selectedKeys.add(item.key);
+      for (const item of listedItems) selectedKeys.add(item.key);
       render();
     });
     const selectNoneBtn = el('button', 'h3cb-link', 'Select none');
@@ -577,6 +656,26 @@ export function openBatchRenderDialog({
   noticeEl.hidden = true;
   body.append(listEl, extraDepsEl, noticeEl);
 
+  let optionsEl = null;
+  if (isRerenderAll) {
+    optionsEl = el('div', 'h3cb-options');
+    const keepLabel = el('label', 'h3cb-option');
+    const keepCheckbox = el('input');
+    keepCheckbox.type = 'checkbox';
+    keepCheckbox.setAttribute('type', 'checkbox');
+    keepCheckbox.dataset.option = 'keep-seeds';
+    keepCheckbox.checked = true;
+    keepCheckbox.addEventListener('change', () => {
+      keepSeeds = Boolean(keepCheckbox.checked);
+    });
+    keepLabel.append(
+      keepCheckbox,
+      el('span', '', 'Keep current seeds'),
+      el('span', 'h3cb-option-hint', '(recommended for H3 Disk Cache / 2nd pass)'),
+    );
+    optionsEl.append(keepLabel);
+  }
+
   const orderEl = el('div', 'h3cb-order');
   const orderLabel = el('div', 'h3cb-order-label', 'Render order');
   const orderStrip = el('div', 'h3cb-order-strip');
@@ -592,10 +691,10 @@ export function openBatchRenderDialog({
   primaryBtn.setAttribute('autofocus', '');
   foot.append(cancelBtn, skipBtn, primaryBtn);
 
-  dialog.append(head, ...(selBar ? [selBar] : []), body, orderEl, foot);
+  dialog.append(head, ...(selBar ? [selBar] : []), body, ...(optionsEl ? [optionsEl] : []), orderEl, foot);
 
   function render(restoreKey = null) {
-    currentResolved = resolveBatchSteps(plan, selectedKeys);
+    currentResolved = resolveBatchSteps(plan, selectedKeys, resolveOpts);
     const {
       steps,
       locked_required: lockedRequired,
@@ -606,10 +705,13 @@ export function openBatchRenderDialog({
       soft_warnings: softWarnings,
     } = currentResolved;
 
+    const affectedBridgeIds = new Set(
+      steps.filter((step) => step.kind === 'bridge' && step.role === 'affected').map((step) => step.id),
+    );
     const shownSubRows = new Set();
     const checkboxesByKey = new Map();
     const rows = [];
-    for (const item of outdatedItems) {
+    for (const item of listedItems) {
       const card = el('div', 'h3cb-item');
       const row = el('label', 'h3cb-item-row');
       const checkbox = el('input');
@@ -620,8 +722,9 @@ export function openBatchRenderDialog({
       const lock = item.kind === 'box' && Object.hasOwn(lockedRequired, item.id)
         ? lockedRequired[item.id]
         : null;
+      const isAffectedBridge = item.kind === 'bridge' && affectedBridgeIds.has(item.id);
       const isMutual = Boolean(lock && !lock.by_unrendered && lock.mutual_group?.length >= 2);
-      const isHardLocked = Boolean(lock && !isMutual);
+      const isHardLocked = Boolean((lock && !isMutual) || isAffectedBridge);
       const isChecked = Boolean(isHardLocked || isMutual || selectedKeys.has(item.key));
 
       checkbox.checked = isChecked;
@@ -631,7 +734,7 @@ export function openBatchRenderDialog({
         if (checkbox.checked) {
           selectedKeys.add(item.key);
           if (item.kind === 'box') {
-            for (const partnerId of mutualPartnersFor(plan, item.id)) {
+            for (const partnerId of mutualPartnersFor(plan, item.id, resolveOpts)) {
               selectedKeys.add(`box:${partnerId}`);
             }
           }
@@ -659,8 +762,11 @@ export function openBatchRenderDialog({
         if (lock.reason) badge.title = `${lock.reason} (unchecking removes all linked clips)`;
         top.append(badge);
       } else if (isHardLocked) {
-        const badge = el('span', 'h3cb-badge h3cb-badge-lock', `Required by Clip ${lock.caused_by_number}`);
-        if (lock.reason) badge.title = lock.reason;
+        const lockLabel = isAffectedBridge
+          ? 'Rebuilt with adjacent clip'
+          : `Required by Clip ${lock.caused_by_number}`;
+        const badge = el('span', 'h3cb-badge h3cb-badge-lock', lockLabel);
+        if (lock?.reason) badge.title = lock.reason;
         top.append(badge);
       }
       main.append(top);
@@ -670,7 +776,7 @@ export function openBatchRenderDialog({
       row.append(checkbox, main);
       card.append(row);
 
-      if (item.kind === 'box' && isChecked) {
+      if (item.kind === 'box' && isChecked && !isRerenderAll) {
         for (const depId of order) {
           if (boxMeta[depId]?.status !== 'done') continue;
           if (Object.hasOwn(lockedRequired, depId) && lockedRequired[depId].caused_by_id === item.id) {
@@ -691,19 +797,28 @@ export function openBatchRenderDialog({
 
       rows.push(card);
     }
+    if (isRerenderAll && rows.length === 0 && steps.length > 0) {
+      rows.push(el(
+        'div',
+        'h3cb-empty-note',
+        `${steps.length} rendered ${steps.length === 1 ? 'bridge' : 'bridges'} will be re-rendered in order.`,
+      ));
+    }
     listEl.replaceChildren(...rows);
 
     const extraRows = [];
-    for (const depId of order) {
-      if (shownSubRows.has(depId) || boxMeta[depId]?.status !== 'done') continue;
-      if (Object.hasOwn(lockedRequired, depId)) {
-        const info = lockedRequired[depId];
-        const suffix = info.reason ? ` — ${info.reason}` : '';
-        extraRows.push(el('div', 'h3cb-subrow', `↳ Also rebuilds Clip ${boxMeta[depId].number}${suffix}`));
-      } else if (Object.hasOwn(autoDependents, depId)) {
-        const info = autoDependents[depId];
-        const suffix = info.reason ? ` — ${info.reason}` : '';
-        extraRows.push(el('div', 'h3cb-subrow', `↳ Also updates Clip ${boxMeta[depId].number}${suffix}`));
+    if (!isRerenderAll) {
+      for (const depId of order) {
+        if (shownSubRows.has(depId) || boxMeta[depId]?.status !== 'done') continue;
+        if (Object.hasOwn(lockedRequired, depId)) {
+          const info = lockedRequired[depId];
+          const suffix = info.reason ? ` — ${info.reason}` : '';
+          extraRows.push(el('div', 'h3cb-subrow', `↳ Also rebuilds Clip ${boxMeta[depId].number}${suffix}`));
+        } else if (Object.hasOwn(autoDependents, depId)) {
+          const info = autoDependents[depId];
+          const suffix = info.reason ? ` — ${info.reason}` : '';
+          extraRows.push(el('div', 'h3cb-subrow', `↳ Also updates Clip ${boxMeta[depId].number}${suffix}`));
+        }
       }
     }
     extraDepsEl.hidden = extraRows.length === 0;
@@ -734,9 +849,11 @@ export function openBatchRenderDialog({
         const step = steps[i];
         const chipClass = step.role === 'unrendered'
           ? 'h3cb-chip h3cb-chip-new'
-          : (step.role === 'forced' || step.role === 'forced_outdated')
-            ? 'h3cb-chip h3cb-chip-forced'
-            : 'h3cb-chip h3cb-chip-outdated';
+          : step.role === 'rerender'
+            ? 'h3cb-chip h3cb-chip-rerender'
+            : (step.role === 'forced' || step.role === 'forced_outdated')
+              ? 'h3cb-chip h3cb-chip-forced'
+              : 'h3cb-chip h3cb-chip-outdated';
         stripNodes.push(el('span', chipClass, fullTexts[i]));
       }
       if (!orderExpanded && steps.length > ORDER_PREVIEW_LIMIT) {
@@ -797,11 +914,27 @@ export function openBatchRenderDialog({
     });
     primaryBtn.addEventListener('click', () => {
       if (!primaryBtn.disabled) {
-        finish({
-          action: 'render',
-          steps: currentResolved.steps,
-          selectedKeys: new Set(selectedKeys),
-        });
+        if (isRerenderAll) {
+          const finalSteps = keepSeeds
+            ? currentResolved.steps.map((step) => (
+                step.kind === 'box' || step.kind === 'layer'
+                  ? {...step, keep_seed: true}
+                  : {...step}
+              ))
+            : currentResolved.steps;
+          finish({
+            action: 'render',
+            steps: finalSteps,
+            selectedKeys: new Set(selectedKeys),
+            keepSeeds,
+          });
+        } else {
+          finish({
+            action: 'render',
+            steps: currentResolved.steps,
+            selectedKeys: new Set(selectedKeys),
+          });
+        }
       }
     });
 

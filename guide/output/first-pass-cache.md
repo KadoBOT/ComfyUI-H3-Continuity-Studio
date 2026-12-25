@@ -2,6 +2,14 @@
 
 A common way to work: render the whole Timeline with the second pass off, review it, then turn the second pass on and render again. **H3 Disk Cache** makes the second render skip the first pass. Every clip whose first pass is unchanged loads it from disk and goes straight to the second pass.
 
+## Running the second pass across all clips
+
+Once every clip in a native Timeline is rendered, the primary render button switches to **Re-render all**. Clicking it opens the batch review dialog with all eligible rendered clips, video layers, and active bridges selected in render order:
+
+- **Keep current seeds** is checked by default so clips left in `randomize` seed mode keep their winning first-pass seeds and hit **H3 Disk Cache** instead of re-sampling new first-pass videos.
+- Consecutive continuing clips automatically run unfrozen in order so each clip matches its first-pass cache key.
+- Uncheck any clip or video layer you want to skip before clicking **Re-render N in order**.
+
 !!! warning "Status"
     Implemented and tested on CPU against ComfyUI's real scheduler with stand-in models. Not yet checked on a full GPU render.
 

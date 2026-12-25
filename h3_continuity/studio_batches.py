@@ -87,6 +87,23 @@ def _default_next_seed() -> int:
     return secrets.randbelow(rules.MAX_SEED + 1)
 
 
+def _current_step_info(state: Any, steps: list[Any], current_index: int) -> dict[str, Any] | None:
+    if state not in ACTIVE_STATES:
+        return None
+    if not (0 <= current_index < len(steps)) or not isinstance(steps[current_index], dict):
+        return None
+    step = steps[current_index]
+    raw_kind = step.get("resolved_kind") or step.get("kind")
+    return {
+        "kind": str(raw_kind) if raw_kind is not None else "",
+        "id": step.get("id"),
+        "number": step.get("number"),
+        "box_id": step.get("box_id"),
+        "box_number": step.get("box_number"),
+        "label": str(step.get("label") or ""),
+    }
+
+
 def public_summary(row: dict[str, Any], *, include_steps: bool = False) -> dict[str, Any]:
     """Build a public batch summary dict; never includes graph_json or base_timeline_json."""
     steps = _decode_json(row.get("steps_json"), [])
@@ -96,6 +113,7 @@ def public_summary(row: dict[str, Any], *, include_steps: bool = False) -> dict[
     current_label = ""
     if 0 <= current_index < len(steps) and isinstance(steps[current_index], dict):
         current_label = str(steps[current_index].get("label") or "")
+    current_step = _current_step_info(row.get("state"), steps, current_index)
 
     error_raw = row.get("error_json")
     error = _decode_json(error_raw, None) if error_raw is not None else None
@@ -114,6 +132,7 @@ def public_summary(row: dict[str, Any], *, include_steps: bool = False) -> dict[
         "completed_steps": int(row.get("completed_steps") or 0),
         "current_prompt_id": row.get("current_prompt_id"),
         "current_label": current_label,
+        "current_step": current_step,
         "pause_requested": bool(row.get("pause_requested")),
         "cancel_requested": bool(row.get("cancel_requested")),
         "pause_reason": row.get("pause_reason") or "",
@@ -779,6 +798,19 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
         box.pop(key, None)
     if was_trimmed or next_frames != rendered:
         _rebase_after_length_change(box, t_in, next_frames, fresh)
+    if _tracks_enabled(state) and next_frames > visible:
+        track_id = box.get("track")
+        items = [
+            (i, item)
+            for i, item in enumerate(state.get("boxes") or [])
+            if isinstance(item, dict) and item.get("track") == track_id and _is_int(item.get("start")) and item["start"] >= 0
+        ]
+        items.sort(key=lambda pair: (pair[1]["start"], pair[0]))
+        cursor = 0
+        for _, item in items:
+            if item["start"] < cursor:
+                item["start"] = cursor
+            cursor = item["start"] + max(0, _visible_length_raw(item))
     return True
 
 
@@ -819,6 +851,7 @@ def prepare_batch_step(
     context_frames: int = 39,
     next_seed: Callable[[], int] | None = None,
     defer_full_video: bool | None = None,
+    keep_seeds: bool = False,
 ) -> dict[str, Any]:
     """Lazily prepare one batch step on a deep copy of `timeline_doc`.
 
@@ -832,6 +865,7 @@ def prepare_batch_step(
     boxes = state["boxes"]
     seed_fn = next_seed if next_seed is not None else _default_next_seed
     effective_defer = bool(step.get("defer_full_video", False)) if defer_full_video is None else bool(defer_full_video)
+    keep_seed = bool(keep_seeds or step.get("keep_seed", False))
     kind = step.get("kind")
 
     if kind == "box":
@@ -878,7 +912,7 @@ def prepare_batch_step(
             ):
                 set_fields["switch_cuts"] = copy.deepcopy(box["switch"]["cuts"])
 
-        if box.get("seed_mode") == "randomize" or box.get("seed") is None:
+        if (not keep_seed and box.get("seed_mode") == "randomize") or box.get("seed") is None:
             box["seed"] = _roll_distinct_seed(box.get("seed"), seed_fn)
             set_fields["seed"] = box["seed"]
             changed = True
@@ -929,7 +963,7 @@ def prepare_batch_step(
         seed_mode = layer.get("seed_mode") if layer.get("seed_mode") is not None else (box.get("seed_mode") if box.get("seed_mode") is not None else "fixed")
         changed = False
         mutation = None
-        if seed_mode == "randomize" or layer.get("seed") is None:
+        if (not keep_seed and seed_mode == "randomize") or layer.get("seed") is None:
             layer["seed"] = _roll_distinct_seed(layer.get("seed"), seed_fn)
             changed = True
             mutation = {
@@ -1239,6 +1273,8 @@ def _canonical_request_digest(body: dict[str, Any]) -> str:
         "workflow": body.get("workflow"),
         "base_timeline": body.get("base_timeline"),
     }
+    if body.get("keep_seeds"):
+        payload["keep_seeds"] = True
     try:
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -1417,6 +1453,10 @@ def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(base_timeline, dict) or not isinstance(base_timeline.get("boxes"), list):
         raise BatchError("invalid_batch", "Batch base_timeline must contain a 'boxes' list.", status=400)
 
+    raw_keep_seeds = body.get("keep_seeds", False)
+    if type(raw_keep_seeds) is not bool:
+        raise BatchError("invalid_batch", "Batch keep_seeds must be a boolean.", status=400)
+
     raw_steps = body.get("steps")
     if not isinstance(raw_steps, list) or not raw_steps:
         raise BatchError("invalid_batch", "Batch steps must be a non-empty list.", status=400)
@@ -1482,24 +1522,34 @@ def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
         else:
             default_label = f"Bridge before Clip {number or step_id}"
 
-        steps.append(
-            {
-                "index": idx,
-                "kind": kind,
-                "id": step_id,
-                "number": number,
-                "box_id": box_id,
-                "box_number": box_number,
-                "label": str(raw.get("label") or default_label),
-                "role": str(raw.get("role") or ""),
-                "reason": str(raw.get("reason") or ""),
-                "unfreeze_ending": bool(raw.get("unfreeze_ending", False)) if kind == "box" else False,
-                "defer_full_video": bool(raw.get("defer_full_video", idx < last_idx)),
-                "state": "pending",
-                "prompt_id": None,
-                "error": None,
-            }
-        )
+        raw_step_keep_seed = raw.get("keep_seed")
+        if raw_step_keep_seed is not None and type(raw_step_keep_seed) is not bool:
+            raise BatchError(
+                "invalid_batch",
+                f"Batch step {idx + 1} keep_seed must be a boolean.",
+                status=400,
+            )
+        step_keep_seed = raw_keep_seeds if raw_step_keep_seed is None else raw_step_keep_seed
+
+        step_entry = {
+            "index": idx,
+            "kind": kind,
+            "id": step_id,
+            "number": number,
+            "box_id": box_id,
+            "box_number": box_number,
+            "label": str(raw.get("label") or default_label),
+            "role": str(raw.get("role") or ""),
+            "reason": str(raw.get("reason") or ""),
+            "unfreeze_ending": bool(raw.get("unfreeze_ending", False)) if kind == "box" else False,
+            "defer_full_video": bool(raw.get("defer_full_video", idx < last_idx)),
+            "state": "pending",
+            "prompt_id": None,
+            "error": None,
+        }
+        if step_keep_seed:
+            step_entry["keep_seed"] = True
+        steps.append(step_entry)
 
     return {
         "sequence": sequence,
@@ -1595,6 +1645,7 @@ class StudioBatchRunner:
             "total_steps": summary["total_steps"],
             "current_prompt_id": summary["current_prompt_id"],
             "current_label": summary["current_label"],
+            "current_step": summary.get("current_step"),
             "pause_requested": summary["pause_requested"],
             "pause_reason": summary["pause_reason"],
             "step_completed": bool(step_completed),

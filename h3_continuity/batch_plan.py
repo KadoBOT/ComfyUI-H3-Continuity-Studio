@@ -214,6 +214,9 @@ def resolve_steps(
     layers_meta: list[dict],
     bridges_meta: list[dict],
     selected_outdated,
+    *,
+    selectable_done: bool = False,
+    include_rendered_bridges: bool = False,
 ) -> dict:
     """Compute bidirectional prerequisite closure, checkbox lock state, and ordered steps."""
     selected = set(selected_outdated or ())
@@ -257,7 +260,7 @@ def resolve_steps(
                     if pre_id not in included:
                         included.add(pre_id)
                         changed = True
-                if include_soft:
+                if include_soft and not selectable_done:
                     for dep in meta.get("memory_loop_dependents", ()):
                         dep_id = dep["id"]
                         dep_meta = box_meta.get(dep_id)
@@ -277,7 +280,7 @@ def resolve_steps(
     unrendered_seeds = {box_id for box_id, meta in box_meta.items() if meta.get("status") == "pending"}
     user_selected_boxes = {
         box_id for box_id, meta in box_meta.items()
-        if meta.get("status") == "outdated" and f"box:{box_id}" in selected
+        if meta.get("status") in ("outdated", "done") and f"box:{box_id}" in selected
     }
     included_boxes, full_hard, full_auto = expand(unrendered_seeds | user_selected_boxes)
     unrendered_inc, _, _ = expand(unrendered_seeds, include_soft=True)
@@ -303,7 +306,8 @@ def resolve_steps(
         if not meta:
             continue
         reason_info = None
-        if meta.get("status") == "outdated":
+        is_selectable = meta.get("status") == "outdated" or (selectable_done and meta.get("status") == "done")
+        if is_selectable:
             without_inc, without_hard, _ = expand(unrendered_seeds | (user_selected_boxes - {box_id}))
             if box_id in without_inc and box_id in without_hard:
                 reason_info = without_hard[box_id]
@@ -387,8 +391,12 @@ def resolve_steps(
                     role = "outdated"
                     reason = meta.get("reason", "")
             else:
-                role = "forced"
-                reason = (locked_required.get(box_id) or auto_dependents.get(box_id) or {}).get("reason", "")
+                if box_id in user_selected_boxes and box_id not in locked_required:
+                    role = "rerender"
+                    reason = ""
+                else:
+                    role = "forced"
+                    reason = (locked_required.get(box_id) or auto_dependents.get(box_id) or {}).get("reason", "")
             steps.append({
                 "kind": "box",
                 "id": box_id,
@@ -416,6 +424,15 @@ def resolve_steps(
                     "box_number": meta["number"],
                     "label": layer["label"],
                     "role": "outdated",
+                })
+            elif layer["status"] == "done" and f"layer:{layer['id']}" in selected:
+                steps.append({
+                    "kind": "layer",
+                    "id": layer["id"],
+                    "box_id": box_id,
+                    "box_number": meta["number"],
+                    "label": layer["label"],
+                    "role": "rerender",
                 })
 
     affected_replacements = []
@@ -456,6 +473,14 @@ def resolve_steps(
                     "mode": bridge["mode"],
                     "role": "affected",
                 })
+            elif include_rendered_bridges and bridge.get("status") == "done":
+                steps.append({
+                    "kind": "bridge",
+                    "id": bridge["id"],
+                    "number": bridge["number"],
+                    "mode": bridge["mode"],
+                    "role": "rerender",
+                })
 
     last = len(steps) - 1
     for i, step in enumerate(steps):
@@ -476,6 +501,7 @@ def inspect(
     known: dict,
     *,
     selected_outdated=None,
+    include_all: bool = False,
     pin_target_audio: bool = False,
 ) -> dict:
     """Read-only inspection of outdated items, prerequisites, and canonical render plan."""
@@ -667,6 +693,7 @@ def inspect(
         layers_by_box.setdefault(layer["box_id"], []).append(layer)
 
     outdated_items = []
+    rendered_items = []
     for box_id in ordered_ids:
         meta = box_meta[box_id]
         if meta["status"] == "outdated":
@@ -677,6 +704,16 @@ def inspect(
                 "number": meta["number"],
                 "label": f"Clip {meta['number']}",
                 "reason": meta["reason"],
+                "deferred": meta["deferred"],
+            })
+        elif meta["status"] == "done":
+            rendered_items.append({
+                "key": f"box:{box_id}",
+                "kind": "box",
+                "id": box_id,
+                "number": meta["number"],
+                "label": f"Clip {meta['number']}",
+                "reason": "",
                 "deferred": meta["deferred"],
             })
         for layer in layers_by_box.get(box_id, ()):
@@ -691,6 +728,17 @@ def inspect(
                     "reason": layer["reason"],
                     "deferred": False,
                 })
+            elif layer["status"] == "done":
+                rendered_items.append({
+                    "key": f"layer:{layer['id']}",
+                    "kind": "layer",
+                    "id": layer["id"],
+                    "box_id": box_id,
+                    "box_number": meta["number"],
+                    "label": f"Clip {meta['number']} · Video {layer['label']}",
+                    "reason": "",
+                    "deferred": False,
+                })
 
     unrendered_count = (
         sum(1 for meta in box_meta.values() if meta["status"] == "pending")
@@ -698,18 +746,28 @@ def inspect(
         + sum(1 for bridge in bridges_meta if bridge["can_auto_render"])
     )
 
-    effective_selected = (
-        {item["key"] for item in outdated_items}
-        if selected_outdated is None
-        else set(selected_outdated)
+    if selected_outdated is not None:
+        effective_selected = set(selected_outdated)
+    elif include_all:
+        effective_selected = {item["key"] for item in outdated_items} | {item["key"] for item in rendered_items}
+    else:
+        effective_selected = {item["key"] for item in outdated_items}
+    resolved = resolve_steps(
+        ordered_ids,
+        box_meta,
+        layers_meta,
+        bridges_meta,
+        effective_selected,
+        selectable_done=bool(include_all),
+        include_rendered_bridges=bool(include_all),
     )
-    resolved = resolve_steps(ordered_ids, box_meta, layers_meta, bridges_meta, effective_selected)
 
     return {
         "ok": True,
         "order": ordered_ids,
         "unrendered_count": unrendered_count,
         "outdated_items": outdated_items,
+        "rendered_items": rendered_items,
         "box_meta": box_meta,
         "layers_meta": layers_meta,
         "bridges_meta": bridges_meta,
@@ -751,6 +809,9 @@ def request(body: dict, *, cancelled=None) -> dict:
             not isinstance(selected_outdated, list) or not all(isinstance(k, str) for k in selected_outdated)
         ):
             return {"ok": False, "error": "H3 Timeline: selected_outdated must be a list of keys"}
+        include_all = body.get("include_all", False)
+        if type(include_all) is not bool:
+            return {"ok": False, "error": "H3 Timeline: include_all must be true or false"}
         pin_target_audio = bool(known.get("pin_target_audio", False))
         with nodes.sequence_read_lock(folder):
             takes._check_cancelled(cancelled)
@@ -759,6 +820,7 @@ def request(body: dict, *, cancelled=None) -> dict:
                 parsed,
                 known,
                 selected_outdated=selected_outdated,
+                include_all=include_all,
                 pin_target_audio=pin_target_audio,
             )
     except (ValueError, OSError, TypeError) as error:

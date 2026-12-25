@@ -513,5 +513,100 @@ class BridgePreviewMetadataTest(unittest.TestCase):
         )
         self.assertNotIn("rendering", out_finish.ui["h3c_timeline"][0])
 
+    def test_studio_batches_public_summary_and_ws_event_emit_current_step(self):
+        base_row = {
+            "id": "batch_1",
+            "sequence": self.seq,
+            "project_id": "proj_1",
+            "title": "Test batch",
+            "state": "running",
+            "mode": "steps",
+            "timeline_node": "10",
+            "context_frames": 39,
+            "total_steps": 3,
+            "current_index": 2,
+            "completed_steps": 2,
+            "current_prompt_id": "prompt_bridge_1",
+            "pause_requested": 0,
+            "cancel_requested": 0,
+            "pause_reason": "",
+            "request_key": None,
+            "error_json": None,
+            "created": 1000.0,
+            "updated": 1001.0,
+            "finished": None,
+        }
+        steps = [
+            {"kind": "box", "id": "a", "number": 1, "label": "Clip 1", "state": "succeeded"},
+            {"kind": "layer", "id": "v2", "box_id": "a", "box_number": 1, "label": "Clip 1 · V2", "state": "succeeded"},
+            {"kind": "bridge", "id": "b", "number": 2, "label": "Bridge before Clip 2", "state": "running"},
+        ]
+        row = {**base_row, "steps_json": json.dumps(steps)}
+
+        # Active bridge step in mode="steps" (even with include_steps=False)
+        summary = studio_batches.public_summary(row, include_steps=False)
+        self.assertNotIn("steps", summary)
+        self.assertEqual(
+            summary["current_step"],
+            {
+                "kind": "bridge",
+                "id": "b",
+                "number": 2,
+                "box_id": None,
+                "box_number": None,
+                "label": "Bridge before Clip 2",
+            },
+        )
+
+        # Active layer step
+        layer_summary = studio_batches.public_summary({**row, "current_index": 1}, include_steps=False)
+        self.assertEqual(
+            layer_summary["current_step"],
+            {
+                "kind": "layer",
+                "id": "v2",
+                "number": None,
+                "box_id": "a",
+                "box_number": 1,
+                "label": "Clip 1 · V2",
+            },
+        )
+
+        # Active unrendered step resolved to bridge (resolved_kind overrides kind="next")
+        unrendered_steps = [
+            {
+                "kind": "next",
+                "resolved_kind": "bridge",
+                "id": "b",
+                "number": 2,
+                "box_id": None,
+                "box_number": None,
+                "label": "Bridge before Clip 2",
+                "state": "running",
+            }
+        ]
+        unrendered_summary = studio_batches.public_summary(
+            {**base_row, "mode": "unrendered", "total_steps": 1, "current_index": 0, "steps_json": json.dumps(unrendered_steps)},
+            include_steps=False,
+        )
+        self.assertEqual(unrendered_summary["current_step"]["kind"], "bridge")
+        self.assertEqual(unrendered_summary["current_step"]["id"], "b")
+        self.assertEqual(unrendered_summary["current_step"]["number"], 2)
+
+        # Terminal states emit current_step=None
+        for terminal in ("succeeded", "failed", "cancelled"):
+            term_summary = studio_batches.public_summary({**row, "state": terminal}, include_steps=False)
+            self.assertIsNone(term_summary["current_step"])
+
+        # _emit_updated broadcasts current_step over h3c-batch-updated
+        emitted = []
+        fake_instance = SimpleNamespace(send_sync=lambda ev, payload, sid=None: emitted.append((ev, payload, sid)))
+        runner = studio_batches.StudioBatchRunner(fake_instance)
+        runner._emit_updated(summary, step_completed=False)
+        self.assertEqual(len(emitted), 1)
+        ev, payload, _ = emitted[0]
+        self.assertEqual(ev, "h3c-batch-updated")
+        self.assertEqual(payload["current_step"], summary["current_step"])
+
 if __name__ == "__main__":
     unittest.main()

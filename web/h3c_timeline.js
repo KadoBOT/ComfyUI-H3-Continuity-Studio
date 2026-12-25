@@ -25,9 +25,9 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=d50b0d5f93d7';
+import { studio } from './h3c_studio.mjs?v=cbdb04b5493e';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=abd730efda22';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=e440a78e57ff';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=951f15f9dc41';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=1f6e39323018';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=c23aed975be1';
 import { pictureRefs } from './h3c_pictures.mjs?v=e12e3a68afad';
@@ -369,7 +369,7 @@ export class TimelineHost {
       batchState: () => this.batchState(),
       pauseBatch: (opts) => this.pauseBatch(opts),
       resumeBatch: () => this.resumeBatch(),
-      batchPreflight: () => this.batchPreflight(),
+      batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
       preflight: (box, count, rebuild) => this.prepareRegeneration(box, count, rebuild),
@@ -746,12 +746,18 @@ export class TimelineHost {
     if (this.activeRendering?.kind === 'bridge' && this.activeRendering.id) {
       return this.activeRendering.id;
     }
+    if (isBatchActive(this.serverBatch) && this.serverBatch?.current_step?.kind === 'bridge' && this.serverBatch.current_step.id) {
+      return this.serverBatch.current_step.id;
+    }
     return null;
   }
 
   runningLayer() {
     if (this.activeRendering?.kind === 'layer' && this.activeRendering.id) {
       return this.activeRendering.id;
+    }
+    if (isBatchActive(this.serverBatch) && this.serverBatch?.current_step?.kind === 'layer' && this.serverBatch.current_step.id) {
+      return this.serverBatch.current_step.id;
     }
     return null;
   }
@@ -762,6 +768,11 @@ export class TimelineHost {
     if (this.activeRendering && this.activeRendering.kind !== 'bridge'
       && Number.isInteger(this.activeRendering.index) && this.activeRendering.index > 0) {
       return this.activeRendering.index;
+    }
+    if (isBatchActive(this.serverBatch) && this.serverBatch?.current_step) {
+      const step = this.serverBatch.current_step;
+      if (step.kind === 'box' && Number.isInteger(step.number) && step.number > 0) return step.number;
+      if (step.kind === 'layer' && Number.isInteger(step.box_number) && step.box_number > 0) return step.box_number;
     }
     return this.editor.nextBox();
   }
@@ -3010,7 +3021,7 @@ export class TimelineHost {
     }
   }
 
-  async batchPreflight() {
+  async batchPreflight({includeAll = false} = {}) {
     if (this.project) await this.project.save();
     else await this.saved.flush({ifDirty: true});
     const body = this.project
@@ -3020,6 +3031,7 @@ export class TimelineHost {
           settings: this.project.project.inspection.settings,
         }
       : this.requestBody();
+    if (includeAll) body.include_all = true;
     const snapshot = stringifyJSON([this.requestBody(), this.project?.project?.revision]);
     if (Object.values(body.settings).some((value) => value == null)) {
       const graphSnapshot = await app.graphToPrompt();

@@ -707,6 +707,70 @@ class ServerBatchesTest(unittest.TestCase):
         )
         self.assertEqual(create_calls[-1]['context_frames'], 0)
 
+    def test_server_batch_rerender_all_with_keep_seeds_and_managed_rejection(self):
+        with self.assertRaises(StudioError) as ctx:
+            VideoSelection(kind='all', keep_seeds=True).wire_managed()
+        self.assertEqual(ctx.exception.code, 'unsupported_target_operation')
+
+        step_a = dict(kind='box', id='a', number=1, role='rerender', reason='', unfreeze_ending=True, defer_full_video=True)
+        step_b = dict(kind='box', id='b', number=2, role='rerender', reason='', unfreeze_ending=False, defer_full_video=False)
+        bp_bodies = []
+
+        def bp_handler(req):
+            body = json.loads(req['body'])
+            bp_bodies.append(body)
+            return 200, dict(
+                ok=True,
+                outdated_items=[],
+                rendered_items=[
+                    dict(key='box:a', kind='box', id='a', number=1, label='Clip 1', reason='', deferred=False),
+                    dict(key='box:b', kind='box', id='b', number=2, label='Clip 2', reason='', deferred=False),
+                ],
+                steps=[step_a, step_b],
+                affected_replacements=[],
+                skip_outdated_blocked=dict(blocked=False, blockers=[]),
+            )
+
+        create_bodies = []
+
+        def create_handler(req):
+            body = json.loads(req['body'])
+            create_bodies.append(body)
+            return 201, dict(
+                ok=True,
+                batch=_batch_summary(
+                    'batch-rerender-all',
+                    state='running',
+                    sequence=body['sequence'],
+                    mode=body['mode'],
+                    total_steps=len(body['steps']),
+                    steps=body['steps'],
+                ),
+            )
+
+        self.host.routes[('POST', '/h3c/timeline/batch-plan')] = bp_handler
+        self.host.routes[('POST', '/h3c/timeline/batches')] = create_handler
+        self.host.routes[('GET', '/h3c/timeline/batches?include_finished=1')] = (
+            200,
+            dict(ok=True, batches=[], active_batch_id=None),
+        )
+
+        sel = VideoSelection(kind='all', rerender=True, keep_seeds=True)
+        plan = self.tools.h3_plan_video(self.target, self.revision, sel, server_batch=True)
+        self.assertEqual(bp_bodies[-1].get('include_all'), True)
+        self.assertEqual(plan['plan']['batch_plan']['rendered_count'], 2)
+        self.assertEqual(plan['plan']['batch_plan']['total_steps'], 2)
+        self.assertTrue(all(step.get('keep_seed') is True for step in plan['plan']['batch_plan']['steps']))
+
+        res = self.tools.h3_render_video(
+            self.target, self.revision, 'rk-rerender-all', plan['plan_sha256'], sel,
+            takes_count=1, server_batch=True,
+        )
+        self.assertEqual(res['job']['id'], 'batch-rerender-all')
+        self.assertEqual(create_bodies[-1]['mode'], 'steps')
+        self.assertEqual(create_bodies[-1].get('keep_seeds'), True)
+        self.assertTrue(all(step.get('keep_seed') is True for step in create_bodies[-1]['steps']))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -49,11 +49,17 @@ class VideoSelection(BaseModel):
     defer_full_video: bool = False
     include_outdated: bool = False
     unfreeze_ending: bool = False
+    keep_seeds: bool = False
 
     def wire_managed(self) -> dict[str, Any]:
         if self.unfreeze_ending:
             raise StudioError(
                 'Managed projects do not support unfreeze_ending; fork to native first.',
+                code='unsupported_target_operation',
+            )
+        if self.keep_seeds:
+            raise StudioError(
+                'Managed projects do not support keep_seeds; fork to native first.',
                 code='unsupported_target_operation',
             )
         data: dict[str, Any] = {'kind': self.kind}
@@ -79,6 +85,8 @@ class VideoSelection(BaseModel):
             data['include_outdated'] = True
         if self.unfreeze_ending:
             data['unfreeze_ending'] = True
+        if self.keep_seeds:
+            data['keep_seeds'] = True
         return data
 
 
