@@ -9,3 +9,5 @@ build/
 dist/
 .worktrees/
 .superpowers/
+extensions/*
+!extensions/.gitkeep
