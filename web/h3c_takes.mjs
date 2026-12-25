@@ -6,6 +6,7 @@ import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=8afcf97f7307';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -298,8 +299,10 @@ class Section {
     this.root.setAttribute('aria-label', this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
     this.root.hidden = true;
     this.titleEl = el('span', 'h3ctk-title');
+    this.compareButton = withIcon(button('Compare A/B', 'Compare takes side-by-side, split-wipe, or rapid A/B flip',
+      () => openTakeCompare(this), 'h3ctk-compare'), 'viewer', 'Compare A/B', {text: true});
     const head = el('div', 'h3ctk-head');
-    head.append(this.titleEl);
+    head.append(this.titleEl, this.compareButton);
     this.headEl = head;
     this.inUseEl = el('div', 'h3ctk-in-use');
     this.rowsEl = el('div', 'h3ctk-rows');
@@ -330,6 +333,8 @@ class Section {
     this.root.hidden = !part || (!part.error && !part.in_use && !part.takes?.length && !this.note);
     if (this.root.hidden) return;
     setText(this.titleEl, this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
+    const canCmp = canCompareTakes(this, part);
+    this.compareButton.hidden = !canCmp;
     const inUse = part.in_use, inUseNodes = [];
     if (inUse) {
       const from = this.kind === 'box' ? fromText(inUse.carried_from, this.panel.editor.selected + 1, part.before) : '';
@@ -377,7 +382,7 @@ class Section {
       if (details) inUseNodes.push(details);
     }
     this.inUseEl.hidden = !inUse;
-    const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before));
+    const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before, canCmp));
     // The rows' listeners hold the list's takes; while it is the same list, equal markup keeps them.
     if (part !== this.drawnPart || !drawsSame(this.inUseEl, inUseNodes)) this.inUseEl.replaceChildren(...inUseNodes);
     let shown = [...this.rowsEl.children].filter((node) => node !== this.confirmEl);
@@ -411,7 +416,7 @@ class Section {
     this.noteEl.hidden = !note;
   }
 
-  row(take, off, before = null) {
+  row(take, off, before = null, canCmp = false) {
     const panel = this.panel;
     const row = el('div', 'h3ctk-row');
     const why = el('span', 'h3ctk-why', take.usable ? 'Can be used' : `Can’t be used: ${take.why}`);
@@ -419,6 +424,8 @@ class Section {
     const play = withIcon(button('Play', take.video ? 'Play this take in the player' : 'This take has no video',
       () => panel.play(this, take)), 'play', 'Play', {text: true});
     play.disabled = !take.video;
+    const compare = canCmp && take.video ? withIcon(button('Compare', 'Compare this take against Take A',
+      () => openTakeCompare(this, {takeB: take}), 'h3ctk-compare-row'), 'viewer', 'Compare', {text: true}) : null;
     let addToComp = null;
     if (this.kind === 'box') {
       addToComp = withIcon(button(
@@ -452,7 +459,7 @@ class Section {
     if (panel.editor.host.projectAttached !== true) top.append(this.marks(take));
     const bottom = el('div', 'h3ctk-card-bottom');
     const cardActions = el('div', 'h3ctk-card-actions');
-    cardActions.append(play, ...(addToComp ? [addToComp] : []), use, remove);
+    cardActions.append(play, ...(compare ? [compare] : []), ...(addToComp ? [addToComp] : []), use, remove);
     bottom.append(why, cardActions);
     row.append(top, bottom);
     const details = generationLine(take.generation);
