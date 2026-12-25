@@ -25,6 +25,7 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=b4db572dc237';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=a4d54cf9c792';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -5748,6 +5749,11 @@ export class ExpandedTimeline {
       body.append(decide);
     }
 
+    const presenceEl = el('div', 'h3cp-mount');
+    presenceEl.dataset.presenceBar = box.id;
+    renderContinuityPresenceBar(presenceEl, editor, { boxIndex: idx, layerId, onMutated: () => this._renderComposer() });
+    body.append(presenceEl);
+
     // 2c. Prompt body: One box (borderless auto-growing 14px) OR Sections (Grouped dropdown + Advanced switch)
     if (this._composerSections) {
       this._buildSectionsBody(body, state, box, idx, layerId, video, summary, readOnly);
@@ -5846,6 +5852,11 @@ export class ExpandedTimeline {
       const count = editor.takeCount?.() ?? 1;
       setText(goBtn, this._generateButtonText(idx, layer, summary, st, count));
       goBtn.disabled = (editor.readOnly?.length ?? 0) > 0 || Boolean(editor.queuing) || editor.host?.hasVideo?.() === false;
+    }
+
+    const presenceEl = this._composerEl.querySelector?.(`[data-presence-bar="${box.id}"]`);
+    if (presenceEl) {
+      renderContinuityPresenceBar(presenceEl, editor, { boxIndex: idx, layerId, onMutated: () => this._renderComposer() });
     }
   }
 
