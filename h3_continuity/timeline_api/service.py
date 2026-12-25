@@ -10,7 +10,7 @@ import threading
 import uuid
 from collections import OrderedDict
 
-from .. import prompt_spec, timing
+from .. import prompt_spec, timeline as rules, timing
 from .contracts import APIError, digest, schemas, validate
 from .assets import contained, file_hash
 
@@ -118,8 +118,8 @@ class TimelineAPI:
                 "readiness": {"render": self.jobs is not None and self.artifacts is not None, "plan": self.planner is not None},
                 "limits": {"fps": 24, "geometry_multiple": 32, "context_frames": [int(c) for c in timing.CONTEXT_OPTIONS],
                            "bridge_frames": [12, 29, 46], "bridge_modes": ["insert", "flf2va", "edit"],
-                           "flf2va_bridge_presets": [20, 37, 54, 71, 88],
-                           "edit_bridge_presets": [20, 37, 54, 71, 88, 105],
+                           "flf2va_bridge_presets": list(rules.FLF2VA_BRIDGE_PRESETS),
+                           "edit_bridge_presets": list(rules.EDIT_BRIDGE_PRESETS),
                            "reference_images_per_box": 9, "reference_audios_per_box": 3,
                            "reference_videos_per_box": 3, "reference_video_audios_per_box": 3,
                            "max_upload_bytes": 2 * 1024**3, "project_page_size": {"default": 50, "max": 100}},

@@ -108,3 +108,62 @@ class ConditioningTest(unittest.TestCase):
         raw['refmods']=[dict(slot='audio2',kind='audio',name='voice',strength=1)]
         with self.assertRaisesRegex(ValueError,'RefMod|refmod'):
             reference_replacements.refmods(self.parse(raw))
+
+    def test_non_dyadic_24fps_length_shift_preserves_downstream_layout_key_and_legacy_match(self):
+        # Realistic 24 fps H3 clip lengths (73, 51, 56, 68, 73) produce non-dyadic base_start floats.
+        # Changing an upstream clip's length by +5 frames (+5/24 s) must NOT invalidate downstream
+        # box_windows layout_key digests via ~1e-14 s IEEE-754 float cancellation noise.
+        boxes = [
+            box('b001', 73, '@audio1', cut=True, exact=True),
+            box('b002', 51, '@audio1', cut=False, exact=True),
+            box('b003', 56, '@audio1', cut=True, exact=True),
+            box('b004', 68, '@audio1', cut=False, exact=True),
+            box('b005', 73, '@audio1', cut=True, exact=True),
+        ]
+        lane = clip(slot='audio1', start=0.0, source_start=0.0, duration=30.0)
+        # Include 1e-7s sub-microsecond offsets just like real captured box_windows timelines
+        spans = []
+        cursor = 0.0
+        by_box = {}
+        for b in boxes:
+            dur = b['frames'] / 24.0
+            spans.append({'id': b['id'], 'start': cursor, 'duration': dur})
+            by_box[b['id']] = {
+                'offset': 1e-7,
+                'source_start': round(cursor + 1e-7, 7),
+                'duration': round(dur - 2e-7, 7),
+            }
+            cursor += dur
+        lane['box_windows'] = {
+            'version': 1,
+            'source': {'file': lane['file']},
+            'placement': {'start': 0.0, 'source_start': 0.0, 'duration': 30.0},
+            'by_box': by_box,
+        }
+        raw_before = dict(boxes=boxes, audio_clips=[lane], requires=[audio_windows.FEATURE])
+        parsed_before = self.parse(raw_before)
+        keys_before = [timeline.layout_key(parsed_before, i, 39) for i in (2, 3, 4)]
+
+        # Shift Clip 2 (b002) from 51f/cut=False to 56f/cut=True (+5/24 s shift for Clips 3..5)
+        raw_after = copy.deepcopy(raw_before)
+        raw_after['boxes'][1]['frames'] = 56
+        raw_after['boxes'][1]['cut'] = True
+        parsed_after = self.parse(raw_after)
+        keys_after = [timeline.layout_key(parsed_after, i, 39) for i in (2, 3, 4)]
+
+        # Every downstream clip (both fresh cuts and continuing clips) must keep an identical layout_key
+        self.assertEqual(keys_after, keys_before)
+
+        # Pre-fix takes saved with the unrounded audio_windows digest remain accepted by layout_keys/segment_matches
+        legacy_digest = timeline._digest(timeline._layout_payload(parsed_before, 4, 39, round_audio_windows=False))
+        accepted = timeline.layout_keys(parsed_before, 4, 39)
+        self.assertIn(legacy_digest, accepted)
+        fake_entry = {
+            'timeline': {
+                'layout': legacy_digest,
+                'settings': timeline.box_settings(True, 'ref2va', 1152, 640, 39, True, 'match'),
+            }
+        }
+        self.assertTrue(timeline.segment_matches(
+            fake_entry, accepted, timeline.box_settings(True, 'ref2va', 1152, 640, 39, True, 'match'),
+        ))

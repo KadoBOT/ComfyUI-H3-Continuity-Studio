@@ -473,9 +473,22 @@ class JoinBridgesEngineTest(unittest.TestCase):
 
             with mock.patch("h3_continuity.audio_tracks.read", side_effect=_fake_read), \
                  mock.patch("h3_continuity.audio_tracks.file_path", side_effect=_fake_path):
-                # Tier 3 fallback: non-locked BGM must fall through to spliced A/B waveforms with digest=None
-                tl_bgm = parse(
+                # Without overlapping dialogue or locked/pinned track, do NOT freeze discontinuous A|B clip audio
+                tl_bgm_nodlg = parse(
                     [box("a", 50), box("b", 50, cut=True)],
+                    requires=["join-bridges-1"],
+                    bridges=[br_dict],
+                    audio_clips=[clip("audio1", start=0.0, duration=4.0, file=bgm_file, in_full_video=True, locked=False)],
+                )
+                pin_none, dig_none = timeline_node._resolve_edit_audio_pin(
+                    folder, tl_bgm_nodlg, manifest, tl_bgm_nodlg.bridges[0], 0, 1, 39, {}, pin_target_audio=False
+                )
+                self.assertIsNone(pin_none)
+                self.assertIsNone(dig_none)
+
+                # Tier 3 fallback WITH inline speech (<d>...</d>) or overlapping dialogue cue: pins spliced A/B waveforms with digest=None
+                tl_bgm = parse(
+                    [box("a", 50, prompt="She says <d>Wait right here.</d>"), box("b", 50, cut=True)],
                     requires=["join-bridges-1"],
                     bridges=[br_dict],
                     audio_clips=[clip("audio1", start=0.0, duration=4.0, file=bgm_file, in_full_video=True, locked=False)],
@@ -540,15 +553,16 @@ class JoinBridgesEngineTest(unittest.TestCase):
             known = {"width": 64, "height": 32, "context_frames": 22, "carry_audio": True, "audio_context_frames": 0}
             fake_audio_vae = SimpleNamespace(audio_sample_rate=sr)
 
-            for mode, extra, exp_a_idx, exp_b_idx, exp_pin in [
-                ("flf2va", {"frames": 37}, 49, 0, False),
-                ("edit", {"left": 18, "right": 19, "audio_mode": "keep_original"}, 50 - 18 - 1, 19, True),
-                ("edit", {"left": 18, "right": 19, "audio_mode": "regenerate"}, 50 - 18 - 1, 19, False),
+            for mode, extra, a_prompt, exp_a_idx, exp_b_idx, exp_pin in [
+                ("flf2va", {"frames": 37}, "", 49, 0, False),
+                ("edit", {"left": 18, "right": 19, "audio_mode": "keep_original"}, "", 50 - 18 - 1, 19, False),
+                ("edit", {"left": 18, "right": 19, "audio_mode": "keep_original"}, "She speaks <d>Stay.</d>", 50 - 18 - 1, 19, True),
+                ("edit", {"left": 18, "right": 19, "audio_mode": "regenerate"}, "She speaks <d>Stay.</d>", 50 - 18 - 1, 19, False),
             ]:
-                with self.subTest(mode=mode, extra=extra):
+                with self.subTest(mode=mode, extra=extra, has_speech=bool(a_prompt)):
                     br_spec = {"before": "b", "mode": mode, "seed": 9, "prompt": "Whip pan.", **extra}
                     parsed = parse(
-                        [box("a", 50, exact=True), box("b", 50, cut=True, exact=True)],
+                        [box("a", 50, prompt=a_prompt, exact=True), box("b", 50, cut=True, exact=True)],
                         requires=["join-bridges-1"],
                         bridges=[br_spec],
                     )
@@ -557,6 +571,7 @@ class JoinBridgesEngineTest(unittest.TestCase):
 
                     def _fake_encode(plan_arg, *args, **kwargs):
                         captured["plan"] = plan_arg
+                        captured["images"] = args[6] if len(args) > 6 else kwargs.get("images")
                         captured["endpoints"] = kwargs.get("endpoint_images")
                         return ([["pos", {}]], _make_fake_nested_latent(plan_arg.generated, 2, 4))
 
@@ -577,6 +592,28 @@ class JoinBridgesEngineTest(unittest.TestCase):
                     self.assertEqual(segment.timeline["trim_start_frames"], 1)
                     self.assertEqual(segment.timeline["mode"], mode)
                     self.assertEqual(pin_mock.called, exp_pin)
+
+                    if mode == "edit":
+                        self.assertEqual(captured["plan"].slots.mode, "ref2va")
+                        self.assertEqual(captured["plan"].slots.video_inputs, ["video1", "video2"])
+                        self.assertIn("Ref2VA", info)
+                        v1 = captured["images"]["video1"]
+                        v2 = captured["images"]["video2"]
+                        self.assertEqual(tuple(v1.shape), (5, 32, 64, 3))
+                        self.assertEqual(tuple(v2.shape), (5, 32, 64, 3))
+                        # <Video 1> holds surviving 5f A[27..31] ending at anchor A[31]; <Video 2> holds surviving 5f B[19..23] starting at anchor B[19]
+                        for idx_in_vid, exp_rgb in [(0, a_cols[27]), (4, a_cols[31])]:
+                            got_rgb = (v1[idx_in_vid].mean(dim=(0, 1)) * 255.0).tolist()
+                            for c in range(3):
+                                self.assertAlmostEqual(got_rgb[c], exp_rgb[c], delta=5.0)
+                        for idx_in_vid, exp_rgb in [(0, b_cols[19]), (4, b_cols[23])]:
+                            got_rgb = (v2[idx_in_vid].mean(dim=(0, 1)) * 255.0).tolist()
+                            for c in range(3):
+                                self.assertAlmostEqual(got_rgb[c], exp_rgb[c], delta=5.0)
+                    else:
+                        self.assertEqual(captured["plan"].slots.mode, "flf2va")
+                        self.assertEqual(captured["plan"].slots.video_inputs, [])
+                        self.assertEqual(captured["images"], {})
 
                     first_ep = (captured["endpoints"]["first"][0].mean(dim=(0, 1)) * 255.0).tolist()
                     last_ep = (captured["endpoints"]["last"][0].mean(dim=(0, 1)) * 255.0).tolist()
@@ -651,11 +688,11 @@ class JoinBridgesEngineTest(unittest.TestCase):
                 # Output must strip <Video 1> and @image1
                 self.assertNotIn("<Video 1>", res["prompt"])
                 self.assertNotIn("@image1", res["prompt"])
-                # System/user instructions must mention FL2VA / Picture 1 / Picture 2, forbid <Video 1> & screen-FX, and include camera/seam/audio
+                # System/user instructions for edit must describe Ref2VA cut removal, forbid <Video 1> & screen-FX, and include camera/seam/audio
                 sys_prompt = seen_calls[-1]["system"]
                 usr_prompt = seen_calls[-1]["user"]
-                self.assertIn("Picture 1", sys_prompt)
-                self.assertIn("Picture 2", sys_prompt)
+                self.assertIn("Ref2VA", sys_prompt)
+                self.assertIn("hard cut", sys_prompt.lower())
                 self.assertIn("<Video 1>", sys_prompt)
                 self.assertIn("lens flare", sys_prompt.lower())
                 self.assertIn("whip pan", usr_prompt.lower())
@@ -677,7 +714,9 @@ class JoinBridgesEngineTest(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 data = json.loads(resp.text)
                 self.assertTrue(data["ok"])
-                # For flf2va, keyframes MUST include exact A[V_A - 1] = 49 and B[0] = 0
+                # For flf2va, system prompt still references Picture 1 / Picture 2 and keyframes include A[49] and B[0]
+                self.assertIn("Picture 1", seen_calls[-1]["system"])
+                self.assertIn("Picture 2", seen_calls[-1]["system"])
                 self.assertIn(49, data["keyframes"]["before"])
                 self.assertIn(0, data["keyframes"]["after"])
 
@@ -908,6 +947,334 @@ class JoinBridgesEngineTest(unittest.TestCase):
                 status_nopin = timeline_node.request_status(body_nopin, materialize=False, include_cached_videos=False)
                 self.assertEqual(status_nopin["bridges"][0]["status"], "next")
                 self.assertIn("pinned audio", status_nopin["bridges"][0].get("note", ""))
+
+    def test_extract_visible_frames_prefers_raw_latent_over_graded_mp4(self):
+        """Unedited native clips decode minimal covering 17f latent chunks (or raw guide PNGs), never the graded MP4."""
+        with tempfile.TemporaryDirectory() as folder:
+            # Graded MP4 is solid bright red — would fail assertions if decoded instead of raw latent!
+            _write_indexed_mp4(os.path.join(folder, "a.mp4"), 39, 64, 32, fps=24, channel_fn=lambda i: (0.95, 0.05, 0.05))
+            # Save a 12-token (39-frame) latent where token index `k` is encoded in channel 0 so our fake VAE
+            # decodes each frame `f` to unique blue/green `(0.05, chunk_marker, f / 40.0)`.
+            vid_lat = torch.zeros(1, 24, 12, 2, 4, dtype=torch.float32)
+            for t in range(12):
+                vid_lat[:, 0, t, :, :] = float(t)
+            seg_a = {
+                "index": 1, "stem": "a", "frames": 39, "context_frames": 0, "played": 39,
+                "timeline": {"box": "a"},
+                "video": {"file": "a.mp4", "fps": 24, "width": 64, "height": 32, "frames": 39, "color_space": "HDR"},
+            }
+            store.save_segment(folder, seg_a, vid_lat, torch.zeros(1, 32, 2, 65), None)
+            manifest = {"segments": [seg_a], "bridges": []}
+            parsed = parse([box("a", 39, exact=True)])
+
+            decode_calls = []
+
+            class _FakeVAE:
+                def decode(self, z):
+                    t0 = int(round(float(z[0, 0, 0, 0, 0])))
+                    ntok = int(z.shape[2])
+                    decode_calls.append((t0, ntok))
+                    nframes = timing.frames_for_tokens(ntok)
+                    base_frame = (t0 // 5) * timing.GRID_STEP
+                    out = torch.zeros(nframes, 32, 64, 3, dtype=torch.float32)
+                    for i in range(nframes):
+                        out[i, :, :, 0] = 0.05
+                        out[i, :, :, 1] = 0.70
+                        out[i, :, :, 2] = (base_frame + i) / 40.0
+                    return out
+
+            fake_vae = _FakeVAE()
+            # Request visible frames 20..38 (all inside chunk 1: start_tok=5, num_tok=7 -> 22 frames covering [17..38]).
+            frames = timeline_node._extract_visible_frames_srgb(
+                folder, parsed, manifest, 0, list(range(20, 39)), 64, 32, vae=fake_vae,
+            )
+            self.assertEqual(tuple(frames.shape), (19, 32, 64, 3))
+            self.assertEqual(decode_calls, [(5, 7)])
+            # Every decoded frame must come from the raw latent (green ~0.70, NOT red 0.95 from MP4)
+            self.assertLess(float(frames[:, :, :, 0].mean()), 0.1)
+            self.assertAlmostEqual(float(frames[:, :, :, 1].mean()), 0.70, delta=0.01)
+            self.assertAlmostEqual(float(frames[0, :, :, 2].mean()), 20 / 40.0, delta=0.01)
+            self.assertAlmostEqual(float(frames[-1, :, :, 2].mean()), 38 / 40.0, delta=0.01)
+
+            # Single-frame fast path uses raw _first_guide.png / _guide.png with ZERO VAE decodes
+            first_raw = torch.full((32, 64, 3), 0.0)
+            first_raw[:, :, 1] = 0.85
+            last_raw = torch.full((32, 64, 3), 0.0)
+            last_raw[:, :, 2] = 0.85
+            store.save_first_guide_frame(folder, seg_a, first_raw)
+            store.save_guide_frame(folder, seg_a, last_raw)
+            decode_calls.clear()
+            f0 = timeline_node._extract_visible_frame_srgb(folder, parsed, manifest, 0, 0, 64, 32, vae=fake_vae)
+            f_last = timeline_node._extract_visible_frame_srgb(folder, parsed, manifest, 0, 38, 64, 32, vae=fake_vae)
+            self.assertEqual(decode_calls, [])
+            self.assertAlmostEqual(float(f0[0, :, :, 1].mean()), 0.85, delta=0.01)
+            self.assertAlmostEqual(float(f_last[0, :, :, 2].mean()), 0.85, delta=0.01)
+
+    def test_edit_bridge_off_grid_passes_two_5f_surviving_refs_and_calls_ref2va_with_guides(self):
+        """Off-grid edit bridge (`left=15, right=15`, target=30 -> gen=39) passes two cut-free 5f surviving clips
+        (`<Video 1>` = A[30..34], `<Video 2>` = B[15..19]) to MiniMaxH3ReferenceToVideo and pins outer anchors
+        at frame 0 (`A[34]`) and frame 31 (`plan.frames - 1`, `B[15]`) via AddGuide."""
+        with tempfile.TemporaryDirectory() as folder:
+            a_cols = _write_indexed_mp4(os.path.join(folder, "a.mp4"), 50, 64, 32, fps=24)
+            b_cols = _write_indexed_mp4(os.path.join(folder, "b.mp4"), 50, 64, 32, fps=24)
+            seg_a = {"index": 1, "stem": "a", "frames": 50, "context_frames": 0, "played": 50,
+                     "timeline": {"box": "a"},
+                     "video": {"file": "a.mp4", "fps": 24, "width": 64, "height": 32, "frames": 50, "color_space": "sRGB"}}
+            seg_b = {"index": 2, "stem": "b", "frames": 50, "context_frames": 0, "played": 50,
+                     "timeline": {"box": "b"},
+                     "video": {"file": "b.mp4", "fps": 24, "width": 64, "height": 32, "frames": 50, "color_space": "sRGB"}}
+            store.save_segment(folder, seg_a, torch.zeros(1, 24, 1, 2, 4), torch.zeros(1, 32, 2, 10), None)
+            store.save_segment(folder, seg_b, torch.zeros(1, 24, 1, 2, 4), torch.zeros(1, 32, 2, 10), None)
+            manifest = {"segments": [seg_a, seg_b], "bridges": []}
+            by_index = {1: seg_a, 2: seg_b}
+            known = {"width": 64, "height": 32, "context_frames": 22, "carry_audio": True, "audio_context_frames": 0}
+            parsed = parse(
+                [box("a", 50, exact=True), box("b", 50, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[{
+                    "before": "b", "mode": "edit", "left": 15, "right": 15, "seed": 17,
+                    "prompt": "Smooth whip pan.", "audio_mode": "regenerate",
+                }],
+            )
+            state = bridges.states(folder, parsed, manifest, {0, 1}, known)[0]
+
+            ref2va_calls = []
+            guide_calls = []
+
+            class _FakeCore:
+                class MiniMaxH3ReferenceToVideo:
+                    @staticmethod
+                    def execute(clip, prompt, width, height, length, **kwargs):
+                        ref2va_calls.append({"prompt": prompt, "length": length, "ref_videos": kwargs.get("ref_videos")})
+                        return SimpleNamespace(args=([["pos", {}]], _make_fake_nested_latent(length, 2, 4)))
+
+                class MiniMaxH3AddGuide:
+                    @staticmethod
+                    def execute(positive, latent, frame_idx, vae=None, image=None):
+                        guide_calls.append({"frame_idx": frame_idx, "image": image})
+                        return SimpleNamespace(args=(positive,))
+
+            with mock.patch("h3_continuity.conditioning._core", return_value=_FakeCore), \
+                 mock.patch("h3_continuity.timeline_node._status", return_value={}):
+                out = timeline_node.H3C_Timeline.bridge(
+                    state, parsed, "seq", folder, manifest, by_index, lambda i, e: True,
+                    known, True, object(), object(), None, "match", None,
+                )
+            _, _, _, segment, _, prompt_out, _ = out.args
+            self.assertEqual(len(ref2va_calls), 1)
+            self.assertEqual(ref2va_calls[0]["length"], 39)
+            self.assertIn("<Video 1>", ref2va_calls[0]["prompt"])
+            self.assertIn("<Video 2>", ref2va_calls[0]["prompt"])
+            v1 = ref2va_calls[0]["ref_videos"]["ref_video_1"]
+            v2 = ref2va_calls[0]["ref_videos"]["ref_video_2"]
+            self.assertEqual(tuple(v1.shape), (5, 32, 64, 3))
+            self.assertEqual(tuple(v2.shape), (5, 32, 64, 3))
+            # v1 = A[30..34] (5 surviving frames ending at anchor A[34]); v2 = B[15..19] (5 surviving frames starting at anchor B[15])
+            for idx_in_vid, exp_rgb in [(0, a_cols[30]), (4, a_cols[34])]:
+                got_rgb = (v1[idx_in_vid].mean(dim=(0, 1)) * 255.0).tolist()
+                for c in range(3):
+                    self.assertAlmostEqual(got_rgb[c], exp_rgb[c], delta=5.0)
+            for idx_in_vid, exp_rgb in [(0, b_cols[15]), (4, b_cols[19])]:
+                got_rgb = (v2[idx_in_vid].mean(dim=(0, 1)) * 255.0).tolist()
+                for c in range(3):
+                    self.assertAlmostEqual(got_rgb[c], exp_rgb[c], delta=5.0)
+            # AddGuide pins A[34] at frame 0 and B[15] at frame 31 (plan.frames - 1)
+            self.assertEqual([g["frame_idx"] for g in guide_calls], [0, 31])
+            for g, exp_rgb in zip(guide_calls, (a_cols[34], b_cols[15])):
+                got_rgb = (g["image"][0].mean(dim=(0, 1)) * 255.0).tolist()
+                for c in range(3):
+                    self.assertAlmostEqual(got_rgb[c], exp_rgb[c], delta=5.0)
+            self.assertEqual(segment.timeline["played"], 30)
+            self.assertEqual(segment.timeline["trim_start_frames"], 1)
+
+    def test_edit_bridge_17k_plus_12_uses_zero_vae_5f_latent_carry_without_add_guide(self):
+        """17k+12 edit bridges (`29f = 17+12` or `14+15`) freeze 5f (`2` tokens) prefix/suffix latents with
+        noise_mask=0.0 + 2x5f Ref2VA and NEVER call MiniMaxH3AddGuide. Exact 17-frame boundaries slice directly
+        from `.safetensors` with zero `vae.encode` calls; off-boundary edges encode once; <5f surviving falls back."""
+        import comfy.nested_tensor
+        sr = 24000
+        with tempfile.TemporaryDirectory() as folder:
+            _write_indexed_mp4(os.path.join(folder, "a.mp4"), 56, 64, 32, fps=24)
+            _write_indexed_mp4(os.path.join(folder, "b.mp4"), 51, 64, 32, fps=24)
+            # Clip A: 56f (17 tokens), context_frames=0; Clip B: 73f (22 tokens), context_frames=22, played=51
+            lat_a = torch.zeros(1, 24, 17, 2, 4, dtype=torch.float32)
+            for t in range(17):
+                lat_a[:, 0, t, :, :] = 10.0 + float(t)
+            lat_b = torch.zeros(1, 24, 22, 2, 4, dtype=torch.float32)
+            for t in range(22):
+                lat_b[:, 0, t, :, :] = 100.0 + float(t)
+            seg_a = {"index": 1, "stem": "a", "frames": 56, "context_frames": 0, "played": 56,
+                     "audio_sample_rate": sr, "timeline": {"box": "a"},
+                     "video": {"file": "a.mp4", "fps": 24, "width": 64, "height": 32, "frames": 56, "color_space": "sRGB"}}
+            seg_b = {"index": 2, "stem": "b", "frames": 73, "context_frames": 22, "played": 51,
+                     "audio_sample_rate": sr, "timeline": {"box": "b"},
+                     "video": {"file": "b.mp4", "fps": 24, "width": 64, "height": 32, "frames": 51, "color_space": "sRGB"}}
+            store.save_segment(folder, seg_a, lat_a, torch.zeros(1, 32, 2, 94),
+                               torch.full((2, timing.sample_at_frame(56, sr)), 0.2))
+            store.save_segment(folder, seg_b, lat_b, torch.zeros(1, 32, 2, 122),
+                               torch.full((2, timing.sample_at_frame(73, sr)), 0.6))
+            manifest = {"segments": [seg_a, seg_b], "bridges": []}
+            by_index = {1: seg_a, 2: seg_b}
+            known = {"width": 64, "height": 32, "context_frames": 22, "carry_audio": True, "audio_context_frames": 0}
+            fake_audio_vae = SimpleNamespace(audio_sample_rate=sr)
+
+            encode_calls = []
+            decode_calls = []
+
+            class _FakeVAE:
+                def decode(self, z):
+                    t0 = float(z[0, 0, 0, 0, 0])
+                    ntok = int(z.shape[2])
+                    decode_calls.append((t0, ntok))
+                    nf = timing.frames_for_tokens(ntok)
+                    out = torch.zeros(nf, 32, 64, 3, dtype=torch.float32)
+                    out[..., 1] = 0.5
+                    return out
+
+                def encode(self, imgs):
+                    encode_calls.append(tuple(imgs.shape))
+                    ntok = timing.tokens_for_frames(int(imgs.shape[0]))
+                    z = torch.full((1, 24, ntok, 2, 4), 77.0, dtype=torch.float32)
+                    return z
+
+            ref2va_calls = []
+            guide_calls = []
+
+            class _FakeCore:
+                class MiniMaxH3ReferenceToVideo:
+                    @staticmethod
+                    def execute(clip, prompt, width, height, length, **kwargs):
+                        ref2va_calls.append({"prompt": prompt, "length": length, "ref_videos": kwargs.get("ref_videos")})
+                        return SimpleNamespace(args=([["pos", {}]], _make_fake_nested_latent(length, 2, 4)))
+
+                class MiniMaxH3AddGuide:
+                    @staticmethod
+                    def execute(positive, latent, frame_idx, vae=None, image=None):
+                        guide_calls.append({"frame_idx": frame_idx, "image": image})
+                        return SimpleNamespace(args=(positive,))
+
+            fake_vae = _FakeVAE()
+
+            # Case 1: Exact 17-frame boundaries on BOTH sides (left=17 -> A start_l=34=2*17, tok 10..11;
+            # right=12 -> B start_l=22+12=34=2*17, tok 10..11) => ZERO vae.encode calls, ZERO AddGuide calls!
+            parsed_aligned = parse(
+                [box("a", 56, exact=True), box("b", 51, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[{"before": "b", "mode": "edit", "left": 17, "right": 12, "seed": 21,
+                          "prompt": "Seamless tilt.", "audio_mode": "regenerate"}],
+            )
+            state_aligned = bridges.states(folder, parsed_aligned, manifest, {0, 1}, known)[0]
+            with mock.patch("h3_continuity.conditioning._core", return_value=_FakeCore), \
+                 mock.patch("h3_continuity.timeline_node._status", return_value={}):
+                out = timeline_node.H3C_Timeline.bridge(
+                    state_aligned, parsed_aligned, "seq", folder, manifest, by_index, lambda i, e: True,
+                    known, True, object(), fake_vae, fake_audio_vae, "match", None,
+                )
+            _, _, latent, segment, _, _, info = out.args
+            self.assertEqual(len(ref2va_calls), 1)
+            self.assertEqual(ref2va_calls[0]["length"], 39)
+            self.assertEqual(guide_calls, [], "5f latent-carry edit bridge must NEVER invoke AddGuide")
+            self.assertEqual(encode_calls, [], "17f-aligned native edges must slice latents with ZERO vae.encode calls")
+            self.assertEqual(tuple(ref2va_calls[0]["ref_videos"]["ref_video_1"].shape), (5, 32, 64, 3))
+            self.assertEqual(tuple(ref2va_calls[0]["ref_videos"]["ref_video_2"].shape), (5, 32, 64, 3))
+            self.assertEqual(segment.context_frames, 5)
+            self.assertEqual(segment.frames, 39)
+            self.assertEqual(segment.timeline["played"], 29)
+            self.assertNotIn("trim_start_frames", segment.timeline)
+            self.assertIsNotNone(segment.carried_video)
+            self.assertIsNotNone(segment.ending_video)
+            self.assertIn("no AddGuide", info)
+
+            # Verify latent samples & noise_mask: first 2 tokens frozen from A[10:12], last 2 from B[10:12], middle free
+            v_lat, _ = latent["samples"].unbind()
+            v_mask, _ = latent["noise_mask"].unbind()
+            self.assertEqual(int(v_lat.shape[2]), 12)  # 39f -> 12 tokens
+            self.assertTrue(torch.allclose(v_lat[:, :, :2], lat_a[:, :, 10:12]))
+            self.assertTrue(torch.allclose(v_lat[:, :, -2:], lat_b[:, :, 10:12]))
+            self.assertTrue(torch.all(v_mask[:, :, :2] == 0.0))
+            self.assertTrue(torch.all(v_mask[:, :, 2:-2] == 1.0))
+            self.assertTrue(torch.all(v_mask[:, :, -2:] == 0.0))
+
+            # Verify _write_video + assemble_entry_audio slice [5 : 5 + 29] and emit _overlap.mp4 for context_frames=5
+            imgs = torch.zeros((39, 32, 64, 3), dtype=torch.float32)
+            imgs[:5, :, :, 0] = 0.95        # carried prefix (must be trimmed out of bridge MP4)
+            imgs[5:34, :, :, 1] = 0.65      # 29 played bridge frames
+            imgs[34:, :, :, 2] = 0.95       # frozen suffix (must be trimmed out of bridge MP4)
+            wave = torch.full((2, timing.sample_at_frame(39, sr)), 0.4, dtype=torch.float32)
+            wave[:, :timing.sample_at_frame(5, sr)] = -0.9
+            wave[:, timing.sample_at_frame(34, sr):] = -0.9
+            entry = {
+                "box": "b", "stem": "bridge@b", "frames": 39, "context_frames": 5, "played": 29,
+                "audio_sample_rate": sr, "timeline": dict(segment.timeline),
+            }
+            notes = []
+            nodes._write_video(folder, entry, imgs, 24, 10, wave, sr, notes)
+            written = _decode_mp4_rgb(os.path.join(folder, entry["video"]["file"]))
+            self.assertEqual(len(written), 29)
+            self.assertLess(float(written[0].mean(axis=(0, 1))[0]), 15.0)
+            self.assertLess(float(written[-1].mean(axis=(0, 1))[2]), 15.0)
+            self.assertIn("overlap", entry["video"])
+            assembled, out_sr = media.assemble_entry_audio([(entry, 0, 29, 29, wave, sr, True)])
+            self.assertEqual(out_sr, sr)
+            self.assertEqual(assembled.shape[1], timing.sample_at_frame(34, sr) - timing.sample_at_frame(5, sr))
+            self.assertAlmostEqual(float(assembled.mean()), 0.4, delta=0.01)
+
+            # Case 2: Off-17-boundary 17k+12 split (left=14, right=15 -> total=29) encodes both 5f clips once, NO AddGuide,
+            # and passes lead_frames=5 to _resolve_edit_audio_pin!
+            encode_calls.clear()
+            ref2va_calls.clear()
+            guide_calls.clear()
+            parsed_unaligned = parse(
+                [box("a", 56, exact=True, prompt="He says <d>Go.</d>"), box("b", 51, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[{"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 22,
+                          "prompt": "Seamless tilt.", "audio_mode": "keep_original"}],
+            )
+            state_unaligned = bridges.states(folder, parsed_unaligned, manifest, {0, 1}, known)[0]
+            pin_leads = []
+            orig_resolve = timeline_node._resolve_edit_audio_pin
+
+            def _spy_resolve(*args, **kwargs):
+                pin_leads.append(kwargs.get("lead_frames", 1))
+                return orig_resolve(*args, **kwargs)
+
+            with mock.patch("h3_continuity.conditioning._core", return_value=_FakeCore), \
+                 mock.patch("h3_continuity.timeline_node._resolve_edit_audio_pin", side_effect=_spy_resolve), \
+                 mock.patch("h3_continuity.latents.pin_target_audio", side_effect=lambda lat, aud, avae, **kw: lat), \
+                 mock.patch("h3_continuity.timeline_node._status", return_value={}):
+                out2 = timeline_node.H3C_Timeline.bridge(
+                    state_unaligned, parsed_unaligned, "seq", folder, manifest, by_index, lambda i, e: True,
+                    known, True, object(), fake_vae, fake_audio_vae, "match", None,
+                )
+            _, _, lat2, seg2, _, _, _ = out2.args
+            self.assertEqual(guide_calls, [])
+            self.assertEqual(encode_calls, [(5, 32, 64, 3), (5, 32, 64, 3)])
+            self.assertEqual(pin_leads, [5])
+            self.assertEqual(seg2.context_frames, 5)
+            v_lat2, _ = lat2["samples"].unbind()
+            self.assertTrue(torch.allclose(v_lat2[:, :, :2], torch.full((1, 24, 2, 2, 4), 77.0)))
+            self.assertTrue(torch.allclose(v_lat2[:, :, -2:], torch.full((1, 24, 2, 2, 4), 77.0)))
+
+            # Case 3: <5f surviving on Clip B (V_B=18, right=15 -> 3f surviving) falls back cleanly to AddGuide
+            encode_calls.clear()
+            guide_calls.clear()
+            parsed_tight = parse(
+                [box("a", 56, exact=True), box("b", 18, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[{"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 23,
+                          "prompt": "Seamless tilt.", "audio_mode": "regenerate"}],
+            )
+            state_tight = bridges.states(folder, parsed_tight, manifest, {0, 1}, known)[0]
+            with mock.patch("h3_continuity.conditioning._core", return_value=_FakeCore), \
+                 mock.patch("h3_continuity.timeline_node._status", return_value={}):
+                out3 = timeline_node.H3C_Timeline.bridge(
+                    state_tight, parsed_tight, "seq", folder, manifest, by_index, lambda i, e: True,
+                    known, True, object(), fake_vae, fake_audio_vae, "match", None,
+                )
+            _, _, _, seg3, _, _, _ = out3.args
+            self.assertEqual(len(guide_calls), 2)
+            self.assertEqual(seg3.context_frames, 0)
+            self.assertEqual(seg3.timeline["trim_start_frames"], 1)
 
 
 if __name__ == "__main__":

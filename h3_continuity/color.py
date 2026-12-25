@@ -55,9 +55,22 @@ def _luma(rgb):
     return (rgb * _BT2020_LUMA).sum(-1, keepdim=True).clamp(min=1e-9)
 
 
+def _tonemap_hdr_linear(linear, knee=0.85):
+    """Chromaticity-preserving soft-shoulder rolloff mapping linear HDR values into [0, 1) without clipping
+    highlights above SDR white (203 nits). Leaves values at or below `knee` untouched."""
+    linear = linear.clamp(min=0.0)
+    peak = linear.amax(dim=-1, keepdim=True).clamp(min=1e-9)
+    headroom = 1.0 - knee
+    excess = (peak - knee).clamp(min=0.0)
+    mapped_peak = knee + headroom * excess / (excess + headroom)
+    scale = torch.where(peak > knee, mapped_peak / peak, torch.ones_like(peak))
+    return linear * scale
+
+
 def convert(rgb, source, target):
-    """`rgb` ([..., 3] float, 0-1 signal) from colour space `source` to `target`. HDR goes to SDR by clipping above SDR
-    white, which a join never asks for: it converts SDR clips up to HDR."""
+    """`rgb` ([..., 3] float, 0-1 signal) from colour space `source` to `target`. Joins convert SDR clips up to HDR;
+    when HDR is converted down to sRGB (e.g. for bridge or reference extraction from HDR videos), highlights above
+    the soft shoulder roll off smoothly instead of hard-clipping at SDR white."""
     if source == target:
         return rgb
     rgb = rgb.float()
@@ -76,6 +89,9 @@ def convert(rgb, source, target):
         scene = display * _luma(display) ** (-0.2 / 1.2)  # inverse OOTF (consistent with HDR -> sRGB/PQ)
         out = _hlg_oetf(scene)
     else:
-        out = (linear.clamp(0, 1) @ torch.linalg.inv(_BT709_TO_BT2020).T).clamp(0, 1)
+        out = (linear @ torch.linalg.inv(_BT709_TO_BT2020).T).clamp(min=0.0)
+        if source in HDR_SPACES:
+            out = _tonemap_hdr_linear(out)
+        out = out.clamp(0, 1)
         out = torch.where(out <= 0.0031308, out * 12.92, 1.055 * out ** (1 / 2.4) - 0.055)
     return out.clamp(0, 1)

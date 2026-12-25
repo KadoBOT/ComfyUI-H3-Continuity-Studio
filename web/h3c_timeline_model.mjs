@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=53fe3e600f59';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=167920ba7563';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1f0c3991f5e9';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54feb4d97176';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1f0c3991f5e9';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1f6e39323018';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1f6e39323018';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -21,7 +21,7 @@ export const MAX_REF_IMAGES = 9;
 export const MAX_REF_AUDIOS = 3;
 export const BRIDGE_FRAMES = [12, 29, 46];
 export const FLF2VA_BRIDGE_PRESETS = [20, 37, 54, 71, 88];
-export const EDIT_BRIDGE_PRESETS = [20, 37, 54, 71, 88, 105];
+export const EDIT_BRIDGE_PRESETS = [12, 29, 46, 63, 80, 97, 114];
 export const BRIDGE_MIN_FRAMES = 10;
 export const BRIDGE_MAX_FRAMES = 120;
 export const BRIDGE_MODES = ['insert', 'flf2va', 'edit', 'replace'];
@@ -358,6 +358,9 @@ export function commitClipEditsForRender(state, index, context) {
   delete box.imported;
   delete box.import_name;
   if (wasTrimmed || nextFrames !== rendered) rebaseAfterLengthChange(box, tIn, nextFrames, fresh);
+  if (tracks.enabled(state) && nextFrames > visible) {
+    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+  }
   return true;
 }
 
@@ -370,11 +373,16 @@ export function setExact(state, index, exact, context) {
 
 export function setFrames(state, index, frames, context) {
   const hadEdits = hasRenderableClipEdits(state, index);
+  const prevVisible = tracks.enabled(state) ? visibleFrames(state, index) : 0;
   if (hadEdits) commitClipEditsForRender(state, index, context);
   const box = state.boxes[index], fresh = isFresh(state, index);
   const most = maxFrames(state);
   box.frames = box.exact ? fitExact(frames, fresh, context, most) : snapFrames(frames, fresh, context, most);
   if (hadEdits) rebaseAfterLengthChange(box, 0, box.frames, fresh);
+  if (tracks.enabled(state) && visibleFrames(state, index) > prevVisible) {
+    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+    clearNonLastLoop(state);
+  }
 }
 
 // The problem when box `index` drops generated frames and the next box continues it, or box `index` continues
@@ -1107,13 +1115,22 @@ export function renumberEntities(state) {
 
 export function normalize(state, context) {
   reconcileSceneAnchors(state);
+  const isTracks = tracks.enabled(state);
+  const grewTracks = new Set();
   state.boxes.forEach((box, index) => {
+    const prevVisible = isTracks ? tracks.visibleLength(box) : 0;
     const fresh = isFresh(state, index);
     // Only what the box already plays: normalizing never shortens or lengthens a box (lip sync and beat cuts depend
     // on its length). A box past the limit keeps its length and reports the problem.
     box.frames = box.frames == null ? defaultFrames(fresh, context) : playedFrames(box.frames, box.exact || box.imported === true, fresh);
     clampSwitch(state, index);
+    if (isTracks && box.track && visibleFrames(state, index) > prevVisible) {
+      grewTracks.add(box.track);
+    }
   });
+  for (const trackId of grewTracks) {
+    tracks.resolveOverlaps(state, { trackId, duration: (_, i) => visibleFrames(state, i) });
+  }
   clearNonLastLoop(state);
   if (state.bridges) state.bridges = keptBridges(state);
   return state;
@@ -1187,7 +1204,7 @@ export function lockedClips(state) {
 
 // `totalFrames` (clamped 10..120) replaced in-place across the cut, `leftFrames` in [1..total-1] before the cut.
 export function setEditCoverage(bridge, totalFrames, leftFrames) {
-  const total = clampJoinBridgeFrames(totalFrames, 37);
+  const total = clampJoinBridgeFrames(totalFrames, 29);
   const rawLeft = Math.round(Number(leftFrames));
   const left = Number.isFinite(rawLeft) ? Math.min(total - 1, Math.max(1, rawLeft)) : Math.floor(total / 2);
   bridge.left = left;
@@ -1195,8 +1212,8 @@ export function setEditCoverage(bridge, totalFrames, leftFrames) {
   return bridge;
 }
 
-// A new bridge into box `index`: 'insert' (29f legacy T2VA), 'flf2va' (37f FLF2VA insert), 'edit' (37f 18/19 zero-time
-// FLF2VA replace), or legacy 'replace' (14/15). Kept in box order.
+// A new bridge into box `index`: 'insert' (29f legacy T2VA), 'flf2va' (37f FLF2VA insert), 'edit' (29f 14/15 zero-time
+// Ref2VA + 5f latent-carry replace on 17k+12), or legacy 'replace' (14/15). Kept in box order.
 export function insertBridge(state, index, mode = lockedClips(state).length ? 'replace' : 'insert', opts = {}) {
   const before = state.boxes[index].id;
   const seed = opts.seed ?? newSeed();
@@ -1207,14 +1224,14 @@ export function insertBridge(state, index, mode = lockedClips(state).length ? 'r
   } else if (mode === 'edit') {
     const hasSplit = opts.left != null || opts.right != null;
     const total = hasSplit
-      ? clampJoinBridgeFrames((Number(opts.left) || 1) + (Number(opts.right) || 1), 37)
-      : clampJoinBridgeFrames(opts.frames ?? 37, 37);
+      ? clampJoinBridgeFrames((Number(opts.left) || 1) + (Number(opts.right) || 1), 29)
+      : clampJoinBridgeFrames(opts.frames ?? 29, 29);
     const left = opts.left != null ? Number(opts.left) : Math.floor(total / 2);
     bridge = {
       before,
       mode: 'edit',
-      left: 18,
-      right: 19,
+      left: 14,
+      right: 15,
       seed,
       prompt: opts.prompt ?? '',
       seam_mode: BRIDGE_SEAM_MODES.includes(opts.seam_mode) ? opts.seam_mode : 'auto',
@@ -1670,6 +1687,32 @@ export function effectivePlates(state, index, frame = 0, renderIndex = null) {
 
 export function addBox(state, context, frames) {
   const index = state.boxes.length;
+  if (tracks.enabled(state)) {
+    const videoTrack = (state.tracks ?? []).find((t) => t.type === 'video');
+    const trackId = videoTrack?.id ?? tracks.addTrack(state, 'video');
+    let end = 0;
+    let lastOnTrack = null;
+    for (let i = 0; i < state.boxes.length; i++) {
+      const item = state.boxes[i];
+      if (item.track !== trackId) continue;
+      const itemEnd = (item.start ?? 0) + visibleFrames(state, i);
+      if (itemEnd >= end) {
+        end = itemEnd;
+        lastOnTrack = item;
+      }
+    }
+    const continues = !!lastOnTrack && !lastOnTrack.layers?.length;
+    const fresh = !continues;
+    state.boxes.push({
+      id: newId(state),
+      track: trackId,
+      start: end,
+      frames: frames == null ? defaultFrames(fresh, context) : snapFrames(frames, fresh, context),
+      prompt: '', seed: newSeed(), cut: fresh, first: '', last: '', memory: state.bible ? 'cast' : 'scene',
+    });
+    clearNonLastLoop(state);
+    return index;
+  }
   const fresh = index === 0;
   state.boxes.push({
     id: newId(state),
@@ -2758,6 +2801,18 @@ export function describeBox(state, index, connected, context, renderIndex = null
   if (conflict) problems.push(conflict);
   const carry = carryConflict(state, index, context);
   if (carry) problems.push(carry);
+  if (tracks.enabled(state)) {
+    const overlaps = renderIndex
+      ? (renderIndex.trackOverlaps ??= tracks.findOverlaps(state, (_, i) => visibleFrames(state, i)))
+      : tracks.findOverlaps(state, (_, i) => visibleFrames(state, i));
+    for (const o of overlaps) {
+      if (o.leftId !== box.id && o.rightId !== box.id) continue;
+      const otherNum = (o.leftId === box.id ? o.rightIndex : o.leftIndex) + 1;
+      const unit = o.overlap === 1 ? 'frame' : 'frames';
+      const msg = `Overlaps Clip ${otherNum} on ${o.trackName} by ${o.overlap} ${unit}. Use Fix overlaps to separate them.`;
+      if (!problems.includes(msg)) problems.push(msg);
+    }
+  }
   if (!switchFits(state, index)) problems.push(SWAPS_DONT_FIT);
   if (index > 0 && state.boxes[index - 1].layers?.length && !fresh) {
     problems.push(`Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `

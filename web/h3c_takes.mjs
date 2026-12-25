@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
+import * as model from './h3c_timeline_model.mjs?v=1f6e39323018';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {decorateIcon} from './h3c_icons.mjs?v=020c6bbdc755';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=f606d9838307';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=f4dd6a3e961d';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -345,6 +345,21 @@ class Section {
       if (this.panel.editor.host.projectAttached !== true) top.append(this.marks(inUse));
       const bottom = el('div', 'h3ctk-card-bottom');
       bottom.append(el('span', 'h3ctk-why active', 'Active'));
+      const cardActions = el('div', 'h3ctk-card-actions');
+      if (this.bridge) {
+        const boxId = this.panel.list?.box ?? this.panel.editor.box()?.id ?? null;
+        const bridgeVideo = inUse.video ?? (boxId ? this.panel.editor.bridgeStatusOf?.(boxId)?.video : null);
+        if (bridgeVideo && boxId) {
+          cardActions.append(withIcon(button('Play', 'Play the active bridge take in the Studio player', () => {
+            this.root.dispatchEvent(new CustomEvent('h3c-play-bridge',
+              {bubbles: true, detail: {box: boxId, autoplay: true}}));
+          }), 'play', 'Play', {text: true}));
+        }
+      } else if (this.patch && inUse.video) {
+        cardActions.append(withIcon(button('Play', 'Play the active patch take in the Studio player', () => {
+          this.panel.play(this, inUse);
+        }), 'play', 'Play', {text: true}));
+      }
       if (this.panel.editor.host.projectAttached !== true && this.kind === 'box') {
         const readOnly = this.panel.editor.readOnly?.length > 0;
         const currentOff = off || (readOnly ? (model.readOnlyNote?.(this.panel.editor.readOnly) || 'This Timeline is read-only.') : '');
@@ -354,10 +369,9 @@ class Section {
         const removeCurrent = withIcon(button('Delete', currentOff || 'Delete the current take’s files and clear the clip',
           () => this.panel.remove(this, {scope: 'current'}), 'h3ctk-delete'), 'trash', 'Delete');
         removeCurrent.disabled = !!currentOff;
-        const cardActions = el('div', 'h3ctk-card-actions');
         cardActions.append(newTake, removeCurrent);
-        bottom.append(cardActions);
       }
+      if (cardActions.childNodes.length) bottom.append(cardActions);
       inUseNodes.push(top, bottom);
       const details = generationLine(inUse.generation);
       if (details) inUseNodes.push(details);
@@ -620,7 +634,12 @@ export class TakesPanel {
     const found = this.list?.box === box?.id ? this.list.found : null;
     // While the status catches up, Use and the deletes stay as the last one left them and a press says to wait:
     // switching them off and on for every edit restyles the whole ComfyUI page twice.
-    const off = editor.status?.ok !== true ? WAIT : found?.busy ? BUSY : '';
+    const statusError = !editor.stale
+      ? (editor.status?.ok === false ? editor.status.error : editor.status?.unavailable || '')
+      : '';
+    const off = editor.status?.ok !== true
+      ? (statusError || WAIT)
+      : statusError ? statusError : found?.busy ? BUSY : '';
     for (const section of [this.boxSection, this.bridgeSection]) {
       if (section.note?.text === WAIT && !editor.stale) section.note = null;
     }
@@ -639,7 +658,12 @@ export class TakesPanel {
     }
     const found = target && this.list?.box === target.boxId && this.list?.patch === target.patchId
       ? this.list.found : null;
-    const off = editor.status?.ok !== true ? WAIT : found?.busy ? BUSY : '';
+    const statusError = !editor.stale
+      ? (editor.status?.ok === false ? editor.status.error : editor.status?.unavailable || '')
+      : '';
+    const off = editor.status?.ok !== true
+      ? (statusError || WAIT)
+      : statusError ? statusError : found?.busy ? BUSY : '';
     if (this.patchSection.note?.text === WAIT && !editor.stale) this.patchSection.note = null;
     const part = found ? (found.ok ? found.patch : {error: found.error}) : null;
     this.patchSection.show(part, off);
@@ -669,7 +693,7 @@ export class TakesPanel {
           + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
-        video: take.video, label}}));
+        video: take.video, label, autoplay: true}}));
   }
 
   // Adds a saved clip take as a non-destructive `kind: 'take'` patch over the active [In, Out] range (or the full clip)

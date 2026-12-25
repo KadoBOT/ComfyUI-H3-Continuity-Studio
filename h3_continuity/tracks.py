@@ -113,11 +113,17 @@ def validate_data(data, duration=None):
         for layer in box.get("layers", []):
             identity(layer.get("id"))
     spans = placements(data, duration)
+    indexed_spans = [{**p, "num": idx + 1} for idx, p in enumerate(spans)]
     for track in data["tracks"]:
-        rows = sorted((p for p in spans if p["track"] == track["id"]), key=lambda p: p["start"])
+        rows = sorted((p for p in indexed_spans if p["track"] == track["id"]), key=lambda p: (p["start"], p["num"]))
         for left, right in zip(rows, rows[1:]):
             if right["start"] < left["end"]:
-                _error(f"clips overlap on {track['name']}")
+                overlap = left["end"] - right["start"]
+                unit = "frame" if overlap == 1 else "frames"
+                _error(
+                    f"clips overlap on {track['name']} "
+                    f"(Clip {left['num']} and Clip {right['num']} overlap by {overlap} {unit})"
+                )
     occupied = set()
     for field, expected in (("audio_clips", "audio"), ("text_lanes", "text")):
         if not isinstance(data.get(field, []), list):

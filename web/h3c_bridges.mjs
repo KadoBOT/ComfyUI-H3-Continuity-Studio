@@ -1,8 +1,8 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import * as model from './h3c_timeline_model.mjs?v=1f6e39323018';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {decorateIcon} from './h3c_icons.mjs?v=020c6bbdc755';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=ef77ce8b9601';
 
@@ -174,8 +174,8 @@ export function bridgeLine(item, problem = '', bridge = null) {
   if (item.status === 'waiting') return {text: sentence(item.note), problem: false};
   if (item.note) return {text: `Needs a render: ${item.note}.`, problem: false};
   if (item.mode === 'edit' || model.isEditBridge(bridge)) {
-    const left = bridge?.left ?? item.left ?? 18;
-    const right = bridge?.right ?? item.right ?? 19;
+    const left = bridge?.left ?? item.left ?? 14;
+    const right = bridge?.right ?? item.right ?? 15;
     return {text: `Ready — replaces ${left}f before cut + ${right}f after cut (total time +0.00 s).`, problem: false};
   }
   return {text: 'Plays as a cut until it renders.', problem: false};
@@ -329,7 +329,7 @@ export class BridgePanel {
     this.bypassButton.setAttribute('aria-pressed', 'false');
     this.renderButton = button('Render bridge', RENDER, () => editor.queueBridge(), 'h3ct-primary');
     this.playButton = button('Play', '', () => this.root.dispatchEvent(new CustomEvent('h3c-play-bridge',
-      {bubbles: true, detail: {box: editor.box().id}})));
+      {bubbles: true, detail: {box: editor.box().id, autoplay: true}})));
     this.playJoinButton = button('Play join', 'Play across this cut in the full video', () => {
       const region = editor.joinPreviewRegion?.();
       if (region) this.root.dispatchEvent(new CustomEvent('h3c-play-region', {bubbles: true, detail: region}));
@@ -393,7 +393,8 @@ export class BridgePanel {
     this.customLengthInput.setAttribute('aria-label', 'Custom bridge frames');
     this.customLengthInput.hidden = true;
     this.customLengthInput.addEventListener('change', () => this.edit((bridge) => {
-      const frames = Math.max(model.BRIDGE_MIN_FRAMES, Math.min(model.BRIDGE_MAX_FRAMES, Math.round(Number(this.customLengthInput.value) || 37)));
+      const fallback = model.isEditBridge(bridge) ? 29 : 37;
+      const frames = Math.max(model.BRIDGE_MIN_FRAMES, Math.min(model.BRIDGE_MAX_FRAMES, Math.round(Number(this.customLengthInput.value) || fallback)));
       if (model.isEditBridge(bridge)) {
         const prevTotal = (Number(bridge.left) || 1) + (Number(bridge.right) || 1);
         model.setEditCoverage(bridge, frames, Math.round((Number(bridge.left) || Math.floor(frames / 2)) * frames / prevTotal));
@@ -736,7 +737,9 @@ export class BridgePanel {
   // Why a Bridge creation mode button is disabled, or '' when enabled.
   blocked(mode) {
     const editor = this.editor;
-    if (editor.stale || !editor.status?.ok) return WAIT;
+    if (editor.stale) return WAIT;
+    if (!editor.status?.ok) return editor.status?.error || WAIT;
+    if (editor.status.unavailable) return editor.status.unavailable;
     const index = editor.selected;
     if (mode === 'replace') return this.unavailable() && sentence(this.unavailable());
     if ((mode === 'insert' || mode === 'flf2va') && model.lockedClips(editor.state).length) return LOCKED;
@@ -923,7 +926,8 @@ export class BridgePanel {
     this.confirmButton.textContent = item?.reviewed ? 'Region confirmed ✓' : 'Confirm region';
     this.confirmButton.title = item?.reviewed ? 'You confirmed this exact region; changing it asks again'
       : confirmable ? 'Confirm these exact frames for replacement, after watching them with the recording'
-        : item ? replacementLine(item, problem).text : WAIT;
+        : item ? replacementLine(item, problem).text
+          : ((!editor.stale && (editor.status?.unavailable || (!editor.status?.ok && editor.status?.error))) || WAIT);
     this.useOriginalButton.hidden = !bridge.selected;
     this.candidatesEl.replaceChildren(...(item?.candidates ?? []).map((candidate, n) => {
       const selected = bridge.selected === candidate.candidate;
@@ -1092,7 +1096,7 @@ export class BridgePanel {
     if (editor.queuing) why = 'Wait until the run is queued.';
     else if (editor.host?.batchActive?.()) why = 'A server batch is running. Pause it first to render this bridge.';
     else if (problem) why = problem;
-    else if (!item) why = WAIT;
+    else if (!item) why = (!editor.stale && (editor.status?.unavailable || (!editor.status?.ok && editor.status?.error))) || WAIT;
     else if (replacing) {
       why = editor.host.projectAttached === true ? 'Replacement candidates render from the graph; this project renders '
         + 'through the API, which leaves replacements to the Studio.'
