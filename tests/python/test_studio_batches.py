@@ -1519,6 +1519,112 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(studio_batches.get_batch(zero_batch["id"])["context_frames"], 0)
         self.assertTrue(all(ctx == 0 for ctx in prep_zero), f"expected prepare_batch_step to see 0, got {prep_zero}")
 
+    async def test_keep_seeds_preserves_randomized_box_and_layer_seeds_for_second_pass(self):
+        tl = {
+            "version": 1,
+            "prompt": "second pass",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 73,
+                    "prompt": "c1",
+                    "seed": 777,
+                    "seed_mode": "randomize",
+                    "layers": [{"id": "l1", "prompt": "alt", "seed": 888, "seed_mode": "randomize"}],
+                },
+                {
+                    "id": "b2",
+                    "frames": 73,
+                    "cut": True,
+                    "prompt": "c2",
+                    "seed": None,
+                    "seed_mode": "randomize",
+                },
+            ],
+        }
+        # Direct prepare_batch_step honors step keep_seed=True without rolling existing randomized seeds.
+        prep_b1 = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1, "keep_seed": True},
+            next_seed=lambda: 9999,
+        )
+        self.assertEqual(prep_b1["timeline"]["boxes"][0]["seed"], 777)
+        self.assertFalse(prep_b1["changed"])
+        self.assertIsNone(prep_b1["mutation"])
+
+        prep_l1 = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "keep_seed": True},
+            next_seed=lambda: 9999,
+        )
+        self.assertEqual(prep_l1["timeline"]["boxes"][0]["layers"][0]["seed"], 888)
+        self.assertFalse(prep_l1["changed"])
+        self.assertIsNone(prep_l1["mutation"])
+
+        # Missing seed still rolls even when keep_seed=True so execution never receives seed=None.
+        prep_b2 = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b2", "number": 2, "keep_seed": True},
+            next_seed=lambda: 12345,
+        )
+        self.assertEqual(prep_b2["timeline"]["boxes"][1]["seed"], 12345)
+        self.assertTrue(prep_b2["changed"])
+
+        # Runner create_batch with top-level keep_seeds=True stamps keep_seed on steps and preserves seeds on enqueue.
+        body = _make_batch_body(
+            sequence="seq_keep_seeds",
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "label": "Clip 1 · A"},
+            ],
+        )
+        body["keep_seeds"] = True
+        batch, created = await self.runner.create_batch(body)
+        self.assertTrue(created)
+        self.assertTrue(batch["steps"][0].get("keep_seed"))
+        self.assertTrue(batch["steps"][1].get("keep_seed"))
+
+        row0 = self.server.prompt_queue.queue[0]
+        tl0 = json.loads(row0[2]["1"]["inputs"]["timeline"])
+        self.assertEqual(tl0["boxes"][0]["seed"], 777)
+
+        # Invalid non-boolean keep_seeds raises 400.
+        bad_body = _make_batch_body(
+            sequence="seq_keep_seeds_bad",
+            timeline_doc=tl,
+            steps=[{"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"}],
+        )
+        bad_body["keep_seeds"] = "true"
+        with self.assertRaises(studio_batches.BatchError) as ctx:
+            await self.runner.create_batch(bad_body)
+        self.assertEqual(ctx.exception.status, 400)
+
+    def test_commit_clip_edits_resolves_tracks_overlap_when_short_trimmed_clip_snaps_up(self):
+        from h3_continuity import tracks as track_rules
+
+        tl = {
+            "version": 1,
+            "requires": [track_rules.FEATURE, "clip-edits-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 107, "trim_out": 10, "cut": True, "prompt": "Short", "seed": 1},
+                {"id": "b2", "track": "v1", "start": 10, "frames": 102, "cut": False, "prompt": "Next", "seed": 2},
+                {"id": "b3", "track": "v1", "start": 112, "frames": 102, "cut": False, "prompt": "Third", "seed": 3},
+            ],
+        }
+        prep = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+            next_seed=lambda: 99,
+        )
+        out_tl = prep["timeline"]
+        self.assertEqual(out_tl["boxes"][0]["frames"], 22)
+        self.assertEqual(out_tl["boxes"][1]["start"], 22)
+        self.assertEqual(out_tl["boxes"][2]["start"], 124)
+        track_rules.validate_data(out_tl)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -446,15 +446,19 @@ class NativeJobs:
             raise StudioError('unfreeze_ending cannot be combined with rebuild_continuity.', code='invalid_arguments')
 
         include_outdated = bool(selection.get('include_outdated'))
+        rerender_all = kind == 'all' and bool(selection.get('rerender'))
+        keep_seeds = bool(selection.get('keep_seeds'))
         unit = None
         batch_plan_summary = None
         use_unfreeze = False
-        if kind == 'all' and (include_outdated or server_batch):
+        if kind == 'all' and (include_outdated or rerender_all or server_batch):
             bp_body = dict(
                 name=context['name'], timeline=encoded(line).decode(),
                 settings=context['settings'], workflow=api, timeline_node=node,
             )
-            if not include_outdated:
+            if rerender_all:
+                bp_body['include_all'] = True
+            elif not include_outdated:
                 bp_body['selected_outdated'] = []
             bp = self._post('/h3c/timeline/batch-plan', bp_body)
             if not bp.get('ok'):
@@ -463,7 +467,16 @@ class NativeJobs:
                 step for step in (bp.get('steps') or [])
                 if not (step.get('kind') == 'bridge' and step.get('mode') not in ('insert', 'flf2va', 'edit'))
             ]
-            steps = all_steps if include_outdated else [step for step in all_steps if step.get('role') == 'unrendered']
+            steps = (
+                all_steps
+                if (include_outdated or rerender_all)
+                else [step for step in all_steps if step.get('role') == 'unrendered']
+            )
+            if keep_seeds:
+                steps = [
+                    ({**step, 'keep_seed': True} if step.get('kind') in ('box', 'layer') else dict(step))
+                    for step in steps
+                ]
             first_step = steps[0] if steps else None
             if first_step is not None:
                 step_kind = first_step.get('kind')
@@ -471,7 +484,7 @@ class NativeJobs:
                 if step_kind == 'box':
                     box_index = next((i + 1 for i, b in enumerate(boxes) if b.get('id') == step_id), first_step.get('number'))
                     unit = dict(kind='box', id=step_id, index=box_index)
-                    use_unfreeze = bool(include_outdated and first_step.get('unfreeze_ending'))
+                    use_unfreeze = bool((include_outdated or rerender_all) and first_step.get('unfreeze_ending'))
                 elif step_kind == 'layer':
                     unit = dict(kind='layer', id=step_id)
                 elif step_kind == 'bridge':
@@ -485,6 +498,8 @@ class NativeJobs:
                 affected_replacements=bp.get('affected_replacements') or [],
                 skip_outdated_blocked=bp.get('skip_outdated_blocked') or {'blocked': False, 'blockers': []},
             )
+            if rerender_all:
+                batch_plan_summary['rendered_count'] = len(bp.get('rendered_items') or [])
         else:
             if kind == 'boxes' and selection.get('unfreeze_ending'):
                 use_unfreeze = True
@@ -529,7 +544,7 @@ class NativeJobs:
                 name=context['name'], timeline=encoded(line).decode(),
                 settings=context['settings'], box=unit['id'], workflow=api, timeline_node=node,
             ))
-        if server_batch and not include_outdated and batch_plan_summary is not None:
+        if server_batch and not include_outdated and not rerender_all and batch_plan_summary is not None:
             blocked = bool(batch_plan_summary['skip_outdated_blocked'].get('blocked'))
         else:
             blocked = bool(not use_unfreeze and preflight and preflight.get('needs_rebuild') and selection.get('rebuild_continuity') != preflight.get('receipt'))
@@ -625,7 +640,9 @@ class NativeJobs:
                 raise StudioError('Submitting a server batch requires a non-empty request_key.', code='invalid_request_key')
             clean_key = request_key.strip()
             include_outdated = bool(selection.get('include_outdated'))
-            expected_mode = 'steps' if include_outdated else 'unrendered'
+            rerender_all = bool(selection.get('rerender'))
+            keep_seeds = bool(selection.get('keep_seeds'))
+            expected_mode = 'steps' if (include_outdated or rerender_all) else 'unrendered'
             request_hash = digest(dict(
                 kind='batch', target=target.wire(), revision=revision, selection=selection, plan_sha256=plan_sha256,
             ))
@@ -648,7 +665,7 @@ class NativeJobs:
                     raise StudioError('Native plan changed; inspect a fresh plan.', code='plan_conflict')
                 batch_summary = plan.get('batch_plan') or {}
                 skip_blocked = batch_summary.get('skip_outdated_blocked') or {}
-                if not include_outdated and skip_blocked.get('blocked'):
+                if not include_outdated and not rerender_all and skip_blocked.get('blocked'):
                     blockers = skip_blocked.get('blockers') or []
                     reasons = [
                         str(item.get('message') or item.get('reason') or item.get('id') or 'outdated prerequisite')
@@ -693,6 +710,8 @@ class NativeJobs:
                     base_timeline=base_timeline,
                     request_key=clean_key,
                 )
+                if keep_seeds:
+                    body['keep_seeds'] = True
                 reply = self.client.json('/h3c/timeline/batches', method='POST', body=body, key=clean_key)
                 batch = reply.get('batch') if isinstance(reply.get('batch'), dict) else reply
                 return self._record_batch_receipt(clean_key, request_hash, target, batch)
