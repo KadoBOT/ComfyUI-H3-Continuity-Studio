@@ -4,6 +4,7 @@ import copy
 import json
 
 from . import timeline as rules
+from . import timing
 
 
 def _error(message):
@@ -75,3 +76,28 @@ def merge_continuing(text, first_id, last_id):
 def seam_count(timeline):
     """Continuing boxes in `timeline`: each one is a seam a windowed merge could remove."""
     return sum(1 for index in range(len(timeline.boxes)) if not rules.is_fresh(timeline, index))
+
+
+def seam_positions(timeline, first_id=None, last_id=None):
+    """Played-frame, H3-token, and 40 Hz audio-tick offsets of continuing seams across `first_id`..`last_id`."""
+    if not timeline.boxes:
+        return []
+    ids = [box.id for box in timeline.boxes]
+    start = 0 if first_id is None else ids.index(first_id)
+    end = (len(ids) - 1) if last_id is None else ids.index(last_id)
+    if start > end:
+        raise _error("seam_positions needs first_id no later than last_id")
+    seams = []
+    played_offset = 0
+    for index in range(start, end + 1):
+        if index > start and not rules.is_fresh(timeline, index):
+            token = timing.tokens_for_frames(played_offset) if (played_offset >= 5 and played_offset % 17 == 5) else None
+            seams.append({
+                "box_index": index,
+                "box_id": timeline.boxes[index].id,
+                "frame": played_offset,
+                "token": token,
+                "audio_tick": timing.ticks_for_frames(played_offset),
+            })
+        played_offset += rules.played_frames(timeline, index)
+    return seams
