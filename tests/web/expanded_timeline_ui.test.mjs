@@ -1,0 +1,2126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { findAll, installDom } from './fake_dom.mjs';
+import * as model from '../../web/h3c_timeline_model.mjs';
+import * as tracks from '../../web/h3c_tracks.mjs';
+import { createEmptyPromptSpec } from '../../web/h3c_prompt_spec.mjs';
+import { icon } from '../../web/h3c_icons.mjs';
+import { Studio } from '../../web/h3c_studio.mjs';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
+
+function setupStudioDom({ savedLayout = null } = {}) {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  document.body = body;
+  document.documentElement = docEl;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 1200, bottom: 700, width: 1200, height: 700 });
+  proto.getClientRects ??= () => [proto.getBoundingClientRect()];
+  proto.setCustomValidity ??= () => {};
+  proto.checkValidity ??= () => true;
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.focus ??= function focus() { document.activeElement = this; };
+  proto.blur ??= function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.insertBefore ??= function insertBefore(node, ref) {
+    node.remove();
+    const at = ref ? this.childNodes.indexOf(ref) : -1;
+    if (at >= 0) this.childNodes.splice(at, 0, node);
+    else this.childNodes.push(node);
+    node.parentNode = this;
+    return node;
+  };
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({ type: 'click', target: this, bubbles: true, button: 0, preventDefault() {}, stopPropagation() {} });
+    }
+  };
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return selector.split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      let rest = s;
+      const attrs = [];
+      rest = rest.replace(/\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g, (_, name, v1, v2, v3) => {
+        attrs.push([name.trim(), v1 ?? v2 ?? v3 ?? null]);
+        return '';
+      });
+      const classes = [];
+      rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, cls) => {
+        classes.push(cls);
+        return '';
+      });
+      const wantTag = rest.trim().toLowerCase();
+      if (wantTag && wantTag !== '*' && wantTag !== tag) return false;
+      for (const cls of classes) {
+        if (!this.classList?.contains(cls)) return false;
+      }
+      for (const [name, expected] of attrs) {
+        const actual = this.getAttribute?.(name);
+        if (actual == null) return false;
+        if (expected !== null && actual !== expected) return false;
+      }
+      return Boolean(wantTag || classes.length || attrs.length);
+    });
+  };
+  proto.closest ??= function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.querySelectorAll ??= function querySelectorAll(selector) {
+    const parts = selector.split(',').map((p) => p.trim()).filter(Boolean);
+    return findAll(this, (node) => node !== this && parts.some((p) => node.matches?.(p)));
+  };
+  proto.querySelector ??= function querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; };
+  proto.scrollIntoView ??= () => {};
+  proto.pause ??= () => {};
+  proto.play ??= () => Promise.resolve();
+  proto.load ??= () => {};
+  const patchStyle = (node) => {
+    node.style.setProperty = function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty = function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  patchStyle(body);
+  patchStyle(docEl);
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => patchStyle(origCreate(tag));
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window = globalThis;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.innerWidth = 1440;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  const store = new Map(savedLayout ? [['h3cx-layout', JSON.stringify(savedLayout)]] : []);
+  globalThis.localStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  globalThis.CustomEvent ??= class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.detail = init.detail;
+    }
+    preventDefault() {}
+    stopPropagation() {}
+  };
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '', paddingLeft: '0px', paddingRight: '0px' });
+  return { store };
+}
+
+function makeStudioHost(boxes = null) {
+  const state = {
+    version: 1,
+    prompt: 'Neo-noir night.',
+    boxes: boxes ?? [
+      { id: 'c1', frames: 90, prompt: 'Alley rain.', seed: 1, cut: true, first: '', last: '', memory: 'scene' },
+      { id: 'c2', frames: 85, prompt: 'Sprint.', seed: 2, cut: false, first: '', last: '', memory: 'scene' },
+    ],
+  };
+  let editor;
+  const editorHost = {
+    text: JSON.stringify(state),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    viewUrl: () => '/view',
+    changed() { if (editor) editor.stale = false; },
+    undoStep() {},
+    async queue() {},
+    projectAttached: false,
+  };
+  editor = new TimelineEditor(editorHost);
+  const vp = editor.expandedTimeline.viewportEl;
+  const origSetZoom = editor.expandedTimeline.setZoom.bind(editor.expandedTimeline);
+  editor.expandedTimeline.setZoom = (z, opts) => {
+    origSetZoom(z, opts);
+    vp.scrollWidth = Math.round(1200 * z);
+  };
+  vp.clientWidth = 1400;
+  vp.scrollWidth = 1400;
+  vp.scrollLeft = 0;
+  editor.laneEl.scrollWidth = 900;
+  editor.laneEl.scrollLeft = 0;
+
+  return {
+    editor,
+    savedBar: document.createElement('div'),
+    watch: () => ({ running: false }),
+    runningBox: () => null,
+    titleOf: () => '',
+  };
+}
+
+function makeRichStudioHost() {
+  const spec1 = createEmptyPromptSpec();
+  spec1.summary = 'Nadia ducks into the rain alley.';
+  spec1.shots[0].composition.shot_size = 'Medium wide';
+  spec1.shots[0].camera_chain.movement = 'push in';
+  spec1.shots[0].action_chain.primary_action = '<Subject 1> crouches behind wet steel barrels.';
+  spec1.overall_soundscape = 'Steady neon rain.';
+
+  const spec2 = createEmptyPromptSpec();
+  spec2.summary = 'Sprint and whispered warning.';
+  spec2.shots = [
+    {
+      ...createEmptyPromptSpec().shots[0],
+      number: 1,
+      start_ms: 0,
+      transition: '',
+      composition: { framing_id: '', shot_size: 'Wide shot', framing: '' },
+      camera_chain: { movement_id: '', variant_id: '', position: '', movement: 'side tracking', direction: '', speed: '', amplitude: '', subject_followed: '', secondary_movement_id: '', secondary_variant_id: '', secondary_movement: '', secondary_direction: '', focus: '', depth_of_field: '' },
+      action_chain: { initial_state: '', primary_action: '<Subject 1> sprints across puddles.', additional_actions: [] },
+      dialogue: [],
+      scene_sound: 'Splashing boots.',
+    },
+    {
+      ...createEmptyPromptSpec().shots[0],
+      number: 2,
+      start_ms: 1900,
+      transition: 'cut',
+      composition: { framing_id: '', shot_size: 'Close-up', framing: 'Tight' },
+      camera_chain: { movement_id: '', variant_id: '', position: '', movement: 'handheld', direction: '', speed: '', amplitude: '', subject_followed: '', secondary_movement_id: '', secondary_variant_id: '', secondary_movement: '', secondary_direction: '', focus: '', depth_of_field: '' },
+      action_chain: { initial_state: '', primary_action: '<Subject 1> freezes beneath the archway.', additional_actions: [] },
+      dialogue: [{ speakers: ['S1'], identity: '<Subject 1>', language: 'English', text: 'Move now!' }],
+      scene_sound: 'Sharp breath.',
+    },
+  ];
+  spec2.overall_soundscape = 'Driving rain.';
+
+  const state = {
+    version: 1,
+    prompt: 'Neo-noir night.',
+    bible: {
+      version: 1,
+      next: 3,
+      entities: [
+        { id: 'e1', kind: 'character', name: 'Nadia', description: 'Runner', pictures: ['image17'] },
+        { id: 'e2', kind: 'prop', name: 'Keycard', description: 'Brass card', pictures: ['image18'] },
+      ],
+    },
+    pictures: [
+      { slot: 'image17', file: { filename: 'nadia.png' } },
+      { slot: 'image18', file: { filename: 'card.png' } },
+      { slot: 'image20', file: { filename: 'alley.png' } },
+    ],
+    markers: [
+      { id: 'm1', frame: 36, label: 'Beat drop', color: '#e8bc54' },
+    ],
+    boxes: [
+      {
+        id: 'c1', frames: 73, seed: 101, cut: true, new_scene: true, first: '', last: '', memory: 'off',
+        cast: { '<Subject 1>': 'e1' }, schedule: { entities: ['e1'] },
+        beat: 'Nadia hides from the patrol.',
+        prompt_spec: spec1,
+      },
+      {
+        id: 'c2', frames: 68, seed: 102, cut: false, first: '', last: '', memory: 'scene',
+        schedule: { entities: ['e1'] },
+        beat: 'She darts under the archway.',
+        prompt_spec: spec2,
+      },
+      {
+        id: 'c3', frames: 73, seed: 103, cut: true, new_scene: true, first: '', last: '', memory: 'cast',
+        cast: { '<Subject 1>': 'e1' }, schedule: { entities: ['e1'] },
+        beat: 'Turnstile close-up.',
+        prompt: 'Legacy raw neon turnstile dolly across @image20.',
+        layers: [{ id: 'c3v2', prompt: 'Alt ECU hand swipe.', seed: 302, memory: 'off', first: '', last: '' }],
+        switch: { cuts: [{ at: 36, to: 'c3v2' }], fade: 6, sound: 'screen' },
+      },
+      {
+        id: 'c4', frames: 73, seed: 104, cut: true, first: '', last: '', memory: 'selected',
+        memories: [{ box: 'c1', frame: 34, label: 'Alley neon glow' }],
+        beat: 'Train vanishes into tunnel.',
+        prompt: '',
+      },
+    ],
+    bridges: [
+      { before: 'c3', mode: 'flf2va', frames: 36, camera: { movement: 'Whip-pan' }, prompt: 'Whip-pan into subway hall.' },
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4', title: 'Night Pulse', start: 0, source_start: 0, duration: 15,
+        source_duration: 30, peaks: [0.2, 0.6, 0.9, 0.4, 0.7], in_full_video: true,
+        file: { filename: 'pulse.wav' },
+      },
+      {
+        slot: 'audio5', title: 'Door Hiss', start: 0, source_start: 0, duration: 10, source_duration: 10,
+        peaks: [0.3, 0.8, 0.5],
+        box_windows: {
+          version: 1,
+          source: { type: 'file', file: { filename: 'hiss.wav' } },
+          placement: { start: 0, source_start: 0, duration: 10 },
+          by_box: { c4: { offset: 0, source_start: 1, duration: 2 } },
+        },
+        file: { filename: 'hiss.wav' },
+      },
+    ],
+  };
+
+  let editor;
+  const editorHost = {
+    text: JSON.stringify(state),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 39,
+    connected: () => ({
+      images: [
+        { name: 'image17', title: 'Nadia portrait', preview: '/view?f=nadia.png' },
+        { name: 'image18', title: 'Keycard plate', preview: '/view?f=card.png' },
+        { name: 'image20', title: 'Alley plate', preview: '/view?f=alley.png' },
+      ],
+      audios: [{ name: 'audio4', title: 'Night Pulse' }, { name: 'audio5', title: 'Door Hiss' }],
+      videos: [],
+      video_audios: [],
+    }),
+    viewUrl: (file) => `/view?filename=${file?.filename ?? 'x.png'}`,
+    changed() { if (editor) editor.stale = false; },
+    undoStep() {},
+    async queue() {},
+    async takes() { return { ok: true, box: { in_use: null, takes: [] } }; },
+    projectAttached: false,
+  };
+  editor = new TimelineEditor(editorHost);
+  editor.expandedTimeline.viewportEl.clientWidth = 1400;
+  editor.status = {
+    ok: true,
+    boxes: [
+      { id: 'c1', status: 'done', thumb: { filename: 'c1.png' }, video: { file: { filename: 'c1.mp4' } } },
+      { id: 'c2', status: 'done', thumb: { filename: 'c2.png' }, video: { file: { filename: 'c2.mp4' } } },
+      { id: 'c3', status: 'next' },
+      { id: 'c4', status: 'pending' },
+    ],
+    bridges: [{ box: 'c3', status: 'done', thumb: { filename: 'br3.png' }, video: { file: { filename: 'br3.mp4' } } }],
+    video_export: { can_build: true, mode: 'full', ready: true },
+  };
+  editor.statusById = new Map(editor.status.boxes.map((b) => [b.id, b]));
+  editor.bridgeById = new Map(editor.status.bridges.map((b) => [b.box, b]));
+  return {
+    editor,
+    savedBar: document.createElement('div'),
+    watch: () => ({ running: false }),
+    runningBox: () => null,
+    titleOf: () => '',
+  };
+}
+
+test('default layout starts Compact and Expanded CSS covers the full screen above both sidebars', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  assert.equal(studio.layout.expanded, false);
+  assert.equal(studio.layout.expandedZoom, null);
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), false);
+  assert.equal(studio.track.parentNode === studio.root, true);
+
+  const btn = studio.expandTrackBtn;
+  assert.ok(btn);
+  assert.equal(btn.getAttribute('aria-label'), 'Expand timeline');
+  assert.equal(btn.getAttribute('aria-pressed'), 'false');
+  assert.doesNotMatch(btn.textContent, /\b(compact|expanded)\b/i);
+  assert.equal(btn.children[0].firstChild.getAttribute('d'), icon('maximize').firstChild.getAttribute('d'));
+
+  const css = document.getElementById('h3cx-style')?.textContent ?? '';
+  assert.match(css, /\.h3cx-studio\.h3cx-timeline-expanded\s+\.h3cx-main/, 'Expanded view hides .h3cx-main (left & right sidebars + viewer)');
+  assert.match(css, /\.h3cx-studio\.h3cx-timeline-expanded\s*>\s*\.h3cx-track/, 'Expanded track fills full Studio width & remaining height');
+
+  const host = makeStudioHost();
+  const etCss = document.getElementById('h3cet-style')?.textContent ?? '';
+  assert.match(etCss, /\.h3cet-rail\s*\{[^}]*width:\s*68px/, 'Expanded rail matches regular timeline 68px width');
+  assert.match(etCss, /\.h3cet-empty-lanes\s*\{[^}]*flex:\s*1 1 auto/, 'Empty addable timeline lanes fill remaining viewport height');
+  assert.match(etCss, /\.h3cet-prompt-slot\s*\{[^}]*flex:\s*0 0 auto/, 'Prompt lane never expands vertically to fill viewport');
+  assert.match(etCss, /\.h3cet-composer\s*\{[^}]*width:\s*min\(580px/, 'Canvas-style floating composer is 580px wide');
+  host.editor.destroy();
+});
+
+test('Full-screen Expand/Minimize, separate remembered expandedZoom + smart default when unset, Focus/Mobile/giveBack round-trip', () => {
+  const { store } = setupStudioDom({ savedLayout: { zoom: 3, expanded: false } });
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  // 14 clips with NO saved expandedZoom -> auto-computes smart zoom instead of inheriting compact zoom (3) or crushing to 1!
+  const manyBoxes = Array.from({ length: 14 }, (_, i) => ({
+    id: `c${i + 1}`, frames: 90, prompt: `Clip ${i + 1}`, seed: i + 1, cut: i > 0, first: '', last: '', memory: 'off',
+  }));
+  const host = makeStudioHost(manyBoxes);
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+
+  // Compact starts with saved compact zoom = 3
+  assert.equal(studio.layout.zoom, 3);
+  assert.equal(studio.layout.expandedZoom, null);
+  assert.equal(editor.zoom, 3);
+
+  // Expand -> full-screen (track stays direct child of studio.root, .h3cx-timeline-expanded active) & smart auto zoom
+  studio.expandTrackBtn.click();
+  assert.equal(studio.layout.expanded, true);
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), true);
+  assert.equal(studio.track.parentNode === studio.root, true);
+  assert.equal(studio.expandTrackBtn.getAttribute('aria-label'), 'Minimize timeline');
+  assert.equal(studio.expandTrackBtn.children[0].firstChild.getAttribute('d'), icon('minimize').firstChild.getAttribute('d'));
+  assert.equal(editor.expandedTimeline.active, true);
+  assert.ok(editor.zoom > 1.4 && editor.zoom < 2.6, `Expected smart auto zoom for 14 clips, got ${editor.zoom}`);
+  assert.equal(studio.layout.expandedZoom, null, 'Auto zoom does not overwrite user preference until user explicitly zooms');
+
+  // User explicitly zooms to 2.25 in Expanded -> persisted separately as expandedZoom; compact zoom stays 3!
+  studio.setZoom(2.25);
+  assert.equal(studio.layout.expandedZoom, 2.25);
+  assert.equal(studio.layout.zoom, 3);
+  assert.equal(JSON.parse(store.get('h3cx-layout')).expandedZoom, 2.25);
+  assert.equal(editor.zoom, 2.25);
+
+  // Minimize -> restores compact zoom 3 & flushes hidden compact/inspector views!
+  studio.expandTrackBtn.click();
+  assert.equal(studio.layout.expanded, false);
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), false);
+  assert.equal(editor.expandedTimeline.active, false);
+  assert.equal(editor.zoom, 3);
+
+  // Re-expand -> restores user's latest remembered expandedZoom (2.25)!
+  studio.expandTrackBtn.click();
+  assert.equal(editor.zoom, 2.25);
+
+  // Focus page (Story) temporarily exits full-screen expanded; clicking Expand returns directly to Expanded
+  studio.openFocus('story');
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), false);
+  assert.equal(editor.expandedTimeline.active, false);
+  assert.equal(studio.layout.expanded, true);
+  studio.expandTrackBtn.click();
+  assert.equal(studio.focusPage, null);
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), true);
+  assert.equal(editor.expandedTimeline.active, true);
+
+  // Mobile restores compact; desktop restores expanded
+  studio.mobileMedia.matches = true;
+  studio.layoutChanged();
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), false);
+  studio.mobileMedia.matches = false;
+  studio.layoutChanged();
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), true);
+
+  // giveBack cleanly exits expanded mode
+  studio.giveBack();
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), false);
+  assert.equal(editor.expandedTimeline.active, false);
+  editor.destroy();
+});
+
+test('No redundant Refs lane, collapsible Above/Below Visual Memory bands (0px when idle), and DOM stability on click & zoom', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+
+  // 1. No redundant Refs lane exists
+  assert.equal(findAll(et.root, (n) => n.classList?.contains('h3cet-ref-row')).length, 0, 'Redundant Refs lane is removed');
+  assert.equal(et.refRow, undefined);
+
+  // 2. Clip 1 selected (no backward links) -> BOTH Above & Below memory bands are hidden (0px dead space!)
+  editor.select(0);
+  assert.equal(et.topMemRow.hidden, true, 'Top visual memory band hidden when Clip 1 has no scene links');
+  assert.equal(et.botMemRow.hidden, true, 'Bottom visual memory band hidden when Clip 1 has no cast/pinned links');
+
+  // Record exact DOM references before clicking & zooming to prove ZERO DOM destruction!
+  const origCard1 = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c1')[0];
+  const origImg1 = findAll(origCard1, (n) => n.tagName === 'IMG')[0];
+  const origPrompt1 = findAll(et.promptGrid, (n) => n.dataset?.promptClip === 'c1')[0];
+  const origWave1 = findAll(et.audioTrack, (n) => n.classList?.contains('h3cet-audio-wave'))[0];
+
+  // 3. Click Clip 2 (memory='scene' -> unified top Memory band opens, botMemRow stays hidden) + single coalesced render!
+  assert.equal(findAll(et.topMemRow, (n) => n.classList?.contains('h3cet-rail-name'))[0]?.textContent, 'Memory');
+  let renderCount = 0;
+  const origRender = et.render.bind(et);
+  et.render = (...args) => { renderCount += 1; return origRender(...args); };
+  editor.select(1);
+  assert.equal(renderCount, 1, 'Selecting a clip triggers exactly 1 coalesced expandedTimeline.render()');
+  assert.equal(et.topMemRow.hidden, false, 'Unified top Memory band opens for Scene memory');
+  assert.equal(et.botMemRow.hidden, true, 'Bottom band stays permanently hidden (0px) so nothing crosses Bridges');
+  assert.equal(findAll(et.topMemSvg, (n) => n.dataset?.memKind === 'scene').length, 1);
+
+  // 4. Select Clip 3 (memory='cast' -> Cast link routes into unified top Memory band; botMemRow stays hidden!)
+  editor.select(2);
+  assert.equal(et.topMemRow.hidden, false, 'Unified top Memory band renders Cast memory above Video');
+  assert.equal(et.botMemRow.hidden, true, 'Bottom band stays hidden for Cast memory');
+  assert.equal(findAll(et.topMemSvg, (n) => n.dataset?.memKind === 'cast').length, 1);
+
+  // 5. Select Clip 4 (same-scene cut + memory='selected' -> automatic Cut prev shot (inner tier 0) + Pinned moment (outer tier 1) unified above!)
+  editor.select(3);
+  assert.equal(et.topMemRow.hidden, false, 'Unified top Memory band opens for Cut prev shot + Pinned moment');
+  assert.equal(et.botMemRow.hidden, true, 'Bottom band stays hidden when Pinned moment is active');
+  const tailPath = findAll(et.topMemSvg, (n) => n.dataset?.memKind === 'scene_tail')[0];
+  const pinPath = findAll(et.topMemSvg, (n) => n.dataset?.memKind === 'selected')[0];
+  assert.ok(tailPath && pinPath, 'Both automatic cut carry-over (scene_tail) and selected render in unified topMemSvg');
+  assert.ok(Number(tailPath.getAttribute('data-tier')) < Number(pinPath.getAttribute('data-tier')),
+    'Automatic Cut prev shot occupies inner tier closer to clip top than outer pinned moment arc');
+  const cutPrevPill = findAll(et.topMemSvg, (n) => n.classList?.contains('h3cet-bus-pill') && n.style.display !== 'none' && n.textContent.includes('Cut prev shot'))[0];
+  assert.ok(cutPrevPill, 'Automatic same-scene cut carry-over on memory="selected" labels pill "Cut prev shot" instead of "End of prev"');
+
+  // 6. Connections: Off collapses BOTH bands immediately
+  et._connButtons.off.click();
+  assert.equal(et.topMemRow.hidden, true);
+  assert.equal(et.botMemRow.hidden, true);
+  et._connButtons.selection.click();
+
+  // 7. Zooming in/out preserves exact DOM nodes (zero <img> / card / waveform recreation!) and runs 1 zoomOnly render
+  renderCount = 0;
+  studio.setZoom(2);
+  assert.equal(renderCount, 1, 'setZoom triggers exactly 1 render call');
+  et.render = origRender;
+
+  assert.equal(findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c1')[0] === origCard1, true, 'Video card DOM node preserved across selection & zoom');
+  assert.equal(findAll(origCard1, (n) => n.tagName === 'IMG')[0] === origImg1, true, '<img> thumbnail node preserved across selection & zoom');
+  assert.equal(findAll(et.promptGrid, (n) => n.dataset?.promptClip === 'c1')[0] === origPrompt1, true, 'Prompt card DOM node preserved across selection & zoom');
+  assert.equal(findAll(et.audioTrack, (n) => n.classList?.contains('h3cet-audio-wave'))[0] === origWave1, true, 'Audio waveform SVG preserved across selection & zoom');
+  assert.equal(findAll(origWave1, (n) => n.tagName === 'PATH').length, 1, 'Audio waveform uses single <path> instead of 96 <rect> nodes');
+  assert.equal(findAll(origWave1, (n) => n.tagName === 'RECT').length, 0);
+
+  editor.destroy();
+});
+
+test('Compact Prompt Lane stays calm at rest; clicking opens Canvas PR #156-style Unified Floating Composer (One box / Sections / inline More / Remedies / Takes) & Escape hierarchy', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+
+  // 1. At rest (no prompt clicked): Prompt Lane has NO inline textareas or chip docks — just compact preview cards!
+  assert.equal(findAll(et.promptGrid, (n) => n.tagName === 'TEXTAREA').length, 0, 'Prompt Lane cards do not show inline editors in advance');
+  assert.equal(et._composerEl, null, 'Floating Composer is closed until a prompt card is clicked');
+
+  // 1:1 horizontal alignment across Video & Prompt columns (4 clips + 1 bridge = 5 columns)
+  const vCols = findAll(et.videoGrid, (n) => n.classList?.contains('h3cet-clip-col') || n.classList?.contains('h3cet-bridge-col'));
+  const pCols = findAll(et.promptGrid, (n) => n.classList?.contains('h3cet-prompt-cell'));
+  assert.equal(vCols.length, 5);
+  assert.equal(pCols.length, 5);
+  for (let i = 0; i < vCols.length; i += 1) {
+    assert.equal(pCols[i].style.width, vCols[i].style.width);
+  }
+
+  // 2. Click Clip 1 Prompt card -> opens unified Floating Composer in One box mode (NO 4-tab bar!)
+  const p1 = findAll(et.promptGrid, (n) => n.dataset?.promptClip === 'c1')[0];
+  p1.click();
+  assert.ok(et._composerEl, 'Floating Composer opens on Prompt card click');
+  assert.equal(et._composerEl.dataset.composerClip, 'c1');
+  assert.equal(et._composerEl.dataset.composerMode, 'one-box');
+  assert.equal(et._composerEl.dataset.composerMore, '0');
+  assert.equal(findAll(et._composerEl, (n) => n.getAttribute?.('role') === 'tab').length, 0, 'Old 4-tab modal is replaced by Canvas unified composer');
+
+  // Edit prompt inside One box borderless textarea -> updates prompt_spec, editor.promptEl, AND Prompt Lane preview live!
+  const ta1 = findAll(et._composerEl, (n) => n.dataset?.laneTa === 'c1')[0];
+  assert.ok(ta1);
+  ta1.value = '<Subject 1> darts behind rusted barrels.';
+  ta1.dispatchEvent({ type: 'input', target: ta1, bubbles: true });
+  assert.equal(editor.state.boxes[0].prompt_spec.shots[0].action_chain.primary_action, '<Subject 1> darts behind rusted barrels.');
+  assert.ok(editor.promptEl.value.includes('darts behind rusted barrels'));
+  assert.ok(p1.textContent.includes('darts behind rusted barrels'));
+
+  // Plug & Mute 40x40 refs right on the composer top strip
+  const nadiaRef = findAll(et._composerEl, (n) => n.dataset?.refThumbKey === 'entity:e1')[0];
+  assert.ok(nadiaRef);
+  nadiaRef.click();
+  findAll(et.root, (n) => n.dataset?.action === 'ref-mute')[0].click();
+  assert.ok(editor.state.disabled_refs.includes('image17'));
+  findAll(et._composerEl, (n) => n.dataset?.refThumbKey === 'entity:e1')[0].click();
+  findAll(et.root, (n) => n.dataset?.action === 'ref-mute')[0].click();
+  assert.equal(editor.state.disabled_refs.includes('image17'), false);
+
+  let addedCast = null;
+  editor.cast.addToClip = (boxId, entityId) => { addedCast = { boxId, entityId }; };
+  findAll(et._composerEl, (n) => n.dataset?.plugClip === 'c1')[0].click();
+  findAll(et.root, (n) => n.dataset?.plugKey === 'entity:e2')[0].click();
+  assert.deepEqual(addedCast, { boxId: 'c1', entityId: 'e2' });
+
+  // Bottom inline borderless chip row: inline length ([3.5] s), Camera, 1..6 takes, warm off-white Generate / Try again pill
+  findAll(et._composerEl, (n) => n.dataset?.camClip === 'c1')[0].click();
+  findAll(et.root, (n) => n.dataset?.camFraming === 'size-insert')[0].click();
+  assert.equal(editor.state.boxes[0].prompt_spec.shots[0].composition.framing_id, 'size-insert');
+
+  const durIn1 = findAll(et._composerEl, (n) => n.dataset?.durInput === 'c1')[0];
+  assert.ok(durIn1, 'Inline length input is present on chip row');
+  durIn1.value = '3.8';
+  durIn1.dispatchEvent({ type: 'change', target: durIn1 });
+  assert.equal(editor.state.boxes[0].frames, 90, 'Inline length snaps to H3 frame grid (90f)');
+
+  const batchSel = findAll(et._composerEl, (n) => n.dataset?.batchClip === 'c1')[0];
+  batchSel.value = '3';
+  batchSel.dispatchEvent({ type: 'change', target: batchSel });
+  assert.equal(editor.countInput.value, '3');
+
+  let queuedCall = null;
+  editor.queueBox = async (cnt, opts) => { queuedCall = { cnt, opts }; return { queued: cnt, requested: cnt }; };
+  const go1 = findAll(et._composerEl, (n) => n.dataset?.goClip === 'c1')[0];
+  assert.ok(go1.textContent.includes('Try again'), `Rendered clip 1 pill shows Try again, got ${go1.textContent}`);
+  go1.click();
+  await Promise.resolve();
+  assert.deepEqual(queuedCall, { cnt: 3, opts: { rebuild: false } });
+  assert.equal(editor.countInput.value, '1');
+
+  // 3. Toggle to Canvas Sections mode: single Section [Summary v] · N of 6 written grouped dropdown + Advanced switch
+  findAll(et._composerEl, (n) => n.dataset?.action === 'toggle-sections')[0].click();
+  assert.equal(et._composerEl.dataset.composerMode, 'sections');
+  const secCountText = findAll(et._composerEl, (n) => n.dataset?.secCount === 'c1')[0]?.textContent ?? '';
+  assert.match(secCountText, /\d+ of 6 written/, 'Sections header shows N of 6 written');
+  const advSwitch = findAll(et._composerEl, (n) => n.dataset?.action === 'toggle-advanced')[0];
+  assert.equal(advSwitch.getAttribute('role'), 'switch');
+  assert.equal(advSwitch.getAttribute('aria-checked'), 'false');
+  advSwitch.click();
+  assert.equal(editor.state.boxes[0].prompt_spec.advanced, true, 'Advanced switch persists spec.advanced');
+  assert.ok(findAll(et._composerEl, (n) => n.dataset?.secStyle === 'c1').length === 1, 'Advanced reveals Clip style override in Summary');
+
+  // Grouped Section dropdown menu (The clip / Its shots / Its sound)
+  findAll(et._composerEl, (n) => n.dataset?.action === 'section-picker')[0].click();
+  const groupHeads = findAll(et.root, (n) => n.classList?.contains('h3cet-menu-head')).map((n) => n.textContent);
+  assert.deepEqual(groupHeads, ['The clip', 'Its shots', 'Its sound']);
+  findAll(et.root, (n) => n.dataset?.secOption === 'summary')[0].click();
+  const sumTa = findAll(et._composerEl, (n) => n.dataset?.secSummary === 'c1')[0];
+  sumTa.value = 'Rainy alley hideout.';
+  sumTa.dispatchEvent({ type: 'input', target: sumTa });
+  assert.equal(editor.state.boxes[0].prompt_spec.summary, 'Rainy alley hideout.');
+
+  // Toggle back to One box
+  findAll(et._composerEl, (n) => n.dataset?.action === 'toggle-sections')[0].click();
+  assert.equal(et._composerEl.dataset.composerMode, 'one-box');
+
+  // 4. Expand inline More drawer below hairline divider (Seed, Roll, Last Frame disabled guard, Plugged in list, Something's not right)
+  const moreBtn = findAll(et._composerEl, (n) => n.dataset?.action === 'toggle-more')[0];
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'false');
+  moreBtn.click();
+  assert.equal(et._composerEl.dataset.composerMore, '1');
+  assert.equal(findAll(et._composerEl, (n) => n.dataset?.action === 'toggle-more')[0].getAttribute('aria-expanded'), 'true');
+  const lastSel1 = findAll(et._composerEl, (n) => n.dataset?.moreLast === 'c1')[0];
+  assert.equal(lastSel1.disabled, true, 'Ends on picture stays disabled when next clip continues');
+  const oldSeed = editor.state.boxes[0].seed;
+  findAll(et._composerEl, (n) => n.dataset?.moreRollSeed === 'c1')[0].click();
+  assert.notEqual(editor.state.boxes[0].seed, oldSeed);
+  const plugListText = findAll(et._composerEl, (n) => n.dataset?.pluggedList === 'c1')[0]?.textContent ?? '';
+  assert.ok(plugListText.includes('Nadia') && plugListText.includes('In this clip'), 'Plugged in list shows entity + Canvas role label');
+
+  // "Generate one in Classic" opens Classic on Still target
+  let minimizedDetail = null;
+  studio.root.addEventListener('h3c-minimize-expanded', (e) => { minimizedDetail = e.detail; });
+  const genFirstStill = findAll(et._composerEl, (n) => n.dataset?.action === 'gen-still-first')[0];
+  assert.ok(genFirstStill && genFirstStill.textContent === 'Generate one in Classic');
+  genFirstStill.click();
+  assert.equal(minimizedDetail?.stillBoxId, 'c1');
+  assert.equal(minimizedDetail?.stillKind, 'first');
+  studio.setTimelineExpanded(true);
+
+  // Reopen Clip 1, test Something's not right 1-click remedies & plain-English Remembers + "Use the end of the clip before instead"
+  // Add a 3rd same-scene clip continuing after Clip 2 so Clip 3 has sceneHasPriorContinuation === true
+  editor.state.boxes[2].new_scene = false;
+  editor.state.boxes[2].memory = 'scene';
+  editor.commit();
+  et.openClipComposer(2, null, null, { openMore: true });
+  const tailLink = findAll(et._composerEl, (n) => n.dataset?.action === 'memory-tail')[0];
+  assert.ok(tailLink && tailLink.textContent.includes('Use the end of the clip before instead'));
+  tailLink.click();
+  assert.equal(editor.state.boxes[2].memory, 'scene_tail', '1-click tail link switches memory to scene_tail');
+
+  // Something's not right remedies on Clip 3: (1) set memory='off' -> remedy 1 enables 'scene'; (2) remedy 2 rolls seed + queues new take
+  editor.state.boxes[2].memory = 'off';
+  editor.commit();
+  const fixMem = findAll(et._composerEl, (n) => n.dataset?.fix === 'memory')[0];
+  assert.ok(fixMem && !fixMem.disabled);
+  fixMem.click();
+  assert.equal(editor.state.boxes[2].memory, 'scene', 'Remedy 1 enables scene memory');
+
+  const seedBeforeFix = editor.state.boxes[2].seed;
+  queuedCall = null;
+  const fixAgain = findAll(et._composerEl, (n) => n.dataset?.fix === 'again')[0];
+  assert.ok(fixAgain && !fixAgain.disabled);
+  fixAgain.click();
+  await Promise.resolve();
+  assert.notEqual(editor.state.boxes[2].seed, seedBeforeFix, 'Remedy 2 rolls a fresh seed');
+  assert.deepEqual(queuedCall, { cnt: 1, opts: { rebuild: false } });
+
+  // Inline Take stepper + .h3cet-decide banner inside Composer (NO separate Takes tab!)
+  editor.takes.list = {
+    box: 'c1',
+    found: {
+      ok: true,
+      box: {
+        in_use: { seed: 101, created: '2026-01-01T00:00:00Z' },
+        takes: [{ folder: 't2', seed: 999, usable: true, video: { filename: 'c1_t2.mp4' }, thumb: { filename: 'c1.png' } }],
+        warnings: [],
+      },
+    },
+  };
+  et.openClipComposer(0);
+  const takeMenuBtn = findAll(et._composerEl, (n) => n.dataset?.action === 'take-menu')[0];
+  assert.ok(takeMenuBtn && takeMenuBtn.textContent === 'Take 1 of 2');
+  findAll(et._composerEl, (n) => n.dataset?.action === 'take-next')[0].click();
+  const decide = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-decide'))[0];
+  assert.ok(decide && decide.textContent.includes('Watching take 2'), 'Inline .h3cet-decide banner appears when viewing non-active take');
+  findAll(decide, (n) => n.dataset?.action === 'back-take')[0].click();
+  assert.equal(findAll(et._composerEl, (n) => n.classList?.contains('h3cet-decide')).length, 0);
+
+  // 5. Escape hierarchy: sub-popover closes FIRST -> Floating Composer closes SECOND -> Studio stays open!
+  let studioClosed = false;
+  studio.close = () => { studioClosed = true; };
+  findAll(et._composerEl, (n) => n.dataset?.camClip === 'c1')[0].click();
+  assert.ok(et._activePopover, 'Camera sub-popover open');
+  studio.key({ key: 'Escape', target: studio.root, preventDefault() {}, stopPropagation() {} });
+  assert.equal(et._activePopover, null, '1st Escape closes sub-popover');
+  assert.ok(et._composerEl, 'Floating Composer remains open after 1st Escape');
+  assert.equal(studioClosed, false);
+
+  studio.key({ key: 'Escape', target: studio.root, preventDefault() {}, stopPropagation() {} });
+  assert.equal(et._composerEl, null, '2nd Escape closes Floating Composer');
+  assert.equal(studioClosed, false);
+
+  // 6. Bridge Prompt card opens Bridge Floating Composer
+  const brPrompt = findAll(et.promptGrid, (n) => n.dataset?.promptBridge === 'c3')[0];
+  brPrompt.click();
+  assert.equal(et._composerEl.dataset.composerBridge, 'c3');
+  const brTa = findAll(et._composerEl, (n) => n.dataset?.bridgePrompt === 'c3')[0];
+  brTa.value = 'Fast whip-pan blur into neon station.';
+  brTa.dispatchEvent({ type: 'input', target: brTa });
+  assert.equal(editor.state.bridges[0].prompt, 'Fast whip-pan blur into neon station.');
+
+  editor.destroy();
+});
+
+test('Summarized-view parity in Expanded View: seam Join pills, Markers, Edits strip, opt-in Text lane, Reorder, Inline Video playback, End-cap & readOnly', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+
+  // 1. Ruler renders Timeline Markers (M)
+  const markers = findAll(et.rulerTrack, (n) => n.dataset?.markerId === 'm1');
+  assert.equal(markers.length, 1, 'Timeline marker rendered on expanded ruler');
+  let seeked = null;
+  studio.root.addEventListener('h3c-seek', (e) => { seeked = e.detail?.frame; });
+  markers[0].click();
+  assert.equal(seeked, 36);
+
+  // 2. Join Pills sit directly on seams between Video cards
+  const joinPill2 = findAll(et.videoGrid, (n) => n.dataset?.joinFor === 'c2')[0];
+  assert.ok(joinPill2 && joinPill2.textContent.includes('Extend'));
+  joinPill2.click();
+  findAll(et.root, (n) => n.dataset?.joinKind === 'cut')[0].click();
+  assert.equal(editor.state.boxes[1].cut, true);
+
+  // 3. Inline video playback mounts <video> right inside Clip 1's card (no hidden player audio!)
+  const play1 = findAll(et.videoGrid, (n) => n.getAttribute?.('aria-label') === 'Play Clip 1')[0];
+  play1.click();
+  assert.equal(et._playingBoxId, 'c1');
+  assert.ok(et._inlineVideoEl && et._inlineVideoEl.tagName === 'VIDEO');
+  play1.click(); // clicking again pauses/stops inline video
+  assert.equal(et._playingBoxId, null);
+
+  // 4. Opt-in Edits strip (clip-edits-1) is hidden at 0px when clip has no patches, opens when clip has patches
+  editor.select(0);
+  assert.equal(et.editsRow.hidden, true);
+  editor.state.boxes[0].patches = [{ id: 'p1', kind: 'ai_chunk', in_frame: 0, out_frame: 34, bypass: false }];
+  et.render();
+  assert.equal(et.editsRow.hidden, false);
+  assert.equal(findAll(et.editsTrack, (n) => n.dataset?.patchId === 'p1').length, 1);
+
+  // 5. Opt-in Timed Text lane is hidden at 0px when empty, opens when timed_text cues exist
+  assert.equal(et.textRow.hidden, true);
+  editor.state.timed_text = { cues: [{ start: 0.5, end: 2.0, text: 'Rain falls over the alley' }] };
+  et.render();
+  assert.equal(et.textRow.hidden, false);
+  assert.equal(findAll(et.textTrack, (n) => n.classList?.contains('h3cet-text-cue')).length, 1);
+
+  // 6. End-cap quick-add appends a clip with chosen join kind
+  const beforeCount = editor.state.boxes.length;
+  const endCap = findAll(et.videoGrid, (n) => n.dataset?.action === 'end-cap-add')[0];
+  assert.ok(endCap);
+  endCap.click();
+  findAll(et.root, (n) => n.dataset?.addJoin === 'new_scene')[0].click();
+  assert.equal(editor.state.boxes.length, beforeCount + 1);
+  assert.equal(model.joinKind(editor.state.boxes.at(-1)), 'new_scene');
+
+  // 7. Reorder buttons in contextual bar move clips
+  const lastId = editor.state.boxes.at(-1).id;
+  editor.select(editor.state.boxes.length - 1);
+  const moveLeft = findAll(et.ctxBar, (n) => n.dataset?.action === 'move-left')[0];
+  assert.ok(moveLeft && !moveLeft.disabled);
+  moveLeft.click();
+  assert.equal(editor.state.boxes[editor.state.boxes.length - 2].id, lastId);
+
+  // 8. readOnly disables prompt inputs, chips & end-cap
+  editor.state.requires = ['future-feature-99'];
+  et.render();
+  assert.equal(findAll(et.videoGrid, (n) => n.dataset?.action === 'end-cap-add').length, 0);
+  findAll(et.promptGrid, (n) => n.dataset?.promptClip === 'c1')[0].click();
+  assert.equal(findAll(et._composerEl, (n) => n.dataset?.laneTa === 'c1')[0].disabled, true);
+  assert.equal(findAll(et._composerEl, (n) => n.dataset?.goClip === 'c1')[0].disabled, true);
+
+  editor.destroy();
+});
+
+test('Regression suite: typing-pause focus preservation, clip-card retarget, monotonic 15-clip zoom, legacy raw Sections, trimmed frames + pin seconds, resize clamp & hidden-view flush', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  // 1. Typing-pause commit(false) preserves exact Floating Composer textarea DOM node & focus
+  findAll(et.promptGrid, (n) => n.dataset?.promptClip === 'c1')[0].click();
+  const taBefore = findAll(et._composerEl, (n) => n.dataset?.laneTa === 'c1')[0];
+  taBefore.focus();
+  taBefore.value = '<Subject 1> leans forward.';
+  taBefore.dispatchEvent({ type: 'input', target: taBefore, bubbles: true });
+  editor.commit(false); // simulates 400ms TYPING_PAUSE commit
+  const taAfter = findAll(et._composerEl, (n) => n.dataset?.laneTa === 'c1')[0];
+  assert.equal(taAfter === taBefore, true, 'Typing-pause commit(false) must NOT destroy/recreate focused textarea');
+  assert.equal(document.activeElement === taBefore, true, 'Textarea stays focused across typing-pause commit');
+
+  // 2. Clicking another Video clip card retargets open Floating Composer to the clicked clip (no stale edit target!)
+  findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c2')[0].click();
+  assert.ok(et._composerEl);
+  assert.equal(et._composerEl.dataset.composerClip, 'c2', 'Composer retargets to clicked video card');
+
+  // 3. Clicking inside Visual Camera Picker (.h3cam) does NOT dismiss Floating Composer
+  const fakeCamModal = document.createElement('div');
+  fakeCamModal.className = 'h3cam';
+  const fakeBtn = document.createElement('button');
+  fakeCamModal.append(fakeBtn);
+  document.body.append(fakeCamModal);
+  et._onDocClick({ target: fakeBtn });
+  assert.ok(et._composerEl, 'Clicking inside .h3cam modal keeps Floating Composer open');
+  fakeCamModal.remove();
+
+  // 4. Dragged Floating Composer genuinely re-clamps inside viewport bounds via onViewportResize() & render({ zoomOnly: true })
+  et._composerDraggedPos = { left: 2000, top: 2000 };
+  et.root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 900, bottom: 520, width: 900, height: 520 });
+  et._composerEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 560, bottom: 320, width: 560, height: 320 });
+  et.onViewportResize();
+  assert.ok(et._composerDraggedPos.left <= 900 - 560 - 8 && et._composerDraggedPos.top <= 520 - 320 - 8,
+    `onViewportResize() must clamp dragged composer into shrunk bounds: ${JSON.stringify(et._composerDraggedPos)}`);
+  assert.equal(et._composerEl.style.left, `${Math.round(et._composerDraggedPos.left)}px`);
+  assert.equal(et._composerEl.style.top, `${Math.round(et._composerDraggedPos.top)}px`);
+  // Vertical-only shrink via render({ zoomOnly: true }) also clamps top cleanly
+  et.root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400 });
+  et.render({ zoomOnly: true });
+  assert.ok(et._composerDraggedPos.top <= 400 - 320 - 8,
+    `render({ zoomOnly: true }) must clamp dragged composer vertically: ${JSON.stringify(et._composerDraggedPos)}`);
+  delete et.root.getBoundingClientRect;
+  delete et._composerEl.getBoundingClientRect;
+
+  // 5. Legacy H3 raw prompt populates Sections mode (Summary) instead of blank fields
+  delete editor.state.boxes[2].prompt_spec;
+  editor.state.boxes[2].prompt = 'summary:\nNeon turnstile pursuit.\n\nintegrated_multimodal_description:\n[Shot 1]\nShe vaults the barrier.';
+  editor.commit();
+  et.openClipComposer(2, null, null, { openSections: true });
+  et._composerSection = 'summary';
+  et._renderComposer();
+  const sumTa = findAll(et._composerEl, (n) => n.dataset?.secSummary === 'c3')[0];
+  assert.equal(sumTa.value, 'Neon turnstile pursuit.', 'Legacy raw prompt summary populates Sections mode');
+
+  // 6. Inline More drawer shows box.frames (not visibleFrames) on trimmed clip + Reset trim + inline Pinned Moments below chip row
+  editor.state.boxes[1].trim_in = 16;
+  editor.commit();
+  et._composerSections = false;
+  et.openClipComposer(1, null, null, { openMore: true });
+  const frIn = findAll(et._composerEl, (n) => n.dataset?.setFrames === 'c2')[0];
+  assert.equal(frIn.value, String(editor.state.boxes[1].frames), 'Trimmed clip More drawer shows box.frames, not visibleFrames');
+  const resetTrim = findAll(et._composerEl, (n) => n.dataset?.resetTrim === 'c2')[0];
+  assert.ok(resetTrim, 'Trimmed clip exposes Reset trim button');
+  resetTrim.click();
+  assert.equal(editor.state.boxes[1].trim_in, undefined, 'Reset trim clears trim_in');
+
+  // Inline Pinned Moments directly below chip row (no More drawer needed!) with custom seconds
+  editor.state.boxes[3].memories = [];
+  editor.commit();
+  et.openClipComposer(3);
+  assert.equal(et._composerMore, false, 'More drawer stays closed while inline Pinned Moments is visible for moments I choose');
+  const pinSec = findAll(et._composerEl, (n) => n.dataset?.pinSec === 'c4')[0];
+  assert.ok(pinSec, 'Inline Pinned Moments renders directly below chip row');
+  pinSec.value = '1.5';
+  const pinLbl = findAll(et._composerEl, (n) => n.dataset?.pinLabel === 'c4')[0];
+  pinLbl.value = 'blue coat';
+  const pinBtn = findAll(et._composerEl, (n) => n.dataset?.action === 'add-moment')[0];
+  pinBtn.click();
+  assert.deepEqual(editor.state.boxes[3].memories[0], { box: 'c1', frame: 36, label: 'blue coat' });
+  et.closeComposer();
+
+  // 7. Hidden renderRefmods & cast.changed flush cleanly when opening Focus/References or minimizing
+  let refmodsFlushed = 0;
+  let castChangedFlushed = 0;
+  const origRefmods = editor.renderRefmods.bind(editor);
+  editor.renderRefmods = () => { refmodsFlushed += 1; return origRefmods(); };
+  editor.cast.changed = () => { castChangedFlushed += 1; };
+  editor.render(); // marks _refmodsDirty while expanded
+  editor.commit(); // marks _castChangedDirty while expanded
+  assert.equal(refmodsFlushed, 0);
+  assert.equal(castChangedFlushed, 0);
+  studio.openFocus('assets');
+  assert.ok(refmodsFlushed >= 1, 'renderRefmods flushes before References focus opens');
+  assert.ok(castChangedFlushed >= 1, 'cast.changed flushes when exiting Expanded View');
+  studio.backToViewer();
+  assert.equal(studio.isTimelineExpanded(), false, 'backToViewer exits Expanded View cleanly');
+  studio.setTimelineExpanded(true);
+  assert.equal(studio.isTimelineExpanded(), true);
+
+  // 8. Monotonic smooth zoom scaling on 15 clips (zero jump, zero dead zone!) + auto-zoom updates when expandedZoom is unset
+  studio.layout.expandedZoom = null;
+  editor.state.boxes = Array.from({ length: 15 }, (_, i) => ({
+    id: `m${i + 1}`, frames: 85, cut: i > 0, new_scene: i === 0, seed: 500 + i, first: '', last: '', memory: 'off', prompt: '',
+  }));
+  editor.state.bridges = [];
+  editor.commit();
+  assert.ok(et.zoom > 1.5, `Auto-zoom recomputed cleanly on 15-clip load, got ${et.zoom}`);
+  const widths = [];
+  for (const z of [1.0, 1.15, 1.3, 1.5, 1.75, 2.0]) {
+    studio.setZoom(z);
+    widths.push(et._layout.widths.m1);
+  }
+  for (let i = 1; i < widths.length; i += 1) {
+    assert.ok(widths[i] > widths[i - 1], `Zoom must scale strictly monotonically without dead zone: ${JSON.stringify(widths)}`);
+  }
+
+  editor.destroy();
+});
+
+test('Expanded Timeline edge drags use model.trimClip, abort cleanly on pointercancel/deactivate/destroy, and Settings enforces model.setExact & FLF2VA guards', () => {
+  setupStudioDom();
+  const winListeners = new Map();
+  const addWin = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  const remWin = (type, fn) => { winListeners.get(type)?.delete(fn); };
+  const fireWin = (type, evt = {}) => {
+    for (const fn of [...(winListeners.get(type) ?? [])]) fn(evt);
+  };
+  globalThis.window.addEventListener = addWin;
+  globalThis.window.removeEventListener = remWin;
+
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  // 1. Edge drag trim-left & trim-right in tracks mode go through model.trimClip (advances box.start, clamps to neighbor, sets clip-edits-1)
+  tracks.enableTracks(editor.state);
+  // Clip 1: frames=73 (0..73), Clip 2: frames=68 (73..141), Clip 3: frames=73 (160..233), Clip 4: frames=73 (260..333)
+  editor.state.boxes[0].start = 0;
+  editor.state.boxes[1].start = 73;
+  editor.state.boxes[2].start = 160;
+  editor.state.boxes[3].start = 260;
+  editor.commit();
+
+  // Trim-left on rendered Clip 2 (idx 1)
+  const c2Card = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c2')[0];
+  const leftHandle = findAll(c2Card, (n) => n.dataset?.trimEdge === 'left')[0];
+  const durEl = findAll(c2Card, (n) => n.classList?.contains('h3cet-clip-dur'))[0];
+  assert.ok(leftHandle && durEl, 'Rendered clip exposes left trim handle');
+
+  // 1a. pointercancel ABORTS partial trim without mutating state and restores durEl text
+  const origDurText = durEl.textContent;
+  leftHandle.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 100, preventDefault() {}, stopPropagation() {} });
+  fireWin('pointermove', { clientX: 140 });
+  assert.notEqual(durEl.textContent, origDurText, 'Live drag preview updates durEl');
+  fireWin('pointercancel', { clientX: 140 });
+  assert.equal(durEl.textContent, origDurText, 'pointercancel restores durEl text');
+  assert.equal(editor.state.boxes[1].trim_in, undefined, 'pointercancel does NOT commit partial trim_in');
+  assert.equal(editor.state.boxes[1].start, 73, 'pointercancel does NOT shift box.start');
+  assert.equal(winListeners.get('pointermove')?.size ?? 0, 0, 'pointercancel removes window listeners');
+
+  // 1b. setActive(false) mid-drag ABORTS partial trim cleanly
+  leftHandle.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 100, preventDefault() {}, stopPropagation() {} });
+  fireWin('pointermove', { clientX: 140 });
+  et.setActive(false);
+  assert.equal(durEl.textContent, origDurText, 'setActive(false) restores durEl');
+  assert.equal(editor.state.boxes[1].trim_in, undefined, 'setActive(false) aborts drag without committing');
+  assert.equal(editor.state.boxes[1].start, 73);
+  et.setActive(true);
+
+  // 1c. pointerup COMMITS trim-left through model.trimClip -> advances box.start by Δtrim_in and adds clip-edits-1 to requires
+  const c2CardLive = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c2')[0];
+  const leftLive = findAll(c2CardLive, (n) => n.dataset?.trimEdge === 'left')[0];
+  leftLive.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 100, preventDefault() {}, stopPropagation() {} });
+  fireWin('pointermove', { clientX: 136 });
+  fireWin('pointerup', { clientX: 136 });
+  const trimmedIn = editor.state.boxes[1].trim_in;
+  assert.ok(Number.isInteger(trimmedIn) && trimmedIn > 0, `trim-left committed positive trim_in, got ${trimmedIn}`);
+  assert.equal(editor.state.boxes[1].start, 73 + trimmedIn, 'tracks mode trim-left advances box.start by trim_in via model.trimClip');
+  assert.ok(JSON.parse(editor.host.read()).requires.includes('clip-edits-1'), 'Serialized doc includes clip-edits-1 after trim');
+
+  // 1c2. pointerup COMMITS trim-right through model.trimClip
+  const c2CardForRight = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c2')[0];
+  const rightLive = findAll(c2CardForRight, (n) => n.dataset?.trimEdge === 'right')[0];
+  rightLive.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 200, preventDefault() {}, stopPropagation() {} });
+  fireWin('pointermove', { clientX: 164 });
+  fireWin('pointerup', { clientX: 164 });
+  assert.ok(Number.isInteger(editor.state.boxes[1].trim_out) && editor.state.boxes[1].trim_out < 68,
+    `trim-right committed reduced trim_out, got ${editor.state.boxes[1].trim_out}`);
+
+  // 1d. Reset trim in Settings calls model.trimClip({ trim_in: null, trim_out: null }) -> clamps safely if neighbor moved closer, or restores full length cleanly!
+  // Move c3 to right next to c2's current trimmed end so Reset trim must NOT overlap c3!
+  const c2CurEnd = editor.state.boxes[1].start + model.visibleFrames(editor.state, 1);
+  editor.state.boxes[2].start = c2CurEnd + 4;
+  editor.commit();
+  et.openClipComposer(1, null, null, { openMore: true });
+  const resetBtn = findAll(et._composerEl, (n) => n.dataset?.resetTrim === 'c2')[0];
+  assert.ok(resetBtn);
+  resetBtn.click();
+  assert.equal(editor.state.boxes[1].trim_in, undefined, 'Reset trim clears trim_in');
+  assert.equal(editor.state.boxes[1].start, 73, 'Reset trim restores box.start to 73 via model.trimClip');
+  assert.ok(editor.state.boxes[1].start + model.visibleFrames(editor.state, 1) <= editor.state.boxes[2].start,
+    'Reset trim via model.trimClip clamps trim_out so it NEVER overlaps adjacent Clip 3 on the same track');
+  et.closeComposer();
+
+  // 1e. destroy() mid-drag on unrendered clip resize ABORTS without mutating box.frames
+  const c4Card = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c4')[0];
+  const resizeHandle = findAll(c4Card, (n) => n.dataset?.resizeEdge === 'right')[0];
+  const c4Dur = findAll(c4Card, (n) => n.classList?.contains('h3cet-clip-dur'))[0];
+  const origC4Frames = editor.state.boxes[3].frames;
+  const origC4DurText = c4Dur.textContent;
+  resizeHandle.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 200, preventDefault() {}, stopPropagation() {} });
+  fireWin('pointermove', { clientX: 280 });
+  et.destroy();
+  assert.equal(c4Dur.textContent, origC4DurText, 'destroy() restores durEl');
+  assert.equal(editor.state.boxes[3].frames, origC4Frames, 'destroy() aborts resize without mutating box.frames');
+
+  // Re-mount clean studio for Exact + FLF2VA Settings tests
+  studio.root.remove();
+  const studio2 = new Studio();
+  document.body.append(studio2.root);
+  const host2 = makeRichStudioHost();
+  const editor2 = host2.editor;
+  studio2.host = host2;
+  studio2.borrow();
+  studio2.setTimelineExpanded(true);
+  const et2 = editor2.expandedTimeline;
+
+  // 2. More drawer Exact checkbox uses model.setExact (commits/rebases renderable clip edits, respects continuing follower, deletes box.exact when off)
+  model.trimClip(editor2.state, 0, { trim_in: 12, trim_out: 72 });
+  editor2.commit();
+  et2.openClipComposer(0, null, null, { openMore: true });
+  const exactIn = findAll(et2._composerEl, (n) => n.dataset?.moreExact === 'c1')[0];
+  assert.ok(exactIn);
+  exactIn.checked = true;
+  exactIn.dispatchEvent({ type: 'change', target: exactIn, bubbles: true });
+  assert.equal(editor2.state.boxes[0].exact, true);
+  assert.equal(editor2.state.boxes[0].trim_in, undefined, 'model.setExact commits/rebases renderable clip edits on trimmed clip');
+  assert.equal(editor2.state.boxes[0].frames, 56, 'model.setExact snaps continuing-follower clip to valid H3 grid 56');
+  // Now set an off-grid frame length while Exact is on, then uncheck Exact -> deletes box.exact & snaps via normalize
+  model.setFrames(editor2.state, 0, 60, 39);
+  editor2.commit();
+  assert.equal(editor2.state.boxes[0].frames, 60);
+
+  const exactIn2 = findAll(et2._composerEl, (n) => n.dataset?.moreExact === 'c1')[0];
+  exactIn2.checked = false;
+  exactIn2.dispatchEvent({ type: 'change', target: exactIn2, bubbles: true });
+  assert.equal(editor2.state.boxes[0].exact, undefined, 'Unchecking Exact deletes box.exact via model.setExact (not false)');
+  assert.equal(editor2.state.boxes[0].frames, 56, 'Unchecking Exact snaps back to valid fresh H3 grid via normalize');
+
+  // 3. Settings FLF2VA + RefMods matches TimelineEditor conversion & guard rules
+  // 3a. Fresh Clip 1 without First frame -> disabled with reason
+  const flfFresh = findAll(et2._composerEl, (n) => n.dataset?.moreFlfRefmods === 'c1')[0];
+  assert.ok(flfFresh, 'FLF2VA checkbox rendered for main clip');
+  assert.equal(flfFresh.disabled, true, 'Fresh clip without First frame disables FLF2VA + RefMods');
+  const flfReason = findAll(et2._composerEl, (n) => n.dataset?.flfReason === 'c1')[0];
+  assert.ok(flfReason && flfReason.textContent.includes('First frame'));
+
+  // 3b. Adding First frame enables FLF2VA + RefMods; toggling ON sets true, toggling OFF deletes property
+  editor2.state.boxes[0].first = 'image17';
+  editor2.commit();
+  const flfReady = findAll(et2._composerEl, (n) => n.dataset?.moreFlfRefmods === 'c1')[0];
+  assert.equal(flfReady.disabled, false, 'Fresh clip with First frame enables FLF2VA + RefMods');
+  flfReady.checked = true;
+  flfReady.dispatchEvent({ type: 'change', target: flfReady, bubbles: true });
+  assert.equal(editor2.state.boxes[0].flf_refmods, true);
+
+  // 3c. Mentioning raw @video1 while flf_refmods is already ON keeps checkbox enabled so user can turn it OFF (matching TimelineEditor!)
+  editor2.state.boxes[0].prompt_spec.shots[0].action_chain.primary_action = 'Watch @video1 move.';
+  editor2.commit();
+  const flfBlockedWhileOn = findAll(et2._composerEl, (n) => n.dataset?.moreFlfRefmods === 'c1')[0];
+  assert.equal(flfBlockedWhileOn.checked, true);
+  assert.equal(flfBlockedWhileOn.disabled, false, 'Already-enabled FLF2VA stays enabled when blocked so user can disable it');
+  assert.ok(findAll(et2._composerEl, (n) => n.dataset?.flfReason === 'c1')[0]?.textContent.includes('@video1'));
+
+  flfBlockedWhileOn.checked = false;
+  flfBlockedWhileOn.dispatchEvent({ type: 'change', target: flfBlockedWhileOn, bubbles: true });
+  assert.equal(editor2.state.boxes[0].flf_refmods, undefined, 'Turning off FLF2VA deletes box.flf_refmods');
+  const flfBlockedNowOff = findAll(et2._composerEl, (n) => n.dataset?.moreFlfRefmods === 'c1')[0];
+  assert.equal(flfBlockedNowOff.disabled, true, 'Once turned off with @video1 present, FLF2VA cannot be re-enabled');
+
+  // 3d. Continuous Clip 2 (not fresh, no First frame, no @videoN) CAN enable FLF2VA + RefMods AND hides Starts on picture select
+  et2.openClipComposer(1, null, null, { openMore: true });
+  assert.equal(findAll(et2._composerEl, (n) => n.dataset?.moreFirst === 'c2').length, 0,
+    'Continuous clip hides Starts on picture selector in More drawer (matching TimelineEditor)');
+  const flfCont = findAll(et2._composerEl, (n) => n.dataset?.moreFlfRefmods === 'c2')[0];
+  assert.equal(flfCont.disabled, false, 'Continuous clip without First frame can enable FLF2VA + RefMods');
+  flfCont.checked = true;
+  flfCont.dispatchEvent({ type: 'change', target: flfCont, bubbles: true });
+  assert.equal(editor2.state.boxes[1].flf_refmods, true);
+
+  // 3d2. Live connected() + flfConversion re-check in flfIn change handler, plus refmod filtering & disconnected slot preservation
+  delete editor2.state.boxes[1].flf_refmods;
+  const origConnected = editor2.host.connected;
+  let connectedReads = 0;
+  editor2.host.connected = () => {
+    connectedReads += 1;
+    return {
+      ...origConnected(),
+      images: [
+        ...origConnected().images,
+        { name: 'image19', title: 'cached_refmod', refmod: true },
+      ],
+    };
+  };
+  editor2.commit();
+  // Starts on picture picker on Clip 1 excludes refmod slots and preserves disconnected assigned slot
+  editor2.state.boxes[0].first = 'image99';
+  et2.openClipComposer(0, null, null, { openMore: true });
+  const firstSel = findAll(et2._composerEl, (n) => n.dataset?.moreFirst === 'c1')[0];
+  const firstOpts = firstSel.children.map((o) => o.value);
+  assert.equal(firstOpts.includes('image19'), false, 'Cached refmod image slots are excluded from Starts/Ends on picture pickers');
+  assert.equal(firstOpts.includes('image99'), true, 'Disconnected assigned slot is preserved as an option instead of silently blanking');
+  assert.equal(firstSel.value, 'image99');
+
+  // Open Clip 2 More drawer while valid -> checkbox enabled; mutate prompt to add raw @video1 without re-rendering -> live check reads connected() and blocks!
+  et2.openClipComposer(1, null, null, { openMore: true });
+  const flfLive = findAll(et2._composerEl, (n) => n.dataset?.moreFlfRefmods === 'c2')[0];
+  assert.equal(flfLive.disabled, false);
+  const readsBeforeClick = connectedReads;
+  editor2.state.boxes[1].prompt_spec.shots[0].action_chain.primary_action = 'Watch @video1 move.';
+  editor2.state.boxes[1].prompt = 'Watch @video1 move.';
+  flfLive.checked = true;
+  flfLive.dispatchEvent({ type: 'change', target: flfLive, bubbles: true });
+  assert.ok(connectedReads > readsBeforeClick, 'flfIn change handler queries fresh host.connected() rather than stale snapshot');
+  assert.equal(editor2.state.boxes[1].flf_refmods, undefined, 'Live flfConversion re-check blocks enabling FLF2VA when @video1 is present');
+  assert.equal(flfLive.checked, false);
+  editor2.host.connected = origConnected;
+
+  // 3e. Alternate video layer hides FLF2VA + RefMods (matching TimelineEditor)
+  et2.openClipComposer(2, 'c3v2', null, { openMore: true });
+  assert.equal(findAll(et2._composerEl, (n) => n.dataset?.moreFlfRefmods === 'c3').length, 0,
+    'FLF2VA + RefMods is hidden on alternate video layers');
+
+  // 4. Unrendered clip resize starts from visibleFrames on trimmed clips AND clamps to neighbor in tracks mode
+  tracks.enableTracks(editor2.state);
+  // Make Clip 4 (idx 3, unrendered) trimmed: frames=90, trim_in=10, trim_out=60 -> visible=50, start=260; append Clip 5 at start=330
+  editor2.state.boxes[3].frames = 90;
+  editor2.state.boxes[3].trim_in = 10;
+  editor2.state.boxes[3].trim_out = 60;
+  editor2.state.boxes[3].start = 260;
+  editor2.state.boxes.push({
+    id: 'c5', track: editor2.state.boxes[3].track, start: 330, frames: 73, cut: true, new_scene: true, seed: 105,
+    first: '', last: '', memory: 'off', prompt: '',
+  });
+  editor2.commit();
+  const c4Card2 = findAll(et2.videoGrid, (n) => n.dataset?.clipId === 'c4')[0];
+  const c4Resize = findAll(c4Card2, (n) => n.dataset?.resizeEdge === 'right')[0];
+  const c4Dur2 = findAll(c4Card2, (n) => n.classList?.contains('h3cet-clip-dur'))[0];
+  c4Resize.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 200, preventDefault() {}, stopPropagation() {} });
+  // Dragging far right (+300px) must clamp cleanly below c5.start (330 - 260 = 70 -> fresh H3 grid 56f, NOT overlapping c5!)
+  fireWin('pointermove', { clientX: 500 });
+  assert.equal(c4Dur2.textContent, `${model.seconds(56)} s`, 'Tracks-mode unrendered resize clamps preview to non-overlapping grid step before neighbor');
+  fireWin('pointerup', { clientX: 500 });
+  assert.equal(editor2.state.boxes[3].frames, 56);
+  assert.ok(editor2.state.boxes[3].start + model.visibleFrames(editor2.state, 3) <= editor2.state.boxes[4].start,
+    'Tracks-mode unrendered resize never overlaps following clip on same track');
+
+  editor2.destroy();
+});
+
+test('Empty addable timeline lanes (+ Video/Audio/Text lane), drag-and-drop, sticky Add lane footer, guards, and persistent static DOM', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  // 1. Empty addable lanes + sticky Add lane footer exist statically in DOM
+  assert.ok(et.emptyLanesEl && et.emptyLanesEl.parentNode === et.canvasEl);
+  assert.ok(et.footerBar && et.footerBar.parentNode === et.root);
+  for (const type of ['video', 'audio', 'text']) {
+    assert.equal(findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === type).length, 1, `Empty + ${type} lane row exists`);
+    assert.equal(findAll(et.footerBar, (n) => n.dataset?.laneType === type).length, 1, `Footer ${type} add-lane button exists`);
+  }
+
+  // Record static references to verify 0 recreation on selection & zoom
+  const origEmptyEl = et.emptyLanesEl;
+  const origFooterEl = et.footerBar;
+  const origVideoRow = findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === 'video')[0];
+  editor.select(1);
+  studio.setZoom(2);
+  assert.equal(et.emptyLanesEl === origEmptyEl, true);
+  assert.equal(et.footerBar === origFooterEl, true);
+  assert.equal(findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === 'video')[0] === origVideoRow, true);
+
+  // 2. Clicking empty lane rows & footer buttons delegates to editor.trackEditor.addLane(type) with readOnly & promptDraftsReady guards
+  const addedLanes = [];
+  const origAddLane = editor.trackEditor.addLane.bind(editor.trackEditor);
+  editor.trackEditor.addLane = (type) => { addedLanes.push(type); return origAddLane(type); };
+
+  findAll(et.emptyLanesEl, (n) => n.dataset?.addLaneBtn === 'video')[0].click();
+  assert.deepEqual(addedLanes, ['video']);
+  assert.equal(tracks.enabled(editor.state), true, 'Adding a video lane enables tracks mode cleanly');
+  assert.ok(et._footerStatus.textContent.includes('2 video lanes'), `Footer status reflects added lane: ${et._footerStatus.textContent}`);
+
+  findAll(et.footerBar, (n) => n.dataset?.laneType === 'audio')[0].click();
+  findAll(et.emptyLanesEl, (n) => n.dataset?.addLaneBtn === 'text')[0].click();
+  assert.deepEqual(addedLanes, ['video', 'audio', 'text']);
+
+  // promptDraftsReady() === false blocks adding lanes
+  editor.promptDraftsReady = () => false;
+  findAll(et.emptyLanesEl, (n) => n.dataset?.addLaneBtn === 'video')[0].click();
+  assert.deepEqual(addedLanes, ['video', 'audio', 'text'], 'promptDraftsReady() === false guards addLane');
+  editor.promptDraftsReady = () => true;
+
+  // 3. Drag-and-drop video, audio, and Whisper JSON files onto empty lane rows
+  const importedVids = [];
+  const importedAuds = [];
+  const importedTexts = [];
+  editor.host.importVideo = async () => ({ ok: true });
+  editor.importVideoFiles = (files) => importedVids.push(...files);
+  editor.audioLanes.addFile = (file) => importedAuds.push(file);
+  editor.audioLanes.importText = (file) => importedTexts.push(file);
+
+  const dropFile = (row, file) => row.dispatchEvent({
+    type: 'drop',
+    target: row,
+    dataTransfer: { files: [file], types: ['Files'] },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  dropFile(findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === 'video')[0], { name: 'clip.mp4', type: 'video/mp4' });
+  dropFile(findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === 'audio')[0], { name: 'song.wav', type: 'audio/wav' });
+  dropFile(findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === 'text')[0], { name: 'lyrics.json', type: 'application/json' });
+  assert.equal(importedVids.length, 1, 'Video drop on empty video lane imports video');
+  assert.equal(importedAuds.length, 1, 'Audio drop on empty audio lane imports audio');
+  assert.equal(importedTexts.length, 1, 'JSON drop on empty text lane imports timed text');
+
+  // 4. readOnly disables all empty lane & footer buttons and blocks addLane / drop
+  editor.state.requires = ['future-feature-99'];
+  et.render();
+  for (const btn of [...et._emptyLaneButtons, ...et._footerLaneButtons]) {
+    assert.equal(btn.disabled, true, 'readOnly disables empty lane and footer Add lane buttons');
+  }
+  findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === 'video')[0].click();
+  assert.deepEqual(addedLanes, ['video', 'audio', 'text'], 'readOnly blocks clicking empty lane row');
+
+  editor.destroy();
+});
+
+test('Review regressions: multi-track real drops, legacy raw Dialogue section, active-shot Camera, unique memory clip count, Try again seed roll/rollback, inline Take confirm & layer Remembers', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  // 1. Legacy raw prompt edited in Sections -> Dialogue MUST preserve summary & shots via rawToPromptSpec (never wipe prompt!)
+  delete editor.state.boxes[2].prompt_spec;
+  editor.state.boxes[2].prompt = 'summary:\nTurnstile sprint.\n\nintegrated_multimodal_description:\n[Shot 1]\nShe leaps the gate.';
+  editor.commit();
+  et.openClipComposer(2, null, null, { openSections: true });
+  et._composerSection = 'dialogue';
+  et._renderComposer();
+  const dlgTa = findAll(et._composerEl, (n) => n.dataset?.secDialogue === 'c3')[0];
+  assert.ok(dlgTa);
+  dlgTa.value = 'Hold the train!';
+  dlgTa.dispatchEvent({ type: 'input', target: dlgTa });
+  assert.equal(editor.state.boxes[2].prompt_spec?.summary, 'Turnstile sprint.', 'Editing Dialogue preserves legacy summary');
+  assert.equal(editor.state.boxes[2].prompt_spec?.shots?.[0]?.action_chain?.primary_action, 'She leaps the gate.', 'Editing Dialogue preserves legacy shot action');
+  assert.equal(editor.state.boxes[2].prompt_spec?.shots?.[0]?.dialogue?.[0]?.text, 'Hold the train!');
+  assert.ok(editor.state.boxes[2].prompt.includes('She leaps the gate.') && editor.state.boxes[2].prompt.includes('Hold the train!'), 'Compiled prompt retains legacy shot action and adds dialogue');
+
+  // 2. Multi-shot Camera chip follows active shot (Shot 1 -> side tracking, Shot 2 -> handheld)
+  et._composerSections = false;
+  et.openClipComposer(1);
+  const camVal1 = findAll(et._composerEl, (n) => n.dataset?.camClip === 'c2')[0]?.textContent ?? '';
+  assert.ok(camVal1.includes('side tracking'), `Shot 1 camera chip expected side tracking, got ${camVal1}`);
+  findAll(et._composerEl, (n) => n.dataset?.shotTag === '1')[0].click();
+  const camVal2 = findAll(et._composerEl, (n) => n.dataset?.camClip === 'c2')[0]?.textContent ?? '';
+  assert.ok(camVal2.includes('handheld'), `Shot 2 camera chip must switch to handheld, got ${camVal2}`);
+
+  // 3. What it remembers counts DISTINCT earlier clips (Clip 2 has only Clip 1 -> "1 earlier clip", NOT "2 earlier clips"!)
+  et.openClipComposer(1, null, null, { openMore: true });
+  const moreText = findAll(et._composerEl, (n) => n.dataset?.moreDrawer === 'c2')[0]?.textContent ?? '';
+  assert.ok(moreText.includes('1 earlier clip in this scene'), `Expected unique clip count 1, got: ${moreText}`);
+  assert.equal(moreText.includes('2 earlier clips'), false);
+
+  // 4. Try again on a rendered done clip rolls a new seed, AND restores previous seed when queueBox returns queued === 0
+  const origSeed = editor.state.boxes[1].seed;
+  editor.queueBox = async () => ({ queued: 0, requested: 1 });
+  findAll(et._composerEl, (n) => n.dataset?.goClip === 'c2')[0].click();
+  await Promise.resolve();
+  assert.equal(editor.state.boxes[1].seed, origSeed, 'Cancelled/zero-queued Try again restores prior seed');
+
+  let seenSeedDuringQueue = null;
+  editor.queueBox = async (cnt) => {
+    seenSeedDuringQueue = editor.state.boxes[1].seed;
+    return { queued: cnt, requested: cnt };
+  };
+  findAll(et._composerEl, (n) => n.dataset?.goClip === 'c2')[0].click();
+  await Promise.resolve();
+  assert.notEqual(seenSeedDuringQueue, origSeed, 'Try again on done fixed-seed clip rolls a fresh seed before queueing');
+
+  // 5. Alternate video layer 3b exposes Remembers visual diagram chip bound to layer.memory
+  et.openClipComposer(2, 'c3v2', null, { openMore: true });
+  const layerMemBtn = findAll(et._composerEl, (n) => n.dataset?.memClip === 'c3')[0];
+  assert.ok(layerMemBtn, 'Alternate video layer exposes Remembers chip');
+  layerMemBtn.click();
+  const sceneRow = findAll(et._activePopover.el, (n) => n.dataset?.memOption === 'scene')[0];
+  assert.ok(sceneRow && findAll(sceneRow, (n) => n.tagName === 'SVG').length >= 1,
+    'Remembers popover renders visual mode rows with mini SVG schematics');
+  sceneRow.click();
+  assert.equal(editor.state.boxes[2].layers[0].memory, 'scene');
+
+  // 6. Open in Classic dispatches page: 'box' so Classic Inspector opens visibly on that clip
+  let classicDetail = null;
+  studio.root.addEventListener('h3c-minimize-expanded', (e) => { classicDetail = e.detail; });
+  findAll(et._composerEl, (n) => n.dataset?.action === 'all-settings')[0].click();
+  assert.deepEqual(classicDetail, { tab: 'box', page: 'box' });
+  studio.setTimelineExpanded(true);
+
+  // 7. Inline Take decision confirmation (Delete dry-run + Use with warnings) + previewed take inline video playback
+  await new Promise((r) => setTimeout(r, 5));
+  const takeCalls = [];
+  editor.host.takes = async (op, body) => {
+    takeCalls.push({ op, body });
+    if (op === 'delete' && !body.apply) return { ok: true, count: 1, bytes: 2048 * 1024 };
+    if (op === 'delete' && body.apply) return { ok: true, count: 1, bytes: 2048 * 1024 };
+    if (op === 'use') return { ok: true };
+    return { ok: true, box: { in_use: { seed: 101, created: '2026-01-01T00:00:00Z' }, takes: [], warnings: [] } };
+  };
+  editor.takes.list = {
+    box: 'c1',
+    found: {
+      ok: true,
+      box: {
+        in_use: { seed: 101, created: '2026-01-01T00:00:00Z' },
+        takes: [{ folder: 't2', seed: 999, usable: true, video: { filename: 'c1_t2.mp4' }, thumb: { filename: 'c1.png' } }],
+        warnings: ['Next clip continues from this clip.'],
+      },
+    },
+  };
+  editor.takes.asked = { box: 'c1', signature: '' };
+  et.openClipComposer(0);
+  findAll(et._composerEl, (n) => n.dataset?.action === 'take-next')[0].click();
+  assert.equal(et.takeBanner.hidden, true, 'Duplicate top take banner stays hidden while composer shows .h3cet-decide on same clip');
+  // Inline playback while previewing take 2 plays c1_t2.mp4 (not active c1.mp4)
+  const play1 = findAll(et.videoGrid, (n) => n.getAttribute?.('aria-label') === 'Play Clip 1')[0];
+  play1.click();
+  assert.ok(et._inlineVideoEl?.src?.includes('c1_t2.mp4'), `Expected previewed take video c1_t2.mp4, got ${et._inlineVideoEl?.src}`);
+  play1.click();
+
+  // Clicking Delete take 2 surfaces inline confirmation inside .h3cet-decide (does NOT silently hide it in Classic!)
+  findAll(et._composerEl, (n) => n.dataset?.action === 'delete-take')[0].click();
+  await new Promise((r) => setTimeout(r, 10));
+  const confirmDel = findAll(et._composerEl, (n) => n.dataset?.action === 'confirm-take')[0];
+  assert.ok(confirmDel, 'Delete take dry-run surfaces inline confirm button inside .h3cet-decide');
+  confirmDel.click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(takeCalls.some((c) => c.op === 'delete' && c.body.apply === true && c.body.take === 't2'),
+    'Confirming inline delete executes apply: true deletion');
+
+  // Clicking Use take 2 when warnings exist surfaces inline warning confirmation inside .h3cet-decide
+  editor.takes.list = {
+    box: 'c1',
+    found: {
+      ok: true,
+      box: {
+        in_use: { seed: 101, created: '2026-01-01T00:00:00Z' },
+        takes: [{ folder: 't3', seed: 888, usable: true, video: { filename: 'c1_t3.mp4' }, thumb: { filename: 'c1.png' } }],
+        warnings: ['Next clip continues from this clip.'],
+      },
+    },
+  };
+  et._renderComposer();
+  findAll(et._composerEl, (n) => n.dataset?.action === 'take-next')[0].click();
+  findAll(et._composerEl, (n) => n.dataset?.action === 'use-take')[0].click();
+  await new Promise((r) => setTimeout(r, 10));
+  const confirmUse = findAll(et._composerEl, (n) => n.dataset?.action === 'confirm-take')[0];
+  assert.ok(confirmUse && et._composerEl.textContent.includes('Next clip continues'), 'Use with warnings confirms inline inside .h3cet-decide');
+  findAll(et._composerEl, (n) => n.dataset?.action === 'cancel-take-confirm')[0].click();
+  assert.equal(findAll(et._composerEl, (n) => n.dataset?.action === 'confirm-take').length, 0);
+  et.closeComposer();
+
+  // 8. Real multi-track drop on + Audio / + Text / + Video lanes (NO mocking audioLanes.addFile / importText!)
+  tracks.enableTracks(editor.state);
+  editor.commit();
+  editor.host.importVideo = async () => ({ ok: true });
+  editor.host.uploadAudio = async () => ({ file: { filename: 'track2.wav' }, duration: 4, peaks: [0.4, 0.8] });
+  const vidDropCalls = [];
+  editor.importVideoFiles = (files, opts) => vidDropCalls.push({ files, opts });
+
+  const dropOn = (type, file) => findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === type)[0].dispatchEvent({
+    type: 'drop',
+    target: et.emptyLanesEl,
+    dataTransfer: { files: [file], types: ['Files'] },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+
+  dropOn('video', { name: 'broll.mp4', type: 'video/mp4' });
+  assert.equal(vidDropCalls.length, 1);
+  assert.ok(vidDropCalls[0].opts?.trackId, 'Video drop on + Video lane in tracks mode creates and targets a new video trackId');
+
+  const audioCountBefore = editor.state.audio_clips.length;
+  dropOn('audio', { name: 'track2.wav', type: 'audio/wav' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(editor.audioLanes.message.textContent, '', 'Real AudioLanes drop in tracks mode succeeds without track error');
+  assert.equal(editor.state.audio_clips.length, audioCountBefore + 1);
+
+  const whisperBytes = new TextEncoder().encode(JSON.stringify({ segments: [{ start: 0, end: 1.5, text: 'Hello' }] })).buffer;
+  dropOn('text', { name: 'sub.json', type: 'application/json', arrayBuffer: async () => whisperBytes });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real Text drop in tracks mode succeeds without missing-track error');
+  assert.equal(editor.state.text_lanes?.length, 1);
+
+  editor.destroy();
+});
+
+test('Live denoising preview (clips, inserting & edit bridges, video/mp4, Stop -> h3c-stop-render) and rendered bridge cards/composer/Join Popover/Spacebar', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  let stopCalls = 0;
+  let undoSteps = 0;
+  editor.host.stop = () => { stopCalls += 1; return Promise.resolve(); };
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.host.hasVideo = () => true;
+  editor.host.viewUrl = (file) => `/view?filename=${encodeURIComponent(file?.filename ?? file ?? '')}`;
+  host.stop = () => { stopCalls += 1; return Promise.resolve(); };
+  host.batchState = () => null;
+  let bridgeSt = {
+    status: 'done',
+    ok: true,
+    edge_stale: false,
+    video: { file: { filename: 'br_c3.mp4' } },
+    thumb: { filename: 'br_c3.png' },
+    first_thumb: { filename: 'br_c3_first.png' },
+  };
+  editor.bridgeStatusOf = (before) => (before === 'c3' ? bridgeSt : null);
+  editor.bridgeProblem = () => null;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  // 1. Rendered bridge card renders in dedicated nested Bridges lane (with shaded spacer in Video lane)
+  assert.equal(et.bridgesRow.hidden, false, 'Nested Bridges lane auto-shows when bridges exist');
+  const spacer = findAll(et.videoGrid, (n) => n.dataset?.bridgeSpacer === 'c3')[0];
+  assert.ok(spacer, 'Video lane renders shaded time-spacer for inserting bridge');
+  const brCard = findAll(et.bridgesGrid, (n) => n.dataset?.bridgeBefore === 'c3')[0];
+  assert.ok(brCard, 'Inserting bridge before c3 renders a bridge card in nested Bridges lane');
+  const brImg = findAll(brCard, (n) => n.tagName === 'IMG')[0];
+  assert.equal(brImg?.src || brImg?.dataset?.src || brImg?.getAttribute('src'), '/view?filename=br_c3.png');
+  assert.ok(findAll(brCard, (n) => n.classList?.contains('h3cet-dot')).length === 1, 'Bridge card displays status dot');
+  const brPlay = findAll(brCard, (n) => n.classList?.contains('h3cet-hover-play'))[0];
+  assert.ok(brPlay, 'Rendered bridge card exposes hover Play button');
+
+  // first_thumb fallback when thumb absent & stale/outdated _bridgeStructKey rebuild
+  const prevStructKey = et._bridgeStructKey;
+  bridgeSt = { ...bridgeSt, status: 'outdated', edge_stale: true, thumb: null };
+  et.render();
+  assert.notEqual(et._bridgeStructKey, prevStructKey, '_bridgeStructKey tracks bridge status/edge_stale/thumb changes');
+  const brCardStale = findAll(et.bridgesGrid, (n) => n.dataset?.bridgeBefore === 'c3')[0];
+  const brImgStale = findAll(brCardStale, (n) => n.tagName === 'IMG')[0];
+  assert.equal(brImgStale?.src || brImgStale?.dataset?.src || brImgStale?.getAttribute('src'), '/view?filename=br_c3_first.png',
+    'Bridge card falls back to first_thumb when thumb is absent');
+  assert.ok(brCardStale.textContent.includes('Stale'), 'Bridge card surfaces stale badge');
+
+  // Restore clean bridge status and test clicking hover Play while another clip (c1) is selected
+  bridgeSt = { ...bridgeSt, status: 'done', edge_stale: false, thumb: { filename: 'br_c3.png' } };
+  editor.select(0);
+  et.render();
+  const brCardClean = findAll(et.bridgesGrid, (n) => n.dataset?.bridgeBefore === 'c3')[0];
+  const brPlayClean = findAll(brCardClean, (n) => n.dataset?.action === 'play-bridge-inline')[0];
+  brPlayClean.click();
+  assert.equal(et.selectedBridgeBefore(), 'c3', 'Selecting/playing bridge while switching from Clip 1 preserves _selectedBridgeBefore');
+  assert.ok(et._inlineVideoEl?.src?.includes('br_c3.mp4'), `Bridge hover Play plays br_c3.mp4 inline, got ${et._inlineVideoEl?.src}`);
+  et.stopInlinePlayback();
+  assert.equal(et._inlineVideoEl, null, 'stopInlinePlayback stops active inline video');
+
+  // 2. Spacebar on focused clip card, focused bridge card (switching from Clip 1!), and sublayer card triggers playback
+  editor.select(0);
+  const brCardKey = findAll(et.bridgesGrid, (n) => n.dataset?.bridgeBefore === 'c3')[0];
+  brCardKey.dispatchEvent({ type: 'keydown', key: ' ', target: brCardKey, preventDefault() {}, stopPropagation() {} });
+  assert.equal(et.selectedBridgeBefore(), 'c3', 'Spacebar on bridge card selects bridge before playing');
+  assert.ok(et._inlineVideoEl?.src?.includes('br_c3.mp4'), 'Spacebar on bridge card starts inline bridge playback');
+  brCardKey.dispatchEvent({ type: 'keydown', key: ' ', target: brCardKey, preventDefault() {}, stopPropagation() {} });
+  assert.equal(et._inlineVideoEl, null, 'Second Spacebar toggles bridge playback off');
+
+  const c1Card = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c1')[0];
+  c1Card.dispatchEvent({ type: 'keydown', key: ' ', target: c1Card, preventDefault() {}, stopPropagation() {} });
+  assert.ok(et._inlineVideoEl?.src?.includes('c1.mp4'), 'Spacebar on clip card plays clip inline');
+  et.stopInlinePlayback();
+
+  const subCard = findAll(et.videoGrid, (n) => n.dataset?.layerId === 'c3v2')[0];
+  assert.ok(subCard, 'Alternate video layer subcard renders for c3v2');
+  const origStatusOf = editor.videoStatusOf.bind(editor);
+  editor.videoStatusOf = (box, id) => (id === 'c3v2'
+    ? { status: 'done', video: { file: { filename: 'c3v2.mp4' } }, thumb: { filename: 'c3v2.png' } }
+    : origStatusOf(box, id));
+  et._videoStructKey = '';
+  et.render();
+  const subCardReady = findAll(et.videoGrid, (n) => n.dataset?.layerId === 'c3v2')[0];
+  subCardReady.dispatchEvent({ type: 'keydown', key: ' ', target: subCardReady, preventDefault() {}, stopPropagation() {} });
+  assert.ok(et._inlineVideoEl?.src?.includes('c3v2.mp4'), 'Spacebar on sublayer card plays alternate layer video');
+  et.stopInlinePlayback();
+
+  // 3. Live denoising preview: pre-step-1 (url: null), step JPEG (DOM reuse), video/mp4 mime, Stop -> h3c-stop-render, clear
+  et.openBridgeComposer('c3');
+  et.setLivePreview({ kind: 'bridge', id: 'c3', url: null, label: 'Rendering bridge before clip 3…', canStop: true });
+  assert.equal(et.liveBanner.hidden, false, 'Live banner visible even before step 1 (url: null)');
+  assert.ok(et._liveBannerMsg.textContent.includes('Rendering bridge'));
+  const ov = findAll(et.bridgesGrid, (n) => n.dataset?.liveOverlay === 'bridge:c3')[0];
+  assert.ok(ov, 'Bridge card in nested Bridges lane mounts .h3cet-live-overlay while rendering');
+  const compLive = et._composerEl.querySelector('[data-comp-live]');
+  assert.equal(compLive.hidden, false, 'Bridge Composer displays live denoising section');
+
+  et.setLivePreview({ kind: 'bridge', id: 'c3', url: 'data:image/jpeg;base64,AAA', mime: 'image/jpeg', label: 'Step 2 / 20', canStop: true });
+  const imgBanner1 = findAll(et._liveBannerMedia, (n) => n.tagName === 'IMG')[0];
+  const imgCard1 = findAll(ov, (n) => n.tagName === 'IMG')[0];
+  const imgComp1 = findAll(compLive, (n) => n.tagName === 'IMG')[0];
+  assert.equal(imgBanner1?.getAttribute('src'), 'data:image/jpeg;base64,AAA');
+  assert.equal(imgCard1?.getAttribute('src'), 'data:image/jpeg;base64,AAA');
+  assert.equal(imgComp1?.getAttribute('src'), 'data:image/jpeg;base64,AAA');
+
+  // Next step updates src in place without recreating <img> DOM nodes
+  et.setLivePreview({ kind: 'bridge', id: 'c3', url: 'data:image/jpeg;base64,BBB', mime: 'image/jpeg', label: 'Step 3 / 20', canStop: true });
+  assert.equal(findAll(et._liveBannerMedia, (n) => n.tagName === 'IMG')[0], imgBanner1, 'Live banner reuses <img> across steps');
+  assert.equal(imgBanner1.getAttribute('src'), 'data:image/jpeg;base64,BBB');
+  assert.equal(findAll(compLive, (n) => n.tagName === 'IMG')[0], imgComp1, 'Composer reuses <img> across steps');
+
+  // Stop button dispatches h3c-stop-render -> Studio calls host.stop()
+  const beforeStops = stopCalls;
+  et._liveBannerStop.click();
+  assert.equal(stopCalls, beforeStops + 1, 'Stop button dispatches h3c-stop-render and stops active render');
+
+  // Clip video/mp4 live preview swaps to <video> and preserves src without reload
+  et.openClipComposer(0);
+  et.setLivePreview({ kind: 'clip', id: 'c1', url: '/view?filename=live_c1.mp4', mime: 'video/mp4', label: 'Clip 1 · 5/20', canStop: true });
+  const liveVid1 = findAll(et._liveBannerMedia, (n) => n.tagName === 'VIDEO')[0];
+  assert.ok(liveVid1 && liveVid1.getAttribute('src') === '/view?filename=live_c1.mp4', 'video/mp4 live preview renders <video>');
+  et.setLivePreview({ kind: 'clip', id: 'c1', url: '/view?filename=live_c1.mp4', mime: 'video/mp4', label: 'Clip 1 · 6/20', canStop: true });
+  assert.equal(findAll(et._liveBannerMedia, (n) => n.tagName === 'VIDEO')[0], liveVid1, 'Same relative video URL reuses <video>');
+
+  // Clear live preview hides banner, overlay, and composer live box
+  et.setLivePreview(null);
+  assert.equal(et.liveBanner.hidden, true);
+  assert.equal(findAll(et.bridgesGrid, (n) => n.dataset?.liveOverlay).length, 0);
+  assert.equal(findAll(et.videoGrid, (n) => n.dataset?.liveOverlay).length, 0);
+  assert.equal(et._composerEl.querySelector('[data-comp-live]').hidden, true);
+
+  // 4. Bridge Composer: inline <video> preview (inserting, edit, bypassed), Viewer handoff, Bypass delete+undoStep, Remove undoStep, Generate guards
+  et.openBridgeComposer('c3');
+  const brPrevVid = findAll(et._composerEl, (n) => n.dataset?.bridgePreviewVideo === 'c3')[0];
+  assert.ok(brPrevVid && brPrevVid.src.includes('br_c3.mp4'), 'Bridge Composer shows inline <video> preview for inserting bridge');
+
+  // Bypass toggle sets br.bypass, then deletes br.bypass with paired undoStep
+  const brObj = editor.state.boxes && editor.state.bridges.find((b) => b.before === 'c3');
+  const bypassBtn = findAll(et._composerEl, (n) => n.dataset?.action === 'toggle-bridge-bypass')[0];
+  const undoBeforeBypass = undoSteps;
+  bypassBtn.click();
+  assert.equal(brObj.bypass, true);
+  assert.ok(undoSteps >= undoBeforeBypass + 2, 'Bypass toggle records paired undoStep');
+  assert.ok(findAll(et._composerEl, (n) => n.dataset?.bridgePreviewVideo === 'c3')[0], 'Bypassed bridge still shows inline <video> preview');
+  assert.equal(et._composerEl.querySelector('[data-go-bridge]').disabled, true, 'Generate bridge disabled when bypassed');
+  findAll(et._composerEl, (n) => n.dataset?.action === 'toggle-bridge-bypass')[0].click();
+  assert.equal('bypass' in brObj, false, 'Un-bypassing deletes br.bypass cleanly');
+
+  // Zero-time edit mode bridge STILL shows inline <video> preview and live preview cleanly
+  brObj.mode = 'edit';
+  et._renderComposer();
+  assert.ok(findAll(et._composerEl, (n) => n.dataset?.bridgePreviewVideo === 'c3')[0], 'Zero-time edit bridge shows inline <video> preview');
+  et.setLivePreview({ kind: 'bridge', id: 'c3', url: 'data:image/jpeg;base64,CCC', mime: 'image/jpeg', label: 'Edit bridge 1/10', canStop: true });
+  assert.equal(et._composerEl.querySelector('[data-comp-live]').hidden, false, 'Zero-time edit bridge shows live denoising preview in composer');
+  et.setLivePreview(null);
+
+  // Join Popover exposes Play bridge button for rendered bridge (minimizes to Bridge Viewer)
+  et.closeComposer();
+  et._toggleJoinPopover(2, brCardClean);
+  const joinPlayBtn = findAll(et._activePopover.el, (n) => n.dataset?.action === 'play-bridge')[0];
+  assert.ok(joinPlayBtn, 'Join Popover exposes Play bridge button when bridge has a rendered video');
+  joinPlayBtn.click();
+  assert.equal(studio.isTimelineExpanded(), false, 'Join Popover Play bridge minimizes Expanded View');
+  assert.equal(studio.bridgeBox, 'c3', 'Join Popover Play bridge opens Bridge Viewer for c3');
+  studio.setTimelineExpanded(true);
+
+  // Generate bridge guard checks edge_stale & bridgeProblem
+  et.openBridgeComposer('c3');
+  bridgeSt = { ...bridgeSt, edge_stale: true };
+  et._renderComposer();
+  assert.equal(et._composerEl.querySelector('[data-go-bridge]').disabled, true, 'Generate bridge disabled when edges changed');
+  bridgeSt = { ...bridgeSt, edge_stale: false };
+  editor.bridgeProblem = () => 'Missing neighbor video';
+  et._renderComposer();
+  assert.equal(et._composerEl.querySelector('[data-go-bridge]').disabled, true, 'Generate bridge disabled when bridgeProblem reports issue');
+  editor.bridgeProblem = () => null;
+  et._renderComposer();
+
+  // Viewer button minimizes Expanded and opens Studio Bridge Viewer for before='c3'
+  const watchViewerBtn = findAll(et._composerEl, (n) => n.dataset?.action === 'watch-bridge-viewer')[0];
+  assert.ok(watchViewerBtn, 'Bridge Composer exposes Watch in Viewer button');
+  watchViewerBtn.click();
+  assert.equal(studio.isTimelineExpanded(), false, 'Bridge Viewer button minimizes Expanded View');
+  assert.equal(studio.bridgeBox, 'c3', 'Studio opens Bridge Viewer for c3');
+
+  // Re-expand and verify Remove bridge calls paired undoStep
+  studio.setTimelineExpanded(true);
+  et.openBridgeComposer('c3');
+  const undoBeforeRemove = undoSteps;
+  findAll(et._composerEl, (n) => n.dataset?.action === 'remove-bridge')[0].click();
+  assert.ok(undoSteps >= undoBeforeRemove + 2, 'Remove bridge records paired undoStep');
+  assert.equal((editor.state.bridges ?? []).some((b) => b.before === 'c3'), false);
+
+  editor.destroy();
+});
+
+test('CSS narrow/tablet wrapping, multi-line Dialogue, subject_state fallback, trimmed durIn, status poll preservation, ctxBar retarget, syncQueuingState & syncLiveFromEditor', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  // 1. Injected CSS fixes: wrapping chips row, cam min-width, <=960px bar/ctx wrap, legend wrap without overflow:hidden
+  const css = document.getElementById('h3cet-style')?.textContent ?? '';
+  assert.match(css, /\.h3cet-chips-row\s*\{[^}]*flex-wrap:\s*wrap/i, '.h3cet-chips-row wraps instead of overflowing');
+  assert.match(css, /\.h3cet-chip-cam\s*\{[^}]*min-width:\s*72px/i, '.h3cet-chip-cam keeps readable min-width');
+  assert.match(css, /@media\s*\(max-width:\s*960px\)[\s\S]*\.h3cet-bar\s*\{[^}]*flex-wrap:\s*wrap/i, '<=960px wraps control bar');
+  assert.match(css, /\.h3cet-legend\s*\{[^}]*flex-wrap:\s*wrap/i, '.h3cet-legend wraps cleanly at 601-899px');
+  assert.doesNotMatch(css, /\.h3cet-legend\s*\{[^}]*overflow:\s*hidden/i, '.h3cet-legend no longer clips wrapped items');
+
+  // 2. Sections -> Dialogue preserves multiple lines, allows adding/removing lines, and clearing line 0 does NOT wipe line 1
+  editor.state.boxes[1].prompt_spec.shots[1].dialogue = [
+    { speakers: ['S1'], identity: '<Subject 1>', language: 'English', text: 'First line.' },
+    { speakers: ['S2'], identity: '<Subject 2>', language: 'English', text: 'Second line.' },
+  ];
+  editor.commit();
+  et.openClipComposer(1, null, null, { openSections: true });
+  et._composerSection = 'dialogue';
+  et._activeShotIdx = 1;
+  et._renderComposer();
+
+  let dlgTas = findAll(et._composerEl, (n) => n.dataset?.secDialogueIdx != null);
+  assert.equal(dlgTas.length, 2, 'Sections -> Dialogue renders all dialogue lines');
+  assert.equal(dlgTas[0].value, 'First line.');
+  assert.equal(dlgTas[1].value, 'Second line.');
+
+  // Clearing line 0 keeps line 1 intact, AND retyping line 0 restores both without clobbering line 1!
+  dlgTas[0].value = '';
+  dlgTas[0].fire('input');
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue.length, 1, 'Empty line 0 is omitted from normalized spec while line 1 survives');
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue[0].text, 'Second line.');
+  dlgTas[0].value = 'Replaced first.';
+  dlgTas[0].fire('input');
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue.length, 2, 'Retyping cleared line 0 preserves line 1');
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue[0].text, 'Replaced first.');
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue[1].text, 'Second line.');
+
+  // + Add dialogue line adds a 3rd editable textarea immediately; typing into it saves 3 lines; per-line × removes only line 0
+  findAll(et._composerEl, (n) => n.dataset?.action === 'add-dialogue-line')[0].click();
+  dlgTas = findAll(et._composerEl, (n) => n.dataset?.secDialogueIdx != null);
+  assert.equal(dlgTas.length, 3, '+ Add dialogue line appends a 3rd editable row');
+  dlgTas[2].value = 'Third line.';
+  dlgTas[2].fire('input');
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue.length, 3);
+  findAll(et._composerEl, (n) => n.dataset?.removeDialogueLine === '0')[0].click();
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue.length, 2);
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue[0].text, 'Second line.');
+  assert.equal(editor.state.boxes[1].prompt_spec.shots[1].dialogue[1].text, 'Third line.');
+
+  // 3. One-box & Shots subject_state.summary fallback: editing/clearing never duplicates or resurrects old summary
+  editor.state.boxes[0].prompt_spec.shots[0].action_chain.primary_action = '';
+  editor.state.boxes[0].prompt_spec.shots[0].subject_state = { summary: 'Fallback posture note.' };
+  editor.commit();
+  et._composerSections = false;
+  et.openClipComposer(0);
+  const oneTa = findAll(et._composerEl, (n) => n.dataset?.laneTa === 'c1')[0];
+  assert.equal(oneTa.value, 'Fallback posture note.');
+  oneTa.value = 'Fresh action text.';
+  oneTa.fire('input');
+  assert.equal(editor.state.boxes[0].prompt_spec.shots[0].action_chain.primary_action, 'Fresh action text.');
+  assert.equal(editor.state.boxes[0].prompt_spec.shots[0].subject_state.summary, '', 'Editing fallback clears subject_state.summary');
+  oneTa.value = '';
+  oneTa.fire('input');
+  assert.equal(editor.state.boxes[0].prompt_spec.shots[0].subject_state.summary, '', 'Clearing does not resurrect fallback summary');
+
+  // 4. Trimmed clip durIn adjusts trim_out via model.trimClip without altering box.frames
+  editor.state.boxes[0].trim_in = 12;
+  const origFrames = editor.state.boxes[0].frames; // 73
+  editor.commit();
+  et.openClipComposer(0);
+  const durIn = et._composerEl.querySelector('[data-dur-input="c1"]');
+  durIn.value = '2.0'; // 48 visible frames -> trim_out = 12 + 48 = 60
+  durIn.fire('change');
+  assert.equal(editor.state.boxes[0].frames, origFrames, 'Trimmed clip durIn leaves box.frames untouched');
+  assert.equal(editor.state.boxes[0].trim_in, 12);
+  assert.equal(editor.state.boxes[0].trim_out, 60, 'Trimmed clip durIn updates trim_out non-destructively');
+
+  // 5. Status poll preserves composer DOM when <button> focused OR sub-popover is open
+  et.openClipComposer(0);
+  const origCompBody = et._composerEl.querySelector('.h3cet-comp-body');
+  const camBtn = et._composerEl.querySelector('[data-cam-clip="c1"]');
+  camBtn.focus();
+  et.render({ fromStatusPoll: true });
+  assert.equal(et._composerEl.querySelector('.h3cet-comp-body'), origCompBody, 'fromStatusPoll preserves composer DOM when button is focused');
+  camBtn.blur();
+  camBtn.click(); // opens camera sub-popover
+  assert.ok(et._activePopover?.el?.isConnected);
+  et.render({ fromStatusPoll: true });
+  assert.equal(et._composerEl.querySelector('.h3cet-comp-body'), origCompBody, 'fromStatusPoll preserves composer DOM while sub-popover is open');
+  et._closeSubPopover();
+
+  // 6. syncQueuingState toggles disabled on Generate & Bake buttons cleanly
+  editor.queuing = true;
+  et.syncQueuingState();
+  assert.equal(et._composerEl.querySelector('[data-go-clip]').disabled, true, 'syncQueuingState disables Generate while queuing');
+  editor.queuing = false;
+  et.syncQueuingState();
+  assert.equal(et._composerEl.querySelector('[data-go-clip]').disabled, false, 'syncQueuingState re-enables Generate when idle');
+
+  // 7. ctxBar Duplicate & + Video retarget open Floating Composer
+  const prevConfirm = globalThis.confirm;
+  globalThis.confirm = () => true;
+  try {
+    et.openClipComposer(0);
+    const dupBtn = findAll(et.ctxBar, (n) => n.textContent === 'Duplicate')[0];
+    dupBtn.click();
+    const dupId = editor.state.boxes[1].id;
+    assert.equal(et._composerTarget?.boxId, dupId, 'Duplicate retargets open composer to duplicated clip');
+    const addVidBtn = findAll(et.ctxBar, (n) => n.textContent === '+ Video')[0];
+    addVidBtn.click();
+    assert.ok(et._composerTarget?.layerId, '+ Video retargets open composer to new alternate video layer');
+  } finally {
+    globalThis.confirm = prevConfirm;
+  }
+
+  // 8. syncLiveFromEditor syncs Style (in Advanced Summary), Soundscape, Music, Scene Sound inputs
+  editor.state.boxes[0].prompt_spec.advanced = true;
+  et.openClipComposer(0, null, null, { openSections: true });
+  et._composerSection = 'summary';
+  et._renderComposer();
+  editor.state.boxes[0].prompt_spec.style = 'Bleach bypass 35mm';
+  et.syncLiveFromEditor();
+  assert.equal(et._composerEl.querySelector('[data-sec-style]').value, 'Bleach bypass 35mm');
+  et._composerSection = 'sound';
+  et._renderComposer();
+  editor.state.boxes[0].prompt_spec.overall_soundscape = 'Distant thunder';
+  editor.state.boxes[0].prompt_spec.non_diegetic_music = 'Analog synth pulse';
+  editor.state.boxes[0].prompt_spec.shots[0].scene_sound = 'Dripping pipe';
+  et.syncLiveFromEditor();
+  assert.equal(et._composerEl.querySelector('[data-sec-soundscape]').value, 'Distant thunder');
+  assert.equal(et._composerEl.querySelector('[data-sec-music]').value, 'Analog synth pulse');
+  assert.equal(et._composerEl.querySelector('[data-sec-scene-sound]').value, 'Dripping pipe');
+
+  editor.destroy();
+});
+
+test('Multi-track V1/V2 rows & linear gap playhead, trimmed inline playback, timed text sync_audio, audio popover <audio>, bridge scrub & hygiene', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  let undoSteps = 0;
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.host.viewUrl = (file) => `/view?filename=${encodeURIComponent(file?.filename ?? file ?? '')}`;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  // 1. Multi-track V1/V2 overlapping clips render in separate rows at chronological X, and gap playhead maps linearly
+  tracks.enableTracks(editor.state);
+  const v2 = tracks.addTrack(editor.state, 'video');
+  editor.state.boxes[0].start = 0;   // 0..73
+  editor.state.boxes[1].start = 120; // gap 73..120!
+  editor.state.boxes[2].start = 200;
+  editor.state.boxes[3].start = 280;
+  editor.state.boxes.push({
+    id: 'v2clip', track: v2, start: 40, frames: 60, cut: true, seed: 555,
+    prompt: 'Overlapping B-roll on V2.', first: '', last: '', memory: 'off',
+  });
+  editor.commit();
+
+  const vRows = findAll(et.videoGrid, (n) => n.classList?.contains('h3cet-vtrack-row'));
+  const pRows = findAll(et.promptGrid, (n) => n.classList?.contains('h3cet-ptrack-row'));
+  assert.equal(vRows.length, 2, 'Video grid renders separate track rows for V1 and V2');
+  assert.equal(pRows.length, 2, 'Prompt grid renders matching track rows for V1 and V2');
+  assert.ok(et._layout.geom.v2clip.x > et._layout.geom.c1.x && et._layout.geom.v2clip.x < et._layout.geom.c2.x,
+    'Overlapping V2 clip is placed chronologically between c1 and c2 instead of stacked at end');
+
+  // Linear playhead mapping across gap 73..120 never jumps to totalWidth
+  const xStartGap = et._baseFrameToTrackX(73);
+  const xMidGap = et._baseFrameToTrackX(96);
+  const xEndGap = et._baseFrameToTrackX(120);
+  assert.ok(xMidGap > xStartGap && xMidGap < xEndGap,
+    `Gap playhead X must increase smoothly (${xStartGap} < ${xMidGap} < ${xEndGap})`);
+  assert.ok(xMidGap < et._layout.contentW * 0.6, 'Gap playhead does not jump to end of timeline');
+
+  // Clicking + Video empty lane adds a visible empty V3 row immediately
+  findAll(et.emptyLanesEl, (n) => n.dataset?.addLane === 'video')[0].click();
+  assert.equal(findAll(et.videoGrid, (n) => n.classList?.contains('h3cet-vtrack-row')).length, 3,
+    'Adding an empty video track renders its row immediately');
+
+  // 2. Trimmed clip inline playback respects [trim_in, trim_out] & updates playhead on timeupdate
+  editor.state.boxes[0].trim_in = 24;  // 1.0s
+  editor.state.boxes[0].trim_out = 48; // 2.0s
+  editor.commit();
+  et._playClip(et._spans.boxSpans.c1);
+  const vid = et._inlineVideoEl;
+  assert.ok(vid, 'Inline video created for trimmed clip');
+  vid.dispatchEvent({ type: 'loadedmetadata' });
+  assert.equal(vid.currentTime, 1, 'Trimmed clip starts playback at trim_in (1.0s) after metadata loads');
+  vid.currentTime = 2.1;
+  vid.dispatchEvent({ type: 'timeupdate' });
+  assert.equal(vid.currentTime, 1, 'timeupdate past trim_out loops cleanly back to trim_in');
+  et.stopInlinePlayback();
+
+  // 3. Timed text sync_audio offset shifts cue position & clicking selects text track in audioLanes
+  const t1 = tracks.addTrack(editor.state, 'text');
+  editor.state.audio_clips[0].start = 2;
+  editor.state.audio_clips[0].source_start = 0.5; // offset = +1.5s
+  editor.state.text_lanes = [{
+    id: 'tl1', title: 'Lyrics', sync_audio: true, audio_slot: 'audio4', track: t1,
+    cues: [{ start: 1.0, end: 2.0, text: 'Synced line' }],
+  }];
+  editor.commit();
+  const cueEl = findAll(et.textTrack, (n) => n.classList?.contains('h3cet-text-cue'))[0];
+  assert.ok(cueEl && cueEl.title.includes('2.5–3.5 s'), `Timed text cue applies sync_audio offset (+1.5s -> 2.5–3.5 s), got ${cueEl?.title}`);
+  cueEl.click();
+  assert.equal(editor.audioLanes.selectedTextTrack, t1, 'Clicking text cue selects its text track in audioLanes');
+  // Clicking text cue minimized Expanded View to Text inspector; re-expand for remaining assertions
+  studio.setTimelineExpanded(true);
+
+  // 4. Audio popover exposes inline <audio controls> player & paired undoStep on in_full_video toggle
+  const audBar = findAll(et.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  assert.ok(audBar, 'Audio clip bar renders in Audio lane');
+  audBar.click();
+  const audPlayer = findAll(et._activePopover.el, (n) => n.tagName === 'AUDIO')[0];
+  assert.ok(audPlayer && audPlayer.src.includes('pulse.wav'), 'Audio popover includes inline <audio controls> preview');
+  const fullBtn = findAll(et._activePopover.el, (n) => n.tagName === 'BUTTON' && n.textContent.includes('full video'))[0];
+  const undoBeforeAudio = undoSteps;
+  fullBtn.click();
+  assert.equal(editor.state.audio_clips[0].in_full_video, false);
+  assert.ok(undoSteps >= undoBeforeAudio + 2, 'Audio popover in_full_video toggle records paired undoStep');
+  et._closeSubPopover();
+
+  // 5. Bridge ruler scrub moves playhead smoothly across inserting bridge + Ctrl+click closes composer + multi-select ctxBar + hygiene
+  delete editor.state.tracks;
+  editor.state.boxes = editor.state.boxes.slice(0, 4);
+  for (const b of editor.state.boxes) { delete b.track; delete b.start; }
+  editor.state.bridges = [{ before: 'c3', mode: 'flf2va', frames: 36, prompt: 'Bridge' }];
+  editor.commit();
+  const brGeom = et._layout.geom['bridge:c3'];
+  const brLeft = brGeom.x;
+  const brWidth = brGeom.w;
+  const midInfo = et._trackXToSeekInfo(brLeft + brWidth * 0.5 + 10);
+  assert.equal(midInfo.bridgeBefore, 'c3');
+  assert.ok(midInfo.bridgeFrac > 0.3 && midInfo.bridgeFrac < 0.7, `Bridge scrub computes fractional bridge progress, got ${midInfo.bridgeFrac}`);
+  et._bridgeScrub = { before: midInfo.bridgeBefore, frac: midInfo.bridgeFrac };
+  et.placePlayhead(midInfo.frame);
+  const phLeft = parseFloat(et.playheadCap.style.left);
+  assert.ok(phLeft > brLeft + 10 && phLeft < brLeft + brWidth + 10, `Playhead positions inside bridge card during scrub, got ${phLeft}`);
+
+  // Ctrl+click on prompt card adds to multi-selection and closes composer; multi-select ctxBar shows count
+  et.openClipComposer(0);
+  const pCard2 = findAll(et.promptGrid, (n) => n.dataset?.promptClip === 'c2')[0];
+  pCard2.dispatchEvent({ type: 'click', target: pCard2, ctrlKey: true, button: 0, preventDefault() {}, stopPropagation() {} });
+  assert.equal(et._composerEl, null, 'Ctrl+click on prompt card closes open composer instead of opening it');
+  assert.ok(et.ctxBar.textContent.includes('2 clips'), 'Multi-select ctxBar shows selected clip count');
+  assert.ok(et.ctxBar.textContent.includes('Delete (2)'), 'Multi-select ctxBar shows Delete (N)');
+
+  // setActive(false) clears stale _previewTake & _composerAdvancedPins; isCalmDeselected tracks calm state
+  et._previewTake = { boxId: 'c1', folder: 't2' };
+  et._composerAdvancedPins.set('c1', true);
+  et.setActive(false);
+  assert.equal(et._previewTake, null, 'setActive(false) clears _previewTake');
+  assert.equal(et._composerAdvancedPins.size, 0, 'setActive(false) clears _composerAdvancedPins');
+  et.setActive(true);
+  et._calmDeselected = true;
+  assert.equal(et.isCalmDeselected(), true);
+
+  // End-cap addWithJoin uses selected clip rather than always last clip, with paired undoStep
+  et._calmDeselected = false;
+  editor.select(1);
+  const undoBeforeAdd = undoSteps;
+  const origBoxCount = editor.state.boxes.length;
+  const endCapBtn = findAll(et.videoGrid, (n) => n.classList?.contains('h3cet-end-cap'))[0];
+  assert.ok(endCapBtn, 'End-cap quick-add button renders at end of Video rail');
+  endCapBtn.click();
+  const cutChoice = findAll(et._activePopover.el, (n) => n.classList?.contains('h3cet-pop-item') && n.textContent.includes('Cut'))[0];
+  assert.ok(cutChoice, 'End-cap popover exposes Cut quick-add option');
+  cutChoice.click();
+  assert.equal(editor.state.boxes.length, origBoxCount + 1);
+  assert.ok(undoSteps >= undoBeforeAdd + 2, 'End-cap quick-add records paired undoStep');
+
+  editor.destroy();
+});
+
+test('Features 1-4: pill ellipsis & clickable wire pills, live hover-enlarge + PiP pin, nested Bridges lane (all modes + live edit preview), and bidirectional drag-to-connect visual memory', () => {
+  setupStudioDom();
+  const winListeners = new Map();
+  globalThis.window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  globalThis.window.removeEventListener = (type, fn) => { winListeners.get(type)?.delete(fn); };
+  const fireWin = (type, evt = {}) => {
+    for (const fn of [...(winListeners.get(type) ?? [])]) fn(evt);
+  };
+
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  let undoSteps = 0;
+  let stopCalls = 0;
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.host.stop = () => { stopCalls += 1; return Promise.resolve(); };
+  host.stop = () => { stopCalls += 1; return Promise.resolve(); };
+  host.batchState = () => null;
+  editor.bridgeStatusOf = (before) => ({
+    status: 'done',
+    ok: true,
+    edge_stale: false,
+    video: { file: { filename: `br_${before}.mp4` } },
+    thumb: { filename: `br_${before}.png` },
+  });
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  // --- Feature 1: Pill Overflow / Ellipsis + Unified Top Memory Band + Clean Join Pills + Clickable Wire Pills ---
+  const css = document.getElementById('h3cet-style')?.textContent ?? '';
+  assert.match(css, /\.h3cet-mem-badge\s*\{[^}]*text-overflow:\s*ellipsis/i, '.h3cet-mem-badge uses ellipsis');
+  assert.match(css, /\.h3cet-mem-badge\s*\{[^}]*max-width:\s*56%/i, '.h3cet-mem-badge constrains width in clip header');
+  assert.match(css, /\.h3cet-join-pill\s*\{[^}]*text-overflow:\s*ellipsis/i, '.h3cet-join-pill uses ellipsis');
+  assert.match(css, /\.h3cet-mem-port\s*\{[^}]*top:\s*-7px/i, '.h3cet-mem-port sits on TOP edge of clip cards');
+  assert.ok(et.legendBar.textContent.includes('Memory') && !et.legendBar.textContent.includes('Below'),
+    'Legend bar shows unified Memory group without Above/Below split');
+
+  // Give entity e1 a very long name so the SVG wire pill label tests truncation & width sizing + full <title> tooltip
+  editor.state.bible.entities[0].name = 'Upper Mirror Causeway Architectural Overlook';
+  editor.commit();
+  editor.select(2); // Clip 3 has memory='cast' -> links to Clip 1 in unified topMemSvg with long entity name
+  const c1MemBadge = findAll(et.videoGrid, (n) => n.classList?.contains('h3cet-mem-badge'))[0];
+  assert.ok(c1MemBadge && !c1MemBadge.hidden && c1MemBadge.title.includes('Upper Mirror Causeway'),
+    'Clip header memBadge sets full untruncated title tooltip');
+  assert.equal(et.botMemRow.hidden, true, 'botMemRow stays hidden; Cast routes into unified topMemSvg');
+  const busPillG = findAll(et.topMemSvg, (n) => n.classList?.contains('h3cet-bus-pill') && n.style.display !== 'none')[0];
+  assert.ok(busPillG, 'Unified top Memory band renders visible Cast bus pill');
+  const pillTextNode = findAll(busPillG, (n) => n.tagName === 'TEXT')[0];
+  const pillTitleNode = findAll(busPillG, (n) => n.tagName === 'TITLE')[0];
+  const pillRectNode = findAll(busPillG, (n) => n.tagName === 'RECT')[0];
+  assert.ok(pillTextNode.textContent.endsWith('…'), `Long SVG pill label truncates cleanly with ellipsis: ${pillTextNode.textContent}`);
+  assert.ok(pillTitleNode.textContent.includes('Upper Mirror Causeway'), 'SVG pill <title> retains full untruncated label');
+  assert.ok(Number(pillRectNode.getAttribute('width')) >= 180, 'SVG pill width expands generously for long text');
+
+  // Bridged seam join pill shows crisp label ("New scene") without awkward "· bridge" truncation, plus bridge pip & tooltip
+  const joinPill3 = findAll(et.videoGrid, (n) => n.dataset?.joinFor === 'c3')[0];
+  assert.ok(joinPill3, 'Bridged seam renders join pill');
+  assert.equal(joinPill3.textContent.trim(), 'New scene', 'Join pill keeps crisp label instead of "New scene · bridge"');
+  assert.equal(joinPill3.classList.contains('has-bridge'), true, 'Bridged join pill marks .has-bridge');
+  assert.ok(joinPill3.title.includes('bridge below'), `Bridged join pill tooltip describes bridge below: ${joinPill3.title}`);
+
+  // Clicking a memory wire pill opens that clip's Composer AND its visual Remembers diagram menu!
+  busPillG.dispatchEvent({ type: 'click', target: busPillG, bubbles: true, stopPropagation() {} });
+  assert.equal(et._composerTarget?.boxId, 'c3', 'Clicking wire pill opens source clip composer');
+  assert.equal(et._activePopover?.el?.dataset?.popover, 'memory-mode', 'Clicking wire pill opens visual Remembers diagram menu');
+  assert.equal(findAll(et._activePopover.el, (n) => n.dataset?.memOption).length, 5, 'Visual Remembers menu renders all 5 modes');
+  et.closePopover();
+  et.closeComposer();
+
+  // --- Feature 2: Live Hover-Enlarge Popover + Click-to-Pin Studio PiP ---
+  const pipActions = [];
+  studio.root.addEventListener('h3c-live-pip', (e) => pipActions.push(e.detail?.action));
+
+  et.setLivePreview({ kind: 'clip', id: 'c1', url: 'data:image/jpeg;base64,AAA', mime: 'image/jpeg', label: 'Live · clip 1 · step 3 of 8', canStop: true, pipPinned: false });
+  const cardOv = findAll(et.videoGrid, (n) => n.dataset?.liveOverlay === 'c1')[0];
+  assert.ok(cardOv, 'Clip card renders live overlay');
+
+  // Hovering live overlay opens floating .h3cet-live-hover popover with full-res <img> + Pin PiP + Stop
+  cardOv.dispatchEvent({ type: 'pointerenter', bubbles: false });
+  assert.ok(et._liveHoverEl && !et._liveHoverEl.hidden, 'Hovering live card overlay opens floating Live Hover Popover');
+  const hoverImg = findAll(et._liveHoverEl, (n) => n.tagName === 'IMG')[0];
+  assert.equal(hoverImg?.getAttribute('src'), 'data:image/jpeg;base64,AAA');
+  // Next live step updates hover popover <img> in place (zero DOM recreation)
+  et.setLivePreview({ kind: 'clip', id: 'c1', url: 'data:image/jpeg;base64,BBB', mime: 'image/jpeg', label: 'Live · clip 1 · step 4 of 8', canStop: true, pipPinned: false });
+  assert.equal(findAll(et._liveHoverEl, (n) => n.tagName === 'IMG')[0], hoverImg, 'Hover popover reuses <img> across steps');
+  assert.equal(hoverImg.getAttribute('src'), 'data:image/jpeg;base64,BBB');
+
+  // Clicking Stop inside hover popover calls host.stop() and does NOT pin PiP
+  const stopBeforeHover = stopCalls;
+  findAll(et._liveHoverEl, (n) => n.dataset?.action === 'stop-render')[0].click();
+  assert.equal(stopCalls, stopBeforeHover + 1, 'Hover popover Stop triggers h3c-stop-render -> host.stop()');
+  assert.equal(pipActions.length, 0);
+
+  // Clicking live overlay dispatches h3c-live-pip { action: 'pin' } and hides hover popover
+  cardOv.click();
+  assert.equal(pipActions.at(-1), 'pin', 'Clicking live card overlay dispatches h3c-live-pip pin');
+  assert.equal(et._liveHoverEl.hidden, true, 'Hover popover hides on pin');
+
+  // When pipPinned: true, liveBanner reflects pinned state and suppresses hover popover
+  et.setLivePreview({ kind: 'clip', id: 'c1', url: 'data:image/jpeg;base64,CCC', mime: 'image/jpeg', label: 'Live · clip 1 · step 5 of 8', canStop: true, pipPinned: true });
+  assert.equal(et._liveBannerPip.textContent, 'PiP pinned');
+  assert.equal(et._liveBannerPip.getAttribute('aria-pressed'), 'true');
+  et.liveBanner.dispatchEvent({ type: 'pointerenter', bubbles: false });
+  assert.equal(et._liveHoverEl.hidden, true, 'Hover popover stays suppressed while Studio PiP is already pinned');
+  et._liveBannerPip.click();
+  assert.equal(pipActions.at(-1), 'toggle', 'Live banner PiP button dispatches toggle');
+  et.setLivePreview(null);
+
+  // --- Feature 3: Dedicated Nested Bridges Sub-Lane (insert/flf2va, zero-time edit + live preview, bypassed, empty auto-hide) ---
+  editor.state.boxes[1].cut = true;
+  editor.state.boxes[2].cut = true;
+  editor.state.boxes[3].cut = true;
+  editor.state.bridges = [
+    { before: 'c2', mode: 'flf2va', frames: 36, camera: { movement: 'Dolly' }, prompt: 'FLF bridge' },
+    { before: 'c3', mode: 'edit', frames: 29, left: 14, right: 15, prompt: 'Zero-time edit cut' },
+    { before: 'c4', mode: 'insert', frames: 36, bypass: true, prompt: 'Bypassed bridge' },
+  ];
+  editor.commit();
+
+  assert.equal(et.bridgesRow.hidden, false);
+  assert.ok(et.bridgesRailSub.textContent.includes('2 · 1 off'), `Bridges rail shows active/off counts, got ${et.bridgesRailSub.textContent}`);
+  assert.equal(findAll(et.videoGrid, (n) => n.dataset?.bridgeSpacer).length, 1, 'Only active inserting bridge renders Video spacer');
+  assert.equal(findAll(et.bridgesGrid, (n) => n.classList?.contains('h3cet-bridge-card')).length, 3,
+    'Nested Bridges lane renders ALL 3 bridges (flf2va, edit, bypassed)');
+
+  const editCard = findAll(et.bridgesGrid, (n) => n.dataset?.bridgeBefore === 'c3')[0];
+  assert.ok(editCard.classList.contains('is-edit'), 'Zero-time edit bridge card has .is-edit class');
+  assert.ok(editCard.textContent.includes('←14f | 15f→'), 'Zero-time edit bridge card shows left/right frame brackets');
+  const bypassedCard = findAll(et.bridgesGrid, (n) => n.dataset?.bridgeBefore === 'c4')[0];
+  assert.ok(bypassedCard.classList.contains('is-bypassed') && bypassedCard.textContent.includes('Bypassed'),
+    'Bypassed bridge card renders dashed dimmed state with Bypassed badge');
+
+  // Live denoising preview AND inline playback work directly on zero-time edit bridge card!
+  et.setLivePreview({ kind: 'bridge', id: 'c3', url: 'data:image/jpeg;base64,EDIT1', mime: 'image/jpeg', label: 'Bridge before clip 3 · 4/20', canStop: true });
+  const editOv = findAll(editCard, (n) => n.dataset?.liveOverlay === 'bridge:c3')[0];
+  assert.ok(editOv, 'Zero-time edit bridge card in nested Bridges lane receives live denoising preview overlay');
+  et.setLivePreview(null);
+  editCard.dispatchEvent({ type: 'keydown', key: ' ', target: editCard, preventDefault() {}, stopPropagation() {} });
+  assert.ok(et._inlineVideoEl?.src?.includes('br_c3.mp4'), 'Spacebar plays zero-time edit bridge inline inside nested Bridges lane');
+  et.stopInlinePlayback();
+
+  // Clicking Video-lane bridge spacer opens Bridge Composer for that bridge
+  findAll(et.videoGrid, (n) => n.dataset?.bridgeSpacerFor === 'c2')[0].click();
+  assert.equal(et._composerTarget?.kind, 'bridge');
+  assert.equal(et._composerTarget?.before, 'c2');
+  et.closeComposer();
+
+  // Removing all bridges auto-hides the nested Bridges lane
+  editor.state.bridges = [];
+  editor.commit();
+  assert.equal(et.bridgesRow.hidden, true, 'Nested Bridges lane auto-hides cleanly when 0 bridges exist');
+
+  // --- Feature 4: Excalidraw Bidirectional Drag-to-Connect Visual Memory ---
+  const c1Card = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c1')[0];
+  const c4Card = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c4')[0];
+  c1Card.getBoundingClientRect = () => ({ left: 80, top: 100, right: 240, bottom: 220, width: 160, height: 120 });
+  c4Card.getBoundingClientRect = () => ({ left: 620, top: 100, right: 780, bottom: 220, width: 160, height: 120 });
+
+  const port4 = findAll(c4Card, (n) => n.dataset?.memPort === 'c4')[0];
+  assert.ok(port4, 'Clip card renders .h3cet-mem-port drag connector');
+
+  // Drag BACKWARD from Clip 4 top port -> Clip 1 card (resolves earlierIdx=0, laterIdx=3, arches upward above clips!)
+  port4.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 700, clientY: 100, target: port4, preventDefault() {}, stopPropagation() {} });
+  assert.equal(et.root.classList.contains('is-mem-dragging'), true, 'Dragging port enters live wire-drag mode');
+  fireWin('pointermove', { clientX: 160, clientY: 160, target: c1Card });
+  const dragPill = findAll(et.root, (n) => n.classList?.contains('h3cet-mem-drag-pill'))[0];
+  assert.equal(dragPill?.textContent, 'Clip 4 ← remembers ← Clip 1', 'Drag pill resolves direction automatically');
+  assert.ok(parseFloat(dragPill.style.top) < 100, `Live drag wire pill arches upward above clip top (100), got ${dragPill.style.top}`);
+  assert.equal(c1Card.classList.contains('is-mem-drop-target'), true, 'Hovered target clip highlights');
+
+  // Escape aborts drag cleanly with zero mutation
+  fireWin('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(et.root.classList.contains('is-mem-dragging'), false, 'Escape aborts wire-drag cleanly');
+  assert.equal(et._memConnectPop, null);
+
+  // Drag FORWARD from Clip 1 port -> Clip 4 card (also resolves earlierIdx=0, laterIdx=3!) and confirm Pinned moment
+  const port1 = findAll(c1Card, (n) => n.dataset?.memPort === 'c1')[0];
+  port1.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 160, clientY: 220, target: port1, preventDefault() {}, stopPropagation() {} });
+  fireWin('pointermove', { clientX: 700, clientY: 160, target: c4Card });
+  fireWin('pointerup', { clientX: 700, clientY: 160, target: c4Card });
+  assert.ok(et._memConnectPop?.element, 'Dropping on valid clip opens Visual Memory Connect Popover');
+  assert.equal(et._memConnectPop.element.dataset.earlierIdx, '0');
+  assert.equal(et._memConnectPop.element.dataset.laterIdx, '3');
+
+  // Select Pinned moment -> Middle preset -> Link memory
+  const selModeRow = findAll(et._memConnectPop.element, (n) => n.dataset?.memoryMode === 'selected')[0];
+  assert.ok(selModeRow, 'Connect popover renders Pinned moment diagram row');
+  selModeRow.click();
+  const midPreset = findAll(et._memConnectPop.element, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Middle'))[0];
+  midPreset?.click();
+  const applyBtn = findAll(et._memConnectPop.element, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Link memory'))[0];
+  assert.ok(applyBtn, 'Pinned moment shows Link memory confirm button');
+  const undoBeforeLink = undoSteps;
+  applyBtn.click();
+  assert.equal(editor.state.boxes[3].memory, 'selected');
+  assert.ok(editor.state.boxes[3].memories.some((m) => m.box === 'c1' && m.frame === 36),
+    `applyMemoryConnection saved Middle frame pin on c4: ${JSON.stringify(editor.state.boxes[3].memories)}`);
+  assert.ok(undoSteps >= undoBeforeLink + 2, 'Memory wire link records paired undoStep');
+  assert.equal(et._memConnectPop, null, 'Connect popover closes after apply');
+
+  delete c1Card.getBoundingClientRect;
+  delete c4Card.getBoundingClientRect;
+  editor.destroy();
+});

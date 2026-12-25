@@ -1,5 +1,5 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=fcff206d77b5';
-import {ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName} from './h3c_shell_chrome.mjs?v=1a7c925420b5';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=1fc051d9b2d6';
+import {ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName} from './h3c_shell_chrome.mjs?v=4ae6eea0e86f';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -7,18 +7,18 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
 import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=e26a98aed2e0';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=f0f39b69540f';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=125a5ad4cf64';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=125a5ad4cf64';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=54451c125ae3';
-import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=fc9ff8c8e42a';
-import {historyShortcut} from './h3c_history.mjs?v=ed83a634a9e8';
+import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=5a00c952aa0d';
+import {historyShortcut} from './h3c_history.mjs?v=b2917ba3f0c2';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ebbfdf9df9c3';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=cf5e11073293';
+import {StageTransport} from './h3c_transport.mjs?v=439d239bfd15';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f148166f3ebb';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a58e89c40905';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -474,7 +474,7 @@ const CSS = `
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-activity { min-height:0; max-height:20dvh; overflow:auto; padding:4px 12px; gap:4px; font-size:12px; }
  .h3cx-activity.h3cx-empty { display:none; }
- .h3cx-main { display:flex; overflow:hidden; }
+ .h3cx-main { display:flex; overflow:hidden; overflow:clip; }
  .h3cx-main > .h3cx-center, .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { display:none; }
  .h3cx-studio[data-mobile-page="viewer"] .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-center { display:flex; width:100%; }
  .h3cx-studio[data-mobile-page="references"] .h3cx-library { display:block; }
@@ -558,6 +558,30 @@ const CSS = `
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
+@media (max-width:1100px) and (max-height:500px) {
+ .h3cx-bar { min-height:44px; padding:4px 10px; }
+ .h3cx-mobile-nav { padding:4px 4px calc(4px + env(safe-area-inset-bottom)); }
+ .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { padding:4px 8px; }
+ .h3cx-track .h3ct-track { height:56px; }
+ .h3cx-studio .h3cx-track-toolbar { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; }
+ .h3cx-studio .h3cx-track-toolbar > * { flex-shrink:0; }
+ .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { min-height:170px; }
+}
+.h3cx-studio.h3cx-timeline-expanded .h3cx-main,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-split-h,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-bar .h3cx-library-toggle,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-bar .h3cx-inspector-toggle,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-library-toggle,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-inspector-toggle,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-story-quick { display:none; }
+.h3cx-studio.h3cx-timeline-expanded > .h3cx-track { flex:1 1 auto; min-height:0; max-height:none; width:100%; border-top:0; display:flex; flex-direction:column; overflow:hidden; padding:6px 10px 0; }
+.h3cx-studio.h3cx-timeline-expanded > .h3cx-track > :not(.h3cet-root) { flex-shrink:0; }
+.h3cx-expanded-nav { display:none; align-items:center; gap:2px; padding:2px; border-radius:6px; background:#12151c; border:1px solid #2c313c; }
+.h3cx-studio.h3cx-timeline-expanded .h3cx-expanded-nav { display:inline-flex; }
+.h3cx-studio .h3cx-expanded-nav .h3ct-button { min-height:24px; padding:2px 8px !important; border:0; background:transparent; color:var(--h3b-muted); font-size:12px; }
+.h3cx-studio .h3cx-expanded-nav .h3ct-button:hover:not(:disabled) { color:#eef3fb; background:#ffffff10; }
+@media ${MOBILE_QUERY} { .h3cx-expand-track, .h3cx-expanded-nav { display:none !important; } }
 `;
 
 function ensureStyle() {
@@ -685,6 +709,31 @@ export class Studio {
       // CSS can hide a field and blur it before the breakpoint's change event arrives.
       if (this.focusedField === event.target && event.target.getClientRects().length) this.focusedField = null;
     });
+    root.addEventListener('h3c-minimize-expanded', (event) => {
+      const detail = event.detail ?? {};
+      this.setTimelineExpanded(false);
+      if (detail.stillBoxId && this.host?.editor?.openStillTarget) {
+        this.host.editor.openStillTarget(detail.stillBoxId, { kind: detail.stillKind || 'first' });
+      } else if (detail.tab && this.host?.editor) {
+        this.host.editor.setTab?.(detail.tab);
+      }
+      if (detail.page) {
+        if (['patch', 'audio', 'text', 'overlap'].includes(detail.page)) {
+          this.focusPage = null;
+          this.setInspectorVisible(true);
+          this.refresh();
+        } else {
+          this.setPage(detail.page);
+        }
+      }
+      if (detail.focus) this.openFocus(detail.focus);
+      if (detail.view === 'bridge') {
+        this.bridgeBox = detail.before ?? detail.box ?? this.host?.editor?.box?.()?.id ?? null;
+        this.setView('bridge', {autoplay: detail.autoplay !== false});
+      } else if (detail.view === 'take') {
+        this.setView('take', {autoplay: Boolean(detail.autoplay)});
+      }
+    });
     root.addEventListener('h3c-stop-render', (event) => {
       event.preventDefault();
       this._stopActiveRender();
@@ -701,15 +750,15 @@ export class Studio {
     root.addEventListener('h3c-story-action', (event) => this._handleClipStoryAction(event.detail));
     root.addEventListener('h3c-play-bridge', (event) => {
       this.bridgeBox = event.detail?.box ?? null;
-      this.setView('bridge');
+      this.setView('bridge', {autoplay: event.detail?.autoplay !== false});
     });
     root.addEventListener('h3c-play-take', (event) => {
       this.chosen = event.detail ?? null;
-      this.setView('chosen');
+      this.setView('chosen', {autoplay: event.detail?.autoplay !== false});
     });
     root.addEventListener('h3c-play-candidate', (event) => {
       this.candidate = event.detail ?? null;
-      this.setView('candidate');
+      this.setView('candidate', {autoplay: event.detail?.autoplay !== false});
     });
     root.addEventListener('h3c-play-region', (event) => this.playRegion(event.detail));
     root.addEventListener('h3c-seek', (event) => this.seekTimeline(event.detail?.frame));
@@ -853,7 +902,7 @@ export class Studio {
       const id = this.host?.editor?.box?.()?.id ?? null;
       if (!id) return;
       this.bridgeBox = id;
-      this.setView('bridge');
+      this.setView('bridge', {autoplay: true});
     }, 'h3cx-bridge-view');
     this.bridgeViewButton.hidden = true;
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
@@ -1066,7 +1115,7 @@ export class Studio {
       section(null, this.projectStill),
       section('Graph settings', notes, back));
     this.focus.append(focusHead, this.focusBody);
-    const center = el('section', 'h3cx-center');
+    const center = this.center = el('section', 'h3cx-center');
     center.append(nav, player, this.focus);
     const main = el('div', 'h3cx-main');
     main.append(this.library, center, this.inspector);
@@ -1116,14 +1165,30 @@ export class Studio {
     this.sizeMatchBanner.setAttribute('role', 'status');
     this.sizeMatchBanner.hidden = true;
     this.storyQuickButton = decorateIcon(
-      button('', '', () => this.openFocus('story')),
+      button('', '', () => this.openFocus('story'), 'h3cx-story-quick'),
       'wand', 'Open AI Story',
     );
+    const expandedNav = this.expandedNav = el('span', 'h3cx-expanded-nav');
+    expandedNav.setAttribute('aria-label', 'Workspace pages');
+    const viewerNavBtn = button('Viewer', 'Open Viewer', () => this.backToViewer());
+    decorateIcon(viewerNavBtn, 'viewer', 'Viewer', {text: true});
+    viewerNavBtn.dataset.expandedNav = 'viewer';
+    expandedNav.append(viewerNavBtn);
+    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References']]) {
+      const navBtn = button(label, `Open ${label}`, () => this.openFocus(page));
+      decorateIcon(navBtn, iconName, label, {text: true});
+      navBtn.dataset.expandedNav = page;
+      expandedNav.append(navBtn);
+    }
     const toolbarActions = el('span', 'h3cx-slot');
     toolbarActions.append(this.storyQuickButton, this.actionsSlot);
     this.mobileEditClipBtn = button('Edit clip', 'Open the Clip inspector for the selected clip',
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.mobileEditClipBtn, zoom);
+    this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage ? true : !this.layout.expanded), 'h3cx-expand-track');
+    decorateIcon(this.expandTrackBtn, 'maximize', 'Expand timeline');
+    this.expandTrackBtn.dataset.icon = 'maximize';
+    this.expandTrackBtn.setAttribute('aria-pressed', 'false');
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), expandedNav, toolbarActions, this.mobileEditClipBtn, zoom, this.expandTrackBtn);
     this.track.append(this.sizeMatchBanner, toolbar, this.transport.root);
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
@@ -1131,11 +1196,27 @@ export class Studio {
     root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav, this.livePip);
     this.applyLayout();
     // Ctrl + scroll over the lane zooms about the pointer; plain scroll still pans.
+    // Coalesce burst wheel events per animation frame to prevent layout thrashing on fast trackpad/wheel zooms.
     this.track.addEventListener('wheel', (event) => {
-      const lane = this.host?.editor.laneEl;
+      const lane = this.host?.editor.activeLaneEl?.() ?? this.host?.editor.laneEl;
       if (!event.ctrlKey || !lane?.contains(event.target)) return;
       event.preventDefault();
-      this.zoomBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX);
+      const step = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+      if (this.isTimelineExpanded() && typeof requestAnimationFrame === 'function') {
+        this._wheelZoomFactor = (this._wheelZoomFactor ?? 1) * step;
+        this._wheelZoomX = event.clientX;
+        if (!this._wheelZoomRaf) {
+          this._wheelZoomRaf = requestAnimationFrame(() => {
+            this._wheelZoomRaf = 0;
+            const factor = this._wheelZoomFactor ?? 1;
+            const anchorX = this._wheelZoomX;
+            this._wheelZoomFactor = 1;
+            if (Math.abs(factor - 1) > 1e-6) this.zoomBy(factor, anchorX, {deferSave: true});
+          });
+        }
+        return;
+      }
+      this.zoomBy(step, event.clientX, {deferSave: true});
     }, {passive: false});
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
@@ -1150,12 +1231,47 @@ export class Studio {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') ?? {}; } catch { saved = {}; }
     const number = (value, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : null;
-    return {lib: number(saved.lib, 0, 4000), insp: number(saved.insp, 0, 4000), track: number(saved.track, TRACK_MIN, 4000),
-      zoom: number(saved.zoom, 1, ZOOM_MAX) ?? 1};
+    return {
+      lib: number(saved.lib, 0, 4000),
+      insp: number(saved.insp, 0, 4000),
+      track: number(saved.track, TRACK_MIN, 4000),
+      zoom: number(saved.zoom, 1, ZOOM_MAX) ?? 1,
+      expandedZoom: number(saved.expandedZoom, 1, ZOOM_MAX),
+      expanded: Boolean(saved.expanded),
+    };
   }
 
   saveLayout() {
+    clearTimeout(this._saveLayoutTimer);
+    this._saveLayoutTimer = null;
     try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.layout)); } catch { /* storage may be unavailable */ }
+  }
+
+  _scheduleSaveLayout() {
+    clearTimeout(this._saveLayoutTimer);
+    this._saveLayoutTimer = setTimeout(() => this.saveLayout(), 200);
+    this._saveLayoutTimer?.unref?.();
+  }
+
+  isTimelineExpanded() {
+    return Boolean(this.root?.classList?.contains('h3cx-timeline-expanded'));
+  }
+
+  currentZoom() {
+    if (this.isTimelineExpanded()) {
+      if (this.layout.expandedZoom != null) return this.layout.expandedZoom;
+      const auto = this.host?.editor?.expandedTimeline?.computeDefaultZoom?.();
+      return Number.isFinite(auto) && auto >= 1 ? Math.min(ZOOM_MAX, auto) : 1;
+    }
+    return this.layout.zoom;
+  }
+
+  syncZoomControls(zoom = this.currentZoom()) {
+    const z = Number.isFinite(zoom) && zoom >= 1 ? zoom : 1;
+    setText(this.zoomText, `${Math.round(z * 100)}%`);
+    this.zoomOut.disabled = z <= 1.001;
+    this.zoomFit.disabled = Math.abs(z - 1) <= 0.001;
+    this.zoomIn.disabled = z >= ZOOM_MAX - 0.001;
   }
 
   // The smallest and largest size of a pane right now; the minimums are the sizes it had before it could be resized.
@@ -1171,15 +1287,110 @@ export class Studio {
       if (this.layout[name] == null) style.removeProperty(prop);
       else style.setProperty(prop, `${this.layout[name]}px`);
     }
-    this.zoomText.textContent = `${Math.round(this.layout.zoom * 100)}%`;
-    this.zoomOut.disabled = this.layout.zoom <= 1;
-    this.zoomFit.disabled = this.layout.zoom === 1;
-    this.zoomIn.disabled = this.layout.zoom >= ZOOM_MAX;
+    this.applyTimelineExpanded();
+    this.syncZoomControls();
     this.applyLaneView();
   }
 
+  setTimelineExpanded(on) {
+    const next = Boolean(on);
+    const leavingFocus = next && Boolean(this.focusPage);
+    if (this.layout.expanded === next && !leavingFocus) return;
+    this.layout.expanded = next;
+    if (leavingFocus) this.backToViewer({keepExpanded: true});
+    else this.applyTimelineExpanded();
+    this.syncZoomControls();
+    this.applyLaneView();
+    this.saveLayout();
+    if (this.host?.editor) {
+      this.trackWidth = this.track.clientWidth;
+      if (!this.isTimelineExpanded()) {
+        this.host.editor.flushHiddenViews?.();
+        if (this._playerDirty || this._inspectorDirty) {
+          this._playerDirty = false;
+          this._inspectorDirty = false;
+          this.refresh();
+        }
+      }
+    }
+  }
+
+  applyTimelineExpanded({forceCompact = false} = {}) {
+    if (!this.track || !this.center || !this.root) return;
+    if (this._inApplyExpanded) return;
+    this._inApplyExpanded = true;
+    try {
+      const wasEffective = this.root.classList.contains('h3cx-timeline-expanded');
+      const effective = !forceCompact && Boolean(this.layout?.expanded && !this.focusPage && !this.mobileMedia?.matches);
+      if (!effective && this._wheelZoomRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this._wheelZoomRaf);
+        this._wheelZoomRaf = 0;
+        this._wheelZoomFactor = 1;
+      }
+      if (effective && !wasEffective) {
+        this._stopReverseShuttle?.();
+        this._clearRegionPlayback?.();
+        const active = this.activePlayer?.();
+        const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+        if (media && !media.paused) media.pause?.();
+        this.shuttleSpeed = 0;
+      }
+      this.root.classList.toggle('h3cx-timeline-expanded', effective);
+      if (this.track.parentNode !== this.root) {
+        this.root.insertBefore(this.track, this.mobileNav?.parentNode === this.root ? this.mobileNav : null);
+      }
+      if (this.expandTrackBtn) {
+        const iconName = effective ? 'minimize' : 'maximize';
+        const label = effective ? 'Minimize timeline' : 'Expand timeline';
+        if (this.expandTrackBtn.dataset.icon !== iconName) {
+          this.expandTrackBtn.dataset.icon = iconName;
+          decorateIcon(this.expandTrackBtn, iconName, label);
+        }
+        this.expandTrackBtn.setAttribute('aria-pressed', String(effective));
+      }
+      const editor = this.host?.editor;
+      if (editor) {
+        const regions = editor.regions?.();
+        if (regions?.lane) regions.lane.hidden = effective;
+        if (regions?.laneFooter) regions.laneFooter.hidden = effective;
+        if (regions?.hint) regions.hint.hidden = effective && !regions.hint.classList?.contains?.('problem');
+        if (effective) {
+          if (!wasEffective || !editor.expandedTimeline?.active) {
+            // Unhide expanded root BEFORE computing default zoom so viewportEl.clientWidth is live (not 0).
+            editor.expandedTimeline?.setActive?.(true, {render: false});
+            const targetZoom = this.currentZoom();
+            editor.zoom = targetZoom;
+            editor.expandedTimeline?.setZoom?.(targetZoom, {render: false});
+            editor.expandedTimeline?.render?.();
+            this.syncZoomControls(targetZoom);
+          }
+          this._syncExpandedLivePreview?.(this.host?.watch?.() ?? null);
+        } else {
+          editor.expandedTimeline?.setLivePreview?.(null);
+          editor.expandedTimeline?.setActive?.(false);
+          if (wasEffective) {
+            this.syncZoomControls(this.layout.zoom);
+            editor.laneEl?.style?.setProperty?.('--h3ct-zoom', String(this.layout.zoom));
+            editor.setLaneView({zoom: this.layout.zoom});
+            editor.flushHiddenViews?.();
+            if (!forceCompact && (this._playerDirty || this._inspectorDirty)) {
+              this._playerDirty = false;
+              this._inspectorDirty = false;
+              this.refresh();
+            }
+          }
+        }
+      }
+      if (!forceCompact) this._syncLivePip?.(this.host?.watch?.() ?? null);
+    } finally {
+      this._inApplyExpanded = false;
+    }
+  }
+
   applyLaneView() {
-    this.host?.editor.setLaneView({zoom: this.layout.zoom});
+    const zoom = this.currentZoom();
+    this.syncZoomControls(zoom);
+    this.host?.editor.setLaneView({zoom});
   }
 
   splitter(name, axis, label) {
@@ -1235,25 +1446,41 @@ export class Studio {
     return node;
   }
 
-  setZoom(zoom, anchorX) {
-    const lane = this.host?.editor.laneEl;
-    const next = Math.min(ZOOM_MAX, Math.max(1, zoom));
-    if (next === this.layout.zoom) return;
-    // Keep the moment under the pointer (or the middle of the view) where it is while the lane grows or shrinks.
+  setZoom(zoom, anchorX, {deferSave = false} = {}) {
+    if (this._wheelZoomRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._wheelZoomRaf);
+      this._wheelZoomRaf = 0;
+      this._wheelZoomFactor = 1;
+    }
+    const expanded = this.isTimelineExpanded();
+    const current = this.currentZoom();
+    const editor = this.host?.editor;
+    const et = expanded ? editor?.expandedTimeline : null;
+    const lane = editor?.activeLaneEl?.() ?? editor?.laneEl;
+    const next = Math.min(ZOOM_MAX, Math.max(1, Number(zoom) || 1));
+    if (Math.abs(next - current) < 1e-6 && (!expanded || this.layout.expandedZoom != null)) return;
+    // Keep the moment under the pointer (or the middle of the view) locked in place without post-write scrollWidth reflow.
+    let anchor = null;
     let fraction = 0, offset = 0;
-    if (lane) {
+    if (et?.getAnchorPoint) {
+      anchor = et.getAnchorPoint(anchorX);
+    } else if (lane) {
       const rect = lane.getBoundingClientRect();
       offset = anchorX == null ? rect.width / 2 : anchorX - rect.left;
       fraction = (lane.scrollLeft + offset) / (lane.scrollWidth || 1);
     }
-    this.layout.zoom = next;
-    this.applyLayout();
-    if (lane) lane.scrollLeft = fraction * lane.scrollWidth - offset;
-    this.saveLayout();
+    if (expanded) this.layout.expandedZoom = next;
+    else this.layout.zoom = next;
+    this.syncZoomControls(next);
+    editor?.setLaneView({zoom: next});
+    if (et?.applyAnchorPoint && anchor) et.applyAnchorPoint(anchor);
+    else if (lane) lane.scrollLeft = Math.max(0, fraction * lane.scrollWidth - offset);
+    if (deferSave) this._scheduleSaveLayout();
+    else this.saveLayout();
   }
 
-  zoomBy(factor, anchorX) {
-    this.setZoom(this.layout.zoom * factor, anchorX);
+  zoomBy(factor, anchorX, options = {}) {
+    this.setZoom(this.currentZoom() * factor, anchorX, options);
   }
 
   openNewProject(options = {}) {
@@ -1886,13 +2113,14 @@ export class Studio {
     if (this.projectActions.parentNode !== actionParent) actionParent.append(this.projectActions);
     for (const [page, control] of Object.entries(this.mobileButtons))
       control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
-    this.root.style.setProperty('--h3cx-track-width', `${Math.max(480, (this.host?.editor.state.boxes.length ?? 0) * 96)}px`);
+    this.root.style.setProperty('--h3cx-track-width', `${Math.max(480, (this.host?.editor.state.boxes.length ?? 0) * 124)}px`);
     const editor = this.host?.editor;
     if (editor) {
       editor.touchPan = mobile;
       editor.renderHint();
     }
     this.resizeViewport();
+    this.applyTimelineExpanded();
   }
 
   resizeViewport() {
@@ -1911,6 +2139,8 @@ export class Studio {
     if (page === 'project') this.refreshProjectActions();
     if (page === 'story') this.refreshNativeStory();
     this.focusPage = page;
+    // Flush deferred hidden views (RefMods/Pictures/Cast/Inspector) BEFORE focus page inspects or refreshes them.
+    if (this.isTimelineExpanded()) this.applyTimelineExpanded();
     this.libraryPage = page === 'project' ? 'references' : page;
     this.page = page;
     this.focusTitle.textContent = page === 'assets' ? 'References' : page === 'project' ? 'Project settings'
@@ -1924,10 +2154,14 @@ export class Studio {
     this.renderNavigation();
   }
 
-  backToViewer() {
+  backToViewer({keepExpanded = false} = {}) {
     this.focusPage = null;
     this.page = 'box';
     this.libraryPage = 'references';
+    if (!keepExpanded && this.layout?.expanded) {
+      this.layout.expanded = false;
+      this.saveLayout();
+    }
     if (this.mobileMedia.matches) this.setMobilePage('viewer');
     this.renderNavigation();
   }
@@ -1937,6 +2171,16 @@ export class Studio {
     this.inspectorTarget = target;
     if (this.host?.editor) {
       this.host.editor.inspectedPatchId = target.kind === 'patch' ? target.patchId : null;
+    }
+    // Right Inspector is hidden beneath full-screen Expanded View; defer passive selections (so dropping onto
+    // Expanded audio/text lanes stays in Expanded), and exit Expanded only for patch creation or explicit reveal.
+    if (this.isTimelineExpanded?.()) {
+      if (target.kind === 'patch' || target.reveal === true) {
+        this.setTimelineExpanded(false);
+      } else {
+        this._inspectorDirty = true;
+        return;
+      }
     }
     // On mobile Timeline page, tapping a clip selects it on the timeline without ejecting to the Clip tab.
     if (this.mobileMedia?.matches && this.mobilePage === 'timeline' && target.kind === 'clip') {
@@ -2104,13 +2348,17 @@ export class Studio {
     if (editor?.focusClipPrompt()) editor.insert(text);
   }
 
-  setView(view) {
+  setView(view, {autoplay = false} = {}) {
     if (view !== 'full') {
       this.pendingFullPlay = false;
       this.pendingRegion = null;
     }
+    if (autoplay) {
+      this.resumeAt = {time: 0, playing: true};
+    }
     this.view = view;
-    if (this.mobileMedia.matches) this.backToViewer();
+    if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
+    else if (this.focusPage || this.mobileMedia?.matches) this.backToViewer();
     this.refresh();
   }
 
@@ -2214,8 +2462,16 @@ export class Studio {
       : exportState?.can_build ? 'Click Export master / Export video to build a downloadable MP4 file.'
       : 'No assembled full video is available yet.';
     this.downloadVideo.dataset.file = full ? host.editor.fullDownloadLink.download : '';
-    this.refreshPlayer(watch);
-    this._syncLivePip?.(watch);
+    if (this.isTimelineExpanded?.()) {
+      this._playerDirty = true;
+      this._syncExpandedLivePreview?.(watch);
+      this._syncLivePip?.(watch);
+      this.syncTransport?.();
+    } else {
+      this._playerDirty = false;
+      this.refreshPlayer(watch);
+      this._syncLivePip?.(watch);
+    }
   }
 
   _stopActiveRender() {
@@ -2330,6 +2586,7 @@ export class Studio {
     }
     const watch = this.host?.watch?.() ?? null;
     this._syncLivePip(watch);
+    if (this.isTimelineExpanded?.()) this._syncExpandedLivePreview(watch);
     if (this.livePipButton) {
       const batchActive = isBatchActive(this.host?.batchState?.() ?? null);
       const directRunning = Boolean(watch?.running && !watch?.turn);
@@ -2476,6 +2733,7 @@ export class Studio {
   _isViewerShowingSameLive(live) {
     if (!live || !live.hasPreview) return false;
     const viewerVisible = !this.root?.hidden
+      && !this.isTimelineExpanded?.()
       && !this.focusPage
       && (!this.mobileMedia?.matches || this.mobilePage === 'viewer');
     if (!viewerVisible) return false;
@@ -2493,6 +2751,7 @@ export class Studio {
   _jumpLivePipToViewer() {
     const target = this._resolveActiveLive(this.host?.watch?.() ?? null) ?? this._livePipLastTarget;
     const editor = this.host?.editor;
+    if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
     if (this.focusPage) this.backToViewer();
     else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.setMobilePage('viewer');
     if (target && editor) {
@@ -2610,6 +2869,33 @@ export class Studio {
     }
   }
 
+  _syncExpandedLivePreview(watch) {
+    const editor = this.host?.editor;
+    const et = editor?.expandedTimeline;
+    if (!et?.setLivePreview) return;
+    if (!this.isTimelineExpanded?.()) {
+      et.setLivePreview(null);
+      return;
+    }
+    const live = this._resolveActiveLive(watch);
+    if (!live) {
+      et.setLivePreview(null);
+      return;
+    }
+    et.setLivePreview({
+      kind: live.kind,
+      id: live.id,
+      layerId: live.layerId,
+      url: live.url,
+      mime: live.mime,
+      label: live.label,
+      step: live.step,
+      total: live.total,
+      canStop: live.canStop,
+      pipPinned: Boolean(this._livePipPinned),
+    });
+  }
+
   // Borrowing
 
   place(node, parent, borrowed = this.borrowed) {
@@ -2671,6 +2957,7 @@ export class Studio {
     if (regions.stillBatch) this.place(regions.stillBatch, this.actionsSlot);
     if(regions.stillInstructions)this.place(regions.stillInstructions,this.projectStill);
     this.place(regions.lane, this.track);
+    if (regions.expandedLane) this.place(regions.expandedLane, this.track);
     this.place(regions.laneFooter, this.track);
     this.place(regions.hint, this.track);
     this.place(regions.audioSettings, this.pages.audio);
@@ -2682,20 +2969,39 @@ export class Studio {
     regions.chainSettings.open = true;
     this.setLibrary('references');
     this.trackWidth = this.track.clientWidth;
+    this.applyTimelineExpanded();
     this.applyLaneView();
+    if (this.host.editor.expandedTimeline) {
+      this.host.editor.expandedTimeline.onAutoZoomCheck = () => {
+        if (!this.isTimelineExpanded() || this.layout.expandedZoom != null || !this.host?.editor) return;
+        const auto = this.currentZoom();
+        if (Math.abs(auto - this.host.editor.zoom) > 1e-4) {
+          this.syncZoomControls(auto);
+          this.host.editor.setLaneView({zoom: auto});
+        }
+      };
+    }
     this.host.editor.onPlayheadChange = () => this.syncTransport?.();
-    this.host.editor.renderTrack();
+    if (!this.isTimelineExpanded()) this.host.editor.renderTrack();
     if (this.host.editor.playheadFrame == null && this.host.editor.state?.boxes?.length > 0) {
       this.host.editor.setPlayhead(0);
     }
-    this.host.editor.renderPanelInfo?.();
+    if (!this.isTimelineExpanded()) this.host.editor.renderPanelInfo?.();
   }
 
   giveBack() {
+    if (this._saveLayoutTimer) this.saveLayout();
+    if (this._wheelZoomRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._wheelZoomRaf);
+      this._wheelZoomRaf = 0;
+      this._wheelZoomFactor = 1;
+    }
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this._resetLivePip?.();
+    this.applyTimelineExpanded({forceCompact: true});
     if (this.host?.editor) {
+      if (this.host.editor.expandedTimeline) this.host.editor.expandedTimeline.onAutoZoomCheck = null;
       this.host.editor.onPlayheadChange = null;
       this.host.editor.setPlayhead?.(null);
     }
@@ -2723,6 +3029,14 @@ export class Studio {
     const width = this.track.clientWidth;
     if (!this.host || !width || width === this.trackWidth) return;
     this.trackWidth = width;
+    if (this.isTimelineExpanded()) {
+      if (this.layout.expandedZoom == null) {
+        this.applyLaneView();
+      } else {
+        this.host.editor.expandedTimeline?.onViewportResize?.();
+      }
+      return;
+    }
     this.host.editor.renderTrack();
   }
 
@@ -3507,7 +3821,7 @@ export class Studio {
       editor.trackEditor.mutate((st) => {
         const refBox = st.boxes[index];
         const trackId = refBox?.track ?? st.tracks?.find((t) => t.type === 'video')?.id ?? tracks.addTrack(st, 'video');
-        const start = refBox ? (refBox.start ?? 0) + refBox.frames : tracks.durationFrames(st);
+        const start = refBox ? (refBox.start ?? 0) + tracks.visibleLength(refBox) : tracks.durationFrames(st);
         const continues = !!refBox && !refBox.layers?.length;
         const frames = defaultFrames(!continues, context);
         const nextBox = {
@@ -3775,7 +4089,9 @@ export class Studio {
       event.preventDefault();
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
-      if (this.host?.editor?.cast?.activePopover) {
+      if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
+        return;
+      } else if (this.host?.editor?.cast?.activePopover) {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
       } else if (!this.pinMenu?.hidden) {
         this.pinMenu.hidden = true;
@@ -3787,6 +4103,7 @@ export class Studio {
         field.blur();
         this.root.focus();
       } else if (this.focusPage) this.backToViewer();
+      else if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
       else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.backToViewer();
       else this.close();
       return;
@@ -3880,10 +4197,27 @@ export class Studio {
           if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
             event.preventDefault();
             event.stopPropagation();
+            const editor = this.host?.editor;
+            if (this.isTimelineExpanded?.()) {
+              const et = editor?.expandedTimeline;
+              if (et?.isCalmDeselected?.()) return;
+              const bridgeBefore = et?.selectedBridgeBefore?.();
+              if (bridgeBefore && editor && !editor.readOnly?.length && editor.promptDraftsReady?.() !== false) {
+                const idx = editor.state.boxes.findIndex((b) => b.id === bridgeBefore);
+                if (idx >= 0 && removeBridge(editor.state, idx)) {
+                  this.host?.undoStep?.();
+                  editor.commit();
+                  this.host?.undoStep?.();
+                }
+                return;
+              }
+              editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
+              return;
+            }
             if (this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
-              this.host?.editor?.removePatch?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
+              editor?.removePatch?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId);
             } else if (this.inspectorTarget?.kind === 'clip' || !this.inspectorTarget?.kind) {
-              this.host?.editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
+              editor?.deleteSelected?.({ lift: Boolean(event.shiftKey) });
             }
             return;
           }
@@ -3937,6 +4271,21 @@ export class Studio {
   }
 
   togglePlayback() {
+    if (this.isTimelineExpanded?.()) {
+      const et = this.host?.editor?.expandedTimeline;
+      if (et?.toggleSelectedPlayback?.() || et?.togglePlaybackAtPlayhead?.()) {
+        this.syncTransport?.();
+        return;
+      }
+      const editor = this.host?.editor;
+      const hasFullPlayable = Boolean(editor && (!editor.fullLink?.hidden || this.currentSequencePlaylist().segments.length > 0));
+      if (!hasFullPlayable) {
+        this.syncTransport?.();
+        return;
+      }
+      // Minimize to Viewer instead of playing audio invisibly from the hidden .h3cx-player!
+      this.setTimelineExpanded(false);
+    }
     const wasReverse = (this.shuttleSpeed ?? 0) < 0;
     this._stopReverseShuttle();
     const editor = this.host?.editor;
@@ -3978,6 +4327,14 @@ export class Studio {
     if (!Number.isFinite(deltaFrames) || deltaFrames === 0) return;
     this._stopReverseShuttle();
     this._clearRegionPlayback?.();
+    if (this.isTimelineExpanded?.() && this.host?.editor) {
+      const editor = this.host.editor;
+      const cur = Number.isFinite(editor.playheadFrame) ? editor.playheadFrame : 0;
+      const maxF = Math.max(0, totalFrames(editor.state));
+      editor.setPlayhead(Math.max(0, Math.min(maxF, Math.round(cur + deltaFrames))));
+      this.syncTransport?.();
+      return;
+    }
     const active = this.activePlayer();
     if (active) {
       const media = active.kind === 'sequence' ? active.player : active.video;
@@ -3999,6 +4356,23 @@ export class Studio {
   }
 
   shuttle(dir) {
+    if (this.isTimelineExpanded?.()) {
+      if (dir === 0) {
+        this.host?.editor?.expandedTimeline?.stopInlinePlayback?.();
+        this._stopReverseShuttle();
+        this._clearRegionPlayback?.();
+        const active = this.activePlayer();
+        const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+        if (media) {
+          media.pause?.();
+          media.playbackRate = 1;
+        }
+        this.shuttleSpeed = 0;
+        this.syncTransport?.();
+        return;
+      }
+      this.setTimelineExpanded(false);
+    }
     const active = this.activePlayer();
     const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
     this._clearRegionPlayback?.();
@@ -4230,6 +4604,9 @@ export class Studio {
       inFrame: detail?.inFrame ?? null,
       outFrame: detail?.outFrame ?? null,
     });
+    if (this.isTimelineExpanded?.() && (res?.routed === 'bridge' || res?.error)) {
+      this.setTimelineExpanded(false);
+    }
     this.syncTransport?.();
     return res;
   }
@@ -4284,8 +4661,10 @@ export class Studio {
     const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
     const editorFrame = editor?.playheadFrame;
     const frame = Number.isFinite(editorFrame) ? editorFrame : (media ? this.timelineFrameOf(media) : 0);
-    const playing = Boolean(media && !media.paused) || (this.shuttleSpeed ?? 0) < 0;
+    const inlinePlaying = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.isInlinePlaying?.());
+    const playing = inlinePlaying || Boolean(media && !media.paused) || (this.shuttleSpeed ?? 0) < 0;
     const hasFullPlayable = Boolean(editor && (!editor.fullLink?.hidden || this.currentSequencePlaylist().segments.length > 0));
+    const hasInlinePlayable = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.hasAnyPlayableClip?.());
     this.transport.update({
       frame: Number.isFinite(frame) ? frame : (editor?.playheadFrame ?? 0),
       playing,
@@ -4294,7 +4673,7 @@ export class Studio {
       rangeIn: editor?.rangeIn ?? null,
       rangeOut: editor?.rangeOut ?? null,
       loop: this.effectiveLoopPlayback(),
-      hasVideo: Boolean(media) || hasFullPlayable,
+      hasVideo: Boolean(media) || hasFullPlayable || hasInlinePlayable,
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
@@ -4339,11 +4718,16 @@ export class Studio {
 
   // Plays `[start, end]` seconds in `'full'` (default) or `'take'`/`'chosen'` view, using SequencePlayer directly when
   // no current MP4 exists, or building on demand only when no sequential segments can play.
-  playRegion({start, end, view = 'full', loop = false} = {}) {
+  playRegion({start, end, view = 'full', loop = false, inline = false} = {}) {
     if (this.moving) return;
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+    if (inline && this.isTimelineExpanded?.()) return;
+    if (!inline && this.isTimelineExpanded?.()) {
+      this.setTimelineExpanded?.(false);
+    }
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
+    if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
     const targetView = view === 'take' || view === 'chosen' ? view : 'full';
     const startSequenceRegion = (player) => {
       const cleanup = () => {
@@ -4476,9 +4860,9 @@ export class Studio {
         this.setScreen();
       }
     }
-    // The bridge view plays the take of the selected box's bridge; while the status is fetched again or rendering it keeps it.
     const runningBox = this.host.runningBox?.() ?? null;
     const runningBridge = this.host.runningBridge?.() ?? null;
+    // The bridge view plays the take of the selected box's bridge; while the status is fetched again or rendering it keeps it.
     if (this.view === 'bridge' && (box?.id !== this.bridgeBox
       || (editor.status != null && !editor.bridgeStatusOf?.(this.bridgeBox)?.video && runningBridge !== this.bridgeBox))) this.view = 'take';
     // A chosen take plays only while its box is selected.
@@ -4784,6 +5168,11 @@ export class Studio {
   seekTimeline(frame) {
     const editor = this.host?.editor;
     if (!editor || !Number.isFinite(frame)) return;
+    if (this.isTimelineExpanded?.()) {
+      editor.setPlayhead(Math.max(0, Math.round(frame)));
+      this.syncTransport?.();
+      return;
+    }
     const active = this.activePlayer();
     if (active?.kind === 'video' && ['take', 'chosen'].includes(active.video.dataset.view)) {
       const shown = active.video;
@@ -4920,6 +5309,10 @@ export class Studio {
         this.syncPlayhead(current);
       }
       this.syncVideoLoop(current);
+      if (resume) {
+        current.currentTime = resume.time;
+        if (resume.playing) current.play?.()?.catch?.(() => {});
+      }
       return;
     }
     const video = el('video');
