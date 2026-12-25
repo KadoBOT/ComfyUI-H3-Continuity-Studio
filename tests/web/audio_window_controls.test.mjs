@@ -14,10 +14,10 @@ function setup(){
   const lanes=new AudioLanes(editor);lanes.settings.querySelector=tag=>all(lanes.settings).find(node=>node.tagName===tag.toUpperCase());
   return {editor,lanes,clip:state.audio_clips[0]};
 }
-test('eligibility rejects only conflicting soundtrack bridges and empty timelines',()=>{
+test('an inserted bridge does not stand in the way of locking a soundtrack; an empty timeline does',()=>{
   const {editor,clip}=setup();editor.state.bridges=[{before:'b',frames:12}];clip.in_full_video=true;
-  assert.equal(lockEligibility(editor.state,clip).ok,false);
-  assert.match(lockEligibility(editor.state,clip).conflicts.join(' '),/bridge.*2/i);
+  // The bridge pushes a continuous soundtrack as it does one locked to its boxes, so locking changes nothing heard.
+  assert.deepEqual(lockEligibility(editor.state,clip),{ok:true,conflicts:[]});
   clip.in_full_video=false;assert.equal(lockEligibility(editor.state,clip).ok,true);
   clip.in_full_video=true;clip.duration=2;assert.equal(lockEligibility(editor.state,clip).ok,true);
   editor.state.boxes=[];assert.equal(lockEligibility(editor.state,clip).ok,false);

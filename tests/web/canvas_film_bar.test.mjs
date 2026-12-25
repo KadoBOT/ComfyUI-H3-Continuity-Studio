@@ -19,14 +19,13 @@ test('the film bar has a segment per clip; a segment selects its clip', () => {
   assert.deepEqual(writes, []);
 });
 
-test('Add music opens the timeline in Classic; a film with sound in time shows Soundtrack there', () => {
+test('the Sound tool opens the timeline in Classic; a film with sound in time shows Soundtrack there', () => {
   const plain = canvasOn(three());
   assert.equal(plain.view.soundtrack.hidden, true);
   plain.view.musicButton.click();
   assert.deepEqual(plain.host.calls, [['switch', 'classic', 'timeline']]);
   const scored = canvasOn(three({audio_clips: [{slot: 'audio1', start: 0, frames: 48}]}));
   assert.equal(scored.view.soundtrack.hidden, false);
-  assert.equal(scored.view.musicButton.hidden, true);
   scored.view.soundtrack.click();
   assert.deepEqual(scored.host.calls, [['switch', 'classic', 'timeline']]);
 });

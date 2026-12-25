@@ -158,6 +158,23 @@ class TimelineEditTest(unittest.TestCase):
         legacy = next(c for c in saved_legacy['timeline']['audio_clips'] if c['slot'] == 'audio1')
         self.assertEqual(legacy['start'], 1)
 
+    def test_upsert_audio_clip_that_plays_through_bridges_names_its_reader_feature(self):
+        file_ref = {'filename': 'song.wav', 'subfolder': 'h3_api/audio', 'type': 'input'}
+        added = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_clip={'file': file_ref, 'start': 0, 'source_start': 0, 'duration': 8})],
+        )
+        self.assertNotIn('audio-through-bridges-1', json.loads(added['document_json'])['timeline'].get('requires', []))
+        slot = json.loads(added['document_json'])['timeline']['audio_clips'][-1]['slot']
+        self.doc['timeline'] = json.loads(added['document_json'])['timeline']
+        ticked = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_slot=slot, audio_clip={'through_bridges': True})],
+        )
+        saved = json.loads(ticked['document_json'])['timeline']
+        self.assertIn('audio-through-bridges-1', saved['requires'])
+        self.assertIs(next(c for c in saved['audio_clips'] if c['slot'] == slot)['through_bridges'], True)
+
     def test_set_loop_and_structural_invariants_linear(self):
         # Single-clip timeline: set_loop defaults to last clip (b1) and omits requires flag.
         res1 = self.tools.h3_timeline_edit(

@@ -458,7 +458,8 @@ test('buildSequencePlaylist resolves in_full_video soundtracks from status.sound
   assert.equal(pl.audioTracks[0].slot, 'audio1');
   assert.equal(pl.audioTracks[0].url, '/view/wired_snap.flac');
   assert.deepEqual(pl.audioTracks[0].windows, [
-    {outputStartSec: 0, outputEndSec: 5, sourceStartSec: 1.5},
+    {outputStartSec: 0, outputEndSec: 2, sourceStartSec: 1.5},
+    {outputStartSec: 3, outputEndSec: 5, sourceStartSec: 3.5},
   ]);
 
   // audio2 started at timeline 2s (start of box b), shifted by 1s bridge to output 3s..5s.
@@ -466,6 +467,19 @@ test('buildSequencePlaylist resolves in_full_video soundtracks from status.sound
   assert.equal(pl.audioTracks[1].url, '/view/up.wav');
   assert.deepEqual(pl.audioTracks[1].windows, [
     {outputStartSec: 3, outputEndSec: 5, sourceStartSec: 0},
+  ]);
+
+  // With through_bridges: true, audio1 plays straight through the 1s inserted bridge.
+  const throughPl = buildSequencePlaylist({
+    ...state,
+    requires: ['audio-through-bridges-1'],
+    audio_clips: [
+      {...state.audio_clips[0], through_bridges: true},
+      ...state.audio_clips.slice(1),
+    ],
+  }, status, viewUrl);
+  assert.deepEqual(throughPl.audioTracks[0].windows, [
+    {outputStartSec: 0, outputEndSec: 5, sourceStartSec: 1.5},
   ]);
 });
 

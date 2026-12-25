@@ -4,6 +4,8 @@ import copy
 import math
 
 FEATURE = 'box-audio-windows-1'
+# A clip with "through_bridges" keeps running while an inserted bridge plays.
+THROUGH = 'audio-through-bridges-1'
 KEYS = ('start', 'source_start', 'duration')
 
 
@@ -44,16 +46,36 @@ def capture(clip, boxes, origin):
 
 
 def resolve(clip, boxes):
-    if 'box_windows' not in clip:
+    """What each of `boxes` ({id, start, duration[, inserted]}) hears of `clip`. A clip that plays through bridges runs
+    on while an inserted bridge plays, so a box hears it later by the bridge time `inserted` since the clip began; such
+    a clip has a window per box even when it is not locked to its boxes."""
+    through = clip.get('through_bridges') is True and any(box.get('inserted') for box in boxes)
+    if 'box_windows' in clip:
+        bindings = clip['box_windows']['by_box']
+    elif through:
+        bindings = capture(clip, boxes, None)['by_box']
+    else:
         return [dict(box=None, offset=0, **{key: clip[key] for key in KEYS})]
     result = []
     for box in boxes:
-        window = clip['box_windows']['by_box'].get(box['id'])
+        window = bindings.get(box['id'])
         if window:
             duration = min(window['duration'], box['duration'] - window['offset'])
             if duration > 0:
                 result.append({**window, 'box': box['id'], 'start': box['start'] + window['offset'], 'duration': duration})
+    if through and result:
+        inserted = {box['id']: box.get('inserted', 0) for box in boxes}
+        began = inserted[min(result, key=lambda window: window['start'])['box']]
+        for window in result:
+            window['source_start'] += inserted[window['box']] - began
     return result
+
+
+def clock(clip, windows):
+    """The placement whose sample rounding `windows` of `clip` keep, None for a clip heard as one window."""
+    if 'box_windows' in clip:
+        return clip['box_windows']['placement']
+    return {key: clip[key] for key in KEYS} if any(window['box'] is not None for window in windows) else None
 
 
 def coalesce(windows):
@@ -68,18 +90,31 @@ def coalesce(windows):
 
 
 def on_output(clip, windows, parts):
-    total = sum(part['frames'] for part in parts) / 24
-    if 'box_windows' not in clip and 'windows' not in clip:
-        movie, output, shift = 0, 0, 0
+    """Where `clip` plays in the full video, whose `parts` ({frames, coverage[, inserted]}) are its boxes and inserted
+    bridges in order. A part with no coverage is an inserted bridge, unless `inserted` says it is Timeline time with
+    no picture. A clip plays over the Timeline time it lies over: it stops where an inserted bridge plays and goes on
+    after it from where it stopped, and it is cut at the last frame. A clip that plays through bridges plays on over a
+    part with no coverage it plays on both sides of, with the source that leads into what it plays next."""
+    if 'box_windows' not in clip and 'windows' not in clip and all(window['box'] is None for window in windows):
+        # `movie` counts the Timeline's frames, `output` the bridges' as well. `began` is where in the clip the window
+        # still playing started, None once a bridge has stopped it.
+        result, movie, output, began = [], 0, 0, None
         for part in parts:
-            if part['coverage']:
-                if movie <= clip['start']: shift = output-movie
-                movie += part['frames']/24
-            output += part['frames']/24
-        start = clip['start']+shift
-        duration = min(clip['duration'],total-start)
-        return [dict(box=None,offset=0,start=start,source_start=clip['source_start'],duration=duration)] if clip['start'] < movie and duration > 0 else []
-    result, output = [], 0
+            frames = part['frames']
+            if not part.get('inserted', not part['coverage']):
+                begin, stop = max(0, movie/24-clip['start']), min(clip['duration'], (movie+frames)/24-clip['start'])
+                if stop > begin and began is None:
+                    began = begin
+                    result.append(dict(box=None,offset=0,start=output/24 if begin else clip['start']+(output-movie)/24,
+                                       source_start=clip['source_start']+begin,duration=stop-begin))
+                elif stop > begin:
+                    result[-1]['duration'] = stop-began
+                movie += frames
+            elif frames:
+                began = None
+            output += frames
+        return result
+    result, output, empty = [], 0, []
     for part in parts:
         cursor = 0
         for cover in part['coverage']:
@@ -91,7 +126,15 @@ def on_output(clip, windows, parts):
                     result.append(dict(box=window['box'],offset=left,start=output+cursor/24+left-first,
                                        source_start=window['source_start']+left-window['offset'],duration=right-left))
             cursor += cover['frames']
+        if not part['coverage'] and part['frames']:
+            empty.append((output, part['frames']/24))
         output += part['frames']/24
+    if clip.get('through_bridges') is True:
+        for start, duration in empty:
+            after = next((w for w in result if abs(w['start']-start-duration) < 1e-9), None)
+            if after and any(abs(w['start']+w['duration']-start) < 1e-9 for w in result):
+                result.append(dict(box=None,offset=0,start=start,source_start=after['source_start']-duration,duration=duration))
+        result.sort(key=lambda window: window['start'])
     return result
 
 

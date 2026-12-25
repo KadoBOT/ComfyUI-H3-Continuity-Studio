@@ -1,8 +1,8 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=35b0fd790585';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import {timelineAudioParts, resolveWindows, outputWindows} from './h3c_audio_windows.mjs?v=54feb4d97176';
+import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {icon} from './h3c_icons.mjs?v=fcff206d77b5';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
@@ -182,6 +182,14 @@ function resolveSoundtrackFile(state, status, clip) {
 }
 
 function buildAudioBoxSpans(state, trackIndex) {
+  const insertingBridges = (state.bridges ?? []).filter((b) =>
+    b && b.before && b.bypass !== true && b.mode !== 'replace' && b.mode !== 'edit'
+    && Number.isFinite(Number(b.frames)) && Number(b.frames) > 0);
+  const beforePos = new Map();
+  for (let i = 0; i < state.boxes.length; i++) {
+    const box = state.boxes[i];
+    if (box?.cut) beforePos.set(box.id, trackIndex.placements[i].start);
+  }
   return state.boxes.map((box, index) => {
     const p = trackIndex.placements[index];
     const vis = Math.max(0, p.end - p.start);
@@ -189,7 +197,17 @@ function buildAudioBoxSpans(state, trackIndex) {
     const baseFrames = Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0
       ? box.freeze.frames
       : Math.max(vis + tIn, Number(box.frames) || vis);
-    return {id: box.id, start: p.start / FPS, duration: baseFrames / FPS};
+    let insertedFrames = 0;
+    for (const br of insertingBridges) {
+      const cutAt = beforePos.get(br.before);
+      if (cutAt !== undefined && cutAt <= p.start) insertedFrames += Number(br.frames);
+    }
+    return {
+      id: box.id,
+      start: p.start / FPS,
+      duration: baseFrames / FPS,
+      ...(insertedFrames ? {inserted: insertedFrames / FPS} : {}),
+    };
   });
 }
 
@@ -207,7 +225,7 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
     const url = viewUrl(file);
     if (!url) continue;
     const resolved = resolveWindows(clip, boxSpans);
-    const projected = outputWindows(clip, resolved, parts);
+    const projected = coalesceWindows(outputWindows(clip, resolved, parts));
     const windows = [];
     for (const w of projected) {
       const rawStart = Number(w.start) || 0;

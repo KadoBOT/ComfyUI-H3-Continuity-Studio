@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as model from '../../web/h3c_timeline_model.mjs';
-import {boardOf, clipState, clipTags, cardKey, CLIP, CARD, JOIN_WORDS, bridgeBlockText, canvasWords} from '../../web/h3c_canvas_board.mjs';
+import {boardOf, clipState, clipTags, cardKey, CLIP, CARD, BRIDGE, JOIN_WORDS, bridgeBlockText, canvasWords, clock} from '../../web/h3c_canvas_board.mjs';
 import {film, clip} from './film_core_helpers.mjs';
 import {FILMS} from '../web/film_fixtures.mjs';
 
@@ -286,4 +286,125 @@ test('why a bridge cannot be added here, in Canvas words', () => {
   assert.equal(bridgeBlockText({why: 'problem', problem: 'Box 1 plays only 3 visible frames; the bridge before box 2 needs at least 5 frames before the cut.'}),
     'Clip 1 plays only 3 visible frames; the bridge before clip 2 needs at least 5 frames before the cut.');
   assert.equal(canvasWords('render box 1 first'), 'Generate clip 1 first.');
+});
+
+// On the board, not in a panel: the things a clip is made of are drawn where they are.
+
+test('a bridge is a small card on the line between its two clips, and the line makes room for it', () => {
+  const state = stateOf(film([clip('a'), clip('b', {cut: true}), clip('c', {cut: true})],
+    {bridges: [{before: 'b', frames: 29, seed: 5, prompt: 'Swing round.'}]}));
+  const status = {b: {status: 'done', video: {file: {filename: 'bridge.mp4'}, frames: 29}}};
+  const drawn = board(state, {bridgeOf: id => status[id]});
+  assert.deepEqual(drawn.bridges.map(item => [item.key, item.index, item.seconds, item.state, item.stateLabel, item.video]),
+    [['bridge:b', 1, '1.2', 'done', 'Done', '/view/bridge.mp4']]);
+  const [a, b, c] = drawn.clips, [bridge] = drawn.bridges, [join] = drawn.joins;
+  assert.equal(bridge.x > a.x + a.w && bridge.x + BRIDGE.w < b.x, true);
+  assert.equal(join.x > a.x + a.w && join.x < bridge.x, true);
+  assert.equal(b.x - a.x > c.x - b.x, true);
+  assert.equal(c.x - b.x, CLIP.w + CLIP.gap);
+  assert.deepEqual([join.label, join.word], ['Cut + bridge', 'Cut']);
+  assert.equal(bridge.y > a.y && bridge.y + bridge.h < a.y + a.h, true);
+  assert.deepEqual(drawn.segments.map(item => item.kind === 'bridge' ? ['bridge', item.key, item.frames, item.state] : item.number),
+    [1, ['bridge', 'bridge:b', 29, 'done'], 2, 3]);
+  const waiting = board(state).bridges[0];
+  assert.deepEqual([waiting.state, waiting.stateLabel, waiting.video], ['ready', 'Not generated yet', null]);
+});
+
+test('a bridge that replaces footage adds no time to the film bar', () => {
+  const state = stateOf(film([clip('a'), clip('b', {cut: true})], {bridges: [{before: 'b', mode: 'replace', left: 14, right: 15, seed: 5, prompt: 'Swing.'}]}));
+  const drawn = board(state);
+  assert.equal(drawn.bridges[0].mode, 'replace');
+  assert.deepEqual(drawn.segments.map(item => item.kind ?? 'clip'), ['clip', 'clip']);
+});
+
+test('the videos of one clip are cards stacked under it, each with when it is on screen', () => {
+  const state = fixture('several videos');
+  const status = {b2: {status: 'done', videos: [{id: 'b2v1', status: 'done', video: {file: {filename: 'close.mp4'}}}]}};
+  const drawn = board(state, {statusOf: box => status[box.id]});
+  const [plain, stacked] = drawn.clips;
+  assert.deepEqual([plain.videos, plain.spans, plain.swap], [[], null, null]);
+  assert.deepEqual(stacked.spans, [{from: 0, to: 0.3}]);
+  assert.deepEqual(stacked.videos.map(item => [item.id, item.label, item.name, item.state, item.stateLabel, item.video, item.spans]),
+    [['b2v1', '2b', 'Video 2b', 'done', 'Done', '/view/close.mp4', [{from: 0.3, to: 1}]]]);
+  const [video] = stacked.videos;
+  assert.deepEqual([video.x, video.w], [stacked.x, stacked.w]);
+  assert.equal(video.y > stacked.y + stacked.h, true);
+  assert.deepEqual([stacked.swap.key, stacked.swap.text], ['switch:b2', 'Switches at 1.1 s · quick fade']);
+  assert.equal(stacked.swap.y > stacked.y + stacked.h && stacked.swap.y < video.y, true);
+  assert.equal(stacked.bottom, video.y + video.h);
+  assert.equal(plain.bottom, plain.y + plain.h);
+  assert.equal(drawn.size.height > stacked.bottom, true);
+  const unmade = board(state).clips[1].videos[0];
+  assert.deepEqual([unmade.state, unmade.stateLabel, unmade.video], ['ready', 'Not generated yet', null]);
+});
+
+test('a switch says each time and how the picture changes', () => {
+  const state = fixture('several videos');
+  state.boxes[1].layers.push({...state.boxes[1].layers[0], id: 'b2v2'});
+  state.boxes[1].switch = {cuts: [{at: 27, to: 'b2v1'}, {at: 60, to: 'b2v2'}], fade: 0, sound: 'screen'};
+  const stacked = board(state).clips[1];
+  assert.equal(stacked.swap.text, 'Switches at 1.1 s and 2.5 s · hard cut');
+  assert.deepEqual(stacked.videos.map(item => item.spans), [[{from: 0.3, to: 0.667}], [{from: 0.667, to: 1}]]);
+  assert.equal(stacked.videos[1].y >= stacked.videos[0].y + stacked.videos[0].h, true);
+});
+
+const SONG = {slot: 'audio4', file: {filename: 'song.wav'}, title: 'Night tram theme', start: 0, source_start: 7, duration: 12,
+  source_duration: 204, layer: 'music', description: 'Slow synth.', peaks: Array.from({length: 204}, (_, at) => (at % 10) / 10)};
+
+test('sound placed in time is one card, and every clip carries the piece it hears', () => {
+  const exact = (id, extra = {}) => clip(id, {exact: true, cut: id !== 'a', ...extra});
+  const state = stateOf(film([exact('a'), exact('b'), exact('c'), exact('d')], {audio_clips: [SONG]}));
+  const drawn = board(state);
+  const card = drawn.cards.find(item => item.key === 'track:audio4');
+  assert.deepEqual([card.kind, card.title, card.subtitle, card.clips, card.links, card.removable], ['track', 'Night tram theme', 'Music · 3:24', ['a', 'b', 'c'], [], false]);
+  assert.deepEqual([card.audio, card.description, card.off], ['/view/song.wav', 'Slow synth.', false]);
+  assert.equal(card.y + card.h < drawn.clips[0].y, true);
+  assert.deepEqual(drawn.wires, []);
+  assert.deepEqual(drawn.clips.map(item => item.sounds.map(sound => [sound.key, sound.text])),
+    [[['track:audio4', '0:07–0:11']], [['track:audio4', '0:11–0:15']], [['track:audio4', '0:15–0:19']], []]);
+  const [first] = drawn.clips[0].sounds;
+  assert.deepEqual([first.x, first.y, first.w], [drawn.clips[0].x, drawn.clips[0].y + CLIP.h, CLIP.w]);
+  assert.equal(first.wave.length > 8 && first.wave.every(value => value >= 0 && value <= 1), true);
+  assert.equal(drawn.clips[0].bottom, first.y + first.h);
+  assert.deepEqual(card.hears.map(item => [item.index, item.text]), [[0, '0:07–0:11'], [1, '0:11–0:15'], [2, '0:15–0:19']]);
+  assert.deepEqual(drawn.rows[0].chips.map(chip => [chip.key, chip.role]), [['track:audio4', 'sound']]);
+});
+
+test('a recording locked to its clips plays the piece each clip was given', () => {
+  const locked = {...SONG, duration: 8, box_windows: {version: 1, source: {file: SONG.file}, placement: {start: 0, source_start: 7, duration: 8},
+    by_box: {a: {offset: 0, source_start: 7, duration: 4}, c: {offset: 0, source_start: 11, duration: 4}}}};
+  const state = stateOf(film([clip('a', {exact: true}), clip('b', {exact: true, cut: true}), clip('c', {exact: true, cut: true})], {audio_clips: [locked]}));
+  const drawn = board(state);
+  assert.deepEqual(drawn.clips.map(item => item.sounds.map(sound => sound.text)), [['0:07–0:11'], [], ['0:11–0:15']]);
+});
+
+test('a sound switched off is a card that says so, with no piece under any clip', () => {
+  const state = stateOf(film([clip('a')], {audio_clips: [SONG], disabled_refs: ['audio4']}));
+  const drawn = board(state);
+  assert.deepEqual(drawn.clips[0].sounds, []);
+  const card = drawn.cards.find(item => item.key === 'track:audio4');
+  assert.deepEqual([card.off, card.subtitle], [true, 'Music · switched off']);
+});
+
+test('a lane takes its name from what is wired, and two lanes stack under a clip', () => {
+  const second = {...SONG, slot: 'audio2', file: undefined, title: undefined, layer: 'shot', source_start: 0, duration: 2, source_duration: 2};
+  const state = stateOf(film([clip('a')], {audio_clips: [SONG, second]}));
+  const drawn = board(state, {connected: {...NONE, audios: [{name: 'audio2', title: 'Her line', mediaFile: {filename: 'line.wav'}}]}});
+  assert.deepEqual(drawn.cards.filter(item => item.kind === 'track').map(item => [item.title, item.subtitle, item.audio]).sort(),
+    [['Her line', 'Voice or shot sound · 0:02', '/view/line.wav'], ['Night tram theme', 'Music · 3:24', '/view/song.wav']]);
+  assert.equal(drawn.cards.some(item => item.key === 'sound:audio2'), false);
+  const [one, two] = drawn.clips[0].sounds;
+  assert.equal(two.y, one.y + one.h);
+});
+
+test('cards plugged into nothing rest below the tallest clip', () => {
+  const state = fixture('several videos');
+  state.bible = {next: 2, entities: [{id: 'e1', kind: 'prop', name: 'Lamp', pictures: [], description: '', looks: []}]};
+  const drawn = board(state);
+  const lamp = drawn.cards.find(item => item.key === 'entity:e1');
+  assert.equal(lamp.y > Math.max(...drawn.clips.map(item => item.bottom)), true);
+});
+
+test('minutes and seconds', () => {
+  assert.deepEqual([clock(0), clock(7.349), clock(204.79), clock(3600)], ['0:00', '0:07', '3:24', '60:00']);
 });

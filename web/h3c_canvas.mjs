@@ -1,14 +1,16 @@
 // Canvas: the film as a board. A full-window view of the same film the Classic Studio edits, on the same film
 // core, so either can be open on a film and a switch between them loses nothing. This shell is the top bar, the
-// tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
-// Classic Studio. Nothing here knows the Classic Studio's code.
-import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=80d32c5e840b';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=7c0322ad6baa';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=14b2b2c9b233';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=9394397b25f0';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=fb1bb1b0a091';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=a956d18c0331';
+// tool rail, the board, the film bar, and the toolbar and composer that open around whatever is selected on the
+// board; with nothing selected the board shows the film and nothing else. The host talks to it by the same names it
+// uses for the Classic Studio. Nothing here knows the Classic Studio's code.
+import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
+import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=e3d6f1fe29f6';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=0aba0e96184f';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=0d742a784265';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=7fbbaf5f1b39';
+import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=c7dae68ce951';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=02c80d7d3434';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=1a7c925420b5';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
 import { historyShortcut } from './h3c_history.mjs?v=ed83a634a9e8';
@@ -24,6 +26,9 @@ function storage() {
   }
 }
 
+// A stage lower than this has no room for a composer under a clip.
+const SHORT_STAGE = 600;
+
 export class Canvas {
   constructor() {
     ensureCanvasStyle();
@@ -36,6 +41,7 @@ export class Canvas {
     this.card = null;
     this.started = false;
     this.panelOpen = false;
+    this.sounds = new Set();
     this.awaiting = null;
     this.wantDownload = false;
     this.wantPlay = false;
@@ -74,7 +80,10 @@ export class Canvas {
 
     this.view = new BoardView({
       onSelect: (index) => this.selectClip(index),
-      onOpen: (index) => this.selectClip(index, {open: true}),
+      onOpen: (index) => this.selectClip(index, {focus: true}),
+      onVideo: (index, id) => this.selectVideo(index, id),
+      onSwitch: (index) => this.selectSwitch(index),
+      onView: () => this.placePanel(),
       onAct: (index, kind) => (kind === 'describe' ? this.describe(index) : this.generate(index)),
       onJoin: (index, kind) => this.change(() => this.core.setJoinOf(index, kind)),
       onBridge: (index, what) => this.bridge(index, what),
@@ -86,7 +95,7 @@ export class Canvas {
       onPlug: (index, card) => this.panel.plug(index, card),
       onCardMove: (key, at) => this.placeCard(key, at),
       onTidy: () => this.tidy(),
-      onBackground: () => this.selectCard(null),
+      onBackground: () => this.closePanel({focus: false}),
       onOpenClassic: (index) => this.openClassic(index == null ? null : 'box', index),
       onWriteFirst: () => this.writeFirst(),
       onWriteFilm: () => this.openClassic('story', null),
@@ -95,6 +104,8 @@ export class Canvas {
       onBack: () => this.closePanel(),
       onOpenClassic: (page, index) => this.openClassic(page, index),
       onStill: (index, end) => this.openStill(index, end),
+      onDrawn: () => { if (!this.drawing) this.settle(); },
+      onWatch: (url, note) => this.watch(url, note),
       onGenerate: (index, options) => this.generate(index, options),
       onGenerateBridge: (index, options) => this.generateBridge(index, options),
       onBridge: (index, what) => this.bridge(index, what),
@@ -117,8 +128,11 @@ export class Canvas {
     this.activityAction = button('', 'h3cv-btn', () => this.activity?.onAction?.());
     this.activityNotice.append(this.activityText, this.activityStop, this.activityAction);
 
+    // The board, with the toolbar and composer of the selection lying over it.
+    this.work = el('div', 'h3cv-work');
+    this.work.append(this.view.root, this.panel.root);
     const main = el('div', 'h3cv-main');
-    main.append(this.buildRail(), this.view.root, this.panel.root);
+    main.append(this.buildRail(), this.work);
     root.append(this.buildBar(), this.conflictBanner, this.syncNoticeBanner, this.readOnlyNotice, this.activityNotice, main,
       this.buildFilmBar(), this.view.menu.root, this.buildFilmPlayer(), this.settings.dialog);
 
@@ -202,7 +216,9 @@ export class Canvas {
       this.pictureInput.value = '';
       this.addPictures(files);
     });
-    rail.append(this.clipTool, this.castTool, this.pictureTool, this.pictureInput);
+    this.musicButton = tool('sound', 'Sound', 'Add music or sound. It is placed in time on Classic’s timeline, and then shows here under the clips it plays over.',
+      () => this.openClassic('timeline', null));
+    rail.append(this.clipTool, this.castTool, this.pictureTool, this.musicButton, this.pictureInput);
     return rail;
   }
 
@@ -215,12 +231,8 @@ export class Canvas {
     this.segments.setAttribute('aria-label', 'The clips of the film, in order');
     this.total = el('span', 'h3cv-total');
     this.soundtrack = button('Soundtrack', 'h3cv-tag', () => this.openClassic('timeline', null),
-      'This film has music, sound or timed words placed in time. They are shown and changed in Classic.');
-    this.musicButton = button('Add music', 'h3cv-btn h3cv-quiet', () => this.openClassic('timeline', null),
-      'Music and sound are placed in time on Classic’s timeline. Opens Classic there.');
-    decorateIcon(this.musicButton, 'sound', 'Add music', {text: true});
-    this.musicButton.title = 'Music and sound are placed in time on Classic’s timeline. Opens Classic there.';
-    bar.append(this.playButton, this.segments, this.total, this.soundtrack, this.musicButton);
+      'This film has music, sound or timed words placed in time. They are placed and changed on Classic’s timeline.');
+    bar.append(this.playButton, this.segments, this.total, this.soundtrack);
     return bar;
   }
 
@@ -237,6 +249,7 @@ export class Canvas {
     dialog.append(this.filmVideo, foot);
     dialog.addEventListener('close', () => {
       this.stopRegion?.();
+      this.filmVideo.loop = false;
       this.filmVideo.pause?.();
       this.filmVideo.removeAttribute('src');
       this.filmVideo.load?.();
@@ -320,7 +333,7 @@ export class Canvas {
 
   snapshot() {
     const core = this.core;
-    return {selectedBoxId: core?.box()?.id ?? null, selectedIndex: core?.selected ?? 0, card: this.card,
+    return {selectedBoxId: core?.box()?.id ?? null, selectedIndex: core?.selected ?? 0, card: this.card, open: this.panelOpen,
       started: this.started, view: {...this.view.view}, homed: this.view.homed};
   }
 
@@ -331,6 +344,7 @@ export class Canvas {
     const index = byId >= 0 ? byId : Math.min(snapshot.selectedIndex ?? 0, core.state.boxes.length - 1);
     if (index >= 0 && index !== core.selected) core.focus(index);
     this.card = snapshot.card ?? null;
+    this.panelOpen = !!snapshot.open;
     this.started = !!snapshot.started;
     if (snapshot.homed && snapshot.view) {
       this.view.view = {...snapshot.view};
@@ -463,22 +477,46 @@ export class Canvas {
     const busy = this.busy(), positions = this.positions();
     const board = this.board = boardOf({state, statusOf, connected: host.connected?.() ?? null, positions,
       generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly,
-      bridgeOf: (id) => (core.stale ? undefined : core.bridgeStatusOf(id)),
+      bridgeOf: (id) => core.bridgeStatusOf(id), soundOf: (url) => this.soundOf(url),
       bridgeBlock: (index) => bridgeBlockText(core.bridgeCheck(index)),
       playBlock: (index) => this.joinPlayBlock(index)});
     const blank = !board.notice && !this.started && (state.boxes.length === 0 || model.isStarterBlankTimeline(state, statusOf));
+    // What is selected besides a clip: a bridge, the switch between a clip's videos, or a card.
     const bridged = this.card?.startsWith('bridge:') ? this.card.slice(7) : null;
-    if (this.card && !(bridged ? board.joins.some((join) => join.bridge?.key === this.card) : board.cards.some((card) => card.key === this.card))) this.card = null;
-    const selected = core.box()?.id ?? null, phone = this.isPhone();
-    this.view.draw(board, {selected, card: this.card, readOnly, phone, blank, busy: !!busy,
+    const switched = this.card?.startsWith('switch:') ? this.card.slice(7) : null;
+    if (this.card && !(bridged ? board.bridges.some((bridge) => bridge.key === this.card)
+      : switched ? board.clips.some((clip) => clip.swap?.key === this.card) : board.cards.some((card) => card.key === this.card))) {
+      // What was selected is gone. A switch leaves its clip selected; a card or a bridge leaves nothing.
+      this.card = null;
+      if (!switched) this.panelOpen = false;
+    }
+    const phone = this.isPhone(), showPanel = !board.notice && !blank;
+    // Nothing is marked and nothing opens until the user selects something; then the selection has the board's attention.
+    const open = showPanel && this.panelOpen;
+    const selected = open ? core.box()?.id ?? null : null, card = open ? this.card : null;
+    const picked = open && !card ? core.pickedLayer()?.id ?? null : null;
+    this.view.draw(board, {selected, card, video: picked, readOnly, phone, blank, busy: !!busy,
       placed: !!positions && Object.keys(positions).length > 0});
 
     this.watchForTake(board);
-    const showPanel = !board.notice && !blank;
-    this.panel.root.hidden = !showPanel;
-    this.panel.root.classList.toggle('h3cv-panel-open', showPanel && this.panelOpen);
-    this.panel.show(!showPanel ? null : !this.card ? {kind: 'clip'} : bridged ? {kind: 'bridge', box: bridged} : {kind: 'card', key: this.card});
-    this.panel.refresh(board, {busy: !!busy});
+    this.panel.root.hidden = !open;
+    this.panel.root.classList.toggle('h3cv-panel-open', open);
+    this.panel.show(!showPanel ? null : !this.card ? {kind: 'clip', id: core.box()?.id ?? null} : bridged ? {kind: 'bridge', box: bridged}
+      : switched ? {kind: 'switch', box: switched} : {kind: 'card', key: this.card});
+    this.drawing = true;
+    this.panel.refresh(board, {busy: !!busy, phone, open});
+    this.drawing = false;
+    // On the board the selection's take plays in its own card, and its toolbar and composer lie around it.
+    this.anchor = !open || phone ? null : bridged ? {kind: 'bridge', key: this.card}
+      : this.card && !switched ? {kind: 'card', key: this.card} : {kind: 'clip', id: switched ?? selected};
+    const plays = this.anchor && !switched && this.anchor.kind !== 'card' && this.panel.watching() ? {...this.anchor, video: picked} : null;
+    this.view.placeSlot(plays);
+    this.panel.mount(plays ? this.view.slot : null);
+    // A clip with videos stacked under it is tall, so its composer opens beside it, and so does any on a stage too
+    // short to hold a card and a composer one above the other; any other opens below.
+    this.beside = !!this.anchor && (this.view.stageSize().height < SHORT_STAGE
+      || this.anchor.kind === 'clip' && (board.clips.find((clip) => clip.id === this.anchor.id)?.videos.length ?? 0) > 0);
+    this.settle();
 
     // Top bar
     const done = board.clips.filter((clip) => clip.state === 'done').length, count = board.clips.length;
@@ -508,7 +546,7 @@ export class Canvas {
     } else if (this.wantDownload && out.kind === 'none') this.wantDownload = false;
     this.readOnlyNotice.hidden = !readOnly;
     if (readOnly) this.readOnlyNotice.textContent = model.readOnlyNote(core.readOnly);
-    for (const tool of [this.clipTool, this.castTool, this.pictureTool]) tool.disabled = readOnly || !!board.notice;
+    for (const tool of [this.clipTool, this.castTool, this.pictureTool, this.musicButton]) tool.disabled = readOnly || !!board.notice;
 
     // Film bar
     this.filmBar.hidden = !!board.notice || blank;
@@ -522,21 +560,70 @@ export class Canvas {
       this.wantJoin = null;
       this.showFilm(play, join);
     }
-    const signature = JSON.stringify([board.segments, selected, this.card]);
+    const signature = JSON.stringify([board.segments, selected, card]);
     if (this.segments.dataset.signature !== signature) {
       this.segments.dataset.signature = signature;
       this.segments.replaceChildren(...board.segments.map((segment) => {
-        const node = button(String(segment.number), `h3cv-segment h3cv-segment-${segment.state}`,
-          () => this.selectClip(segment.number - 1), `Clip ${segment.number}, ${model.seconds(segment.frames)} s`);
+        const bridge = segment.kind === 'bridge', index = board.clips.findIndex((clip) => clip.id === segment.id);
+        const node = bridge
+          ? button('', `h3cv-segment h3cv-segment-bridge h3cv-segment-${segment.state}`, () => this.bridge(index, 'open'),
+            `The bridge into clip ${index + 1}, ${model.seconds(segment.frames)} s`)
+          : button(String(segment.number), `h3cv-segment h3cv-segment-${segment.state}`,
+            () => this.selectClip(segment.number - 1), `Clip ${segment.number}, ${model.seconds(segment.frames)} s`);
         node.style.flexGrow = String(Math.max(1, segment.frames));
-        node.setAttribute('aria-label', `Clip ${segment.number}`);
-        if (segment.id === selected && !this.card) node.setAttribute('aria-current', 'true');
+        node.setAttribute('aria-label', bridge ? `Bridge into clip ${index + 1}` : `Clip ${segment.number}`);
+        if (bridge ? segment.key === card : segment.id === selected && !card) node.setAttribute('aria-current', 'true');
         return node;
       }));
     }
     this.total.textContent = `${board.total.seconds} s`;
     this.soundtrack.hidden = !board.soundtrack;
-    this.musicButton.hidden = board.soundtrack;
+  }
+
+  // A recording as the browser decoded it, for the outline of the piece under each clip. The first ask starts the
+  // decoding, as Classic's timeline does, and the board is drawn again when it is done.
+  soundOf(url) {
+    const found = loaded(url);
+    if (!found && !this.sounds.has(url)) {
+      this.sounds.add(url);
+      loadAudio(url).then(() => { if (this.host) this.refresh(); }, () => { /* the saved outline stays */ });
+    }
+    return found;
+  }
+
+  // Makes room on the board for what is open around the selection, when the selection changes and again when the
+  // composer grows, then places it. The board goes back to where the user had it when the selection is let go, and
+  // a board the user moved since is left where they put it.
+  settle() {
+    const view = this.view, anchored = this.anchor ? JSON.stringify([this.anchor, !!this.beside]) : null;
+    const same = (one, other) => one.x === other.x && one.y === other.y && one.z === other.z;
+    if (this.shifted && !same(view.view, this.shifted.to)) this.shifted = null;
+    const fresh = anchored !== this.revealed;
+    let moved = false;
+    if (fresh && this.shifted) {
+      view.view = {...this.shifted.from};
+      moved = true;
+    }
+    const rect = anchored ? view.rectOf(this.anchor) : null;
+    if (rect) {
+      const need = this.panel.fullHeight() + 18;
+      if (fresh || need > this.roomMade) {
+        const from = this.shifted?.from ?? {...view.view};
+        if (view.reveal(this.anchor, this.beside ? {above: 56, below: Math.max(12, need - (rect.bottom - rect.top)), right: COMPOSER_WIDTH + 22}
+          : {above: 56, below: need, right: Math.max(0, COMPOSER_WIDTH - (rect.right - rect.left)) + 8})) moved = true;
+        this.shifted = same(view.view, from) ? null : {from, to: {...view.view}};
+      }
+      this.roomMade = fresh ? need : Math.max(need, this.roomMade);
+    } else if (fresh) this.shifted = null;
+    this.revealed = anchored;
+    if (moved) view.apply({glide: true});
+    else this.placePanel();
+  }
+
+  // Puts the toolbar and the composer around the selected card, where the board shows it now.
+  placePanel() {
+    const rect = this.anchor ? this.view.rectOf(this.anchor) : null;
+    this.panel.place(rect, this.view.stageSize(), {beside: !!this.beside});
   }
 
   // A take that lands for the clip this view asked for is shown with Keep and Try again.
@@ -551,7 +638,8 @@ export class Canvas {
     const video = JSON.stringify(this.core.statusOf(box)?.video ?? null);
     if (video === wait.video || board.clips.find((clip) => clip.id === wait.box)?.state === 'generating') return;
     this.awaiting = null;
-    if (video !== 'null') this.panel.landed(wait.box);
+    // The question is asked where the clip is open; a take that lands with nothing selected just shows on its card.
+    if (video !== 'null' && this.panelOpen && !this.card && this.core.box()?.id === wait.box) this.panel.landed(wait.box);
   }
 
   // Doing
@@ -571,7 +659,7 @@ export class Canvas {
     const done = core.focus(index);
     if (done) {
       this.card = null;
-      if (open) this.panelOpen = true;
+      this.panelOpen = true;
     }
     this.refresh();
     if (done) this.view.focusClip(index);
@@ -579,19 +667,44 @@ export class Canvas {
     return done;
   }
 
-  selectCard(key, {open = false} = {}) {
+  // Selects one of clip `index`'s other videos, the card under the clip.
+  selectVideo(index, id) {
+    const core = this.core;
+    if (!core) return false;
+    core.flushTyping();
+    const done = core.pickVideo(index, id);
+    if (done) {
+      this.card = null;
+      this.panelOpen = true;
+    }
+    this.refresh();
+    return done;
+  }
+
+  // Selects the switch between the videos of clip `index`.
+  selectSwitch(index) {
+    const core = this.core, id = core?.state.boxes[index]?.id;
+    if (!id) return;
+    core.flushTyping();
+    core.focus(index);
+    this.selectCard(`switch:${id}`);
+  }
+
+  // Selects a card, a bridge ('bridge:<clip id>') or a switch ('switch:<clip id>') by its key; null selects nothing.
+  selectCard(key) {
     this.core?.flushTyping();
     this.card = key;
-    if (key && (open || this.isPhone())) this.panelOpen = true;
+    this.panelOpen = !!key;
     this.refresh();
   }
 
-  closePanel() {
+  // Lets go of the selection: the board shows the film and nothing else.
+  closePanel({focus = true} = {}) {
     this.core?.flushTyping();
     this.panelOpen = false;
     this.card = null;
     this.refresh();
-    this.root.focus?.();
+    if (focus) this.root.focus?.();
   }
 
   writeFirst() {
@@ -645,14 +758,13 @@ export class Canvas {
     const key = `bridge:${id}`;
     if (what === 'remove') {
       core.removeBridgeOf(index);
-      if (this.card === key) this.card = null;
       return this.refresh();
     }
     if (what === 'add') {
       if (!core.addBridge(index)) return this.refresh();
       this.started = true;
     } else core.focus(index);
-    this.selectCard(key, {open: true});
+    this.selectCard(key);
   }
 
   async generateBridge(index, {again = false} = {}) {
@@ -713,7 +825,7 @@ export class Canvas {
     if (!this.host) return;
     const made = done && (core.state.bible?.entities ?? []).find((entity) => !before.has(entity.id));
     this.started = true;
-    if (made) this.selectCard(`entity:${made.id}`, {open: true});
+    if (made) this.selectCard(`entity:${made.id}`);
     else {
       this.panel.note = cast.note || 'That could not be added to the Cast.';
       this.refresh();
@@ -733,7 +845,7 @@ export class Canvas {
     if (!this.host) return;
     const [slot] = core.addPictures(uploads);
     this.started = true;
-    if (slot) this.selectCard(`picture:${slot}`, {open: true});
+    if (slot) this.selectCard(`picture:${slot}`);
     else this.refresh();
   }
 
@@ -788,9 +900,20 @@ export class Canvas {
     return `Generate clip ${index} and clip ${index + 1} first. Then the join can play.`;
   }
 
+  // Plays one take large, over and over: a clip's, a bridge's or one of a clip's other videos'.
+  watch(url, note) {
+    this.stopRegion?.();
+    this.filmVideo.loop = true;
+    this.filmVideo.src = url;
+    this.filmNote.textContent = note;
+    if (!this.filmPlayer.open) this.filmPlayer.showModal?.();
+    this.filmVideo.play?.()?.catch?.(() => {});
+  }
+
   showFilm(play, join = null) {
     const region = join == null ? null : this.core.joinRegion(join);
     this.stopRegion?.();
+    this.filmVideo.loop = false;
     this.filmVideo.src = this.host.viewUrl(play.file);
     this.filmNote.textContent = region ? `The end of clip ${join} into clip ${join + 1}.` : play.title;
     if (!this.filmPlayer.open) this.filmPlayer.showModal?.();
@@ -851,8 +974,7 @@ export class Canvas {
       else if (editable) {
         active?.blur?.();
         this.root.focus?.();
-      } else if (this.isPhone() && this.panelOpen) this.closePanel();
-      else if (this.card) this.selectCard(null);
+      } else if (this.panelOpen) this.closePanel();
       else this.close();
       return;
     }

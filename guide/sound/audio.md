@@ -41,11 +41,24 @@ With at least one clip ticked, the full video plays **only** the ticked clips:
 
 - each plays the source window its lane shows, from its video start, at original speed;
 - overlapping clips add up, held within full scale;
-- the video is silent where no ticked clip plays, and a clip past the last frame is cut there;
+- the video is silent where no ticked clip plays, except over an [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer), which plays its own audio; a clip past the last frame is cut there;
 - the sample rate is the first ticked clip's (in slot order) and the audio is stereo if any ticked clip is;
-- there are no fades.
+- there are no fades. Where a bridge's audio meets a ticked clip, 3 ms on each side are smoothed so the join doesn't click.
 
-The full video rebuilds on its own a moment after a ticked clip changes, with nothing re-rendered, and the Full video view names the clips it plays. Ticking never puts a rendered clip out of date. If a ticked clip's file is missing the full video isn't rebuilt and the Studio names the file. Clip and bridge takes keep H3's audio, and unticking every clip brings H3's audio back. With [inserted bridges](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer) (`Latent Insert` or `FLF2VA Insert`), a ticked clip starts with its clip after the bridges before it, then plays straight through. **In-Place Replace (0s)** [Join Bridges](../continuity/joins-and-bridges.md#replacement-bridges) add no time, so a ticked clip plays at its exact place across them.
+The full video rebuilds on its own a moment after a ticked clip changes, with nothing re-rendered, and the Full video view names the clips it plays. Ticking never puts a rendered clip out of date. If a ticked clip's file is missing the full video isn't rebuilt and the Studio names the file. Clip and bridge takes keep H3's audio, and unticking every clip brings H3's audio back. An [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer) (`Latent Insert` or `FLF2VA Insert`) pushes a ticked clip: the recording stops where the bridge plays and goes on after it from where it stopped, so every clip keeps the part of the recording it has on the Timeline, and none of it is cut off the end. To keep the recording running under the bridge instead, turn on [Plays through bridges](#plays-through-bridges). **In-Place Replace (0s)** [Join Bridges](../continuity/joins-and-bridges.md#replacement-bridges) add no time, so a ticked clip plays at its exact place across them.
+
+## Plays through bridges
+
+An [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer) (`Latent Insert` or `FLF2VA Insert`) adds time to the full video that the Timeline doesn't have. Each lane's Audio settings choose what the recording does with that time:
+
+- **Off** (the default): the recording stops for the bridge and goes on after it from where it stopped. Every clip keeps the part of the recording it has on the Timeline, and a ticked clip leaves the bridge to its own audio. Music or words that run across the cut are interrupted for the bridge's length.
+- **On**: the recording keeps running while the bridge plays. In the full video a ticked clip plays unbroken, the bridge's own audio stays out, and the recording is read further than its lane shows, by the length of the bridges inside it. A 12 s lane with two half-second bridges inside it plays 13 s of the recording. If the file ends first, the rest is silent and the settings say by how much.
+
+Turning it on moves what the clips hear. Each clip after a bridge hears the recording later by the bridge time before it, counted from where the recording starts, so beats, dialogue cues and audio-synced timed text after the bridge move with it. Clips that H3 generates from the recording are marked outdated until you generate them again in step with it; a clip before the first bridge is untouched. The bridge itself is generated from its prompt and the frames around it, not from the recording, so its picture doesn't follow the music.
+
+Set it on every lane that should run on. A song you play in the full video and a second lane of the same song that H3 listens to are two lanes: tick both, or the picture keeps following the old timing. The setting does nothing without an inserted bridge inside the recording, and **In-Place Replace (0s)** [Join Bridges](../continuity/joins-and-bridges.md#replacement-bridges) never need it. It works with **Lock audio to boxes** on or off. A [partial video](../output/full-video-and-projects.md) has no bridges, so a recording that plays through them skips each bridge's stretch there.
+
+Saved workflows and checkpoints keep the setting. Older versions stop with a request to update rather than play the recording with the old timing.
 
 ## Lock audio to boxes
 
@@ -59,7 +72,7 @@ Turn on **Lock audio to boxes** in a lane's Audio settings to keep each existing
 - Unlock before moving, trimming, fitting, slipping or replacing the recording. Descriptions and **In the full video** remain editable. Disabling a reference preserves its bindings.
 - Unlocking restores the original continuous placement while keeping box edits. If playback would change, confirm before applying it. **Undo** restores the bindings and hidden tails; locking again captures fresh ranges.
 
-Enabling does not change the audio you hear. Add boxes first; if an existing inserted bridge would change a selected soundtrack when locked, the setting identifies that bridge and stays off until you resolve it. An inserted bridge added after locking contributes silence from that lane. Existing sequence-clock lock restrictions still apply.
+Enabling does not change the audio you hear. Add boxes first. An inserted bridge is heard the same with the setting on or off: the lane is silent over it and the bridge plays its own audio, unless the lane [plays through bridges](#plays-through-bridges). If locking would still change how a selected soundtrack plays around an inserted bridge, the setting identifies that bridge and stays off until you resolve it. Existing sequence-clock lock restrictions still apply.
 
 Silence is specific to this lane: other lanes keep playing. **In the full video** continues to choose whether the original recording plays; locking does not turn it on. An empty native reference does not guarantee that H3 generates silence. Source windows stay synchronized, but continuation, memory or changed replay can still make later takes outdated.
 
@@ -67,4 +80,4 @@ Saved workflows and checkpoints retain the bindings. Older readers stop with a r
 
 ## Locked to the sequence clock
 
-An uploaded clip's settings also have **Locked to the sequence clock**. A locked recording keeps its place in the full video: no bridge may add time across a cut inside it, so those cuts stay cuts and its dialogue stays in sync, and the Timeline names any bridge or setting that would move the picture away from it. Lock a recording when its words or beats must line up with the clips. See [Dialogue cues](dialogue.md#lock-a-recording).
+An uploaded clip's settings also have **Locked to the sequence clock**. A locked recording keeps its place in the full video and plays without a break: no bridge may add time across a cut inside it, so those cuts stay cuts, and the Timeline names any bridge or setting that would interrupt it. Lock a recording that must not stop for a bridge and must keep its timing, such as a line spoken across a cut. A song that may simply run on under a bridge can use [Plays through bridges](#plays-through-bridges) instead. See [Dialogue cues](dialogue.md#lock-a-recording).

@@ -1,9 +1,11 @@
-// The videos of one clip, in Canvas's side panel: up to four videos that share the clip's time, and the switch
-// between them. A wide shot and a close-up of the same moment, say, with a soft fade from one to the other. Every
-// change goes through the film core.
-import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
-import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=d95892ef8ca1';
-import { button, el } from './h3c_canvas_view.mjs?v=14b2b2c9b233';
+// The videos of one clip: up to four videos that share the clip's time, and the switch between them. A wide shot and
+// a close-up of the same moment, say, with a soft fade from one to the other. On the board each video is a card
+// under its clip; this part holds the button that adds one, the switch's settings, and the list of videos a phone
+// shows where there is no board. Every change goes through the film core.
+import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=35b0fd790585';
+import { button, el } from './h3c_canvas_view.mjs?v=0d742a784265';
+import { decorateIcon } from './h3c_icons.mjs?v=fcff206d77b5';
 
 const STATE_WORDS = {done: 'Done', outdated: 'Out of date', ready: 'Not generated yet'};
 const FADES = [[0, 'A hard cut'], [6, 'A quick fade'], [MAX_FADE, 'A soft fade']];
@@ -18,17 +20,21 @@ function option(value, label) {
 }
 
 export class VideosPart {
-  // on: onChanged().
+  // on: onChanged(), onSwitch(index): show the switch of clip `index`.
   constructor(on = {}) {
     this.on = on;
     this.core = null;
     this.index = -1;
     this.root = el('div', 'h3cv-field');
     this.list = el('ul', 'h3cv-plugs h3cv-videos');
-    this.add = button('+ Video', 'h3cv-btn', () => this.edit((core) => core.addVideoOf(this.index)));
+    this.add = button('', 'h3cv-tool', () => this.edit((core) => core.addVideoOf(this.index)));
+    decorateIcon(this.add, 'plus', 'Video', {text: true});
     this.note = el('p', 'h3cv-help');
+    this.openSwitch = button('Change the switch', 'h3cv-link', () => this.on.onSwitch?.(this.index),
+      'When the picture changes from one video to the next, and how');
+    this.root.append(el('span', 'h3cv-label', 'Videos in this clip'), this.list, this.note, this.openSwitch);
 
-    this.swaps = el('div', 'h3cv-panel-part');
+    this.swaps = el('div', 'h3cv-pair');
     this.fade = el('select');
     this.fade.setAttribute('aria-label', 'How the picture changes at the switch');
     this.fade.addEventListener('change', () => this.edit((core) => core.setFadeOf(this.index, Number(this.fade.value))));
@@ -38,10 +44,12 @@ export class VideosPart {
     const fadeField = el('div', 'h3cv-field'), soundField = el('div', 'h3cv-field');
     fadeField.append(el('label', '', 'With'), this.fade);
     soundField.append(el('label', '', 'Sound from'), this.sound);
+    const how = el('div', 'h3cv-pair');
+    how.append(fadeField, soundField);
     this.warnings = el('p', 'h3cv-help h3cv-bad');
-    this.switchBox = el('div', 'h3cv-moments');
-    this.switchBox.append(el('span', 'h3cv-label', 'The switch'), this.swaps, fadeField, soundField, this.warnings);
-    this.root.append(el('span', 'h3cv-label', 'Videos in this clip'), this.list, this.add, this.note, this.switchBox);
+    // The switch: shown on its own when the switch's label on the board is selected.
+    this.switchBox = el('div', 'h3cv-panel-part h3cv-switch');
+    this.switchBox.append(this.swaps, how, this.warnings);
   }
 
   edit(change) {
@@ -58,9 +66,10 @@ export class VideosPart {
     const blocked = core.addVideoBlock(index);
     this.add.disabled = locked || !!blocked;
     this.note.textContent = blocked || (several
-      ? 'Each video is its own take of the whole clip, with its own words and seed. Pick one to see and change it above.'
+      ? 'Each video is its own take of the whole clip, with its own words and seed. Pick one to see and change it.'
       : 'Make another video of the same moment, a close-up say, and switch to it part-way through.');
-    this.list.hidden = !several;
+    this.add.title = this.note.textContent;
+    this.list.hidden = this.openSwitch.hidden = !several;
     const listSignature = JSON.stringify([box.id, videos, picked, locked]);
     if (this.list.dataset.signature !== listSignature) {
       this.list.dataset.signature = listSignature;
@@ -83,7 +92,6 @@ export class VideosPart {
       }));
     }
 
-    this.switchBox.hidden = !several;
     if (!several) return;
     const sw = box.switch, name = (id) => videoName(videos.find((video) => video.id === id) ?? {label: id});
     const played = model.playedFrames(box.frames, box.exact, model.isFresh(state, index));

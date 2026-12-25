@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d95892ef8ca1';
-import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54feb4d97176';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=d95892ef8ca1';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=35b0fd790585';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=35b0fd790585';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -1026,7 +1026,7 @@ export const IMPORTED_VIDEOS_FEATURE = 'imported-videos-1';
 export const JOIN_BRIDGES_FEATURE = 'join-bridges-1';
 export const STRUCTURED_PROMPTS_FEATURE = STRUCTURED_PROMPTS_TOKEN;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
-export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
+export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
   SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE];
 
 export function hasStructuredPrompts(state) {
@@ -1048,6 +1048,7 @@ export function requiredFeatures(state) {
   const own = [];
   if (tracks.enabled(state)) own.push(tracks.FEATURE);
   if ((state.audio_clips ?? []).some(clip => Object.hasOwn(clip, 'box_windows'))) own.push(AUDIO_WINDOWS_FEATURE);
+  if ((state.audio_clips ?? []).some(clip => clip.through_bridges === true)) own.push(THROUGH_BRIDGES_FEATURE);
   if (state.dialogue?.cues?.length || state.dialogue?.observed?.length
     || (state.audio_clips ?? []).some((clip) => clip.locked === true)) own.push('dialogue-cues-1');
   if (keptBridges(state).some(isReplacement)) own.push('replacement-bridges-1');
@@ -1610,15 +1611,20 @@ export function activeAudioClips(state, index, context = 0, renderIndex = null) 
   });
 }
 
+// Where each box hears the audio lanes, as timeline.audio_box_spans: {id, start, duration} in seconds, and after an
+// inserted bridge `inserted`, the seconds of bridge the full video plays before the box.
 export function audioBoxSpans(state, index = null) {
   if (index?.spans) return index.spans;
   const list = index?.placements ?? index?.trackIndex?.placements ?? tracks.placements(state);
   const isTracks = tracks.enabled(state);
+  const bridges = (state.bridges ?? []).length ? keptBridges(state).filter((bridge) => !isReplacement(bridge)) : [];
+  const at = new Map(bridges.length ? list.map((p) => [p.id, p.start]) : []);
   return list.map((p, i) => {
     const box = state.boxes[i];
     const trimIn = isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const duration = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
-    return { id: p.id, start: (p.start - trimIn) / FPS, duration: duration / FPS };
+    const inserted = bridges.reduce((frames, bridge) => at.get(bridge.before) <= p.start ? frames + bridge.frames : frames, 0);
+    return { id: p.id, start: (p.start - trimIn) / FPS, duration: duration / FPS, ...(inserted ? { inserted: inserted / FPS } : {}) };
   });
 }
 
@@ -1855,7 +1861,8 @@ function cueFrames(state, cue, renderIndex = null, spans = null) {
   }
   if (cursor < cue.end) parts.push([cursor, cue.end, cue.portrayal]);
   let windows;
-  if (!Object.hasOwn(clip, 'box_windows')) {
+  // One window, unless the boxes each hear their own: the clip is locked to them, or plays through bridges.
+  if (!Object.hasOwn(clip, 'box_windows') && clip.through_bridges !== true) {
     windows = [{box: null, offset: 0, start: clip.start, source_start: clip.source_start, duration: clip.duration}];
   } else if (renderIndex) {
     windows = renderIndex.clipWindows.get(clip);

@@ -1,6 +1,6 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=d95892ef8ca1';
-import {splitWindows} from './h3c_audio_windows.mjs?v=54feb4d97176';
+import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=35b0fd790585';
+import {splitWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 const number = (shot) => Number(/\d+/.exec(shot.label)[0]);

@@ -1,10 +1,10 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {MentionLayer} from './h3c_mentions.mjs?v=e6067c00d0b4';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=28bd6a7e44da';
+import {MentionLayer} from './h3c_mentions.mjs?v=af43ad7c7fa8';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=9b8d1dd5ad6e';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=fcff206d77b5';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=bd9375ad2463';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=e8294402ad8c';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=a3614e041349';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -20,6 +20,9 @@ const DETAIL_TABS=[
   {key:'detail_acting',title:'Acting',icon:'face',fields:['gaze','expression','breathing','posture','hands']},
   {key:'detail_continuity',title:'Continuity',icon:'link',fields:['continuity','recovery','end_state']},
 ];
+// What a section is about, for a host that lists the sections in groups: the clip, its shots, its sound, or text in none.
+const groupOf=name=>['subject_definitions','summary','retention_analysis'].includes(name)?'clip':['overall_soundscape','non_diegetic_music'].includes(name)?'sound'
+  :name==='existing'||name==='alignment'?'rest':'shots';
 const titleOf=name=>name==='shots'?'Shots':name==='alignment'?'Alignment':SECTION_TITLES[name]??DETAIL_TABS.find(t=>t.key===name)?.title??'Existing text';
 export const hasAdvancedCues=(source,{tags=[]}={})=>readPromptFields(source,{tags}).sections
   .some(s=>s.entries.some(e=>e.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===e.value.key)?.advanced&&e.value.text.trim()));
@@ -2074,6 +2077,14 @@ export class PromptFormPanel {
     if(!specMode&&this.section==='alignment')this.section='existing';
     if(!keys.includes(this.section))this.section=visual;
     const hasSceneSound=specMode?false:shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
+    const go=name=>{if(!this.canLeave())return;this.section=name;this.render();};
+    const emptyOf=name=>{
+      const detail=DETAIL_TABS.find(t=>t.key===name);
+      return specMode
+        ?this._specTabEmpty(name,spec)
+        :(detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
+          :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
+    };
     const tabsWrap=el('div','h3pf-tabs-wrap');
     const tabs=el('div','h3pf-tabs h3ct-section-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Prompt sections');
     const scrollTabs=(dir)=>{
@@ -2087,14 +2098,10 @@ export class PromptFormPanel {
     nextTabs.classList.add('h3pf-tabs-nav');nextTabs.tabIndex=-1;nextTabs.hidden=true;
     let activeTabEl=null;
     for(const name of keys) {
-      const tab=button('',()=>{if(!this.canLeave())return;this.section=name;this.render();});
+      const tab=button('',()=>go(name));
       const detail=DETAIL_TABS.find(t=>t.key===name);
       decorateIcon(tab,detail?.icon??SECTION_ICONS[name]??'text',titleOf(name),{text:true});
-      const isEmpty=specMode
-        ?this._specTabEmpty(name,spec)
-        :(detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
-          :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
-      tab.classList.toggle('empty',isEmpty);
+      tab.classList.toggle('empty',emptyOf(name));
       tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(name===this.section));tab.tabIndex=name===this.section?0:-1;
       if(name===this.section)activeTabEl=tab;
       tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
@@ -2127,28 +2134,32 @@ export class PromptFormPanel {
     advanced.body.hidden=true;advanced.head.dataset.key='Advanced';this.controls.set('Advanced',advanced.head);
     const hiddenCount=specMode?(this._isStructured(video)&&!this.advanced?this._countHiddenAdvancedFields(spec):0):(!this.advanced?cues.length:0);
     advanced.set(this.advanced,{state:hiddenCount?`${hiddenCount} hidden`:''});
-    legend.append(advanced.root,tabsWrap);this.root.append(legend);
-    const keepActiveTabVisible=()=>{
-      if(!activeTabEl||!(tabs.clientWidth||0))return;
-      const tabLeft=activeTabEl.offsetLeft||0;
-      const tabRight=tabLeft+(activeTabEl.offsetWidth||0);
-      const viewLeft=tabs.scrollLeft||0;
-      const viewRight=viewLeft+tabs.clientWidth;
-      if(tabLeft<viewLeft)tabs.scrollLeft=tabLeft;
-      else if(tabRight>viewRight)tabs.scrollLeft=tabRight-tabs.clientWidth;
-    };
-    if(this._tabsScrollLeft)tabs.scrollLeft=this._tabsScrollLeft;
-    syncTabScroll();
-    if(typeof globalThis.requestAnimationFrame==='function') {
-      globalThis.requestAnimationFrame(()=>{
-        if(this._tabsScrollLeft)tabs.scrollLeft=this._tabsScrollLeft;
-        keepActiveTabVisible();
-        syncTabScroll();
-      });
-    }
-    if(typeof globalThis.ResizeObserver==='function') {
-      this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
-      this._tabsResizeObserver.observe(tabs);
+    // A host with its own way of choosing a section (Canvas has one button and a menu) draws it in the place of the tabs.
+    const picker=this.editor.sectionPicker?.(keys.map(name=>({key:name,title:titleOf(name),group:groupOf(name),written:!emptyOf(name),selected:name===this.section})),go);
+    legend.append(advanced.root,picker??tabsWrap);this.root.append(legend);
+    if(!picker) {
+      const keepActiveTabVisible=()=>{
+        if(!activeTabEl||!(tabs.clientWidth||0))return;
+        const tabLeft=activeTabEl.offsetLeft||0;
+        const tabRight=tabLeft+(activeTabEl.offsetWidth||0);
+        const viewLeft=tabs.scrollLeft||0;
+        const viewRight=viewLeft+tabs.clientWidth;
+        if(tabLeft<viewLeft)tabs.scrollLeft=tabLeft;
+        else if(tabRight>viewRight)tabs.scrollLeft=tabRight-tabs.clientWidth;
+      };
+      if(this._tabsScrollLeft)tabs.scrollLeft=this._tabsScrollLeft;
+      syncTabScroll();
+      if(typeof globalThis.requestAnimationFrame==='function') {
+        globalThis.requestAnimationFrame(()=>{
+          if(this._tabsScrollLeft)tabs.scrollLeft=this._tabsScrollLeft;
+          keepActiveTabVisible();
+          syncTabScroll();
+        });
+      }
+      if(typeof globalThis.ResizeObserver==='function') {
+        this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
+        this._tabsResizeObserver.observe(tabs);
+      }
     }
     if(!specMode&&typeof this.editor.convertPromptToStructured==='function') {
       const legacy=el('div','h3pf-legacy-banner');

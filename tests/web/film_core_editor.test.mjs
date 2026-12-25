@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {editorOn, TimelineEditor} from './film_core_dom.mjs';
 import {film, clip, hostOn} from '../js/film_core_helpers.mjs';
-import {FilmCore, CORE_FIELDS} from '../../web/h3c_film_core.mjs?v=6c9c25344f93';
+import {FilmCore, CORE_FIELDS} from '../../web/h3c_film_core.mjs?v=c21bd4f54a4d';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
 test('an editor made without its constructor gets a core of its own on first use', () => {

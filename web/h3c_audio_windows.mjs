@@ -1,5 +1,7 @@
 // Mirrors audio_windows.py; source ownership never depends on current box order.
 export const AUDIO_WINDOWS_FEATURE = 'box-audio-windows-1';
+// A clip with "through_bridges" keeps running while an inserted bridge plays, as audio_windows.THROUGH names it.
+export const THROUGH_BRIDGES_FEATURE = 'audio-through-bridges-1';
 const keys = ['start', 'source_start', 'duration'];
 const placement = clip => Object.fromEntries(keys.map(key => [key, clip[key]]));
 const stable = value => JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -36,16 +38,31 @@ export function captureWindows(clip, boxes, origin) {
   return {version:1, source:structuredClone(origin), placement:placement(clip), by_box:Object.fromEntries(bindings)};
 }
 
+// What each of `boxes` ({id, start, duration[, inserted]}) hears of `clip`, as audio_windows.resolve has it. A clip
+// that plays through bridges runs on while an inserted bridge plays, so a box hears it later by the bridge time
+// `inserted` since the clip began; such a clip has a window per box even when it is not locked to its boxes.
 export function resolveWindows(clip, boxes) {
-  if (!Object.hasOwn(clip, 'box_windows')) return [{box:null, offset:0, ...placement(clip)}];
-  const byBox = clip.box_windows?.by_box;
+  const through = clip.through_bridges === true && boxes.some(box => box.inserted);
+  if (!Object.hasOwn(clip, 'box_windows') && !through) return [{box:null, offset:0, ...placement(clip)}];
+  return boxWindows(clip, boxes);
+}
+
+// The same with a window per box for every clip: one not locked to its boxes is cut where the boxes meet.
+export function boxWindows(clip, boxes) {
+  const byBox = Object.hasOwn(clip, 'box_windows') ? clip.box_windows?.by_box : captureWindows(clip, boxes, null).by_box;
   if (!byBox || typeof byBox !== 'object' || Array.isArray(byBox)) return [];
-  return boxes.flatMap(box => {
+  const result = boxes.flatMap(box => {
     const window = Object.hasOwn(byBox, box.id) ? byBox[box.id] : null;
     if (!window) return [];
     const duration = Math.min(window.duration, box.duration-window.offset);
     return duration > 0 ? [{box:box.id, ...window, start:box.start+window.offset, duration}] : [];
   });
+  if (clip.through_bridges === true && result.length) {
+    const inserted = new Map(boxes.map(box => [box.id, box.inserted ?? 0]));
+    const began = inserted.get(result.reduce((first, window) => window.start < first.start ? window : first).box);
+    for (const window of result) window.source_start += inserted.get(window.box) - began;
+  }
+  return result;
 }
 
 export function pruneWindows(state) {
@@ -84,18 +101,32 @@ export function coalesceWindows(windows) {
   return result;
 }
 
+// Where `clip` plays in the full video, whose `parts` ({frames, coverage[, inserted]}) are its boxes and inserted
+// bridges in order, as audio_windows.on_output places it. A part with no coverage is an inserted bridge, unless
+// `inserted` says it is Timeline time with no picture. A clip plays over the Timeline time it lies over: it stops
+// where an inserted bridge plays and goes on after it from where it stopped, and it is cut at the last frame. A clip
+// that plays through bridges plays on over a part with no coverage it plays on both sides of, with the source that
+// leads into what it plays next.
 export function outputWindows(clip, windows, parts) {
-  const total=parts.reduce((n,p)=>n+p.frames,0)/24;
-  if (!Object.hasOwn(clip,'box_windows') && !Object.hasOwn(clip,'windows')) {
-    let movie=0,output=0,shift=0;
+  if (!Object.hasOwn(clip,'box_windows') && !Object.hasOwn(clip,'windows') && windows.every(window=>window.box===null)) {
+    // `movie` counts the Timeline's frames, `output` the bridges' as well. `began` is where in the clip the window
+    // still playing started, null once a bridge has stopped it.
+    const result=[];let movie=0,output=0,began=null;
     for(const part of parts) {
-      if(part.coverage.length) { if(movie<=clip.start)shift=output-movie; movie+=part.frames/24; }
-      output+=part.frames/24;
+      const frames=part.frames;
+      if(!(part.inserted??!part.coverage.length)) {
+        const begin=Math.max(0,movie/24-clip.start),stop=Math.min(clip.duration,(movie+frames)/24-clip.start);
+        if(stop>begin && began===null) {
+          began=begin;
+          result.push({box:null,offset:0,start:begin?output/24:clip.start+(output-movie)/24,source_start:clip.source_start+begin,duration:stop-begin});
+        } else if(stop>begin) result.at(-1).duration=stop-began;
+        movie+=frames;
+      } else if(frames) began=null;
+      output+=frames;
     }
-    const start=clip.start+shift,duration=Math.min(clip.duration,total-start);
-    return clip.start<movie && duration>0 ? [{box:null,offset:0,start,source_start:clip.source_start,duration}] : [];
+    return result;
   }
-  const result=[];let output=0;
+  const result=[],empty=[];let output=0;
   for(const part of parts) {
     let cursor=0;
     for(const cover of part.coverage) {
@@ -107,7 +138,15 @@ export function outputWindows(clip, windows, parts) {
       }
       cursor+=cover.frames;
     }
+    if(!part.coverage.length && part.frames)empty.push([output,part.frames/24]);
     output+=part.frames/24;
+  }
+  if(clip.through_bridges===true) {
+    for(const [start,duration] of empty) {
+      const after=result.find(w=>Math.abs(w.start-start-duration)<1e-9);
+      if(after && result.some(w=>Math.abs(w.start+w.duration-start)<1e-9))result.push({box:null,offset:0,start,source_start:after.source_start-duration,duration});
+    }
+    result.sort((a,b)=>a.start-b.start);
   }
   return result;
 }
@@ -161,8 +200,11 @@ export function audioSourceLocked(state, slot) {
 
 export function lockEligibility(state, clip) {
   if(!state.boxes.length)return {ok:false,conflicts:['Add boxes before locking their audio ranges.']};
-  const parts=timelineAudioParts(state);let start=0;
-  const boxes=state.boxes.map(box=>{const vis=visibleBoxFrames(box);const span={id:box.id,start,duration:vis/24};start+=span.duration;return span;});
+  const parts=timelineAudioParts(state);let start=0,inserted=0;
+  const boxes=state.boxes.map((box,index)=>{
+    if(index>0 && box.cut)inserted+=(state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace')?.frames??0;
+    const vis=visibleBoxFrames(box);const span={id:box.id,start,duration:vis/24,...(inserted?{inserted:inserted/24}:{})};start+=span.duration;return span;
+  });
   const candidate={...clip,box_windows:captureWindows(clip,boxes,sourceOrigin(state,clip))};
   const conflicts=[];
   let resolvedSlot=clip.slot,replacedByFile=false;const seen=new Set();

@@ -11,8 +11,30 @@ test('output windows preserve ownership with bridge gaps and compare geometry',(
   const parts=[{frames:96,coverage:[{box:'a',first:0,frames:96}]},{frames:12,coverage:[]},{frames:96,coverage:[{box:'b',first:0,frames:96}]}];
   const output=outputWindows(clip,windows,parts);
   assert.equal(output[1].start,4.5);assert.equal(output[1].source_start,33.5);
-  assert.equal(equivalentWindows(output,outputWindows(f.clip,resolveWindows(f.clip,f.boxes),parts)),false);
   assert.equal(equivalentWindows(output,structuredClone(output)),true);
+  // The same lane left continuous is heard alike: the bridge pushes it too.
+  assert.equal(equivalentWindows(output,outputWindows(f.clip,resolveWindows(f.clip,f.boxes),parts)),true);
+});
+
+test('an inserted bridge pushes a continuous clip: it stops for the bridge and goes on after it',()=>{
+  const box=(id,frames)=>({frames,coverage:[{box:id,first:0,frames}]}),bridge=frames=>({frames,coverage:[]});
+  const parts=[box('a',96),bridge(12),box('b',96)];
+  const heard=clip=>outputWindows(clip,resolveWindows(clip,f.boxes),parts);
+  assert.deepEqual(heard({slot:'audio1',start:0,source_start:0,duration:8}),
+    [{box:null,offset:0,start:0,source_start:0,duration:4},{box:null,offset:0,start:4.5,source_start:4,duration:4}]);
+  // One window where no bridge plays, the same numbers the clip has on the Timeline.
+  assert.deepEqual(outputWindows(f.clip,resolveWindows(f.clip,f.boxes),[box('a',96),box('b',96)]),
+    [{box:null,offset:0,start:0.5,source_start:30,duration:6}]);
+  // A clip that starts after the bridge starts with its box; one that ends before it is not touched; one past the end is not heard.
+  assert.deepEqual(heard({slot:'audio1',start:5,source_start:2,duration:30}),[{box:null,offset:0,start:5.5,source_start:2,duration:3}]);
+  assert.deepEqual(heard({slot:'audio1',start:1,source_start:0,duration:2}),[{box:null,offset:0,start:1,source_start:0,duration:2}]);
+  assert.deepEqual(heard({slot:'audio1',start:8,source_start:0,duration:2}),[]);
+  // Two bridges: every box still starts with the sound it has on the Timeline, and nothing is cut off the end.
+  const two=outputWindows({slot:'audio1',start:0,source_start:10,duration:12},[],[box('a',96),bridge(46),box('b',96),bridge(29),box('c',96)]);
+  assert.deepEqual(two.map(w=>[w.start,w.source_start,w.duration]),[[0,10,4],[142/24,14,4],[267/24,18,4]]);
+  // A stretch of the Timeline with no picture is not a bridge: the clip plays on through it.
+  assert.deepEqual(outputWindows({slot:'audio1',start:0,source_start:0,duration:8},[],[{frames:12,coverage:[],inserted:false},box('a',96)]),
+    [{box:null,offset:0,start:0,source_start:0,duration:4.5}]);
 });
 
 test('shared capture, resize and empty binding semantics', () => {

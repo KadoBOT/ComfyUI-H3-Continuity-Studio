@@ -87,8 +87,22 @@ with sync_playwright() as p:
         page.evaluate("async()=>{await lanes.addFile(new File(['source'],'voice.wav',{type:'audio/wav'}));showAudio();}")
         toggle=page.get_by_role('checkbox',name='Lock audio to boxes',exact=True)
         page.evaluate("()=>{editor.state.audio_clips[0].in_full_video=true;editor.state.boxes[0].frames=107;editor.state.boxes[0].exact=false;editor.state.bridges=[{before:'b',frames:12}];editor.commit();showAudio();}")
-        assert toggle.is_disabled()
-        assert page.get_by_text('Resolve the inserted bridge before box 2',exact=False).is_visible()
+        # An inserted bridge pushes a soundtrack whether it is locked to its boxes or not, so it does not stand in the way.
+        assert not toggle.is_disabled()
+        assert page.get_by_text('Resolve the inserted bridge before box 2',exact=False).count()==0
+        # The recording can run on under the bridge instead: one edit, saved with its reader feature.
+        through=page.get_by_role('checkbox',name='Plays through bridges',exact=True)
+        assert not through.is_checked()
+        through.check();page.wait_for_function('editor.state.audio_clips[0].through_bridges===true')
+        assert page.evaluate("()=>JSON.parse(host.read()).requires.includes('audio-through-bridges-1')")
+        assert page.evaluate("()=>JSON.parse(host.read()).audio_clips[0].through_bridges===true")
+        page.evaluate('showAudio()')
+        page.get_by_role('checkbox',name='Plays through bridges',exact=True).scroll_into_view_if_needed()
+        assert page.get_by_role('checkbox',name='Plays through bridges',exact=True).is_checked()
+        page.screenshot(path=str(ROOT/'.tmp'/f'audio-through-bridges-{attached}.png'))
+        page.get_by_role('checkbox',name='Plays through bridges',exact=True).uncheck()
+        page.wait_for_function('editor.state.audio_clips[0].through_bridges===undefined')
+        assert page.evaluate("()=>!(JSON.parse(host.read()).requires??[]).includes('audio-through-bridges-1')")
         page.evaluate("()=>{delete editor.state.audio_clips[0].in_full_video;delete editor.state.bridges;editor.state.boxes[0].frames=96;editor.state.boxes[0].exact=true;editor.commit();showAudio();}")
         toggle.check();page.wait_for_function('!!editor.state.audio_clips[0].box_windows')
         assert page.locator('.h3ct-audio-clip[data-box]').count()==2

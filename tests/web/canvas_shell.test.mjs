@@ -291,7 +291,9 @@ test('a bridge is added from the join it crosses, once both clips have a take', 
   assert.equal(menuItems(view)[3].disabled, false);
   menuItems(view)[3].click();
   assert.deepEqual(lastFilm(writes).bridges.map((bridge) => [bridge.before, bridge.frames, bridge.prompt]), [['c', 29, 'Clip c.']]);
-  assert.equal(byClass(view.root, 'h3cv-join')[1].textContent, 'Cut + bridge');
+  // The bridge is a card of its own on the line, selected; the join beside it keeps its word.
+  assert.equal(byClass(view.root, 'h3cv-join')[1].textContent, 'Cut');
+  assert.deepEqual(byClass(view.root, 'h3cv-bridge').map((node) => node.getAttribute('aria-current')), ['true']);
   assert.equal(view.panel.title.textContent, 'Bridge into clip 3');
   assert.equal(view.panel.bridge.root.hidden, false);
   assert.equal(view.panel.clipBody.hidden, true);
