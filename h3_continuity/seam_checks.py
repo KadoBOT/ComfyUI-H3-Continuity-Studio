@@ -4,6 +4,13 @@ import numpy as np
 import torch
 
 STALE_OVERLAP_MAD = 0.05
+POST_GUIDE_RESET_RATIO = 3.5
+POST_GUIDE_RESET_MIN_MAE = 12.0
+LOCALIZED_POP_GRID = (16, 9)
+LOCALIZED_POP_RATIO = 4.5
+LOCALIZED_POP_MIN_MAE = 10.0
+LOCALIZED_POP_EPS = 1.5
+LOCALIZED_POP_MAX_MEDIAN = 22.0
 _BT709 = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 
 
@@ -62,6 +69,261 @@ def _pair_mae(a, b):
     return float(np.abs(arr_b.astype(np.float32) - arr_a.astype(np.float32)).mean(dtype=np.float64))
 
 
+def _downsample_pop_frame(frame, max_h=72, max_w=128):
+    """Fast working RGB(1) float32 plane `(gh, gw, C)` (`<= ~72x128`) for <5 ms CPU spatial cell pop checks."""
+    arr = np.asarray(frame)
+    if arr.ndim == 2:
+        arr = arr[..., None]
+    else:
+        arr = arr[..., :3]
+    h, w = arr.shape[0], arr.shape[1]
+    ky = max(1, h // max_h)
+    kx = max(1, w // max_w)
+    if ky == 1 and kx == 1:
+        return np.asarray(arr, dtype=np.float32)
+    gh, gw = h // ky, w // kx
+    if gh < 9 or gw < 16:
+        return np.asarray(arr, dtype=np.float32)
+    bh, bw = gh * ky, gw * kx
+    hy, hx = ky // 2, kx // 2
+    if hy > 0 and hx > 0 and arr.dtype == np.uint8:
+        acc = (
+            arr[0:bh:ky, 0:bw:kx].astype(np.uint16)
+            + arr[hy:bh:ky, hx:bw:kx]
+            + arr[0:bh:ky, hx:bw:kx]
+            + arr[hy:bh:ky, 0:bw:kx]
+        )
+        return acc.astype(np.float32) * np.float32(0.25)
+    if hy > 0 and hx > 0:
+        return (
+            arr[0:bh:ky, 0:bw:kx].astype(np.float32)
+            + arr[hy:bh:ky, hx:bw:kx].astype(np.float32)
+            + arr[0:bh:ky, hx:bw:kx].astype(np.float32)
+            + arr[hy:bh:ky, 0:bw:kx].astype(np.float32)
+        ) * np.float32(0.25)
+    c = arr.shape[2]
+    return arr[:bh, :bw].reshape(gh, ky, gw, kx, c).mean(axis=(1, 3), dtype=np.float32)
+
+
+def _plane_luma(plane):
+    if plane.shape[2] == 1:
+        return plane[..., 0]
+    return plane[..., :3] @ _BT709
+
+
+def _cell_residuals_for_shift(plane_before, plane_after, dx, dy, row_edges, col_edges, cell_areas):
+    """Compute motion-compensated `(rows, cols)` mean L1 residuals and valid (>=50% un-occluded) mask
+    under global translation `(dx, dy)` (`after[y, x] ~ before[y - dy, x - dx]`) via 2D prefix sums."""
+    gh, gw, channels = plane_after.shape
+    rows = len(row_edges) - 1
+    cols = len(col_edges) - 1
+    x_lo, x_hi = max(0, int(dx)), min(gw, gw + int(dx))
+    y_lo, y_hi = max(0, int(dy)), min(gh, gh + int(dy))
+    if x_hi <= x_lo or y_hi <= y_lo:
+        return np.zeros((rows, cols), dtype=np.float64), np.zeros((rows, cols), dtype=bool)
+
+    bx_lo, bx_hi = x_lo - int(dx), x_hi - int(dx)
+    by_lo, by_hi = y_lo - int(dy), y_hi - int(dy)
+    diff_sub = np.abs(plane_after[y_lo:y_hi, x_lo:x_hi] - plane_before[by_lo:by_hi, bx_lo:bx_hi]).sum(axis=2)
+    inv_ch = 1.0 / float(channels)
+
+    oh, ow = y_hi - y_lo, x_hi - x_lo
+    cs = np.zeros((oh + 1, ow + 1), dtype=np.float64)
+    np.cumsum(diff_sub, axis=0, dtype=np.float64, out=cs[1:, 1:])
+    np.cumsum(cs[1:, 1:], axis=1, dtype=np.float64, out=cs[1:, 1:])
+    ry0 = np.clip(row_edges[:-1] - y_lo, 0, oh)
+    ry1 = np.clip(row_edges[1:] - y_lo, 0, oh)
+    cx0 = np.clip(col_edges[:-1] - x_lo, 0, ow)
+    cx1 = np.clip(col_edges[1:] - x_lo, 0, ow)
+
+    sums = (
+        cs[ry1[:, None], cx1[None, :]]
+        - cs[ry0[:, None], cx1[None, :]]
+        - cs[ry1[:, None], cx0[None, :]]
+        + cs[ry0[:, None], cx0[None, :]]
+    ) * inv_ch
+    ov_areas = np.maximum(0, ry1 - ry0)[:, None] * np.maximum(0, cx1 - cx0)[None, :]
+    valid = ov_areas >= np.maximum(1.0, 0.5 * cell_areas)
+    residuals = np.zeros((rows, cols), dtype=np.float64)
+    np.divide(sums, ov_areas, out=residuals, where=ov_areas > 0)
+    return residuals, valid
+
+
+def _fft_shift_candidates_from_spectra(fa, fb, flat_a, flat_b, fh, fw, max_dx, max_dy):
+    """Return compact 5-point cross candidate `(dx, dy)` shifts around the top radix-2 2D FFT phase-correlation peak."""
+    if flat_a or flat_b:
+        return [(0, 0)]
+    cross = fb * np.conj(fa)
+    cps = cross / (np.abs(cross) + 1e-6)
+    corr = np.fft.irfft2(cps, s=(fh, fw))
+    best_idx = int(np.argmax(corr))
+    ry, rx = divmod(best_idx, fw)
+    dy = ry - fh if ry > fh // 2 else ry
+    dx = rx - fw if rx > fw // 2 else rx
+    candidates = [(0, 0)]
+    if abs(dx) <= max_dx and abs(dy) <= max_dy:
+        for ox, oy in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
+            cdx = max(-max_dx, min(max_dx, dx + ox))
+            cdy = max(-max_dy, min(max_dy, dy + oy))
+            candidates.append((cdx, cdy))
+    return list(dict.fromkeys(candidates))
+
+
+def _max_pool_3x3(grid_2d):
+    padded = np.pad(grid_2d, ((1, 1), (1, 1)), mode="edge")
+    return np.maximum.reduce([
+        padded[dy : dy + grid_2d.shape[0], dx : dx + grid_2d.shape[1]]
+        for dy in range(3)
+        for dx in range(3)
+    ])
+
+
+def detect_localized_pop(
+    before_frames,
+    after_frames,
+    *,
+    unit=1.0,
+    grid=LOCALIZED_POP_GRID,
+    ratio_threshold=LOCALIZED_POP_RATIO,
+    min_cell_mae=LOCALIZED_POP_MIN_MAE,
+    eps=LOCALIZED_POP_EPS,
+):
+    """Estimate global translation `(dx, dy)` between `before[-4:]` and `after[:4]` and flag localized
+    subject/object pop-ins on a `16 x 9` spatial cell grid (`< 10 ms` CPU)."""
+    empty = {
+        "localized_pop": False,
+        "localized_pop_ratio": None,
+        "pop_cell": None,
+        "pop_cell_mae": None,
+        "pop_frame": None,
+        "global_translation": (0, 0),
+    }
+    cols, rows = int(grid[0]), int(grid[1])
+    b_tail = [_downsample_pop_frame(f) for f in before_frames[-3:]]
+    a_head = [_downsample_pop_frame(f) for f in after_frames[:4]]
+    if not b_tail or not a_head:
+        return empty
+    gh, gw = b_tail[0].shape[0], b_tail[0].shape[1]
+    if gh < rows or gw < cols:
+        return empty
+
+    orig_h, orig_w = np.asarray(before_frames[-1]).shape[:2]
+    sx = orig_w / float(gw)
+    sy = orig_h / float(gh)
+    max_dx = max(1, gw // 3)
+    max_dy = max(1, gh // 3)
+
+    row_edges = np.linspace(0, gh, rows + 1, dtype=int)
+    col_edges = np.linspace(0, gw, cols + 1, dtype=int)
+    cell_areas = np.maximum(1, (row_edges[1:] - row_edges[:-1])[:, None] * (col_edges[1:] - col_edges[:-1])[None, :])
+
+    all_planes = [*b_tail, *a_head]
+    luma_stack = np.stack([_plane_luma(p) for p in all_planes], axis=0)
+    centered = luma_stack - luma_stack.mean(axis=(1, 2), keepdims=True)
+    is_flat = (np.abs(centered).max(axis=(1, 2)) < 1e-5).tolist()
+    win = (np.hanning(gh)[:, None] * np.hanning(gw)[None, :]).astype(np.float32)
+    fh = 1 << max(4, (gh - 1).bit_length())
+    fw = 1 << max(4, (gw - 1).bit_length())
+    spectra = np.fft.rfft2(centered * win[None, :, :], s=(fh, fw))
+    nb = len(b_tail)
+
+    def best_aligned(idx0, idx1, extra_shifts=()):
+        cands = list(
+            dict.fromkeys([
+                *_fft_shift_candidates_from_spectra(
+                    spectra[idx0], spectra[idx1], is_flat[idx0], is_flat[idx1], fh, fw, max_dx, max_dy
+                ),
+                *extra_shifts,
+            ])
+        )
+        p0, p1 = all_planes[idx0], all_planes[idx1]
+        best_med = float("inf")
+        best_res = None
+        best_val = None
+        best_shift = (0, 0)
+        for cdx, cdy in cands:
+            res, val = _cell_residuals_for_shift(p0, p1, cdx, cdy, row_edges, col_edges, cell_areas)
+            if not val.any():
+                continue
+            med = float(np.median(res[val]))
+            if med < best_med:
+                best_med = med
+                best_res = res
+                best_val = val
+                best_shift = (cdx, cdy)
+        return best_res, best_val, best_shift
+
+    # Measure pre-seam baseline cell motion across `before[-3:]` so an already-moving subject at `(cx, cy)`
+    # is distinguished from a brand-new person/object popping into an empty background cell.
+    pre_maps = []
+    vel_hints = []
+    for i in range(nb - 1):
+        p_res, p_val, p_shift = best_aligned(i, i + 1)
+        vel_hints.append(p_shift)
+        if p_res is not None:
+            pre_maps.append(np.where(p_val, p_res, 0.0))
+    pre_nhood = _max_pool_3x3(np.mean(pre_maps, axis=0)) if pre_maps else np.zeros((rows, cols), dtype=np.float64)
+    hint_shifts = [vel_hints[-1]] if vel_hints else []
+
+    # Scan 1-step transitions across `[before[-1], after[0..3]]` so both immediate seam pop-ins (frame 0)
+    # and post-guide frame 1..3 pop-ins are caught identically.
+    eff_eps = float(eps) * float(unit)
+    min_mae_scaled = float(min_cell_mae) * float(unit)
+    max_med_scaled = float(LOCALIZED_POP_MAX_MEDIAN) * float(unit)
+
+    best_ratio = None
+    best_flagged = None
+    best_unflagged_shift = (0, 0)
+
+    for step_idx in range(len(a_head)):
+        res, val, shift = best_aligned(
+            (nb - 1) + step_idx,
+            nb + step_idx,
+            extra_shifts=hint_shifts,
+        )
+        if res is None or int(val.sum()) < 4:
+            continue
+        valid_vals = res[val]
+        med_r = float(np.median(valid_vals))
+        masked_res = np.where(val, res, -1.0)
+        flat_idx = int(np.argmax(masked_res))
+        cy, cx = divmod(flat_idx, cols)
+        peak_r = float(res[cy, cx])
+        ratio = float(peak_r / (med_r + eff_eps))
+
+        if best_ratio is None or ratio > best_ratio:
+            best_ratio = ratio
+            best_unflagged_shift = shift
+
+        novel = True if not pre_maps else (peak_r >= max(min_mae_scaled, 2.2 * float(pre_nhood[cy, cx])))
+        is_pop = bool(
+            ratio >= float(ratio_threshold)
+            and peak_r >= min_mae_scaled
+            and med_r <= max_med_scaled
+            and novel
+        )
+        if is_pop and (best_flagged is None or ratio > best_flagged["localized_pop_ratio"]):
+            best_flagged = {
+                "localized_pop": True,
+                "localized_pop_ratio": ratio,
+                "pop_cell": (int(cx), int(cy)),
+                "pop_cell_mae": peak_r,
+                "pop_frame": int(step_idx),
+                "global_translation": (int(round(shift[0] * sx)), int(round(shift[1] * sy))),
+            }
+
+    if best_flagged is not None:
+        return best_flagged
+    return {
+        "localized_pop": False,
+        "localized_pop_ratio": best_ratio,
+        "pop_cell": None,
+        "pop_cell_mae": None,
+        "pop_frame": None,
+        "global_translation": (int(round(best_unflagged_shift[0] * sx)), int(round(best_unflagged_shift[1] * sy))),
+    }
+
+
 def _unavailable_video(reason):
     return {"status": "unavailable", "reason": reason,
             "boundary_frame_mae": None, "nearby_frame_mae": [], "boundary_index": None,
@@ -69,7 +331,9 @@ def _unavailable_video(reason):
             "tail_step_mae": None, "duplicate_tail": False, "seam_freeze": False,
             "join_pop_ratio": None, "before_motion": None, "after_motion": None, "speed_ratio": None,
             "contrast_drop_ratio": None, "seam_flash": False,
-            "before_vignette": None, "after_vignette": None, "vignette_delta": None}
+            "before_vignette": None, "after_vignette": None, "vignette_delta": None,
+            "post_guide_reset": False, "post_seam_jump_ratio": None, "post_reset_frame": None,
+            "localized_pop": False, "localized_pop_ratio": None, "pop_cell": None}
 
 
 def video_join(before, after, *, fps=24.0):
@@ -171,6 +435,37 @@ def video_join(before, after, *, fps=24.0):
     contrast_drop_ratio = float(std_after0 / std_ref) if std_ref >= 15.0 else None
     seam_flash = bool(contrast_drop_ratio is not None and contrast_drop_ratio < 0.70)
 
+    # Delayed post-guide camera/scene reset scan across `after[0..4]` (fps-scaled) vs interior `after_steps[4:]`.
+    scan_steps = min(len(after_steps), max(4, round(4 * fps_scale)))
+    post_seam_jump_ratio = None
+    post_guide_reset = False
+    post_reset_frame = None
+    if scan_steps > 0:
+        early_steps = after_steps[:scan_steps]
+        peak_idx = int(np.argmax(early_steps))
+        peak_step = float(early_steps[peak_idx])
+        if len(after_steps) > scan_steps:
+            interior_after = float(np.median(after_steps[scan_steps:]))
+        elif len(after_steps) >= 2:
+            other = np.delete(early_steps, peak_idx)
+            interior_after = float(np.median(other))
+        else:
+            interior_after = med_before
+        denom = max(interior_after, 1.0 * unit)
+        post_seam_jump_ratio = float(peak_step / denom)
+        post_guide_reset = bool(
+            post_seam_jump_ratio >= POST_GUIDE_RESET_RATIO
+            and peak_step >= POST_GUIDE_RESET_MIN_MAE * unit
+            and peak_step >= 1.8 * join_step
+            and peak_step >= 2.0 * med_before
+        )
+        if post_guide_reset:
+            post_reset_frame = int(peak_idx + 1)
+
+    pop_info = detect_localized_pop(before_seq, after_seq, unit=unit)
+    localized_pop = bool(pop_info["localized_pop"] and not post_guide_reset)
+    pop_cell = pop_info["pop_cell"] if localized_pop else None
+
     return {
         "status": "ok",
         "boundary_frame_mae": join_step,
@@ -191,6 +486,12 @@ def video_join(before, after, *, fps=24.0):
         "before_vignette": before_vig,
         "after_vignette": after_vig,
         "vignette_delta": vignette_delta,
+        "post_guide_reset": post_guide_reset,
+        "post_seam_jump_ratio": post_seam_jump_ratio,
+        "post_reset_frame": post_reset_frame,
+        "localized_pop": localized_pop,
+        "localized_pop_ratio": pop_info["localized_pop_ratio"],
+        "pop_cell": pop_cell,
     }
 
 

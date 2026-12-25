@@ -6,6 +6,7 @@ import torch
 
 import comfy.nested_tensor
 
+from .latent_handover import ZeroVaeCarryWindow, offgrid_window_video, snap_zero_vae_carry_window
 from .timing import (AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP, audio_context_window, audio_tail_start,
                      frames_for_tokens, sample_at_frame, ticks_for_frames, tokens_for_frames)
 
@@ -271,12 +272,14 @@ def build_audio_patch(source_video: torch.Tensor, source_audio: torch.Tensor, in
     }
 
 
-def window(video, audio, start, frames, vae=None):
+def window(video, audio, start, frames, vae=None, *, warm_halo=None, bias_cancel=None, prepend_video=None):
     """`frames` frames of a saved run from frame `start`, as a run of their own: (video latent, audio ticks).
 
     A run's latent restarts its temporal grid every 17 frames, so a window starting on such a boundary is an exact
-    token slice. Any other start has no latent of its own: the covering chunks are decoded, the window is cut from the
-    frames and encoded again with `vae`. The audio ticks are cut at the window's own position."""
+    token slice. Any other start has no latent of its own: the covering chunks are decoded (with a preceding 1-chunk
+    causal warm-up halo when available), the window is cut from the frames and encoded again with `vae`, applying
+    paired VAE round-trip bias cancellation on real H3 video VAEs (or when `warm_halo` / `bias_cancel` are enabled).
+    The audio ticks are cut at the window's own position."""
     tokens = tokens_for_frames(frames)
     total = frames_for_tokens(video.shape[2])
     if start < 0 or start + frames > total:
@@ -291,19 +294,22 @@ def window(video, audio, start, frames, vae=None):
         return video[:1, :, first:first + tokens], audio_window
     if vae is None:
         raise ValueError("H3 Timeline: a window off the 17-frame grid needs the VAE to encode it again")
-    chunk = start // GRID_STEP
-    spans = max(0, -(-(start + frames - chunk * GRID_STEP - 5) // GRID_STEP))
-    covering = video[:1, :, chunk * 5:chunk * 5 + spans * 5 + 2]
-    pixels = vae.decode(covering)
-    pixels = pixels.reshape(-1, *pixels.shape[-3:])
-    offset = start - chunk * GRID_STEP
-    encoded = vae.encode(pixels[offset:offset + frames, ..., :3])
-    if encoded.ndim == 4:
-        encoded = encoded.unsqueeze(0)
-    if encoded.shape[2] != tokens or encoded.shape[3:] != video.shape[3:]:
-        raise ValueError(f"H3 Timeline: the VAE encoded the {frames}-frame window as {tuple(encoded.shape)}, "
-                         f"not {tokens} latent frames of {tuple(video.shape[3:])}")
-    return encoded[:1].to(device=video.device, dtype=video.dtype), audio_window
+    has_real_vae = (
+        getattr(vae, "first_stage_model", None) is not None
+        or bool(getattr(vae, "supports_latent_handover", False))
+    )
+    use_warm = has_real_vae if warm_halo is None else bool(warm_halo)
+    use_bias = has_real_vae if bias_cancel is None else bool(bias_cancel)
+    encoded = offgrid_window_video(
+        video,
+        start,
+        frames,
+        vae,
+        warm_halo=use_warm,
+        bias_cancel=use_bias,
+        prepend_video=prepend_video,
+    )
+    return encoded, audio_window
 
 
 def drop_guides_before(conditioning, frame, end_frame=None):
