@@ -108,8 +108,8 @@ def execute(prompt, outputs):
                                             cache_args={"ram": 8, "ram_inactive": 8, "lru": 0})
         valid = await execution.validate_prompt("test", prompt, None)
         assert valid[0], valid
-        await executor.execute_async(prompt, "test", {}, outputs)
-        return executor.success
+        run = await executor.execute_async(prompt, "test", {}, outputs)
+        return executor.success if hasattr(executor, "success") else run.success
     return asyncio.run(go())
 
 
