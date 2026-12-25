@@ -1,0 +1,203 @@
+{
+  "name": "One More Bowl - H3 Continuity Studio 1.0",
+  "idea": "One More Bowl. A soaked delivery courier shelters at a tiny ramen stall on a rainy night. He can't pay; the old cook remembers that he once helped her, and feeds him anyway.",
+  "settings": {
+    "width": 1344,
+    "height": 768,
+    "context_frames": 39,
+    "carry_audio": true,
+    "ref_image_size": "match",
+    "audio_context_frames": 0
+  },
+  "timeline": {
+    "version": 1,
+    "requires": [
+      "timeline-tracks-1"
+    ],
+    "prompt": "",
+    "tracks": [
+      {
+        "id": "v1",
+        "type": "video",
+        "name": "Video 1"
+      },
+      {
+        "id": "v2",
+        "type": "video",
+        "name": "Video 2"
+      },
+      {
+        "id": "a1",
+        "type": "audio",
+        "name": "Audio 1"
+      },
+      {
+        "id": "t1",
+        "type": "text",
+        "name": "Text 1"
+      }
+    ],
+    "boxes": [
+      {
+        "id": "arrive",
+        "track": "v1",
+        "start": 0,
+        "frames": 107,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, shallow depth of field, warm tungsten light inside the stall against cool blue rain and neon outside, fine 35 mm film grain. A static medium-wide shot from the alley, facing the counter of a tiny ramen stall in a narrow night-market alley: a pale wooden counter with four round red stools, three steaming stock pots on the back burner, red paper lanterns hanging from a dark-red canvas awning, handwritten menu boards on the back wall, and rain falling past the awning onto wet cobbles that reflect pink and blue neon signs. A lanky young delivery courier in his twenties with wet, messy black hair, a bright-yellow rain poncho over a dark-grey hoodie, and a square orange insulated delivery backpack sits hunched on the second stool, rain dripping from the poncho, the backpack at his feet. Behind the counter, an elderly Japanese woman in her seventies with short silver hair under a white cotton headscarf, round wire-rimmed glasses, a grey knit sweater with rolled-up sleeves and a deep-indigo apron ladles broth into a hand-thrown cobalt-blue ceramic ramen bowl with a small chip on its rim. He pushes the wet hair off his forehead and blows into his cold hands. She looks at him over her glasses and nods once. The camera holds still.\n\noverall_soundscape: Heavy rain drumming on the canvas awning, broth bubbling, a scooter passing far away, his shaky breath.\n\nnon_diegetic_music: N/A",
+        "seed": 41001,
+        "cut": true,
+        "memory": "off",
+        "schedule": {
+          "entities": [
+            "e1",
+            "e2",
+            "e4"
+          ],
+          "place": "e3"
+        }
+      },
+      {
+        "id": "order",
+        "track": "v1",
+        "start": 107,
+        "frames": 85,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, warm tungsten light against cool blue rain. The same static medium-wide framing continues without a cut. The cook sets the steaming cobalt-blue bowl on the counter in front of the courier.\n[Shot 2] At 00:02.000, the framing stays the same without a cut. He pats the pockets of his hoodie, finds nothing, and looks up at her, embarrassed. The courier, tired and soft-spoken, says: <d>[English] I can't pay tonight.</d>\n\noverall_soundscape: Rain on the awning, the bowl set down on wood, broth bubbling, his quiet voice.\n\nnon_diegetic_music: N/A",
+        "seed": 41002,
+        "memory": "off",
+        "schedule": {
+          "entities": [
+            "e1",
+            "e2",
+            "e4"
+          ],
+          "place": "e3"
+        }
+      },
+      {
+        "id": "answer",
+        "track": "v1",
+        "start": 192,
+        "frames": 85,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, warm tungsten light against cool blue rain. The same static medium-wide framing continues without a cut. The cook leans on the counter, smiles warmly and, in a low, unhurried voice, says: <d>[English] You paid last winter.</d> The courier stares at her, then laughs softly, wipes his eyes with his sleeve and picks up the chopsticks.\n\noverall_soundscape: Rain on the awning, her warm voice, his soft surprised laugh, chopsticks clicking.\n\nnon_diegetic_music: N/A",
+        "seed": 41003,
+        "memory": "off",
+        "schedule": {
+          "entities": [
+            "e1",
+            "e2"
+          ],
+          "place": "e3"
+        }
+      },
+      {
+        "id": "street",
+        "track": "v1",
+        "start": 277,
+        "frames": 107,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, shallow depth of field, warm tungsten light inside the stall against cool blue rain and neon outside, fine 35 mm film grain. A wide shot from across the rainy alley, looking at the glowing stall under its dark-red awning and red paper lanterns. At the counter the courier in the bright-yellow poncho eats noodles from the cobalt-blue bowl while the cook in her white headscarf and indigo apron wipes the counter beside him; they both laugh. Rain streaks through the neon light in the foreground and a pink neon sign flickers. The camera slowly cranes up and pulls back, leaving the warm stall small in the blue rainy night.\n\noverall_soundscape: Rain on cobbles, muffled laughter from the stall, a train passing far away.\n\nnon_diegetic_music: N/A",
+        "seed": 41004,
+        "cut": true,
+        "memory": "selected",
+        "memories": [
+          {
+            "box": "arrive",
+            "frame": 60,
+            "label": "the stall: red awning and lanterns, the counter, the cook and the courier on a stool"
+          }
+        ],
+        "schedule": {
+          "entities": [
+            "e1",
+            "e2",
+            "e4"
+          ],
+          "place": "e3"
+        }
+      },
+      {
+        "id": "bowl",
+        "track": "v2",
+        "start": 119,
+        "frames": 39,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, shallow depth of field, warm tungsten light inside the stall against cool blue rain and neon outside, fine 35 mm film grain. A close-up at counter height: a weathered hand sets a hand-thrown cobalt-blue ceramic ramen bowl with a small chip on its rim down on the pale wooden counter. Steam rises from rich golden broth with noodles, a halved soft-boiled egg and sliced green onions. Red paper lanterns glow out of focus behind it. The camera holds still.\n\noverall_soundscape: Ceramic set down on wood, broth sloshing, rain on canvas.\n\nnon_diegetic_music: N/A",
+        "seed": 41005,
+        "cut": true,
+        "memory": "off",
+        "schedule": {
+          "entities": [
+            "e4"
+          ],
+          "place": "e3"
+        }
+      },
+      {
+        "id": "face",
+        "track": "v2",
+        "start": 202,
+        "frames": 56,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, shallow depth of field, warm tungsten light inside the stall against cool blue rain and neon outside, fine 35 mm film grain. A close-up of the courier's face under the red lanterns: a lanky young delivery courier in his twenties with wet, messy black hair, a bright-yellow rain poncho over a dark-grey hoodie, and a square orange insulated delivery backpack, rain drops on his cheeks. He listens; his eyes widen, fill with tears, and a small surprised smile breaks out. Neon-blurred rain falls behind him. The camera holds still.\n\noverall_soundscape: Rain on the awning.\n\nnon_diegetic_music: N/A",
+        "seed": 41006,
+        "cut": true,
+        "memory": "off",
+        "schedule": {
+          "entities": [
+            "e2"
+          ],
+          "place": "e3"
+        }
+      }
+    ],
+    "overlap_switches": [
+      {
+        "id": "face-in",
+        "from": "answer",
+        "to": "face",
+        "at": 214,
+        "fade": 6,
+        "sound": "answer"
+      }
+    ],
+    "bible": {
+      "entities": [
+        {
+          "id": "e1",
+          "kind": "character",
+          "name": "Hana",
+          "pictures": [],
+          "description": "An elderly Japanese woman in her seventies with short silver hair under a white cotton headscarf, round wire-rimmed glasses, a grey knit sweater with rolled-up sleeves and a deep-indigo apron.",
+          "voice": "warm, low and unhurried",
+          "looks": []
+        },
+        {
+          "id": "e2",
+          "kind": "character",
+          "name": "Kai",
+          "pictures": [],
+          "description": "A lanky young delivery courier in his twenties with wet, messy black hair, a bright-yellow rain poncho over a dark-grey hoodie, and a square orange insulated delivery backpack.",
+          "voice": "tired and soft-spoken",
+          "looks": []
+        },
+        {
+          "id": "e3",
+          "kind": "place",
+          "name": "Ramen stall",
+          "pictures": [],
+          "description": "A tiny ramen stall in a narrow night-market alley: a pale wooden counter with four round red stools, three steaming stock pots on the back burner, red paper lanterns hanging from a dark-red canvas awning, handwritten menu boards on the back wall, and rain falling past the awning onto wet cobbles that reflect pink and blue neon signs.",
+          "looks": []
+        },
+        {
+          "id": "e4",
+          "kind": "prop",
+          "name": "Blue bowl",
+          "pictures": [],
+          "description": "A hand-thrown cobalt-blue ceramic ramen bowl with a small chip on its rim.",
+          "looks": []
+        }
+      ],
+      "next": 5,
+      "style": {
+        "look": "Live-action, cinematic, shallow depth of field, warm tungsten light inside the stall against cool blue rain and neon outside, fine 35 mm film grain."
+      }
+    }
+  }
+}
