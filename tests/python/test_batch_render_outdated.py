@@ -1028,3 +1028,124 @@ class BatchPlanTest(unittest.TestCase):
         self.assertEqual(response.status, 400)
         payload = json.loads(response.text)
         self.assertFalse(payload["ok"])
+
+    def test_batch_plan_include_all_selects_done_clips_layers_and_bridges_in_order(self):
+        line = document(
+            [
+                box("b1", 107, prompt="Start"),
+                box("b2", 102, prompt="Continue"),
+                box(
+                    "b3", 107, cut=True, prompt="After cut",
+                    layers=[{"id": "l1", "prompt": "Alt angle", "seed": 42}],
+                    switch={"fade": 0, "cuts": [{"at": 40, "to": "l1"}]},
+                ),
+                {"id": "imp", "frames": 39, "cut": True, "prompt": "", "imported": True},
+            ],
+            requires=["video-layers-1", "imported-videos-1"],
+            bridges=[{"before": "b3", "frames": 12, "prompt": "Bridge", "seed": 99}],
+        )
+        parsed = rules.parse(json.dumps(line))
+        manifest = self._manifest()
+        _save_box(self.folder, manifest, parsed, 0, video=_dummy_video(self.folder, "seg_0001.mp4"))
+        _save_box(self.folder, manifest, parsed, 1, video=_dummy_video(self.folder, "seg_0002.mp4"))
+        _save_box(self.folder, manifest, parsed, 2, video=_dummy_video(self.folder, "seg_0003.mp4"))
+
+        # Save a done video layer l1 on b3.
+        layer_spec = parsed.layers["b3"][0]
+        layer_entry = {
+            "layer": "l1",
+            "stem": layers.stem("l1"),
+            "frames": 107,
+            "context_frames": 0,
+            "latent_width": 64,
+            "latent_height": 64,
+            "created": "2026-12-23T12:10:00",
+            "timeline": {
+                "layer": "l1",
+                "layout": layers.layer_key(parsed, 2, layer_spec, KNOWN["context_frames"]),
+                "settings": layers.settings(parsed, 2, layer_spec, KNOWN, KNOWN["context_frames"]),
+            },
+        }
+        store.save_segment(
+            self.folder, layer_entry,
+            torch.zeros(1, 24, timing.tokens_for_frames(107), 4, 4),
+            torch.zeros(1, 32, 2, timing.ticks_for_frames(107)), None,
+        )
+        manifest["layers"] = [layer_entry]
+
+        # Save a done insert bridge before b3 (touches b2 and b3).
+        bridge_spec = parsed.bridges[0]
+        bridge_key = bridges.key(
+            parsed, bridge_spec,
+            bridges.settings(64, 64, 39, True, audio_context_frames=0),
+            folder=self.folder, manifest=manifest,
+        )
+        bridge_entry = {
+            "box": "b3",
+            "stem": bridges.stem("b3"),
+            "frames": 12 + 39,
+            "context_frames": 39,
+            "latent_width": 64,
+            "latent_height": 64,
+            "created": "2026-12-23T12:11:00",
+            "video": _dummy_video(self.folder, bridges.stem("b3") + ".mp4"),
+            "timeline": {
+                **bridge_key,
+                "bridge": "b3",
+                "from": bridges.link(self.folder, manifest["segments"][1], box_id="b2"),
+                "to": bridges.link(self.folder, manifest["segments"][2], box_id="b3"),
+            },
+        }
+        store.save_segment(
+            self.folder, bridge_entry,
+            torch.zeros(1, 24, timing.tokens_for_frames(12 + 39 + 39), 4, 4),
+            torch.zeros(1, 32, 2, timing.ticks_for_frames(12 + 39 + 39)), None,
+        )
+        manifest["bridges"] = [bridge_entry]
+        store.write_manifest(self.folder, manifest)
+
+        # Default (include_all=False): rendered_items populated, steps empty because everything is done.
+        default_plan = batch_plan.inspect(self.folder, parsed, KNOWN)
+        self.assertTrue(default_plan["ok"])
+        self.assertEqual(default_plan["outdated_items"], [])
+        self.assertEqual([item["key"] for item in default_plan["rendered_items"]], ["box:b1", "box:b2", "box:b3", "layer:l1"])
+        self.assertEqual(default_plan["steps"], [])
+
+        # include_all=True: all eligible done boxes, layers, and bridges included in canonical order with unfreeze_ending.
+        all_plan = batch_plan.inspect(self.folder, parsed, KNOWN, include_all=True)
+        self.assertTrue(all_plan["ok"])
+        self.assertEqual(all_plan["locked_required"], {})
+        self.assertEqual(
+            [(s["kind"], s["id"], s["role"], s.get("unfreeze_ending"), s["defer_full_video"]) for s in all_plan["steps"]],
+            [
+                ("box", "b1", "rerender", True, True),
+                ("box", "b2", "rerender", False, True),
+                ("box", "b3", "rerender", False, True),
+                ("layer", "l1", "rerender", None, True),
+                ("bridge", "b3", "affected", None, False),
+            ],
+        )
+
+        # Unchecking b2 keeps b1's ending frozen (unfreeze_ending=False) and skips b2 cleanly.
+        partial_plan = batch_plan.inspect(
+            self.folder, parsed, KNOWN, selected_outdated=["box:b1", "box:b3"], include_all=True,
+        )
+        self.assertEqual(
+            [(s["kind"], s["id"], s["role"], s.get("unfreeze_ending")) for s in partial_plan["steps"]],
+            [
+                ("box", "b1", "rerender", False),
+                ("box", "b3", "rerender", False),
+                ("bridge", "b3", "affected", None),
+            ],
+        )
+
+        # request() validates boolean include_all.
+        with mock.patch.object(nodes, "sequences_root", return_value=os.path.dirname(self.folder)):
+            bad = batch_plan.request({
+                "name": os.path.basename(self.folder),
+                "timeline": json.dumps(line),
+                "settings": {**KNOWN},
+                "include_all": "yes",
+            })
+            self.assertFalse(bad["ok"])
+            self.assertIn("include_all", bad["error"])

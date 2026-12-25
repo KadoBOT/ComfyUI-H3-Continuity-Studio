@@ -35,11 +35,14 @@ test('frameLimit is the model\'s limit for the clip', () => {
 });
 
 test('the render-all label and readiness follow the status', () => {
-  const {core} = coreOn(two());
+  const {core, host} = coreOn(two());
   assert.equal(core.renderAllLabel(), 'Render 2 remaining');
   assert.equal(core.canRenderRemaining(), true);
   core.setStatus({ok: true, message: 'All rendered.', boxes: [{id: 'a', status: 'done'}, {id: 'b', status: 'done'}]});
+  assert.equal(core.renderAllLabel(), 'Re-render all');
+  assert.equal(core.canRenderRemaining(), true);
+  assert.match(core.summary(), /^2 clips · .* · All rendered\.$/);
+  host.isManaged = () => true;
   assert.equal(core.renderAllLabel(), 'All rendered');
   assert.equal(core.canRenderRemaining(), false);
-  assert.match(core.summary(), /^2 clips · .* · All rendered\.$/);
 });

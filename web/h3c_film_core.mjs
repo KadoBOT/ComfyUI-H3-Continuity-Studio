@@ -1052,6 +1052,26 @@ export class FilmCore {
     return total;
   }
 
+  // Eligible rendered boxes, rendered video layers on eligible boxes, and active non-replacement rendered bridges.
+  rerenderableCount() {
+    if (this.stale || !this.status?.ok) return 0;
+    let total = 0;
+    for (const box of this.state.boxes) {
+      if (!isBatchEligible(box)) continue;
+      const boxStatus = this.statusOf(box);
+      if (boxStatus?.status === 'done') total += 1;
+      for (const layer of box.layers ?? []) {
+        const video = boxStatus?.videos?.find((item) => item.id === layer.id);
+        if (video?.status === 'done') total += 1;
+      }
+    }
+    for (const bridge of model.keptBridges(this.state)) {
+      if (bridge.bypass === true || model.isReplacement(bridge)) continue;
+      if (this.bridgeStatusOf(bridge.before)?.status === 'done') total += 1;
+    }
+    return total;
+  }
+
   // The clip the next run renders: the other videos of the clips before the next box without a take come first.
   nextBox() {
     if (!this.state.boxes.length) return null;
@@ -1074,12 +1094,13 @@ export class FilmCore {
     if (!this.ready() || this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     const remaining = this.remaining();
     const outdated = this.outdatedCount();
-    if (!remaining && !outdated) return;
+    const rerenderable = (!remaining && !outdated && !this.host.isManaged?.()) ? this.rerenderableCount() : 0;
+    if (!remaining && !outdated && !rerenderable) return;
     if (this.host.isManaged?.()) {
       await this.submit(Math.max(1, remaining + outdated));
       return;
     }
-    if (!outdated) {
+    if (!outdated && !rerenderable) {
       await this.submit(remaining);
       return;
     }
@@ -1087,17 +1108,33 @@ export class FilmCore {
       if (remaining > 0) await this.submit(remaining);
       return;
     }
+    const rerenderAll = !remaining && !outdated && rerenderable > 0;
     this.batchBusy = true;
     this.emit({kind: 'busy', what: 'batch', on: true});
     let result = null;
     let fallbackRemaining = 0;
     try {
-      const preflight = await this.host.batchPreflight();
+      const preflight = await this.host.batchPreflight(rerenderAll ? {includeAll: true} : undefined);
       if (!preflight?.plan?.ok) {
-        this.setStatus({ok: false, error: preflight?.plan?.error ?? 'Could not inspect outdated clips for batch render.'});
+        this.setStatus({
+          ok: false,
+          error: preflight?.plan?.error ?? (
+            rerenderAll
+              ? 'Could not inspect clips for batch re-render.'
+              : 'Could not inspect outdated clips for batch render.'
+          ),
+        });
         return;
       }
-      if (!preflight.plan.outdated_items?.length) {
+      if (rerenderAll) {
+        if (!preflight.plan.rendered_items?.length && !preflight.plan.steps?.length) return;
+        result = await reviewOutdated(preflight.plan, { mode: 'rerender_all' });
+        if (!result || result.action === 'cancel') return;
+        if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
+          this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
+          return;
+        }
+      } else if (!preflight.plan.outdated_items?.length) {
         fallbackRemaining = this.remaining();
         if (!fallbackRemaining) return;
       } else {
@@ -1127,7 +1164,7 @@ export class FilmCore {
     if (result.action === 'render') {
       const steps = result.steps ?? [];
       if (!steps.length) return;
-      if (!steps.some((step) => step.role !== 'unrendered')) {
+      if (!rerenderAll && !steps.some((step) => step.role !== 'unrendered')) {
         const nextRemaining = this.remaining();
         if (nextRemaining > 0) await this.submit(nextRemaining);
         return;
@@ -1433,9 +1470,13 @@ export class FilmCore {
   }
 
   // What the button that renders everything left says. remaining: the count when the caller already has it.
-  renderAllLabel(remaining = this.remaining(), outdated = this.outdatedCount()) {
+  renderAllLabel(
+    remaining = this.remaining(),
+    outdated = this.outdatedCount(),
+    rerenderable = (!remaining && !outdated && !this.host?.isManaged?.()) ? this.rerenderableCount() : 0,
+  ) {
     const count = this.state.boxes.length;
-    if (count && !remaining && !outdated) return 'All rendered';
+    if (count && !remaining && !outdated) return rerenderable > 0 ? 'Re-render all' : 'All rendered';
     if (remaining > 0 && outdated > 0) return `Render ${remaining} remaining (+${outdated} outdated)`;
     if (!remaining && outdated > 0) return `Re-render ${outdated} outdated`;
     return `Render ${remaining} remaining`;
@@ -1447,9 +1488,13 @@ export class FilmCore {
       || this.host.feeding?.() || this.seedError || this.readOnly.length > 0);
   }
 
-  // Whether Render remaining / Re-render outdated can queue now.
-  canRenderRemaining(remaining = this.remaining(), outdated = this.outdatedCount()) {
-    return !(this.host.hasVideo?.() === false || (!remaining && !outdated) || this.queuing || this.batchBusy
+  // Whether Render remaining / Re-render outdated / Re-render all can queue now.
+  canRenderRemaining(
+    remaining = this.remaining(),
+    outdated = this.outdatedCount(),
+    rerenderable = (!remaining && !outdated && !this.host?.isManaged?.()) ? this.rerenderableCount() : 0,
+  ) {
+    return !(this.host.hasVideo?.() === false || (!remaining && !outdated && !rerenderable) || this.queuing || this.batchBusy
       || this.host.feeding?.() || this.seedError || this.readOnly.length > 0);
   }
 }

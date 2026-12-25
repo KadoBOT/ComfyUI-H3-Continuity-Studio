@@ -17,7 +17,7 @@ import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs
 import {historyShortcut} from './h3c_history.mjs?v=ed83a634a9e8';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=4df7e6fc0502';
+import {StageTransport} from './h3c_transport.mjs?v=ebbfdf9df9c3';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=cf5e11073293';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a58e89c40905';
 

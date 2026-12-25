@@ -45,6 +45,34 @@ const CSS = `
   .h3c-tr-actions { margin-left: 0; }
   .h3c-tr-sep { display: none; }
 }
+@media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
+  .h3cx-studio .h3c-transport {
+    gap: 4px 6px; padding: 4px 6px; margin-bottom: 4px;
+  }
+  .h3cx-studio .h3c-transport button.h3ct-button,
+  .h3cx-studio .h3c-transport .h3ct-button:not([role=tab]) {
+    min-height: 32px; padding: 3px 7px; font-size: 12px;
+  }
+  .h3cx-studio .h3c-transport button.h3ci-button:has(>.h3ci-sr),
+  .h3cx-studio .h3c-transport .h3ci-button:has(>.h3ci-sr) {
+    min-width: 32px; min-height: 32px; padding: 4px !important;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-play {
+    min-height: 32px; padding: 3px 8px !important;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-timecode {
+    margin-left: 0; padding: 2px 6px; font-size: 11px;
+  }
+}
+@media (max-width: 1100px) and (max-height: 500px) {
+  .h3cx-studio .h3c-transport {
+    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-group,
+  .h3cx-studio .h3c-transport .h3c-tr-extra {
+    flex-wrap: nowrap; flex: 0 0 auto;
+  }
+}
 `;
 
 function injectStyle() {

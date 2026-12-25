@@ -503,8 +503,8 @@ test('Review fixes #2, #5, #8, #9: SETTINGS includes pin_target_audio, remaining
     });
     assert.equal(ed.remaining(), 0, 'live remaining() must skip unrendered bypassed bridge');
     assert.equal(ed.renderNextButton.disabled, true);
-    assert.equal(ed.renderButton.textContent, 'All rendered');
-    assert.equal(ed.renderButton.disabled, true);
+    assert.equal(ed.renderButton.textContent, 'Re-render all');
+    assert.equal(ed.renderButton.disabled, false);
     assert.doesNotMatch(ed.summaryEl.textContent, /\+0\.0\s*s|bridge|in-place/i, 'bypassed bridge omitted from header summary');
 
     // Un-bypass edit bridge -> header reports "1 in-place join (0s)" with NO "+0.0 s"

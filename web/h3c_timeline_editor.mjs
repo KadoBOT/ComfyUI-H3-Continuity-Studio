@@ -30,8 +30,8 @@ import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a58e89c40905';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=c9c4f88b0baf';
-import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake, isBatchEligible } from './h3c_film_core.mjs?v=8e7af6eaa6c0';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
+import { FilmCore, CORE_FIELDS, TYPING_PAUSE, FLF_REFMODS_HELP, MAX_MOMENTS, allocateBatchSeeds, hasTake, isBatchEligible } from './h3c_film_core.mjs?v=83e5baf236d2';
 
 export { MAX_TAKES, TYPING_PAUSE, allocateBatchSeeds };
 
@@ -70,6 +70,7 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
   if (!step || !Array.isArray(state?.boxes)) {
     throw batchStepError('Batch step is missing.');
   }
+  const keepSeed = Boolean(step.keep_seed);
   if (step.kind === 'box') {
     const idx = state.boxes.findIndex((item) => item.id === step.id);
     if (idx < 0) {
@@ -90,7 +91,7 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
       model.commitClipEditsForRender(state, idx, context);
       changed = true;
     }
-    if (box.seed_mode === 'randomize' || box.seed == null) {
+    if ((!keepSeed && box.seed_mode === 'randomize') || box.seed == null) {
       const prev = box.seed;
       do { box.seed = nextSeed(); } while (box.seed === prev);
       changed = true;
@@ -131,7 +132,7 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
     const hadSeedProp = Object.hasOwn(layer, 'seed');
     const previousSeed = layer.seed;
     let seedChanged = false;
-    if (seedMode === 'randomize' || layer.seed == null) {
+    if ((!keepSeed && seedMode === 'randomize') || layer.seed == null) {
       do { layer.seed = nextSeed(); } while (layer.seed === previousSeed);
       seedChanged = true;
       commit?.();
@@ -1433,8 +1434,9 @@ export class TimelineEditor {
     core.subscribe(event => this.onCore(event));
     core.addGuard(() => this.promptDraftsReady?.() !== false);
     core.ask = message => !!globalThis.confirm?.(message);
-    core.reviewOutdated = (plan) => openBatchRenderDialog({
+    core.reviewOutdated = (plan, opts = {}) => openBatchRenderDialog({
       plan,
+      ...opts,
       opener: (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
         ? document.activeElement
         : this.renderButton,
@@ -1595,6 +1597,10 @@ export class TimelineEditor {
 
   outdatedCount() {
     return this.core.outdatedCount();
+  }
+
+  rerenderableCount() {
+    return this.core.rerenderableCount();
   }
   nextBox() {
     return this.core.nextBox();
@@ -3091,7 +3097,7 @@ export class TimelineEditor {
     const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
       ? document.activeElement
       : this.renderButton;
-    return this.core.queue((plan) => openBatchRenderDialog({ plan, opener }));
+    return this.core.queue((plan, opts = {}) => openBatchRenderDialog({ plan, ...opts, opener }));
   }
 
   async submitSteps(steps) {
@@ -3751,18 +3757,19 @@ export class TimelineEditor {
     const ok = this.status?.ok === true;
     const remaining = this.remaining();
     const outdated = this.outdatedCount();
+    const rerenderable = (!remaining && !outdated && !this.host.isManaged?.()) ? this.rerenderableCount() : 0;
     const bridges = model.keptBridges(this.state);
     const activeBridges = bridges.filter((bridge) => bridge.bypass !== true);
     const what = activeBridges.length ? 'clip or bridge' : 'clip';
     setText(this.summaryEl, this.core.summary());
-    setIconLabel(this.renderButton, this.core.renderAllLabel(remaining, outdated));
+    setIconLabel(this.renderButton, this.core.renderAllLabel(remaining, outdated, rerenderable));
     const feeding = Boolean(this.host.feeding?.());
     const batchPaused = feeding && this.host.batchState?.()?.state === 'paused';
     const feedingHint = batchPaused
       ? 'Resume or cancel the paused server batch first'
       : 'A batch is already queued or running';
     const seedBad = Boolean(this.seedInput && !this.seedInput.validity.valid);
-    this.renderButton.disabled = seedBad || !this.core.canRenderRemaining(remaining, outdated);
+    this.renderButton.disabled = seedBad || !this.core.canRenderRemaining(remaining, outdated, rerenderable);
     this.addButton.disabled = this.readOnly.length > 0;
     const importDisabled = this.readOnly.length > 0 || this.importingVideos || typeof this.host.importVideo !== 'function';
     this.laneEl?.querySelectorAll?.('.h3ct-video-drop-slot').forEach((slot) => { slot.disabled = importDisabled; });
@@ -3775,7 +3782,9 @@ export class TimelineEditor {
         ? `Review and re-render ${outdated} outdated ${outdatedWord}`
         : remaining
           ? `Queue ${remaining} run${remaining === 1 ? '' : 's'}, one per ${what} that has no take yet`
-          : `Every ${what} is rendered`;
+          : rerenderable > 0
+            ? `Review and re-render all rendered ${what}s in order (keeps current seeds by default for 2nd-pass caching)`
+            : `Every ${what} is rendered`;
     this.renderNextButton.disabled = seedBad || !this.core.canRenderNext(remaining);
     this.renderNextButton.title = feeding
       ? feedingHint
@@ -3783,7 +3792,9 @@ export class TimelineEditor {
       ? `Queue one run, for the next ${what} that is not rendered yet`
       : outdated > 0
         ? `Every ${what} has a take; use Re-render ${outdated} outdated to rebuild outdated items`
-        : `Every ${what} is rendered`;
+        : rerenderable > 0
+          ? `Every ${what} is rendered; use Re-render all to run another pass`
+          : `Every ${what} is rendered`;
     // A stale status keeps its video too, or every pause in typing would take the full video off the player and back.
     const shown = ok && !this.queuing ? exportedVideo(this.status) : null;
     const full = shown?.file ?? null;
