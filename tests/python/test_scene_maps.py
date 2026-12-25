@@ -408,5 +408,220 @@ class StillTest(unittest.TestCase):
         self.assertFalse(hasattr(plain, scene_map.REFERENCE_ATTRIBUTE))
 
 
+class SameSceneCutPersistenceAndFrustumTest(unittest.TestCase):
+    def test_same_scene_cut_persists_actor_end_positions_while_allowing_free_camera(self):
+        raw = {
+            'version': 1,
+            'requires': ['scene-map-1'],
+            'prompt': '',
+            'boxes': [
+                {
+                    'id': 'a',
+                    'frames': 39,
+                    'prompt': 'Shot 1.',
+                    'cut': True,
+                    'new_scene': True,
+                    'scene_map': shot_map(),
+                },
+                {
+                    'id': 'b',
+                    'frames': 56,
+                    'prompt': 'Reverse angle cut in same scene.',
+                    'cut': True,
+                    'new_scene': False,
+                    'scene_map': {
+                        'on': True,
+                        'camera': {'fov': 40, 'height': 1.6},
+                        'opening': {'camera': {'x': 0.2, 'y': 0.15, 'tx': 0.45, 'ty': 0.5}},
+                        'end': {'markers': {'m2': [0.5, 0.7]}},
+                    },
+                },
+                {
+                    'id': 'c',
+                    'frames': 34,
+                    'prompt': 'Follow-up cut after b.',
+                    'cut': True,
+                    'new_scene': False,
+                    'scene_map': {
+                        'on': True,
+                        'absent': ['m1'],
+                        'opening': {'camera': {'x': 0.8, 'y': 0.8, 'tx': 0.5, 'ty': 0.6}},
+                    },
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(raw))
+        res_b = scene_maps.resolve(parsed, 1)
+        # Cut remains independent for `source` (camera is NOT locked to box a's end camera)
+        self.assertIsNone(res_b['source'])
+        self.assertEqual(res_b['picture']['filename'], 'yard.png')
+        self.assertEqual((res_b['width'], res_b['height']), (W, H))
+        # Opening camera uses b's freely chosen reverse angle & lens settings
+        self.assertEqual(res_b['opening']['camera']['fov'], 40)
+        self.assertEqual(res_b['opening']['camera']['height'], 1.6)
+        self.assertEqual(
+            positions(res_b['opening'])['camera'],
+            [0.2, 0.15, 0.45, 0.5],
+        )
+        # Actor m1 carries box a's END position [800/W, 470/H]; m2 carries [957/W, 610/H]
+        self.assertEqual(
+            positions(res_b['opening'])['markers'],
+            {'m1': [800 / W, 470 / H], 'm2': [957 / W, 610 / H]},
+        )
+        self.assertEqual(
+            positions(res_b['end'])['markers'],
+            {'m1': [800 / W, 470 / H], 'm2': [0.5, 0.7]},
+        )
+        # Box c inherits b's updated m2 end position [0.5, 0.7] and drops absent m1
+        res_c = scene_maps.resolve(parsed, 2)
+        self.assertEqual(positions(res_c['opening'])['markers'], {'m2': [0.5, 0.7]})
+
+    def test_same_scene_cut_persists_across_intermediate_unmapped_insert_shot(self):
+        raw = {
+            'version': 1,
+            'requires': ['scene-map-1'],
+            'prompt': '',
+            'boxes': [
+                {'id': 'a', 'frames': 39, 'prompt': 'Wide.', 'cut': True, 'new_scene': True, 'scene_map': shot_map()},
+                {'id': 'b', 'frames': 22, 'prompt': 'Close-up insert on watch.', 'cut': True, 'new_scene': False},
+                {
+                    'id': 'c',
+                    'frames': 56,
+                    'prompt': 'Back to room from side.',
+                    'cut': True,
+                    'new_scene': False,
+                    'scene_map': {'on': True, 'opening': {'camera': {'x': 0.1, 'y': 0.5, 'tx': 0.6, 'ty': 0.5}}},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(raw))
+        res_c = scene_maps.resolve(parsed, 2)
+        self.assertEqual(res_c['picture']['filename'], 'yard.png')
+        self.assertEqual(
+            positions(res_c['opening'])['markers'],
+            {'m1': [800 / W, 470 / H], 'm2': [957 / W, 610 / H]},
+        )
+
+    def test_new_scene_or_explicit_picture_override_resets_inherited_actors(self):
+        other_pic = {'type': 'input', 'subfolder': 'maps', 'filename': 'street.png'}
+        raw = {
+            'version': 1,
+            'requires': ['scene-map-1'],
+            'prompt': '',
+            'boxes': [
+                {'id': 'a', 'frames': 39, 'prompt': 'Room.', 'cut': True, 'new_scene': True, 'scene_map': shot_map()},
+                {
+                    'id': 'b_override',
+                    'frames': 39,
+                    'prompt': 'Different floorplan override.',
+                    'cut': True,
+                    'new_scene': False,
+                    'scene_map': {
+                        'on': True,
+                        'picture': other_pic,
+                        'width': 1000,
+                        'height': 1000,
+                        'opening': {'camera': {'x': 0.5, 'y': 0.9, 'tx': 0.5, 'ty': 0.3}},
+                    },
+                },
+                {
+                    'id': 'c_new_scene',
+                    'frames': 39,
+                    'prompt': 'New scene cut.',
+                    'cut': True,
+                    'new_scene': True,
+                    'scene_map': {
+                        'on': True,
+                        'opening': {'camera': {'x': 0.5, 'y': 0.9, 'tx': 0.5, 'ty': 0.3}},
+                    },
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(raw))
+        res_override = scene_maps.resolve(parsed, 1)
+        self.assertEqual(res_override['picture']['filename'], 'street.png')
+        self.assertEqual(res_override['opening']['markers'], [])
+
+        res_new_scene = scene_maps.resolve(parsed, 2)
+        self.assertIsNone(res_new_scene['picture'])
+        self.assertEqual(res_new_scene['opening']['markers'], [])
+
+    def test_stale_borrowed_marker_on_same_scene_cut_uses_live_upstream_end_position(self):
+        raw = {
+            'version': 1,
+            'requires': ['scene-map-1'],
+            'prompt': '',
+            'boxes': [
+                {'id': 'a', 'frames': 39, 'prompt': 'Room.', 'cut': True, 'new_scene': True, 'scene_map': shot_map()},
+                {
+                    'id': 'b',
+                    'frames': 39,
+                    'prompt': 'Same-scene cut with stale borrowed copy.',
+                    'cut': True,
+                    'new_scene': False,
+                    'scene_map': {
+                        'on': True,
+                        'markers': [
+                            {'id': 'm1', 'label': 'STRAY', 'borrowed': True},
+                            {'id': 'm_deleted', 'label': 'GHOST', 'borrowed': True},
+                        ],
+                        'opening': {
+                            'camera': {'x': 0.2, 'y': 0.8, 'tx': 0.5, 'ty': 0.4},
+                            'markers': {'m1': [0.1, 0.1], 'm_deleted': [0.5, 0.5]},
+                        },
+                    },
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(raw))
+        res_b = scene_maps.resolve(parsed, 1)
+        # m1 uses a's actual end [800/W, 470/H] rather than stale borrowed [0.1, 0.1], and deleted ghost is not spawned!
+        self.assertEqual(
+            positions(res_b['opening'])['markers'],
+            {'m1': [800 / W, 470 / H], 'm2': [957 / W, 610 / H]},
+        )
+
+    def test_frustum_similarity_distinguishes_same_angle_from_180_opposite_wall(self):
+        raw = {
+            'version': 1,
+            'requires': ['scene-map-1'],
+            'prompt': '',
+            'boxes': [
+                {
+                    'id': 'a1',
+                    'frames': 39,
+                    'prompt': 'East.',
+                    'cut': True,
+                    'new_scene': True,
+                    'scene_map': shot_map(opening={
+                        'camera': {'x': 0.15, 'y': 0.5, 'tx': 0.75, 'ty': 0.5},
+                        'markers': {'m1': [0.4, 0.5], 'm2': [0.6, 0.5]},
+                    }),
+                },
+                {
+                    'id': 'b1',
+                    'frames': 39,
+                    'prompt': 'West.',
+                    'cut': True,
+                    'new_scene': False,
+                    'scene_map': {'on': True, 'opening': {'camera': {'x': 0.85, 'y': 0.5, 'tx': 0.25, 'ty': 0.5}}},
+                },
+                {
+                    'id': 'b2',
+                    'frames': 39,
+                    'prompt': 'West close.',
+                    'cut': True,
+                    'new_scene': False,
+                    'scene_map': {'on': True, 'opening': {'camera': {'x': 0.82, 'y': 0.52, 'tx': 0.28, 'ty': 0.5}}},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(raw))
+        opposite = scene_maps.frustum_similarity(parsed, 2, 0, target_phase='opening', source_phase='end')
+        matching = scene_maps.frustum_similarity(parsed, 2, 1, target_phase='opening', source_phase='end')
+        self.assertEqual(opposite, 0.0)
+        self.assertGreater(matching, 0.75)
+
+
 if __name__ == '__main__':
     unittest.main()

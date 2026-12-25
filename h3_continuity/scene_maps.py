@@ -132,6 +132,32 @@ def source(timeline, index):
     return before if before is not None and _map(timeline, before) is not None else None
 
 
+def _same_scene_source(timeline, index):
+    """Most recent active scene-map clip earlier in the same scene for a same-scene cut (`cut=True, new_scene=False`),
+    or None when `index` is not a same-scene cut or starts a new scene."""
+    from . import timeline as rules
+    if _map(timeline, index) is None or index >= len(timeline.boxes):
+        return None
+    box = timeline.boxes[index]
+    if not box.cut or box.new_scene:
+        return None
+    indices = rules.track_indices(timeline, index)
+    if index not in indices:
+        return None
+    pos = indices.index(index)
+    if pos == 0:
+        return None
+    start_pos = max(
+        p for p in range(pos)
+        if p == 0 or (timeline.boxes[indices[p]].cut and timeline.boxes[indices[p]].new_scene)
+    )
+    for p in range(pos - 1, start_pos - 1, -1):
+        cand = indices[p]
+        if _map(timeline, cand) is not None:
+            return cand
+    return None
+
+
 def _layout(resolved, camera, look, positions):
     return {'version': 1, 'width': resolved['width'], 'height': resolved['height'], 'scale': resolved['scale'],
             'legend': dict(resolved['legend']),
@@ -155,11 +181,14 @@ def resolve(timeline, index, _memo=None):
     if scene is None:
         return None
     before = source(timeline, index)
-    if before is None:
-        base = {'picture': scene['picture'], 'width': scene['width'], 'height': scene['height'], 'scale': scene['scale'],
-                'legend': scene['legend'], 'look': scene['camera'], 'camera': scene['opening']['camera'],
-                'markers': [], 'positions': {}, 'owners': {}}
-    else:
+    same_scene_before = _same_scene_source(timeline, index) if before is None else None
+    same_scene_prev = resolve(timeline, same_scene_before, memo) if same_scene_before is not None else None
+    if (same_scene_prev is not None and scene['picture'] is not None
+            and same_scene_prev['picture'] is not None and scene['picture'] != same_scene_prev['picture']):
+        # Explicit floorplan picture override resets inherited room positions.
+        same_scene_prev = None
+        same_scene_before = None
+    if before is not None:
         previous = resolve(timeline, before, memo)
         end = previous['end']
         base = {key: previous[key] for key in ('picture', 'width', 'height')}
@@ -168,11 +197,53 @@ def resolve(timeline, index, _memo=None):
                     markers=[{key: value for key, value in marker.items() if key not in ('x', 'y')}
                              for marker in end['markers'] if marker['id'] not in scene['absent']],
                     owners={key: value for key, value in previous['owners'].items() if key not in scene['absent']})
-        base['positions'] = {marker['id']: [marker['x'], marker['y']] for marker in end['markers']}
+        base['positions'] = {marker['id']: [marker['x'], marker['y']]
+                             for marker in end['markers'] if marker['id'] not in scene['absent']}
+    elif same_scene_prev is not None:
+        end = same_scene_prev['end']
+        own_by_id = {marker['id']: marker for marker in scene['markers']}
+        carried_markers = []
+        carried_positions = {}
+        carried_owners = {}
+        for marker in end['markers']:
+            mid = marker['id']
+            if mid in scene['absent']:
+                continue
+            own = own_by_id.get(mid)
+            explicit_own = own is not None and not own.get('borrowed')
+            if explicit_own:
+                carried_markers.append({key: value for key, value in own.items() if key != 'borrowed'})
+                carried_owners[mid] = index
+            else:
+                carried_markers.append({key: value for key, value in marker.items() if key not in ('x', 'y')})
+                carried_owners[mid] = same_scene_prev['owners'].get(mid, same_scene_before)
+            if mid in scene['opening']['markers'] and not (own is not None and own.get('borrowed')):
+                carried_positions[mid] = scene['opening']['markers'][mid]
+            else:
+                carried_positions[mid] = [marker['x'], marker['y']]
+        base = {
+            'picture': scene['picture'] if scene['picture'] is not None else same_scene_prev['picture'],
+            'width': scene['width'] if scene['width'] is not None else same_scene_prev['width'],
+            'height': scene['height'] if scene['height'] is not None else same_scene_prev['height'],
+            'scale': end['scale'] if scene['picture'] is None and scene['scale'] == 1 else scene['scale'],
+            'legend': scene['legend'],
+            'look': scene['camera'],
+            'camera': scene['opening']['camera'],
+            'markers': carried_markers,
+            'positions': carried_positions,
+            'owners': carried_owners,
+        }
+    else:
+        base = {'picture': scene['picture'], 'width': scene['width'], 'height': scene['height'], 'scale': scene['scale'],
+                'legend': scene['legend'], 'look': scene['camera'], 'camera': scene['opening']['camera'],
+                'markers': [], 'positions': {}, 'owners': {}}
     inherited = {marker['id'] for marker in base['markers']}
+    has_upstream = before is not None or same_scene_prev is not None
     for marker in scene['markers']:
-        # A borrowed marker is the copy kept for when the link breaks; while linked the source decides.
-        if marker['id'] not in inherited and not (before is not None and marker.get('borrowed')):
+        # A borrowed marker is the copy kept for when the link breaks; while linked or carrying same-scene state, upstream decides.
+        if marker['id'] in scene['absent']:
+            continue
+        if marker['id'] not in inherited and not (has_upstream and marker.get('borrowed')):
             base['markers'].append({key: value for key, value in marker.items() if key != 'borrowed'})
             base['owners'][marker['id']] = index
             base['positions'][marker['id']] = scene['opening']['markers'].get(marker['id'], [0.5, 0.5])
@@ -187,6 +258,136 @@ def resolve(timeline, index, _memo=None):
               'end': _layout(resolved, end_camera if base['camera'] else None, base['look'], closing)}
     memo[index] = result
     return result
+
+
+def _polygon_area(poly):
+    if len(poly) < 3:
+        return 0.0
+    total = 0.0
+    for i, (x1, y1) in enumerate(poly):
+        x2, y2 = poly[(i + 1) % len(poly)]
+        total += x1 * y2 - x2 * y1
+    return 0.5 * total
+
+
+def _clip_halfplane(poly, ax, ay, bx, by):
+    """Clip convex polygon `poly` to the left (CCW interior) half-plane of directed edge `a -> b`."""
+    if not poly:
+        return []
+    dx, dy = bx - ax, by - ay
+    out = []
+    prev = poly[-1]
+    prev_val = dx * (prev[1] - ay) - dy * (prev[0] - ax)
+    for curr in poly:
+        curr_val = dx * (curr[1] - ay) - dy * (curr[0] - ax)
+        if curr_val >= -1e-9:
+            if prev_val < -1e-9:
+                denom = prev_val - curr_val
+                t = prev_val / denom if abs(denom) > 1e-12 else 0.0
+                out.append((prev[0] + t * (curr[0] - prev[0]), prev[1] + t * (curr[1] - prev[1])))
+            out.append(curr)
+        elif prev_val >= -1e-9:
+            denom = prev_val - curr_val
+            t = prev_val / denom if abs(denom) > 1e-12 else 0.0
+            out.append((prev[0] + t * (curr[0] - prev[0]), prev[1] + t * (curr[1] - prev[1])))
+        prev, prev_val = curr, curr_val
+    return out
+
+
+def _frustum_polygon(camera, width, height):
+    px, py = camera['x'] * width, camera['y'] * height
+    tx, ty = camera['tx'] * width, camera['ty'] * height
+    if abs(tx - px) < 1e-9 and abs(ty - py) < 1e-9:
+        ty = max(0.0, (camera['y'] - 0.1) * height) if camera['y'] > 0 else 0.1 * height
+    heading = math.atan2(ty - py, tx - px)
+    half = min(math.radians(84.0), max(math.radians(2.5), math.radians(camera.get('fov', 55)) / 2.0))
+    diag = math.hypot(width, height)
+    reach = 1.6 * max(math.hypot(tx - px, ty - py), 0.45 * diag)
+    poly = [(px, py)]
+    for step in (-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0):
+        ang = heading + step * half
+        poly.append((px + reach * math.cos(ang), py + reach * math.sin(ang)))
+    if _polygon_area(poly) < 0:
+        poly.reverse()
+    bounds = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)]
+    for i in range(4):
+        ax, ay = bounds[i]
+        bx, by = bounds[(i + 1) % 4]
+        poly = _clip_halfplane(poly, ax, ay, bx, by)
+        if not poly:
+            break
+    return poly, heading, math.radians(camera.get('fov', 55)) / 2.0
+
+
+def _visible_marker_ids(layout, heading, half, width, height):
+    camera = layout.get('camera')
+    if not camera:
+        return set()
+    px, py = camera['x'] * width, camera['y'] * height
+    visible = set()
+    for marker in layout.get('markers') or ():
+        dx, dy = marker['x'] * width - px, marker['y'] * height - py
+        if math.hypot(dx, dy) <= 1e-9:
+            continue
+        turn = math.atan2(dy, dx) - heading
+        angle = math.atan2(math.sin(turn), math.cos(turn))
+        if abs(angle) <= half:
+            visible.add(marker['id'])
+    return visible
+
+
+def frustum_similarity(timeline, target_index, source_index, *, target_phase='opening', source_phase='end'):
+    """Oriented 2D camera frustum similarity in [0, 1] between two boxes' resolved scene-map layouts, or None when
+    either clip has no active camera map or uses a different floorplan image."""
+    target = resolve(timeline, target_index)
+    cand = resolve(timeline, source_index)
+    if target is None or cand is None:
+        return None
+    if target['picture'] is not None and cand['picture'] is not None and target['picture'] != cand['picture']:
+        return None
+    layout_a = target.get(target_phase) or {}
+    layout_b = cand.get(source_phase) or {}
+    cam_a, cam_b = layout_a.get('camera'), layout_b.get('camera')
+    if not cam_a or not cam_b:
+        return None
+    width = float(target['width'] or cand['width'] or 1000.0)
+    height = float(target['height'] or cand['height'] or 1000.0)
+    poly_a, psi_a, alpha_a = _frustum_polygon(cam_a, width, height)
+    poly_b, psi_b, alpha_b = _frustum_polygon(cam_b, width, height)
+
+    diff = math.atan2(math.sin(psi_b - psi_a), math.cos(psi_b - psi_a))
+    dir_align = max(0.0, math.cos(diff))
+    inter_arc = sum(
+        max(0.0, min(alpha_a, shift + alpha_b) - max(-alpha_a, shift - alpha_b))
+        for shift in (diff - 2.0 * math.pi, diff, diff + 2.0 * math.pi)
+    )
+    inter_arc = min(inter_arc, 2.0 * min(alpha_a, alpha_b))
+    union_arc = min(2.0 * math.pi, 2.0 * alpha_a + 2.0 * alpha_b - inter_arc)
+    angle_iou = inter_arc / union_arc if union_arc > 1e-9 else 0.0
+
+    area_a = abs(_polygon_area(poly_a))
+    area_b = abs(_polygon_area(poly_b))
+    inter_poly = poly_a
+    if len(poly_b) >= 3 and len(inter_poly) >= 3:
+        for i in range(len(poly_b)):
+            ax, ay = poly_b[i]
+            bx, by = poly_b[(i + 1) % len(poly_b)]
+            inter_poly = _clip_halfplane(inter_poly, ax, ay, bx, by)
+            if not inter_poly:
+                break
+    else:
+        inter_poly = []
+    inter_area = abs(_polygon_area(inter_poly))
+    union_area = area_a + area_b - inter_area
+    spatial_iou = inter_area / union_area if union_area > 1e-9 else 0.0
+
+    geom = 0.5 * angle_iou + 0.5 * dir_align * spatial_iou
+    vis_a = _visible_marker_ids(layout_a, psi_a, alpha_a, width, height)
+    vis_b = _visible_marker_ids(layout_b, psi_b, alpha_b, width, height)
+    if vis_a or vis_b:
+        vis_iou = len(vis_a & vis_b) / len(vis_a | vis_b)
+        return 0.85 * geom + 0.15 * dir_align * vis_iou
+    return geom
 
 
 # --- video prompt ------------------------------------------------------------------------------------------------------

@@ -251,7 +251,7 @@ class StillContinuityResolveTest(unittest.TestCase):
         self.assertTrue(plan_new["active"])
         self.assertTrue(plan_new["new_scene"])
         self.assertEqual(len(plan_new["sources"]), 1)
-        self.assertEqual(plan_new["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_new["sources"][0]["box_id"], "b2")
         self.assertEqual(plan_new["sources"][0]["scope"], "subject_only")
         self.assertIn("<Subject 1>", plan_new["sources"][0]["label"])
 

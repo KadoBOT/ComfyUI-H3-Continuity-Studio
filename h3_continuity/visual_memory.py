@@ -249,10 +249,22 @@ def load_pixels(folder, entries, records, layer_entries=None):
     return results
 
 
-def with_note(prompt, records, first_video, cast=False):
+_CONTINUATION_LABELS = (
+    "outgoing state of the current scene",
+    "scene environment and lighting anchor",
+    "latest state of the current scene",
+    "earlier view of the current scene",
+)
+
+
+def with_note(prompt, records, first_video, cast=False, *, continuing=None, same_scene_cut=None):
     """`prompt` with the windows defined where H3 reads reference roles: in subject_definitions, else before
     [Shot 1]. H3 knows nothing of Timeline boxes. On Cast memory, a label that says what the window is "showing"
     ends the sentence; every other label is in brackets."""
+    if continuing is None:
+        continuing = any(item.get("label") in _CONTINUATION_LABELS for item in records)
+    if same_scene_cut is None:
+        same_scene_cut = not continuing and any(item.get("label") == "the moment before this cut" for item in records)
     note = "\n".join(f"<Video {first_video + i}> is an earlier moment of this film "
                      + (item["label"] if cast and item["label"].startswith("showing ") else f"({item['label']})") + "."
                      for i, item in enumerate(records))
@@ -267,6 +279,31 @@ def with_note(prompt, records, first_video, cast=False):
         note += (" Do not retain the reference camera, composition or shot progression. Begin the new shot "
                  "immediately: it starts already at the requested camera position and framing, without replaying, "
                  "moving or blending from the preceding shot.")
+    elif continuing:
+        has_env_anchor = any(
+            "environment" in item.get("label", "") or "establishing" in item.get("label", "")
+            for item in records
+        )
+        if has_env_anchor:
+            note += (
+                "\nContinue seamlessly from the outgoing state: preserve the environment, lighting and color palette "
+                "from the scene anchor without re-introducing exited people or resetting the outgoing camera framing; "
+                "only subjects currently active in the outgoing state or explicitly entering in this description appear, "
+                "and camera movement, composition and action follow this description."
+            )
+        else:
+            note += (
+                "\nContinue seamlessly from the outgoing state: keep the active subjects' appearance, clothing, "
+                "environment, lighting and color palette shown in these videos without re-introducing exited people or "
+                "resetting the outgoing camera framing; camera movement, composition and action follow this description."
+            )
+    elif same_scene_cut:
+        note += (
+            "\nKeep the scene's active people, clothing, object appearance, room layout, spatial relationships and "
+            "lighting shown in these videos without introducing unscheduled people; the camera, composition and action "
+            "follow this description. Do not retain the reference camera or composition: begin the new shot immediately "
+            "at the requested camera position and framing."
+        )
     else:
         note += ("\nThe target video keeps the people, clothing, setting, lighting and style these videos show; "
                  "its camera, composition and action follow this description.")
@@ -284,7 +321,14 @@ def with_note(prompt, records, first_video, cast=False):
 def box_prompt(timeline, index, context, plan, records):
     """What H3 receives for box `index` planned as `plan`, with `records` noted before its timed text and dialogue."""
     slots = plan.slots
+    box = timeline.boxes[index]
     prose = rules.rewrite(rules.assemble_prompt(timeline, index), slots.tags)
-    prose = with_note(prose, records, 1 + len(slots.video_inputs) + sum(ref["kind"] == "video" for ref in slots.refmods),
-                      cast=timeline.boxes[index].memory == "cast")
+    prose = with_note(
+        prose,
+        records,
+        1 + len(slots.video_inputs) + sum(ref["kind"] == "video" for ref in slots.refmods),
+        cast=box.memory == "cast",
+        continuing=not plan.fresh,
+        same_scene_cut=bool(box.cut and not box.new_scene),
+    )
     return rules.timed_prompt(timeline, index, context, prose, slots.mode, plan.text_window)
