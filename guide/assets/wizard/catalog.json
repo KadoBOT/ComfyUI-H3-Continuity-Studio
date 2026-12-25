@@ -1,0 +1,5053 @@
+{
+  "version": "3.0.0",
+  "reference_workflow": {
+    "path": "examples/h3c_reference_all_nodes_studio.json",
+    "github_url": "https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json",
+    "text_gen_example": "examples/h3c_timeline_generate_text_editing.json",
+    "memory_demo_example": "examples/memory_demo.json",
+    "title": "All-25-Nodes Reference Studio Workflow",
+    "summary": "Clean left-to-right ComfyUI graph containing all 25 H3C_* nodes, ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
+  },
+  "stages": [
+    {
+      "id": "all",
+      "label": "All 25 nodes"
+    },
+    {
+      "id": "core",
+      "label": "Core Timeline"
+    },
+    {
+      "id": "continuity",
+      "label": "Continuity & Long Chains"
+    },
+    {
+      "id": "stills",
+      "label": "Stills & Scene Maps"
+    },
+    {
+      "id": "media",
+      "label": "Audio & Media"
+    },
+    {
+      "id": "decode",
+      "label": "Decode & Export"
+    },
+    {
+      "id": "legacy",
+      "label": "Legacy / Internal"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "H3C_SaveSegment",
+      "display_name": "H3 Save Segment",
+      "module": "h3_continuity/nodes.py",
+      "stage": "core",
+      "role": "Output saver for clip takes, bridges, patches, and full-video export",
+      "description": "Saves this run as the next segment of the sequence: the latent for the next run and the finished video without the repeated frames. Then rebuilds the full video.",
+      "inputs": [
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "The sampler's output latent."
+        },
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "optional": true,
+          "advanced": false,
+          "lazy": true,
+          "note": "Finished frames of this run, after any upscaling or grading. Needed for the segment and full videos."
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "optional": true,
+          "advanced": false,
+          "lazy": true,
+          "note": "Decoded audio of this run."
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 24.0,
+          "note": "Frame rate of images: 24 unless you interpolate."
+        },
+        {
+          "name": "description",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Text stored with the segment and returned by H3 Sequence as previous_description, such as the prompt."
+        },
+        {
+          "name": "write_full_video",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true,
+          "note": "Rebuild after each H3 Sequence segment. H3 Timeline exports when all current boxes finish."
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 16,
+          "note": "Quality of the saved videos (H.264 or HEVC CRF); lower is better and larger."
+        },
+        {
+          "name": "color_space",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "sRGB",
+          "note": "Colorspace of the finished frames. HDR videos use 10-bit BT.2020.",
+          "options": [
+            "sRGB",
+            "HDR",
+            "HDR PQ"
+          ]
+        },
+        {
+          "name": "codec",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "H.264",
+          "note": "Codec of the saved videos. H.264 plays everywhere. HEVC (10-bit for HDR) is what phones decode in hardware for HDR and what Apple players need for HLG; a browser without HEVC support can't play it in the Studio. The full video keeps the codec of its segments.",
+          "options": [
+            "H.264",
+            "HEVC"
+          ]
+        },
+        {
+          "name": "guide_frames",
+          "type": "IMAGE",
+          "optional": true,
+          "advanced": false,
+          "lazy": true,
+          "note": "The sampler's latent decoded as is (24 fps, before any second pass, upscale or grade). When connected, the next H3 Timeline box is guided from this run's last frame as it is in the latent it carries, not as finished, so a change to the finishing steps does not change the next box's first pass."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "H3C_Timeline / H3C_ContinuityProtection (segment)",
+        "H3C_DiskCache / SamplerCustomAdvanced (latent)",
+        "VAEDecode / H3C_ContextAVDecode / H3FaceAtlasStitch (images)",
+        "VAEDecodeAudio / H3C_ContextAVDecode (audio)"
+      ],
+      "downstream": [
+        "Writes output/h3_sequences/<name>/ takes, latents, and master MP4"
+      ],
+      "when_to_use": "Required output node at the end of every Timeline sampling & decode pipeline. Lazily skips video decode on audio-only patches and preserves guide_frames for downstream continuity.",
+      "when_to_skip": "Only omitted in standalone still-only graphs that do not render Timeline video.",
+      "guide_url": "../reference/nodes/#h3-save-segment",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": true
+    },
+    {
+      "id": "H3C_Timeline",
+      "display_name": "H3 Timeline",
+      "module": "h3_continuity/timeline_node.py",
+      "stage": "core",
+      "role": "Primary multi-shot Studio project & generation driver",
+      "description": "Draw the video as boxes, one H3 generation each, and mention the connected references in the prompts as @image1, @video1, @video_audio1 or @audio1. Every queued run renders the next box that needs it, or use the selected box's Generate/Regenerate button to render it alone. Saved neighbors anchor its beginning and ending. Takes the place of H3 Sequence, the H3 Image to Video or Reference to Video node and H3 Continue; connect segment to H3 Save Segment.",
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Audio VAE for @audio references; without it they only label the prompt."
+        },
+        {
+          "name": "name",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "timeline",
+          "note": "Folder under output/h3_sequences."
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 1344
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 768
+        },
+        {
+          "name": "context_frames",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "39",
+          "note": "Frames each box carries from the box before it: 22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, 141 = 5.9 s.",
+          "options": [
+            "22",
+            "39",
+            "90",
+            "141"
+          ]
+        },
+        {
+          "name": "carry_audio",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true,
+          "note": "Also carry and freeze the matching audio."
+        },
+        {
+          "name": "ref_image_size",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "match",
+          "note": "Reference image sizing, as in MiniMax H3 Reference to Video.",
+          "options": [
+            "match",
+            "max"
+          ]
+        },
+        {
+          "name": "timeline",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "{\"version\":1,\"boxes\":[]}",
+          "note": "The boxes as JSON, written by the timeline editor."
+        },
+        {
+          "name": "images",
+          "type": "IMAGE[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "audios",
+          "type": "AUDIO[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "still_recipe",
+          "type": "STILLRECIPE",
+          "optional": true,
+          "advanced": false,
+          "lazy": true,
+          "note": "Native still generator recipe; video rendering never evaluates it."
+        },
+        {
+          "name": "still_image",
+          "type": "IMAGE",
+          "optional": true,
+          "advanced": false,
+          "lazy": true,
+          "note": "The IMAGE output of your own image workflow, wrapped in a subgraph whose inputs are named prompt and seed (optionally width, height, negative, and one IMAGE input per reference picture). The Studio generates stills through it; video rendering never evaluates it."
+        },
+        {
+          "name": "story",
+          "type": "STORY",
+          "optional": true,
+          "advanced": false,
+          "lazy": true,
+          "note": "From H3 Story, which writes this Timeline's prompts. Renders never wait for it."
+        },
+        {
+          "name": "videos",
+          "type": "IMAGE[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "video_audios",
+          "type": "AUDIO[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "audio_context_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0,
+          "note": "Incoming audio context in 24 fps frames; 0 follows video. Bounded to video context. Following-neighbour ending pins stay full length."
+        },
+        {
+          "name": "project_id",
+          "type": "STRING",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "",
+          "note": "Unified Studio project identifier under user/__system/h3c_projects."
+        },
+        {
+          "name": "text_generator",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": true,
+          "note": "Optional Generate Text (TextGenerateV2) or LLM node for Studio Story writing. Video rendering never evaluates it. Note: MiniMax H3's CLIP is truncated at layer 50; wire a generative CLIP such as Qwen3-VL or Gemma into Generate Text."
+        },
+        {
+          "name": "pin_target_audio",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": false,
+          "note": "Pin the active audio lane (e.g. Stereo-Stem Packer on audio1) directly into the target audio latent with noise_mask = 0.0 (for Stereo-Stem AudioLock / audio-reactive LoRAs) instead of sending it as ref_audios."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENTTYPE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "CLIPLoader (H3 CLIP)",
+        "VAELoader (Video VAE)",
+        "VAELoader (Audio VAE)",
+        "TextGenerateV2",
+        "H3C_MiniMaxH3ImageStill",
+        "H3C_PH3ImageStill",
+        "H3C_StillRecipe",
+        "LoadImage / LoadAudio"
+      ],
+      "downstream": [
+        "BasicGuider",
+        "SamplerCustomAdvanced",
+        "H3C_ContinuationModel",
+        "H3C_ContinuityProtection",
+        "H3C_DiskCache",
+        "H3C_SaveSegment"
+      ],
+      "when_to_use": "Required in every H3 Continuity Studio workflow. Opens the Studio UI (Classic Studio and Expanded Timeline) and emits conditioning, latent, segment, and seed per queued clip/bridge/patch.",
+      "when_to_skip": "Never skip for Studio workflows (only legacy H3C_Sequence/H3C_Continue graphs omit it).",
+      "guide_url": "../reference/nodes/#h3-timeline",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_TimelineImage",
+      "display_name": "H3 Timeline Image",
+      "module": "h3_continuity/timeline_images.py",
+      "stage": "core",
+      "role": "Debug/preview resolver for <Picture N> on a specific Timeline clip",
+      "description": "Resolved pixels for <Picture N> in the selected Timeline clip. Image RefMods decode their stored reference.",
+      "inputs": [
+        {
+          "name": "picture",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 1
+        },
+        {
+          "name": "timeline",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "{\"version\":1,\"boxes\":[]}"
+        },
+        {
+          "name": "box",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 1
+        },
+        {
+          "name": "frame",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0
+        },
+        {
+          "name": "context_frames",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "39",
+          "options": [
+            "22",
+            "39",
+            "90",
+            "141"
+          ]
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": true
+        },
+        {
+          "name": "images",
+          "type": "IMAGE[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "VAELoader (optional for Image RefMods)",
+        "LoadImage"
+      ],
+      "downstream": [
+        "PreviewImage / SaveImage"
+      ],
+      "when_to_use": "Use when you want to inspect or pass the exact resolved pixels of <Picture N> (including decoded Image RefMods) into downstream ComfyUI image nodes.",
+      "when_to_skip": "Skip during normal Studio rendering; Studio renders resolve references directly inside H3C_Timeline.",
+      "guide_url": "../reference/nodes/#still-and-reference-nodes",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_ContinuationModel",
+      "display_name": "H3 Continuation Model",
+      "module": "h3_continuity/nodes.py",
+      "stage": "continuity",
+      "role": "Switches between fresh/cut model and continuation LoRA model per segment",
+      "description": "Samples boxes that continue the box before (and bridges) with continuation_model, for example the model with a LoRA trained for continuations, and every other box with model.",
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "The model for boxes that start fresh or cut."
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "From H3 Timeline or H3 Continue."
+        },
+        {
+          "name": "continuation_model",
+          "type": "MODEL",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "The model for continuing boxes. Unconnected: every box uses model."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "UNETLoader / ModelPreviewOverrideKJ (model)",
+        "LoraLoaderModelOnly (continuation_model)",
+        "H3C_Timeline (segment)"
+      ],
+      "downstream": [
+        "H3C_ContinuityProtection",
+        "BasicGuider"
+      ],
+      "when_to_use": "Use when continuing clips or bridges need a dedicated LoRA or model branch while fresh clips and cuts keep the base model.",
+      "when_to_skip": "Skip (or leave continuation_model unconnected) if all clips share the exact same model and LoRAs.",
+      "guide_url": "../reference/nodes/#h3-continuation-model",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_SigmasTail",
+      "display_name": "H3 Sigmas Tail",
+      "module": "h3_continuity/nodes.py",
+      "stage": "continuity",
+      "role": "Experimental tail-sigma lifter to soften fine-detail burn on distilled 8-step models",
+      "description": "Experimental. Raises (or lowers) the last noise levels before zero, so a distilled model settles less fine detail in its final step. With segment, only continuing boxes change.",
+      "inputs": [
+        {
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "tail_steps",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 3,
+          "note": "Levels before the final zero to move."
+        },
+        {
+          "name": "strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.5,
+          "note": "Above 0 raises the tail toward the level before it; 0 changes nothing."
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "From H3 Timeline: fresh and cut boxes keep their schedule."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sigmas",
+          "type": "SIGMAS",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "BasicScheduler (sigmas)",
+        "H3C_Timeline (segment, optional)"
+      ],
+      "downstream": [
+        "SamplerCustomAdvanced (sigmas)"
+      ],
+      "when_to_use": "Experimental option for distilled 8-step models showing crispness/etching in long chains when H3C_ContinuityProtection alone is insufficient.",
+      "when_to_skip": "Skip (or leave strength=0.0) on standard workflows using H3C_ContinuityProtection.",
+      "guide_url": "../reference/nodes/#h3-sigmas-tail",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_ContextWindows",
+      "display_name": "H3 Context Windows",
+      "module": "h3_continuity/windows.py",
+      "stage": "continuity",
+      "role": "Wraps MiniMax H3 Context Windows for single clips exceeding 362 frames (>15 s)",
+      "description": "Sample a box longer than one window in overlapping H3 context windows. Wraps ComfyUI's MiniMax H3 Context Windows, which keeps video, audio, first/last-frame guides and references in step per window, and snaps length and overlap to H3's 17k+5 frame grid.",
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "context_length",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 124,
+          "note": "Frames sampled together in one window; snapped to 17k+5."
+        },
+        {
+          "name": "context_overlap",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 39,
+          "note": "Frames shared by neighboring windows; snapped to 17k+5 and kept shorter than the window."
+        },
+        {
+          "name": "fuse_method",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": "pyramid",
+          "options": [
+            "pyramid",
+            "relative",
+            "flat",
+            "overlap-linear"
+          ]
+        },
+        {
+          "name": "freenoise",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": true,
+          "note": "Shuffle noise per window so neighbors blend better."
+        },
+        {
+          "name": "split_conds_to_windows",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "UNETLoader / H3C_ContinuationModel (model)"
+      ],
+      "downstream": [
+        "BasicGuider (model)"
+      ],
+      "when_to_use": "Opt-in only when a single clip must exceed 362 frames (15.1 s) in one continuous generation.",
+      "when_to_skip": "Skip for normal multi-clip sequences under 362 frames per clip, or when using H3C_ContinuityProtection (incompatible).",
+      "guide_url": "../reference/nodes/#h3-context-windows-h3-join-chain",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_JoinChain",
+      "display_name": "H3 Join Chain",
+      "module": "h3_continuity/windows.py",
+      "stage": "continuity",
+      "role": "Merges saved continuing segment latents into one latent for whole-chain refinement",
+      "description": "Join saved continuing segments into one H3 audio+video latent, each carried context kept once. Refine it by noising it (denoise below 1) and sampling it with H3 Context Windows.",
+      "inputs": [
+        {
+          "name": "name",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "timeline",
+          "note": "Folder under output/h3_sequences."
+        },
+        {
+          "name": "first_segment",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 1
+        },
+        {
+          "name": "last_segment",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0,
+          "note": "0 joins through the last saved segment."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Reads saved segments from output/h3_sequences/<name>/"
+      ],
+      "downstream": [
+        "SamplerCustomAdvanced (latent, with denoise < 1.0 & H3C_ContextWindows)"
+      ],
+      "when_to_use": "Use for an optional whole-sequence latent refinement pass after rendering individual continuing segments.",
+      "when_to_skip": "Skip for normal export; use H3C_SaveSegment or H3C_ExportContinuousLatent instead.",
+      "guide_url": "../reference/nodes/#h3-context-windows-h3-join-chain",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_DiskCache",
+      "display_name": "H3 Disk Cache",
+      "module": "h3_continuity/disk_cache.py",
+      "stage": "continuity",
+      "role": "Caches 1st-pass sampler latents on disk for instant 2nd-pass FaceRefiner/upscale iteration",
+      "description": "Keeps the sampler's result on disk. When a result made from the same keys and the same settings is saved, loads it and the sampler does not run. Put it after the first-pass sampler, connect everything that read the sampler to it, and connect the H3 Timeline's positive, latent and seed as keys.",
+      "inputs": [
+        {
+          "name": "result",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": true,
+          "note": "The sampler's output. Asked for only when no saved result matches."
+        },
+        {
+          "name": "any[]",
+          "type": "ANY[]",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "Every output of a node that changes from run to run (H3 Timeline: positive, latent, seed) that the sampler reads. The rest of the graph above the sampler is compared by its settings."
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "use",
+          "note": "use: load a matching saved result, else sample and save. refresh: sample and replace the saved result. off: sample, never load or save.",
+          "options": [
+            "use",
+            "refresh",
+            "off"
+          ]
+        },
+        {
+          "name": "namespace",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "first_pass",
+          "note": "f'Folder under output/{FOLDER}/ for these results: letters, digits, _ and -.'"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "result",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "SamplerCustomAdvanced (result)",
+        "H3C_Timeline (positive, latent, seed as keys)"
+      ],
+      "downstream": [
+        "VAEDecode / H3C_ContextAVDecode",
+        "H3FaceAtlas",
+        "H3C_SaveSegment (latent)"
+      ],
+      "when_to_use": "Use whenever you iterate on 2nd-pass FaceRefiner, upscalers, RIFE interpolation, or color grading without re-running the base H3 diffusion pass.",
+      "when_to_skip": "Protected continuations and visual chunk patches bypass disk cache automatically; set mode='off' if you never re-run 2nd pass.",
+      "guide_url": "../reference/nodes/#h3-disk-cache",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_ContinuityProtection",
+      "display_name": "H3 Continuity Protection",
+      "module": "h3_continuity/protection.py",
+      "stage": "continuity",
+      "role": "Phase-aware latent & DiT feature guard preventing darkening, color burn, and halos",
+      "description": "Sampler-level protection against darkening, color burn, saturation creep and edge halos across continuations and visual-memory cuts. Connect model to the guider, latent to the sampler and the returned segment to Save Segment. Turn off old Context noise. Protected sampling bypasses disk cache. No Context Windows.",
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.7,
+          "note": "Stabilization strength toward the clean scene anchor across sampling steps (default 0.70; 0 disables latent stabilization)."
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "full",
+          "note": "'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. 'photometric' anchors only the 3D linear RGB highlight/shadow subspace (leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). 'contrast_only' caps contrast/HF overshoot without pulling exposure.",
+          "options": [
+            "full",
+            "photometric",
+            "contrast_only"
+          ]
+        },
+        {
+          "name": "attention_balance",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 1.0,
+          "note": "Experimental (native attention only). 1 = unchanged."
+        },
+        {
+          "name": "attention_blocks",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "31-33, 36-44, 47",
+          "note": "Transformer blocks (0-49) attention_balance applies to."
+        },
+        {
+          "name": "feature_guard",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.55,
+          "note": "Veda-compatible DiT mid-late double_block spatial HF damping on carried prefix hidden tokens only (default 0.55; 0 = off)."
+        },
+        {
+          "name": "tail_noise_aug",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Opt-in zero-VAE in-loop tapered Flow-Matching noise augmentation on carried prefix tokens (0 = off; try 0.04-0.10 on long chains)."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "H3C_ContinuationModel / UNETLoader (model)",
+        "H3C_Timeline (latent, segment)"
+      ],
+      "downstream": [
+        "BasicGuider (model)",
+        "SamplerCustomAdvanced (latent)",
+        "H3C_SaveSegment (segment)"
+      ],
+      "when_to_use": "Recommended for multi-clip continuations, same-scene visual-memory cuts, and visual chunk patches. Wire returned segment into H3C_SaveSegment.",
+      "when_to_skip": "Not compatible with H3C_ContextWindows; disable or bypass when running Context Windows on single ultra-long shots.",
+      "guide_url": "../reference/nodes/#h3-continuity-protection",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_StillRecipe",
+      "display_name": "Still Recipe",
+      "module": "h3_continuity/still_nodes.py",
+      "stage": "stills",
+      "role": "Wraps any native ComfyUI image generator (Flux/SDXL/Qwen) for Studio stills",
+      "description": "Wraps any native ComfyUI image generator (Flux/SDXL/Qwen) for Studio stills",
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": true
+        },
+        {
+          "name": "bindings",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "{}",
+          "note": "Explicit input locators relative to the connected native generator instance."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "stillrecipe",
+          "type": "STILLRECIPE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Your custom image generator IMAGE output"
+      ],
+      "downstream": [
+        "H3C_Timeline (still_recipe)"
+      ],
+      "when_to_use": "Use when you want Studio's Still & Cast generators to drive your own custom image model graph via JSON bindings.",
+      "when_to_skip": "Skip if using H3C_MiniMaxH3ImageStill or H3C_PH3ImageStill directly (they output still_recipe natively) or a subgraph via still_image.",
+      "guide_url": "../build/own-image-workflow-stills/",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_StillConditioning",
+      "display_name": "H3 Still Conditioning",
+      "module": "h3_continuity/still_nodes.py",
+      "stage": "stills",
+      "role": "Adapts MiniMaxH3ReferenceToVideo conditioning with source_pin for still examples",
+      "description": "Adapts MiniMaxH3ReferenceToVideo conditioning with source_pin for still examples",
+      "inputs": [
+        {
+          "name": "native_ref2v_inputs",
+          "type": "REF2V_SCHEMA",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "Inherited MiniMaxH3ReferenceToVideo inputs (prompt, clip, vae, frames, references)."
+        },
+        {
+          "name": "source_pin",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "conditioning",
+          "type": "CONDITIONING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "CLIPLoader (clip)",
+        "H3C_StillImageSource (ref images)"
+      ],
+      "downstream": [
+        "BasicGuider / SamplerCustomAdvanced"
+      ],
+      "when_to_use": "Used inside custom H3-based still subgraphs that accept source_pin frame guides.",
+      "when_to_skip": "Skip when using H3C_MiniMaxH3ImageStill or H3C_PH3ImageStill.",
+      "guide_url": "../reference/nodes/#still-and-reference-nodes",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_StillImageSource",
+      "display_name": "Still Image Source",
+      "module": "h3_continuity/still_nodes.py",
+      "stage": "stills",
+      "role": "Supplies pinned frame/keyframe PNG pixels into still or multimodal LLM graphs",
+      "description": "Supplies pinned frame/keyframe PNG pixels into still or multimodal LLM graphs",
+      "inputs": [
+        {
+          "name": "source",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "{}"
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Studio-populated JSON source descriptor"
+      ],
+      "downstream": [
+        "H3C_StillConditioning / TextGenerateV2 / PreviewImage"
+      ],
+      "when_to_use": "Use inside custom still subgraphs or multimodal prompt templates that receive frame pixels from Studio.",
+      "when_to_skip": "Skip in standard video rendering workflows (Studio injects it automatically when needed).",
+      "guide_url": "../reference/nodes/#still-and-reference-nodes",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_PH3ImageStill",
+      "display_name": "P-H3-Image Still",
+      "module": "h3_continuity/ph3_image_nodes.py",
+      "stage": "stills",
+      "role": "Pruna AI P-H3-Image still generator (bf16 / int8_convrot / w4a8)",
+      "description": "Generate Timeline stills with P-H3-Image (Pruna AI, based on MiniMax H3). Select the installed p-h3-image files, then connect still_recipe to the Timeline.",
+      "inputs": [
+        {
+          "name": "diffusion_model",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "p-h3-image diffusion model: bf16, int8_convrot or w4a8. From ComfyUI/models/diffusion_models.",
+          "options": "(installed models)"
+        },
+        {
+          "name": "text_encoder",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "p-h3-image text encoder, from ComfyUI/models/text_encoders.",
+          "options": "(installed models)"
+        },
+        {
+          "name": "vae",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "p-h3-image VAE, from ComfyUI/models/vae.",
+          "options": "(installed models)"
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "The still prompt. The Studio fills this for each First, Last or Shot image."
+        },
+        {
+          "name": "instruction",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "Text added after every prompt, such as a house style."
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 3872,
+          "note": "Direct image width. Studio stills use this aspect at 8 MP unless an explicit still size is supplied."
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 2176
+        },
+        {
+          "name": "prompt_upsampler",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "off",
+          "note": "Off sends the prompt as written, which suits the Studio's prepared still prompts. Choose a p-h3-image prompt upsampler file to expand short requests (extra VRAM and time; not available with reference images yet).",
+          "options": "(installed models)"
+        },
+        {
+          "name": "studio_resolution",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "8 MP",
+          "note": "Studio still frame: 8 MP for detail, 4 MP for less memory, or custom to use width and height exactly. Does not change video size or direct image generation.",
+          "options": [
+            "8 MP",
+            "4 MP",
+            "custom"
+          ]
+        },
+        {
+          "name": "images",
+          "type": "IMAGE[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Reference images. image_1 is the picture the model edits; the Studio puts the scene first."
+        },
+        {
+          "name": "lora_stack",
+          "type": "LORA_STACK",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Optional LoRA stack (for example Easy Use): filename, model strength and CLIP strength. Applied in order to direct images and Studio stills. Use LoRAs compatible with P-H3-Image."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "still_recipe",
+          "type": "STILLRECIPE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Optional LORA_STACK",
+        "Optional reference IMAGEs"
+      ],
+      "downstream": [
+        "H3C_Timeline (still_recipe)",
+        "SaveImage"
+      ],
+      "when_to_use": "Use when you have P-H3-Image weights installed and want 4 MP / 8 MP stills or image-to-image edits.",
+      "when_to_skip": "Skip when using MiniMax H3 Image Still or a custom Flux/SDXL subgraph.",
+      "guide_url": "../build/p-h3-image-stills/",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_PH3StillSize",
+      "display_name": "P-H3 Still Size",
+      "module": "h3_continuity/ph3_image_nodes.py",
+      "stage": "stills",
+      "role": "Computes aspect-locked 4 MP or 8 MP dimensions for P-H3-Image workflows",
+      "description": "Computes aspect-locked 4 MP or 8 MP dimensions for P-H3-Image workflows",
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "resolution",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "8 MP",
+          "options": [
+            "8 MP",
+            "4 MP",
+            "custom"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "H3C_Timeline (width, height)"
+      ],
+      "downstream": [
+        "H3C_PH3ImageStill / EmptyLatentImage (width, height)"
+      ],
+      "when_to_use": "Use when wiring a custom P-H3-Image subgraph so stills automatically match video aspect ratio at 4 MP or 8 MP.",
+      "when_to_skip": "Skip when using H3C_PH3ImageStill's built-in studio_resolution dropdown or MiniMax H3 Image Still.",
+      "guide_url": "../build/p-h3-image-stills/",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_MiniMaxH3ImageStill",
+      "display_name": "MiniMax H3 Image Still",
+      "module": "h3_continuity/minimax_image_nodes.py",
+      "stage": "stills",
+      "role": "Official 6-step MiniMax H3 Image still & reference-edit generator for Studio",
+      "description": "Official MiniMax H3 Image, six-step native generation and reference editing. Connect still_recipe directly to the Timeline.",
+      "inputs": [
+        {
+          "name": "diffusion_model",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "options": "(installed models)",
+          "note": "MiniMax H3 Image diffusion model (ComfyUI/models/diffusion_models)."
+        },
+        {
+          "name": "text_encoder",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "options": "(installed models)",
+          "note": "Qwen3-VL text encoder (ComfyUI/models/text_encoders)."
+        },
+        {
+          "name": "vae",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "options": "(installed models)",
+          "note": "MiniMax H3 Image VAE (ComfyUI/models/vae)."
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": ""
+        },
+        {
+          "name": "instruction",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "Text added after every still prompt."
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 2048
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 2048
+        },
+        {
+          "name": "images",
+          "type": "IMAGE[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Reference pictures, named <Picture 1>, <Picture 2>, ... in the prompt. The Studio fills these slots."
+        },
+        {
+          "name": "lora_stack",
+          "type": "LORA_STACK",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Optional LoRA stack (for example Easy Use): filename, model strength and CLIP strength. Applied in order to direct images and Studio stills. Use LoRAs compatible with MiniMax H3 Image."
+        },
+        {
+          "name": "megapixels",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.0,
+          "note": "0 uses width and height exactly. Above 0, width and height only set the aspect ratio and the image is generated at this many megapixels (1 MP = 1,000,000 pixels), each side a multiple of 32. Reference images are separately resized to 4 MP as in the official edit workflow."
+        },
+        {
+          "name": "prompt_enhancer",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "off",
+          "note": "f'off (default) sends the prompt exactly as written. The official templates can instead rewrite it with a Qwen3.5 model and Generate Text before MiniMax H3 Image sees it. auto does this for reference edits, like the official edit template, using {OFFICIAL_ENHANCER} or another installed Qwen3.5 text model (none installed: prompt used as written). A model name also rewrites text-only prompts.'",
+          "options": [
+            "off",
+            "auto",
+            "*enhancers()"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "still_recipe",
+          "type": "STILLRECIPE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Optional LORA_STACK",
+        "Optional reference IMAGEs (filled by Studio)",
+        "Optional H3C_MiniMaxPromptCaption (instruction)"
+      ],
+      "downstream": [
+        "H3C_Timeline (still_recipe)",
+        "SaveImage / PreviewImage"
+      ],
+      "when_to_use": "Best default native still generator for First/Last frame guides, Cast character sheets, and scene-consistent reference edits.",
+      "when_to_skip": "Skip if you prefer P-H3-Image (H3C_PH3ImageStill) or your own custom image subgraph (H3C_StillRecipe).",
+      "guide_url": "../build/minimax-h3-image-stills/",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_MiniMaxPromptCaption",
+      "display_name": "MiniMax H3 Prompt Caption",
+      "module": "h3_continuity/minimax_image_nodes.py",
+      "stage": "stills",
+      "role": "Extracts expanded_caption from MiniMax H3 Image's prompt enhancer safely",
+      "description": "The expanded_caption written by the MiniMax H3 Image prompt enhancer. Fails instead of passing on an empty or unreadable caption.",
+      "inputs": [
+        {
+          "name": "text",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "caption",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "TextGenerateV2 / Qwen3.5 enhancer output"
+      ],
+      "downstream": [
+        "H3C_MiniMaxH3ImageStill (instruction / prompt)"
+      ],
+      "when_to_use": "Use when routing an external prompt-enhancer string into MiniMax H3 Image Still and failing fast on empty captions.",
+      "when_to_skip": "Skip when prompt_enhancer is 'off' or 'auto' inside H3C_MiniMaxH3ImageStill.",
+      "guide_url": "../reference/nodes/#still-and-reference-nodes",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_SceneMap",
+      "display_name": "H3 Scene Map",
+      "module": "h3_continuity/scene_map.py",
+      "stage": "stills",
+      "role": "Renders top-down blocking map with character/prop markers and camera arrow",
+      "description": "A top-down map with markers, a legend and the camera as an arrow, drawn in the node. Connect image to a MiniMax H3 Image Still reference input to block a wide shot; the Studio tells the model what the map shows. description is the same text for a prompt you write yourself.",
+      "inputs": [
+        {
+          "name": "image",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "Map picture in the input folder; the editor sets it."
+        },
+        {
+          "name": "layout",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "{\"markers\":[],\"camera\":{},\"legend\":[]}",
+          "note": "Markers, camera and legend as JSON; the editor sets it."
+        },
+        {
+          "name": "megapixels",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 1.0,
+          "note": "Size of the output, and of the reference MiniMax H3 Image Still makes from it (its other references use 4 MP). 1 MP is enough for a layout and keeps the still fast. 0 keeps the picture size and the usual 4 MP reference."
+        },
+        {
+          "name": "background",
+          "type": "IMAGE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Optional map picture from another node, used instead of image. The editor shows it after the node has run once."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "description",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Optional background IMAGE",
+        "Studio-authored layout JSON"
+      ],
+      "downstream": [
+        "H3C_MiniMaxH3ImageStill (reference image)",
+        "PreviewImage"
+      ],
+      "when_to_use": "Use for complex multi-character wide shots or blocking consistency across cuts.",
+      "when_to_skip": "Skip for simple single-subject shots or close-ups.",
+      "guide_url": "../build/scene-maps/",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_ChunkMediaSource",
+      "display_name": "H3 Chunk Media Source",
+      "module": "h3_continuity/chunk_media_nodes.py",
+      "stage": "media",
+      "role": "Slices exact sub-clip frames & aligned audio for multimodal TextGenerateV2 AI Assist",
+      "description": "Slices exact sub-clip frames & aligned audio for multimodal TextGenerateV2 AI Assist",
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": ""
+        },
+        {
+          "name": "video_file",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": ""
+        },
+        {
+          "name": "start_frame",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0
+        },
+        {
+          "name": "end_frame",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 24
+        },
+        {
+          "name": "audio_file",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": ""
+        },
+        {
+          "name": "fps",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 24
+        },
+        {
+          "name": "max_audio_seconds",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.0
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Reads saved sequence MP4/audio from output/h3_sequences/<sequence>/"
+      ],
+      "downstream": [
+        "TextGenerateV2 (videos.video1, audios.audio1)"
+      ],
+      "when_to_use": "Used automatically by Studio during multimodal AI Assist / AI Draft Bridge (Qwen 3.5/3.8 video, Gemma 4 video+audio), or manually to feed sub-clip ranges to VLMs.",
+      "when_to_skip": "Skip in plain video rendering graphs without local multimodal TextGenerateV2.",
+      "guide_url": "../reference/nodes/#h3-chunk-media-source",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_ExportContinuousLatent",
+      "display_name": "H3 Export Continuous Latent",
+      "module": "h3_continuity/continuous_decode.py",
+      "stage": "decode",
+      "role": "Streaming scene-aware continuous latent master exporter in O(1) RAM",
+      "description": "Export saved H3 sequence segments by stitching native latents per scene, streaming Video VAE chunks directly to PyAV in bounded RAM, and decoding audio with chunked BigVGAN Halo overlap-discard. Reads saved segment latents directly (Timeline-only trims, multi-track compositing, post-processing, and external in_full_video audio lanes require Studio's standard pixel export or flattening).",
+      "inputs": [
+        {
+          "name": "name",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "timeline",
+          "note": "Sequence folder under output/h3_sequences."
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "MiniMax H3 Video VAE (ViT3DDecoder or Sol-H3-VAE)."
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "MiniMax H3 Audio VAE (BigVGAN). Unconnected: reuses saved segment waveforms."
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 16,
+          "note": "H.264 / HEVC CRF quality (lower is higher quality)."
+        },
+        {
+          "name": "codec",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "H.264",
+          "options": [
+            "H.264",
+            "HEVC"
+          ]
+        },
+        {
+          "name": "audio_normalize",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "raw",
+          "note": "raw: native BigVGAN [-1, 1] gain (matches H3 Context AV Decode). film_std5: ComfyUI VAEDecodeAudio max(1, std*5) computed once across the whole movie.",
+          "options": [
+            "raw",
+            "film_std5"
+          ]
+        },
+        {
+          "name": "first_segment",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 1
+        },
+        {
+          "name": "last_segment",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0,
+          "note": "0 exports through the last saved segment."
+        },
+        {
+          "name": "output_suffix",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "_continuous",
+          "note": "Filename suffix inside the sequence folder (writes <name><suffix>.mp4)."
+        },
+        {
+          "name": "audio_core_ticks",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 256,
+          "note": "Core 40 Hz ticks decoded per BigVGAN chunk (256 = 6.4 s)."
+        },
+        {
+          "name": "audio_halo_ticks",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 40,
+          "note": "Overlap-discard halo ticks per side (40 = 1.0 s; >= 32 covers BigVGAN's ~30.5-tick half-RF)."
+        },
+        {
+          "name": "loop_trim",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": false,
+          "note": "Trim 1 wrap frame on the final scene and apply cyclic loop audio crossfade."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video_path",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "VAELoader (vae, audio_vae)",
+        "Reads saved sequence latents from output/h3_sequences/<name>/"
+      ],
+      "downstream": [
+        "Writes <name>_continuous.mp4"
+      ],
+      "when_to_use": "Use to decode an entire continuing scene as one continuous latent stream (eliminating per-clip seam flicker and audio gain steps).",
+      "when_to_skip": "Skip if your timeline relies on Timeline-only trims, multi-track compositing, 2nd-pass FaceRefiner/upscales, or external audio lanes (use Studio's standard export or GPU Flatten).",
+      "guide_url": "../reference/nodes/#h3-export-continuous-latent",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": true
+    },
+    {
+      "id": "H3C_ContextAVDecode",
+      "display_name": "H3 Context AV Decode",
+      "module": "h3_continuity/continuous_decode.py",
+      "stage": "decode",
+      "role": "Context-warmed single-clip AV decoder with BigVGAN Halo audio lookback & raw gain",
+      "description": "Decode one MiniMax H3 AV latent with chunked BigVGAN Halo audio lookback and native raw gain (matching H3 Export Continuous Latent without per-clip VAEDecodeAudio loudness jumps). Use video_output='full_clip' (default) as a drop-in replacement for SeparateAVLatent + VAEDecode + VAEDecodeAudio wired into H3 Save Segment, or 'new_frames_only' for lightweight preview.",
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "MiniMax H3 sampler output nested AV latent."
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "MiniMax H3 Video VAE."
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "MiniMax H3 Audio VAE (BigVGAN)."
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "From H3 Timeline or H3 Continue: supplies context_frames and previous audio/video halo."
+        },
+        {
+          "name": "audio_normalize",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "raw",
+          "note": "raw (default): native BigVGAN [-1, 1] gain matching continuous export. std5: ComfyUI VAEDecodeAudio per-clip max(1, std*5) normalization.",
+          "options": [
+            "raw",
+            "std5"
+          ]
+        },
+        {
+          "name": "halo_ticks",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 40,
+          "note": "Overlap-discard audio halo ticks per side (40 = 1.0 s; >= 32 covers BigVGAN's ~30.5-tick half-RF)."
+        },
+        {
+          "name": "core_ticks",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 256,
+          "note": "Core 40 Hz ticks per BigVGAN chunk (256 = 6.4 s)."
+        },
+        {
+          "name": "video_output",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "full_clip",
+          "note": "full_clip: full segment length for H3 Save Segment / RIFE / upscalers; new_frames_only: lightweight 1-chunk-warmed decode of only new frames for fast preview.",
+          "options": [
+            "full_clip",
+            "new_frames_only"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "H3C_DiskCache / SamplerCustomAdvanced (samples)",
+        "VAELoader (vae, audio_vae)",
+        "H3C_Timeline (segment)"
+      ],
+      "downstream": [
+        "H3FaceAtlas / Upscalers / H3C_SaveSegment (images, audio)"
+      ],
+      "when_to_use": "Recommended drop-in replacement for SeparateAVLatent + VAEDecode + VAEDecodeAudio when you want seamless cross-clip audio loudness without VAEDecodeAudio std*5 jumps.",
+      "when_to_skip": "Skip only if your workflow relies on standard ComfyUI VAEDecode + VAEDecodeAudio per-clip normalization.",
+      "guide_url": "../reference/nodes/#h3-context-av-decode",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_Sequence",
+      "display_name": "H3 Sequence",
+      "module": "h3_continuity/nodes.py",
+      "stage": "legacy",
+      "role": "Deprecated pre-Timeline sequence state picker",
+      "description": "Deprecated: use H3 Timeline. Picks the long-video sequence and the segment this run continues. Connect sequence to H3 Continue and last_frame to your first-frame, reference or prompt nodes.",
+      "inputs": [
+        {
+          "name": "name",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "sequence",
+          "note": "Folder under output/h3_sequences."
+        },
+        {
+          "name": "continue_from",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "-1",
+          "note": "-1 continues the latest segment. N continues segment N; saving replaces N+1 and later, keeping the old takes in takes/. 0 starts over as segment 1."
+        },
+        {
+          "name": "start_image",
+          "type": "IMAGE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Returned as last_frame when there is no previous segment, so segment 1 can use the same wiring."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sequence",
+          "type": "SEQUENCE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "last_frame",
+          "type": "IMAGE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "previous_description",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Optional start_image"
+      ],
+      "downstream": [
+        "H3C_Continue (sequence)"
+      ],
+      "when_to_use": "Keep only when loading legacy pre-Timeline workflows.",
+      "when_to_skip": "Always use H3C_Timeline for new projects.",
+      "guide_url": "../reference/nodes/#internal-and-deprecated-nodes",
+      "is_deprecated": true,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_Continue",
+      "display_name": "H3 Continue",
+      "module": "h3_continuity/nodes.py",
+      "stage": "legacy",
+      "role": "Deprecated pre-Timeline continuation carrier",
+      "description": "Deprecated: use H3 Timeline. Place between the H3 conditioning node and the sampler. Copies the end of the previous segment's latent (video and audio) into the start of this run and freezes it, so the new segment continues the motion and sound. On the first segment it changes nothing.",
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "SEQUENCE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "This run's H3 audio+video latent, e.g. from MiniMax H3 Image to Video or Reference to Video."
+        },
+        {
+          "name": "context_frames",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "39",
+          "note": "Frames carried from the previous segment: 22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, 141 = 5.9 s. Longer carries more memory but leaves fewer new frames.",
+          "options": [
+            "22",
+            "39",
+            "90",
+            "141"
+          ]
+        },
+        {
+          "name": "carry_audio",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true,
+          "note": "Also carry and freeze the matching audio. Off: the whole soundtrack is generated fresh."
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Guides that land inside the carried frames are removed."
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "audio_context_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0,
+          "note": "Incoming audio context in 24 fps frames; 0 follows video. Longer requests are bounded to the video context. Ending pins stay full length."
+        },
+        {
+          "name": "audio_continuation",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "freeze",
+          "note": "freeze: freeze carried audio in the target latent. guide: keep target audio free (audio_mask=1.0) and condition via native cond_audio keyframe.",
+          "options": [
+            "freeze",
+            "guide"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "H3C_Sequence (sequence)",
+        "MiniMaxH3 latent"
+      ],
+      "downstream": [
+        "SamplerCustomAdvanced",
+        "H3C_SaveSegment"
+      ],
+      "when_to_use": "Keep only when loading legacy pre-Timeline workflows.",
+      "when_to_skip": "Always use H3C_Timeline for new projects.",
+      "guide_url": "../reference/nodes/#internal-and-deprecated-nodes",
+      "is_deprecated": true,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_Story",
+      "display_name": "H3 Story (Deprecated)",
+      "module": "h3_continuity/story_node.py",
+      "stage": "legacy",
+      "role": "No-op compatibility shim migrating legacy story settings into Studio",
+      "description": "Deprecated: Story now lives in Studio; settings are migrated automatically. Kept as a no-op compatibility shim so saved workflows continue to load.",
+      "inputs": [
+        {
+          "name": "idea",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "Legacy idea (migrated into Studio Story)."
+        },
+        {
+          "name": "guide",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Legacy guide (migrated into Studio Story Rules)."
+        },
+        {
+          "name": "descriptions",
+          "type": "STRING[]",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Legacy audio/video descriptions (migrated into Timeline reference descriptions)."
+        },
+        {
+          "name": "base_url",
+          "type": "STRING",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": "https://api.openai.com/v1",
+          "note": "Legacy API URL (migrated into Studio AI Settings)."
+        },
+        {
+          "name": "model",
+          "type": "STRING",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": "",
+          "note": "Legacy model ID (migrated into Studio AI Settings)."
+        },
+        {
+          "name": "pictures",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true,
+          "note": "Legacy Send pictures flag (migrated into Studio AI Settings)."
+        },
+        {
+          "name": "scope",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "SCOPES[0]",
+          "note": "Legacy scope setting (retired).",
+          "options": [
+            "all",
+            "later",
+            "this box"
+          ]
+        },
+        {
+          "name": "state",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "{}",
+          "note": "Legacy story state (migrated once into Studio)."
+        },
+        {
+          "name": "free_vram",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": true,
+          "note": "Legacy local GPU turn-taking flag."
+        },
+        {
+          "name": "total_seconds",
+          "type": "INT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0,
+          "note": "Legacy target duration setting."
+        },
+        {
+          "name": "thinking",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": "medium",
+          "note": "Legacy reasoning effort setting.",
+          "options": [
+            "off",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "name": "writing_mode",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "WRITING_MODES[0]",
+          "note": "Retired setting kept for saved-workflow compatibility.",
+          "options": [
+            "single_pass"
+          ]
+        },
+        {
+          "name": "vision_base_url",
+          "type": "STRING",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": "",
+          "note": "Legacy Vision API URL (retired)."
+        },
+        {
+          "name": "vision_model",
+          "type": "STRING",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": "",
+          "note": "Legacy Vision model (retired)."
+        },
+        {
+          "name": "template",
+          "type": "STRING",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": "",
+          "note": "Legacy template ID (migrated into Studio Story)."
+        },
+        {
+          "name": "story_thinking",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": true,
+          "lazy": false,
+          "default": "same as boxes",
+          "note": "Legacy initial story thinking setting.",
+          "options": [
+            "same as boxes",
+            "*THINKING"
+          ]
+        },
+        {
+          "name": "idea_images",
+          "type": "STRING",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "[]",
+          "note": "Legacy idea images (migrated into Studio Story)."
+        },
+        {
+          "name": "story_model",
+          "type": "STRING",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "",
+          "note": "Legacy initial story model (retired)."
+        },
+        {
+          "name": "story_base_url",
+          "type": "STRING",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "",
+          "note": "Legacy Story API URL (retired)."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "story",
+          "type": "STORY",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "Optional legacy guide"
+      ],
+      "downstream": [
+        "H3C_Timeline (story, optional)"
+      ],
+      "when_to_use": "Keep bypassed when loading old workflows to migrate legacy story settings once.",
+      "when_to_skip": "Skip in new workflows; connect TextGenerateV2 to H3C_Timeline.text_generator or configure HTTP AI in Studio.",
+      "guide_url": "../reference/nodes/#internal-and-deprecated-nodes",
+      "is_deprecated": true,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_StoryTurn",
+      "display_name": "H3 Story turn",
+      "module": "h3_continuity/story_node.py",
+      "stage": "legacy",
+      "role": "Internal dev-only queue turn holder for local Story generation",
+      "description": "Holds ComfyUI's queue while H3 Story writes with a model on this PC. Write queues it; cancel it to stop that Write.",
+      "inputs": [
+        {
+          "name": "write",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "outputs": [],
+      "upstream": [
+        "Internal Studio Story queue"
+      ],
+      "downstream": [
+        "None (output node)"
+      ],
+      "when_to_use": "Managed internally by Studio when local GPU Story writes take turns with renders.",
+      "when_to_skip": "Never add manually to workflows.",
+      "guide_url": "../reference/nodes/#internal-and-deprecated-nodes",
+      "is_deprecated": false,
+      "is_dev_only": true,
+      "is_output_node": true
+    },
+    {
+      "id": "H3C_ReleaseLocalAI",
+      "display_name": "H3 Release local AI",
+      "module": "h3_continuity/story_node.py",
+      "stage": "legacy",
+      "role": "Internal dev-only VRAM release trigger for local AI servers",
+      "description": "Frees VRAM held by a local AI server before an upcoming GPU job when headroom is tight.",
+      "inputs": [
+        {
+          "name": "release_id",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "outputs": [],
+      "upstream": [
+        "Internal Studio VRAM manager"
+      ],
+      "downstream": [
+        "None (output node)"
+      ],
+      "when_to_use": "Managed internally by Studio when freeing local AI VRAM before GPU jobs.",
+      "when_to_skip": "Never add manually to workflows.",
+      "guide_url": "../reference/nodes/#internal-and-deprecated-nodes",
+      "is_deprecated": false,
+      "is_dev_only": true,
+      "is_output_node": true
+    }
+  ],
+  "tool_categories": [
+    {
+      "id": "host",
+      "label": "Host & discovery"
+    },
+    {
+      "id": "projects",
+      "label": "Projects & checkpoints"
+    },
+    {
+      "id": "library",
+      "label": "Library Manager"
+    },
+    {
+      "id": "timeline",
+      "label": "Timeline & render"
+    },
+    {
+      "id": "media",
+      "label": "Media & visual review"
+    },
+    {
+      "id": "takes",
+      "label": "Takes"
+    },
+    {
+      "id": "story",
+      "label": "Story & Prompt AI"
+    },
+    {
+      "id": "stills",
+      "label": "Stills, references & scene maps"
+    },
+    {
+      "id": "jobs",
+      "label": "Jobs"
+    }
+  ],
+  "tools": [
+    {
+      "name": "h3_capabilities",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "GET /h3c/api/v1/capabilities",
+        "GET /h3c/agent/catalog",
+        "GET /h3c/story/keys"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [],
+      "description": "Inspect host readiness, managed profiles, capability coverage, and configured LLM key hosts."
+    },
+    {
+      "name": "h3_read_guidance",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "GET /h3c/agent/resource"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "uri"
+      ],
+      "description": "Read current host skill or documentation guidance by URI (e.g. skill://..., h3c://docs/MCP.md)."
+    },
+    {
+      "name": "h3_inspect_nodes",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "GET /object_info"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "node",
+        "prefix",
+        "search",
+        "names_only",
+        "limit",
+        "cursor"
+      ],
+      "description": "Inspect ComfyUI node schemas safely with filtering and pagination. Pass `node` for one full schema."
+    },
+    {
+      "name": "h3_list_refmods",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "GET /h3c/refmods"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [],
+      "description": "List installed H3 RefMod entries available on the Studio host."
+    },
+    {
+      "name": "h3_inspect_audio",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "POST /h3c/audio/info"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "file"
+      ],
+      "description": "Inspect sample rate, duration, and channels of a host audio file descriptor."
+    },
+    {
+      "name": "h3_list_projects",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/api/v1/projects",
+        "GET /h3c/agent/projects",
+        "GET /h3c/projects",
+        "GET /h3c/projects/by-sequence/{sequence}"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "kind",
+        "sequence",
+        "cursor",
+        "limit"
+      ],
+      "description": "List saved native or managed projects with pagination, or resolve a native project by sequence name."
+    },
+    {
+      "name": "h3_get_project",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/api/v1/projects/{project_id}",
+        "POST /h3c/agent/projects/read",
+        "GET /h3c/projects/{id}"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "include_checkpoints"
+      ],
+      "description": "Read saved authored document_json (preserves uint64 seeds), revision, readiness, and native checkpoints."
+    },
+    {
+      "name": "h3_create_project",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/api/v1/projects"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "document_json",
+        "request_key"
+      ],
+      "description": "Create a managed project with a ready profile and durable idempotency request_key."
+    },
+    {
+      "name": "h3_save_project",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "PUT /h3c/api/v1/projects/{project_id}",
+        "POST /h3c/agent/projects/save"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "document_json",
+        "folder"
+      ],
+      "description": "Replace saved authored data under its current revision (native targets accept optional non-empty folder). Conflicts require rereading; no automatic merge."
+    },
+    {
+      "name": "h3_register_workflow",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/agent/projects/register"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "workflow_json",
+        "expected_revision"
+      ],
+      "description": "Register an explicit native {ui, api} workflow snapshot; existing saved targets require their revision."
+    },
+    {
+      "name": "h3_export_workflow",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/api/v1/projects/{project_id}/workflow"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "mode"
+      ],
+      "description": "Export an editable managed workflow JSON string (`fork` isolates native edits; `attached` shares state)."
+    },
+    {
+      "name": "h3_project_export_json",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/projects/{id}/export"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "project_id"
+      ],
+      "description": "Export a lightweight native project JSON archive (metadata, timeline, bible, story_settings; zero media)."
+    },
+    {
+      "name": "h3_project_import_json",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/projects/import"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "archive_json",
+        "timeline_node",
+        "folder"
+      ],
+      "description": "Import a lightweight `h3c-project-json` archive into a new independent native project (defaults to folder 'General')."
+    },
+    {
+      "name": "h3_project_manage",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/projects/{id}/duplicate",
+        "DELETE /h3c/projects/{id}"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "project_id",
+        "title",
+        "delete_media",
+        "timeline_node",
+        "expected_revision"
+      ],
+      "description": "Duplicate a native project (and its sequence folder) or permanently delete a native project."
+    },
+    {
+      "name": "h3_checkpoints",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/projects/{id}/checkpoints",
+        "POST /h3c/projects/{id}/checkpoints/{cid}/restore",
+        "DELETE /h3c/projects/{id}/checkpoints/{cid}"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "project_id",
+        "name",
+        "checkpoint_id",
+        "target",
+        "expected_revision"
+      ],
+      "description": "Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), or delete a checkpoint."
+    },
+    {
+      "name": "h3_library_search",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "GET /h3c/library/projects"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "q",
+        "view",
+        "folder",
+        "sort",
+        "direction",
+        "include_projects"
+      ],
+      "description": "Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort, or folder/count summary with include_projects=False)."
+    },
+    {
+      "name": "h3_library_update_meta",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "POST /h3c/library/projects/{id}/meta"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "title",
+        "folder",
+        "pinned",
+        "archived"
+      ],
+      "description": "Update Library metadata (title, non-empty folder, pinned, archived) for a project."
+    },
+    {
+      "name": "h3_library_lifecycle",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "POST /h3c/library/projects/{id}/trash",
+        "POST /h3c/library/projects/{id}/restore",
+        "POST /h3c/library/projects/{id}/duplicate",
+        "POST /h3c/library/projects/{id}/delete",
+        "POST /h3c/library/bulk"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "project_ids",
+        "folder",
+        "delete_media"
+      ],
+      "description": "Perform single or bulk Library lifecycle actions (archive, unarchive, trash, restore, duplicate, delete, move)."
+    },
+    {
+      "name": "h3_library_folders",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "POST /h3c/library/folders"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "name",
+        "new_name",
+        "move_to"
+      ],
+      "description": "Create, rename, or delete a Library Manager folder ('General' is protected; delete moves projects to move_to or 'General')."
+    },
+    {
+      "name": "h3_timeline_status",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/status",
+        "GET /h3c/api/v1/projects/{project_id}"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision"
+      ],
+      "description": "Inspect box/bridge/layer render status and media descriptors (consistent shape for managed and native)."
+    },
+    {
+      "name": "h3_timeline_regeneration",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/regeneration"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box"
+      ],
+      "description": "Preflight continuity/overlap rebuild impact for regenerating one native box (returns rebuild receipt)."
+    },
+    {
+      "name": "h3_timeline_edit",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/agent/projects/read",
+        "POST /h3c/agent/projects/save",
+        "GET /h3c/api/v1/projects/{project_id}",
+        "PUT /h3c/api/v1/projects/{project_id}"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "operations"
+      ],
+      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
+    },
+    {
+      "name": "h3_plan_video",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/api/v1/projects/{project_id}/plan",
+        "POST /h3c/timeline/prepare",
+        "POST /h3c/timeline/regeneration",
+        "POST /h3c/timeline/batch-plan"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "selection",
+        "server_batch"
+      ],
+      "description": "Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten, include_outdated (native kind=\"all\"), rerender and keep_seeds (native kind=\"all\" batch re-render preserving current seeds for 2nd-pass caching), unfreeze_ending (native kind=\"boxes\"), and server_batch (native kind=\"all\" via /h3c/timeline/batch-plan)."
+    },
+    {
+      "name": "h3_render_video",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/api/v1/projects/{project_id}/jobs",
+        "GET /h3c/projects/{id}",
+        "GET /h3c/timeline/batches",
+        "POST /h3c/timeline/batches",
+        "POST /prompt"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "request_key",
+        "plan_sha256",
+        "selection",
+        "takes_count",
+        "server_batch"
+      ],
+      "description": "Submit approved video render work under a permanent request_key. Supports layers, patches, flatten, rebuild_continuity, defer_full_video, include_outdated (native kind=\"all\"), rerender and keep_seeds (native kind=\"all\" batch re-render preserving current seeds for 2nd-pass caching), unfreeze_ending (native kind=\"boxes\"), takes_count, and server_batch (native kind=\"all\", takes_count=1 via POST /h3c/timeline/batches returning JobHandle(kind='batch'))."
+    },
+    {
+      "name": "h3_timeline_build_video",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/video/build"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "quality"
+      ],
+      "description": "Trigger on-demand build of a native timeline's draft preview or final blended master full video."
+    },
+    {
+      "name": "h3_timeline_flatten",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/flatten",
+        "POST /prompt"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "dry_run",
+        "submit_gpu",
+        "request_key",
+        "defer_full_video"
+      ],
+      "description": "Flatten a clip's non-destructive comp/layers into a take (Tier 1 instant CPU stitch or Tier 2 GPU render_flatten job)."
+    },
+    {
+      "name": "h3_upload_media",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "POST /h3c/api/v1/assets",
+        "POST /h3c/stills/import",
+        "POST /upload/image"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "path",
+        "kind",
+        "scope",
+        "subfolder",
+        "overwrite"
+      ],
+      "description": "Upload local media bytes to managed Timeline API assets, native still importer, or ComfyUI /upload/image."
+    },
+    {
+      "name": "h3_import_video",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "POST /h3c/timeline/import-video"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "path",
+        "target",
+        "expected_revision",
+        "box_id",
+        "seed",
+        "filename",
+        "add_to_timeline",
+        "relink"
+      ],
+      "description": "Stream-ingest a local external video onto a native sequence (CPU-only), optionally adding/relinking the clip on the timeline."
+    },
+    {
+      "name": "h3_extract_frame",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "POST /h3c/patches/extract-frame"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "frame"
+      ],
+      "description": "Extract a clip-local 24fps frame from a native clip's active take as a reusable PNG image descriptor."
+    },
+    {
+      "name": "h3_download_media",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "GET /h3c/api/v1/artifacts/{artifact_id}",
+        "GET /h3c/api/v1/artifacts/{artifact_id}/download",
+        "GET /h3c/api/v1/assets/{asset_id}",
+        "GET /view"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "destination",
+        "artifact_id",
+        "asset_id",
+        "filename",
+        "subfolder",
+        "file_type"
+      ],
+      "description": "Download a managed artifact (hash/size verified), managed asset, or native ComfyUI /view file into an allowed local path."
+    },
+    {
+      "name": "h3_view_image",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "GET /view",
+        "GET /h3c/refmods/thumbnail",
+        "GET /h3c/api/v1/artifacts/{artifact_id}",
+        "GET /h3c/api/v1/artifacts/{artifact_id}/download",
+        "GET /h3c/api/v1/assets/{asset_id}"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "filename",
+        "subfolder",
+        "file_type",
+        "refmod_name",
+        "artifact_id",
+        "asset_id"
+      ],
+      "description": "Fetch an image from ComfyUI /view, RefMod thumbnail, or managed asset/artifact and return MCP ImageContent + metadata."
+    },
+    {
+      "name": "h3_takes_list",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "GET /h3c/api/v1/projects/{project_id}/takes",
+        "POST /h3c/timeline/takes"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "box",
+        "patch",
+        "expected_revision"
+      ],
+      "description": "List saved takes and active take compatibility for a box, bridge, or patch."
+    },
+    {
+      "name": "h3_takes_use",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "POST /h3c/api/v1/projects/{project_id}/takes/use",
+        "POST /h3c/timeline/takes/use"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "take",
+        "take_id",
+        "kind",
+        "bridge",
+        "patch"
+      ],
+      "description": "Switch the active take for a box, bridge, or patch under the current project revision."
+    },
+    {
+      "name": "h3_takes_clear",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "POST /h3c/timeline/takes/clear"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box"
+      ],
+      "description": "Archive the active take of a native box into takes/ and vacate the clip so a fresh render can start."
+    },
+    {
+      "name": "h3_takes_rate",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "POST /h3c/timeline/takes/rate"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "created",
+        "rating",
+        "tag"
+      ],
+      "description": "Rate (0..5) and optionally tag a listed native render using its immutable `created` timestamp."
+    },
+    {
+      "name": "h3_takes_delete",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "POST /h3c/timeline/takes/delete"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "scope",
+        "dry_run",
+        "take",
+        "box",
+        "bridge",
+        "patch"
+      ],
+      "description": "Preview (dry_run=True default) or delete native takes (scope: take|other|unusable|current), skipping checkpoint-referenced takes."
+    },
+    {
+      "name": "h3_story_templates",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "GET /h3c/story/templates"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [],
+      "description": "List installed Story Writer templates on the Studio host."
+    },
+    {
+      "name": "h3_story_settings_get",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "GET /h3c/story/settings"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target"
+      ],
+      "description": "Read unified AI backend settings, saved key hosts, active backend, and detected text_generator."
+    },
+    {
+      "name": "h3_story_settings_update",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/story/settings"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "base_url",
+        "model",
+        "pictures",
+        "thinking",
+        "preferred_backend",
+        "chunk_media_mode",
+        "target"
+      ],
+      "description": "Update unified AI writer backend settings (base_url, model, pictures, thinking effort, preferred_backend, chunk_media_mode)."
+    },
+    {
+      "name": "h3_story_run",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/story/outline",
+        "POST /h3c/story/expand",
+        "POST /h3c/story/ripple",
+        "POST /h3c/story/write",
+        "POST /h3c/story/cast",
+        "POST /h3c/story/check",
+        "POST /h3c/still-prompts/prepare"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": true,
+      "parameters": [
+        "action",
+        "target",
+        "expected_revision",
+        "request_key",
+        "total_seconds",
+        "context_frames",
+        "pacing",
+        "clip_count",
+        "scope",
+        "replace_existing",
+        "box_id",
+        "force",
+        "instruction",
+        "update_premise",
+        "update_cast",
+        "advanced",
+        "mode",
+        "bind_clips",
+        "from_box_id",
+        "all_unexpanded",
+        "include_protected",
+        "all_later",
+        "rendered_ids",
+        "boxes",
+        "instructions",
+        "source",
+        "options"
+      ],
+      "description": "Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `write`/`expand`/`ripple`, passing `advanced=True` emits structured `prompt_spec` v1 JSON with camera/framing/lens/focus/bokeh isolated inside `composition` + `camera_chain`. For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."
+    },
+    {
+      "name": "h3_story_draft",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/story/chunk-edit",
+        "POST /h3c/story/bridge-draft"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": true,
+      "parameters": [
+        "kind",
+        "target",
+        "expected_revision",
+        "instruction",
+        "box_id",
+        "patch_id",
+        "patch_kind",
+        "history",
+        "in_frame",
+        "out_frame",
+        "exit_mode",
+        "audio_mode",
+        "loosen_ref",
+        "current_prompt",
+        "context_frames",
+        "chunk_media_mode",
+        "before_box_id",
+        "after_box_id",
+        "bridge_frames",
+        "bridge_mode",
+        "left_frames",
+        "right_frames",
+        "camera",
+        "seam_mode"
+      ],
+      "description": "Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit) or Join Bridge prompt (/h3c/story/bridge-draft for insert, flf2va, or edit bridges)."
+    },
+    {
+      "name": "h3_story_bible_status",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/timeline/bible"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision"
+      ],
+      "description": "Inspect the Cast Entity Registry (bible) status for a saved native timeline."
+    },
+    {
+      "name": "h3_story_bible_update",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/timeline/bible"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "target",
+        "expected_revision",
+        "bible",
+        "links",
+        "box",
+        "entity"
+      ],
+      "description": "Validate/apply Cast registry updates (`apply` returns delta `{ok, bible, casts}` with optional `links`: `{box_id: {label: entity_id | None | \"new\"}}`) or insert one Cast `<Subject N>` into a clip (`assign` returns delta `{ok, prompts, prompt_specs, casts, schedules, subject, changed}`). Neither persists automatically; splice deltas via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct persisted Cast edits."
+    },
+    {
+      "name": "h3_prompt_fields",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/prompts/fields"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "prompt",
+        "prompt_spec",
+        "target",
+        "expected_revision",
+        "box",
+        "layer",
+        "tags"
+      ],
+      "description": "Inspect and lint a raw H3 prompt, structured `prompt_spec` v1 JSON, or saved `target` + `box` (returns `{mode, prompt_spec, compiled_prompt, warnings, sections, summary}`, linting `non_camera_field_camera_leak`, `summary_camera_leak`, `camera_height_clash`, `camera_axis_clash`, `dof_focus_clash`, `static_camera_motion_clash`, `unbound_subject_ref`, and `unsolicited_screen_fx`)."
+    },
+    {
+      "name": "h3_prompt_convert",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/prompts/convert"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": true,
+      "parameters": [
+        "mode",
+        "prompt",
+        "target",
+        "expected_revision",
+        "box_id",
+        "layer_id",
+        "advanced",
+        "tags",
+        "carry_ms"
+      ],
+      "description": "Convert a raw H3 prompt or saved clip/layer into structured `prompt_spec` v1 JSON via `/h3c/prompts/convert` (`deterministic` instant parser or `ai` prose decomposition; read-only preview — save via `h3_timeline_edit` `set_prompt_spec`)."
+    },
+    {
+      "name": "h3_prompt_assist",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/prompt/field-assist",
+        "POST /h3c/prompt/block-assist"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": true,
+      "parameters": [
+        "kind",
+        "mode",
+        "style",
+        "field_key",
+        "field_path",
+        "current_value",
+        "block_key",
+        "scope",
+        "shot_number",
+        "current_fields",
+        "prompt_spec",
+        "feedback",
+        "context",
+        "target",
+        "expected_revision",
+        "box_id"
+      ],
+      "description": "AI-generate or enhance one prompt field (/h3c/prompt/field-assist) or whole block (/h3c/prompt/block-assist), forwarding optional `prompt_spec` and `field_path` (auto-hydrated from target `box_id` when omitted)."
+    },
+    {
+      "name": "h3_stills_sources",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/sources"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "frame_target"
+      ],
+      "description": "List eligible saved frame sources for generating a still guide on a native box."
+    },
+    {
+      "name": "h3_stills_pin",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/pin"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "file"
+      ],
+      "description": "Pin a host image file descriptor and return its verified content hash."
+    },
+    {
+      "name": "h3_stills_prepare",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/prepare"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "recipe",
+        "frame_target",
+        "seed",
+        "size",
+        "source",
+        "continuity",
+        "vl_summary",
+        "options"
+      ],
+      "description": "Prepare a native still generation graph without queueing (uses the selected clip's saved prompt)."
+    },
+    {
+      "name": "h3_stills_generate",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/prepare",
+        "POST /prompt"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "request_key",
+        "box",
+        "recipe",
+        "frame_target",
+        "seed",
+        "size",
+        "source",
+        "continuity",
+        "vl_summary",
+        "options"
+      ],
+      "description": "Prepare and submit one owned still candidate job under a durable request_key. Poll via h3_job_status; save explicitly."
+    },
+    {
+      "name": "h3_stills_generate_batch",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/prepare",
+        "POST /prompt"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "request_key",
+        "recipe",
+        "scope",
+        "targets",
+        "box_ids",
+        "kinds",
+        "size",
+        "continuity",
+        "dry_run"
+      ],
+      "description": "Plan (dry_run=true) or batch-submit owned still candidate jobs chronologically under deterministic child request keys, skipping disabled continuous and loop-to-start Last frames."
+    },
+    {
+      "name": "h3_references_catalog",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/reference-assets/catalog"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision"
+      ],
+      "description": "Enumerate Cast and appearance reference preparation requirements for a native timeline."
+    },
+    {
+      "name": "h3_references_prepare",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/reference-assets/prepare"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "asset_key",
+        "input_fingerprint",
+        "prompt",
+        "recipe",
+        "seed",
+        "size",
+        "options"
+      ],
+      "description": "Prepare a Cast/appearance reference generation graph without queueing."
+    },
+    {
+      "name": "h3_references_generate",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/reference-assets/prepare",
+        "POST /prompt"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "request_key",
+        "asset_key",
+        "input_fingerprint",
+        "prompt",
+        "recipe",
+        "seed",
+        "size",
+        "options"
+      ],
+      "description": "Prepare and submit one Cast/appearance reference candidate job under a durable request_key."
+    },
+    {
+      "name": "h3_references_approve",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/reference-assets/approve"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "asset_key",
+        "candidate_id",
+        "approval_revision",
+        "approvals"
+      ],
+      "description": "Approve one or a batch of generated Cast/reference candidates; returns proposed timeline for explicit save."
+    },
+    {
+      "name": "h3_still_prompt_instructions",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/still-prompts/instructions"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision"
+      ],
+      "description": "Read installed still-generator prompt conversion instructions for a native project."
+    },
+    {
+      "name": "h3_image_description_read",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/images/description"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "file",
+        "source",
+        "slot",
+        "provider"
+      ],
+      "description": "Read or resolve cached image descriptions without mutating cache or running regeneration."
+    },
+    {
+      "name": "h3_image_description_update",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/images/description"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": true,
+      "parameters": [
+        "action",
+        "file",
+        "source",
+        "slot",
+        "description",
+        "provider"
+      ],
+      "description": "Generate, regenerate, edit, clear, or clear_all cached image descriptions."
+    },
+    {
+      "name": "h3_scene_map_images",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "GET /h3c/scene-map/images"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [],
+      "description": "List available ComfyUI input images usable as Scene Map backdrops/sprites."
+    },
+    {
+      "name": "h3_scene_map_preview",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/scene-map/preview"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box"
+      ],
+      "description": "Preview resolved video and still Scene Map layout parts and prompt cues for one native box."
+    },
+    {
+      "name": "h3_job_status",
+      "category": "jobs",
+      "category_label": "Jobs",
+      "routes": [
+        "GET /h3c/api/v1/jobs/{job_id}",
+        "GET /h3c/story/job",
+        "GET /h3c/timeline/batches/{id}",
+        "POST /h3c/stills/result",
+        "POST /h3c/reference-assets/result",
+        "GET /history/{id}",
+        "GET /queue"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "job",
+        "wait_seconds",
+        "include_history"
+      ],
+      "description": "Poll job status once (or wait up to 60s with MCP progress notifications). Server batch handles (`kind='batch'`) poll `/h3c/timeline/batches/{id}` directly without a local receipt and stop waiting once paused or terminal. Never submits new work."
+    },
+    {
+      "name": "h3_cancel_job",
+      "category": "jobs",
+      "category_label": "Jobs",
+      "routes": [
+        "POST /h3c/api/v1/jobs/{job_id}/cancel",
+        "POST /h3c/story/cancel",
+        "POST /h3c/timeline/batches/{id}/cancel"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "job"
+      ],
+      "description": "Request scoped cancellation of a managed, Story, or server batch job. Never clears the global ComfyUI queue."
+    },
+    {
+      "name": "h3_resume_job",
+      "category": "jobs",
+      "category_label": "Jobs",
+      "routes": [
+        "POST /h3c/api/v1/jobs/{job_id}/resume",
+        "POST /h3c/timeline/batches/{id}/resume"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "job"
+      ],
+      "description": "Resume a paused server batch job or reconcile retained evidence for a held job without rerunning failed or uncertain work."
+    },
+    {
+      "name": "h3_batch_jobs",
+      "category": "jobs",
+      "category_label": "Jobs",
+      "routes": [
+        "GET /h3c/timeline/batches",
+        "GET /h3c/timeline/batches/{id}",
+        "POST /h3c/timeline/batches/{id}/pause",
+        "POST /h3c/timeline/batches/{id}/resume",
+        "POST /h3c/timeline/batches/{id}/cancel"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "batch_id",
+        "sequence",
+        "immediate",
+        "include_finished"
+      ],
+      "description": "List, inspect, pause (graceful after current clip or immediate=True), resume, or cancel server-side Studio batch renders without requiring a target or local receipt."
+    },
+    {
+      "name": "h3_abandon_job",
+      "category": "jobs",
+      "category_label": "Jobs",
+      "routes": [
+        "POST /h3c/api/v1/jobs/{job_id}/abandon"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "job",
+        "reason",
+        "confirm_prompt_id"
+      ],
+      "description": "Human-attested close of a held managed job. Requires explicit reason and matching held prompt id."
+    }
+  ],
+  "coverage": {
+    "skills": [
+      "h3-continuity-video",
+      "h3-continuity-editing",
+      "h3-continuity-joins",
+      "h3-continuity-timing",
+      "h3-continuity-references",
+      "h3-continuity-sound",
+      "h3-continuity-story",
+      "h3-continuity-api"
+    ],
+    "features": {
+      "host": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_capabilities",
+          "h3_read_guidance",
+          "h3_inspect_nodes",
+          "h3_list_refmods",
+          "h3_inspect_audio"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "projects": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_list_projects",
+          "h3_get_project",
+          "h3_create_project",
+          "h3_save_project",
+          "h3_register_workflow",
+          "h3_export_workflow",
+          "h3_project_export_json",
+          "h3_project_import_json",
+          "h3_project_manage",
+          "h3_checkpoints"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "library_manager": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_library_search",
+          "h3_library_update_meta",
+          "h3_library_lifecycle",
+          "h3_library_folders"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "clips_prompts_joins_memory_pins": {
+        "exposure": "data",
+        "skills": [
+          "h3-continuity-video"
+        ],
+        "tools": [
+          "h3_get_project",
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_prompt_fields",
+          "h3_prompt_convert"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "structured_prompts": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-video",
+          "h3-continuity-story",
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_get_project",
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_prompt_fields",
+          "h3_prompt_convert",
+          "h3_prompt_assist",
+          "h3_story_run",
+          "h3_story_bible_update"
+        ],
+        "source": "guide/build/prompts.md"
+      },
+      "clip_edits_and_flatten": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-editing"
+        ],
+        "tools": [
+          "h3_get_project",
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_timeline_flatten",
+          "h3_extract_frame",
+          "h3_story_draft"
+        ],
+        "source": "guide/build/video-editing.md"
+      },
+      "video_layers_and_tracks": {
+        "exposure": "data",
+        "skills": [
+          "h3-continuity-video"
+        ],
+        "tools": [
+          "h3_get_project",
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_plan_video",
+          "h3_render_video"
+        ],
+        "source": "guide/build/video-layers.md"
+      },
+      "external_video_import": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-editing"
+        ],
+        "tools": [
+          "h3_import_video",
+          "h3_timeline_edit"
+        ],
+        "source": "guide/build/import-videos.md"
+      },
+      "on_demand_video_build": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_timeline_build_video",
+          "h3_timeline_status"
+        ],
+        "source": "guide/output/full-video-and-projects.md"
+      },
+      "seamless_loop_video": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-joins",
+          "h3-continuity-references"
+        ],
+        "tools": [
+          "h3_get_project",
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_timeline_status",
+          "h3_plan_video",
+          "h3_render_video",
+          "h3_timeline_build_video"
+        ],
+        "source": "guide/build/frame-guides.md"
+      },
+      "shot_split": {
+        "exposure": "data",
+        "skills": [
+          "h3-continuity-joins"
+        ],
+        "tools": [
+          "h3_save_project",
+          "h3_timeline_edit"
+        ],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "insertion_bridges": {
+        "exposure": "data",
+        "skills": [
+          "h3-continuity-joins"
+        ],
+        "tools": [
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_story_draft",
+          "h3_render_video"
+        ],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "join_bridges": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-joins"
+        ],
+        "tools": [
+          "h3_get_project",
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_story_draft",
+          "h3_timeline_status",
+          "h3_plan_video",
+          "h3_render_video",
+          "h3_timeline_build_video",
+          "h3_takes_list",
+          "h3_takes_use"
+        ],
+        "source": "guide/continuity/joins-and-bridges.md"
+      },
+      "long_chains_and_continuity_protection": {
+        "exposure": "graph",
+        "skills": [
+          "h3-continuity-joins",
+          "h3-continuity-timing"
+        ],
+        "tools": [
+          "h3_inspect_nodes"
+        ],
+        "source": "guide/continuity/long-chains.md"
+      },
+      "renders_recovery": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_plan_video",
+          "h3_render_video",
+          "h3_timeline_regeneration",
+          "h3_batch_jobs",
+          "h3_job_status",
+          "h3_cancel_job",
+          "h3_resume_job",
+          "h3_abandon_job"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "takes": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_takes_list",
+          "h3_takes_use",
+          "h3_takes_clear",
+          "h3_takes_rate",
+          "h3_takes_delete"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "previews_and_visual_inspection": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-video"
+        ],
+        "tools": [
+          "h3_timeline_status",
+          "h3_extract_frame",
+          "h3_view_image"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "autosave": {
+        "exposure": "guidance",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "browser_history": {
+        "exposure": "browser",
+        "skills": [
+          "h3-continuity-video"
+        ],
+        "tools": [],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "pictures_refmods_plates": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-references"
+        ],
+        "tools": [
+          "h3_save_project",
+          "h3_list_refmods",
+          "h3_image_description_read",
+          "h3_image_description_update",
+          "h3_stills_pin",
+          "h3_upload_media",
+          "h3_view_image"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "guides_stills_reference_candidates": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-references"
+        ],
+        "tools": [
+          "h3_stills_sources",
+          "h3_stills_pin",
+          "h3_stills_prepare",
+          "h3_stills_generate",
+          "h3_stills_generate_batch",
+          "h3_references_catalog",
+          "h3_references_prepare",
+          "h3_references_generate",
+          "h3_references_approve",
+          "h3_still_prompt_instructions"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "scene_maps": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-references"
+        ],
+        "tools": [
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_scene_map_images",
+          "h3_scene_map_preview"
+        ],
+        "source": "guide/build/scene-maps.md"
+      },
+      "ph3_lora_sizes": {
+        "exposure": "graph",
+        "skills": [
+          "h3-continuity-references"
+        ],
+        "tools": [
+          "h3_inspect_nodes"
+        ],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "audio_dialogue_text_locks": {
+        "exposure": "data",
+        "skills": [
+          "h3-continuity-sound"
+        ],
+        "tools": [
+          "h3_save_project",
+          "h3_timeline_edit",
+          "h3_upload_media",
+          "h3_inspect_audio"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "beats_waveforms_snap": {
+        "exposure": "browser",
+        "skills": [
+          "h3-continuity-sound"
+        ],
+        "tools": [],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "story_cast_checks_and_assist": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-story"
+        ],
+        "tools": [
+          "h3_story_templates",
+          "h3_story_settings_get",
+          "h3_story_settings_update",
+          "h3_story_run",
+          "h3_story_draft",
+          "h3_story_bible_status",
+          "h3_story_bible_update",
+          "h3_timeline_edit",
+          "h3_prompt_fields",
+          "h3_prompt_assist"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "provider_configuration": {
+        "exposure": "guidance",
+        "skills": [
+          "h3-continuity-story"
+        ],
+        "tools": [
+          "h3_capabilities",
+          "h3_story_settings_get",
+          "h3_story_settings_update"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "disk_cache_codec_guide_frames": {
+        "exposure": "graph",
+        "skills": [
+          "h3-continuity-timing"
+        ],
+        "tools": [
+          "h3_inspect_nodes"
+        ],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "assets_media": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_upload_media",
+          "h3_download_media",
+          "h3_import_video",
+          "h3_extract_frame",
+          "h3_view_image"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "layout_playback": {
+        "exposure": "browser",
+        "skills": [
+          "h3-continuity-video"
+        ],
+        "tools": [],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "replacement_bridges": {
+        "exposure": "unavailable",
+        "skills": [
+          "h3-continuity-joins"
+        ],
+        "tools": [],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      },
+      "guide_split_and_guide_recheck": {
+        "exposure": "retired",
+        "skills": [
+          "h3-continuity-joins"
+        ],
+        "tools": [],
+        "source": "docs/research/2026-11-08-mcp-capability-audit.md"
+      }
+    },
+    "route_count": 103
+  },
+  "guided": {
+    "goals": [
+      {
+        "id": "first_film",
+        "title": "First short film",
+        "subtitle": "Author a multi-shot film from scratch with clean cuts and visual consistency.",
+        "recommended_view": "classic",
+        "nodes": [
+          "H3C_Timeline",
+          "H3C_SaveSegment",
+          "H3C_ContextAVDecode"
+        ],
+        "settings": {
+          "context_frames": "39 (1.6 s carry)",
+          "carry_audio": "On (freeze overlap)",
+          "join_mode": "Extend / Continue for unbroken action; Cut for new angles",
+          "memory_mode": "scene (Same scene) or cast (when Story bible is active)",
+          "bridge_mode": "FLF2VA Insert (37f) or In-Place Replace (0s, 29f) when smoothing cuts",
+          "cache_mode": "use (namespace: first_pass)"
+        },
+        "tools": [
+          "h3_list_projects",
+          "h3_get_project",
+          "h3_timeline_edit",
+          "h3_plan_video",
+          "h3_render_video",
+          "h3_timeline_build_video"
+        ],
+        "guides": [
+          {
+            "title": "Your first sequence",
+            "url": "../getting-started/first-sequence/"
+          },
+          {
+            "title": "The Studio tour",
+            "url": "../getting-started/studio-tour/"
+          },
+          {
+            "title": "Writing prompts (prompt_spec)",
+            "url": "../build/prompts/"
+          },
+          {
+            "title": "References and pictures",
+            "url": "../build/references/"
+          }
+        ]
+      },
+      {
+        "id": "long_continuous",
+        "title": "Long continuous sequence",
+        "subtitle": "Chain 5–12+ continuing clips or >15 s shots without color burn or contrast drift.",
+        "recommended_view": "classic",
+        "nodes": [
+          "H3C_Timeline",
+          "H3C_ContinuationModel",
+          "H3C_ContinuityProtection",
+          "H3C_ContextAVDecode",
+          "H3C_SaveSegment",
+          "H3C_ExportContinuousLatent",
+          "H3C_ContextWindows"
+        ],
+        "settings": {
+          "context_frames": "39 or 90 (use 90 for high-continuity motion)",
+          "carry_audio": "On",
+          "join_mode": "Continue (cut=false) inside scenes; Cut + scene_tail at angle changes",
+          "memory_mode": "scene_tail (latest 5f) or scene; protection anchors back to scene root",
+          "protection": "enabled=true, mode='full', strength=0.70, feature_guard=0.55",
+          "cache_mode": "Bypassed automatically on protected continuations; use H3C_ExportContinuousLatent for O(1)-RAM master decode"
+        },
+        "tools": [
+          "h3_timeline_edit",
+          "h3_story_run",
+          "h3_plan_video",
+          "h3_render_video",
+          "h3_batch_jobs",
+          "h3_job_status"
+        ],
+        "guides": [
+          {
+            "title": "Long continuing chains & Protection",
+            "url": "../continuity/long-chains/"
+          },
+          {
+            "title": "Long clips with Context Windows",
+            "url": "../build/long-clips/"
+          },
+          {
+            "title": "The continuity check",
+            "url": "../continuity/check/"
+          },
+          {
+            "title": "Visual memory",
+            "url": "../continuity/visual-memory/"
+          }
+        ]
+      },
+      {
+        "id": "music_video",
+        "title": "Music video or lip-sync",
+        "subtitle": "Lock clips to beats and song stems, align dialogue, and preserve exact timing across cuts.",
+        "recommended_view": "expanded",
+        "nodes": [
+          "H3C_Timeline",
+          "H3C_ContextAVDecode",
+          "H3C_DiskCache",
+          "H3C_SaveSegment"
+        ],
+        "settings": {
+          "context_frames": "22 or 39 (keep exact beat spans via Exact length when off-grid)",
+          "carry_audio": "Off when lip-syncing to a locked track; On for ambient continuity",
+          "join_mode": "Cut on beat boundaries; In-Place Replace (0s, mode='edit', keep_original audio) so duration never shifts",
+          "memory_mode": "scene_tail or selected (speech suppresses 22f silent replay to protect lip-sync)",
+          "audio_settings": "Lock recording to sequence clock, Snap to beats, pin_target_audio=true for AudioLock stems",
+          "cache_mode": "use (keeps 1st-pass lip-sync intact while tuning 2nd-pass FaceRefiner)"
+        },
+        "tools": [
+          "h3_upload_media",
+          "h3_inspect_audio",
+          "h3_timeline_edit",
+          "h3_story_draft",
+          "h3_render_video",
+          "h3_timeline_build_video"
+        ],
+        "guides": [
+          {
+            "title": "Audio lanes & beat snapping",
+            "url": "../sound/audio/"
+          },
+          {
+            "title": "Dialogue cues & locking recordings",
+            "url": "../sound/dialogue/"
+          },
+          {
+            "title": "Exact lengths and long edits",
+            "url": "../build/exact-lengths/"
+          },
+          {
+            "title": "Joins and bridges (0s edit)",
+            "url": "../continuity/joins-and-bridges/"
+          }
+        ]
+      },
+      {
+        "id": "multi_angle",
+        "title": "Multi-angle cutaways",
+        "subtitle": "Shoot coverage in one place, layer simultaneous angles, and bridge cuts seamlessly.",
+        "recommended_view": "expanded",
+        "nodes": [
+          "H3C_Timeline",
+          "H3C_ContinuityProtection",
+          "H3C_SceneMap",
+          "H3C_SaveSegment"
+        ],
+        "settings": {
+          "context_frames": "39",
+          "carry_audio": "On",
+          "join_mode": "Cut + Video Layers (+ Video / Overlaps switch) or Join Bridge (FLF2VA Insert / In-Place Replace)",
+          "memory_mode": "selected (up to 3 pinned moments) or cast + scene",
+          "bridge_mode": "flf2va (37f) or edit (29f) with 1–2 axis Visual Camera Picker + AI Draft Bridge",
+          "cache_mode": "use"
+        },
+        "tools": [
+          "h3_timeline_edit",
+          "h3_story_draft",
+          "h3_scene_map_preview",
+          "h3_plan_video",
+          "h3_render_video",
+          "h3_takes_list"
+        ],
+        "guides": [
+          {
+            "title": "Videos in one clip & overlaps",
+            "url": "../build/video-layers/"
+          },
+          {
+            "title": "Joins and bridges",
+            "url": "../continuity/joins-and-bridges/"
+          },
+          {
+            "title": "Visual memory",
+            "url": "../continuity/visual-memory/"
+          },
+          {
+            "title": "Scene maps",
+            "url": "../build/scene-maps/"
+          }
+        ]
+      },
+      {
+        "id": "surgical_fix",
+        "title": "Surgical fix on rendered clip",
+        "subtitle": "Trim, razor-split, comp takes, or patch [In, Out] frames/audio without re-rendering.",
+        "recommended_view": "classic",
+        "nodes": [
+          "H3C_Timeline",
+          "H3C_ChunkMediaSource",
+          "H3C_DiskCache",
+          "H3C_ContinuityProtection",
+          "H3C_SaveSegment"
+        ],
+        "settings": {
+          "context_frames": "Matches existing rendered project",
+          "carry_audio": "keep_original (default) for visual patches; Arm D raw audio for audio-only patches",
+          "join_mode": "Reversible soft seam warnings preserve continuing followers after tail trims",
+          "memory_mode": "Preserved on host clip; visual patches anchor to base take (carryErr=0.0)",
+          "patch_modes": "Visual AI ([In, Out] 17f-snapped), Audio (CPU Mute/Duck or Arm D), Fix frame (keyframe)",
+          "cache_mode": "use + Keep Seeds for 2nd-pass rerenders"
+        },
+        "tools": [
+          "h3_timeline_edit",
+          "h3_story_draft",
+          "h3_extract_frame",
+          "h3_view_image",
+          "h3_render_video",
+          "h3_timeline_flatten"
+        ],
+        "guides": [
+          {
+            "title": "Editing clips, patches, and audio",
+            "url": "../build/video-editing/"
+          },
+          {
+            "title": "Importing external videos",
+            "url": "../build/import-videos/"
+          },
+          {
+            "title": "Keep the first pass",
+            "url": "../output/first-pass-cache/"
+          },
+          {
+            "title": "Takes & comping",
+            "url": "../continuity/takes/"
+          }
+        ]
+      },
+      {
+        "id": "ai_automation",
+        "title": "AI agent automation",
+        "subtitle": "Drive Studio headlessly via h3c-mcp (65 typed tools) or the Timeline HTTP API.",
+        "recommended_view": "mcp_api",
+        "nodes": [
+          "H3C_Timeline",
+          "H3C_SaveSegment",
+          "H3C_DiskCache",
+          "H3C_MiniMaxH3ImageStill"
+        ],
+        "settings": {
+          "context_frames": "39 (passed in timeline JSON / h3_timeline_edit)",
+          "prompt_authoring": "prompt_spec v1 JSON (advanced=true) checked via h3_prompt_fields",
+          "batch_execution": "h3_plan_video -> h3_render_video(server_batch=true) -> h3_job_status",
+          "checkpoints": "h3_checkpoints(action='save') before risky edits or takes cleanup",
+          "inspection": "h3_extract_frame + h3_view_image + h3_timeline_build_video",
+          "skills_pack": "h3_read_guidance('skill://h3-continuity-video/SKILL.md')"
+        },
+        "tools": [
+          "h3_capabilities",
+          "h3_read_guidance",
+          "h3_list_projects",
+          "h3_get_project",
+          "h3_timeline_edit",
+          "h3_story_run",
+          "h3_plan_video",
+          "h3_render_video",
+          "h3_batch_jobs",
+          "h3_job_status"
+        ],
+        "guides": [
+          {
+            "title": "MCP for Codex, Claude Code & Antigravity",
+            "url": "../automation/mcp/"
+          },
+          {
+            "title": "Timeline HTTP API",
+            "url": "../automation/api/"
+          },
+          {
+            "title": "Full video and projects",
+            "url": "../output/full-video-and-projects/"
+          },
+          {
+            "title": "Cast and the Story bible",
+            "url": "../story/cast/"
+          }
+        ]
+      }
+    ],
+    "interfaces": [
+      {
+        "id": "classic",
+        "title": "Classic Studio",
+        "summary": "Full 3-column workspace (References, Stage/Story/Cast, Contextual Inspector) + Timeline dock.",
+        "best_for": "Surgical [In, Out] patches, Scene Maps, Continuity Checks, Takes comping, and Project settings.",
+        "guide_url": "../getting-started/studio-tour/"
+      },
+      {
+        "id": "expanded",
+        "title": "Expanded Timeline",
+        "summary": "Full-screen multi-lane Timeline above sidebars with Memory wires, nested Bridges lane, and floating Composer.",
+        "best_for": "Multi-track video/audio editing, drag-wiring Visual Memory, reviewing Bridges inline, and Prompt/Beat overview.",
+        "guide_url": "../build/timeline/"
+      },
+      {
+        "id": "mcp_api",
+        "title": "Headless MCP / HTTP API",
+        "summary": "Drive projects, Story, Stills, and server batches from Codex, Claude Code, Antigravity, or scripts.",
+        "best_for": "Automated pipelines, AI-assisted story/prompt authoring, batch scheduling, and visual inspection.",
+        "guide_url": "../automation/mcp/"
+      }
+    ],
+    "addons": [
+      {
+        "id": "stills",
+        "title": "Still generator",
+        "summary": "Generate First/Last frame guides and Cast sheets with MiniMax H3 Image, P-H3-Image, or custom workflows.",
+        "nodes": [
+          "H3C_MiniMaxH3ImageStill",
+          "H3C_MiniMaxPromptCaption",
+          "H3C_PH3ImageStill",
+          "H3C_PH3StillSize",
+          "H3C_StillRecipe",
+          "H3C_StillConditioning",
+          "H3C_StillImageSource"
+        ],
+        "tools": [
+          "h3_stills_generate",
+          "h3_stills_generate_batch",
+          "h3_references_generate",
+          "h3_references_approve"
+        ],
+        "guides": [
+          {
+            "title": "First and last frames",
+            "url": "../build/frame-guides/"
+          },
+          {
+            "title": "Stills with MiniMax H3 Image",
+            "url": "../build/minimax-h3-image-stills/"
+          },
+          {
+            "title": "Stills with P-H3-Image",
+            "url": "../build/p-h3-image-stills/"
+          },
+          {
+            "title": "Stills with your own workflow",
+            "url": "../build/own-image-workflow-stills/"
+          }
+        ]
+      },
+      {
+        "id": "story_ai",
+        "title": "AI Story writer",
+        "summary": "Write timed outlines, Cast bibles, chunk edits, and bridge prompts via TextGenerateV2 or HTTP LLM.",
+        "nodes": [
+          "H3C_Timeline",
+          "H3C_ChunkMediaSource"
+        ],
+        "tools": [
+          "h3_story_run",
+          "h3_story_draft",
+          "h3_story_bible_update",
+          "h3_prompt_assist",
+          "h3_prompt_fields"
+        ],
+        "guides": [
+          {
+            "title": "The H3 Story writer",
+            "url": "../story/writer/"
+          },
+          {
+            "title": "Cast and the Story bible",
+            "url": "../story/cast/"
+          },
+          {
+            "title": "Templates",
+            "url": "../story/templates/"
+          }
+        ]
+      },
+      {
+        "id": "facerefiner_tinyvae",
+        "title": "FaceRefiner & TinyVAE preview",
+        "summary": "Live RGB+audio denoising previews (taeh3_full.safetensors) + cached 1st pass + H3FaceAtlas 2nd pass.",
+        "nodes": [
+          "H3C_DiskCache",
+          "H3C_SaveSegment",
+          "H3C_ContextAVDecode"
+        ],
+        "tools": [
+          "h3_plan_video",
+          "h3_render_video"
+        ],
+        "guides": [
+          {
+            "title": "Keep the first pass",
+            "url": "../output/first-pass-cache/"
+          },
+          {
+            "title": "Nodes reference",
+            "url": "../reference/nodes/"
+          }
+        ],
+        "note": "Wire ModelPreviewOverrideKJ (tiny_vae='taeh3_full.safetensors') before H3C_ContinuationModel, place H3C_DiskCache after SamplerCustomAdvanced, and run H3FaceAtlas -> H3FaceAtlasCompact -> Resample -> H3FaceAtlasDecode -> H3FaceAtlasStitch before H3C_SaveSegment.images."
+      },
+      {
+        "id": "long_chain_protection",
+        "title": "Long-chain Protection & Continuous Export",
+        "summary": "Zero-VAE 8x8 RGB anchoring, DiT feature_guard, BigVGAN Halo decode, and O(1)-RAM continuous export.",
+        "nodes": [
+          "H3C_ContinuityProtection",
+          "H3C_ContinuationModel",
+          "H3C_ContextAVDecode",
+          "H3C_ExportContinuousLatent",
+          "H3C_SigmasTail"
+        ],
+        "tools": [
+          "h3_inspect_nodes",
+          "h3_batch_jobs"
+        ],
+        "guides": [
+          {
+            "title": "Long continuing chains",
+            "url": "../continuity/long-chains/"
+          },
+          {
+            "title": "H3 Context AV Decode",
+            "url": "../reference/nodes/#h3-context-av-decode"
+          },
+          {
+            "title": "H3 Export Continuous Latent",
+            "url": "../reference/nodes/#h3-export-continuous-latent"
+          }
+        ]
+      }
+    ]
+  },
+  "matrix": {
+    "views": [
+      {
+        "id": "classic",
+        "name": "Classic Studio",
+        "best_for": "Full editing, [In, Out] patches, Scene Maps, Takes comping, Project settings",
+        "layout": "3-column (References | Viewer/Story/Cast/References | Inspector) + bottom Timeline dock",
+        "prompts": "Full Prompt tab (Sections / Raw text), Story Beat, AI revise & Cast tools",
+        "bridges_layers": "Full Bridge inspector (In-Place Replace 0s, FLF2VA Insert, Latent Insert) + TrackEditor",
+        "audio_text": "Full multi-lane Audio & Whisper Timed Text authoring, beat snapping, and audio locks",
+        "patches_trims": "Full transport bar (I/O, Split, Branch, Freeze, Visual AI, Audio, Fix frame) + Edits tray",
+        "mobile": "5-tab mobile bar (Viewer | Clip | References | Timeline | More) <= 600px",
+        "guide_url": "../getting-started/studio-tour/"
+      },
+      {
+        "id": "expanded",
+        "name": "Expanded Timeline",
+        "best_for": "Multi-lane arrangement, Visual Memory wire dragging, Bridge & Prompt overview",
+        "layout": "Full-width Timeline above sidebars with Memory wires, nested Bridges sub-lane, and floating Composer",
+        "prompts": "Compact Prompt preview lane (Action | Beat | Summary | Dialogue) + floating Composer",
+        "bridges_layers": "Dedicated nested Bridges sub-lane with inline play, live PiP, and seam Join pills",
+        "audio_text": "Interactive addable Video/Audio/Text lanes + sticky Add lane bar",
+        "patches_trims": "Hover edge trim/resize handles, ruler markers, opt-in Edits & Text strips",
+        "mobile": "Remembers zoom & collapses cleanly when returning to Viewer or switching shells",
+        "guide_url": "../build/timeline/"
+      },
+      {
+        "id": "mcp_api",
+        "name": "Headless MCP / HTTP API",
+        "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
+        "layout": "65 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
+        "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
+        "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",
+        "patches_trims": "Non-destructive [In, Out] edits, checkpoints (h3_checkpoints), server batch jobs, and h3_timeline_flatten",
+        "mobile": "Client-agnostic stdio/HTTP interface (Codex, Claude Code, Antigravity, CLI)",
+        "guide_url": "../automation/mcp/"
+      }
+    ],
+    "joins": [
+      {
+        "id": "continue",
+        "name": "Continue / Extend",
+        "schema_flag": "cut=false, new_scene=false",
+        "carried_frames": "Last context_frames (22 / 39 / 90 / 141) + optional carry_audio + last image guide",
+        "duration_delta": "0 extra frames (seamless overlap consumed internally)",
+        "grid": "17k new frames (min 17)",
+        "audio_behavior": "Carries and freezes matching audio when carry_audio=true",
+        "when_to_use": "Unbroken single-shot action or continuous camera movement.",
+        "guide_url": "../continuity/joins-and-bridges/"
+      },
+      {
+        "id": "cut",
+        "name": "Cut",
+        "schema_flag": "cut=true, new_scene=false",
+        "carried_frames": "0 carried frames; uses Visual Memory (<Video N>) instead",
+        "duration_delta": "0 frames",
+        "grid": "17k + 5 frames (min 22)",
+        "audio_behavior": "Fresh audio generation (or aligned to locked soundtrack)",
+        "when_to_use": "New camera angle in the same room/scene without resetting people or props.",
+        "guide_url": "../continuity/joins-and-bridges/"
+      },
+      {
+        "id": "new_scene",
+        "name": "New scene",
+        "schema_flag": "cut=true, new_scene=true",
+        "carried_frames": "0 carried frames; resets scene-local memory history",
+        "duration_delta": "0 frames",
+        "grid": "17k + 5 frames (min 22)",
+        "audio_behavior": "Fresh audio generation",
+        "when_to_use": "Cutting to a different location, time of day, or outfit/look.",
+        "guide_url": "../continuity/joins-and-bridges/"
+      },
+      {
+        "id": "bridge_edit",
+        "name": "Bridge: In-Place Replace (0s)",
+        "schema_flag": "bridge.mode='edit'",
+        "carried_frames": "Zero-VAE 5f prefix/suffix carry on 17k+12 (fallback: FLF2VA 1f trim)",
+        "duration_delta": "0 frames (replaces left/right edge frames in-place)",
+        "grid": "17k + 12 presets (12, 29, 46, 63, 80, 97, 114; default 29f = 14/15)",
+        "audio_behavior": "keep_original (default, pins real audio via pin_target_audio) or regenerate",
+        "when_to_use": "Locked music/dialogue crosses the cut, or exact timing must stay unchanged.",
+        "guide_url": "../continuity/joins-and-bridges/#bridges"
+      },
+      {
+        "id": "bridge_flf2va",
+        "name": "Bridge: FLF2VA Insert",
+        "schema_flag": "bridge.mode='flf2va'",
+        "carried_frames": "Endpoint frames A[V_A-1] -> B[0] via FLF2VA + 1f-per-end trim",
+        "duration_delta": "+N frames (adds transition time to full video only)",
+        "grid": "17k + 3 presets (20, 37, 54, 71, 88; default 37f)",
+        "audio_behavior": "Generates fresh audio for the newly inserted frames",
+        "when_to_use": "Smoothly connecting visually different, trimmed, imported, or layered clips with extra transition time.",
+        "guide_url": "../continuity/joins-and-bridges/#bridges"
+      },
+      {
+        "id": "bridge_insert",
+        "name": "Bridge: Latent Insert",
+        "schema_flag": "bridge.mode='insert'",
+        "carried_frames": "Native t2va latent carry from A's tail + frozen latents from B's head",
+        "duration_delta": "+N frames (adds time to full video only)",
+        "grid": "12, 29, 46 frames (default 29f)",
+        "audio_behavior": "Generates fresh audio for the newly inserted frames",
+        "when_to_use": "Classic latent-carry transition between visually matching native clips.",
+        "guide_url": "../continuity/joins-and-bridges/#bridges"
+      },
+      {
+        "id": "loop_to_start",
+        "name": "Loop to start",
+        "schema_flag": "box.loop_to_start=true (last clip)",
+        "carried_frames": "Locks last clip's closing frame to Clip 1's frame 0 / First guide",
+        "duration_delta": "-1 duplicate wrap frame trimmed on export",
+        "grid": "Standard grid (last clip)",
+        "audio_behavior": "35 ms cyclic audio crossfade on full-video export",
+        "when_to_use": "Seamless infinite looping videos.",
+        "guide_url": "../build/frame-guides/#seamless-loop-loop-to-start"
+      }
+    ],
+    "memory": [
+      {
+        "id": "scene",
+        "name": "Same scene",
+        "schema_val": "scene",
+        "what_h3_sees": "Scene's establishing 5f view + midpoint from preceding clip; on silent same-scene cuts, adds up to 22f trailing replay",
+        "new_scene_behavior": "Starts empty on New scene (never replays prior scene)",
+        "speech_rule": "When speech/dialogue is present on either side of a cut, 22f replay drops to 5f to protect lip-sync",
+        "best_for": "Default for drawn and Story-planned clips in the same location without a Story bible.",
+        "guide_url": "../continuity/visual-memory/"
+      },
+      {
+        "id": "scene_tail",
+        "name": "Scene tail (latest)",
+        "schema_val": "scene_tail",
+        "what_h3_sees": "Only the latest 5f moment of the preceding clip in the current scene (no frame-0 anchor, no 22f replay)",
+        "new_scene_behavior": "Starts empty on New scene",
+        "speech_rule": "Always compact 5f window — safe around dialogue",
+        "best_for": "Long continuing/cut chains where character posture or blocking has evolved since clip 1.",
+        "guide_url": "../continuity/visual-memory/"
+      },
+      {
+        "id": "cast",
+        "name": "Cast",
+        "schema_val": "cast",
+        "what_h3_sees": "Each scheduled character/prop as they currently look + place view (plus 22f silent cut replay when same scene)",
+        "new_scene_behavior": "Recalls scheduled characters' compact views + new place if seen before",
+        "speech_rule": "Silent cut replay drops to 5f when dialogue is present",
+        "best_for": "Story-bible projects with named characters, wardrobe changes, and recurring locations.",
+        "guide_url": "../story/cast/"
+      },
+      {
+        "id": "selected",
+        "name": "Selected moments",
+        "schema_val": "selected",
+        "what_h3_sees": "Up to 3 hand-picked 5f windows from any earlier clip (even across scenes), each with your text note",
+        "new_scene_behavior": "Retains the exact moments you picked across scenes",
+        "speech_rule": "Same-scene silent cut replay drops to 5f when dialogue is present; pinned moments stay",
+        "best_for": "Flashbacks, returning to a prop/room established much earlier, or multi-angle coverage.",
+        "guide_url": "../continuity/visual-memory/"
+      },
+      {
+        "id": "off",
+        "name": "Off",
+        "schema_val": "off",
+        "what_h3_sees": "No visual memory references sent",
+        "new_scene_behavior": "Fresh independent generation",
+        "speech_rule": "N/A",
+        "best_for": "Clean flashbacks, standalone title shots, or continuing clips that already get everything from context_frames.",
+        "guide_url": "../continuity/visual-memory/"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": "same_room_silent",
+        "label": "Same room, new camera angle (no dialogue)",
+        "view": "classic",
+        "join": "cut",
+        "memory": "scene",
+        "reason": "Cut starts a new angle; Same scene supplies the establishing 5f view + 22f silent trailing replay."
+      },
+      {
+        "id": "same_room_dialogue",
+        "label": "Same room, character speaking on either side of cut",
+        "view": "classic",
+        "join": "cut",
+        "memory": "scene_tail",
+        "reason": "Scene tail (latest) keeps a compact 5f visual anchor without replaying old mouth movement across the cut."
+      },
+      {
+        "id": "locked_music_cut",
+        "label": "Smooth a hard cut without shifting locked music/beats",
+        "view": "expanded",
+        "join": "bridge_edit",
+        "memory": "scene",
+        "reason": "In-Place Replace (0s) swaps left/right boundary frames with zero timeline drift and pins original audio."
+      },
+      {
+        "id": "flashback_prop",
+        "label": "Return to a room or prop seen 4 scenes earlier",
+        "view": "classic",
+        "join": "new_scene",
+        "memory": "selected",
+        "reason": "Selected moments lets you pin up to 3 exact 5f windows from any earlier clip across scene boundaries."
+      },
+      {
+        "id": "long_orbit",
+        "label": "Continuous 6+ clip shot with zero darkening/burn",
+        "view": "classic",
+        "join": "continue",
+        "memory": "scene_tail",
+        "reason": "Continue carries context_frames; pair with H3C_ContinuityProtection (mode='full', feature_guard=0.55)."
+      }
+    ]
+  },
+  "mcp": {
+    "clients": [
+      {
+        "id": "codex",
+        "name": "Codex",
+        "docs_url": "https://learn.chatgpt.com/docs/extend/mcp?surface=cli",
+        "notes": "Registers stdio server in Codex config. Never pass --check on the registered launcher."
+      },
+      {
+        "id": "claude",
+        "name": "Claude Code",
+        "docs_url": "https://code.claude.com/docs/en/mcp",
+        "notes": "Add --scope user before the server name to register across all projects."
+      },
+      {
+        "id": "antigravity",
+        "name": "Antigravity",
+        "docs_url": "../automation/mcp/#antigravity",
+        "notes": "Add under mcpServers in ~/.gemini/config/mcp_config.json using absolute paths (no cwd field needed)."
+      },
+      {
+        "id": "cli",
+        "name": "CLI --check & --call",
+        "docs_url": "../automation/mcp/#install-and-check",
+        "notes": "Verify host readiness with --check or execute any single h3_* tool from scripts without starting an MCP session."
+      }
+    ]
+  }
+}
