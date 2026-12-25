@@ -1,10 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=779e45b3fe1b';
+import {decorateIcon} from './h3c_icons.mjs?v=fcff206d77b5';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=baa05531a4b5';
 import {MAX_TAKES, takeWhen as when, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
 
 export {MAX_TAKES, followNote};
@@ -12,27 +13,89 @@ const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use',
   delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
 const STYLE_ID = 'h3ctk-style';
 const CSS = `
-.h3ctk-root { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; min-width: 0;
-  background: rgba(0,0,0,.12); border: 1px solid #465066; border-radius: 4px; }
+.h3ctk-root { display: flex; flex-direction: column; gap: 7px; padding: 8px; min-width: 0;
+  background: #15171c; border: 1px solid #2c313c; border-radius: 6px; }
 .h3ctk-root[hidden], .h3ctk-root [hidden] { display: none; }
-.h3ctk-head, .h3ctk-row, .h3ctk-confirm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.h3ctk-title { margin-right: auto; font-weight: 600; }
-.h3ctk-in-use { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; overflow-wrap: anywhere; }
-.h3ctk-note { margin: 0; overflow-wrap: anywhere; }
-.h3ctk-row { padding-top: 4px; border-top: 1px solid #343a46; }
-.h3ctk-why { margin-right: auto; color: #aab1bd; }
-.h3ctk-why.problem, .h3ctk-note.problem { color: #ff8a80; }
-.h3ctk-details { flex: 1 0 100%; color: #aab1bd; overflow-wrap: anywhere; }
-.h3ctk-confirm { padding: 4px 6px; border: 1px solid #c49a3a; border-radius: 4px; }
-.h3ctk-rows .h3ctk-confirm { margin: 4px 0; }
-.h3ctk-ask { flex: 1 1 260px; overflow-wrap: anywhere; }
+.h3ctk-root .h3ci-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.h3ctk-head, .h3ctk-confirm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.h3ctk-title { margin-right: auto; font-size: 12px; font-weight: 600; color: #dfe3ea; letter-spacing: .01em; }
+.h3ctk-rows { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.h3ctk-in-use, .h3ctk-row { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; margin: 0; min-width: 0;
+  background: #1a1d24; border: 1px solid #2c313c; border-radius: 6px; transition: border-color .14s ease, background-color .14s ease; }
+.h3ctk-in-use { background: #19202d; border-color: #354c73; }
+.h3ctk-row:hover { border-color: #3f4859; background: #1e222b; }
+.h3ctk-card-top, .h3ctk-card-bottom { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.h3ctk-meta { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; margin-right: auto; }
+.h3ctk-time { font-size: 12px; font-weight: 500; color: #dfe3ea; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.h3ctk-seed { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px;
+  background: #12151b; border: 1px solid #2a303c; color: #9fb0c7;
+  font: 500 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.h3ctk-from { font-size: 11px; color: #8c95a4; overflow-wrap: anywhere; }
+.h3ctk-note { margin: 0; font-size: 12px; color: #aab1bd; overflow-wrap: anywhere; }
+.h3ctk-why { margin-right: auto; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 500; line-height: 1.3; background: #1a2b23; border: 1px solid #2d5541; color: #8cd4ae; }
+.h3ctk-why::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: 0 0 5px; }
+.h3ctk-why.active { background: #1d2c44; border-color: #3d6bb8; color: #a9cbff; }
+.h3ctk-why.problem { background: #2e1c20; border-color: #6b353c; color: #ff9a92; border-radius: 6px; overflow-wrap: anywhere; }
+.h3ctk-note.problem { color: #ff8a80; }
+.h3ctk-card-actions { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-left: auto; }
+.h3ctk-card-actions .h3ct-button,
+.h3cx-studio .h3ctk-card-actions .h3ct-button:not([role=tab]) { min-height: 24px; padding: 2px 8px; font-size: 11px; border-radius: 5px; gap: 4px; }
+.h3ctk-card-actions .h3ci-button svg,
+.h3cx-studio .h3ctk-card-actions .h3ci-button svg { width: 13px; height: 13px; flex: 0 0 13px; }
+.h3ctk-card-actions .h3ci-button:has(>.h3ci-caption),
+.h3cx-studio .h3ctk-card-actions .h3ci-button:has(>.h3ci-caption) { padding: 2px 8px 2px 6px !important; }
+.h3ctk-card-actions .h3ctk-use,
+.h3cx-studio .h3ctk-card-actions .h3ct-button.h3ctk-use:not([role=tab]) {
+  background: rgba(61,107,184,.22); border-color: #4975be; color: #cfe2ff; }
+.h3ctk-card-actions .h3ctk-use:hover:not(:disabled),
+.h3cx-studio .h3ctk-card-actions .h3ct-button.h3ctk-use:not([role=tab]):hover:not(:disabled) {
+  background: #3d6bb8; border-color: #5b8fe8; color: #ffffff; filter: none; }
+.h3ctk-card-actions .h3ctk-delete,
+.h3cx-studio .h3ctk-card-actions .h3ci-button.h3ctk-delete:not([role=tab]):has(>.h3ci-sr) {
+  width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 0 !important;
+  color: #8c95a4; background: transparent; border-color: transparent; }
+.h3ctk-card-actions .h3ctk-delete:hover:not(:disabled),
+.h3cx-studio .h3ctk-card-actions .h3ci-button.h3ctk-delete:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) {
+  color: #ffb3b3; background: rgba(201,84,84,.18); border-color: rgba(201,84,84,.35); filter: none; }
+.h3ctk-details { display: block; width: 100%; padding-top: 5px; border-top: 1px solid #252a34;
+  font-size: 11px; line-height: 1.35; color: #8c95a4; overflow-wrap: anywhere; }
+.h3ctk-confirm { padding: 6px 8px; background: #262015; border: 1px solid #c49a3a; border-radius: 6px; font-size: 12px; }
+.h3ctk-rows .h3ctk-confirm { margin: 2px 0; }
+.h3ctk-ask { flex: 1 1 220px; color: #f4dfae; overflow-wrap: anywhere; }
+.h3ctk-actions { padding-top: 2px; }
+.h3ctk-actions .h3ct-button,
+.h3cx-studio .h3ctk-actions .h3ct-button:not([role=tab]) { min-height: 24px; padding: 2px 8px; font-size: 11px;
+  color: #aab1bd; background: transparent; border-color: #2f3644; }
+.h3ctk-actions .h3ct-button:hover:not(:disabled),
+.h3cx-studio .h3ctk-actions .h3ct-button:not([role=tab]):hover:not(:disabled) {
+  color: #dfe3ea; background: #252a33; border-color: #465063; filter: none; }
 .h3ct-number.h3ctk-count, .h3ct-select.h3ctk-count { width: 52px; min-width: 44px; }
 .h3ctk-takes { display: inline-flex; align-items: center; gap: 4px; }
 .h3ctk-render { display: inline-flex; align-items: center; gap: 6px; }
-.h3ctk-marks { display: inline-flex; align-items: center; gap: 1px; }
-.h3ctk-star { padding: 0 3px; min-width: 0; }
-.h3ctk-tag { width: 90px; }
-.h3ctk-imported { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; }
+.h3ctk-marks { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.h3ctk-stars { display: inline-flex; align-items: center; gap: 0; }
+.h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { appearance: none; border: 0; background: transparent; padding: 1px 1.5px; margin: 0;
+  min-width: 18px; min-height: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;
+  font-size: 13px; line-height: 1; color: #5c6577; cursor: pointer; transition: color .12s ease, background-color .12s ease; }
+.h3ctk-star[aria-pressed="true"], .h3cx-studio .h3ctk-stars .h3ctk-star[aria-pressed="true"] { color: #eab308; }
+.h3ctk-stars:hover .h3ctk-star, .h3cx-studio .h3ctk-stars:hover .h3ctk-star { color: #f5c542; }
+.h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star { color: #5c6577; }
+.h3ctk-star:hover:not(:disabled), .h3cx-studio .h3ctk-stars .h3ctk-star:hover:not(:disabled) { color: #facc15; background: rgba(234,179,8,.12); }
+.h3ctk-star:focus-visible, .h3cx-studio .h3ctk-stars .h3ctk-star:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ctk-tag, .h3cx-inspector input.h3ct-input.h3ctk-tag { width: 78px; min-width: 64px; flex: 0 0 auto; min-height: 22px; height: 22px; padding: 0 8px;
+  border-radius: 999px; border: 1px solid #2e3440; background: #14171d; color: #cfd6e2; font-size: 11px; line-height: 1;
+  transition: border-color .14s ease, background-color .14s ease; }
+.h3ctk-tag::placeholder { color: #6b7485; }
+.h3ctk-tag:focus { border-color: #5b84c9; background: #181c24; outline: none; }
+.h3ctk-imported { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; }
+@media (pointer: coarse) {
+  .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { min-width: 28px; min-height: 32px; height: 32px; padding: 2px; font-size: 15px; }
+  .h3ctk-card-actions .h3ctk-delete,
+  .h3cx-studio .h3ctk-card-actions .h3ci-button.h3ctk-delete:not([role=tab]):has(>.h3ci-sr) {
+    width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+}
 `;
 const WAIT = 'Wait for the Timeline’s status to catch up with the last edit.';
 const BUSY = 'Wait until this sequence’s runs finish.';
@@ -52,6 +115,15 @@ function button(label, title, onClick, className = '') {
     event.preventDefault();
     onClick();
   });
+  return node;
+}
+
+function withIcon(node, name, label, options) {
+  if (typeof document.createElementNS === 'function') {
+    const tip = node.title;
+    decorateIcon(node, name, label, options);
+    if (tip) node.title = tip;
+  }
   return node;
 }
 
@@ -216,10 +288,10 @@ class Section {
     const head = el('div', 'h3ctk-head');
     head.append(this.titleEl);
     this.headEl = head;
-    this.inUseEl = el('p', 'h3ctk-in-use');
+    this.inUseEl = el('div', 'h3ctk-in-use');
     this.rowsEl = el('div', 'h3ctk-rows');
     this.otherButton = button('Delete other takes', '', () => panel.remove(this, {scope: 'other'}));
-    this.actions = el('div', 'h3ctk-head');
+    this.actions = el('div', 'h3ctk-head h3ctk-actions');
     this.actions.append(this.otherButton);
     if (this.kind === 'box') {
       this.unusableButton = button('Delete unusable takes in this sequence', '', () => panel.remove(this, {scope: 'unusable'}));
@@ -248,26 +320,32 @@ class Section {
     const inUse = part.in_use, inUseNodes = [];
     if (inUse) {
       const from = this.kind === 'box' ? fromText(inUse.carried_from, this.panel.editor.selected + 1, part.before) : '';
+      const top = el('div', 'h3ctk-card-top');
+      const meta = el('div', 'h3ctk-meta');
       if (inUse.imported) {
-        inUseNodes.push(document.createTextNode('In use: '), el('span', 'h3ctk-imported', importedLabel(inUse)),
-          document.createTextNode(` · ${when(inUse.created)}${from ? ` · ${from}` : ''} `));
+        meta.append(el('span', 'h3ctk-imported', importedLabel(inUse)), el('span', 'h3ctk-time', when(inUse.created)));
       } else {
-        inUseNodes.push(document.createTextNode(`In use: rendered ${when(inUse.created)} · ${seedText(inUse.seed)}${from ? ` · ${from}` : ''} `));
+        meta.append(el('span', 'h3ctk-time', when(inUse.created)), el('span', 'h3ctk-seed', seedText(inUse.seed)));
       }
-      if (this.panel.editor.host.projectAttached !== true) {
-        inUseNodes.push(this.marks(inUse));
-        if (this.kind === 'box') {
-          const readOnly = this.panel.editor.readOnly?.length > 0;
-          const currentOff = off || (readOnly ? (model.readOnlyNote?.(this.panel.editor.readOnly) || 'This Timeline is read-only.') : '');
-          const newTake = button('New take', currentOff || 'Archive this take and clear the clip to start a new take',
-            () => this.panel.clearCurrent(this));
-          newTake.disabled = !!currentOff;
-          const removeCurrent = button('Delete', currentOff || 'Delete the current take’s files and clear the clip',
-            () => this.panel.remove(this, {scope: 'current'}));
-          removeCurrent.disabled = !!currentOff;
-          inUseNodes.push(newTake, removeCurrent);
-        }
+      if (from) meta.append(el('span', 'h3ctk-from', from));
+      top.append(meta);
+      if (this.panel.editor.host.projectAttached !== true) top.append(this.marks(inUse));
+      const bottom = el('div', 'h3ctk-card-bottom');
+      bottom.append(el('span', 'h3ctk-why active', 'Active'));
+      if (this.panel.editor.host.projectAttached !== true && this.kind === 'box') {
+        const readOnly = this.panel.editor.readOnly?.length > 0;
+        const currentOff = off || (readOnly ? (model.readOnlyNote?.(this.panel.editor.readOnly) || 'This Timeline is read-only.') : '');
+        const newTake = withIcon(button('New take', currentOff || 'Archive this take and clear the clip to start a new take',
+          () => this.panel.clearCurrent(this)), 'plus', 'New take', {text: true});
+        newTake.disabled = !!currentOff;
+        const removeCurrent = withIcon(button('Delete', currentOff || 'Delete the current take’s files and clear the clip',
+          () => this.panel.remove(this, {scope: 'current'}), 'h3ctk-delete'), 'trash', 'Delete');
+        removeCurrent.disabled = !!currentOff;
+        const cardActions = el('div', 'h3ctk-card-actions');
+        cardActions.append(newTake, removeCurrent);
+        bottom.append(cardActions);
       }
+      inUseNodes.push(top, bottom);
       const details = generationLine(inUse.generation);
       if (details) inUseNodes.push(details);
     }
@@ -311,36 +389,45 @@ class Section {
     const row = el('div', 'h3ctk-row');
     const why = el('span', 'h3ctk-why', take.usable ? 'Can be used' : `Can’t be used: ${take.why}`);
     why.classList.toggle('problem', !take.usable);
-    const play = button('Play', take.video ? 'Play this take in the player' : 'This take has no video', () => panel.play(this, take));
+    const play = withIcon(button('Play', take.video ? 'Play this take in the player' : 'This take has no video',
+      () => panel.play(this, take)), 'play', 'Play', {text: true});
     play.disabled = !take.video;
     let addToComp = null;
     if (this.kind === 'box') {
-      addToComp = button(
+      addToComp = withIcon(button(
         'Add to Comp',
         'Add this saved take as a non-destructive comp lane over the active [In, Out] range (or the full clip) — zero GPU render',
         () => panel.addToComp(this, take),
         'h3ctk-add-comp',
-      );
+      ), 'layers', 'Add to Comp', {text: true});
       addToComp.disabled = panel.editor.readOnly?.length > 0
         || panel.editor.host.projectAttached === true
         || !take.created;
       addToComp.hidden = panel.editor.host.projectAttached === true;
     }
-    const use = button('Use', off || (take.usable ? 'Put this take in place of the take in use' : why.textContent),
-      () => panel.askUse(this, take));
+    const use = withIcon(button('Use', off || (take.usable ? 'Put this take in place of the take in use' : why.textContent),
+      () => panel.askUse(this, take), 'h3ctk-use'), 'check', 'Use', {text: true});
     use.disabled = !!off || !take.usable;
-    const remove = button('Delete', off || 'Delete this take’s files', () => panel.remove(this, {scope: 'take', take: take.folder}));
+    const remove = withIcon(button('Delete', off || 'Delete this take’s files',
+      () => panel.remove(this, {scope: 'take', take: take.folder}), 'h3ctk-delete'), 'trash', 'Delete');
     remove.disabled = !!off || panel.editor.host.projectAttached === true;
     remove.hidden = panel.editor.host.projectAttached === true;
     const from = this.kind === 'box' ? fromText(take.carried_from, panel.editor.selected + 1, before) : '';
+    const top = el('div', 'h3ctk-card-top');
+    const meta = el('div', 'h3ctk-meta');
     if (take.imported) {
-      row.append(el('span', 'h3ctk-imported', importedLabel(take)),
-        el('span', 'h3ctk-line', `${when(take.created)}${from ? ` · ${from}` : ''}`));
+      meta.append(el('span', 'h3ctk-imported', importedLabel(take)), el('span', 'h3ctk-time', when(take.created)));
     } else {
-      row.append(el('span', 'h3ctk-line', `Rendered ${when(take.created)} · ${seedText(take.seed)}${from ? ` · ${from}` : ''}`));
+      meta.append(el('span', 'h3ctk-time', when(take.created)), el('span', 'h3ctk-seed', seedText(take.seed)));
     }
-    if (panel.editor.host.projectAttached !== true) row.append(this.marks(take));
-    row.append(why, play, ...(addToComp ? [addToComp] : []), use, remove);
+    if (from) meta.append(el('span', 'h3ctk-from', from));
+    top.append(meta);
+    if (panel.editor.host.projectAttached !== true) top.append(this.marks(take));
+    const bottom = el('div', 'h3ctk-card-bottom');
+    const cardActions = el('div', 'h3ctk-card-actions');
+    cardActions.append(play, ...(addToComp ? [addToComp] : []), use, remove);
+    bottom.append(why, cardActions);
+    row.append(top, bottom);
     const details = generationLine(take.generation);
     if (details) row.append(details);
     return row;
@@ -351,19 +438,29 @@ class Section {
     const rating = take.rating ?? 0;
     const wrap = el('span', 'h3ctk-marks');
     wrap.title = marksText(rating, take.tag) || 'Not rated';
+    const stars = el('span', 'h3ctk-stars');
+    stars.setAttribute('role', 'group');
+    stars.setAttribute('aria-label', 'Take rating');
     for (let n = 1; n <= 5; n += 1) {
-      const star = button(n <= rating ? '★' : '☆', n === rating ? 'Clear the rating' : `Rate ${n} of 5`,
-        () => this.panel.rate(this, take, n === rating ? 0 : n, take.tag ?? ''), 'h3ctk-star');
+      const star = el('button', 'h3ctk-star', n <= rating ? '★' : '☆');
+      star.type = 'button';
+      star.title = n === rating ? 'Clear the rating' : `Rate ${n} of 5`;
+      star.setAttribute('aria-label', star.title);
       star.setAttribute('aria-pressed', String(n <= rating));
-      wrap.append(star);
+      star.addEventListener('click', (event) => {
+        event.preventDefault();
+        this.panel.rate(this, take, n === rating ? 0 : n, take.tag ?? '');
+      });
+      stars.append(star);
     }
     const tag = el('input', 'h3ct-input h3ctk-tag');
     tag.value = take.tag ?? '';
     tag.maxLength = 40;
     tag.placeholder = 'tag';
+    tag.setAttribute('aria-label', 'Take tag');
     tag.title = 'A short tag for this take, such as wide or best smile';
     tag.addEventListener('change', () => this.panel.rate(this, take, rating, tag.value));
-    wrap.append(tag);
+    wrap.append(stars, tag);
     return wrap;
   }
 }

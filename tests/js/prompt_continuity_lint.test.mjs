@@ -6,7 +6,7 @@ import {
   lintContinuationPair,
   lintScreenFx,
   setCut,
-} from '../../web/h3c_timeline_model.mjs?v=1d09bac72502';
+} from '../../web/h3c_timeline_model.mjs?v=d95892ef8ca1';
 
 test('lintScreenFx flags unsolicited overlays and honors negations, diegetic crackle and shared context', () => {
   const hits = lintScreenFx('A corridor shot on 35mm with subtle film grain and vignette.');
@@ -69,4 +69,28 @@ test('setCut(false) clears stale transition join so Cut does not stay stuck with
   assert.equal(state.boxes[1].new_scene, undefined);
   assert.equal(state.boxes[1].join, undefined);
   assert.equal(joinKind(state.boxes[1]), 'continue');
+});
+
+test('lintContinuationPair classifies wide environment plate (tier 0), full shot (tier 1), and medium wide shot exit framing (tier 1) cleanly', () => {
+  const wideEnv = 'detailed_description:\n[Shot 1] Quiet corridor.\nShot size: Wide environment plate';
+  const fullShot = 'detailed_description:\n[Shot 1] Quiet corridor.\nShot size: Full shot';
+  const medWide = 'detailed_description:\n[Shot 1] Quiet corridor.\nShot size: Medium wide shot';
+  const closeUp = 'detailed_description:\n[Shot 1] Quiet corridor.\nShot size: Close-up';
+  const tightMacro = 'detailed_description:\n[Shot 1] Quiet corridor.\nShot size: Macro shot (detail insert)';
+  assert.deepEqual(
+    lintContinuationPair(wideEnv, tightMacro, {sameScene: true, continuous: true}).map((w) => w.code),
+    ['continuation_framing_jump'],
+  );
+  assert.deepEqual(
+    lintContinuationPair(wideEnv, fullShot, {sameScene: true, continuous: true}),
+    [],
+  );
+  assert.deepEqual(
+    lintContinuationPair(fullShot, tightMacro, {sameScene: true, continuous: true}),
+    [],
+  );
+  assert.deepEqual(
+    lintContinuationPair(medWide, closeUp, {sameScene: true, continuous: true}),
+    [],
+  );
 });

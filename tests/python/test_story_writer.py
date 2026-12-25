@@ -930,13 +930,19 @@ class StoryWriterTest(unittest.TestCase):
             prompt.index("non_diegetic_music:"),
         ]
         self.assertEqual(order, sorted(order))
-        self.assertIn("Action 1:", prompt)
-        self.assertIn("Action 2:", prompt)
+        self.assertIsInstance(res.get("prompt_spec"), dict)
+        self.assertNotIn("Action 1:", prompt)
+        self.assertNotIn("Action 2:", prompt)
+        self.assertIn("<Subject 2> sprints toward the doorway with his laptop bag swinging.", prompt)
+        self.assertIn("The brass doors close inward before he reaches the threshold.", prompt)
         self.assertNotIn("\nSound:", prompt)
-        inspected = prompt_fields.inspect(prompt)
+        inspected = prompt_fields.inspect_prompt_spec(res["prompt_spec"])
+        self.assertEqual(inspected["mode"], "structured")
         self.assertTrue(inspected["structured"])
+        self.assertTrue(inspected["summary"]["advanced"])
         self.assertEqual(inspected["summary"]["shots"], 1)
-        self.assertGreaterEqual(inspected["summary"]["advanced_cues"], 10)
+        self.assertGreaterEqual(inspected["summary"]["populated_fields"], 15)
+        self.assertEqual(inspected["summary"]["advanced_cues"], 0)
         self.assertEqual(inspected["summary"]["unstructured_text"], 0)
 
         # Basic mode (advanced=False) also uses structured schema (without advanced cue objects)
@@ -1196,9 +1202,14 @@ class StoryWriterTest(unittest.TestCase):
         self.assertIn("<Subject 1> (appears in [Shot 1]): fully_preserved", prompt)
         self.assertIn("<Subject 2> (appears in [Shot 1]): fully_preserved", prompt)
         self.assertIn("non_diegetic_music:\nN/A", prompt)
-        inspected = prompt_fields.inspect(prompt)
+        self.assertIsInstance(res.get("prompt_spec"), dict)
+        self.assertNotIn("Camera movement:", prompt)
+        inspected = prompt_fields.inspect_prompt_spec(res["prompt_spec"])
+        self.assertEqual(inspected["mode"], "structured")
         self.assertTrue(inspected["structured"])
-        self.assertGreaterEqual(inspected["summary"]["advanced_cues"], 10)
+        self.assertTrue(inspected["summary"]["advanced"])
+        self.assertGreaterEqual(inspected["summary"]["populated_fields"], 15)
+        self.assertEqual(inspected["summary"]["advanced_cues"], 0)
         self.assertEqual(inspected["summary"]["unstructured_text"], 0)
 
         # Case 2: Worst-case malformed fallback with missing headers, unbalanced parens, inline Breathing:, and TWO Sound: blocks
@@ -1242,6 +1253,127 @@ class StoryWriterTest(unittest.TestCase):
         self.assertEqual(rep_ins["summary"]["shots"], 1)
         self.assertEqual(rep_ins["summary"]["advanced_cues"], 1)
         self.assertEqual(rep_ins["summary"]["unstructured_text"], 0)
+
+    def test_camera_isolation_prompt_rules_in_story_writer_and_ai_converter(self):
+        # 1. STRUCTURED_PROMPT_INSTRUCTIONS enforces blanket camera isolation across all non-camera fields
+        struct_inst = story_writer.STRUCTURED_PROMPT_INSTRUCTIONS
+        for required_term in (
+            "shots[].composition",
+            "shots[].camera_chain",
+            "bokeh",
+            "depth-of-field",
+            "focus",
+            "subject_definitions",
+            "retention_analysis",
+            "shots[].style",
+            "subject_state",
+            "action_chain",
+            "environment_feedback",
+            "lighting",
+            "continuity",
+            "scene_sound",
+            "overall_soundscape",
+        ):
+            self.assertIn(required_term, struct_inst, f"STRUCTURED_PROMPT_INSTRUCTIONS missing {required_term!r}")
+        self.assertIn("camera isolation", struct_inst.lower())
+
+        # 2. ADVANCED_PROMPT_INSTRUCTIONS reinforces strict camera isolation across non-camera Singularity groups
+        adv_inst = story_writer.ADVANCED_PROMPT_INSTRUCTIONS
+        self.assertIn("camera-isolation", adv_inst.lower())
+        for required_term in (
+            "bokeh",
+            "depth-of-field",
+            "retention_analysis",
+            "environment_feedback",
+            "subject_state",
+            "action_chain",
+            "lighting",
+            "continuity",
+        ):
+            self.assertIn(required_term, adv_inst, f"ADVANCED_PROMPT_INSTRUCTIONS missing {required_term!r}")
+
+        # 3. convert_prompt_with_ai instructs the LLM to strip camera/lens/focus/bokeh from non-camera fields
+        captured_systems = []
+
+        async def fake_convert(system, user, images=(), **kwargs):
+            captured_systems.append(system)
+            return json.dumps({
+                "version": 1,
+                "advanced": True,
+                "mode": "auto",
+                "task_types": [],
+                "subject_definitions": [],
+                "summary": "",
+                "retention_analysis": [],
+                "alignment": [],
+                "style": "Live-action realism",
+                "shots": [{
+                    "number": 1,
+                    "start_ms": 0,
+                    "transition": "",
+                    "style": "",
+                    "composition": {"framing_id": "", "shot_size": "Medium shot", "framing": "Eye-level"},
+                    "subject_state": {"summary": "Woman stands at the doorway", "gaze": "", "expression": "", "breathing": "", "posture": "", "hands": ""},
+                    "action_chain": {
+                        "initial_state": "",
+                        "trigger": "",
+                        "primary_action": "She opens the door",
+                        "additional_actions": [],
+                        "displacement": "",
+                        "contact_or_reaction": "",
+                        "final_state": "",
+                    },
+                    "camera_chain": {
+                        "movement_id": "",
+                        "variant_id": "",
+                        "position": "",
+                        "movement": "Push In",
+                        "direction": "",
+                        "secondary_movement_id": "",
+                        "secondary_variant_id": "",
+                        "secondary_movement": "",
+                        "secondary_direction": "",
+                        "speed": "slow",
+                        "amplitude": "small",
+                        "subject_followed": "",
+                        "focus": "",
+                        "depth_of_field": "Shallow bokeh background",
+                    },
+                    "environment_feedback": {"physical_response": "", "effects": []},
+                    "lighting": {"lighting": "Warm tungsten", "light_direction": "", "colour_contrast": "", "reflections": "", "atmosphere": "", "materials": ""},
+                    "continuity": {"continuity": "", "recovery": ""},
+                    "dialogue": [],
+                    "scene_sound": "",
+                }],
+                "overall_soundscape": "Quiet hallway.",
+                "non_diegetic_music": "N/A",
+            })
+
+        asyncio.run(
+            story_writer.convert_prompt_with_ai(
+                "[Shot 1] Slow push-in medium shot with shallow bokeh as she opens the door.",
+                advanced=True,
+                backend_ctx={"generate_text": fake_convert},
+            )
+        )
+        self.assertEqual(len(captured_systems), 1)
+        conv_sys = captured_systems[0]
+        self.assertIn("camera isolation", conv_sys.lower())
+        for required_term in (
+            "bokeh",
+            "depth-of-field",
+            "shots[].composition",
+            "shots[].camera_chain",
+            "subject_definitions",
+            "retention_analysis",
+            "subject_state",
+            "action_chain",
+            "lighting",
+            "environment_feedback",
+            "continuity",
+        ):
+            self.assertIn(required_term, conv_sys, f"convert_prompt_with_ai system prompt missing {required_term!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

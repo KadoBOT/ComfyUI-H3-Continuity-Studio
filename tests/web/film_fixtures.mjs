@@ -5,6 +5,47 @@ import {film, clip} from '../js/film_core_helpers.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
 import * as videoLayers from '../../web/h3c_layers.mjs';
+import {createEmptyPromptSpec, compilePromptSpec} from '../../web/h3c_prompt_spec.mjs';
+
+function structuredPromptFilm() {
+  const spec = createEmptyPromptSpec({advanced: true});
+  spec.shots[0].composition.framing = 'Medium close-up';
+  spec.shots[0].camera_chain.movement = 'Dolly in';
+  spec.shots[0].camera_chain.secondary_movement = 'Orbit left';
+  spec.shots[0].action_chain.primary_action = 'She sets the teacup down on the counter.';
+  return JSON.stringify({
+    version: 1,
+    requires: ['structured-prompts-1'],
+    boxes: [{
+      id: 'a', frames: 73, exact: true, seed: 7, cut: true,
+      prompt: compilePromptSpec(spec),
+      prompt_spec: spec,
+    }],
+  });
+}
+
+function unifiedBridgesFilm() {
+  return JSON.stringify({
+    version: 1,
+    requires: ['join-bridges-1'],
+    boxes: [
+      {id: 'a', frames: 73, exact: true, seed: 7, cut: true, prompt: 'Wide kitchen.'},
+      {id: 'b', frames: 73, exact: true, seed: 8, cut: true, prompt: 'Close on hands.'},
+      {id: 'c', frames: 73, exact: true, seed: 9, cut: true, prompt: 'Doorway.'},
+    ],
+    bridges: [
+      {
+        before: 'b', mode: 'flf2va', frames: 29, seed: 11, prompt: 'Bridge one.',
+        camera: {movement: 'Push in', secondary_movement: 'Tilt up'},
+        seam_mode: 'motion_blur', audio_mode: 'keep_original',
+      },
+      {
+        before: 'c', mode: 'edit', left: 7, right: 8, seed: 12, prompt: 'In-place seam.',
+        seam_mode: 'rack_focus', audio_mode: 'regenerate', bypass: false,
+      },
+    ],
+  });
+}
 
 // The film the browser checks open: the same document as DOC in tests/browser/studio_fixture.py.
 const SECOND_VIDEO = {id: 'b2v1', seed: 5101, prompt: 'Close on her hands.', first: '', last: '', previews: [],
@@ -39,6 +80,10 @@ export const FILMS = [
     has: state => model.hasClipEdits(state)},
   {name: 'trim', text: film([clip('a', {trim_in: 10, trim_out: 60})]), has: state => model.hasClipEdits(state)},
   {name: 'imported', text: imported(), has: state => model.isImported(state, 1)},
+  {name: 'structured prompt and camera', text: structuredPromptFilm(),
+    has: state => Boolean(state.boxes[0]?.prompt_spec?.shots?.[0]?.camera_chain?.secondary_movement)},
+  {name: 'unified bridges (flf2va and edit)', text: unifiedBridgesFilm(),
+    has: state => state.bridges?.length === 2 && model.isFlf2vaBridge(state.bridges[0]) && model.isEditBridge(state.bridges[1])},
   {name: 'newer Studio', text: film([clip('a')], {requires: ['from-the-future-9']}),
     has: state => model.unknownFeatures(state).length === 1},
 ];

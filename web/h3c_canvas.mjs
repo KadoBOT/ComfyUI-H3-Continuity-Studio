@@ -2,16 +2,16 @@
 // core, so either can be open on a film and a switch between them loses nothing. This shell is the top bar, the
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
-import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=aa3e38380e00';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=a9ba63d06369';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=5027ba91e2be';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=63af19a48d9f';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=80d32c5e840b';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=7c0322ad6baa';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=14b2b2c9b233';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=9394397b25f0';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=fb1bb1b0a091';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=a956d18c0331';
-import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
+import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=1a7c925420b5';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
+import { historyShortcut } from './h3c_history.mjs?v=ed83a634a9e8';
 
 const POSITIONS_KEY = 'h3c.canvas.cards';
 const EDITABLE = ['INPUT', 'TEXTAREA', 'SELECT'];

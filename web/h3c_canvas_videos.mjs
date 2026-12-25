@@ -1,9 +1,9 @@
 // The videos of one clip, in Canvas's side panel: up to four videos that share the clip's time, and the switch
 // between them. A wide shot and a close-up of the same moment, say, with a soft fade from one to the other. Every
 // change goes through the film core.
-import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=1d09bac72502';
-import { button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import { MAX_FADE, SWAPS_DONT_FIT, switchFits } from './h3c_layers.mjs?v=d95892ef8ca1';
+import { button, el } from './h3c_canvas_view.mjs?v=14b2b2c9b233';
 
 const STATE_WORDS = {done: 'Done', outdated: 'Out of date', ready: 'Not generated yet'};
 const FADES = [[0, 'A hard cut'], [6, 'A quick fade'], [MAX_FADE, 'A soft fade']];

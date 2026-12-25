@@ -98,7 +98,7 @@ def resolve(ctx, index, selected):
         if name not in connected:
             raise ValueError(f"references.{name} is not connected")
     boxes = list(ctx.timeline.boxes)
-    boxes[index] = dataclasses.replace(boxes[index], prompt=" ".join(f"@{name}" for name in selected))
+    boxes[index] = dataclasses.replace(boxes[index], prompt=" ".join(f"@{name}" for name in selected), prompt_spec=None)
     slots = timeline.box_slots(dataclasses.replace(ctx.timeline, boxes=boxes), index)
     voices = {clip["slot"] for clip in ctx.timeline.voice_clips}
     for name in (*slots.tags, slots.first, slots.last):

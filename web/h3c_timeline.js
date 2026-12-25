@@ -1,33 +1,46 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=5e3915d97860';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=45d5a6ce0be3';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=4cd059248724';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=5993cc7b756c';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
 import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
-import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio, studioIfBuilt } from './h3c_studio.mjs?v=35211c2f7ae4';
+import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent, watchForPrompt } from './h3c_render_watch.mjs?v=3b4392918e3f';
+import {
+  batchProgressText,
+  createBatch,
+  isBatchActive,
+  isBatchBlocking,
+  isBatchNotice,
+  isBatchPaused,
+  listBatches,
+  normalizeBatchEvent,
+  pauseBatch as pauseServerBatch,
+  resumeBatch as resumeServerBatch,
+  stopScopedRuns,
+} from './h3c_batch_client.mjs?v=7e79d74f39f5';
+import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
+import { studio, studioIfBuilt } from './h3c_studio.mjs?v=6e3d2da43854';
 import { interfaceFor, rememberInterface, rememberedInterface, shownShell } from './h3c_shells.mjs?v=3ab651786ab5';
-import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=c462da54964b';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=113febc0840c';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=04edf17322cf';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, isStarterBlankTimeline, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=1d09bac72502';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=0256f6d0961d';
-import { pictureRefs } from './h3c_pictures.mjs?v=9cfbe8215b72';
-import { voiceRefs } from './h3c_voices.mjs?v=0f283fd2008f';
+import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=c9acf511c744';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=3ea39282a32e';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=4db3b09c7b97';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, isStarterBlankTimeline, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=a60faaf0d155';
+import { pictureRefs } from './h3c_pictures.mjs?v=111bc08f86da';
+import { voiceRefs } from './h3c_voices.mjs?v=c223abf7c306';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=a46898aee483';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=9863224b12ff';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7f99cfb06e5e';
-import { TakesClient } from './h3c_takes.mjs?v=a42298305db3';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=4bd1aa24d465';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=49d9f1bb539e';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=3adde8161dbe';
+import { TakesClient } from './h3c_takes.mjs?v=438c84d366f4';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=5fb5b1c1368e';
+import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=ed83a634a9e8';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -86,7 +99,8 @@ const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
-const SETTINGS = ['width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames'];
+const CONVERT_PROMPT_URL = '/h3c/prompts/convert';
+const SETTINGS = ['width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames', 'pin_target_audio'];
 const MUTED = 2;
 const BYPASSED = 4;
 // The still panel serializes the workflow (~100 ms on a large one) and asks the server for each clip it opens; it waits
@@ -232,6 +246,12 @@ export class TimelineHost {
     this.timer = null;
     this.request = 0;
     this.statusRetries = 0;
+    this.serverBatch = null;
+    this.directPromptIds = new Set();
+    this.sequencePromptIds = new Set();
+    this.lastEndedPromptId = null;
+    this._batchDismissedAt = 0;
+    this._batchSyncToken = 0;
     this.widget = findWidget(node, 'timeline');
     hide(this.widget);
     this.projectIdWidget = findWidget(node, 'project_id');
@@ -357,6 +377,14 @@ export class TimelineHost {
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
+      isManaged: () => Boolean(this.project),
+      feeding: () => this.feeding(),
+      batchActive: () => this.batchActive(),
+      batchState: () => this.batchState(),
+      pauseBatch: (opts) => this.pauseBatch(opts),
+      resumeBatch: () => this.resumeBatch(),
+      batchPreflight: () => this.batchPreflight(),
+      queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
       preflight: (box, count, rebuild) => this.prepareRegeneration(box, count, rebuild),
       draftBridge: (payload) => this.draftBridge(payload),
@@ -375,6 +403,7 @@ export class TimelineHost {
       aiSettingsChecked: () => this._aiSettingsChecked,
       assistPromptField: (payload, opts) => this.assistPromptField(payload, opts),
       assistPromptBlock: (payload, opts) => this.assistPromptBlock(payload, opts),
+      convertPrompt: (payload, opts) => this.convertPrompt(payload, opts),
       storyBusy: () => Boolean(this.storyJob || this.checkJob),
       bible: async (body, {signal} = {}) => (await api.fetchApi(BIBLE_URL, {method: 'POST',
         headers: {'Content-Type': 'application/json'}, signal, body: stringifyJSON(body)})).json(),
@@ -450,6 +479,9 @@ export class TimelineHost {
       openStory: () => this.openStudio('story'),
       renderNext: () => this.core.queueNext(),
       renderAll: () => this.core.queue(),
+      pauseBatch: () => this.pauseBatch().catch(() => {}),
+      resumeBatch: () => this.resumeBatch().catch(() => {}),
+      stopBatch: (opts) => this.stop(opts).catch(() => {}),
     });
     this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
@@ -478,6 +510,7 @@ export class TimelineHost {
         }).catch(() => {});
         editor.load();
         this.schedule(0);
+        this.syncServerBatch().catch(() => {});
         this.fit();
       } finally {
         setTimeout(() => {
@@ -519,6 +552,7 @@ export class TimelineHost {
       this.preflightAbort = null;
       this.referenceClient.stopAfterCurrent();
       this.stillBatchClient?.stopAfterCurrent();
+      this.feed?.close?.();
       this.removed = true;
       this.storyAbort?.abort();
       this.checkAbort?.abort();
@@ -536,6 +570,7 @@ export class TimelineHost {
       this.observer.observe(face.root);
     }
     mounted.add(this);
+    this.syncServerBatch().catch(() => {});
     this.showProgress();
   }
 
@@ -587,8 +622,134 @@ export class TimelineHost {
     if (shown.host === this) shown.syncSaveStatus?.();
   }
 
+  ownedPromptIds() {
+    const ids = new Set(this.directPromptIds);
+    for (const id of this.sequencePromptIds ?? []) ids.add(id);
+    if (this.serverBatch?.current_prompt_id) ids.add(this.serverBatch.current_prompt_id);
+    if (this.lastEndedPromptId) ids.add(this.lastEndedPromptId);
+    return ids;
+  }
+
+  directOnlyPromptIds() {
+    const batchPid = this.serverBatch?.current_prompt_id ?? null;
+    const ids = new Set(this.directPromptIds);
+    for (const id of this.sequencePromptIds ?? []) ids.add(id);
+    if (batchPid) ids.delete(batchPid);
+    return ids;
+  }
+
   watch() {
-    return watch;
+    return watchForPrompt(watch, this.ownedPromptIds());
+  }
+
+  _batchFetch() {
+    return (url, init) => api.fetchApi(url, init);
+  }
+
+  _resetBatchState() {
+    this.directPromptIds?.clear?.();
+    this.sequencePromptIds?.clear?.();
+    this.lastEndedPromptId = null;
+    this.serverBatch = null;
+    this._batchDismissedAt = 0;
+  }
+
+  _dismissBatchNotice() {
+    if (this.serverBatch && !isBatchBlocking(this.serverBatch)) {
+      const ts = Number(this.serverBatch.finished ?? this.serverBatch.updated ?? 0);
+      this._batchDismissedAt = Math.max(this._batchDismissedAt, ts, Date.now() / 1000);
+      this.serverBatch = null;
+    }
+  }
+
+  _refreshBatchUi() {
+    if (this.removed) return;
+    this.editor?.renderHead?.();
+    this.editor?.renderPanelInfo?.();
+    this.editor?.bridges?.render?.();
+    this.showProgress();
+  }
+
+  _applyBatchConflict(error) {
+    if (error?.code === 'sequence_batch_active' && error.batch) {
+      this.serverBatch = error.batch;
+      this._refreshBatchUi();
+    }
+  }
+
+  async syncServerBatch() {
+    const seq = this.sequenceName();
+    if (!seq || this.project || this.removed) {
+      if (this.serverBatch !== null) {
+        this.serverBatch = null;
+        this._refreshBatchUi();
+      }
+      return null;
+    }
+    const token = ++this._batchSyncToken;
+    try {
+      const data = await listBatches(this._batchFetch(), {sequence: seq, includeFinished: true});
+      if (this.removed || token !== this._batchSyncToken || this.sequenceName() !== seq) return null;
+      if (Array.isArray(data?.sequence_prompts)) {
+        const nextSequenceIds = new Set();
+        for (const id of data.sequence_prompts) {
+          if (typeof id === 'string' && id) nextSequenceIds.add(id);
+        }
+        this.sequencePromptIds = nextSequenceIds;
+      } else {
+        this.sequencePromptIds.clear();
+      }
+      const batches = Array.isArray(data?.batches) ? data.batches : [];
+      const active = (data?.active_batch_id ? batches.find((b) => b.id === data.active_batch_id) : null)
+        ?? batches.find((b) => isBatchBlocking(b))
+        ?? null;
+      if (active) {
+        this.serverBatch = active;
+      } else {
+        const latest = batches[0] ?? null;
+        const ts = Number(latest?.finished ?? latest?.updated ?? 0);
+        this.serverBatch = (latest && isBatchNotice(latest) && ts > this._batchDismissedAt) ? latest : null;
+      }
+      this._refreshBatchUi();
+      return this.serverBatch;
+    } catch {
+      return null;
+    }
+  }
+
+  async pauseBatch({immediate = false} = {}) {
+    const batch = this.serverBatch;
+    if (!isBatchActive(batch) || !batch?.id) return null;
+    try {
+      const updated = await pauseServerBatch(this._batchFetch(), batch.id, {immediate});
+      this.feedMessage = null;
+      this.serverBatch = updated;
+      this._refreshBatchUi();
+      return updated;
+    } catch (error) {
+      this.feedMessage = `Could not pause batch: ${error?.message ?? error}`;
+      this.showProgress();
+      this.syncServerBatch().catch(() => {});
+      throw error;
+    }
+  }
+
+  async resumeBatch() {
+    const batch = this.serverBatch;
+    if (!isBatchPaused(batch) || !batch?.id) return null;
+    try {
+      await this.saved?.flush?.({ifDirty: true});
+      const updated = await resumeServerBatch(this._batchFetch(), batch.id);
+      this.feedMessage = null;
+      this.serverBatch = updated;
+      this._refreshBatchUi();
+      return updated;
+    } catch (error) {
+      this.feedMessage = `Could not resume batch: ${error?.message ?? error}`;
+      this.showProgress();
+      this.syncServerBatch().catch(() => {});
+      throw error;
+    }
   }
 
   runningBox() {
@@ -629,7 +790,9 @@ export class TimelineHost {
     const sequence = String(this.sequenceName() || 'timeline').trim() || 'timeline';
     let timeline = {};
     try { timeline = parseJSON(this.widget.value || '{}'); } catch { timeline = {}; }
-    return { title, sequence, timeline };
+    const payload = { title, sequence, timeline };
+    if (this._pendingFolder) payload.folder = this._pendingFolder;
+    return payload;
   }
 
   mountProjectPersistence(container) {
@@ -763,6 +926,10 @@ export class TimelineHost {
         if (typeof res?.revision === 'number') {
           this.node.properties ??= {};
           this.node.properties.h3c_project_revision = res.revision;
+          if (res.revision >= 1 && this._pendingFolder) {
+            this._currentFolder = this._pendingFolder;
+            this._pendingFolder = null;
+          }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
       }).catch((err) => setStatusLabel(err.message));
@@ -978,6 +1145,10 @@ export class TimelineHost {
         if (typeof res.project.revision === 'number') {
           this.node.properties ??= {};
           this.node.properties.h3c_project_revision = res.project.revision;
+          if (res.project.revision >= 1 && this._pendingFolder) {
+            this._currentFolder = this._pendingFolder;
+            this._pendingFolder = null;
+          }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
         setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
@@ -987,6 +1158,10 @@ export class TimelineHost {
       } else if (typeof res?.revision === 'number') {
         this.node.properties ??= {};
         this.node.properties.h3c_project_revision = res.revision;
+        if (res.revision >= 1 && this._pendingFolder) {
+          this._currentFolder = this._pendingFolder;
+          this._pendingFolder = null;
+        }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
       }
     };
@@ -1022,6 +1197,7 @@ export class TimelineHost {
         }
         if (!this.stillTimer) this.recoverStills();
         if (!this.referenceTimer) this.recoverReferences();
+        this.syncServerBatch().catch(() => {});
         schedulePoll();
       }
     };
@@ -1121,6 +1297,10 @@ export class TimelineHost {
             if (typeof res.project.revision === 'number') {
               this.node.properties ??= {};
               this.node.properties.h3c_project_revision = res.project.revision;
+              if (res.project.revision >= 1 && this._pendingFolder) {
+                this._currentFolder = this._pendingFolder;
+                this._pendingFolder = null;
+              }
             }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
             setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
@@ -1129,6 +1309,10 @@ export class TimelineHost {
           } else if (typeof res?.revision === 'number') {
             this.node.properties ??= {};
             this.node.properties.h3c_project_revision = res.revision;
+            if (res.revision >= 1 && this._pendingFolder) {
+              this._currentFolder = this._pendingFolder;
+              this._pendingFolder = null;
+            }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
           }
         }).catch(() => {});
@@ -1170,6 +1354,8 @@ export class TimelineHost {
       stringifyJSON,
       parseJSON,
       onSwitched: () => {
+        this._resetBatchState();
+        this.syncServerBatch().catch(() => {});
         const shown = shell();
         if (shown.host === this) shown.onProjectSwitched?.();
       },
@@ -1206,14 +1392,18 @@ export class TimelineHost {
     return switchTimelineProject(this, projectId, this._projectSwitchOptions());
   }
 
-  async createNewProject(title = '') {
-    return createTimelineProject(this, title, this._projectSwitchOptions());
+  async createNewProject(title = '', opts = {}) {
+    return createTimelineProject(this, title, {...this._projectSwitchOptions(), ...(opts && typeof opts === 'object' ? opts : {})});
   }
 
   applyLoadedProject(project, {preserveSelection = false, note = null, checkpoints = null, resetHistory = false} = {}) {
     if (!project || typeof project !== 'object') return;
     const prevSelectedId = preserveSelection ? (this.editor?.box?.()?.id ?? null) : null;
+    const prevProjectId = this.projectStore?.projectId ?? null;
     if (project.id) {
+      if (project.id !== prevProjectId && !(typeof project.folder === 'string' && project.folder.trim())) {
+        this._currentFolder = null;
+      }
       if (this.projectIdWidget) this.projectIdWidget.value = project.id;
       this.node.properties ??= {};
       this.node.properties.h3c_project_id = project.id;
@@ -1223,6 +1413,10 @@ export class TimelineHost {
     if (typeof project.revision === 'number') {
       this.node.properties ??= {};
       this.node.properties.h3c_project_revision = project.revision;
+      if (project.revision >= 1) this._pendingFolder = null;
+    }
+    if (typeof project.folder === 'string' && project.folder.trim()) {
+      this._currentFolder = project.folder.trim();
     }
     if (project.sequence && findWidget(this.node, 'name')) {
       findWidget(this.node, 'name').value = project.sequence;
@@ -1358,12 +1552,15 @@ export class TimelineHost {
   newProjectBusy() {
     const graph = app.rootGraph ?? app.graph;
     const busy = this.project?.busy || this.project?.project?.active_job || this.project?.project?.active_operation
-      || watch.running || watch.turn || watch.remaining > 0 || Boolean(this.storyJob) || Boolean(this.checkJob)
-      || (graph?._nodes ?? []).some(node => node.h3cTimeline?.storyJob || node.h3cTimeline?.checkJob || node.h3cTimeline?.editor.queuing
-        || node.h3cTimeline?.editor.queueBatch || node.h3cTimeline?.submitting || node.h3cTimeline?.feed
-        || node.h3cTimeline?.referenceClient?.busy || node.h3cTimeline?.stillBatchClient?.busy || node.h3cTimeline?.stillClient?.active.size || node.h3cTimeline?.stillClient?.recovering || node.h3cTimeline?.editor.frameImages.generating
-        || node.h3cTimeline?.editor.pictures.busy || node.h3cTimeline?.editor.cast.busy);
-    return busy ? 'Finish or cancel Story writing/checking, or use Stop & clear queue, before creating a project.' : null;
+      || Boolean(this.storyJob) || Boolean(this.checkJob) || Boolean(this.editor?.queuing)
+      || Boolean(this.editor?.queueBatch) || Boolean(this.submitting) || Boolean(this.feed)
+      || (this.directPromptIds?.size ?? 0) > 0
+      || Boolean(this.referenceClient?.busy) || Boolean(this.stillBatchClient?.busy)
+      || Boolean(this.stillClient?.active?.size) || Boolean(this.stillClient?.recovering)
+      || Boolean(this.editor?.frameImages?.generating)
+      || Boolean(this.editor?.pictures?.busy) || Boolean(this.editor?.cast?.busy)
+      || (graph?._nodes ?? []).some((node) => node.h3cTimeline?.storyJob || node.h3cTimeline?.checkJob);
+    return busy ? 'Finish or cancel Story writing/checking, or stop this workflow’s active render, before creating a project.' : null;
   }
 
   async newProject(options = {}) {
@@ -1371,6 +1568,8 @@ export class TimelineHost {
     const graph = app.rootGraph ?? app.graph;
     if (this.node.graph !== graph) throw new Error('Open a root H3 workflow to start a project.');
     const cleanTitle = (typeof options === 'string' ? options : String(options?.title ?? '')).trim().slice(0, 120);
+    const cleanFolder = (typeof options === 'object' && options ? String(options.folder ?? '') : '').trim() || 'General';
+    const createFolder = Boolean(typeof options === 'object' && options && options.createFolder);
     const check = () => {
       const reason = this.newProjectBusy();
       if (reason) throw new Error(reason);
@@ -1391,6 +1590,9 @@ export class TimelineHost {
         throw new Error('Resolve the saved draft conflict before creating a new project.');
       }
       check();
+      if (createFolder && cleanFolder && typeof this.libraryRequest === 'function') {
+        await this.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
+      }
       const fresh = freshProject(this.widget.value, cleanTitle);
       recordStep();
       for (const [index, input] of (this.node?.inputs ?? []).entries()) {
@@ -1406,6 +1608,8 @@ export class TimelineHost {
       properties.h3c_project_id = newPid;
       delete properties.h3c_project_revision;
       this.projectStore.bind(newPid, 0);
+      this._pendingFolder = cleanFolder;
+      this._currentFolder = cleanFolder;
       findWidget(this.node, 'name').value = fresh.name;
       this.widget.value = fresh.timeline;
       this.configureProject();
@@ -1413,6 +1617,8 @@ export class TimelineHost {
       this.editor.load();
       this.history.reset(this.historyState());
       this.editor.markStale();
+      this._resetBatchState();
+      this.syncServerBatch().catch(() => {});
       this.schedule(0);
       this.showProgress();
       const shown = shell();
@@ -1632,7 +1838,18 @@ export class TimelineHost {
     );
   }
 
-  async draftBridge({ beforeBoxId, afterBoxId, bridgeFrames, instruction = '' } = {}) {
+  async draftBridge({
+    beforeBoxId,
+    afterBoxId,
+    bridgeFrames,
+    bridgeMode = null,
+    leftFrames = null,
+    rightFrames = null,
+    camera = null,
+    seamMode = null,
+    audioMode = null,
+    instruction = '',
+  } = {}) {
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     const timeline = parseJSON(this.widget.value || '{}');
@@ -1642,7 +1859,13 @@ export class TimelineHost {
       sequence: this.sequenceName(),
       before_box_id: beforeBoxId,
       after_box_id: afterBoxId,
+      ...(bridgeMode ? { bridge_mode: bridgeMode } : {}),
       ...(Number.isInteger(bridgeFrames) && bridgeFrames > 0 ? { bridge_frames: bridgeFrames } : {}),
+      ...(Number.isInteger(leftFrames) && leftFrames > 0 ? { left_frames: leftFrames } : {}),
+      ...(Number.isInteger(rightFrames) && rightFrames > 0 ? { right_frames: rightFrames } : {}),
+      ...(camera && typeof camera === 'object' ? { camera } : {}),
+      ...(seamMode ? { seam_mode: seamMode } : {}),
+      ...(audioMode ? { audio_mode: audioMode } : {}),
       ...(cleanInstruction ? { instruction: cleanInstruction } : {}),
       snapshot,
       timeline_id: timelineId,
@@ -1699,6 +1922,27 @@ export class TimelineHost {
       timeline_id: timelineId,
       ...(this.projectId ? { project_id: this.projectId } : {}),
     }, { signal });
+  }
+
+  async convertPrompt(payload = {}, { signal } = {}) {
+    const body = { ...payload };
+    if (body.mode === 'ai') {
+      const { snapshot, timelineId } = await this.captureSnapshotForStory();
+      body.snapshot = snapshot;
+      body.timeline_id = timelineId;
+      if (this.projectId) body.project_id = this.projectId;
+    }
+    const response = await api.fetchApi(CONVERT_PROMPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: stringifyJSON(body),
+    });
+    const data = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
+    if (!response.ok || data?.ok === false) {
+      throw new Error(data?.error || `Prompt conversion failed (HTTP ${response.status}).`);
+    }
+    return data;
   }
 
   async flatten(body = {}) {
@@ -1793,13 +2037,51 @@ export class TimelineHost {
     return this.runCheck(boxes, onProgress);
   }
 
-  // Clearing the queue first means the next pending run can't start between the two calls.
-  async stop() {
+  // Scoped stop: cancels only this sequence's server batch or direct/non-batch prompt IDs.
+  // Pass {directOnly: true} to stop an active single-clip run without cancelling a paused server batch.
+  async stop({directOnly = false} = {}) {
     if (this.project) throw new Error('API jobs retain their queue receipts. Follow this job in the project status.');
-    this.feed?.stop();
+    if (!directOnly) this.feed?.stop();
     this.stillBatchClient?.stopAfterCurrent();
-    await api.clearItems('queue');
-    await api.interrupt();
+    const cancellingBatch = !directOnly && isBatchBlocking(this.serverBatch);
+    const prevBatchPromptId = this.serverBatch?.current_prompt_id ?? null;
+    let result;
+    try {
+      result = await stopScopedRuns({
+        batch: directOnly ? null : this.serverBatch,
+        ownPromptIds: this.directOnlyPromptIds(),
+        fetchImpl: this._batchFetch(),
+        directOnly,
+      });
+    } catch (error) {
+      this.feedMessage = cancellingBatch
+        ? `Could not cancel batch: ${error?.message ?? error}`
+        : `Could not stop render: ${error?.message ?? error}`;
+      this.showProgress();
+      if (cancellingBatch) this.syncServerBatch().catch(() => {});
+      throw error;
+    }
+    this.feedMessage = null;
+    if (result.mode === 'batch') {
+      if (prevBatchPromptId) {
+        this.sequencePromptIds?.delete?.(prevBatchPromptId);
+        this.directPromptIds?.delete?.(prevBatchPromptId);
+      }
+      if (result.batch?.current_prompt_id) {
+        this.sequencePromptIds?.delete?.(result.batch.current_prompt_id);
+        this.directPromptIds?.delete?.(result.batch.current_prompt_id);
+      }
+      this.serverBatch = (result.batch && isBatchNotice(result.batch)) ? result.batch : null;
+      this._refreshBatchUi();
+    } else if (result.mode === 'direct') {
+      for (const id of result.promptIds) {
+        if (watch.running && watch.promptId === id) continue;
+        this.directPromptIds?.delete?.(id);
+        this.sequencePromptIds?.delete?.(id);
+      }
+      this.showProgress();
+    }
+    return result;
   }
 
   viewUrl(file) {
@@ -1831,6 +2113,7 @@ export class TimelineHost {
   // With nothing remembered, a blank film opens in Canvas and a film with content in Classic.
   openStudio(page, options) {
     this.migrateLegacyStoryOnce();
+    this.syncServerBatch().catch(() => {});
     this.controlsRead = null;
     const storage = interfaceStorage();
     const which = interfaceFor({page, asked: options?.interface, remembered: rememberedInterface(storage),
@@ -1891,13 +2174,35 @@ export class TimelineHost {
   undo() { this.history.undo(); }
   redo() { this.history.redo(); }
 
-  // Whether a Render is still posting runs to ComfyUI a few at a time.
-  feeding() { return !!this.feed; }
+  // Whether a batch is queued, running, or paused (or a legacy Render is still posting runs).
+  feeding() { return isBatchBlocking(this.serverBatch) || Boolean(this.feed); }
 
-  // What Render shows beside the buttons: ComfyUI's progress, and how a Render that queues runs a few at a time stands.
+  // Whether a batch is actively queued or running (false while paused, allowing single-clip renders).
+  batchActive() { return isBatchActive(this.serverBatch) || Boolean(this.feed); }
+
+  batchState() { return this.serverBatch; }
+
+  get feedNote() { return this.feedMessage ?? null; }
+
+  // What Render shows beside the buttons: server batch status or prompt-scoped ComfyUI progress.
   progress() {
-    return progressText(watch, this.runningBox(), (id) => this.titleOf(id),
-      {held: this.feed?.held ?? 0, note: this.feedMessage});
+    const scopedWatch = this.watch();
+    const note = this.feedMessage;
+    if (scopedWatch.turn) {
+      return progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id),
+        {held: this.feed?.held ?? 0, note});
+    }
+    const batchText = batchProgressText(this.serverBatch, scopedWatch);
+    if (batchText) {
+      if (isBatchPaused(this.serverBatch) && (scopedWatch.running || scopedWatch.failure || scopedWatch.stopped)) {
+        const directText = progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id),
+          {held: this.feed?.held ?? 0, note});
+        return `${directText} · ${batchText}`;
+      }
+      return note ? `${batchText} · ${note}` : batchText;
+    }
+    return progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id),
+      {held: this.feed?.held ?? 0, note});
   }
 
   showProgress() {
@@ -1908,11 +2213,17 @@ export class TimelineHost {
     syncImageOutputs(this.node, this.editor?.state, this.editor ? this.widget.value : undefined);
     if (!this.face) return;
     const core = this.core;
+    const scopedWatch = this.watch();
     this.face.update({
       summary: core.summary(),
       progress: this.progress(),
       allLabel: core.renderAllLabel(),
       canRender: core.canRenderRemaining(),
+      canRenderNext: core.canRenderNext(),
+      canRenderAll: core.canRenderRemaining(),
+      batchState: this.serverBatch,
+      directRunning: Boolean(scopedWatch.running && !scopedWatch.turn),
+      warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch),
     });
     const shown = shell();
     if (shown.host === this) shown.refresh();
@@ -2731,21 +3042,113 @@ export class TimelineHost {
     }
   }
 
+  async batchPreflight() {
+    if (this.project) await this.project.save();
+    else await this.saved.flush({ifDirty: true});
+    const body = this.project
+      ? {
+          name: this.project.project.sequence,
+          timeline: stringifyJSON(this.project.project.inspection.timeline),
+          settings: this.project.project.inspection.settings,
+        }
+      : this.requestBody();
+    const snapshot = stringifyJSON([this.requestBody(), this.project?.project?.revision]);
+    if (Object.values(body.settings).some((value) => value == null)) {
+      const graphSnapshot = await app.graphToPrompt();
+      body.workflow = graphSnapshot.output;
+      body.timeline_node = captureTimelineId(graphSnapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+    }
+    const plan = await this.stillRequest('/h3c/timeline/batch-plan', body);
+    return {
+      plan,
+      snapshot,
+      isUnchanged: () => stringifyJSON([this.requestBody(), this.project?.project?.revision]) === snapshot,
+    };
+  }
+
+  async captureBatchGraph() {
+    const definitions = await (await api.fetchApi('/object_info')).json();
+    const snapshot = await app.graphToPrompt();
+    const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+    if (!this.project && this.projectStore.projectId) {
+      this.projectStore.saveWorkflowSnapshot(snapshot.workflow, snapshot.output).catch(() => {});
+    }
+    const outputs = videoOutputs(snapshot, id, definitions);
+    const prompt = isolateVideoPrompt(snapshot, id, outputs);
+    const target = prompt.output[id];
+    if (typeof target?.inputs?.timeline !== 'string') {
+      throw new Error('The Timeline boxes must be editable here to run a server batch.');
+    }
+    const rawCtx = target.inputs.context_frames;
+    let contextFrames = null;
+    if (!Array.isArray(rawCtx)) {
+      const literalCtx = rawCtx === undefined ? widgetValue(this.node, 'context_frames') : rawCtx;
+      if (typeof literalCtx === 'number' && Number.isInteger(literalCtx) && literalCtx >= 0) {
+        contextFrames = literalCtx;
+      } else if (typeof literalCtx === 'string' && /^\s*\d+\s*$/.test(literalCtx)) {
+        contextFrames = Number.parseInt(literalCtx, 10);
+      }
+    }
+    return {
+      prompt: prompt.output,
+      outputs,
+      workflow: prompt.workflow,
+      timeline_node: id,
+      base_timeline: target.inputs.timeline,
+      context_frames: contextFrames,
+    };
+  }
+
   // `layer` / `patch` render one of a clip's other videos or patches; `options` carries `{ flatten, seedOverride, deferFullVideo }`.
   async queue(count, box, bridge, receipt, layer = null, patch = null, options = {}) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
-    if (this.feed) throw new Error('A Render is still queueing runs. Press Stop first, or wait for it to finish.');
     const opts = options ?? {};
+    const isServerBatch = !this.project
+      && count >= 2
+      && box == null
+      && bridge == null
+      && layer == null
+      && patch == null
+      && opts.flatten == null;
+    if (isServerBatch) {
+      if (this.feeding()) throw new Error('A batch is already queued, running, or paused. Resume or cancel it first.');
+    } else if (this.batchActive()) {
+      throw new Error('A server batch is running. Pause it first, or wait for it to finish.');
+    }
     if (this.project && (layer != null || patch != null || opts.flatten != null)) throw new Error("Managed jobs can't render clip videos, patches, or GPU flattens yet. "
       + 'Render this Timeline from its node in ComfyUI.');
     this.submitting = true;
     this.requested = box ?? null;
     this.requestedBridge = bridge ?? null;
     this.feedMessage = null;
+    this.lastEndedPromptId = null;
     const one = opts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one box';
     try {
       if (this.project) return await this.project.render({count: box == null && bridge == null ? 1 : count,
         boxId: box != null ? this.editor.state.boxes[box - 1]?.id : undefined, bridgeId: bridge, receipt});
+      if (isServerBatch) {
+        const seq = this.sequenceName();
+        if (!seq) throw new Error('Give this Timeline a sequence name before running a batch.');
+        this._dismissBatchNotice();
+        await this.saved.flush?.({ifDirty: true});
+        const graph = await this.captureBatchGraph();
+        const steps = Array.from({length: count}, (_, i) => ({
+          kind: 'next',
+          label: `Run ${i + 1}`,
+          defer_full_video: i < count - 1,
+        }));
+        const batch = await createBatch(this._batchFetch(), {
+          sequence: seq,
+          project_id: this.projectId || '',
+          title: this.title(),
+          mode: 'unrendered',
+          steps,
+          ...graph,
+        });
+        this.serverBatch = batch;
+        this._refreshBatchUi();
+        return batch;
+      }
       const definitions=await (await api.fetchApi('/object_info')).json();
       const post = () => this.postRun(definitions, box, bridge, one, receipt, layer, {
         patch,
@@ -2777,6 +3180,7 @@ export class TimelineHost {
         }});
       await this.feed.start();
     } catch (error) {
+      this._applyBatchConflict(error);
       this.requested = null;
       this.requestedBridge = null;
       this.feed = null;
@@ -2784,8 +3188,85 @@ export class TimelineHost {
     } finally { this.submitting = false; this.showProgress(); }
   }
 
+  // Runs an explicit ordered batch on the server (or fast direct /prompt for a single step).
+  async queueSteps(steps) {
+    if (this.editor?.promptDraftsReady?.() === false) throw new Error('Finish or discard the unsaved prompt fields before generating.');
+    if (this.feeding()) throw new Error('A batch is already queued, running, or paused. Resume or cancel it first.');
+    if (!Array.isArray(steps) || !steps.length) return;
+    if (this.project) throw new Error('Managed jobs use queue() directly.');
+    this.submitting = true;
+    this.requested = null;
+    this.requestedBridge = null;
+    this.feedMessage = null;
+    this.lastEndedPromptId = null;
+    try {
+      if (steps.length >= 2) {
+        const seq = this.sequenceName();
+        if (!seq) throw new Error('Give this Timeline a sequence name before running a batch.');
+        this._dismissBatchNotice();
+        await this.saved.flush?.({ifDirty: true});
+        const graph = await this.captureBatchGraph();
+        const batch = await createBatch(this._batchFetch(), {
+          sequence: seq,
+          project_id: this.projectId || '',
+          title: this.title(),
+          mode: 'steps',
+          steps,
+          ...graph,
+        });
+        this.serverBatch = batch;
+        this._refreshBatchUi();
+        return batch;
+      }
+      const definitions = await (await api.fetchApi('/object_info')).json();
+      const postStep = async (stepIndex) => {
+        const step = steps[stepIndex];
+        if (!step) throw Object.assign(new Error(`Batch step ${stepIndex + 1} is missing.`), {status: 400});
+        const prepared = prepareBatchStep({
+          state: this.editor.state,
+          step,
+          context: this.editor.host.context?.() ?? 39,
+          undoStep: () => this.editor.host.undoStep?.(),
+          commit: () => this.editor.commit(),
+        });
+        this.requested = prepared.displayBox ?? prepared.boxNum ?? null;
+        this.requestedBridge = prepared.bridgeId ?? null;
+        this.showProgress();
+        try {
+          if (prepared.changed) await this.saved.flush({ifDirty: true});
+          return await this.postRun(
+            definitions,
+            prepared.boxNum,
+            prepared.bridgeId,
+            prepared.label,
+            null,
+            prepared.layerId,
+            {
+              unfreezeEnding: step.kind === 'box' && Boolean(step.unfreeze_ending),
+              deferFullVideo: stepIndex < steps.length - 1,
+            },
+          );
+        } catch (error) {
+          prepared.restore();
+          if (prepared.changed) await this.saved.flush({ifDirty: true}).catch(() => {});
+          throw error;
+        }
+      };
+      await postStep(0);
+    } catch (error) {
+      this._applyBatchConflict(error);
+      this.requested = null;
+      this.requestedBridge = null;
+      this.feed = null;
+      throw error;
+    } finally {
+      this.submitting = false;
+      this.showProgress();
+    }
+  }
+
   // Posts one run of the Timeline's video outputs to ComfyUI and returns its prompt id.
-  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, seedOverride = null, deferFullVideo = false } = {}) {
+  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, seedOverride = null, deferFullVideo = false, unfreezeEnding = false } = {}) {
     if(receipt?.editor) await this.saved.flush();
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
@@ -2794,7 +3275,7 @@ export class TimelineHost {
     }
     const outputs=videoOutputs(snapshot,id,definitions),prompt=isolateVideoPrompt(snapshot,id,outputs);
     const target=prompt.output[id];
-    const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,seedOverride,deferFullVideo});
+    const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,seedOverride,deferFullVideo,unfreezeEnding});
     if(Object.keys(request).length) {
       if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline boxes must be editable here to render ${one}.`);
       target.inputs.timeline=stringifyJSON({...parseJSON(target.inputs.timeline),...request});
@@ -2802,17 +3283,16 @@ export class TimelineHost {
     const promptId=crypto.randomUUID();
     const queued=await this.stillRequest('/prompt',{prompt_id:promptId,prompt:prompt.output,
       partial_execution_targets:outputs,extra_data:{extra_pnginfo:{workflow:prompt.workflow}}});
-    if(queued.error) throw new Error(queued.error.message??String(queued.error));
-    return queued.prompt_id??promptId;
+    if(queued.error) throw Object.assign(new Error(queued.error.message??String(queued.error)), {status: 400});
+    const assignedId = queued.prompt_id ?? promptId;
+    this.lastEndedPromptId = null;
+    this.directPromptIds.add(assignedId);
+    return assignedId;
   }
 
   // Where ComfyUI has a run: still in its queue, or finished in its history.
   async runState(id) {
-    const queue = await (await api.fetchApi('/queue')).json();
-    if ([...(queue.queue_running ?? []), ...(queue.queue_pending ?? [])].some(row => row[1] === id)) return 'queued';
-    const item = (await (await api.fetchApi(`/history/${id}`)).json())[id];
-    if (!item) return 'gone';
-    return item.status?.status_str === 'success' ? 'success' : 'error';
+    return lookupRunState(id, (...args) => api.fetchApi(...args));
   }
 
   settingChanged(name) {
@@ -2843,7 +3323,10 @@ export class TimelineHost {
   // The Timeline's name, text and render settings, as every status and takes request sends them.
   requestBody() {
     return { name: this.project?.project?.sequence ?? widgetValue(this.node, 'name'), timeline: this.widget.value ?? '',
-      settings: Object.fromEntries(SETTINGS.map((key) => [key, widgetValue(this.node, key)])) };
+      settings: Object.fromEntries(SETTINGS.map((key) => {
+        const value = widgetValue(this.node, key);
+        return [key, key === 'pin_target_audio' && value == null && !isLinked(this.node, key) ? false : value];
+      })) };
   }
 
   _isStatusInFlightForCurrent() {
@@ -3239,14 +3722,30 @@ app.registerExtension({
     const STREAM_EVENTS = new Set(['progress', 'progress_state', 'b_preview', 'b_preview_with_metadata']);
     for (const type of WATCH_EVENTS) {
       api.addEventListener(type, (event) => {
+        const priorPromptId = watch.promptId;
         try { watch = watchEvent(watch, type, event.detail); }
         catch (error) { console.error(`[H3C Timeline] Watch event error (${type}):`, error); return; }
+        const eventPromptId = event.detail?.prompt_id ?? null;
+        const endedPromptId = eventPromptId ?? priorPromptId;
+        if (type === 'execution_start' && eventPromptId) {
+          const known = [...mounted].some((host) => host.ownedPromptIds().has(eventPromptId));
+          if (!known) {
+            for (const host of mounted) {
+              if (!host.removed && !host.project) host.syncServerBatch().catch(() => {});
+            }
+          }
+        }
         const stream = STREAM_EVENTS.has(type);
         for (const host of mounted) {
           try {
             if (RUN_ENDS.has(type)) {
+              if (endedPromptId && (host.directPromptIds?.has?.(endedPromptId) || host.sequencePromptIds?.has?.(endedPromptId))) {
+                host.directPromptIds?.delete?.(endedPromptId);
+                host.sequencePromptIds?.delete?.(endedPromptId);
+                host.lastEndedPromptId = endedPromptId;
+              }
               host.requested = host.requestedBridge = null;
-              host.recoverImageResult(event.detail?.prompt_id);
+              host.recoverImageResult(endedPromptId);
               host.schedule(0);
             }
             if (stream) host.scheduleProgress();
@@ -3257,6 +3756,35 @@ app.registerExtension({
         }
       });
     }
+    api.addEventListener('h3c-batch-updated', (event) => {
+      const normalized = normalizeBatchEvent(event?.detail);
+      if (!normalized?.sequence) return;
+      for (const host of mounted) {
+        try {
+          if (host.removed || host.project) continue;
+          if (host.sequenceName() !== normalized.sequence) continue;
+          const prev = host.serverBatch;
+          const wasBlocking = isBatchBlocking(prev);
+          const isTerminal = ['succeeded', 'failed', 'cancelled'].includes(normalized.state);
+          if (isBatchBlocking(prev) && prev.id !== normalized.id && !isBatchBlocking(normalized)) continue;
+          if (isBatchBlocking(normalized) || isBatchNotice(normalized)) {
+            host.serverBatch = normalized;
+          } else if (!prev || prev.id === normalized.id) {
+            if (prev?.current_prompt_id) {
+              host.sequencePromptIds?.delete?.(prev.current_prompt_id);
+              host.directPromptIds?.delete?.(prev.current_prompt_id);
+            }
+            host.serverBatch = null;
+          }
+          if (normalized.step_completed || (wasBlocking && isTerminal)) {
+            host.schedule(0, {force: true});
+          }
+          host._refreshBatchUi();
+        } catch (error) {
+          host.handleComfyError?.('event:h3c-batch-updated', error);
+        }
+      }
+    });
     api.addEventListener('execution_success', () => {
       const now = performance.now();
       for (const host of mounted) {

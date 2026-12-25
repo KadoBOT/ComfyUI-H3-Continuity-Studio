@@ -10,6 +10,7 @@ from tests.continuity_support import enable_comfy_cpu
 enable_comfy_cpu()
 
 from h3_continuity import (  # noqa: E402
+    camera_catalog,
     field_assist,
     llm,
     prompt_fields,
@@ -111,36 +112,9 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
                 "Watercolor",
                 "Vintage film (stylized FX)",
             ),
-            "composition": ("Wide shot", "Medium shot", "Close-up", "Extreme close-up"),
-            "shot_size": ("Wide", "Medium", "Close-up", "Extreme close-up"),
-            "camera_movement": (
-                "Zoom In",
-                "Zoom Out",
-                "Push In",
-                "Pull Out",
-                "Pan Left",
-                "Pan Right",
-                "Truck Left",
-                "Truck Right",
-                "Tilt Up",
-                "Tilt Down",
-                "Pedestal Up",
-                "Pedestal Down",
-                "Arc Shot",
-                "Tracking Shot",
-                "Static Shot",
-                "Shake Slightly",
-                "Shake Strongly",
-                "POV",
-                "Roll Clockwise",
-                "Roll Counterclockwise",
-                "Orbit",
-                "Swoop",
-                "Whip-pan",
-                "Dive",
-                "Barrel roll",
-                "Handheld",
-            ),
+            "composition": camera_catalog.framing_composition_suggestions(),
+            "shot_size": camera_catalog.framing_shot_size_suggestions(),
+            "camera_movement": camera_catalog.camera_movement_suggestions(),
             "camera_speed": ("Slow", "Normal", "Fast"),
             "camera_amplitude": ("Small", "Normal", "Large"),
             "effect": ("Sparks", "Smoke", "Dust", "Debris", "Water", "Energy", "Explosion", "Lightning"),
@@ -163,6 +137,8 @@ class FieldAssistCatalogAndPromptsTest(unittest.TestCase):
         for key, expected_tuple in expected_suggestions.items():
             self.assertIsInstance(actual_suggestions[key], tuple, key)
             self.assertEqual(actual_suggestions[key], expected_tuple, key)
+        for key in ("composition", "shot_size", "camera_movement"):
+            self.assertEqual(field_assist.FIELD_INSTRUCTIONS[key]["scale"], "token", key)
 
     def test_build_prompts_generate_enhance_and_context(self):
         ctx = {
@@ -1047,6 +1023,89 @@ class BlockAssistRouteTest(unittest.TestCase):
             resp_err = self._run(routes.prompt_block_assist(_FakeRequest(_base_block_payload())))
         self.assertEqual(resp_err.status, 500)
         self.assertNotIn("sk-secret-999", resp_err.text)
+
+    def test_camera_isolation_guidance_for_non_camera_fields_and_blocks(self):
+        # Single-field assist: non-camera fields get explicit camera-isolation rule
+        for fk, fp in (
+            ("lighting", "shots[0].lighting.lighting"),
+            ("displacement", "shots[0].action_chain.displacement"),
+            ("style", "style"),
+            ("subject_description", "subject_definitions[0].description"),
+            ("retention_details", "retention_analysis[0].detail"),
+            ("subject_state_summary", "shots[0].subject_state.summary"),
+            ("continuity", "shots[0].continuity.continuity"),
+            ("overall_soundscape", "overall_soundscape"),
+        ):
+            with self.subTest(field_key=fk):
+                sys_p, _ = field_assist.build_prompts(
+                    fk,
+                    "generate",
+                    shot_number=1 if fp.startswith("shots[") else None,
+                    context={"prompt": "[Shot 1] Elena waits."},
+                    field_path=fp,
+                )
+                self.assertIn("Camera-isolation rule", sys_p)
+                self.assertIn("bokeh", sys_p)
+                self.assertIn("shots[].composition", sys_p)
+                self.assertIn("shots[].camera_chain", sys_p)
+
+        # summary gets strengthened camera-free summary rule naming lenses/focus/bokeh/depth-of-field
+        sys_sum, _ = field_assist.build_prompts("summary", "generate", context={"prompt": "[Shot 1] Elena waits."})
+        self.assertIn("camera-free", sys_sum.lower())
+        self.assertIn("bokeh", sys_sum.lower())
+
+        # Camera fields and spoken dialogue must NOT receive the non-camera isolation rule
+        for fk in (
+            "shot_size",
+            "composition",
+            "camera_position",
+            "camera_movement",
+            "camera_direction",
+            "camera_secondary_movement",
+            "camera_secondary_direction",
+            "focus",
+            "depth_of_field",
+            "dialogue_words",
+        ):
+            with self.subTest(camera_or_dialogue_key=fk):
+                sys_p, _ = field_assist.build_prompts(
+                    fk,
+                    "generate",
+                    shot_number=1,
+                    context={"prompt": "[Shot 1] Elena waits."},
+                )
+                self.assertNotIn("Camera-isolation rule", sys_p)
+
+        # Block assist: non-camera blocks get Camera-isolation rule; detail_camera block does NOT
+        non_cam_blocks = (
+            ("detail_action", "shot", 1, [{"id": "a1", "field_key": "primary_action", "field_path": "shots[0].action_chain.primary_action", "current_value": ""}]),
+            ("detail_lighting", "shot", 1, [{"id": "l1", "field_key": "lighting", "field_path": "shots[0].lighting.lighting", "current_value": ""}]),
+            ("detail_acting", "shot", 1, [{"id": "g1", "field_key": "gaze", "field_path": "shots[0].subject_state.gaze", "current_value": ""}]),
+            ("detail_continuity", "shot", 1, [{"id": "c1", "field_key": "continuity", "field_path": "shots[0].continuity.continuity", "current_value": ""}]),
+            ("subject_definitions", "tab", None, [{"id": "s1", "field_key": "subject_description", "item_label": "<Subject 1>", "current_value": "Elena"}]),
+            ("overall_soundscape", "tab", None, [{"id": "o1", "field_key": "overall_soundscape", "current_value": ""}]),
+        )
+        for bkey, scope, snum, flds in non_cam_blocks:
+            with self.subTest(block_key=bkey):
+                sys_b, _, _, _ = field_assist.build_block_prompts(
+                    bkey, scope, "generate", flds, shot_number=snum, context={"prompt": "[Shot 1] Elena waits."}
+                )
+                self.assertIn("Camera-isolation rule", sys_b)
+                self.assertIn("shots[].composition", sys_b)
+                self.assertIn("shots[].camera_chain", sys_b)
+
+        sys_cam_b, _, _, _ = field_assist.build_block_prompts(
+            "detail_camera",
+            "shot",
+            "generate",
+            [
+                {"id": "cm1", "field_key": "camera_movement", "field_path": "shots[0].camera_chain.movement", "current_value": ""},
+                {"id": "cm2", "field_key": "focus", "field_path": "shots[0].camera_chain.focus", "current_value": ""},
+            ],
+            shot_number=1,
+            context={"prompt": "[Shot 1] Elena waits."},
+        )
+        self.assertNotIn("Camera-isolation rule", sys_cam_b)
 
 
 if __name__ == "__main__":

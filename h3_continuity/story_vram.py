@@ -3,6 +3,8 @@ ComfyUI's models out of VRAM and keeps later prompts waiting, and the server unl
 ends."""
 
 import asyncio
+import contextlib
+import contextvars
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -61,7 +63,18 @@ _ACTIVE_AI_CALLS: int = 0
 _AI_IDLE = threading.Event()
 _AI_IDLE.set()
 _RELEASE_DONE: threading.Event | None = None
+_suppress_prompt_hook = contextvars.ContextVar("h3c_suppress_release_hook", default=False)
 RELEASES: dict[str, ReleaseRequest] = {}
+
+
+@contextlib.contextmanager
+def suppress_prompt_hook():
+    """Suppress `on_prompt_handler` during validation-only `trigger_on_prompt` calls."""
+    token = _suppress_prompt_hook.set(True)
+    try:
+        yield
+    finally:
+        _suppress_prompt_hook.reset(token)
 
 
 def mark_resident(base_url: str, model: str, key: str | None = None) -> ResidentLLM:
@@ -562,6 +575,8 @@ def enqueue_release_gate_if_needed(
 def on_prompt_handler(json_data: dict) -> dict:
     """ComfyUI PromptServer on_prompt hook scheduling H3C_ReleaseLocalAI ahead of GPU prompts."""
     if not isinstance(json_data, dict):
+        return json_data
+    if _suppress_prompt_hook.get():
         return json_data
     if get_resident() is None and not has_active_local_ai():
         return json_data

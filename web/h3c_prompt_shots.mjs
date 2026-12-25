@@ -1,8 +1,9 @@
 import {promptSections,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {withoutDialogue,readPromptFields,writePromptField} from './h3c_prompt_fields.mjs?v=9d7b95a367db';
-import {FPS,isFresh,visibleFrames} from './h3c_timeline_model.mjs?v=1d09bac72502';
-import {layerView} from './h3c_layers.mjs?v=1d09bac72502';
-import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=1d09bac72502';
+import {withoutDialogue,readPromptFields,writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
+import {FPS,isFresh,visibleFrames} from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import {layerView} from './h3c_layers.mjs?v=d95892ef8ca1';
+import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=d95892ef8ca1';
+import {compilePromptSpec,createEmptyPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 export const promptClock=ms=>{
   ms=Math.round(ms);return `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;
@@ -29,6 +30,27 @@ export function shotSpans(source) {
 export function shotTiming(state,index,context,videoId=null) {
   const view=videoId?layerView(state,index,videoId):state,box=view.boxes[index];
   const carry=isFresh(view,index)?0:context,duration=visibleFrames(view,index)/FPS;
+  if(box?.prompt_spec&&typeof box.prompt_spec==='object') {
+    const spec=normalizePromptSpec(box.prompt_spec);
+    const carryMs=Math.round(carry*1000/FPS);
+    const spans=shotSpans(box.prompt??'');
+    return {duration,carry,shots:spec.shots.map((shot,i)=>{
+      const localMs=i?(shot.start_ms??0):0;
+      const nativeMs=i?localMs+carryMs:0;
+      const seconds=i?Math.round(localMs)/1000:0;
+      const span=spans[i]??{start:0,end:0,bodyStart:0,body:'',before:''};
+      return {
+        ...span,
+        number:shot.number??(i+1),
+        start_ms:localMs,
+        nativeMs,
+        seconds,
+        cut:shot.transition==='cut'?true:shot.transition==='continue'?false:null,
+        editable:i>0,
+        problem:'',
+      };
+    })};
+  }
   return {duration,carry,shots:shotSpans(box.prompt).map((span,i)=>{
     const nativeMs=i?milliseconds(span.body):0;
     const seconds=i&&nativeMs!==null?Math.round((nativeMs/1000-carry/FPS)*1000)/1000:0;
@@ -39,14 +61,83 @@ export function shotTiming(state,index,context,videoId=null) {
   })};
 }
 
+function editStructuredPromptShot(trial,index,target,change,context,videoId,timing,beforeGuides) {
+  const spec=normalizePromptSpec(target.prompt_spec);
+  const shots=spec.shots;
+  const at=shots.findIndex(s=>s.number===change.shot);
+  const carryMs=Math.round(timing.carry*1000/FPS);
+  if(change.kind==='set-start'||change.kind==='append') {
+    const seconds=change.seconds;
+    if(typeof seconds!=='number'||!Number.isFinite(seconds)||seconds<0||seconds>=timing.duration) {
+      throw new Error(`Enter seconds inside this clip (before ${timing.duration} s).`);
+    }
+    if(change.kind==='set-start'&&at<=0)throw new Error('Shot 1 has no timestamp; replay stages stay in Existing text.');
+    const localMs=Math.round(seconds*1000);
+    const nativeMs=localMs+carryMs,frame=Math.round(nativeMs*FPS/1000);
+    const prevIdx=change.kind==='append'?shots.length-1:at-1;
+    const nextIdx=change.kind==='append'?-1:at+1;
+    const prevMs=prevIdx>=0?(prevIdx===0?0:(shots[prevIdx].start_ms??0)+carryMs):null;
+    const nextMs=nextIdx>=0&&nextIdx<shots.length?(shots[nextIdx].start_ms??0)+carryMs:null;
+    if((prevMs!==null&&(nativeMs<=prevMs||frame<=Math.round(prevMs*FPS/1000)))
+      ||(prevMs===null&&seconds!==0)
+      ||(nextMs!==null&&(nativeMs>=nextMs||frame>=Math.round(nextMs*FPS/1000)))) {
+      throw new Error('Shot starts must increase and stay between their neighbours, on distinct video frames.');
+    }
+    if(change.kind==='set-start') {
+      shots[at].start_ms=localMs;
+    } else {
+      const fresh=createEmptyPromptSpec({advanced:spec.advanced}).shots[0];
+      fresh.number=shots.length+1;
+      fresh.start_ms=shots.length?localMs:0;
+      fresh.transition=shots.length?(change.cut===false?'continue':'cut'):'';
+      if(typeof change.text==='string'&&change.text.trim())fresh.action_chain.primary_action=change.text.trim();
+      shots.push(fresh);
+    }
+  } else if(change.kind==='set-cut') {
+    if(at<=0)throw new Error('Choose a shot after Shot 1.');
+    shots[at].transition=change.cut?'cut':'continue';
+  } else if(change.kind==='remove') {
+    if(at<0)throw new Error('Choose an existing shot.');
+    if(shots.length<=1)throw new Error('A structured prompt needs at least one shot.');
+    const mapping=new Map(shots.filter((_,i)=>i!==at).map((s,i)=>[s.number,i+1]));
+    spec.shots=shots.filter((_,i)=>i!==at).map((s,i)=>({
+      ...s,
+      number:i+1,
+      start_ms:i===0?0:s.start_ms,
+      transition:i===0?'':s.transition,
+    }));
+    spec.retention_analysis=(spec.retention_analysis??[]).map(r=>({
+      ...r,
+      shots:(r.shots??[]).filter(n=>mapping.has(n)).map(n=>mapping.get(n)),
+    }));
+    target.previews=(target.previews??[]).filter(p=>!(p.target?.kind==='shot'&&p.target.shot===change.shot||p.shot===change.shot)).map(p=>{
+      if(p.target?.kind==='shot'&&mapping.has(p.target.shot))p.target=mapping.get(p.target.shot)===1?{kind:'first'}:{kind:'shot',shot:mapping.get(p.target.shot)};
+      if(mapping.has(p.shot))p.shot=mapping.get(p.shot);
+      return p;
+    });
+  } else throw new Error('Unknown shot edit.');
+  target.prompt_spec=normalizePromptSpec(spec);
+  target.prompt=compilePromptSpec(target.prompt_spec);
+  const afterView=videoId?layerView(trial,index,videoId):trial;
+  if(JSON.stringify(beforeGuides)!==JSON.stringify(acceptedGuideFrames(afterView,index,context))) {
+    throw new Error('An accepted guide would move or be removed. Remove or reassign that guide first.');
+  }
+  const targets=frameTargets(afterView,index,context);
+  for(const p of target.previews??[])if(p.target){const current=targets.find(t=>t.target.kind===p.target.kind&&t.target.shot===p.target.shot);if(current)p.frame=current.frame;}
+  return trial;
+}
+
 export function editPromptShot(state,index,change,context,videoId=null) {
   const trial=structuredClone(state),view=videoId?layerView(trial,index,videoId):trial;
   const box=view.boxes[index],target=videoId?trial.boxes[index].layers?.find(v=>v.id===videoId):trial.boxes[index];
   if(!target)throw new Error('The selected video no longer exists.');
   const timing=shotTiming(trial,index,context,videoId),shots=timing.shots,source=box.prompt;
+  const beforeGuides=acceptedGuideFrames(view,index,context);
+  if(target.prompt_spec&&typeof target.prompt_spec==='object') {
+    return editStructuredPromptShot(trial,index,target,change,context,videoId,timing,beforeGuides);
+  }
   if(new Set(shots.map(s=>s.number)).size!==shots.length)throw new Error('Resolve duplicate shot numbers in Existing text first.');
   const at=shots.findIndex(s=>s.number===change.shot),shot=shots[at];
-  const beforeGuides=acceptedGuideFrames(view,index,context);
   let next=source;
   if(change.kind==='set-start'||change.kind==='append') {
     const seconds=change.seconds;

@@ -1,10 +1,10 @@
 // The Studio's scene map: the clip panel's Scene map section and the map page in the centre. Edits go through
 // h3c_scene_maps.mjs, so a clip that continues another keeps sharing its map; the timeline editor commits them.
-import * as maps from './h3c_scene_maps.mjs?v=be453683cbc2';
-import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=2cf054593719';
+import * as maps from './h3c_scene_maps.mjs?v=53fe3e600f59';
+import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=8080cf27b0a6';
 import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
-import {SwitchSection} from './h3c_switch_section.mjs?v=c253500f4908';
+import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 
 const MARKER_LOOK = ['label', 'icon', 'color', 'size', 'legend', 'text'];
 const CAMERA_LOOK = ['fov', 'height', 'label', 'color'];
@@ -12,12 +12,17 @@ const PLACE = ['x', 'y', 'tx', 'ty'];
 const PREVIEW_URL = '/h3c/scene-map/preview';
 const STYLE_ID = 'h3csm-panel-style';
 const STYLE = `
-.h3csm-preview{width:100%;aspect-ratio:16/9;display:block;background:#141416;border-radius:4px}
+.h3csm-preview{width:100%;aspect-ratio:16/9;display:block;background:#14161b;border:1px solid #2c313c;border-radius:5px}
 .h3csm-prompt pre{margin:4px 0 0;white-space:pre-wrap;font:11px/1.4 ui-monospace,monospace;color:#c6cbd4}
 .h3csm-page{height:100%;min-height:560px;gap:8px}
 .h3csm-page-head{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.h3csm-page-head button.on{background:#3d5a80;border-color:#6d9bd1}
+.h3csm-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:#14171d;border:1px solid #2e3440;width:fit-content}
+.h3csm-tabs .h3csm-tab,.h3cx-studio .h3csm-tabs .h3csm-tab{min-height:26px;padding:3px 10px!important;border:1px solid transparent!important;border-radius:5px;background:transparent;color:#aab1bd;font-size:12px;font-weight:500;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
+.h3csm-tabs .h3csm-tab:not(.on):not([aria-selected="true"]):hover:not(:disabled),.h3cx-studio .h3csm-tabs .h3csm-tab:not(.on):not([aria-selected="true"]):hover:not(:disabled){color:#e8ecf2;background:#ffffff0d;border-color:transparent!important;filter:none}
+.h3csm-tabs .h3csm-tab.on,.h3csm-tabs .h3csm-tab[aria-selected="true"],.h3cx-studio .h3csm-tabs .h3csm-tab.on,.h3cx-studio .h3csm-tabs .h3csm-tab[aria-selected="true"]{background:#2a3a55;border-color:#5b84c9!important;color:#e3edff}
+.h3csm-tabs .h3csm-tab:focus-visible{outline:2px solid #8fbcff;outline-offset:-2px}
 .h3csm-holder{flex:1;min-height:0;display:flex;flex-direction:column}
+@media(pointer:coarse){.h3csm-tabs .h3csm-tab,.h3cx-studio .h3csm-tabs .h3csm-tab{min-height:36px}}
 `;
 
 const pick = (value, keys) => Object.fromEntries(keys.map(key => [key, value[key]]));
@@ -115,7 +120,7 @@ export class SceneMapSection {
     }});
     this.root = this.block.root;
     this.canvas = el('canvas', {className: 'h3csm-preview', width: 320, height: 180});
-    this.editButton = el('button', {type: 'button', textContent: 'Edit map', title: 'Open the map in the centre'});
+    this.editButton = el('button', {type: 'button', className: 'h3ct-button', textContent: 'Edit map', title: 'Open the map in the centre'});
     // A focused control keeps its SwitchSection on, so the button lets go before the next clip's switch is drawn.
     this.editButton.addEventListener('click', () => { this.editButton.blur(); editor.host.openSceneMap?.(); });
     this.sendInput = el('input', {type: 'checkbox'});
@@ -232,13 +237,17 @@ export class SceneMapPage {
     this.root.classList.add('h3csm-page');
     this.phase = 'opening';
     this.tabs = Object.fromEntries([['opening', 'Opening'], ['end', 'End']].map(([phase, text]) => {
-      const tab = el('button', {type: 'button', textContent: text, title: `Where everything is at the clip’s ${text.toLowerCase()}`});
+      const tab = el('button', {type: 'button', className: 'h3ct-button h3csm-tab', textContent: text, title: `Where everything is at the clip’s ${text.toLowerCase()}`});
+      tab.setAttribute('role', 'tab');
       tab.addEventListener('click', () => { this.phase = phase; this.refresh(this.timeline); });
       return [phase, tab];
     }));
     this.message = el('p', {className: 'h3cx-note'});
     this.absentRow = el('div', {className: 'h3csm-page-head'});
-    this.head = el('div', {className: 'h3csm-page-head'}, ...Object.values(this.tabs));
+    const tabTrack = el('div', {className: 'h3csm-tabs'}, ...Object.values(this.tabs));
+    tabTrack.setAttribute('role', 'tablist');
+    tabTrack.setAttribute('aria-label', 'Scene map phase');
+    this.head = el('div', {className: 'h3csm-page-head'}, tabTrack);
     this.holder = el('div', {className: 'h3csm-holder'});
     this.root.append(this.head, this.absentRow, this.message, this.holder);
   }
@@ -254,7 +263,11 @@ export class SceneMapPage {
       return;
     }
     if (this.shown?.split(':')[0] !== box.id) this.phase = 'opening';
-    for (const [phase, tab] of Object.entries(this.tabs)) tab.classList.toggle('on', phase === this.phase);
+    for (const [phase, tab] of Object.entries(this.tabs)) {
+      const active = phase === this.phase;
+      tab.classList.toggle('on', active);
+      tab.setAttribute('aria-selected', String(active));
+    }
     const other = this.phase === 'opening' ? 'end' : 'opening';
     const notice = this.phase === 'opening' && resolved.source !== null ? `Shared with clip ${resolved.source + 1}’s end` : '';
     const layout = resolved[this.phase], ghost = resolved[other], image = pictureName(resolved.picture);
@@ -281,7 +294,7 @@ export class SceneMapPage {
     const items = absent.map(id => previous?.markers.find(marker => marker.id === id)).filter(Boolean);
     this.absentRow.replaceChildren(...(items.length ? [el('span', {className: 'h3csm-hint', textContent: 'Not in this clip:'}),
       ...items.map(marker => {
-        const back = el('button', {type: 'button', textContent: `${marker.label || marker.id} · Bring back`, disabled: locked});
+        const back = el('button', {type: 'button', className: 'h3ct-button', textContent: `${marker.label || marker.id} · Bring back`, disabled: locked});
         back.addEventListener('click', () => this.edit(() => maps.setAbsent(state, index, marker.id, false)));
         return back;
       })] : []));
@@ -305,7 +318,7 @@ export class SceneMapPage {
     const timeline = this.timeline, state = timeline.state, index = timeline.selected;
     const resolved = maps.resolve(state, index);
     if (resolved.owners[marker.id] !== index) {
-      const absent = el('button', {type: 'button', textContent: 'Not in this clip',
+      const absent = el('button', {type: 'button', className: 'h3ct-button', textContent: 'Not in this clip',
         title: 'Leave this marker out of this clip and the clips that continue it'});
       absent.addEventListener('click', () => this.edit(() => maps.setAbsent(state, index, marker.id, true)));
       panel.append(absent);

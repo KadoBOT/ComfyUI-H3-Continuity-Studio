@@ -436,6 +436,54 @@ class NativeProjectsTest(unittest.TestCase):
         self.assertEqual(summary['boxes'], 1)
         self.assertNotIn('active_takes', summary)
 
+    def test_save_surfaces_prompt_warnings_for_structured_box_and_layer_and_omits_when_clean(self):
+        from h3_continuity import prompt_spec
+
+        before = self.registered()
+        document = json.loads(before['document_json'])
+        # Clean structured box using shared_prompt subject + bible.style.look screen-FX allowance
+        document['timeline']['prompt'] = '<Subject 1> is Nadia in a dark coat.'
+        document['timeline']['bible'] = {'entities': [], 'style': {'look': '35mm film aesthetic'}}
+        clean_spec = prompt_spec.create_empty_prompt_spec(advanced=True)
+        clean_spec['style'] = '35mm film natural lighting'
+        clean_spec['shots'][0]['action_chain']['primary_action'] = '<Subject 1> opens the iron gate'
+        document['timeline']['boxes'][0]['prompt_spec'] = clean_spec
+
+        clean_saved = projects.save(self.target, before['revision'], document)
+        self.assertNotIn('prompt_warnings', clean_saved)
+
+        # Introduce non_camera_field_camera_leak on box and summary_camera_leak on layer
+        leaky_doc = json.loads(clean_saved['document_json'])
+        leaky_doc['timeline']['requires'] = list(set(leaky_doc['timeline'].get('requires') or []) | {'video-layers-1'})
+        leaky_doc['timeline']['boxes'][0]['prompt_spec']['shots'][0]['lighting']['atmosphere'] = 'Rain turns streetlights into heavy bokeh'
+        layer_spec = prompt_spec.create_empty_prompt_spec(advanced=False)
+        layer_spec['summary'] = 'A low-angle dolly zoom follows <Subject 1>.'
+        layer_spec['shots'][0]['action_chain']['primary_action'] = '<Subject 1> crosses the courtyard'
+        leaky_doc['timeline']['boxes'][0]['layers'] = [{
+            'id': 'lyr1',
+            'prompt': '',
+            'prompt_spec': layer_spec,
+        }]
+        leaky_doc['timeline']['boxes'][0]['switch'] = {
+            'cuts': [{'at': 11, 'to': 'lyr1'}],
+            'fade': 0,
+            'sound': 'screen',
+        }
+
+        leaky_saved = projects.save(self.target, clean_saved['revision'], leaky_doc)
+        self.assertIn('prompt_warnings', leaky_saved)
+        warnings = leaky_saved['prompt_warnings']
+        box_warn = next((w for w in warnings if w.get('box_id') == 'a' and 'layer_id' not in w and w['code'] == 'non_camera_field_camera_leak'), None)
+        layer_warn = next((w for w in warnings if w.get('box_id') == 'a' and w.get('layer_id') == 'lyr1' and w['code'] == 'summary_camera_leak'), None)
+        self.assertIsNotNone(box_warn, warnings)
+        self.assertEqual(set(box_warn.keys()), {'box_id', 'code', 'severity', 'shot', 'path', 'message'})
+        self.assertEqual(box_warn['shot'], 1)
+        self.assertEqual(box_warn['path'], 'shots[0].lighting.atmosphere')
+        self.assertIsNotNone(layer_warn, warnings)
+        self.assertEqual(set(layer_warn.keys()), {'box_id', 'layer_id', 'code', 'severity', 'shot', 'path', 'message'})
+        self.assertIsNone(layer_warn['shot'])
+        self.assertEqual(layer_warn['path'], 'summary')
+
 
 if __name__ == '__main__':
     unittest.main()

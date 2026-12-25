@@ -135,10 +135,11 @@ test('a locked recording turns Insert off and Replace adds a replacement', () =>
   const panel = new BridgePanel(editor(value, {ok: true, boxes: done, bridges: []}));
   panel.render();
   assert.equal(panel.field.hidden, false);
+  assert.equal(panel.editButton.disabled, false);
+  assert.equal(panel.flf2vaButton.disabled, true);
   assert.equal(panel.insertButton.disabled, true);
   assert.match(panel.insertButton.title, /^A locked recording keeps its place/);
   assert.equal(panel.replaceButton.disabled, false);
-  assert.equal(panel.hint.hidden, true);
   panel.replaceButton.click();
   assert.deepEqual(value.bridges.map(({before, mode, left, right}) => ({before, mode, left, right})),
     [{before: 'b', mode: 'replace', left: 14, right: 15}]);
@@ -146,26 +147,30 @@ test('a locked recording turns Insert off and Replace adds a replacement', () =>
 
 const OFF = 'replacement bridges are switched off';
 
-test('while replacement is unavailable a locked recording keeps the cut', () => {
+test('while legacy replacement is unavailable a locked recording offers In-Place Replace (0s)', () => {
   const value = state({audio_clips: [clip({locked: true, in_full_video: true})]});
   const panel = new BridgePanel(editor(value, {ok: true, boxes: done, bridges: [], replacement_unavailable: OFF}));
   panel.render();
   assert.equal(panel.replaceButton.hidden, true);
+  assert.equal(panel.editButton.disabled, false);
+  assert.equal(panel.flf2vaButton.disabled, true);
   assert.equal(panel.insertButton.disabled, true);
-  assert.match(panel.insertButton.title, /^A locked recording keeps its place, so this join stays a cut/);
+  assert.match(panel.insertButton.title, /^A locked recording keeps its place/);
   assert.equal(panel.hint.hidden, false);
-  assert.equal(panel.hint.textContent, `${panel.insertButton.title}.`);
+  assert.match(panel.hint.textContent, /In-Place Replace \(0s\)/);
 });
 
-test('while replacement is unavailable an unlocked cut offers only insertion', () => {
+test('while legacy replacement is unavailable an unlocked cut offers all three Join Bridge modes', () => {
   const panel = new BridgePanel(editor(state(), {ok: true, boxes: done, bridges: [], replacement_unavailable: OFF}));
   panel.render();
   assert.equal(panel.replaceButton.hidden, true);
+  assert.equal(panel.editButton.disabled, false);
+  assert.equal(panel.flf2vaButton.disabled, false);
   assert.equal(panel.insertButton.disabled, false);
   assert.equal(panel.hint.hidden, true);
 });
 
-test('an unavailable replacement says why and leaves only removal', () => {
+test('an unavailable legacy replacement says why, offers migration to In-Place Replace (0s), and allows removal', () => {
   const value = state({bridges: [{...swap, selected: 'n1'}]});
   const panel = new BridgePanel(editor(value, {ok: true, boxes: done, replacement_unavailable: OFF,
     bridges: [replacementItem({status: 'unavailable', note: OFF, selected: 'n1', selection: 'current'})]}));
@@ -174,7 +179,9 @@ test('an unavailable replacement says why and leaves only removal', () => {
   assert.equal(panel.renderButton.disabled, true);
   assert.equal(panel.renderButton.title, 'Replacement bridges are switched off.');
   assert.equal(panel.replaceRoot.hidden, true);
-  assert.equal(panel.modeSelect.options[1].disabled, true);
+  assert.equal(panel.migrationEl.hidden, false);
+  const legacyOpt = panel.modeSelect.options.find((opt) => opt.value === 'replace');
+  assert.equal(legacyOpt.disabled, true);
   panel.removeButton.click();
   assert.deepEqual(value.bridges, []);
 });
@@ -184,7 +191,9 @@ test('an insertion keeps its controls and says why it waits', () => {
   const panel = new BridgePanel(editor(value, {ok: true, boxes: [{id: 'a', status: 'done'}, {id: 'b', status: 'next'}], bridges: []}));
   panel.render();
   assert.equal(panel.insertButton.disabled, true);
-  assert.equal(panel.hint.textContent, 'Insert bridge: Render box 2 first.');
+  assert.equal(panel.editButton.disabled, true);
+  assert.equal(panel.flf2vaButton.disabled, true);
+  assert.equal(panel.hint.textContent, 'Render box 2 first.');
   assert.equal(panel.replaceButton.disabled, false);
 });
 

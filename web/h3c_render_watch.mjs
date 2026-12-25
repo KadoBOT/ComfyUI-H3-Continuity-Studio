@@ -19,31 +19,65 @@ const ended = (watch, change = {}) => ({ ...watch, running: false, turn: false, 
 // remaining is ComfyUI's queue_remaining, which counts the running run. ComfyUI sends it before execution_start,
 // so the running run is left out only when the text is made.
 export function idleWatch() {
-  return { running: false, turn: false, step: 0, total: 0, remaining: 0, failure: null, stopped: false, preview: null };
+  return {
+    running: false,
+    turn: false,
+    promptId: null,
+    outcomePromptId: null,
+    step: 0,
+    total: 0,
+    remaining: 0,
+    failure: null,
+    stopped: false,
+    preview: null,
+  };
 }
 
 export function watchEvent(watch, type, detail) {
   switch (type) {
     case 'execution_start':
-      return { ...watch, running: true, turn: false, step: 0, total: 0, failure: null, stopped: false, preview: null };
+      return {
+        ...watch,
+        running: true,
+        turn: false,
+        promptId: detail?.prompt_id ?? null,
+        outcomePromptId: null,
+        step: 0,
+        total: 0,
+        failure: null,
+        stopped: false,
+        preview: null,
+      };
     case 'executing':
-      if (detail == null) return ended(watch);
+      if (detail == null) return ended(watch, { promptId: null });
       if (detail === TURN) return { ...watch, running: true, turn: true, step: 0, total: 0 };
       return { ...watch, running: true, turn: false };
     case 'progress':
-      return { ...watch, running: true, step: count(detail?.value), total: count(detail?.max) };
+      return {
+        ...watch,
+        running: true,
+        promptId: detail?.prompt_id ?? watch.promptId,
+        step: count(detail?.value),
+        total: count(detail?.max),
+      };
     case 'status': {
       const remaining = detail?.exec_info?.queue_remaining;
       return Number.isFinite(remaining) ? { ...watch, remaining: Math.max(0, remaining) } : watch;
     }
     case 'execution_success':
-      return ended(watch);
+      return ended(watch, { promptId: null, outcomePromptId: null });
     case 'execution_error':
       return ended(watch, {
+        promptId: null,
+        outcomePromptId: detail?.prompt_id ?? watch.promptId,
         failure: { node: String(detail?.node_id ?? ''), type: detail?.node_type ?? '', message: detail?.exception_message ?? '' },
       });
     case 'execution_interrupted':
-      return ended(watch, { stopped: true });
+      return ended(watch, {
+        promptId: null,
+        outcomePromptId: detail?.prompt_id ?? watch.promptId,
+        stopped: true,
+      });
     case 'kj_preview_override': {
       if (typeof detail?.image !== 'string' || !detail.image || !KJ_TYPES.has(detail.mime)) return watch;
       const msPerStep = detail.avg_step_ms > 0 ? detail.avg_step_ms : null;
@@ -68,6 +102,54 @@ export function watchEvent(watch, type, detail) {
   }
 }
 
+function toPromptIdSet(promptIds) {
+  if (!promptIds) return new Set();
+  if (typeof promptIds === 'string') return promptIds ? new Set([promptIds]) : new Set();
+  const ids = new Set();
+  if (promptIds instanceof Set || Array.isArray(promptIds)) {
+    for (const id of promptIds) {
+      if (id != null && id !== '') ids.add(id);
+    }
+  }
+  return ids;
+}
+
+// Scope a global ComfyUI watch snapshot to the prompt IDs owned by one workflow/sequence.
+// Always preserves `turn` so Story LLM queue holds remain visible across tabs.
+export function watchForPrompt(watch, promptIds) {
+  const turn = Boolean(watch?.turn);
+  const ids = toPromptIdSet(promptIds);
+
+  if (watch?.running && watch.promptId != null && ids.has(watch.promptId)) {
+    return {
+      ...idleWatch(),
+      running: true,
+      turn,
+      promptId: watch.promptId,
+      outcomePromptId: null,
+      step: count(watch.step),
+      total: count(watch.total),
+      remaining: Math.min(Math.max(0, count(watch.remaining)), ids.size),
+      failure: null,
+      stopped: false,
+      preview: watch.preview ?? null,
+    };
+  }
+
+  if (watch?.outcomePromptId != null && ids.has(watch.outcomePromptId)) {
+    return {
+      ...idleWatch(),
+      turn,
+      remaining: 0,
+      failure: watch.failure ?? null,
+      stopped: Boolean(watch.stopped),
+      outcomePromptId: watch.outcomePromptId,
+    };
+  }
+
+  return { ...idleWatch(), turn };
+}
+
 const steps = (step, total) => (total > 0 ? ` · step ${step} of ${total}` : '');
 
 // feed: the Render that is posting runs a few at a time, as {held, note}. held counts the runs not in ComfyUI's queue
@@ -77,7 +159,8 @@ export function progressText(watch, box, titleOf = () => '', feed = null) {
   if (watch.turn) return 'ComfyUI’s queue is held while the Story writes';
   if (watch.running) {
     const waiting = Math.max(0, watch.remaining - 1);
-    return `Rendering${box ? ` box ${box}` : ''}${steps(watch.step, watch.total)}${waiting ? ` · ${waiting} more queued` : ''}${held}`;
+    const note = feed?.note ? ` · ${feed.note}` : '';
+    return `Rendering${box ? ` box ${box}` : ''}${steps(watch.step, watch.total)}${waiting ? ` · ${waiting} more queued` : ''}${held}${note}`;
   }
   if (watch.failure) {
     const { node, type, message } = watch.failure;

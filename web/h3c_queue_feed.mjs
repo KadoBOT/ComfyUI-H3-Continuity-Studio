@@ -8,6 +8,8 @@ export const DEFAULT_AHEAD = 3;
 // Checks the posted runs against ComfyUI's queue and history, in case an event was missed or the queue was cleared.
 const WATCHDOG_MS = 20000;
 const SETTLE_MS = 1000;
+const DEFAULT_GONE_CONFIRM_MS = 2500;
+const DEFAULT_RETRY_DELAYS = [1500, 3000];
 
 // The setting's value as a count of runs to keep queued: 0 queues everything at once, anything unusable falls back
 // to the default.
@@ -15,6 +17,23 @@ export function queueAhead(value) {
   if (value == null || value === '') return DEFAULT_AHEAD;
   const count = Math.floor(Number(value));
   return Number.isFinite(count) && count >= 0 ? count : DEFAULT_AHEAD;
+}
+
+// Checks ComfyUI's /queue first, then /history/<id> sequentially so a run transitioning out of /queue into
+// /history cannot slip between two parallel requests. Non-2xx HTTP responses throw so reconcile treats them
+// as transient lookup errors instead of falsely concluding the queue was cleared.
+export async function lookupRunState(id, fetchFn = globalThis.fetch) {
+  const queueRes = await fetchFn('/queue');
+  if (!queueRes.ok) throw new Error(`Queue lookup HTTP ${queueRes.status}`);
+  const queue = await queueRes.json();
+  const active = [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])];
+  if (active.some(row => row?.[1] === id)) return 'queued';
+  const histRes = await fetchFn(`/history/${encodeURIComponent(id)}`);
+  if (!histRes.ok) throw new Error(`History lookup HTTP ${histRes.status}`);
+  const history = await histRes.json();
+  const entry = history?.[id];
+  if (!entry) return 'gone';
+  return entry?.status?.status_str === 'error' ? 'error' : 'success';
 }
 
 const clip = (text, length = 240) => {
@@ -27,7 +46,18 @@ export class QueueFeed {
   // post(): posts one run and returns its prompt id. cancel(ids): takes those runs out of ComfyUI's queue.
   // lookup(id): 'queued', 'success', 'error' or 'gone'. listen(type, handler): adds a ComfyUI event handler and
   // returns the function that removes it. onEnd(outcome) is called once; onChange() whenever the counts change.
-  constructor({total, ahead = DEFAULT_AHEAD, post, cancel, lookup, listen, onEnd = () => {}, onChange = () => {}}) {
+  constructor({
+    total,
+    ahead = DEFAULT_AHEAD,
+    post,
+    cancel,
+    lookup,
+    listen,
+    onEnd = () => {},
+    onChange = () => {},
+    goneConfirmMs = DEFAULT_GONE_CONFIRM_MS,
+    retryDelays = DEFAULT_RETRY_DELAYS,
+  }) {
     this.total = total;
     this.ahead = Math.max(1, ahead);
     this.post = post;
@@ -35,12 +65,22 @@ export class QueueFeed {
     this.lookup = lookup;
     this.onEnd = onEnd;
     this.onChange = onChange;
+    this.goneConfirmMs = Number.isFinite(goneConfirmMs) && goneConfirmMs >= 0 ? goneConfirmMs : DEFAULT_GONE_CONFIRM_MS;
+    this.retryDelays = Array.isArray(retryDelays) ? [...retryDelays] : [...DEFAULT_RETRY_DELAYS];
     this.posted = 0;
     this.succeeded = 0;
     this.ids = new Set();
     this.ended = false;
+    this.starting = false;
     this.filling = null;
     this.settle = null;
+    this.reconciling = false;
+    this.reconcileAgain = false;
+    this.reconcilePromise = null;
+    this.goneStrikes = new Map();
+    this.goneTimer = null;
+    this.retryTimer = null;
+    this.retryWake = null;
     this.stops = ['execution_success', 'execution_error', 'execution_interrupted', 'status']
       .map(type => listen(type, event => this.event(type, event?.detail ?? event)));
     this.watchdog = setInterval(() => this.reconcile(), WATCHDOG_MS);
@@ -55,8 +95,10 @@ export class QueueFeed {
   // Posts the first runs. A run that cannot be posted ends the feed and the error goes to the caller, as it did
   // when every run was posted at once.
   async start() {
+    this.starting = true;
     try { await this.fill(); }
     catch (error) { this.close(); throw error; }
+    finally { this.starting = false; }
   }
 
   // Posts until the queue holds `ahead` runs. A call that arrives while posting makes the loop look again.
@@ -68,11 +110,48 @@ export class QueueFeed {
     return run;
   }
 
+  _waitRetry(ms) {
+    return new Promise(resolve => {
+      if (this.ended) { resolve(); return; }
+      let doneCalled = false;
+      const done = () => {
+        if (doneCalled) return;
+        doneCalled = true;
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+        if (this.retryWake === done) this.retryWake = null;
+        resolve();
+      };
+      this.retryWake = done;
+      this.retryTimer = setTimeout(done, ms);
+      this.retryTimer.unref?.();
+    });
+  }
+
+  async _postNext() {
+    const allowRetry = this.posted > 0 && !this.starting && this.retryDelays.length > 0;
+    let attempt = 0;
+    while (true) {
+      try {
+        return await this.post(this.posted);
+      } catch (error) {
+        const status = Number(error?.status);
+        const clientError = Number.isFinite(status) && status >= 400 && status < 500;
+        if (!allowRetry || clientError || this.ended || attempt >= this.retryDelays.length) throw error;
+        const delay = Math.max(0, Number(this.retryDelays[attempt]) || 0);
+        attempt += 1;
+        await this._waitRetry(delay);
+        if (this.ended) return null;
+      }
+    }
+  }
+
   async top() {
     do {
       this.again = false;
       while (!this.ended && this.ids.size < this.ahead && this.posted < this.total) {
-        const id = await this.post();
+        const id = await this._postNext();
+        if (id == null) break;
         if (this.ended) { await this.cancel([id]).catch(() => {}); break; }
         this.ids.add(id);
         this.posted += 1;
@@ -90,13 +169,16 @@ export class QueueFeed {
     if (this.ended) return;
     if (type === 'status') {
       // The queue emptied with runs of ours unaccounted for; give a late event a moment, then ask ComfyUI.
-      if (detail?.exec_info?.queue_remaining === 0 && this.ids.size && !this.settle)
+      if (detail?.exec_info?.queue_remaining === 0 && this.ids.size && !this.settle) {
         this.settle = setTimeout(() => { this.settle = null; this.reconcile(); }, SETTLE_MS);
+        this.settle.unref?.();
+      }
       return;
     }
     const id = detail?.prompt_id;
     if (!this.ids.has(id)) return;
     this.ids.delete(id);
+    this.goneStrikes.delete(id);
     if (type === 'execution_success') { this.succeeded += 1; this.advance(); }
     else this.stop(type === 'execution_error'
       ? {reason: 'failed', node: String(detail?.node_id ?? ''), type: detail?.node_type ?? '', message: clip(detail?.exception_message)}
@@ -109,16 +191,70 @@ export class QueueFeed {
   }
 
   // Asks ComfyUI what became of every run that was posted and has not reported.
-  async reconcile() {
-    if (this.ended) return;
-    for (const id of [...this.ids]) {
-      let state;
-      try { state = await this.lookup(id); } catch { return; }
-      if (this.ended || !this.ids.has(id) || state === 'queued') continue;
-      if (state === 'success') this.event('execution_success', {prompt_id: id});
-      else if (state === 'error') this.event('execution_error', {prompt_id: id, exception_message: 'The run failed.'});
-      else { this.ids.delete(id); this.stop({reason: 'cleared'}); }
+  // Single-flight so overlapping triggers never run parallel lookup loops; requires 2 consecutive 'gone' strikes
+  // before stopping with reason 'cleared'.
+  reconcile() {
+    if (this.ended) return Promise.resolve();
+    if (this.reconciling) {
+      this.reconcileAgain = true;
+      return this.reconcilePromise;
     }
+    this.reconciling = true;
+    const run = this._reconcileLoop().finally(() => {
+      this.reconciling = false;
+      if (this.reconcilePromise === run) this.reconcilePromise = null;
+    });
+    this.reconcilePromise = run;
+    return run;
+  }
+
+  async _reconcileLoop() {
+    const struckThisCall = new Set();
+    do {
+      this.reconcileAgain = false;
+      let needsConfirm = false;
+      for (const id of [...this.ids]) {
+        if (this.ended) return;
+        if (!this.ids.has(id)) continue;
+        let state;
+        try { state = await this.lookup(id); } catch { return; }
+        if (this.ended || !this.ids.has(id)) continue;
+        if (state === 'queued') {
+          this.goneStrikes.delete(id);
+          continue;
+        }
+        if (state === 'success') {
+          this.goneStrikes.delete(id);
+          this.event('execution_success', {prompt_id: id});
+        } else if (state === 'error') {
+          this.goneStrikes.delete(id);
+          this.event('execution_error', {prompt_id: id, exception_message: 'The run failed.'});
+        } else {
+          if (struckThisCall.has(id)) {
+            needsConfirm = true;
+            continue;
+          }
+          const strikes = (this.goneStrikes.get(id) ?? 0) + 1;
+          if (strikes < 2) {
+            this.goneStrikes.set(id, strikes);
+            struckThisCall.add(id);
+            needsConfirm = true;
+          } else {
+            this.goneStrikes.delete(id);
+            this.ids.delete(id);
+            await this.stop({reason: 'cleared'});
+            return;
+          }
+        }
+      }
+      if (needsConfirm && !this.ended && !this.goneTimer) {
+        this.goneTimer = setTimeout(() => {
+          this.goneTimer = null;
+          this.reconcile();
+        }, this.goneConfirmMs);
+        this.goneTimer.unref?.();
+      }
+    } while (this.reconcileAgain && !this.ended);
   }
 
   // Ends the feed and takes the runs it already posted but ComfyUI has not started out of the queue.
@@ -140,6 +276,13 @@ export class QueueFeed {
     this.ended = true;
     clearInterval(this.watchdog);
     clearTimeout(this.settle);
+    this.settle = null;
+    clearTimeout(this.goneTimer);
+    this.goneTimer = null;
+    this.goneStrikes.clear();
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retryWake?.();
     for (const stop of this.stops) stop();
     this.stops = [];
   }

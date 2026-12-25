@@ -140,7 +140,13 @@ def video_codec(path):
         return CODEC_OF_STREAM.get(container.streams.video[0].codec_context.name, "H.264")
 
 
-def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", codec="H.264", preset="medium"):
+def _export_encoder_threads() -> int:
+    """Cap CPU threads used by background video exports so ComfyUI's event loop and GPU worker stay responsive."""
+    return min(4, max(1, (os.cpu_count() or 4) // 2))
+
+
+def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", codec="H.264", preset="medium",
+                      threads: int | None = None):
     if codec not in CODECS:
         raise ValueError(f"Unknown video codec {codec!r}; choose one of {', '.join(CODECS)}.")
     stream = container.add_stream(CODECS[codec], rate=Fraction(fps).limit_denominator(1001))
@@ -148,9 +154,15 @@ def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", co
     stream.pix_fmt = "yuv420p10le" if color_space in ("HDR", "HDR PQ") else "yuv420p"
     set_video_color_properties(stream.codec_context, color_space)
     stream.options = {"crf": str(crf), "preset": preset}
+    if threads is not None:
+        thread_count = max(1, int(threads))
+        stream.options["threads"] = str(thread_count)
     if codec == "HEVC":
         stream.codec_tag = "hvc1"
-        stream.options["x265-params"] = "log-level=error:bframes=0"
+        x265_params = "log-level=error:bframes=0"
+        if threads is not None:
+            x265_params += f":pools={max(1, int(threads))}"
+        stream.options["x265-params"] = x265_params
     # decode order must equal presentation order so segments can be joined by packet copy
     stream.codec_context.max_b_frames = 0
     return stream
@@ -269,13 +281,15 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
         entry, first, count, played, wave, sr, break_seam = item[:7]
         continues_prev = bool(item[7]) if len(item) > 7 else (not break_seam)
         context = int(entry.get("context_frames") or 0) if entry is not None else 0
+        trim_start = int(entry.get("trim_start_frames") or 0) if entry is not None else 0
+        front = context + trim_start
         contiguous = (continues_prev and prev_entry is not None and not break_seam and not prev_break
                       and entry is not None and first == 0 and prev_played is not None
                       and prev_first + prev_count == prev_played)
         local = (carried_local_sample(prev_entry, prev_end_sample, entry, first, sr)
                  if contiguous and wave is not None else None)
         if wave is not None and sr:
-            this_local = local if local is not None else sample_at_frame(context + first, sr)
+            this_local = local if local is not None else sample_at_frame(front + first, sr)
             span_samples = sample_at_frame(cursor + count, sr) - sample_at_frame(cursor, sr)
             prev_end_sample = this_local + span_samples
             last_wave, last_sr, last_end_sample = wave, sr, prev_end_sample
@@ -284,7 +298,7 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
             last_wave, last_sr, last_end_sample = None, None, None
         cursor += count
         prev_entry, prev_first, prev_count, prev_played, prev_break = entry, first, count, played, break_seam
-        parts.append((context + first + count, context + first, wave, sr, local))
+        parts.append((front + first + count, front + first, wave, sr, local))
     assembled = assemble_audio(parts, crossfade_seconds=crossfade_seconds)
     if assembled is None or not loop_wrap:
         return assembled
@@ -895,7 +909,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                     video_stream.codec_tag = "hvc1"  # the mp4 muxer would otherwise write hev1, which Apple refuses
             else:
                 video_stream = _add_video_stream(container, rate, width, height, crf, space,
-                                                 CODEC_OF_STREAM.get(first[0], "H.264"), preset=preset)
+                                                 CODEC_OF_STREAM.get(first[0], "H.264"), preset=preset,
+                                                 threads=_export_encoder_threads())
             audio_stream = _add_audio_stream(container, *audio) if audio is not None else None
             offset, encoded, clock = Fraction(0), 0, Fraction(0)
             incoming_gain = 1.0
