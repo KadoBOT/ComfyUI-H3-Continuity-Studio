@@ -33,7 +33,7 @@ function makeTimeline(extra = {}, boxes = undefined) {
 test('Join Bridges constants, helpers, and insertBridge defaults match spec §5', () => {
   assert.equal(model.JOIN_BRIDGES_FEATURE, 'join-bridges-1');
   assert.deepEqual(model.FLF2VA_BRIDGE_PRESETS, [20, 37, 54, 71, 88]);
-  assert.deepEqual(model.EDIT_BRIDGE_PRESETS, [20, 37, 54, 71, 88, 105]);
+  assert.deepEqual(model.EDIT_BRIDGE_PRESETS, [12, 29, 46, 63, 80, 97, 114]);
   assert.deepEqual(model.BRIDGE_SEAM_MODES, ['auto', 'motion_blur', 'rack_focus', 'foreground_pass']);
   assert.deepEqual(model.BRIDGE_AUDIO_MODES, ['keep_original', 'regenerate']);
 
@@ -41,8 +41,8 @@ test('Join Bridges constants, helpers, and insertBridge defaults match spec §5'
   const edit = model.insertBridge(state, 1, 'edit');
   assert.equal(edit.before, 'b');
   assert.equal(edit.mode, 'edit');
-  assert.equal(edit.left, 18);
-  assert.equal(edit.right, 19);
+  assert.equal(edit.left, 14);
+  assert.equal(edit.right, 15);
   assert.equal(edit.audio_mode, 'keep_original');
   assert.equal(edit.seam_mode, 'auto');
   assert.equal('frames' in edit, false);
@@ -262,4 +262,10 @@ test('bridgeProblem enforces mode minimums, loop_to_start surviving frames, cros
   const parts = timelineAudioParts(editAudioState);
   assert.deepEqual(parts.map((p) => p.frames), [90, 90, 90]);
   assert.equal(lockEligibility(editAudioState, audioTarget).ok, true);
+
+  // 8. setEditCoverage invalid-total fallback matches 29f default (14/15 split)
+  const br = { before: 'b', mode: 'edit' };
+  model.setEditCoverage(br, Number.NaN, undefined);
+  assert.equal(br.left, 14);
+  assert.equal(br.right, 15);
 });

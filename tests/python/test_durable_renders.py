@@ -101,6 +101,26 @@ class ColorTest(unittest.TestCase):
         self.assertAlmostEqual(float(out[0].max()), 0.0, places=4)
         self.assertAlmostEqual(float(out[1].max() - out[1].min()), 0.0, places=3)
 
+    def test_hdr_to_srgb_tonemaps_highlights_without_hard_clip(self):
+        # Midtones below the soft shoulder round-trip accurately from sRGB -> HDR -> sRGB.
+        mid = torch.tensor([[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [0.7, 0.35, 0.2]])
+        for hdr_space in ("HDR", "HDR PQ"):
+            with self.subTest(hdr_space=hdr_space):
+                rt = color.convert(color.convert(mid, "sRGB", hdr_space), hdr_space, "sRGB")
+                self.assertAlmostEqual(float((rt - mid).abs().max()), 0.0, delta=1e-3)
+                # Highlights at 203, 500, and 1000 nits must remain strictly ordered (< 1.0) rather than hard-clipping.
+                if hdr_space == "HDR":
+                    levels = torch.tensor([[0.75, 0.75, 0.75], [0.88, 0.88, 0.88], [1.0, 1.0, 1.0]])
+                else:
+                    levels = color._pq_encode(torch.tensor([[203.0, 203.0, 203.0], [500.0, 500.0, 500.0], [1000.0, 1000.0, 1000.0]]))
+                sdr = color.convert(levels, hdr_space, "sRGB")
+                self.assertLess(float(sdr[0, 0]), float(sdr[1, 0]))
+                self.assertLess(float(sdr[1, 0]), float(sdr[2, 0]))
+                self.assertLess(float(sdr[2, 0]), 1.0)
+                # Neutral highlights remain neutral (no channel-wise clipping hue shift).
+                for row in sdr:
+                    self.assertAlmostEqual(float(row.max() - row.min()), 0.0, delta=1e-3)
+
     def test_target_space_prefers_hdr(self):
         self.assertEqual(color.target_space(["sRGB", "sRGB"]), "sRGB")
         self.assertEqual(color.target_space(["sRGB", "HDR"]), "HDR")

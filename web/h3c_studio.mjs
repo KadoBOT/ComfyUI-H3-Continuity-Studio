@@ -9,17 +9,17 @@ import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=e5ca11129215';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1f6e39323018';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=f3bd46c29885';
-import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=dfb35f9479e6';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=40bc6b00be9b';
+import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=3863601170db';
 import {historyShortcut} from './h3c_history.mjs?v=0cdba37a91bf';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=842f231dc176';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=ed194f037b53';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=f606d9838307';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3cff899f224d';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=f4dd6a3e961d';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -57,6 +57,17 @@ const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override b
 const OLDER_TAKE = 'Outdated take: this clip changed after it rendered. It still plays in the full video; regenerate the clip to update it.';
 const MOVING = 'Moving the take…';
 const FPS = 24;
+function bridgeLiveBadge(watch, boxes, bridgeId) {
+  const preview = watch?.preview;
+  if (!preview) return '';
+  const idx = Array.isArray(boxes) ? boxes.findIndex((b) => b.id === bridgeId) : -1;
+  const num = idx >= 0 ? idx + 1 : null;
+  const step = preview.total > 0 ? ` · step ${preview.step} of ${preview.total}` : '';
+  const left = preview.total - preview.step;
+  const time = preview.msPerStep && preview.total > 0 && left > 0
+    ? ` · about ${Math.round((preview.msPerStep * left) / 1000)} s left` : '';
+  return `Live · bridge${num ? ` before clip ${num}` : ''}${step}${time}`;
+}
 // The Timeline frame where box `index` starts (Track Mode and visibleFrames aware).
 const boxStart = (state, index) => {
   const box = state?.boxes?.[index];
@@ -242,7 +253,7 @@ const CSS = `
 .h3cx-inspector :is(input:not([type=checkbox]),select){min-height:28px;padding:3px 8px;border-radius:5px}
 
 .h3cx-studio { position: fixed; inset: 0; z-index: 1500; display: flex; flex-direction: column; outline: none;
-  overflow: hidden; background: #15171c; color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
+  overflow: hidden; overflow: clip; background: #15171c; color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
 .h3cx-studio * { box-sizing: border-box; }
 .h3cx-studio[hidden], .h3cx-studio [hidden] { display: none !important; }
 .h3cx-new-project { max-width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow:auto; padding:20px; background:#1d2027; color:var(--input-text, #ddd); font:14px/1.45 system-ui,sans-serif; border:1px solid #535b6c; }
@@ -287,6 +298,7 @@ const CSS = `
 .h3cx-studio .h3cx-switch-track .h3ct-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--h3b-pressed);
   border-color: var(--h3b-pressed-line); color: #e3edff; }
 .h3cx-studio .h3cx-switch-track .h3ct-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cx-studio .h3cx-bridge-view { min-height: 28px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
 .h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:#729cdd; }
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
@@ -305,6 +317,55 @@ const CSS = `
 .h3cx-screen video, .h3cx-screen img { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .h3cx-badge { position: absolute; top: 8px; left: 8px; z-index: 5; padding: 2px 8px; border-radius: 4px; font-size: 12px;
   background: rgba(12, 13, 16, .85); pointer-events: none; }
+.h3cx-stage-pip { position: absolute; top: 8px; right: 8px; z-index: 6; }
+.h3cx-studio .h3cx-stage-pip { min-height: 26px; padding: 3px 9px; font-size: 11px; line-height: 1.2;
+  background: rgba(16, 19, 25, .88); border-color: #3f4859; color: #e2e8f2; backdrop-filter: blur(6px); }
+.h3cx-studio .h3cx-stage-pip:hover:not(:disabled) { background: rgba(34, 42, 56, .95); border-color: #678bc9; color: #fff; }
+.h3cx-studio .h3cx-stage-pip[aria-pressed="true"] { background: #2a3a55; border-color: #5b84c9; color: #e3edff; }
+.h3cx-live-pip { position: absolute; right: 16px; bottom: 20px; z-index: 42; width: min(360px, calc(100vw - 24px));
+  display: flex; flex-direction: column; overflow: hidden; border-radius: 10px;
+  background: rgba(20, 23, 30, .96); backdrop-filter: blur(12px);
+  border: 1px solid #353c4a; box-shadow: 0 14px 36px rgba(0, 0, 0, .56), 0 0 0 1px rgba(255, 255, 255, .04) inset;
+  color: #e6ecf5; font-size: 12px; user-select: none; }
+.h3cx-live-pip.is-live { border-color: #5b3439; }
+.h3cx-live-pip.is-dragging { cursor: grabbing; box-shadow: 0 18px 44px rgba(0, 0, 0, .7); }
+.h3cx-live-pip-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+  background: #181c24; border-bottom: 1px solid #2b313e; cursor: grab; touch-action: none; }
+.h3cx-live-pip.is-dragging .h3cx-live-pip-head { cursor: grabbing; }
+.h3cx-live-pip-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #6f7a8d; }
+.h3cx-live-pip.is-live .h3cx-live-pip-dot { background: #f25f5c; box-shadow: 0 0 0 0 rgba(242, 95, 92, .65);
+  animation: h3cx-pip-pulse 1.6s ease-out infinite; }
+@keyframes h3cx-pip-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(242, 95, 92, .65); }
+  70% { box-shadow: 0 0 0 6px rgba(242, 95, 92, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(242, 95, 92, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .h3cx-live-pip.is-live .h3cx-live-pip-dot { animation: none; }
+}
+.h3cx-live-pip-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 500; font-variant-numeric: tabular-nums; color: #e4eaf4; }
+.h3cx-live-pip-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.h3cx-studio .h3cx-live-pip .h3ct-button { min-height: 24px; padding: 2px 7px; font-size: 11px; line-height: 1.2; white-space: nowrap; }
+.h3cx-studio .h3cx-live-pip .h3cx-live-pip-stop { background: #4d2226; border-color: #a84246; color: #ffd9d7; }
+.h3cx-studio .h3cx-live-pip .h3cx-live-pip-stop:hover:not(:disabled) { background: #642b30; border-color: #cf565b; color: #fff; }
+.h3cx-studio .h3cx-live-pip .h3cx-live-pip-close { min-width: 24px; padding: 2px 5px;
+  background: transparent; border-color: transparent; color: #9ea7b8; }
+.h3cx-studio .h3cx-live-pip .h3cx-live-pip-close:hover:not(:disabled) { background: #ffffff14; color: #fff; }
+.h3cx-live-pip-progress { position: relative; height: 2px; background: #232834; overflow: hidden; flex: 0 0 2px; }
+.h3cx-live-pip-progress-fill { height: 100%; width: 0%; background: #e05858; transition: width .16s linear; }
+.h3cx-live-pip:not(.is-live) .h3cx-live-pip-progress-fill { background: #3d6bb8; }
+.h3cx-live-pip-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 210px;
+  background: #0c0d10; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.h3cx-live-pip.is-idle .h3cx-live-pip-stage:not(.has-frame) { aspect-ratio: auto; min-height: 84px; padding: 14px; }
+.h3cx-live-pip-media-slot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.h3cx-live-pip-stage img, .h3cx-live-pip-stage video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+.h3cx-live-pip.is-idle .h3cx-live-pip-stage img, .h3cx-live-pip.is-idle .h3cx-live-pip-stage video { opacity: .45; }
+.h3cx-live-pip-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  padding: 10px 14px; text-align: center; color: #b5bece; font-size: 12px; pointer-events: none; }
+.h3cx-live-pip-stage.has-frame .h3cx-live-pip-empty { background: rgba(12, 13, 16, .42); }
+.h3cx-live-pip-empty-pill { padding: 4px 10px; border-radius: 999px; background: rgba(20, 23, 30, .88);
+  border: 1px solid #353c4a; color: #dce3f0; font-size: 11px; }
 .h3cx-hint, .h3cx-soundtrack { margin: 0; font-size: 12px; color: #aab1bd; }
 .h3cx-page { display: flex; flex-direction: column; gap: 6px; }
 .h3cx-inputs { display: flex; flex-direction: column; gap: 8px; }
@@ -322,11 +383,18 @@ const CSS = `
 .h3cx-template select { width: 100%; }
 .h3cx-template-details p, .h3cx-template-folder { margin: 0; font-size: 12px; color: #aab1bd; }
 .h3cx-template-folder { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
-.h3cx-track { flex: 0 0 clamp(250px, var(--h3cx-track-h, 250px), 70vh); min-height: 0; max-height: max(250px, 70vh); overflow-y: auto; padding: 6px 10px 8px;
+.h3cx-track { display: flex; flex-direction: column; flex: 0 0 clamp(250px, var(--h3cx-track-h, 320px), 70vh); min-height: 0; max-height: max(250px, 70vh); overflow-y: auto; padding: 6px 10px 8px;
   background: #1d2027; border-top: 1px solid #2c313c; }
 .h3cx-track .h3ct-hint { margin-top: 4px; }
 .h3cx-track .h3ct-ruler { height: 24px; }
 .h3cx-track .h3ct-tick { height: 100%; }
+.h3cx-track > .h3ct-lane > * { order: 7; }
+.h3cx-track > .h3ct-lane > .h3ct-ruler { order: 1; }
+.h3cx-track > .h3ct-lane > .h3ct-track { order: 2; }
+.h3cx-track > .h3ct-lane > .h3ct-track-editor { order: 3; }
+.h3cx-track > .h3ct-lane > .h3ct-stack { order: 4; }
+.h3cx-track > .h3ct-lane > .h3ct-stills { order: 5; border-top: 1px solid #262b36; }
+.h3cx-track > .h3ct-lane > .h3ct-audio { order: 6; }
 .h3cx-bar { flex: 0 0 auto; min-height: 50px; flex-wrap: wrap; }
 .h3cx-bar > * { min-width:0; max-width:100%; }
 .h3cx-bar .h3cx-slot { flex-wrap:wrap; }
@@ -349,7 +417,7 @@ const CSS = `
 .h3cx-focus .h3cc-name { white-space:normal; overflow-wrap:anywhere; }
 .h3cx-writer-message { min-width:0; overflow-wrap:anywhere; }
 .h3cx-focus textarea { min-width:0; }
-.h3cx-track-toolbar, .h3cx-audio-toolbar, .h3cx-text-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:6px; }
+.h3cx-track-toolbar, .h3cx-audio-toolbar, .h3cx-text-toolbar { display:flex; flex-shrink:0; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:6px; }
 .h3cx-size-match-banner { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:7px 10px; margin-bottom:6px;
   border:1px solid #5283d6; border-radius:5px; background:#1c2c44; color:#dceaff; font-size:12px; }
 .h3cx-size-match-banner[hidden], .h3cx-size-match-notice[hidden] { display:none !important; }
@@ -368,7 +436,8 @@ const CSS = `
 .h3cx-split-h { flex:0 0 6px; position:relative; margin:-3px 0; z-index:4; cursor:row-resize; }
 .h3cx-zoom { display:inline-flex; align-items:center; gap:4px; margin-left:auto; }
 .h3cx-zoom output { min-width:4ch; text-align:center; font-size:12px; color:#aab1bd; }
-.h3cx-inspector-toggle { display:none; }
+.h3cx-inspector-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
+.h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:none; }
 .h3cx-studio button, .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:14px; }
 .h3cx-studio .h3ct-hint, .h3cx-studio .h3ct-label { font-size:12px; }
 .h3cx-studio p, .h3cx-studio summary { overflow-wrap:anywhere; }
@@ -391,10 +460,10 @@ const CSS = `
 @media(max-width:899px) {
  .h3cx-main, .h3cx-references-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
  .h3cx-split { display:none; }
- .h3cx-inspector-toggle { display:inline-block; }
+ .h3cx-inspector-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:inline-block; }
  .h3cx-inspector { display:none; }
  .h3cx-inspector-open .h3cx-inspector { display:flex; position:absolute; inset:0 0 0 auto; width:min(346px,100%); z-index:3; box-shadow:-8px 0 24px #0008; }
- .h3cx-library-toggle { display:inline-block; }
+ .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-library-toggle { display:inline-block; }
  .h3cx-library { display:none; }
  .h3cx-library-open .h3cx-library { display:block; position:absolute; inset:0 auto 0 0; width:256px; z-index:2; box-shadow:8px 0 24px #0008; }
  .h3cx-bar { flex-wrap:wrap; }
@@ -403,7 +472,8 @@ const CSS = `
 @media ${MOBILE_QUERY} {
  .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
  .h3cx-bar { min-height:56px; flex-wrap:nowrap; padding:6px 12px; }
- .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-inspector-toggle { display:none; }
+ .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-inspector-toggle,
+ .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-activity { min-height:0; max-height:20dvh; overflow:auto; padding:4px 12px; gap:4px; font-size:12px; }
@@ -422,20 +492,36 @@ const CSS = `
  .h3cx-studio a.h3ci-button { min-width:44px; min-height:44px; }
  .h3cx-focus-head { padding:8px 12px; }
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
- .h3cx-track { display:none; }
+ .h3cx-studio .h3cx-track, .h3cx-track { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
- .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex:1; min-height:0; max-height:none; padding:12px; }
+ .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:8px; overflow-y:auto; }
+ .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }
  .h3cx-track .h3ct-lane { overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-lane > .h3ct-stills, .h3cx-track .h3ct-lane > .h3ct-ruler,
- .h3cx-track .h3ct-lane > .h3ct-track, .h3cx-track .h3ct-lane > .h3ct-audio { min-width:var(--h3cx-track-width,480px); }
+ .h3cx-track .h3ct-lane > .h3ct-track, .h3cx-track .h3ct-lane > .h3ct-track-editor,
+ .h3cx-track .h3ct-lane > .h3ct-playhead-overlay, .h3cx-track .h3ct-lane > .h3ct-stack:not(.h3ct-stack-tray),
+ .h3cx-track .h3ct-lane > .h3ct-audio { min-width:var(--h3cx-track-width,480px); }
  .h3cx-track .h3ct-track { height:68px; touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-audio { touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-box, .h3cx-track .h3ct-audio-clip { touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-audio-lane { height:56px; }
  .h3cx-track .h3ct-audio-clip { height:48px; }
- .h3cx-track .h3ct-handle, .h3cx-track .h3ct-audio-handle { width:28px; touch-action:none; }
+ .h3cx-track .h3ct-handle, .h3cx-track .h3ct-audio-handle { width:16px; touch-action:none; }
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio summary { padding:8px 10px; }
+ .h3cx-studio .h3ct-still { min-height:0; padding:0; }
+ .h3cx-studio .h3cx-track-toolbar { gap:4px 6px; margin-bottom:4px; }
+ .h3cx-studio .h3cx-track-toolbar button.h3ct-button,
+ .h3cx-studio .h3cx-track-toolbar .h3ct-button { min-height:34px; padding:4px 8px; font-size:12px; }
+ .h3cx-studio .h3cx-track-toolbar .h3ci-button:has(>.h3ci-sr) { min-width:34px; min-height:34px; padding:4px !important; }
+ .h3cx-studio .h3ct-track-footer button.h3ct-button,
+ .h3cx-studio .h3ct-track-footer .h3ct-button,
+ .h3cx-studio .h3ct-track-footer .h3ci-button { min-height:34px; min-width:34px; padding:4px 8px; }
+ .h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:inline-flex; }
+ .h3cx-live-pip { width:min(340px, calc(100vw - 24px)); right:12px; bottom:66px; }
+ .h3cx-studio .h3cx-live-pip .h3ct-button { min-height:30px; padding:3px 8px; font-size:11px; }
+ .h3cx-studio .h3cx-live-pip .h3cx-live-pip-close { min-width:30px; padding:3px 6px; }
+ .h3cx-studio .h3cx-stage-pip { min-height:32px; padding:4px 10px; }
  .h3cx-studio a.h3ct-link { display:inline-flex; align-items:center; }
  .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:16px; min-width:0; max-width:100%; }
  .h3cx-studio .h3ct-field { flex-wrap:wrap; }
@@ -543,6 +629,12 @@ export class Studio {
     this.before = null;
     this.blob = null;
     this.blobSrc = null;
+    this._liveBlob = null;
+    this._liveBlobSrc = null;
+    this._livePipPinned = false;
+    this._livePipPos = null;
+    this._livePipLastFrame = null;
+    this._livePipLastTarget = null;
     this.trackWidth = 0;
     this.mobileMedia = matchMedia(MOBILE_QUERY);
     this.mobileLayout = this.mobileMedia.matches;
@@ -562,6 +654,11 @@ export class Studio {
     this.narrowMedia.addEventListener('change', () => this.layoutChanged());
     window.visualViewport?.addEventListener('resize', () => this.resizeViewport());
     window.visualViewport?.addEventListener('scroll', () => this.resizeViewport());
+    window.addEventListener?.('resize', () => {
+      if (this._livePipPos && this.livePip && !this.livePip.hidden) {
+        this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
+      }
+    });
   }
 
   build() {
@@ -597,6 +694,17 @@ export class Studio {
       this.host?.history.endGroup();
       // CSS can hide a field and blur it before the breakpoint's change event arrives.
       if (this.focusedField === event.target && event.target.getClientRects().length) this.focusedField = null;
+    });
+    root.addEventListener('h3c-stop-render', (event) => {
+      event.preventDefault();
+      this._stopActiveRender();
+    });
+    root.addEventListener('h3c-live-pip', (event) => {
+      event.preventDefault?.();
+      const action = event.detail?.action ?? 'toggle';
+      if (action === 'pin') this.setLivePipPinned(true);
+      else if (action === 'unpin') this.setLivePipPinned(false);
+      else this.setLivePipPinned(!this._livePipPinned);
     });
     root.addEventListener('h3c-inspect', (event) => this.inspect(event.detail));
     root.addEventListener('h3c-show-page', (event) => this.setPage(event.detail?.page));
@@ -681,7 +789,11 @@ export class Studio {
     this.progressEl = el('span', 'h3cx-progress');
     this.progressEl.setAttribute('aria-live', 'polite');
     this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
-      () => this.host?.stop?.({directOnly: isBatchPaused(this.host?.batchState?.())})?.catch?.(() => {}), 'h3cx-stop');
+      () => this._stopActiveRender(), 'h3cx-stop');
+    this.livePipButton = button('PiP', 'Pin a floating live render preview across all Studio screens',
+      () => this.setLivePipPinned(!this._livePipPinned), 'h3cx-live-pip-trigger');
+    this.livePipButton.hidden = true;
+    this.livePipButton.setAttribute('aria-pressed', 'false');
     this.pauseButton = button('Pause', 'Pause after the current clip finishes',
       () => this.host?.pauseBatch?.()?.catch?.(() => {}), 'h3cx-pause');
     this.pauseButton.hidden = true;
@@ -757,7 +869,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.progressEl, this.stopButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -771,6 +883,13 @@ export class Studio {
     this.exportMasterButton.hidden = true;
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
+    this.bridgeViewButton = button('Bridge', 'Play the join bridge before the selected clip', () => {
+      const id = this.host?.editor?.box?.()?.id ?? null;
+      if (!id) return;
+      this.bridgeBox = id;
+      this.setView('bridge');
+    }, 'h3cx-bridge-view');
+    this.bridgeViewButton.hidden = true;
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
     this.takeOpen = link('h3cx-take-open', 'Open in new tab', 'Open this take in a new tab');
@@ -790,7 +909,7 @@ export class Studio {
     this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(viewTrack, this.exportMasterButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
+    views.append(viewTrack, this.bridgeViewButton, this.exportMasterButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -801,7 +920,11 @@ export class Studio {
     const stage = this.stage = el('div', 'h3cx-stage');
     this.screen = el('div', 'h3cx-screen');
     this.badge = el('span', 'h3cx-badge');
-    stage.append(this.screen, this.badge);
+    this.stagePipButton = button('Pin PiP', 'Pin live preview as a floating window while you work elsewhere in Studio',
+      () => this.setLivePipPinned(!this._livePipPinned), 'h3cx-stage-pip');
+    this.stagePipButton.hidden = true;
+    this.stagePipButton.setAttribute('aria-pressed', 'false');
+    stage.append(this.screen, this.badge, this.stagePipButton);
     this.transport = new StageTransport({ fps: FPS });
     this.transport.registerAction({
       id: 'audio-patch',
@@ -1032,11 +1155,14 @@ export class Studio {
     );
     const toolbarActions = el('span', 'h3cx-slot');
     toolbarActions.append(this.storyQuickButton, this.actionsSlot);
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, zoom);
+    this.mobileEditClipBtn = button('Edit clip', 'Open the Clip inspector for the selected clip',
+      () => this.setPage('box'), 'h3cx-mobile-edit-clip');
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.mobileEditClipBtn, zoom);
     this.track.append(this.sizeMatchBanner, toolbar, this.transport.root);
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
-    root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav);
+    this.buildLivePip();
+    root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav, this.livePip);
     this.applyLayout();
     // Ctrl + scroll over the lane zooms about the pointer; plain scroll still pans.
     this.track.addEventListener('wheel', (event) => {
@@ -1395,6 +1521,7 @@ export class Studio {
     const empty = !this.progressEl?.textContent
       && !this.writerMessage?.textContent
       && (this.stopButton?.hidden ?? true)
+      && (this.livePipButton?.hidden ?? true)
       && (this.pauseButton?.hidden ?? true)
       && (this.resumeButton?.hidden ?? true)
       && (this.cancelBatchButton?.hidden ?? true)
@@ -1539,6 +1666,7 @@ export class Studio {
     this.hideConflictBanner();
     this.hideSyncNotice();
     this.hideActivity();
+    this._resetLivePip?.();
     this.setScreen();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
@@ -1995,6 +2123,7 @@ export class Studio {
     this.hideConflictBanner();
     this.hideSyncNotice();
     this.hideActivity();
+    this._resetLivePip?.();
     this.trimmingPointer = null;
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
@@ -2044,6 +2173,14 @@ export class Studio {
     if (page !== this.mobilePage) this.focusedField = null;
     this.mobilePage = page;
     this.renderMobile();
+    if (page === 'timeline' && this.mobileMedia?.matches) {
+      this.trackWidth = 0;
+      if (this.track?.clientWidth > 0) {
+        this.trackResized();
+      } else if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => this.trackResized());
+      }
+    }
   }
 
   layoutChanged() {
@@ -2127,6 +2264,11 @@ export class Studio {
     if (this.host?.editor) {
       this.host.editor.inspectedPatchId = target.kind === 'patch' ? target.patchId : null;
     }
+    // On mobile Timeline page, tapping a clip selects it on the timeline without ejecting to the Clip tab.
+    if (this.mobileMedia?.matches && this.mobilePage === 'timeline' && target.kind === 'clip') {
+      this.refresh();
+      return;
+    }
     if (this.trimmingPointer == null) this.setInspectorVisible(true);
     this.refresh();
   }
@@ -2182,6 +2324,7 @@ export class Studio {
     this.syncSizeMatchNotice();
     setText(this.focusContext, editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
     this.renderMobile();
+    this._syncLivePip?.(this.host?.watch?.() ?? null);
   }
 
   applyMatchTimelineSize(width, height) {
@@ -2361,6 +2504,15 @@ export class Studio {
     this.stopButton.title = (batchPaused && directRunning)
       ? 'Stop the active single-clip render without cancelling the paused batch'
       : 'Stop this workflow’s active render or batch without affecting other workflows';
+    if (this.livePipButton) {
+      const showPipBtn = Boolean(directRunning || batchActive || this._livePipPinned);
+      this.livePipButton.hidden = !showPipBtn;
+      this.livePipButton.setAttribute('aria-pressed', String(Boolean(this._livePipPinned)));
+      setText(this.livePipButton, this._livePipPinned ? 'PiP pinned' : 'Pin PiP');
+      this.livePipButton.title = this._livePipPinned
+        ? 'Unpin the floating live render preview'
+        : 'Pin a floating live render preview across all Studio screens';
+    }
     if (this.pauseButton) {
       this.pauseButton.hidden = managed || !batchActive;
       const pausing = Boolean(batch?.pause_requested);
@@ -2389,6 +2541,399 @@ export class Studio {
       : 'No assembled full video is available yet.';
     this.downloadVideo.dataset.file = full ? host.editor.fullDownloadLink.download : '';
     this.refreshPlayer(watch);
+    this._syncLivePip?.(watch);
+  }
+
+  _stopActiveRender() {
+    this.host?.stop?.({directOnly: isBatchPaused(this.host?.batchState?.())})?.catch?.(() => {});
+  }
+
+  buildLivePip() {
+    const pip = this.livePip = el('aside', 'h3cx-live-pip');
+    pip.hidden = true;
+    pip.setAttribute('aria-label', 'Live render preview');
+
+    const head = this.livePipHead = el('div', 'h3cx-live-pip-head');
+    this.livePipDot = el('span', 'h3cx-live-pip-dot');
+    this.livePipDot.setAttribute('aria-hidden', 'true');
+    this.livePipLabel = el('span', 'h3cx-live-pip-label', 'Live preview');
+
+    const actions = el('div', 'h3cx-live-pip-actions');
+    this.livePipViewerBtn = button('Viewer', 'Jump to this render in Viewer',
+      () => this._jumpLivePipToViewer(), 'h3cx-live-pip-viewer');
+    this.livePipStopBtn = button('Stop', 'Stop this workflow’s active render or batch',
+      () => this._stopActiveRender(), 'h3cx-live-pip-stop');
+    this.livePipCloseBtn = button('×', 'Close live PiP',
+      () => this.setLivePipPinned(false), 'h3cx-live-pip-close');
+    this.livePipCloseBtn.setAttribute('aria-label', 'Close live PiP');
+    actions.append(this.livePipViewerBtn, this.livePipStopBtn, this.livePipCloseBtn);
+    head.append(this.livePipDot, this.livePipLabel, actions);
+
+    const progress = this.livePipProgress = el('div', 'h3cx-live-pip-progress');
+    this.livePipProgressFill = el('div', 'h3cx-live-pip-progress-fill');
+    progress.append(this.livePipProgressFill);
+
+    this.livePipStage = el('div', 'h3cx-live-pip-stage');
+    this.livePipMediaSlot = el('div', 'h3cx-live-pip-media-slot');
+    this.livePipEmpty = el('div', 'h3cx-live-pip-empty');
+    this.livePipEmptyPill = el('span', 'h3cx-live-pip-empty-pill', 'Waiting for preview…');
+    this.livePipEmpty.append(this.livePipEmptyPill);
+    this.livePipStage.append(this.livePipMediaSlot, this.livePipEmpty);
+
+    pip.append(head, progress, this.livePipStage);
+
+    head.addEventListener('pointerdown', (event) => {
+      if (event.button != null && event.button !== 0) return;
+      if (event.target?.closest?.('button')) return;
+      event.preventDefault?.();
+      const rootRect = this.root?.getBoundingClientRect?.() ?? {left: 0, top: 0, width: innerWidth || 1280, height: innerHeight || 800};
+      const pipRect = pip.getBoundingClientRect?.() ?? {left: 0, top: 0, width: 360, height: 220};
+      const offsetX = (Number(event.clientX) || 0) - pipRect.left;
+      const offsetY = (Number(event.clientY) || 0) - pipRect.top;
+      const pointerId = event.pointerId;
+      let dragging = true;
+      pip.classList.add('is-dragging');
+      try { head.setPointerCapture?.(pointerId); } catch { /* synthetic events have no active pointer */ }
+      const onMove = (moveEvent) => {
+        if (!dragging) return;
+        if (pointerId != null && moveEvent.pointerId != null && moveEvent.pointerId !== pointerId) return;
+        const curRoot = this.root?.getBoundingClientRect?.() ?? rootRect;
+        const nextLeft = (Number(moveEvent.clientX) || 0) - curRoot.left - offsetX;
+        const nextTop = (Number(moveEvent.clientY) || 0) - curRoot.top - offsetY;
+        this._applyLivePipPosition(nextLeft, nextTop);
+      };
+      const onEnd = (endEvent) => {
+        if (!dragging) return;
+        if (pointerId != null && endEvent?.pointerId != null && endEvent.pointerId !== pointerId) return;
+        dragging = false;
+        pip.classList.remove('is-dragging');
+        try { head.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
+        window.removeEventListener?.('pointermove', onMove);
+        window.removeEventListener?.('pointerup', onEnd);
+        window.removeEventListener?.('pointercancel', onEnd);
+        head.removeEventListener('pointermove', onMove);
+        head.removeEventListener('pointerup', onEnd);
+        head.removeEventListener('pointercancel', onEnd);
+      };
+      window.addEventListener?.('pointermove', onMove);
+      window.addEventListener?.('pointerup', onEnd);
+      window.addEventListener?.('pointercancel', onEnd);
+      head.addEventListener('pointermove', onMove);
+      head.addEventListener('pointerup', onEnd);
+      head.addEventListener('pointercancel', onEnd);
+    });
+  }
+
+  _applyLivePipPosition(left, top) {
+    if (!this.livePip || !this.root) return null;
+    const rootRect = this.root.getBoundingClientRect?.() ?? {width: innerWidth || 1280, height: innerHeight || 800};
+    const pipRect = this.livePip.getBoundingClientRect?.() ?? {width: 360, height: 220};
+    const rootW = rootRect.width > 0 ? rootRect.width : (innerWidth || 1280);
+    const rootH = rootRect.height > 0 ? rootRect.height : (innerHeight || 800);
+    const pipW = pipRect.width > 0 ? pipRect.width : Math.min(360, Math.max(220, rootW - 24));
+    const pipH = pipRect.height > 0 ? pipRect.height : 220;
+    const margin = 8;
+    const maxLeft = Math.max(margin, rootW - pipW - margin);
+    const maxTop = Math.max(margin, rootH - pipH - margin);
+    const clampedLeft = Math.round(Math.max(margin, Math.min(maxLeft, left)));
+    const clampedTop = Math.round(Math.max(margin, Math.min(maxTop, top)));
+    this._livePipPos = {left: clampedLeft, top: clampedTop};
+    this.livePip.style.left = `${clampedLeft}px`;
+    this.livePip.style.top = `${clampedTop}px`;
+    this.livePip.style.right = 'auto';
+    this.livePip.style.bottom = 'auto';
+    return this._livePipPos;
+  }
+
+  setLivePipPinned(pinned) {
+    const next = Boolean(pinned);
+    this._livePipPinned = next;
+    if (!next) {
+      this._livePipLastFrame = null;
+      this._livePipLastTarget = null;
+      this._clearLivePipMedia();
+      if (this.livePip) this.livePip.hidden = true;
+    }
+    const watch = this.host?.watch?.() ?? null;
+    this._syncLivePip(watch);
+    if (this.livePipButton) {
+      const batchActive = isBatchActive(this.host?.batchState?.() ?? null);
+      const directRunning = Boolean(watch?.running && !watch?.turn);
+      this.livePipButton.hidden = !(directRunning || batchActive || this._livePipPinned);
+      this.livePipButton.setAttribute('aria-pressed', String(this._livePipPinned));
+      setText(this.livePipButton, this._livePipPinned ? 'PiP pinned' : 'Pin PiP');
+      this.livePipButton.title = this._livePipPinned
+        ? 'Unpin the floating live render preview'
+        : 'Pin a floating live render preview across all Studio screens';
+      this._syncActivityVisibility?.();
+    }
+    if (this.stagePipButton) {
+      this.stagePipButton.setAttribute('aria-pressed', String(this._livePipPinned));
+      setText(this.stagePipButton, this._livePipPinned ? 'PiP pinned' : 'Pin PiP');
+    }
+  }
+
+  _clearLivePipMedia() {
+    if (!this.livePipMediaSlot) return;
+    for (const node of [...this.livePipMediaSlot.children]) {
+      if (node.tagName === 'VIDEO') {
+        node.pause?.();
+        node.removeAttribute?.('src');
+        node.load?.();
+      }
+      node.remove();
+    }
+    this.livePipStage?.classList.remove('has-frame');
+  }
+
+  _resetLivePip() {
+    this._livePipPinned = false;
+    this._livePipLastFrame = null;
+    this._livePipLastTarget = null;
+    this._livePipPos = null;
+    this._clearLivePipMedia();
+    this._dropLiveObjectUrl?.();
+    if (this.livePip) {
+      this.livePip.hidden = true;
+      this.livePip.classList.remove('is-live', 'is-idle', 'is-dragging');
+      this.livePip.style.removeProperty?.('left');
+      this.livePip.style.removeProperty?.('top');
+      this.livePip.style.removeProperty?.('right');
+      this.livePip.style.removeProperty?.('bottom');
+    }
+    if (this.livePipButton) {
+      this.livePipButton.hidden = true;
+      this.livePipButton.setAttribute('aria-pressed', 'false');
+    }
+    if (this.stagePipButton) {
+      this.stagePipButton.hidden = true;
+      this.stagePipButton.setAttribute('aria-pressed', 'false');
+    }
+  }
+
+  _resolveActiveLive(watch) {
+    const editor = this.host?.editor;
+    if (!editor) return null;
+    const running = Boolean(watch?.running && !watch?.turn);
+    if (!running) {
+      this._dropLiveObjectUrl?.();
+      return null;
+    }
+    const boxes = editor.state?.boxes ?? [];
+    const batch = this.host?.batchState?.() ?? null;
+    const batchStep = isBatchActive(batch) ? batch?.current_step ?? null : null;
+    const runningBridge = this.host?.runningBridge?.()
+      ?? (batchStep?.kind === 'bridge' && batchStep.id ? batchStep.id : null);
+    let runningBoxNum = this.host?.runningBox?.() ?? null;
+    if (runningBridge == null && runningBoxNum == null && batchStep) {
+      if (batchStep.kind === 'box' && Number.isInteger(batchStep.number)) runningBoxNum = batchStep.number;
+      else if (batchStep.kind === 'layer' && Number.isInteger(batchStep.box_number)) runningBoxNum = batchStep.box_number;
+    }
+    const runningLayer = this.host?.runningLayer?.()
+      ?? (batchStep?.kind === 'layer' && batchStep.id ? batchStep.id : null);
+
+    let kind = null;
+    let id = null;
+    let boxIndex = -1;
+    let boxNumber = null;
+    let layerId = null;
+    let label = '';
+    if (runningBridge) {
+      kind = 'bridge';
+      id = runningBridge;
+      boxIndex = boxes.findIndex((b) => b.id === runningBridge);
+      boxNumber = boxIndex >= 0 ? boxIndex + 1 : (Number.isInteger(batchStep?.number) ? batchStep.number : null);
+      label = watch.preview
+        ? bridgeLiveBadge(watch, boxes, runningBridge)
+        : `Rendering bridge${boxNumber ? ` before clip ${boxNumber}` : ''}${watch.total > 0 ? ` · step ${watch.step} of ${watch.total}` : ''}…`;
+    } else if (Number.isInteger(runningBoxNum) && runningBoxNum >= 1 && runningBoxNum <= boxes.length) {
+      kind = 'clip';
+      boxIndex = runningBoxNum - 1;
+      boxNumber = runningBoxNum;
+      id = boxes[boxIndex]?.id ?? null;
+      layerId = runningLayer;
+      label = watch.preview
+        ? liveBadge(watch, runningBoxNum)
+        : `Rendering clip ${runningBoxNum}${watch.total > 0 ? ` · step ${watch.step} of ${watch.total}` : ''}…`;
+    }
+    if (!kind || !id) {
+      this._dropLiveObjectUrl?.();
+      return null;
+    }
+
+    const preview = watch.preview ?? null;
+    let url = null;
+    let mime = null;
+    let reusableFrame = false;
+    if (preview) {
+      mime = preview.mime ?? null;
+      if (preview.source === 'kj') {
+        this._dropLiveObjectUrl?.();
+        url = `data:${preview.mime};base64,${preview.data}`;
+        reusableFrame = true;
+      } else if (preview.blob) {
+        url = this._liveObjectUrl(preview.blob);
+      }
+    } else {
+      this._dropLiveObjectUrl?.();
+    }
+    const step = preview?.step ?? watch.step ?? 0;
+    const total = preview?.total ?? watch.total ?? 0;
+    const managed = editor.host?.projectAttached === true;
+    const batchActive = isBatchActive(batch);
+    const canStop = this.stopButton ? !this.stopButton.hidden : (!managed && (batchActive || running));
+    return {
+      kind,
+      id,
+      boxIndex,
+      boxNumber,
+      layerId,
+      url,
+      mime,
+      label,
+      step,
+      total,
+      canStop,
+      hasPreview: Boolean(preview && url),
+      reusableFrame,
+    };
+  }
+
+  _isViewerShowingSameLive(live) {
+    if (!live || !live.hasPreview) return false;
+    const viewerVisible = !this.root?.hidden
+      && !this.focusPage
+      && (!this.mobileMedia?.matches || this.mobilePage === 'viewer');
+    if (!viewerVisible) return false;
+    const editor = this.host?.editor;
+    const box = editor?.box?.() ?? null;
+    if (live.kind === 'bridge') {
+      return this.bridgeBox === live.id || box?.id === live.id;
+    }
+    if (live.kind === 'clip') {
+      return Boolean(box && box.id === live.id);
+    }
+    return false;
+  }
+
+  _jumpLivePipToViewer() {
+    const target = this._resolveActiveLive(this.host?.watch?.() ?? null) ?? this._livePipLastTarget;
+    const editor = this.host?.editor;
+    if (this.focusPage) this.backToViewer();
+    else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.setMobilePage('viewer');
+    if (target && editor) {
+      const idx = editor.state?.boxes?.findIndex?.((b) => b.id === target.id) ?? -1;
+      if (idx >= 0 && editor.selected !== idx) editor.select?.(idx);
+      if (target.kind === 'bridge') {
+        this.bridgeBox = target.id;
+        this.setView('bridge');
+        return;
+      }
+      if (target.kind === 'clip') {
+        this.setView('take');
+        return;
+      }
+    }
+    this.refresh();
+  }
+
+  _renderLivePipMedia(url, mime) {
+    if (!this.livePipMediaSlot) return;
+    if (!url) {
+      this._clearLivePipMedia();
+      return;
+    }
+    const moving = mime === 'video/mp4';
+    const wantTag = moving ? 'VIDEO' : 'IMG';
+    let media = this.livePipMediaSlot.firstElementChild ?? null;
+    if (media && media.tagName !== wantTag) {
+      if (media.tagName === 'VIDEO') {
+        media.pause?.();
+        media.removeAttribute?.('src');
+        media.load?.();
+      }
+      media.remove();
+      media = null;
+    }
+    if (!media) {
+      media = el(moving ? 'video' : 'img', 'h3cx-live-pip-media');
+      if (moving) Object.assign(media, {autoplay: true, loop: true, muted: true, playsInline: true});
+      else media.alt = 'Live render preview';
+      this.livePipMediaSlot.replaceChildren(media);
+    }
+    if (media.getAttribute('src') !== url) media.setAttribute('src', url);
+    if (media.src !== url) media.src = url;
+    this.livePipStage?.classList.add('has-frame');
+  }
+
+  _syncLivePip(watch) {
+    if (!this.livePip) return;
+    if (!this._livePipPinned || this.root?.hidden || !this.host) {
+      this.livePip.hidden = true;
+      return;
+    }
+    const live = this._resolveActiveLive(watch);
+    const batch = this.host?.batchState?.() ?? null;
+    const batchActive = isBatchActive(batch);
+    const managed = this.host?.editor?.host?.projectAttached === true;
+
+    if (live) {
+      this._livePipLastTarget = {kind: live.kind, id: live.id, boxNumber: live.boxNumber, layerId: live.layerId};
+      if (live.url && live.reusableFrame) {
+        this._livePipLastFrame = {url: live.url, mime: live.mime};
+      } else if (live.url) {
+        // Clear any earlier data frame when actively streaming a live blob URL.
+        this._livePipLastFrame = null;
+      }
+    }
+
+    // Never duplicate over full-size Viewer when Viewer already displays the exact same live render.
+    if (live && this._isViewerShowingSameLive(live)) {
+      this.livePip.hidden = true;
+      return;
+    }
+
+    this.livePip.hidden = false;
+    const isLive = Boolean(live);
+    this.livePip.classList.toggle('is-live', isLive);
+    this.livePip.classList.toggle('is-idle', !isLive);
+
+    if (live) {
+      const label = live.label || 'Live preview';
+      setText(this.livePipLabel, label);
+      this.livePipLabel.title = label;
+      const pct = live.total > 0 ? Math.max(0, Math.min(100, Math.round((live.step / live.total) * 100))) : 0;
+      this.livePipProgressFill.style.width = `${pct}%`;
+      this.livePipStopBtn.hidden = !live.canStop;
+      this.livePipViewerBtn.hidden = false;
+      if (live.url) {
+        this._renderLivePipMedia(live.url, live.mime);
+        this.livePipEmpty.hidden = true;
+      } else {
+        this._clearLivePipMedia();
+        setText(this.livePipEmptyPill, live.total > 0 ? `Step ${live.step} of ${live.total} · waiting for frame…` : 'Waiting for first preview frame…');
+        this.livePipEmpty.hidden = false;
+      }
+    } else {
+      const statusText = batchActive ? 'Waiting for next render…' : 'Idle · waiting for next render';
+      setText(this.livePipLabel, statusText);
+      this.livePipLabel.title = statusText;
+      this.livePipProgressFill.style.width = '0%';
+      this.livePipStopBtn.hidden = managed || !batchActive;
+      this.livePipViewerBtn.hidden = !this._livePipLastTarget;
+      if (this._livePipLastFrame?.url) {
+        this._renderLivePipMedia(this._livePipLastFrame.url, this._livePipLastFrame.mime);
+        setText(this.livePipEmptyPill, batchActive ? 'Waiting for next render…' : 'Render finished');
+        this.livePipEmpty.hidden = false;
+      } else {
+        this._clearLivePipMedia();
+        setText(this.livePipEmptyPill, batchActive ? 'Waiting for next render…' : 'No active render');
+        this.livePipEmpty.hidden = false;
+      }
+    }
+    if (this._livePipPos) {
+      this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
+    }
   }
 
   // Borrowing
@@ -2475,6 +3020,7 @@ export class Studio {
   giveBack() {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
+    this._resetLivePip?.();
     if (this.host?.editor) {
       this.host.editor.onPlayheadChange = null;
       this.host.editor.setPlayhead?.(null);
@@ -4256,13 +4802,15 @@ export class Studio {
         this.setScreen();
       }
     }
-    // The bridge view plays the take of the selected box's bridge; while the status is fetched again it keeps it.
+    // The bridge view plays the take of the selected box's bridge; while the status is fetched again or rendering it keeps it.
+    const runningBox = this.host.runningBox?.() ?? null;
+    const runningBridge = this.host.runningBridge?.() ?? null;
     if (this.view === 'bridge' && (box?.id !== this.bridgeBox
-      || (editor.status != null && !editor.bridgeStatusOf(this.bridgeBox)?.video))) this.view = 'take';
+      || (editor.status != null && !editor.bridgeStatusOf?.(this.bridgeBox)?.video && runningBridge !== this.bridgeBox))) this.view = 'take';
     // A chosen take plays only while its box is selected.
     const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
     if (this.view === 'chosen' && !chosen) this.view = 'take';
-    const entry = this.view === 'bridge' ? editor.bridgeStatusOf(this.bridgeBox) : box ? editor.statusOf(box) : null;
+    const entry = this.view === 'bridge' ? editor.bridgeStatusOf?.(this.bridgeBox) : box ? editor.statusOf(box) : null;
     // A clip with several videos plays its stack; a picked video of it plays its own take.
     const layer = this.view === 'bridge' ? null : editor.pickedLayer?.();
     const layerEntry = layer ? entry?.videos?.find((video) => video.id === layer.id) ?? null : null;
@@ -4333,7 +4881,16 @@ export class Studio {
         : 'Assemble a downloadable MP4 of the video rendered so far';
     }
     this.takeButton.disabled = !box;
-    const inUse = chosen?.bridge ? editor.bridgeStatusOf(chosen.box) : chosen ? editor.statusOf(box) : null;
+    const boxBridgeEntry = box ? editor.bridgeStatusOf?.(box.id) : null;
+    const hasBoxBridgeVideo = Boolean(boxBridgeEntry?.video?.file || boxBridgeEntry?.video?.filename);
+    const bridgeRenderingForBox = Boolean(box && watch.running && runningBridge === box.id);
+    if (this.bridgeViewButton) {
+      const showBridgeBtn = Boolean(box && (hasBoxBridgeVideo || bridgeRenderingForBox || view === 'bridge'));
+      this.bridgeViewButton.hidden = !showBridgeBtn;
+      this.bridgeViewButton.setAttribute('aria-pressed', String(view === 'bridge'));
+      if (showBridgeBtn) setText(this.bridgeViewButton, `Bridge → Clip ${editor.selected + 1}`);
+    }
+    const inUse = chosen?.bridge ? editor.bridgeStatusOf?.(chosen.box) : chosen ? editor.statusOf(box) : null;
     this.switchButton.hidden = !inUse?.video || !['chosen', chosen.bridge ? 'bridge' : 'take'].includes(view);
     setText(this.switchButton, view === 'chosen' ? 'Compare with active take' : 'Back to selected take');
     this.switchButton.title = view === 'chosen' ? 'Play the take in use from the same moment'
@@ -4347,8 +4904,12 @@ export class Studio {
     if (takeUrl) this.takeDownload.download = take.filename;
     else this.takeDownload.removeAttribute('download');
 
-    const runningBox = this.host.runningBox();
-    const preview = watch.running && box && runningBox === editor.selected + 1 ? watch.preview : null;
+    const bridgePreview = Boolean(
+      watch.running && watch.preview && runningBridge
+      && (this.bridgeBox === runningBridge || box?.id === runningBridge),
+    );
+    const clipPreview = !bridgePreview && Boolean(watch.running && watch.preview && box && runningBox === editor.selected + 1);
+    const preview = (bridgePreview || clipPreview) ? watch.preview : null;
     const pinnable = view === 'take' && !layer && !!takeUrl && entry?.status === 'done' && !preview
       && editor.cast.pinTargets(editor.selected).length > 0;
     this.pinButton.hidden = !pinnable;
@@ -4361,7 +4922,9 @@ export class Studio {
     this.hint.hidden = preview?.source !== 'core';
     if (preview) {
       this.showLive(preview);
-      setText(this.badge, liveBadge(watch, runningBox));
+      setText(this.badge, bridgePreview
+        ? bridgeLiveBadge(watch, editor.state?.boxes, runningBridge)
+        : liveBadge(watch, runningBox));
     } else if (this.moving) {
       this.endLive();
       this.showMessage(MOVING);
@@ -4429,6 +4992,11 @@ export class Studio {
         : isDraftFull ? draftBadge() : '');
     }
     this.badge.hidden = !this.badge.textContent;
+    if (this.stagePipButton) {
+      this.stagePipButton.hidden = !preview;
+      this.stagePipButton.setAttribute('aria-pressed', String(Boolean(this._livePipPinned)));
+      setText(this.stagePipButton, this._livePipPinned ? 'PiP pinned' : 'Pin PiP');
+    }
     if (this.starterCta) {
       const showStarter = !watch?.running && !takeUrl && !fullUrl && !hasSequence
         && isStarterBlankTimeline(editor?.state, (item) => editor?.statusOf?.(item));
@@ -4752,6 +5320,21 @@ export class Studio {
     if (this.blobSrc) URL.revokeObjectURL(this.blobSrc);
     this.blob = null;
     this.blobSrc = null;
+  }
+
+  _liveObjectUrl(blob) {
+    if (this._liveBlob !== blob) {
+      this._dropLiveObjectUrl();
+      this._liveBlob = blob;
+      this._liveBlobSrc = URL.createObjectURL(blob);
+    }
+    return this._liveBlobSrc;
+  }
+
+  _dropLiveObjectUrl() {
+    if (this._liveBlobSrc) URL.revokeObjectURL(this._liveBlobSrc);
+    this._liveBlob = null;
+    this._liveBlobSrc = null;
   }
 }
 

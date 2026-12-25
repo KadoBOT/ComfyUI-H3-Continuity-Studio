@@ -1,9 +1,9 @@
 import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=8612d71fe9c9';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
+import * as model from './h3c_timeline_model.mjs?v=1f6e39323018';
 import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=54e74013640e';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=6a64c3a1eb64';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=328b6fb46297';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=020c6bbdc755';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';

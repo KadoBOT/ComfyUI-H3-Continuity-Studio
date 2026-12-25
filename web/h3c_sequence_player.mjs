@@ -1,18 +1,21 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import {timelineAudioParts, resolveWindows, outputWindows} from './h3c_audio_windows.mjs?v=54feb4d97176';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=1f6e39323018';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {icon} from './h3c_icons.mjs?v=020c6bbdc755';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
-const SEGMENT_END_EPSILON_SEC = 0.025;
+const SEGMENT_END_EPSILON_SEC = 0.012;
 const REGION_END_EPSILON_SEC = 0.015;
 const GAP_END_EPSILON_SEC = 0.005;
 const AUDIO_SYNC_INTERVAL_MS = 100;
 const AUDIO_DRIFT_TOLERANCE_SEC = 0.12;
+const AUDIO_HARD_DRIFT_SEC = 0.5;
+const AUDIO_BOUNDARY_HOLD_MAX_SEC = 0.18;
+const VIDEO_RATE_CATCHUP_DEADBAND_SEC = 0.025;
 const MAX_AUDIO_ELEMENTS = 2;
 const DEFAULT_VIDEO_WIDTH = 1280;
 const DEFAULT_VIDEO_HEIGHT = 720;
@@ -34,8 +37,8 @@ const CSS = `
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: contain; background: #000;
 }
-.h3csp-active { opacity: 1; z-index: 2; visibility: visible; }
-.h3csp-standby { opacity: 0; z-index: 1; visibility: hidden; pointer-events: none; }
+.h3csp-active { opacity: 1; z-index: 2; }
+.h3csp-standby { opacity: 0; z-index: 1; pointer-events: none; }
 .h3csp-gap-overlay {
   position: absolute; inset: 0; z-index: 3; background: #000; pointer-events: none;
 }
@@ -154,6 +157,7 @@ function extractBoxFile(entry) {
 
 function extractBridgeFile(entry) {
   if (!entry || typeof entry !== 'object') return null;
+  if (entry.status !== 'done' || entry.edge_stale === true) return null;
   return entry.video?.file ?? (entry.video?.filename ? entry.video : null);
 }
 
@@ -182,6 +186,14 @@ function resolveSoundtrackFile(state, status, clip) {
 }
 
 function buildAudioBoxSpans(state, trackIndex) {
+  const insertingBridges = (state.bridges ?? []).filter((b) =>
+    b && b.before && b.bypass !== true && b.mode !== 'replace' && b.mode !== 'edit'
+    && Number.isFinite(Number(b.frames)) && Number(b.frames) > 0);
+  const beforePos = new Map();
+  for (let i = 0; i < state.boxes.length; i++) {
+    const box = state.boxes[i];
+    if (box?.cut) beforePos.set(box.id, trackIndex.placements[i].start);
+  }
   return state.boxes.map((box, index) => {
     const p = trackIndex.placements[index];
     const vis = Math.max(0, p.end - p.start);
@@ -189,7 +201,17 @@ function buildAudioBoxSpans(state, trackIndex) {
     const baseFrames = Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0
       ? box.freeze.frames
       : Math.max(vis + tIn, Number(box.frames) || vis);
-    return {id: box.id, start: p.start / FPS, duration: baseFrames / FPS};
+    let insertedFrames = 0;
+    for (const br of insertingBridges) {
+      const cutAt = beforePos.get(br.before);
+      if (cutAt !== undefined && cutAt <= p.start) insertedFrames += Number(br.frames);
+    }
+    return {
+      id: box.id,
+      start: p.start / FPS,
+      duration: baseFrames / FPS,
+      ...(insertedFrames ? {inserted: insertedFrames / FPS} : {}),
+    };
   });
 }
 
@@ -207,7 +229,7 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
     const url = viewUrl(file);
     if (!url) continue;
     const resolved = resolveWindows(clip, boxSpans);
-    const projected = outputWindows(clip, resolved, parts);
+    const projected = coalesceWindows(outputWindows(clip, resolved, parts));
     const windows = [];
     for (const w of projected) {
       const rawStart = Number(w.start) || 0;
@@ -859,7 +881,19 @@ export class SequencePlayer {
     };
     const onEnded = () => {
       if (video === this._activeSlot() && this._playing && !this._destroyed) {
-        const seg = this.playlist?.segments?.[this._activeIndex];
+        const segments = this.playlist?.segments ?? [];
+        const seg = segments[this._activeIndex];
+        const hasNext = this._activeIndex >= 0 && this._activeIndex + 1 < segments.length;
+        const atRegionEnd = Boolean(this._region && seg && seg.outputEndSec >= this._region.end - REGION_END_EPSILON_SEC);
+        if (seg && seg.kind !== 'gap' && hasNext && !atRegionEnd) {
+          const masterAudioTime = this._masterAudioOutputTime();
+          if (masterAudioTime != null && masterAudioTime < seg.outputEndSec - 0.005
+            && (seg.outputEndSec - masterAudioTime) <= AUDIO_BOUNDARY_HOLD_MAX_SEC) {
+            this._outputTime = clamp(masterAudioTime, seg.outputStartSec, seg.outputEndSec);
+            this._startTick();
+            return;
+          }
+        }
         if (seg && seg.kind !== 'gap') {
           this._outputTime = seg.outputEndSec;
         }
@@ -973,10 +1007,58 @@ export class SequencePlayer {
     this._applyAudioSettings();
   }
 
-  _syncAudio(force = false) {
+  _syncVideoToMasterAudio(active, seg, masterAudioTime) {
+    if (!active || !seg || seg.kind === 'gap') return;
+    const baseRate = this._playbackRate;
+    if (masterAudioTime == null) {
+      if (Math.abs((Number(active.playbackRate) || baseRate) - baseRate) > 0.005) {
+        active.playbackRate = baseRate;
+      }
+      return;
+    }
+    const drift = masterAudioTime - this._outputTime; // > 0 means audio is ahead of video
+    if (drift > 0.25 && !active.seeking && (active.readyState ?? 0) >= 2) {
+      const targetSource = seg.sourceStartSec + Math.max(0, masterAudioTime - seg.outputStartSec);
+      if (targetSource < seg.sourceEndSec - 0.05) {
+        safeSetCurrentTime(active, targetSource);
+        this._outputTime = clamp(masterAudioTime, seg.outputStartSec, seg.outputEndSec);
+      }
+      if (Math.abs((Number(active.playbackRate) || baseRate) - baseRate) > 0.005) {
+        active.playbackRate = baseRate;
+      }
+      return;
+    }
+    let desiredRate = baseRate;
+    if (drift > VIDEO_RATE_CATCHUP_DEADBAND_SEC) {
+      desiredRate = clamp(baseRate * (1 + Math.min(0.25, drift * 1.5)), 0.25, 4);
+    } else if (drift < -VIDEO_RATE_CATCHUP_DEADBAND_SEC) {
+      desiredRate = clamp(baseRate * Math.max(0.92, 1 + drift * 0.8), 0.25, 4);
+    }
+    if (Math.abs((Number(active.playbackRate) || baseRate) - desiredRate) > 0.005) {
+      active.playbackRate = desiredRate;
+    }
+  }
+
+  _masterAudioOutputTime() {
+    if (!this._playing || !this._audioElements.size) return null;
+    const tracksList = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
+    const t = this._outputTime;
+    for (const track of tracksList) {
+      const audio = this._audioElements.get(track.slot);
+      if (!audio || audio.paused !== false || audio.seeking || audio.ended) continue;
+      if ((audio.readyState ?? 0) < 2) continue;
+      const win = track.windows.find((w) => t >= w.outputStartSec - 0.05 && t < w.outputEndSec + 0.15);
+      if (!win) continue;
+      const audioOut = win.outputStartSec + ((Number(audio.currentTime) || 0) - win.sourceStartSec);
+      if (Number.isFinite(audioOut) && Math.abs(audioOut - t) <= AUDIO_HARD_DRIFT_SEC) return audioOut;
+    }
+    return null;
+  }
+
+  _syncAudio(force = false, {bypassThrottle = false} = {}) {
     if (!this._audioElements.size) return;
     const now = performance.now();
-    if (!force && now - this._lastAudioSyncMs < AUDIO_SYNC_INTERVAL_MS) return;
+    if (!force && !bypassThrottle && now - this._lastAudioSyncMs < AUDIO_SYNC_INTERVAL_MS) return;
     this._lastAudioSyncMs = now;
     const tracksList = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
     const t = this._outputTime;
@@ -990,10 +1072,22 @@ export class SequencePlayer {
       if (win && this._playing) {
         const expected = Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec));
         const cur = Number(audio.currentTime) || 0;
-        if (force || Math.abs(cur - expected) > AUDIO_DRIFT_TOLERANCE_SEC) {
+        const wasPaused = audio.paused !== false;
+        const canDriftSeek = (audio.readyState ?? 1) >= 1 && !audio.seeking;
+        const drift = Math.abs(cur - expected);
+        // Never yank an actively playing continuous soundtrack for normal swap latency;
+        // muted video tracks the audio clock instead, reserving audio seeks for hard desync.
+        const maxDrift = (!wasPaused && (audio.readyState ?? 0) >= 2 && !audio.ended)
+          ? AUDIO_HARD_DRIFT_SEC
+          : AUDIO_DRIFT_TOLERANCE_SEC;
+        if (force) {
+          safeSetCurrentTime(audio, expected);
+        } else if (wasPaused && canDriftSeek && drift > 0.03) {
+          safeSetCurrentTime(audio, expected);
+        } else if (canDriftSeek && drift > maxDrift) {
           safeSetCurrentTime(audio, expected);
         }
-        if (audio.paused !== false) safePlay(audio);
+        if (wasPaused) safePlay(audio);
       } else {
         audio.pause?.();
         if (win && force) {
@@ -1314,16 +1408,32 @@ export class SequencePlayer {
     }
 
     // Check segment end boundary.
+    const masterAudioTime = this._masterAudioOutputTime();
+    const audioPassedEnd = masterAudioTime != null && masterAudioTime >= seg.outputEndSec - 0.005;
     const atSegEnd = seg.kind === 'gap'
       ? this._outputTime >= seg.outputEndSec - GAP_END_EPSILON_SEC
-      : ((Number(active.currentTime) || 0) >= seg.sourceEndSec - SEGMENT_END_EPSILON_SEC || Boolean(active.ended));
+      : ((Number(active.currentTime) || 0) >= seg.sourceEndSec - SEGMENT_END_EPSILON_SEC || Boolean(active.ended) || audioPassedEnd);
 
     if (atSegEnd) {
+      const hasNext = this._activeIndex + 1 < segments.length;
+      const atRegionEnd = Boolean(this._region && seg.outputEndSec >= this._region.end - REGION_END_EPSILON_SEC);
+      if (hasNext && !atRegionEnd) {
+        if (masterAudioTime != null && masterAudioTime < seg.outputEndSec - 0.005
+          && (seg.outputEndSec - masterAudioTime) <= AUDIO_BOUNDARY_HOLD_MAX_SEC) {
+          this._outputTime = clamp(masterAudioTime, seg.outputStartSec, seg.outputEndSec);
+          this._maybePreloadStandby();
+          this._syncControls();
+          this.onTimeUpdate?.(this._outputTime);
+          if (this._playing) this._startTick();
+          return;
+        }
+      }
       this._advanceSegment();
       if (this._playing) this._startTick();
       return;
     }
 
+    this._syncVideoToMasterAudio(active, seg, masterAudioTime);
     this._maybePreloadStandby();
     this._syncAudio(false);
     this._syncControls();
@@ -1358,7 +1468,7 @@ export class SequencePlayer {
         this._clearStandby();
         this._loadSegmentIntoActive(nextSeg, nextIdx, 0);
       }
-      this._syncAudio(true);
+      this._syncAudio(false, {bypassThrottle: true});
       this._syncControls();
       this.onTimeUpdate?.(this._outputTime);
       return;

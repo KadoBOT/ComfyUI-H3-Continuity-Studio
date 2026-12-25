@@ -1,6 +1,7 @@
 // Pure helpers for multi-video import, drag-and-drop filtering, resolution/aspect matching,
 // relinking missing imported clips, and applying Takes box_patch updates.
-import * as model from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
+import * as model from './h3c_timeline_model.mjs?v=1f6e39323018';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
 export const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.avi']);
 export const VIDEO_ACCEPT = 'video/*,.mp4,.mov,.webm,.mkv,.m4v,.avi';
@@ -117,6 +118,7 @@ export async function importVideoBatch(
       const frames = Math.max(1, Math.round(Number(result.frames) || existing?.frames || 1));
       const importName = String(result.entry?.source_name || displayName).trim();
       if (existing) {
+        const prevVisible = tracks.enabled(state) ? model.visibleFrames(state, relinkIndex) : 0;
         existing.frames = frames;
         existing.exact = true;
         existing.imported = true;
@@ -127,6 +129,9 @@ export async function importVideoBatch(
         if (Number.isInteger(existing.trim_in) && Number.isInteger(existing.trim_out) && existing.trim_out <= existing.trim_in) {
           delete existing.trim_in;
           delete existing.trim_out;
+        }
+        if (tracks.enabled(state) && model.visibleFrames(state, relinkIndex) > prevVisible) {
+          tracks.resolveOverlaps(state, { trackId: existing.track, duration: (_, idx) => model.visibleFrames(state, idx) });
         }
         imported.push(relinkIndex);
       } else {
@@ -167,6 +172,8 @@ export async function importVideoBatch(
 
 export function applyTakeBoxPatch(box, boxPatch, state = null) {
   if (!box || !boxPatch || typeof boxPatch !== 'object') return false;
+  const boxIdx = state && tracks.enabled(state) ? state.boxes.indexOf(box) : -1;
+  const prevVisible = boxIdx >= 0 ? model.visibleFrames(state, boxIdx) : 0;
   if (Object.hasOwn(boxPatch, 'imported')) {
     if (boxPatch.imported === true) box.imported = true;
     else delete box.imported;
@@ -182,6 +189,9 @@ export function applyTakeBoxPatch(box, boxPatch, state = null) {
   if (Object.hasOwn(boxPatch, 'exact')) {
     if (boxPatch.exact === true) box.exact = true;
     else if (boxPatch.exact === false || boxPatch.exact === null) delete box.exact;
+  }
+  if (boxIdx >= 0 && model.visibleFrames(state, boxIdx) > prevVisible) {
+    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, idx) => model.visibleFrames(state, idx) });
   }
   if (state) {
     const req = model.requiredFeatures(state);

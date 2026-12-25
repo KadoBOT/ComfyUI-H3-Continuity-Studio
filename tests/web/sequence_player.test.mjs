@@ -458,7 +458,8 @@ test('buildSequencePlaylist resolves in_full_video soundtracks from status.sound
   assert.equal(pl.audioTracks[0].slot, 'audio1');
   assert.equal(pl.audioTracks[0].url, '/view/wired_snap.flac');
   assert.deepEqual(pl.audioTracks[0].windows, [
-    {outputStartSec: 0, outputEndSec: 5, sourceStartSec: 1.5},
+    {outputStartSec: 0, outputEndSec: 2, sourceStartSec: 1.5},
+    {outputStartSec: 3, outputEndSec: 5, sourceStartSec: 3.5},
   ]);
 
   // audio2 started at timeline 2s (start of box b), shifted by 1s bridge to output 3s..5s.
@@ -466,6 +467,19 @@ test('buildSequencePlaylist resolves in_full_video soundtracks from status.sound
   assert.equal(pl.audioTracks[1].url, '/view/up.wav');
   assert.deepEqual(pl.audioTracks[1].windows, [
     {outputStartSec: 3, outputEndSec: 5, sourceStartSec: 0},
+  ]);
+
+  // With through_bridges: true, audio1 plays straight through the 1s inserted bridge.
+  const throughPl = buildSequencePlaylist({
+    ...state,
+    requires: ['audio-through-bridges-1'],
+    audio_clips: [
+      {...state.audio_clips[0], through_bridges: true},
+      ...state.audio_clips.slice(1),
+    ],
+  }, status, viewUrl);
+  assert.deepEqual(throughPl.audioTracks[0].windows, [
+    {outputStartSec: 0, outputEndSec: 5, sourceStartSec: 1.5},
   ]);
 });
 
@@ -617,6 +631,7 @@ test('SequencePlayer mutes <video> elements when replacesClipAudio is true and s
     const audios = player.root.querySelectorAll('audio');
     assert.equal(audios.length, 1);
     const audioEl = audios[0];
+    audioEl.readyState = 4;
     assert.equal(audioEl.getAttribute('src'), '/view/ost.flac');
 
     // Unmuted player with soundtrack MUST still keep BOTH <video> slots muted!
@@ -1228,5 +1243,182 @@ test('SequencePlayer updatePlaylist clamps active _region when duration shrinks 
     player.destroy();
   } finally {
     restoreClock();
+  }
+});
+
+test('SequencePlayer keeps continuous soundtrack playing without force-seeking across segment transitions', () => {
+  useFakeClock(12000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+        {id: 'c', frames: 48, exact: true}, // 4..6s
+      ],
+      audio_clips: [
+        {slot: 'audio5', start: 0, source_start: 0, duration: 6, in_full_video: true},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4'), makeStatusBox('c', 'c.mp4')],
+      soundtrack_files: {audio5: {filename: 'master.wav', subfolder: '', type: 'input'}},
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    const [audioEl] = player.root.querySelectorAll('audio');
+    v0.readyState = 4;
+    v1.readyState = 4;
+    audioEl.readyState = 4;
+    audioEl.seeking = false;
+
+    let audioTime = 0;
+    let audioSeeks = 0;
+    Object.defineProperty(audioEl, 'currentTime', {
+      configurable: true,
+      get() { return audioTime; },
+      set(val) {
+        audioSeeks += 1;
+        audioTime = val;
+      },
+    });
+
+    v0.fire('loadeddata');
+    player.play();
+    audioSeeks = 0;
+
+    // Video finishes clip A slightly early (1.99s) while audio is only at 1.96s (40ms behind boundary).
+    // Player must hold on clip A's last frame until master audio reaches 2.0s instead of cutting early.
+    v0.currentTime = 1.99;
+    audioTime = 1.96;
+    stepRaf(16);
+    assert.equal(player._activeIndex, 0, 'must hold segment briefly when continuous audio has not reached boundary');
+    assert.equal(audioSeeks, 0, 'must not force-seek continuous audio while holding');
+
+    // Once audio reaches the boundary (2.00s), swap to clip B with ZERO audio seeks!
+    audioTime = 2.0;
+    stepRaf(16);
+    assert.equal(player._activeIndex, 1, 'must advance to clip B once master audio reaches boundary');
+    assert.equal(audioSeeks, 0, 'must not force-seek continuous playing audio on segment advance');
+    assert.equal(audioEl.paused, false);
+
+    // Next cut where video finishes right at audio time 3.995s: no audio seek!
+    v1.currentTime = 1.99;
+    audioTime = 3.995;
+    stepRaf(16);
+    assert.equal(player._activeIndex, 2);
+    assert.equal(audioSeeks, 0, 'must not force-seek continuous audio across subsequent cuts');
+
+    // Periodic drift check must NOT cancel an in-flight seek or seek when readyState === 0.
+    audioTime = 4.0;
+    audioEl.seeking = true;
+    v0.currentTime = 0.5;
+    stepRaf(120);
+    assert.equal(audioSeeks, 0, 'must not re-seek while audio.seeking is true');
+
+    audioEl.seeking = false;
+    audioEl.readyState = 0;
+    stepRaf(120);
+    assert.equal(audioSeeks, 0, 'must not drift-seek while audio.readyState === 0');
+
+    // When a paused audio element enters a window on segment advance (e.g. after a gap), it starts immediately without throttle.
+    const gapState = {
+      version: 1,
+      tracks: [{id: 'v1', type: 'video', name: 'Video 1'}],
+      boxes: [
+        {id: 'a', frames: 24, exact: true, track: 'v1', start: 0},  // 0..1s (no audio)
+        {id: 'b', frames: 48, exact: true, track: 'v1', start: 24}, // 1..3s (audio starts at 1s, source 10s)
+      ],
+      audio_clips: [
+        {slot: 'audio5', start: 1, source_start: 10, duration: 2, in_full_video: true},
+      ],
+    };
+    const gapStatus = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 24}), makeStatusBox('b', 'b.mp4', {frames: 48})],
+      soundtrack_files: {audio5: {filename: 'master.wav', subfolder: '', type: 'input'}},
+    };
+    const gapPlayer = new SequencePlayer(buildSequencePlaylist(gapState, gapStatus, viewUrl));
+    const [gv0, gv1] = gapPlayer.root.querySelectorAll('video');
+    const [gAudio] = gapPlayer.root.querySelectorAll('audio');
+    gv0.readyState = 4;
+    gv1.readyState = 4;
+    gAudio.readyState = 4;
+    gAudio.seeking = false;
+    gapPlayer.play();
+    assert.equal(gAudio.paused, true);
+    gv0.currentTime = 0.99;
+    stepRaf(16); // < 100ms throttle, crosses into window [1..3s]
+    assert.equal(gAudio.paused, false, 'audio must start immediately when crossing into a window on advance');
+    assert.ok(Math.abs(gAudio.currentTime - 10) < 1e-6, `expected audio seek to 10s, got ${gAudio.currentTime}`);
+
+    gapPlayer.destroy();
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('SequencePlayer keeps .h3csp-standby decoder-warm without visibility: hidden', () => {
+  const pl = buildSequencePlaylist(
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]},
+    viewUrl,
+  );
+  const player = new SequencePlayer(pl);
+  const css = document.getElementById('h3csp-style')?.textContent ?? '';
+  const standbyMatch = /\.h3csp-standby\s*\{([^}]*)\}/.exec(css);
+  assert.ok(standbyMatch, '.h3csp-standby rule must exist');
+  assert.match(standbyMatch[1], /opacity:\s*0/);
+  assert.match(standbyMatch[1], /pointer-events:\s*none/);
+  assert.doesNotMatch(standbyMatch[1], /visibility:\s*hidden/);
+  player.destroy();
+});
+
+test('buildSequencePlaylist skips stale or non-done bridges and _syncVideoToMasterAudio restores playbackRate on audio drop', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b', mode: 'flf2va', frames: 24},
+    ],
+  };
+
+  // Bridge with video file on disk but edge_stale: true must NOT splice into SequencePlayer.
+  const stalePl = buildSequencePlaylist(state, {
+    ok: true,
+    boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')],
+    bridges: [{box: 'b', mode: 'flf2va', status: 'done', edge_stale: true, video: {file: {filename: 'old_br.mp4'}, frames: 24}}],
+  }, viewUrl);
+  assert.equal(stalePl.hasPendingBridge, true);
+  assert.deepEqual(stalePl.segments.map((s) => s.id), ['box:a', 'box:b']);
+
+  // Bridge with status !== 'done' (e.g. 'outdated' or 'next') with older video file must NOT splice.
+  const outdatedPl = buildSequencePlaylist(state, {
+    ok: true,
+    boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')],
+    bridges: [{box: 'b', mode: 'flf2va', status: 'next', video: {file: {filename: 'old_br.mp4'}, frames: 24}}],
+  }, viewUrl);
+  assert.equal(outdatedPl.hasPendingBridge, true);
+  assert.deepEqual(outdatedPl.segments.map((s) => s.id), ['box:a', 'box:b']);
+
+  // _syncVideoToMasterAudio restores active.playbackRate when masterAudioTime becomes null.
+  const player = new SequencePlayer(buildSequencePlaylist(
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]},
+    viewUrl,
+  ));
+  try {
+    player._playbackRate = 1;
+    const fakeVideo = {playbackRate: 1.18, seeking: false, readyState: 4};
+    player._syncVideoToMasterAudio(fakeVideo, {kind: 'box'}, null);
+    assert.equal(fakeVideo.playbackRate, 1, 'playbackRate must reset to baseRate when masterAudioTime is null');
+  } finally {
+    player.destroy();
   }
 });

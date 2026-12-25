@@ -1,11 +1,11 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=cc0e1ed504b7';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=81011e7bc024';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import * as model from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=1f0c3991f5e9';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import * as model from './h3c_timeline_model.mjs?v=1f6e39323018';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=1f6e39323018';
 import {icon,iconButton} from './h3c_icons.mjs?v=020c6bbdc755';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=f606d9838307';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=f4dd6a3e961d';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -37,7 +37,7 @@ export function snapPlacement(state,{id,track,start,end,tolerance=4,bypass=false
 }
 export function placeClip(state,id,track,start) {
  const trial=structuredClone(state),box=trial.boxes.find(b=>b.id===id);
- if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});tracks.validate(trial);
+ if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});tracks.validate(trial,(_,i)=>model.visibleFrames(trial,i));
  Object.assign(state.boxes.find(b=>b.id===id),{track:box.track,start:box.start});
 }
 // Each kept bridge as the clip it leaves and the clip it leads into, to notice an edit that pulls them apart.
@@ -141,7 +141,7 @@ const CSS=`
 .h3ct-lane.h3ct-independent{--h3ct-track-head:68px;--h3ct-playhead-offset:var(--h3ct-track-head)}
 .h3ct-independent .h3ct-audio>.h3ct-row,.h3ct-independent .h3ct-text-lane{display:none!important}
 .h3ct-independent .h3ct-audio .h3ct-audio-lanes>.h3ct-row{display:none!important}
-.h3cx-track{display:flex;flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
+.h3cx-track{flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
 @media(pointer:coarse){.h3ci-button,.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:44px;min-width:44px}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:96px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
 `;
 export class TrackEditor {
@@ -158,7 +158,7 @@ export class TrackEditor {
   if(this.editor.promptDraftsReady?.()===false)return false;
   if(this.editor.readOnly.length)return false;
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
-  try{const selected=operation(state);tracks.validate(state);model.clearNonLastLoop(state);
+  try{const selected=operation(state);tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
    if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent='';return true;}
   catch(error){this.message.textContent=error.message;return false;}
@@ -206,6 +206,7 @@ export class TrackEditor {
    const firstLen=tracks.visibleLength(first),lastLen=tracks.visibleLength(last);
    const gap=last.start-first.start-firstLen,start=first.start;
    last.start=start;first.start=start+lastLen+gap;
+   model.normalize(state,this.editor.host.context());
   });this.editor.inspectClip();
  }
  moveGroup(deltaFrames,ids=null) {
@@ -225,9 +226,11 @@ export class TrackEditor {
  duplicate() {
   this.mutate(state=>{
    const original=state.boxes[this.editor.selected],index=model.duplicateBox(state,this.editor.selected,this.editor.host.context()),copy=state.boxes[index];
-   copy.cut=true;copy.start=original.start+tracks.visibleLength(original);
+   copy.cut=true;
+   copy.frames=model.playedFrames(copy.frames,copy.exact||copy.imported===true,true);
+   copy.start=original.start+tracks.visibleLength(original);
    const copyLen=tracks.visibleLength(copy);
-   for(const p of tracks.placements(state).filter(p=>p.track===copy.track&&p.id!==copy.id).sort((a,b)=>a.start-b.start))if(p.end>copy.start&&p.start<copy.start+copyLen)copy.start=p.end;
+   for(const p of tracks.placements(state,(_,i)=>model.visibleFrames(state,i)).filter(p=>p.track===copy.track&&p.id!==copy.id).sort((a,b)=>a.start-b.start))if(p.end>copy.start&&p.start<copy.start+copyLen)copy.start=p.end;
    return copy.id;
   });this.editor.inspectClip();
  }

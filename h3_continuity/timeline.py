@@ -36,9 +36,10 @@ AUDIO_SLOTS = [f"audio{i}" for i in range(1, MAX_REF_AUDIOS + 1)]
 MAX_SEED = 2**64 - 1
 # A bridge's new frames: 17j - 5, so carried and frozen ends of 17k + 5 frames keep the run on H3's latent grid.
 BRIDGE_FRAMES = (12, 29, 46)
-# Grid-native 17k + 3 interior presets for FLF2VA insert and zero-time in-place edit bridges (generated = N + 2 on 17k + 5).
+# Grid-native interior presets: 17k + 3 for FLF2VA insert (generated = N + 2 on 17k + 5),
+# and 17k + 12 for zero-time in-place edit bridges using 5f latent carry per side (generated = 5 + N + 5 on 17k + 5).
 FLF2VA_BRIDGE_PRESETS = (20, 37, 54, 71, 88)
-EDIT_BRIDGE_PRESETS = (20, 37, 54, 71, 88, 105)
+EDIT_BRIDGE_PRESETS = (12, 29, 46, 63, 80, 97, 114)
 BRIDGE_MIN_FRAMES = 10
 BRIDGE_MAX_FRAMES = 120
 BRIDGE_MODES = ("insert", "flf2va", "edit", "replace")
@@ -2280,13 +2281,8 @@ def text_chain(timeline, index, context):
     return result
 
 
-def layout_key(timeline, index, context=39):
-    """Fingerprint of what the timeline says about box `index`; its id is not part of it."""
-    cache = _cache(timeline)
-    key = ("layout_key", index, context)
-    cached = cache.get(key)
-    if cached is not None:
-        return cached
+def _layout_payload(timeline, index, context=39, *, round_audio_windows=True):
+    """Build the layout fingerprint payload for box `index`."""
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     slots = box_slots(timeline, index, context)
@@ -2338,14 +2334,25 @@ def layout_key(timeline, index, context=39):
         origin = clip_base_start - box_length(timeline,index,context)[1] / FPS
         end = clip_base_start + played_frames(timeline,index) / FPS
         value['audio_windows'] = []
+        min_span = 1e-9 if round_audio_windows else 0.0
         for clip in clips:
             if 'box_windows' not in clip: continue
             for window in audio_windows.coalesce(w for w in resolved_audio(timeline) if w['slot']==clip['slot']):
                 left, right = max(origin,window['start']), min(end,window['start']+window['duration'])
-                if right > left:
+                if right - left > min_span:
+                    if round_audio_windows:
+                        # Round to nanosecond (1e-9 s) precision so upstream non-dyadic 24 fps length edits
+                        # never leak 1-ULP (~1e-14 s) IEEE-754 cancellation noise into downstream box_windows hashes.
+                        win_offset = round(left - origin, 9)
+                        win_source_start = round(window['source_start'] + (left - window['start']), 9)
+                        win_duration = round(right - left, 9)
+                    else:
+                        win_offset = left - origin
+                        win_source_start = window['source_start'] + left - window['start']
+                        win_duration = right - left
                     value['audio_windows'].append(dict(slot=clip['slot'], file=clip.get('file'), source=clip['box_windows']['source'],
                         sample_origin={key:clip['box_windows']['placement'][key] for key in ('start','source_start')},
-                        offset=left-origin, source_start=window['source_start']+left-window['start'], duration=right-left))
+                        offset=win_offset, source_start=win_source_start, duration=win_duration))
         if not value['audio_windows']: value.pop('audio_windows')
         if not value['audio_clips']: value.pop('audio_clips')
     sliced_videos = [slot for slot in slots.video_inputs if slot in timeline.video_slices]
@@ -2379,7 +2386,37 @@ def layout_key(timeline, index, context=39):
     sources = memory_sources(timeline, index)
     if sources:
         value["visual_memory"] = [[timeline.boxes[source].id, frame, label] for source, frame, label in sources]
-    result = _digest(value)
+    return value
+
+
+def layout_key(timeline, index, context=39):
+    """Fingerprint of what the timeline says about box `index`; its id is not part of it."""
+    cache = _cache(timeline)
+    key = ("layout_key", index, context)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    result = _digest(_layout_payload(timeline, index, context, round_audio_windows=True))
+    cache[key] = result
+    return result
+
+
+def layout_keys(timeline, index, context=39):
+    """Accepted layout digests for box `index`: canonical rounded digest plus legacy unrounded `audio_windows`
+    digest when present so previously rendered box-bound audio clips stay current across the float-rounding fix."""
+    cache = _cache(timeline)
+    key = ("layout_keys", index, context)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    payload = _layout_payload(timeline, index, context, round_audio_windows=True)
+    canonical = _digest(payload)
+    cache[("layout_key", index, context)] = canonical
+    if "audio_windows" in payload:
+        legacy = _digest(_layout_payload(timeline, index, context, round_audio_windows=False))
+        result = (canonical, legacy) if legacy != canonical else (canonical,)
+    else:
+        result = (canonical,)
     cache[key] = result
     return result
 
@@ -2422,11 +2459,13 @@ def settings_match(saved, wanted):
 
 
 def segment_matches(entry, layout, settings, media=None):
-    """Whether saved segment `entry` was rendered from this box: the same layout, the given settings
-    and, unless `media` is None, the same references."""
+    """Whether saved segment `entry` was rendered from this box: the same layout (or any accepted layout key),
+    the given settings and, unless `media` is None, the same references."""
     record = entry.get("timeline") or {}
     saved = record.get("settings") or {}
-    return (record.get("layout") == layout
+    saved_layout = record.get("layout")
+    layout_ok = (saved_layout in layout) if isinstance(layout, (tuple, list, set, frozenset)) else (saved_layout == layout)
+    return (layout_ok
             and settings_match(saved, settings)
             and (media is None or record.get("media") == media))
 
