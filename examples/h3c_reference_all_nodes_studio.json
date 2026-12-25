@@ -1,8 +1,8 @@
 {
   "id": "b7c9d4e2-3a1f-4c8b-9e6d-1f2a3b4c5d6e",
   "revision": 0,
-  "last_node_id": 72,
-  "last_link_id": 111,
+  "last_node_id": 73,
+  "last_link_id": 113,
   "nodes": [
     {
       "id": 1,
@@ -1170,7 +1170,7 @@
       "properties": {
         "Node name for S&R": "H3C_Story"
       },
-      "title": "H3C_Story (Legacy Compat \u2014 Bypassed)",
+      "title": "H3C_Story (Legacy Compat — Bypassed)",
       "widgets_values": [
         "",
         "https://api.openai.com/v1",
@@ -1303,10 +1303,10 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Studio Still Generators\n- **Active (`H3C_MiniMaxH3ImageStill`)**: wired to `H3C_Timeline.still_recipe` (lazy\u2014only runs when Studio generates a still).\n- **P-H3 Alternative (Bypassed)**: `H3C_PH3StillSize` + `H3C_PH3ImageStill` + `H3C_StillRecipe`.\n- **Custom Still Pattern (Bypassed)**: `H3C_StillImageSource` -> `H3C_StillConditioning`.\n- **Scene Map (`H3C_SceneMap`, Bypassed)**: choose a map image in `input/`, enable, and wire into `H3C_Timeline.images.image1` for top-down blocking.\n- **Picture Inspector (`H3C_TimelineImage`, Bypassed)**: resolves `<Picture N>` for a chosen clip/frame."
+        "### Studio Still Generators\n- **Active (`H3C_MiniMaxH3ImageStill`)**: wired to `H3C_Timeline.still_recipe` (lazy—only runs when Studio generates a still).\n- **P-H3 Alternative (Bypassed)**: `H3C_PH3StillSize` + `H3C_PH3ImageStill` + `H3C_StillRecipe`.\n- **Custom Still Pattern (Bypassed)**: `H3C_StillImageSource` -> `H3C_StillConditioning`.\n- **Scene Map (`H3C_SceneMap`, Bypassed)**: choose a map image in `input/`, enable, and wire into `H3C_Timeline.images.image1` for top-down blocking.\n- **Picture Inspector (`H3C_TimelineImage`, Bypassed)**: resolves `<Picture N>` for a chosen clip/frame."
       ],
       "widgets_values_named": {
-        "text": "### Studio Still Generators\n- **Active (`H3C_MiniMaxH3ImageStill`)**: wired to `H3C_Timeline.still_recipe` (lazy\u2014only runs when Studio generates a still).\n- **P-H3 Alternative (Bypassed)**: `H3C_PH3StillSize` + `H3C_PH3ImageStill` + `H3C_StillRecipe`.\n- **Custom Still Pattern (Bypassed)**: `H3C_StillImageSource` -> `H3C_StillConditioning`.\n- **Scene Map (`H3C_SceneMap`, Bypassed)**: choose a map image in `input/`, enable, and wire into `H3C_Timeline.images.image1` for top-down blocking.\n- **Picture Inspector (`H3C_TimelineImage`, Bypassed)**: resolves `<Picture N>` for a chosen clip/frame."
+        "text": "### Studio Still Generators\n- **Active (`H3C_MiniMaxH3ImageStill`)**: wired to `H3C_Timeline.still_recipe` (lazy—only runs when Studio generates a still).\n- **P-H3 Alternative (Bypassed)**: `H3C_PH3StillSize` + `H3C_PH3ImageStill` + `H3C_StillRecipe`.\n- **Custom Still Pattern (Bypassed)**: `H3C_StillImageSource` -> `H3C_StillConditioning`.\n- **Scene Map (`H3C_SceneMap`, Bypassed)**: choose a map image in `input/`, enable, and wire into `H3C_Timeline.images.image1` for top-down blocking.\n- **Picture Inspector (`H3C_TimelineImage`, Bypassed)**: resolves `<Picture N>` for a chosen clip/frame."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -1560,7 +1560,7 @@
       "properties": {
         "Node name for S&R": "SaveImage"
       },
-      "title": "Save Still (Muted \u2014 enable to export standalone stills)",
+      "title": "Save Still (Muted — enable to export standalone stills)",
       "widgets_values": [
         "h3c_reference/stills"
       ],
@@ -1647,7 +1647,7 @@
         "layout": "{\"version\": 1, \"markers\": [{\"id\": \"m1\", \"x\": 0.45, \"y\": 0.55, \"icon\": \"person\", \"color\": \"#e0352b\", \"size\": 1, \"label\": \"Lantern Pier\", \"text\": \"A\", \"legend\": true}, {\"id\": \"m2\", \"x\": 0.65, \"y\": 0.4, \"icon\": \"dot\", \"color\": \"#f59e0b\", \"size\": 1, \"label\": \"Rowboat\", \"text\": \"B\", \"legend\": true}], \"camera\": {\"x\": 0.5, \"y\": 0.85, \"tx\": 0.48, \"ty\": 0.45, \"fov\": 55, \"height\": 1.6, \"label\": \"CAMERA\", \"color\": \"#ffffff\"}, \"legend\": {\"show\": true, \"position\": \"bottom-left\"}, \"scale\": 1}",
         "megapixels": 1.0
       },
-      "title": "H3C_SceneMap (Spatial Blocking \u2014 Bypassed)"
+      "title": "H3C_SceneMap (Spatial Blocking — Bypassed)"
     },
     {
       "id": 21,
@@ -2114,7 +2114,7 @@
       "properties": {
         "Node name for S&R": "H3C_PH3ImageStill"
       },
-      "title": "P-H3 Image Still (Alt Generator \u2014 Bypassed)",
+      "title": "P-H3 Image Still (Alt Generator — Bypassed)",
       "widgets_values": [
         "p-h3-image_int8_convrot.safetensors",
         "p-h3-image_text_encoder_bf16.safetensors",
@@ -2670,7 +2670,8 @@
           "links": [
             30,
             34,
-            40
+            40,
+            112
           ]
         },
         {
@@ -2860,7 +2861,7 @@
       "properties": {
         "Node name for S&R": "H3C_ContextWindows"
       },
-      "title": "Context Windows (>362f Opt-In \u2014 Bypassed)",
+      "title": "Context Windows (>362f Opt-In — Bypassed)",
       "widgets_values": [
         124,
         39,
@@ -2895,7 +2896,7 @@
           "localized_name": "model",
           "name": "model",
           "type": "MODEL",
-          "link": 32
+          "link": 113
         },
         {
           "localized_name": "latent",
@@ -3272,7 +3273,7 @@
       "properties": {
         "Node name for S&R": "H3C_SigmasTail"
       },
-      "title": "Sigmas Tail (Optional \u2014 Bypassed)",
+      "title": "Sigmas Tail (Optional — Bypassed)",
       "widgets_values": [
         3,
         0.0
@@ -3807,7 +3808,7 @@
       "properties": {
         "Node name for S&R": "MiniMaxH3VAEDecodeFast"
       },
-      "title": "MiniMaxH3VAEDecodeFast (Alt Tiled Decode \u2014 Bypassed)",
+      "title": "MiniMaxH3VAEDecodeFast (Alt Tiled Decode — Bypassed)",
       "widgets_values": [
         true,
         256,
@@ -3883,7 +3884,7 @@
       "properties": {
         "Node name for S&R": "H3FastVAEDecode"
       },
-      "title": "H3FastVAEDecode w/ TinyVAE (Alt \u2014 Bypassed)",
+      "title": "H3FastVAEDecode w/ TinyVAE (Alt — Bypassed)",
       "widgets_values": [
         4
       ],
@@ -5140,7 +5141,7 @@
       "properties": {
         "Node name for S&R": "H3FaceAtlasRescale"
       },
-      "title": "H3FaceAtlasRescale (Upscale Pass \u2014 Bypassed)",
+      "title": "H3FaceAtlasRescale (Upscale Pass — Bypassed)",
       "widgets_values": [
         1920,
         1088
@@ -5487,7 +5488,7 @@
       "properties": {
         "Node name for S&R": "CreateVideo"
       },
-      "title": "CreateVideo (Optional Standalone Export \u2014 Bypassed)",
+      "title": "CreateVideo (Optional Standalone Export — Bypassed)",
       "widgets_values": [
         24.0,
         "auto",
@@ -5572,7 +5573,7 @@
       "properties": {
         "Node name for S&R": "SaveVideo"
       },
-      "title": "SaveVideo (Optional Standalone Export \u2014 Bypassed)",
+      "title": "SaveVideo (Optional Standalone Export — Bypassed)",
       "widgets_values": [
         "video/h3c_reference",
         "mp4",
@@ -6008,7 +6009,7 @@
       "properties": {
         "Node name for S&R": "H3C_Sequence"
       },
-      "title": "H3C_Sequence (Legacy \u2014 Bypassed)",
+      "title": "H3C_Sequence (Legacy — Bypassed)",
       "widgets_values": [
         "legacy_sequence",
         -1
@@ -6133,7 +6134,7 @@
       "properties": {
         "Node name for S&R": "H3C_Continue"
       },
-      "title": "H3C_Continue (Legacy \u2014 Bypassed)",
+      "title": "H3C_Continue (Legacy — Bypassed)",
       "widgets_values": [
         "39",
         true,
@@ -6208,6 +6209,172 @@
       "widgets_values_named": {
         "shift_video": 12.0,
         "shift_audio": 3.0
+      }
+    },
+    {
+      "id": 73,
+      "type": "H3C_SceneMemoryLoRA",
+      "pos": [
+        3930,
+        810
+      ],
+      "size": [
+        320,
+        260
+      ],
+      "flags": {},
+      "order": 33,
+      "mode": 4,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 32
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 112,
+          "shape": 7
+        },
+        {
+          "localized_name": "enabled",
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enabled"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "strength",
+          "name": "strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "rank",
+          "name": "rank",
+          "type": "INT",
+          "widget": {
+            "name": "rank"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "steps",
+          "name": "steps",
+          "type": "INT",
+          "widget": {
+            "name": "steps"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "lr",
+          "name": "lr",
+          "type": "FLOAT",
+          "widget": {
+            "name": "lr"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "blocks",
+          "name": "blocks",
+          "type": "STRING",
+          "widget": {
+            "name": "blocks"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "targets",
+          "name": "targets",
+          "type": "COMBO",
+          "widget": {
+            "name": "targets"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "spatial_crop",
+          "name": "spatial_crop",
+          "type": "INT",
+          "widget": {
+            "name": "spatial_crop"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "lora_path",
+          "name": "lora_path",
+          "type": "STRING",
+          "widget": {
+            "name": "lora_path"
+          },
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            113
+          ]
+        },
+        {
+          "localized_name": "lora_file",
+          "name": "lora_file",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "localized_name": "info",
+          "name": "info",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3C_SceneMemoryLoRA"
+      },
+      "widgets_values": [
+        true,
+        0.85,
+        4,
+        6,
+        0.002,
+        "24-44",
+        "attn",
+        24,
+        ""
+      ],
+      "widgets_values_named": {
+        "enabled": true,
+        "strength": 0.85,
+        "rank": 4,
+        "steps": 6,
+        "lr": 0.002,
+        "blocks": "24-44",
+        "targets": "attn",
+        "spatial_crop": 24,
+        "lora_path": ""
       }
     }
   ],
@@ -6456,7 +6623,7 @@
       32,
       33,
       0,
-      34,
+      73,
       0,
       "MODEL"
     ],
@@ -7089,6 +7256,22 @@
       8,
       0,
       72,
+      0,
+      "MODEL"
+    ],
+    [
+      112,
+      31,
+      3,
+      73,
+      1,
+      "H3C_SEGMENT"
+    ],
+    [
+      113,
+      73,
+      0,
+      34,
       0,
       "MODEL"
     ]

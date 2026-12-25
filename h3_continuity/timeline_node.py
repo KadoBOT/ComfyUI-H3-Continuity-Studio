@@ -3352,8 +3352,9 @@ class H3C_Timeline(io.ComfyNode):
         if pin_slot is not None:
             latent = latents.pin_target_audio(latent, effective_audios[next_index][pin_slot], audio_vae, node="H3 Timeline")
             box.notes.append(f"Target audio pinned from {pin_slot} (audio_noise_mask = 0.0).")
-        from . import protection
+        from . import protection, scene_lora
         segment.protection_source = protection.source_info(parsed, next_index, by_index, is_done, guides, ending, folder=folder)
+        segment.scene_lora_source = scene_lora.source_info(parsed, next_index, by_index, is_done, folder=folder)
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
@@ -3458,7 +3459,7 @@ class H3C_Timeline(io.ComfyNode):
         """Arm A visual chunk edit engine: REF2VA + `@chunk` `<Video 1>` + exact 17f binary pins (`0.0`/`1.0`)
         + `H3C_ContinuityProtection` rooted at host clip + drop-in full-clip (<=362f) or windowed (>362f) latent."""
         from dataclasses import asdict
-        from . import protection
+        from . import protection, scene_lora
 
         box = parsed.boxes[index]
         patch_id = patch["id"]
@@ -3743,6 +3744,14 @@ class H3C_Timeline(io.ComfyNode):
                 folder=folder,
                 has_prefix_pin=window.has_prefix_pin,
                 has_suffix_pin=window.has_suffix_pin,
+            ),
+            scene_lora_source=scene_lora.patch_source_info(
+                parsed,
+                index,
+                by_index,
+                base_entry,
+                base_dir=base_dir,
+                folder=folder,
             ),
             audio_vae=audio_vae,
             patch_meta={
@@ -4070,6 +4079,7 @@ class H3C_Timeline(io.ComfyNode):
             box_order=[b.id for b in parsed.boxes],
             restack=stacks.restacker(parsed, len(parsed.boxes)),
             protection_source={"status": "skip", "reason": "Audio-only patch"},
+            scene_lora_source={"status": "skip", "reason": "Audio-only patch"},
             audio_vae=audio_vae,
             patch_meta={
                 "patch": patch_id,
@@ -4157,6 +4167,8 @@ class H3C_Timeline(io.ComfyNode):
         latent, positive, negative, segment, _ = continuity.prepare_segment(
             sequence, latent, context, carry_audio, positive, negative, node="H3 Timeline",
             audio_context_frames=audio_context_frames, audio_feather=parsed.audio_feather)
+        from . import scene_lora
+        segment.scene_lora_source = scene_lora.source_info(view, index, by_index, is_done, folder=folder)
         segment.preserve_following = True
         segment.box_order = [box.id for box in parsed.boxes]
         segment.restack = stacks.restacker(parsed, len(parsed.boxes))
@@ -4459,6 +4471,7 @@ class H3C_Timeline(io.ComfyNode):
             box_order=[b.id for b in parsed_after.boxes],
             restack=restack_after,
             protection_source={"status": "skip", "reason": "GPU flatten"},
+            scene_lora_source={"status": "skip", "reason": "GPU flatten"},
             timeline={
                 **base_tl,
                 "flatten": box.id,

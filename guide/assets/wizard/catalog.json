@@ -5,13 +5,13 @@
     "github_url": "https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json",
     "text_gen_example": "examples/h3c_timeline_generate_text_editing.json",
     "memory_demo_example": "examples/memory_demo.json",
-    "title": "All-25-Nodes Reference Studio Workflow",
-    "summary": "Clean left-to-right ComfyUI graph containing all 25 H3C_* nodes, ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
+    "title": "All-26-Nodes Reference Studio Workflow",
+    "summary": "Clean left-to-right ComfyUI graph containing all 26 H3C_* nodes, ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
   },
   "stages": [
     {
       "id": "all",
-      "label": "All 25 nodes"
+      "label": "All 26 nodes"
     },
     {
       "id": "core",
@@ -1038,6 +1038,152 @@
       "when_to_use": "Recommended for multi-clip continuations, same-scene visual-memory cuts, and visual chunk patches. Wire returned segment into H3C_SaveSegment.",
       "when_to_skip": "Not compatible with H3C_ContextWindows; disable or bypass when running Context Windows on single ultra-long shots.",
       "guide_url": "../reference/nodes/#h3-continuity-protection",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_SceneMemoryLoRA",
+      "display_name": "H3 Scene Memory LoRA",
+      "module": "h3_continuity/scene_lora.py",
+      "stage": "continuity",
+      "role": "Test-time low-rank Rectified-Flow scene memory LoRA bank with multi-scene auto-switching",
+      "description": "Test-time low-rank scene memory adapter (TTT2Reel / Rectified-Flow LoRA bank). Compresses each scene root's clean rendered H3 latent into a tiny rank-r LoRA on mid-deep DiT blocks in 4-8 fast online AdamW steps, caches it under scene_anchors/ as a standard ComfyUI .safetensors LoRA, and automatically switches adapters across multi-scene timelines (Scene A -> Scene B -> Scene A) with zero extra context tokens and O(1) memory.",
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "From H3 Timeline or H3 Continue. Drives automatic multi-scene root resolution and LoRA bank switching."
+        },
+        {
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.85,
+          "note": "Scene LoRA inference multiplier (default 0.85; 0.0 returns an unpatched clone with exact identity)."
+        },
+        {
+          "name": "rank",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 4,
+          "note": "Low-rank adapter dimension r in [2..16] (default 4)."
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 6,
+          "note": "Online Rectified-Flow AdamW adaptation steps K on a newly rendered scene root (default 6)."
+        },
+        {
+          "name": "lr",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.002,
+          "note": "Online AdamW learning rate for test-time scene adaptation (default 0.002)."
+        },
+        {
+          "name": "blocks",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "24-44",
+          "note": "Mid-deep H3 DiT transformer block numbers/ranges to adapt (default '24-44')."
+        },
+        {
+          "name": "targets",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "attn",
+          "note": "DiT linear projections to adapt: 'attn' (qkv_proj + out_proj), 'attn_mlp' (+ mlp.fc1/fc2), or 'qkv_only'.",
+          "options": [
+            "attn",
+            "attn_mlp",
+            "qkv_only"
+          ]
+        },
+        {
+          "name": "spatial_crop",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 24,
+          "note": "Latent spatial crop size (in latent cells, multiple of 2) during online TTT for fast O(1)-VRAM adaptation (default 24; 0 = full frame)."
+        },
+        {
+          "name": "lora_path",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "Optional path to load a pre-trained ComfyUI .safetensors Scene LoRA directly (leave blank for automatic Timeline scene-bank switching)."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "lora_file",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "H3C_ContinuationModel / UNETLoader (model)",
+        "H3C_Timeline (segment)"
+      ],
+      "downstream": [
+        "H3C_ContinuityProtection / MiniMaxH3SigmaShift / BasicGuider (model)"
+      ],
+      "when_to_use": "Opt-in for 10-50+ clip multi-scene films where returning locations and cast textures need O(1)-VRAM parametric memory across continuations, same-scene cuts, and Scene A -> Scene B -> Scene A returns without growing DiT reference token counts.",
+      "when_to_skip": "Bypass or leave disabled on short 2-3 clip sequences where standard visual memory and H3C_ContinuityProtection already suffice.",
+      "guide_url": "../reference/nodes/#h3-scene-memory-lora",
       "is_deprecated": false,
       "is_dev_only": false,
       "is_output_node": false
