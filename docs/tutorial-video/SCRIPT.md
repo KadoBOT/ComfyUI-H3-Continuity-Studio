@@ -32,9 +32,9 @@ MiniMax H3 generates video and audio in short clips. H3 Continuity Studio turns 
 - Loads `examples/h3c_reference_all_nodes_studio.json` and pans across all 6 labeled node groups covering all 25 `H3C_*` nodes and `H3FaceAtlas*` FaceRefiner.
 
 ### Narration
-Start on a blank ComfyUI node graph. Add your MiniMax H3 UNet, MiniMax CLIP, Video VAE, Audio VAE, and `ModelPreviewOverrideKJ` with `taeh3_full.safetensors` for live previews inside Studio, then wire `H3C_Timeline` through `H3C_ContinuationModel`, `H3C_ContinuityProtection`, `SamplerCustomAdvanced`, `H3C_DiskCache`, `H3C_ContextAVDecode`, and `H3C_SaveSegment`.
+Start on a blank ComfyUI node graph. Wire your MiniMax H3 model loaders, TinyVAE live preview, `H3C_Timeline`, sampling cache, context decode, and segment save.
 
-Load `examples/h3c_reference_all_nodes_studio.json` to inspect all six groups and twenty-five custom nodes: loaders and TinyVAE in Group 1; `TextGenerateV2` and `H3C_ChunkMediaSource` in Group 2; `H3C_MiniMaxH3ImageStill`, P-H3 stills, and `H3C_SceneMap` in Group 3; core sampling and cache in Group 4; `H3FaceAtlas` FaceRefiner in Group 5; and `H3C_ExportContinuousLatent` in Group 6.
+Load `examples/h3c_reference_all_nodes_studio.json` to inspect all six groups and twenty-five custom nodes, including Story text generation, reference stills, FaceRefiner, and continuous export.
 
 ---
 
@@ -119,7 +119,7 @@ Click `+ Video lane` whenever you want cutaways, reaction inserts, or secondary 
 
 Below picture, click `+ Audio lane` for music stems, ambience, or voiceover. Toggle `In full video` to mix a track into export, enable `Through bridges` so music stays phase-locked across inserted bridges, run beat detection to snap cuts to musical transients, and enable `Pin target audio` when lip-sync must stay locked to your reference track.
 
-Write `<d>` dialogue cues with language and Cast voice cloning clips for speech, and click `+ Text lane` to load Whisper JSON so timed captions stay aligned under your shots.
+Write `<d>` dialogue cues with language and Cast voice cloning clips for speech, and click `+ Text lane` to load Whisper JSON so timed captions stay aligned under your shots. Back in the compact inspector, `Expand video lanes` and `Multiple videos` let you switch active takes and overlaps cleanly without leaving your edit.
 
 ---
 

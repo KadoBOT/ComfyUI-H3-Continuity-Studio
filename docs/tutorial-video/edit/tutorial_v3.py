@@ -289,7 +289,7 @@ def build_plan(manifest: dict) -> tuple[list[Segment], dict]:
             mcp_path = RAW_DIR / "sec_07_mcp_studio.webm"
             wiz_path = RAW_DIR / "sec_07_wizard.webm"
             if mcp_path.is_file() and wiz_path.is_file():
-                mcp_dur = round(sec_dur * 0.65, 3)
+                mcp_dur = round(sec_dur * 0.72, 3)
                 wiz_dur = round(sec_dur - mcp_dur, 3)
                 segs.append(_fit_capture("sec_07_mcp_studio", mcp_dur, (meta["label"], "Live h3c-mcp mutating our Studio project", meta["color"]), in_studio=True))
                 segs.append(_fit_capture("sec_07_wizard", wiz_dur, (meta["label"], "Interactive Feature Wizard (GitHub Pages)", meta["color"]), in_studio=False, overlay_fn=make_outro_overlay))
