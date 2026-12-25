@@ -79,7 +79,8 @@ nav:
       - getting-started/index.md
       - Install: getting-started/install.md
       - Your first sequence: getting-started/first-sequence.md
-      - The Studio tour: getting-started/studio-tour.md
+      - Canvas: getting-started/canvas.md
+      - The Classic Studio tour: getting-started/studio-tour.md
   - Build:
       - build/index.md
       - Timeline and clips: build/timeline.md

@@ -117,7 +117,7 @@ H3 Continuity is a ComfyUI custom node pack. You lay a film out as **clips** on 
 
 [![The Studio showing a rendered six-clip Timeline](assets/screens/studio-overview.png)](assets/screens/studio-overview.png)
 
-The Studio opens from the **Open Studio** button on the Timeline node. It shows the full video or any clip's take, the clip's prompt and settings, your pictures, and the Timeline itself along the bottom. See [the Studio tour](getting-started/studio-tour.md).
+The Studio opens from the **Open Studio** button on the Timeline node, in one of two views of the same film. **[Canvas](getting-started/canvas.md)** is a board: clips in a line, one button for the next step, and it is where a new film opens. **Classic**, shown here, is the full editor: the full video or any clip's take, the clip's prompt and settings, your pictures, and the Timeline itself along the bottom. See [the Classic Studio tour](getting-started/studio-tour.md). A switch in the top bar moves between them at any moment.
 
 !!! info "What you need"
     A current ComfyUI with working MiniMax H3 support and its model files, and a GPU for generation. H3 Continuity does not download models or provide credentials, and the optional Story writer needs a separately configured language-model endpoint. See [Install](getting-started/install.md).

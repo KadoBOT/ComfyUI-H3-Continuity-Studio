@@ -3,9 +3,9 @@ import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_secti
 import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {MentionLayer} from './h3c_mentions.mjs?v=d4f845456272';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=e9a2288aceae';
-import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=020c6bbdc755';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=ab832c8b3845';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=ef77ce8b9601';
+import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=fcff206d77b5';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=414dccebc0c7';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=a3614e041349';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};

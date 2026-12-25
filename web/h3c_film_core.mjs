@@ -9,6 +9,9 @@ import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=c76517d
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 import {MAX_TAKES, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
+import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=29d05f8ef31c';
+import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=58e8446fb9de';
 
 // A clip Render skips: it has a saved take, current or outdated.
 export function hasTake(status) {
@@ -630,6 +633,167 @@ export class FilmCore {
     const written = this.commit();
     this.host.undoStep?.();
     return written;
+  }
+
+  // By clip. A board acts on the clip it names, not on a selection made earlier. Each of these selects that clip
+  // first, as a click on it would, and answers false (or null) when a view's unfinished work refuses the selection.
+
+  // Makes clip `index` the one selected clip, with its own video picked. Whether it is.
+  focus(index) {
+    if (!this.state.boxes[index]) return false;
+    if (this.selected !== index || this.selectedIds.size !== 1) this.select(index);
+    if (this.selected !== index) return false;
+    if (this.picked) this.pick(this.box().id);
+    return !this.picked;
+  }
+
+  // Adds a clip after the last one, joined to it as `kind` ('continue', 'cut' or 'new_scene'), as one edit. The
+  // new clip's index, or null when none was added.
+  addClip(kind = 'continue') {
+    if (!['continue', 'cut', 'new_scene'].includes(kind)) return null;
+    if (!this.ready() || this.readOnly.length || tracks.enabled(this.state)) return null;
+    const context = this.host.context();
+    this.picked = null;
+    this.selected = model.addBox(this.state, context);
+    if (this.selected > 0 && kind !== 'continue') model.setJoin(this.state, this.selected, kind, '', context);
+    this.selectionAnchor = this.selected;
+    this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
+    return this.commit() ? this.selected : null;
+  }
+
+  // Moves clip `index` to position `target` along the line, asking as move() does.
+  moveTo(index, target) {
+    if (!Number.isInteger(target) || target < 0 || target >= this.state.boxes.length || target === index) return false;
+    return this.focus(index) && this.move(target - index);
+  }
+
+  deleteClip(index) {
+    return this.focus(index) && this.deleteSelected();
+  }
+
+  // The copy's index, or null when none was made.
+  duplicateClip(index) {
+    return this.focus(index) ? this.duplicate() : null;
+  }
+
+  // How clip `index` joins the one before. A Transition, and a join a bridge leads into, are made and changed by
+  // the view that edits bridges, so they are refused here, as is the first clip.
+  setJoinOf(index, kind) {
+    const box = this.state.boxes[index];
+    if (!box || index === 0 || !['continue', 'cut', 'new_scene'].includes(kind)) return false;
+    const now = model.joinKind(box);
+    if (now === kind || now === 'transition' || model.keptBridges(this.state).some((bridge) => bridge.before === box.id)) return false;
+    return this.focus(index) && this.setJoin(kind);
+  }
+
+  // Mentions @name at the end of clip `index`'s prompt, unless the prompt already mentions it.
+  plug(index, name) {
+    const box = this.state.boxes[index];
+    if (!box || !/^(image|audio|video_audio|video)\d+$/.test(name)) return false;
+    if (model.mentions(box.prompt).some((item) => item.name === name) || !this.focus(index)) return false;
+    const text = String(box.prompt ?? '');
+    box.prompt = `${text}${text && !/\s$/.test(text) ? ' ' : ''}@${name}`;
+    return this.commit();
+  }
+
+  // Takes every mention of @name out of clip `index`'s prompt, with the one space that set it apart.
+  unplug(index, name) {
+    const box = this.state.boxes[index];
+    if (!box) return false;
+    const parts = model.mentionParts(box.prompt);
+    if (!parts.some((part) => part.name === name) || !this.focus(index)) return false;
+    const texts = parts.map((part) => part.text);
+    parts.forEach((part, at) => {
+      if (part.name !== name) return;
+      texts[at] = '';
+      const before = texts.slice(0, at).findLast((text) => text !== ''), beforeAt = texts.lastIndexOf(before, at - 1);
+      const after = texts[at + 1] ?? '';
+      if (before !== undefined && /[ \t]$/.test(before) && (at === parts.length - 1 || /^[\s.,;:!?]/.test(after))) {
+        texts[beforeAt] = before.slice(0, -1);
+      } else if (before === undefined && /^[ \t]/.test(after)) texts[at + 1] = after.slice(1);
+    });
+    box.prompt = texts.join('');
+    return this.commit();
+  }
+
+  // The picture clip `index` starts from ('first') or ends on ('last'); '' for none. Refused where the clip has no
+  // such frame to set: a clip that continues another has no first frame, and a clip another continues no last.
+  setGuide(index, end, name) {
+    const box = this.state.boxes[index], value = name ?? '';
+    if (!box || (end !== 'first' && end !== 'last') || (box[end] ?? '') === value) return false;
+    if (end === 'first' ? !model.isFresh(this.state, index) : model.isLastFrameDisabled(this.state, index)) return false;
+    if (!this.focus(index)) return false;
+    this.box()[end] = value;
+    return this.commit();
+  }
+
+  // 'off', or 'scene' for Same scene. The other modes are set where their settings are.
+  setMemoryOf(index, mode) {
+    const box = this.state.boxes[index];
+    if (!box || !['off', 'scene'].includes(mode) || (box.memory ?? 'off') === mode) return false;
+    return this.focus(index) && this.setMemory(mode);
+  }
+
+  // Adds uploaded pictures ({file} each) to the film as one edit. Their slots, or none when the film was not written.
+  addPictures(uploads) {
+    if (!uploads?.length || !this.ready() || this.readOnly.length) return [];
+    const slots = addPictures(this.state, uploads);
+    if (!this.commit()) return [];
+    this.host.undoStep?.();
+    return slots;
+  }
+
+  // Removes a picture nothing in the film uses. A picture in use stays, so no mention is left pointing at nothing.
+  removePicture(slot) {
+    if (!(this.state.pictures ?? []).some((picture) => picture.slot === slot)) return false;
+    if (usedBy(this.state, slot) || !this.ready() || this.readOnly.length) return false;
+    removePicture(this.state, slot);
+    return this.commit();
+  }
+
+  // Queues one take of clip `index`. again: with a new seed, so the take differs from the last one.
+  async generate(index, {again = false} = {}) {
+    if (!this.focus(index) || this.isBusy()) return null;
+    if (again && this.box().seed_mode !== 'randomize' && !this.newSeed()) return null;
+    return this.queueBox(1);
+  }
+
+  // Puts a saved take of clip `index` in use: {folder, created, seed}. The posted film gives the take its seed; the
+  // film here takes the seed once the take is in place. The server's answer, or {ok: false, error}.
+  async useTake(index, take) {
+    const box = this.state.boxes[index];
+    if (!box || !take?.folder || !this.ready() || this.readOnly.length) return {ok: false, error: 'This take cannot be used here.'};
+    const id = box.id, timeline = parseJSON(model.serialize(this.state));
+    const posted = timeline.boxes.find((item) => item.id === id);
+    if (!posted) return {ok: false, error: 'This clip is no longer in the film.'};
+    const settle = (target) => {
+      if (take.seed !== undefined) target.seed = take.seed;
+      delete target.source_take;
+      delete target.source_box;
+      delete target.freeze;
+    };
+    settle(posted);
+    this.host.undoStep?.();
+    let found;
+    try {
+      found = await this.host.takes('use', {box: id, bridge: false, take: take.folder, created: take.created, timeline: stringifyJSON(timeline)});
+    } catch (error) {
+      found = {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
+    }
+    if (!found?.ok) return found ?? {ok: false, error: 'Takes unavailable.'};
+    const live = this.state.boxes.find((item) => item.id === id);
+    if (live) {
+      settle(live);
+      if (found.box_patch) applyTakeBoxPatch(live, found.box_patch, this.state);
+    }
+    this.commit();
+    this.host.undoStep?.();
+    return found;
+  }
+
+  // Whether a take is being queued right now.
+  isBusy() {
+    return this.queuing || this.queueBatch;
   }
 
   // Generating. Views hear {kind: 'busy', what: 'batch' | 'submit', on} as queueing starts and ends.

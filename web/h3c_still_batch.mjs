@@ -2,10 +2,10 @@
 import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=c76517d7dfc8';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=53b6ea8c1494';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=3adde8161dbe';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=8612d71fe9c9';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=020c6bbdc755';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=45d5a6ce0be3';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=fcff206d77b5';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);

@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {decorateIcon} from './h3c_icons.mjs?v=020c6bbdc755';
+import {decorateIcon} from './h3c_icons.mjs?v=fcff206d77b5';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=58e8446fb9de';
 import {MAX_TAKES, takeWhen as when, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
 

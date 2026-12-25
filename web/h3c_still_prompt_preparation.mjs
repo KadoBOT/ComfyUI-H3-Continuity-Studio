@@ -1,4 +1,4 @@
-import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=020c6bbdc755';
+import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=fcff206d77b5';
 // One explicit batch owns the editable prompts; previews and render jobs do not invalidate its source.
 import {replaceChanged,setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {canonicalTarget as canonical,sameStillPromptSource as equal,stillPromptSource,preparedStillPrompt,usePreparedStillPrompts,stillPromptsStale} from './h3c_still_prompts.mjs?v=71bab8316757';

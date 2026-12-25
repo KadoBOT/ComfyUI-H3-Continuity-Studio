@@ -1,0 +1,226 @@
+// What Canvas draws for a film: clip cards on a line, the joins between them, the cards plugged into them, the
+// wires, and the same film as rows for a phone. Nothing here touches the page, and nothing here is saved: a wire is
+// read from what the film already says.
+import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import { scheduleFor } from './h3c_cast_links.mjs?v=b16c22762122';
+
+// Canvas's words for the joins. The guide names Classic's words beside them.
+export const JOIN_WORDS = {continue: 'Extend', cut: 'Cut', new_scene: 'New scene', transition: 'Transition'};
+export const JOIN_HELP = {
+  continue: 'Carries straight on from the clip before, as one unbroken shot.',
+  cut: 'The same moment and place, seen from a new camera position.',
+  new_scene: 'A different time or place. Nothing carries over.',
+  transition: 'A generated bridge between two shots. Edited in Classic.',
+};
+// The joins the board can set. A Transition is made and edited in Classic.
+export const BOARD_JOINS = ['continue', 'cut', 'new_scene'];
+
+export const CLIP = {w: 208, h: 236, gap: 104};
+export const CARD = {w: 176, h: 56, gap: 16};
+const PAD = 32;
+const LINE_Y = CARD.h + 72;
+const SHELF_Y = LINE_Y + CLIP.h + 84;
+const END_CAP = 44;
+// How far below a clip card's top the line of joins runs: through the middle of its picture.
+export const JOIN_RISE = 88;
+const JOIN_Y = LINE_Y + JOIN_RISE;
+
+const STATE_LABELS = {empty: 'Not written yet', ready: 'Not generated yet', generating: 'Generating…', done: 'Done',
+  outdated: 'Out of date'};
+const KIND_WORDS = {character: 'Character', place: 'Place', prop: 'Prop'};
+
+export function cardKey(kind, name) {
+  return `${kind}:${name}`;
+}
+
+// 'generating' while its take is being made, 'done' with a take that matches the film, 'outdated' with a take the
+// film has moved on from, 'empty' with nothing written, else 'ready' to generate.
+export function clipState(box, status, {generating = false} = {}) {
+  if (generating) return 'generating';
+  if (box.imported === true || box.source_take || box.freeze) return 'done';
+  if (status?.status === 'done') return 'done';
+  if (status?.status === 'outdated') return 'outdated';
+  return String(box.prompt ?? '').trim() ? 'ready' : 'empty';
+}
+
+// The file a clip's player plays, from its status entry: the joined stack of a clip with several videos, else its
+// take. The status wraps a take as {file, frames, fps}; older hosts sent the file itself. Null when nothing is made.
+export function takeFile(status) {
+  return status?.stack?.file ?? status?.video?.file ?? (status?.video?.filename ? status.video : null);
+}
+
+// What Classic made of clip `index` that the board has no way to draw: one tag naming each, or none.
+export function clipTags(state, index) {
+  const box = state.boxes[index];
+  if (!box) return [];
+  const what = [];
+  if (box.layers?.length) what.push('several videos');
+  if (box.patches?.length) what.push('a fix to part of it');
+  if ((Number.isInteger(box.trim_in) && box.trim_in > 0) || box.trim_out != null) what.push('a trim');
+  if (typeof box.source_take === 'string' && box.source_take.trim()) what.push('a split');
+  if (box.freeze != null) what.push('a freeze');
+  if (box.scene_map?.on) what.push('a scene map');
+  if (box.imported === true) what.push('an imported video');
+  if (box.flf_refmods) what.push('converted first and last frames');
+  return what.length ? [{text: 'Edited in Classic', what: what.join(', ')}] : [];
+}
+
+function preview(text) {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return flat.length > 160 ? `${flat.slice(0, 159).trimEnd()}…` : flat;
+}
+
+// Whether the film has sound placed in time, which only Classic's sound page shows.
+export function hasSoundtrack(state) {
+  return (state.audio_clips?.length ?? 0) > 0 || !!state.timed_text || (state.text_lanes?.length ?? 0) > 0
+    || (state.dialogue?.cues?.length ?? 0) > 0;
+}
+
+function joinOf(state, index, bridged, readOnly) {
+  if (index === 0) return null;
+  const box = state.boxes[index], kind = model.joinKind(box), bridge = bridged.has(box.id);
+  return {id: box.id, index, kind, bridge, label: `${JOIN_WORDS[kind] ?? kind}${bridge && kind !== 'transition' ? ' + bridge' : ''}`,
+    help: JOIN_HELP[kind] ?? '', editable: !readOnly && kind !== 'transition' && !bridge};
+}
+
+// The pictures a character, place or prop holds, which show on its card and not as cards of their own.
+function entityPictures(bible) {
+  const owners = new Map();
+  const own = (name, id) => owners.set(name, [...(owners.get(name) ?? []), id]);
+  for (const entity of Array.isArray(bible?.entities) ? bible.entities : []) {
+    if (!entity || typeof entity !== 'object') continue;
+    for (const name of Array.isArray(entity.pictures) ? entity.pictures : []) own(name, entity.id);
+    for (const look of Array.isArray(entity.looks) ? entity.looks : []) {
+      for (const name of Array.isArray(look?.pictures) ? look.pictures : []) own(name, entity.id);
+    }
+  }
+  return owners;
+}
+
+// Every card that can plug into a clip, with the clips it is plugged into as [{box, role}].
+function pluggable(state, connected) {
+  const boxes = state.boxes, bible = state.bible, found = [];
+  const images = (connected?.images ?? []).filter((ref) => !ref.refmod);
+  const byName = new Map(images.map((ref) => [ref.name, ref]));
+  const mentioned = boxes.map((box) => new Set(model.mentions(box.prompt).map((item) => item.name)));
+  const schedules = bible ? boxes.map((box) => scheduleFor(box, bible)) : [];
+  for (const entity of Array.isArray(bible?.entities) ? bible.entities : []) {
+    if (!entity || typeof entity !== 'object' || !entity.id) continue;
+    const links = boxes.flatMap((box, index) => schedules[index].entities.includes(entity.id) ? [{box: box.id, index, role: 'character'}]
+      : schedules[index].place === entity.id ? [{box: box.id, index, role: 'place'}] : []);
+    found.push({key: cardKey('entity', entity.id), kind: entity.kind ?? 'character', name: entity.id,
+      title: entity.name || 'Unnamed', subtitle: KIND_WORDS[entity.kind] ?? 'Character',
+      preview: byName.get(entity.pictures?.[0])?.preview ?? null, removable: false, problem: '', links});
+  }
+  // The Cast names a character's picture in the prompt of every clip the character is in. There the mention is the
+  // character's own wire; it is a picture plugged in only where none of its owners is in the clip.
+  const owned = entityPictures(bible);
+  const inClip = (index, id) => schedules[index]?.entities.includes(id) || schedules[index]?.place === id;
+  for (const ref of images) {
+    const owners = owned.get(ref.name) ?? [];
+    const links = boxes.flatMap((box, index) => [
+      ...(mentioned[index].has(ref.name) && !owners.some((id) => inClip(index, id)) ? [{box: box.id, index, role: 'picture'}] : []),
+      ...(box.first === ref.name ? [{box: box.id, index, role: 'first'}] : []),
+      ...(box.last === ref.name ? [{box: box.id, index, role: 'last'}] : [])]);
+    if (!links.length && owned.has(ref.name)) continue;
+    found.push({key: cardKey('picture', ref.name), kind: 'picture', name: ref.name, title: ref.title || `@${ref.name}`,
+      subtitle: 'Picture', preview: ref.preview ?? null, removable: ref.studio === true,
+      problem: typeof ref.problem === 'string' ? ref.problem : '', links});
+  }
+  const lanes = new Set((state.audio_clips ?? []).map((clip) => clip.slot));
+  for (const ref of connected?.audios ?? []) {
+    if (!/^audio[1-3]$/.test(ref.name) || lanes.has(ref.name) || ref.refmod) continue;
+    const links = boxes.flatMap((box, index) => mentioned[index].has(ref.name) ? [{box: box.id, index, role: 'sound'}] : []);
+    found.push({key: cardKey('sound', ref.name), kind: 'sound', name: ref.name, title: ref.title || `@${ref.name}`,
+      subtitle: 'Sound', preview: null, removable: false, problem: typeof ref.problem === 'string' ? ref.problem : '', links});
+  }
+  return found;
+}
+
+const KIND_ORDER = ['character', 'prop', 'place', 'picture', 'sound'];
+const order = (kind) => { const at = KIND_ORDER.indexOf(kind); return at < 0 ? KIND_ORDER.length : at; };
+
+// A card the user placed keeps its place. Otherwise a plugged card sits above the line at its first clip, pushed
+// right past the card before it, and a card plugged into nothing rests in a row below the line.
+function place(found, clipX, positions) {
+  const sorted = [...found].sort((a, b) => (a.links[0]?.index ?? Infinity) - (b.links[0]?.index ?? Infinity)
+    || order(a.kind) - order(b.kind) || a.key.localeCompare(b.key, undefined, {numeric: true}));
+  let above = -Infinity, below = PAD;
+  return sorted.map((item) => {
+    const saved = positions?.[item.key];
+    const base = {...item, w: CARD.w, h: CARD.h, clips: [...new Set(item.links.map((link) => link.box))]};
+    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) return {...base, x: saved.x, y: saved.y, placed: true};
+    if (item.links.length) {
+      const x = Math.max(clipX(item.links[0].index), above);
+      above = x + CARD.w + CARD.gap;
+      return {...base, x, y: 0, placed: false};
+    }
+    const x = below;
+    below += CARD.w + CARD.gap;
+    return {...base, x, y: SHELF_Y, placed: false};
+  });
+}
+
+// state: the film. statusOf(box): its status item, or nothing. connected: the host's connected(). positions: where
+// the user dragged cards, by card key. generating: the number of the clip being generated. viewUrl(file): its address.
+export function boardOf({state, statusOf = () => null, connected = null, positions = null, generating = null,
+  viewUrl = () => '', readOnly = false} = {}) {
+  const boxes = state?.boxes ?? [];
+  const total = {frames: boxes.length ? model.totalFrames(state) : 0};
+  total.seconds = model.seconds(total.frames);
+  const soundtrack = !!state && hasSoundtrack(state);
+  const nothing = {notice: null, clips: [], joins: [], cards: [], wires: [], memory: [], segments: [], rows: [],
+    total, soundtrack, end: {x: PAD, y: LINE_Y, w: END_CAP, h: CLIP.h}, size: {width: 0, height: 0}};
+  if (!state) return nothing;
+  if (tracks.enabled(state)) {
+    return {...nothing, notice: {kind: 'lanes',
+      text: 'This film has extra video lanes. Canvas cannot show lanes yet, so it is not drawn here. Open it in Classic to keep working on it.'}};
+  }
+  const bridged = new Set(model.keptBridges(state).map((bridge) => bridge.before));
+  const clipX = (index) => PAD + index * (CLIP.w + CLIP.gap);
+  let start = 0;
+  const clips = boxes.map((box, index) => {
+    const status = statusOf(box) ?? null, frames = model.visibleFrames(state, index);
+    const made = clipState(box, status, {generating: generating === index + 1});
+    const clip = {id: box.id, index, number: index + 1, x: clipX(index), y: LINE_Y, w: CLIP.w, h: CLIP.h,
+      prompt: preview(box.prompt), frames, seconds: model.seconds(frames), start, state: made,
+      stateLabel: box.imported === true && made === 'done' ? 'Imported video' : STATE_LABELS[made],
+      thumb: status?.thumb ? viewUrl(status.thumb) : null, tags: clipTags(state, index),
+      join: joinOf(state, index, bridged, readOnly)};
+    start += frames;
+    return clip;
+  });
+  const joins = clips.filter((clip) => clip.join).map((clip) => ({...clip.join, x: clip.x - CLIP.gap / 2, y: JOIN_Y}));
+  const cards = place(pluggable(state, connected), clipX, positions);
+  const byId = new Map(clips.map((clip) => [clip.id, clip]));
+  const wires = cards.flatMap((card) => card.links.map((link, at) => {
+    const clip = byId.get(link.box), above = card.y + card.h / 2 < clip.y + clip.h / 2;
+    const spread = ((at % 5) - 2) * 14;
+    return {key: `${card.key}>${link.box}:${link.role}`, from: card.key, to: link.box, role: link.role,
+      x1: card.x + card.w / 2, y1: above ? card.y + card.h : card.y,
+      x2: Math.min(clip.x + clip.w - 16, Math.max(clip.x + 16, clip.x + clip.w / 2 + spread + (card.x + card.w / 2 - clip.x - clip.w / 2) * 0.25)),
+      y2: above ? clip.y : clip.y + clip.h};
+  }));
+  const memory = boxes.flatMap((box, index) => {
+    const seen = new Set();
+    return model.memorySources(state, index).flatMap((source) => {
+      const from = byId.get(source.box);
+      if (!from || from.id === box.id || seen.has(from.id)) return [];
+      seen.add(from.id);
+      const to = clips[index];
+      return [{key: `${from.id}~${box.id}`, from: from.id, to: box.id, label: `Remembers clip ${from.number}`,
+        x1: from.x + from.w / 2, y1: from.y + from.h, x2: to.x + to.w / 2, y2: to.y + to.h}];
+    });
+  });
+  const segments = clips.map(({id, number, start: at, frames, state: made}) => ({id, number, start: at, frames, state: made}));
+  const rows = clips.map((clip) => ({id: clip.id, index: clip.index, number: clip.number, prompt: clip.prompt,
+    seconds: clip.seconds, state: clip.state, stateLabel: clip.stateLabel, thumb: clip.thumb, tags: clip.tags,
+    join: clip.join, chips: cards.flatMap((card) => card.links.filter((link) => link.box === clip.id)
+      .map((link) => ({key: card.key, title: card.title, role: link.role})))}));
+  const end = {x: clips.length ? clips.at(-1).x + CLIP.w + 36 : PAD, y: LINE_Y, w: END_CAP, h: CLIP.h};
+  const right = Math.max(end.x + END_CAP, ...cards.map((card) => card.x + card.w));
+  const bottom = Math.max(LINE_Y + CLIP.h + (memory.length ? 64 : 0), ...cards.map((card) => card.y + card.h));
+  return {notice: null, clips, joins, cards, wires, memory, segments, rows, total, soundtrack, end,
+    size: {width: right + PAD, height: bottom + PAD}};
+}
