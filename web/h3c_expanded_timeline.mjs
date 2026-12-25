@@ -13,6 +13,7 @@ import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=f7cfbe8b96ee';
 import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=150e20fff11e';
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=417ffedd42c8';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=5e7dd2d2defe';
@@ -3593,11 +3594,17 @@ export class ExpandedTimeline {
     setText(this.videoRailSub, bridgeCount ? `${state.boxes.length} + ${bridgeCount}b` : `${state.boxes.length}`);
 
     // Structural signature intentionally EXCLUDES selIdx, layout.widths, and rememberedMap so clicking/zooming NEVER destroys DOM!
+    const continuityReports = evaluateTimelineContinuity(state, editor.status, {
+      stale: Boolean(editor.stale),
+      trackIndex: renderIndex.trackIndex,
+      isClipRendered: editor.isClipRendered ? (i) => editor.isClipRendered(i) : null,
+    });
     const vTracks = spans.trackMode ? (state.tracks ?? []).filter((t) => t.type === 'video') : [];
     const structKey = JSON.stringify([
       spans.trackMode,
       readOnly,
       vTracks.map((t) => [t.id, t.name]),
+      continuityReports.map((r) => r.signature),
       spans.items.map((it) => {
         if (it.kind === 'bridge') {
           const targetBox = state.boxes[it.boxIndex];
@@ -3724,6 +3731,12 @@ export class ExpandedTimeline {
       head.append(el('span', `h3cet-dot ${stName}`), numEl, durEl);
       if (spans.trackMode && box.track) head.append(el('span', 'h3cet-track-tag', box.track));
       head.append(memBadge);
+      const contPill = createContinuityBadge(continuityReports[idx], {
+        variant: 'expanded',
+        compact: w < 136,
+        onNavigate: () => openClipContinuityPanel(editor, idx, { expandedTimeline: this }),
+      });
+      if (contPill) head.append(contPill);
 
       const thumb = el('div', 'h3cet-clip-thumb');
       const played = editor.played ? editor.played(idx) : it.frames;
@@ -3993,6 +4006,7 @@ export class ExpandedTimeline {
               pill.title = `Join into Clip ${it.index + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''} — click to change join or manage bridge`;
               pill.append(el('span', 'h3cet-join-dot'), el('span', null, meta.label));
               if (br) pill.append(el('span', `h3cet-join-br-dot${br.bypass ? ' is-off' : ''}`));
+              decorateJoinPillContinuity(pill, continuityReports[it.index]);
               pill.addEventListener('click', (event) => {
                 event.stopPropagation();
                 this._toggleJoinPopover(it.index, pill);
@@ -4071,6 +4085,7 @@ export class ExpandedTimeline {
             pill.title = `Join into Clip ${joinTargetIdx + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''} — click to change join or manage bridge`;
             pill.append(el('span', 'h3cet-join-dot'), el('span', null, meta.label));
             if (br) pill.append(el('span', `h3cet-join-br-dot${br.bypass ? ' is-off' : ''}`));
+            decorateJoinPillContinuity(pill, continuityReports[joinTargetIdx]);
             pill.addEventListener('click', (event) => {
               event.stopPropagation();
               this._toggleJoinPopover(joinTargetIdx, pill);
