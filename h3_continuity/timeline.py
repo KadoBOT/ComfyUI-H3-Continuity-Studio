@@ -55,7 +55,7 @@ MENTION = re.compile(r"(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)", r
 CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
-MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
+MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast", "framepack")
 AUDIO_CONTINUATION_MODES = ("freeze", "guide")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
@@ -373,7 +373,7 @@ def parse(text):
                      "cast": raw["cast"] if isinstance(raw.get("cast"), dict) else {}} for raw in boxes]
     for index, box in enumerate(parsed.boxes):
         if box.memory not in MEMORY_MODES:
-            raise _error(f"box {index + 1} memory must be off, scene, scene_tail, selected or cast")
+            raise _error(f"box {index + 1} memory must be off, scene, scene_tail, selected, cast or framepack")
         if not isinstance(box.memories, list) or len(box.memories) > 3:
             raise _error(f"box {index + 1} can remember at most 3 earlier moments")
         for item in box.memories:
@@ -1172,6 +1172,11 @@ def memory_sources(timeline, index):
     cached = cache.get(key)
     if cached is not None:
         return cached
+    if box.memory == "framepack":
+        from . import framepack_memory
+        final = framepack_memory.plan_sources(timeline, index)
+        cache[key] = final
+        return final
     if box.memory == "cast":
         from . import cast_memory
         result = cast_memory.windows(timeline, index)
@@ -1220,7 +1225,7 @@ def replays_previous(timeline, index):
     previous = previous_index(timeline, index, False)
     return (previous is not None and box.cut
             and not box.new_scene
-            and box.memory not in ("off", "scene_tail")
+            and box.memory not in ("off", "scene_tail", "framepack")
             and not (dialogue.speaks(timeline, index) or dialogue.speaks(timeline, previous)))
 
 
