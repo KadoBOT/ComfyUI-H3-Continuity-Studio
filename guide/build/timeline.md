@@ -37,7 +37,7 @@ The trash icon in a lane header deletes it immediately when empty. A lane with c
 
 Existing projects keep their old layout until you add a typed lane. That edit converts their clips to one video lane at the same times and retains existing layers, audio and text. Simply opening a project does not migrate it.
 
-Clip placement, audio and text use the Timeline clock. An insertion bridge pauses that clock globally while its extra movie frames play; every track resumes at the same authored time. Output length is the latest clip end plus inserted bridges. A missing visible take prevents a complete export; the partial preview labels missing footage.
+Clip placement, audio and text use the Timeline clock. An insertion bridge pauses that clock globally while its extra movie frames play; every track resumes at the same authored time. An audio lane set to [play through bridges](../sound/audio.md#plays-through-bridges) is the exception: it keeps running, so the clips after the bridge hear it later. Output length is the latest clip end plus inserted bridges. A missing visible take prevents a complete export; the partial preview labels missing footage.
 
 ## Join with the previous clip
 

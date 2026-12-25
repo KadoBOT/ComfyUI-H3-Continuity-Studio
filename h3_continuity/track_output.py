@@ -126,6 +126,8 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master'):
                                      source_take=parsed.source_take, freeze=parsed.freeze, patches=parsed.patches)
     if quality != 'master':
         payload['quality'] = quality
+    if soundtrack and parsed.bridges:
+        payload['bridge_sound'] = store.BRIDGE_SOUND
     if mode == 'full' and rules.is_loop_trim_active(parsed):
         payload['loop_trim'] = True
     return rules._digest(payload)
@@ -229,7 +231,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
         from safetensors import safe_open
         with safe_open(os.path.join(folder,source['audio']),framework='pt') as stream:
             source_sound=(stream.get_tensor('waveform'),int(stream.metadata()['sample_rate']))
-    sound_items = []
+    sound_items, own_sound = [], []
     prev_sound_id = None
     for row in rows:
         count = row['outputEnd']-row['outputStart']
@@ -247,6 +249,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
                           and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
         played = store.played_frames(entry) if entry is not None and not break_seam else None
         sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
+        # Under a soundtrack, an inserted bridge still plays its own audio.
+        own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
         prev_sound_id = None if break_seam else row['sound']
     sound = media.assemble_entry_audio(sound_items, loop_wrap=loop_trim)
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
@@ -254,7 +258,9 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master'):
         coverage = [dict(frames=row['outputEnd']-row['outputStart'], coverage=[] if row['bridgeId'] else
                          [dict(box=s['id'], first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
                                                                 if 'stack' in (entries.get(s['id']) or {}) else 0),
-                               frames=row['outputEnd']-row['outputStart']) for s in row['sources'][:1]]) for row in rows]
+                               frames=row['outputEnd']-row['outputStart']) for s in row['sources'][:1]],
+                         # A stretch with no picture is still Timeline time; only a bridge inserts time.
+                         inserted=bool(row['bridgeId']), **({'own': own} if own else {})) for row, own in zip(rows, own_sound)]
         sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
     filename = f'tracks@{key}.mp4'
     path = os.path.join(folder, filename)

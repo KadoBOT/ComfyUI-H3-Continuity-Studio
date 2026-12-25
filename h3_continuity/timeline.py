@@ -43,8 +43,8 @@ MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
-REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, layers.FEATURE, tracks.FEATURE,
-            scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE)
+REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH, layers.FEATURE,
+            tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE)
 
 
 _BOX_MUTATION_GEN = 0
@@ -358,6 +358,14 @@ def parse(text):
             if not isinstance(item, dict) or type(item.get("frame")) is not int or item["frame"] < 0:
                 raise _error(f"box {index + 1} memories need a source box and a nonnegative frame")
             _text(item.get("label"), "memory description")
+    # A clip that plays through bridges is heard later after each inserted one, so the audio rules below already read
+    # how long the bridges are; every bridge is checked in full further down.
+    known, raw_bridges = {box.id for box in parsed.boxes}, data.get("bridges")
+    parsed.bridges = [dict(before=item["before"], frames=item["frames"])
+                      for item in (raw_bridges if isinstance(raw_bridges, list) else [])
+                      if isinstance(item, dict) and item.get("mode", "insert") == "insert"
+                      and isinstance(item.get("before"), str) and item["before"] in known
+                      and type(item.get("frames")) is int]
     parsed.audio_clips = data.get("audio_clips", [])
     if not isinstance(parsed.audio_clips, list):
         raise _error("audio_clips must be a list")
@@ -391,6 +399,11 @@ def parse(text):
                 raise _error("audio clip locked must be true or false")
             if clip["locked"] and "file" not in clip:
                 raise _error("only an uploaded audio clip can be locked to the sequence clock")
+        if "through_bridges" in clip:
+            if type(clip["through_bridges"]) is not bool:
+                raise _error("audio clip through_bridges must be true or false")
+            if clip["through_bridges"] and audio_windows.THROUGH not in requires:
+                raise _error("audio that plays through bridges requires " + audio_windows.THROUGH)
     parsed.pictures = data.get("pictures", [])
     if not isinstance(parsed.pictures, list):
         raise _error("pictures must be a list")
@@ -598,6 +611,8 @@ def box_start(timeline, index):
 
 
 def audio_box_spans(timeline):
+    """Where each box hears the audio lanes: {id, start, duration} in seconds, and after an inserted bridge `inserted`,
+    the seconds of bridge the full video plays before the box."""
     cache = _cache(timeline)
     spans = cache.get("audio_box_spans")
     if spans is not None:
@@ -611,6 +626,13 @@ def audio_box_spans(timeline):
             duration = played_frames(timeline, index) / FPS
             spans.append(dict(id=box.id, start=start, duration=duration))
             start += visible_frames(timeline, index) / FPS
+    if timeline.bridges:
+        at = {box.id: round(box_start(timeline, index) * FPS) for index, box in enumerate(timeline.boxes)}
+        bridges = [(at[bridge["before"]], bridge["frames"]) for bridge in timeline.bridges if bridge["before"] in at]
+        for span in spans:
+            frames = sum(count for start, count in bridges if start <= at[span["id"]])
+            if frames:
+                span["inserted"] = frames / FPS
     cache["audio_box_spans"] = spans
     return spans
 
@@ -2066,6 +2088,16 @@ def layout_key(timeline, index, context=39):
                                for clip in clips if 'box_windows' not in clip]
         if value['audio_clips']:
             value['audio_box_start'] = clip_base_start
+        # The frames later this box hears a clip that plays through bridges without being locked to its boxes.
+        later = {}
+        for clip in clips:
+            window = next((w for w in resolved_audio(timeline) if w['slot'] == clip['slot'] and w['box'] == box.id), None)
+            if window and 'box_windows' not in clip:
+                frames = round((window['source_start'] - clip['source_start'] - window['start'] + clip['start']) * FPS)
+                if frames:
+                    later[clip['slot']] = frames
+        if later:
+            value['audio_through_bridges'] = later
         origin = clip_base_start - box_length(timeline,index,context)[1] / FPS
         end = clip_base_start + played_frames(timeline,index) / FPS
         value['audio_windows'] = []

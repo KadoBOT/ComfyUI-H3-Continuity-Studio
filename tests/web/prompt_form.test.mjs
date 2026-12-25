@@ -176,6 +176,27 @@ test('prompt section tabs are icon and text tabs in the Studio section tab style
     assert.equal(tab.childNodes[1].className,'h3ci-caption');assert.ok(tab.childNodes[1].textContent);
   }
 });
+test('a host can put its own section picker in the place of the tabs',()=>{
+  const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
+  const count=name=>findAll(h.panel.root,n=>name==='tablist'?n.getAttribute?.('role')==='tablist':n.className===name).length;
+  assert.equal(count('tablist'),1);
+  const seen=[];let pick=null;
+  h.panel.editor.sectionPicker=(sections,choose)=>{seen.push(sections);pick=choose;return Object.assign(document.createElement('span'),{className:'host-picker'});};
+  h.panel.render();
+  assert.equal(count('tablist'),0);assert.equal(count('host-picker'),1);
+  assert.deepEqual(seen.at(-1).map(s=>[s.key,s.title,s.group]),[['subject_definitions','Subjects & references','clip'],['summary','Summary','clip'],
+    ['retention_analysis','Reference retention','clip'],['integrated_multimodal_description','Shots','shots'],
+    ['overall_soundscape','Soundscape','sound'],['non_diegetic_music','Background music','sound']]);
+  assert.deepEqual(seen.at(-1).filter(s=>s.written).map(s=>s.title),['Shots']);
+  assert.deepEqual(seen.at(-1).filter(s=>s.selected).map(s=>s.title),['Shots']);
+  pick('summary');
+  assert.deepEqual(seen.at(-1).filter(s=>s.selected).map(s=>s.title),['Summary']);
+  assert.equal(count('host-picker'),1);
+  h.panel.advancedPins.set(h.panel.editor.selectedVideo?.()?.id??h.stored().boxes[0].id,true);h.panel.render();
+  assert.deepEqual(seen.at(-1).filter(s=>s.group==='shots').map(s=>s.title),['Shots','Action','Camera','Effects','Lighting','Acting','Continuity']);
+  h.panel.editor.sectionPicker=null;h.panel.render();
+  assert.equal(count('tablist'),1);assert.equal(count('host-picker'),0);
+});
 test('manual dialogue is an explicit choice and never duplicates recording-owned lines',()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] She waits.';
   const h=formHarness({prompt});

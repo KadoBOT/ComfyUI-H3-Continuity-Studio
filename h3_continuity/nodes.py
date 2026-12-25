@@ -1662,6 +1662,18 @@ def audio_parts(manifest, ordered):
     return result
 
 
+def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False):
+    """The `soundtrack` clips over `ordered`'s `audio_parts`, with each inserted bridge's own audio over the bridge: a
+    bridge pushes the clips, so the box after it starts with the sound it has on the Timeline."""
+    heard = []
+    for part, (entry, first, count, inserted) in zip(parts, ordered):
+        if inserted and entry.get("audio_sample_rate"):
+            part = {**part, "own": media.entry_audio_window(entry, first, count, store.load_waveform(folder, entry),
+                                                            entry["audio_sample_rate"])}
+        heard.append(part)
+    return audio_tracks.soundtrack_audio(soundtrack, heard, loop_wrap=loop_wrap)
+
+
 def _generated_audio(folder, parts, *, loop_wrap=False):
     """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams."""
     items = []
@@ -1723,7 +1735,7 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
     heard = None
     if soundtrack:
         try:
-            waveform, rate = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest,ordered))
+            waveform, rate = _soundtrack_audio(folder, soundtrack, audio_parts(manifest, ordered), ordered)
         except ValueError as error:
             return f"No preview: {str(error).removeprefix('H3 Timeline: ').rstrip('.')}."
         offset = sum(count for _, _, count, _ in ordered[:at - 1]) + before_count - lead
@@ -1746,7 +1758,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it plays them instead of the
-    segments' audio, on the Timeline's clock: only spliced bridges add time.
+    segments' audio, on the Timeline's clock: only spliced bridges add time, and each plays its own audio there.
     `manifest["segments"]` are the segments joined, in order (a Timeline passes the segments of its boxes only).
     The segments are read and checked under SEQUENCE_LOCK, then encoded without it (unless the caller holds it), so
     status requests never wait for an encode. With `background`, the encode runs on its own thread and this returns at
@@ -1918,7 +1930,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                           copy.deepcopy(ordered))
     elif soundtrack:
         try:
-            audio = audio_tracks.soundtrack_audio(soundtrack, audio_parts(manifest, ordered), loop_wrap=loop_trim)
+            audio = _soundtrack_audio(folder, soundtrack, audio_parts(manifest, ordered), ordered, loop_wrap=loop_trim)
         except ValueError as error:
             return None, _not_rebuilt(error)
     else:
@@ -1959,7 +1971,7 @@ def _finish_full_video(plan):
         soundtrack, parts_for_soundtrack, ordered = deferred
         if soundtrack:
             try:
-                audio = audio_tracks.soundtrack_audio(soundtrack, parts_for_soundtrack, loop_wrap=loop_trim)
+                audio = _soundtrack_audio(folder, soundtrack, parts_for_soundtrack, ordered, loop_wrap=loop_trim)
             except ValueError as error:
                 return _not_rebuilt(error)
         else:

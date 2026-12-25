@@ -153,9 +153,108 @@ class SoundtrackTest(unittest.TestCase):
         self.assertTrue(torch.equal(replaced, whole))
         inserted, _ = audio_tracks.place([clip], sources, parts([(22, False), (12, True), (22, False)]))
         self.assertEqual(inserted.shape[-1], whole.shape[-1] + 12 * RATE // 24)
+        # The recording stops where the bridge plays and goes on after it from where it stopped.
+        cut, resumed, end = round(22 * RATE / 24), round(34 * RATE / 24), round(1.75 * RATE)
+        self.assertTrue(torch.equal(inserted[:, :cut], whole[:, :cut]))
+        self.assertEqual(inserted[:, cut:resumed].count_nonzero().item(), 0)
+        self.assertTrue(torch.equal(inserted[:, resumed:resumed + end - cut], whole[:, cut:end]))
+
+
+class BridgeSoundTest(unittest.TestCase):
+    """A full video with a soundtrack plays each inserted bridge's own audio over the bridge."""
+
+    def setUp(self):
+        from safetensors.torch import save_file
+        self.folder = tempfile.mkdtemp(prefix="h3c-bridge-sound-")
+        self.manifest = {"segments": []}
+        for index, box_id in enumerate(("a", "b"), 1):
+            entry = {"index": index, "stem": store.stem(index), "frames": 24, "context_frames": 0,
+                     "timeline": {"box": box_id}, "video": {"file": f"{store.stem(index)}.mp4", "frames": 24, "fps": 24}}
+            media.write_segment_video(os.path.join(self.folder, entry["video"]["file"]), frames(24, 0), 24, 16)
+            self.manifest["segments"].append(entry)
+        self.bridge = {"box": "b", "stem": "bridge@b", "frames": 22, "context_frames": 5, "played": 12,
+                       "audio_sample_rate": RATE, "timeline": {"bridge": "b"},
+                       "video": {"file": "bridge@b.mp4", "frames": 12, "fps": 24}}
+        media.write_segment_video(os.path.join(self.folder, "bridge@b.mp4"), frames(12, 1), 24, 16)
+        # The bridge's saved audio: its 5 carried frames, the 12 it plays, and 5 more.
+        self.wave = torch.cat([torch.full((1, round(5 * RATE / 24)), -.5), torch.full((1, 12 * RATE // 24), .25),
+                               torch.full((1, round(5 * RATE / 24)), -.5)], dim=1)
+        save_file({"waveform": self.wave}, os.path.join(self.folder, "bridge@b.safetensors"))
+        self.clip = {"slot": "audio1", "file": {"filename": "song.wav", "type": "input"}, "start": 0,
+                     "source_start": 0, "duration": 2}
+        self.song = torch.arange(3 * RATE, dtype=torch.float32).reshape(1, 1, -1) / (6 * RATE)
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def heard(self, **options):
+        with mock.patch.object(audio_tracks, "soundtrack_sources", return_value=[]), \
+                mock.patch.object(audio_tracks, "read", return_value={"waveform": self.song, "sample_rate": RATE}):
+            plan, note = nodes._plan_full_video(self.folder, "film", self.manifest, 16, [self.bridge], [self.clip], [],
+                                                **options)
+            self.assertEqual(note, "")
+            if plan["audio"] is None:
+                soundtrack, parts, ordered = plan["_deferred_audio"]
+                return nodes._soundtrack_audio(self.folder, soundtrack, parts, ordered)
+            return plan["audio"]
+
+    def check(self, heard):
+        waveform, rate = heard
+        self.assertEqual(rate, RATE)
+        self.assertEqual(waveform.shape[-1], 60 * RATE // 24)
+        edge = round(.004 * RATE)
+        self.assertTrue(torch.equal(waveform[0, RATE + edge:RATE + RATE // 2 - edge],
+                                    torch.full((RATE // 2 - 2 * edge,), .25)))
+        self.assertTrue(torch.equal(waveform[0, :RATE - edge], self.song[0, 0, :RATE - edge]))
+        self.assertTrue(torch.equal(waveform[0, RATE + RATE // 2 + edge:], self.song[0, 0, RATE + edge:2 * RATE]))
+
+    def test_the_bridge_plays_its_own_sound_between_the_two_clips_sound(self):
+        self.check(self.heard())
+
+    def test_a_full_video_built_in_the_background_hears_the_same(self):
+        self.check(self.heard(defer_audio=True))
+
+    def test_a_recording_that_plays_through_the_bridge_plays_instead_of_the_bridge_sound(self):
+        # As audio_tracks.marked hands it over: what each box hears, the second one half a second later.
+        self.clip.update(through_bridges=True, sample_clock={"start": 0, "source_start": 0, "duration": 2},
+                         windows=[dict(box="a", offset=0, start=0, source_start=0, duration=1),
+                                  dict(box="b", offset=0, start=1, source_start=1.5, duration=1)])
+        for options in ({}, {"defer_audio": True}):
+            waveform, _ = self.heard(**options)
+            self.assertTrue(torch.equal(waveform[0], self.song[0, 0, :60 * RATE // 24]))
+
+    def test_a_bridge_saved_without_sound_is_silent(self):
+        del self.bridge["audio_sample_rate"]
+        waveform, _ = self.heard()
+        self.assertEqual(waveform[0, RATE:RATE + RATE // 2].count_nonzero().item(), 0)
+        self.assertTrue(torch.equal(waveform[0, RATE + RATE // 2:], self.song[0, 0, RATE:2 * RATE]))
 
 
 class FingerprintTest(unittest.TestCase):
+    def test_only_a_soundtrack_with_an_inserted_bridge_is_rebuilt_for_the_bridge_sound(self):
+        folder = tempfile.mkdtemp(prefix="h3c-fingerprint-")
+        try:
+            entries = []
+            for stem in ("seg_a", "bridge@b", "replace@b-c1"):
+                with open(os.path.join(folder, stem + ".mp4"), "wb") as handle:
+                    handle.write(b"x")
+                entries.append({"stem": stem, "video": {"file": stem + ".mp4"}})
+            entries[2]["candidate"] = "c1"
+            manifest, song = {"segments": [entries[0]]}, [["clip", "song.wav", 1, 2]]
+
+            def both(bridges, sources):
+                now = store.full_video_fingerprint(folder, manifest, bridges, sources)
+                with mock.patch.object(store, "BRIDGE_SOUND", "earlier"):
+                    return now, store.full_video_fingerprint(folder, manifest, bridges, sources)
+
+            now, earlier = both([entries[1]], song)
+            self.assertNotEqual(now, earlier)
+            for bridges, sources in (([entries[1]], []), ([], song), ([entries[2]], song)):
+                now, earlier = both(bridges, sources)
+                self.assertEqual(now, earlier)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
     def test_selection_changes_the_full_video_sources(self):
         folder = tempfile.mkdtemp(prefix="h3c-fingerprint-")
         try:

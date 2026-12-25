@@ -1,6 +1,6 @@
 # Joins and bridges
 
-Every clip after the first says how it meets the clip before it. [Canvas](../getting-started/canvas.md) calls the **Continue** join **Extend**; it is the same setting, and **Cut**, **New scene** and **Transition** have the same names in both views. In Canvas, the label between two clips changes the join, [adds a bridge](../getting-started/canvas.md#a-bridge-between-two-clips) and plays the join.
+Every clip after the first says how it meets the clip before it. [Canvas](../getting-started/canvas.md) calls the **Continue** join **Extend**; it is the same setting, and **Cut**, **New scene** and **Transition** have the same names in both views. In Canvas, the label between two clips changes the join, [adds a bridge](../getting-started/canvas.md#a-bridge-between-two-clips) and plays the join. The bridge is then a card of its own on the line between the two clips, where it is written, generated and played.
 
 ## The join types
 
@@ -60,7 +60,7 @@ H3 gets the shared prompt and the bridge prompt, as text to video with audio. A 
 
 ### Only the full video gets longer
 
-An insertion bridge lives on the join, outside the clips. Clip starts, audio lanes, timed text, the seconds the Story writes for, the check, drift, memory and pins never see it. The full video plays each rendered bridge between its two clips, so after a 29-frame bridge before clip 4, everything from clip 4 on plays 1.2 s later in the full video than on the Timeline. A clip ticked [In the full video](../sound/audio.md#in-the-full-video) starts with its clip, after the bridges before it, then plays straight through: a bridge inserted *inside* a long recording moves the picture after it away from that recording. With a recording you need in sync, [lock it](../sound/dialogue.md#lock-a-recording) and keep the cut.
+An insertion bridge lives on the join, outside the clips. Clip starts, audio lanes, timed text, the seconds the Story writes for, the check, drift, memory and pins never see it. The full video plays each rendered bridge between its two clips, so after a 29-frame bridge before clip 4, everything from clip 4 on plays 1.2 s later in the full video than on the Timeline. A recording ticked [In the full video](../sound/audio.md#in-the-full-video) moves with the clips: it stops where a bridge plays and goes on after it from where it stopped, so each clip still plays over the part of the recording it has on the Timeline, and the bridge plays its own audio in between. A bridge *inside* a long recording therefore interrupts it for the bridge's length. For a recording that must play without a break, [lock it](../sound/dialogue.md#lock-a-recording) and keep the cut.
 
 ### When a bridge needs a render
 
@@ -91,7 +91,7 @@ Earlier bridge takes are kept in `takes/`, and one that still joins both clips c
 
 ## Replacement bridges
 
-An inserted bridge moves every later picture away from a recording that plays across the cut: the speech in the waveform and the mouths in the rendered clips can't move with it. A **replacement** makes room for the move inside the video instead. H3 regenerates a short region around the cut, the last frames of the clip before and the first frames of the clip after, and the full video plays the new frames in their place. The video keeps its length, every later clip keeps its start, and recordings are never cut, moved, stretched or padded with silence.
+An inserted bridge interrupts a recording that plays across the cut: the recording stops for the bridge's length and goes on after it, unless the lane is set to [play through bridges](../sound/audio.md#plays-through-bridges), which keeps it running and moves what the later clips hear. A **replacement** makes room for the move inside the video instead. H3 regenerates a short region around the cut, the last frames of the clip before and the first frames of the clip after, and the full video plays the new frames in their place. The video keeps its length, every later clip keeps its start, and recordings are never cut, moved, stretched or padded with silence.
 
 !!! warning "Unavailable"
     Replacement bridges are switched off in this version. In tests with real generations, every candidate still jumped at its joins: the light and the faces snap from one clip's look to the other's instead of blending across the region. Until a construction passes, **Replace around the cut** is hidden and its mode is off. For a replacement already in a Timeline, the state line reads *Replacement bridges are unavailable because generated candidates still jump at their joins, so the original cut plays.* Nothing renders or plays it, and its panel offers only **Remove bridge**. The rest of this section describes replacements as they work once they are available.
@@ -159,4 +159,4 @@ A pending or failed render, a stale selection and a missing file all leave the o
 !!! note "Older installs"
     An older H3 Continuity install ignores insertion bridges in the Timeline and the sequence folder, and its Studio drops them when it saves. An install from before replacements stops on a Timeline that has one, with *bridge 1 frames must be 12, 29 or 46*, rather than playing it as added time.
 
-With [Lock audio to boxes](../sound/audio.md#lock-audio-to-boxes), an inserted bridge contributes silence from that lane and following boxes keep their assigned source windows. Other continuous soundtrack lanes retain their existing playback. The separate sequence-clock lock still restricts insertion bridges. If a bridge already plays through a selected continuous soundtrack, box locking stays off when enabling it would change playback and identifies the bridge to resolve; no bridge is automatically removed or converted.
+With [Lock audio to boxes](../sound/audio.md#lock-audio-to-boxes), as without it, an inserted bridge is silent in that lane and plays its own audio, and the following boxes keep their assigned source windows. The separate sequence-clock lock still restricts insertion bridges. Box locking stays off when enabling it would change how a selected soundtrack plays around a bridge, and identifies the bridge to resolve; no bridge is automatically removed or converted.

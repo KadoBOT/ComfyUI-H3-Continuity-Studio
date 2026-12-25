@@ -647,6 +647,9 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 elif item.audio_slot and 'slot' not in clip:
                     clip['slot'] = item.audio_slot
                 clips.append(clip)
+            # A recording that keeps playing while an inserted bridge plays needs a reader that knows the setting.
+            if (existing if existing is not None else clip).get('through_bridges') is True:
+                _ensure_requires(tl, 'audio-through-bridges-1')
             applied.append(f'upsert_audio_clip:{clip_id or slot or "new"}')
 
         elif op == 'remove_audio_clip':

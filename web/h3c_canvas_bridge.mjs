@@ -1,8 +1,10 @@
-// The side panel for a bridge: a short generated shot that adds time between two clips at a cut. Its take, its
-// length, what happens in it, and the way to generate it on its own. Every change goes through the film core. A
-// bridge that replaces footage around the cut needs frame-accurate review, so it is shown here and edited in Classic.
-import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
-import { button, el } from './h3c_canvas_view.mjs?v=e55b15cd358b';
+// What Canvas shows for a selected bridge: a short generated shot that adds time between two clips at a cut. What
+// happens in it, its length, and the way to generate it on its own; its take plays in its card on the board. Every
+// change goes through the film core. A bridge that replaces footage around the cut needs frame-accurate review, so
+// it is shown here and edited in Classic.
+import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
+import { button, el } from './h3c_canvas_view.mjs?v=afafd3e863bd';
+import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 export class BridgePart {
   // on: onGenerate(index, {again}), onRemove(index), onChanged().
@@ -12,29 +14,29 @@ export class BridgePart {
     this.index = -1;
     const root = this.root = el('div', 'h3cv-panel-part');
 
+    // The player sits over the bridge's card on the board; where there is no board it stays here.
     this.player = el('div', 'h3cv-player');
     this.video = el('video');
     Object.assign(this.video, {controls: true, loop: true, playsInline: true, preload: 'metadata', hidden: true});
     this.playerNote = el('span');
     this.player.append(this.video, this.playerNote);
+    this.playerHome = el('div', 'h3cv-player-home');
+    this.playerHome.append(this.player);
 
     this.replaceNote = el('p', 'h3cv-help');
 
-    this.generate = button('Generate the bridge', 'h3cv-btn h3cv-primary', () => {
+    this.generate = button('Generate the bridge', 'h3cv-btn h3cv-primary h3cv-go', () => {
       this.on.onGenerate?.(this.index, {again: this.generate.dataset.again === 'true'});
     });
     this.state = el('p', 'h3cv-help');
     this.state.setAttribute('role', 'status');
-    const make = el('div', 'h3cv-field');
-    make.append(this.generate, this.state);
 
     this.prompt = el('textarea');
     this.prompt.spellcheck = true;
+    this.prompt.placeholder = 'Say how the shot gets from one clip to the next. Pictures and sounds are not sent with a bridge, so describe what is seen.';
     this.prompt.addEventListener('input', () => this.core?.setBridgePrompt(this.index, this.prompt.value));
-    const prompt = el('div', 'h3cv-field');
-    this.promptLabel = el('label', '', '');
-    prompt.append(this.promptLabel, this.prompt,
-      el('p', 'h3cv-help', 'Say how the shot gets from one clip to the next. Pictures and sounds are not sent with a bridge, so describe what is seen.'));
+    const words = el('div', 'h3cv-words');
+    words.append(this.prompt);
 
     this.length = el('select');
     for (const frames of model.BRIDGE_FRAMES) {
@@ -43,26 +45,25 @@ export class BridgePart {
       this.length.append(choice);
     }
     this.length.setAttribute('aria-label', 'How long the bridge is');
+    this.length.title = 'The bridge adds this much time between the two clips.';
     this.length.addEventListener('change', () => this.edit((core) => core.setBridgeFrames(this.index, Number(this.length.value))));
-    this.seed = el('input', 'h3cv-input');
-    Object.assign(this.seed, {type: 'number', min: '0', step: '1'});
+    this.seed = el('input');
+    Object.assign(this.seed, {type: 'number', min: '0', step: '1', placeholder: 'any'});
     this.seed.setAttribute('aria-label', 'Seed of the bridge');
     this.seed.addEventListener('change', () => this.edit((core) => core.setBridgeSeed(this.index, this.seed.value === '' ? null : Number(this.seed.value))));
-    const pair = el('div', 'h3cv-pair');
-    const lengthField = el('div', 'h3cv-field'), seedField = el('div', 'h3cv-field');
-    lengthField.append(el('label', '', 'Length'), this.length);
-    seedField.append(el('label', '', 'Seed'), this.seed);
-    pair.append(lengthField, seedField);
-    this.lengthNote = el('p', 'h3cv-help', 'The bridge adds this much time between the two clips.');
+    const lengthChip = el('label', 'h3cv-chip'), seedChip = el('label', 'h3cv-chip h3cv-chip-seed');
+    lengthChip.append(this.length);
+    seedChip.append(el('span', '', 'Seed'), this.seed);
+    const row = el('div', 'h3cv-chips-row');
+    row.append(lengthChip, seedChip, el('span', 'h3cv-grow'), this.generate);
 
     this.fields = el('div', 'h3cv-panel-part');
-    this.fields.append(make, prompt, pair, this.lengthNote);
+    this.fields.append(words, row, this.state);
 
-    this.remove = button('Remove the bridge', 'h3cv-btn h3cv-danger', () => this.on.onRemove?.(this.index),
-      'Take the bridge out, so the join plays as a plain cut');
-    const foot = el('div', 'h3cv-row');
-    foot.append(this.remove);
-    root.append(this.player, this.replaceNote, this.fields, foot);
+    this.remove = button('', 'h3cv-tool h3cv-danger', () => this.on.onRemove?.(this.index));
+    decorateIcon(this.remove, 'trash', 'Remove the bridge', {text: true});
+    this.remove.title = 'Take the bridge out, so the join plays as a plain cut';
+    root.append(this.playerHome, this.replaceNote, this.fields);
   }
 
   get core() { return this.host?.core ?? null; }
@@ -101,7 +102,7 @@ export class BridgePart {
     const made = join.bridge.state === 'done';
     this.generate.dataset.again = String(made);
     this.generate.textContent = made ? 'Try again' : 'Generate the bridge';
-    this.generate.className = `h3cv-btn${made ? '' : ' h3cv-primary'}`;
+    this.generate.className = `h3cv-btn h3cv-go${made ? '' : ' h3cv-primary'}`;
     this.generate.title = made ? 'Make the bridge again with a new seed' : 'Generates only the bridge. Both clips keep their takes.';
     const noOutput = core.host.hasVideo?.() === false;
     const why = noOutput ? 'Connect this node’s video output in the workflow, then generate.'
@@ -110,8 +111,7 @@ export class BridgePart {
     this.state.textContent = why || join.bridge.text;
     this.state.className = `h3cv-help${join.bridge.state === 'problem' || noOutput ? ' h3cv-bad' : ''}`;
 
-    this.promptLabel.textContent = `How the shot gets from clip ${index} into clip ${index + 1}`;
-    this.prompt.setAttribute('aria-label', this.promptLabel.textContent);
+    this.prompt.setAttribute('aria-label', `How the shot gets from clip ${index} into clip ${index + 1}`);
     if (document.activeElement !== this.prompt && this.prompt.value !== (bridge.prompt ?? '')) this.prompt.value = bridge.prompt ?? '';
     this.prompt.disabled = locked;
     this.length.value = String(bridge.frames);

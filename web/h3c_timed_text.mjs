@@ -1,6 +1,6 @@
 // Exact transcript import and source/movie clocks; mirrors h3_continuity/timed_text.py.
-import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=1d09bac72502';
-import {coalesceWindows} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
+import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=097905203ae5';
+import {coalesceWindows} from './h3c_audio_windows.mjs?v=a7031516f2b3';
 
 function error(field, message) {
   return new Error(`timed_text.${field} ${message}`);
@@ -99,9 +99,20 @@ export function textClock(value, audioClips, placements = null) {
   if (value == null) return {start:0, source_start:0, duration:0, resolved:false};
   const lane = value.sync_audio ? audioClips.find(clip => clip.slot === value.audio_slot) : value;
   const source = lane ?? value;
+  // What each box hears is part of the clock when the boxes each hear their own window.
+  const own = value.sync_audio && placements && (source.box_windows || placements.some(w=>w.slot===value.audio_slot && w.box!==null));
   return {start:source.start, source_start:source.source_start, duration:source.duration, resolved:!!lane,
-    ...(value.sync_audio && source.box_windows ? {box_windows:structuredClone(source.box_windows),
-      ...(placements ? {placements:placements.filter(w=>w.slot===value.audio_slot)} : {})} : {})};
+    ...(value.sync_audio && source.box_windows ? {box_windows:structuredClone(source.box_windows)} : {}),
+    ...(own ? {placements:placements.filter(w=>w.slot===value.audio_slot)} : {})};
+}
+
+// The windows a synced lane's text follows when the boxes each hear their own window of its audio, as
+// timed_text._per_box: the audio is locked to them, or plays through a bridge. null for audio heard as one window.
+function perBox(value, effective, placements) {
+  if (effective.box_windows) {
+    if (!placements) throw Error('Bound timed text needs resolved audio windows.');
+  } else if (!(value.sync_audio && effective.resolved && (placements ?? []).some(w=>w.slot===value.audio_slot && w.box!==null))) return null;
+  return coalesceWindows(placements.filter(w=>w.slot===value.audio_slot));
 }
 
 function ranges(items, effective, sourceStart, sourceEnd) {
@@ -122,10 +133,10 @@ export function projectTimedText(value, audioClips, boxStart, frames, carried = 
   const result = {direction:value?.direction ?? '', resolved:effective.resolved,
     source_start:null, source_end:null, generated_origin:origin, replay_end_ms:milliseconds(carried / FPS), cues:[], words:[]};
   if (!value?.enabled || !effective.resolved) return result;
-  if (effective.box_windows) {
-    if (!placements) throw Error('Bound timed text needs resolved audio windows.');
+  const windows = perBox(value, effective, placements);
+  if (windows) {
     result.source_windows = [];
-    for (const window of coalesceWindows(placements.filter(w=>w.slot===value.audio_slot))) {
+    for (const window of windows) {
       const part = projectTimedText({...value,sync_audio:false,start:window.start,source_start:window.source_start,duration:window.duration},[],boxStart,frames,carried);
       if (part.source_start != null) {
         result.source_windows.push({source_start:part.source_start,source_end:part.source_end});
@@ -163,9 +174,10 @@ export function setTextSync(state, sync, audioSlot) {
   const value = state.timed_text;
   if (!sync && value.sync_audio) {
     let effective = textClock(value, state.audio_clips ?? []);
-    if(effective.box_windows) {
-      const windows=coalesceWindows(resolvedAudio(state).filter(w=>w.slot===value.audio_slot));
-      if(windows.length!==1)throw Error('Unlock audio from boxes before detaching text: its ranges do not form one continuous clock.');
+    const windows=perBox(value,effective,resolvedAudio(state));
+    if(windows) {
+      if(windows.length!==1)throw Error(effective.box_windows?'Unlock audio from boxes before detaching text: its ranges do not form one continuous clock.'
+        :'Turn off Plays through bridges before detaching text: the audio does not run on one continuous clock.');
       effective={...windows[0],resolved:true};
     }
     if (effective.resolved) {

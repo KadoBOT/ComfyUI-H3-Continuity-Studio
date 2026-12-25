@@ -1,14 +1,17 @@
-// Canvas's board: the film as clip cards on a line, the joins between them, the cards plugged into them and the
-// wires, on a surface that pans and zooms. On a phone the same film is a list. The view draws what boardOf() made
-// and reports what the user did; it changes nothing itself.
-import { BOARD_JOINS, CLIP, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=aa3e38380e00';
+// Canvas's board: the film as clip cards on a line, the joins and bridges between them, the videos stacked under a
+// clip that has several, the piece of sound each clip hears, the cards plugged into clips and their wires, on a
+// surface that pans and zooms. On a phone the same film is a list. The view draws what boardOf() made and reports
+// what the user did; it changes nothing itself.
+import { BOARD_JOINS, JOIN_HELP, JOIN_RISE, JOIN_WORDS } from './h3c_canvas_board.mjs?v=b0745dfd2405';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const ZOOM = {min: 0.25, max: 1.5, step: 1.2};
 const DRAG_START = 5;
 const STATE_ICONS = {done: 'check', outdated: 'rewrite', generating: 'sparkles'};
-const CARD_ICONS = {character: 'face', place: 'image', prop: 'image', picture: 'image', video: 'video', sound: 'sound'};
+const CARD_ICONS = {character: 'face', place: 'image', prop: 'image', picture: 'image', video: 'video', sound: 'sound', track: 'sound'};
+// Where a card's picture sits inside it: under a head this tall, this tall itself.
+const PICTURE = {clip: {top: 30, h: 117}, bridge: {top: 26, h: 84}};
 const ACTIONS = {empty: ['describe', 'Describe'], ready: ['generate', 'Generate'], outdated: ['update', 'Update']};
 
 export function el(tag, className = '', text = null) {
@@ -45,7 +48,8 @@ export class Menu {
 
   get isOpen() { return !this.root.hidden; }
 
-  // items: [{label, help, checked, disabled, action}], or {heading} for a line that names the items after it.
+  // items: [{label, help, checked, disabled, action, tone, note}], or {heading} for a line that names the items after it.
+  // tone marks an item ('written' draws a dot after it, 'empty' dims it); note says the same to a screen reader.
   // title: what the choice is about.
   open(anchor, {title = '', items = []} = {}) {
     this.anchor = anchor;
@@ -59,6 +63,8 @@ export class Menu {
       mark.classList?.add('h3cv-menu-mark');
       node.append(mark, el('span', 'h3cv-menu-word', item.label));
       if (item.help) node.append(el('span', 'h3cv-menu-help', item.help));
+      if (item.tone) node.classList.add(`h3cv-menu-${item.tone}`);
+      if (item.note) node.setAttribute('aria-label', `${item.label}, ${item.note}`);
       node.disabled = !!item.disabled;
       node.addEventListener('click', (event) => {
         event.stopPropagation?.();
@@ -117,7 +123,7 @@ export class BoardView {
   // Every callback is optional. onSelect(index), onOpen(index), onAct(index, 'describe'|'generate'|'update'),
   // onJoin(index, kind), onAdd(kind), onMove(index, target), onDelete(index), onCard(key), onPlug(index, card),
   // onCardMove(key, {x, y}), onTidy(), onBackground(), onOpenClassic(index | null), onWriteFirst(), onWriteFilm(),
-  // onBridge(index, 'add' | 'open' | 'remove').
+  // onBridge(index, 'add' | 'open' | 'remove'), onVideo(index, id), onSwitch(index), onView().
   constructor(on = {}) {
     this.on = on;
     this.menu = new Menu();
@@ -135,7 +141,11 @@ export class BoardView {
     this.wires.setAttribute('class', 'h3cv-wires');
     this.wires.setAttribute('aria-hidden', 'true');
     this.layer = el('div', 'h3cv-layer');
-    this.world.append(this.wires, this.layer);
+    // The one player of the selection. It sits over the picture of the card it plays, outside the layer, because the
+    // layer is drawn afresh on every change and a video that is playing must not be.
+    this.slot = el('div', 'h3cv-slot');
+    this.slot.hidden = true;
+    this.world.append(this.wires, this.layer, this.slot);
 
     this.zoomLabel = el('span', '', '100%');
     this.tidyButton = button('Tidy', '', () => this.on.onTidy?.(), 'Put the cards you moved back where Canvas places them');
@@ -203,6 +213,8 @@ export class BoardView {
     this.empty.hidden = !blank;
     this.list.hidden = !list;
     for (const node of [this.world, this.zoomBar, this.hint]) node.hidden = lanes || blank || list;
+    // The hint makes way for what opens around a selection.
+    if (options.selected != null || options.card) this.hint.hidden = true;
     this.writeFirstButton.disabled = this.writeFilmButton.disabled = !!options.readOnly;
     if (lanes) this.drawLanes(board.notice);
     else if (list) this.drawList(board, options);
@@ -232,16 +244,13 @@ export class BoardView {
     this.endButton.disabled = !!options.readOnly;
     this.endButton.style.left = px(board.end.x);
     this.endButton.style.top = px(board.end.y + JOIN_RISE - 22);
+    // The clips the selected clip looks back at are marked; nothing about remembering shows until a clip is selected.
+    const remembered = new Set(options.card || !options.selected ? [] : board.memory.filter((wire) => wire.to === options.selected).map((wire) => wire.from));
     this.layer.replaceChildren(
-      ...board.clips.map((clip) => this.clip(clip, options)),
+      ...board.clips.flatMap((clip) => [this.clip(clip, options, remembered.has(clip.id)), ...this.under(clip, options)]),
       ...board.joins.map((join) => this.join(join)),
+      ...board.bridges.map((bridge) => this.bridge(bridge, options)),
       this.endButton,
-      ...board.memory.map((wire) => {
-        const label = el('span', 'h3cv-memory-label', wire.label);
-        label.style.left = px((wire.x1 + wire.x2) / 2);
-        label.style.top = px(wire.y1 + 42);
-        return label;
-      }),
       ...board.cards.map((card) => this.card(card, options)));
     this.tidyButton.hidden = !options.placed;
     if (!this.homed) this.home();
@@ -273,18 +282,18 @@ export class BoardView {
       'h3cv-wire-transition')] : [];
     const plugs = board.wires.map((wire) => {
       const bend = Math.max(24, Math.abs(wire.y2 - wire.y1) / 2) * (wire.y2 > wire.y1 ? 1 : -1);
-      const lit = wire.from === card || wire.to === selected;
+      // Wires are faint until something is selected; then the selection's own are lit and the rest step back.
+      const lit = card ? wire.from === card : selected != null && wire.to === selected;
       return path(`M ${wire.x1} ${wire.y1} C ${wire.x1} ${wire.y1 + bend}, ${wire.x2} ${wire.y2 - bend}, ${wire.x2} ${wire.y2}`,
-        `h3cv-wire-plug${lit ? ' h3cv-wire-lit' : ''}`);
+        `h3cv-wire-plug${lit ? ' h3cv-wire-lit' : card || selected != null ? ' h3cv-wire-dim' : ''}`);
     });
-    const memory = board.memory.map((wire) => path(
-      `M ${wire.x1} ${wire.y1} C ${wire.x1} ${wire.y1 + 56}, ${wire.x2} ${wire.y2 + 56}, ${wire.x2} ${wire.y2}`,
-      `h3cv-wire-memory${wire.to === selected ? ' h3cv-wire-lit' : ''}`));
-    return [...joins, ...end, ...memory, ...plugs];
+    return [...joins, ...end, ...plugs];
   }
 
+  // A card's picture: a clip's saved picture, or the first frame of a video that has none, with the times it is on
+  // screen along its top when it shares its clip with other videos.
   thumb(clip) {
-    const box = el('div', `h3cv-thumb${clip.thumb ? '' : ' h3cv-blank'}`);
+    const box = el('div', `h3cv-thumb${clip.thumb || clip.video ? '' : ' h3cv-blank'}`);
     if (clip.thumb) {
       const image = el('img');
       image.alt = '';
@@ -292,6 +301,22 @@ export class BoardView {
       image.loading = 'lazy';
       image.src = clip.thumb;
       box.append(image);
+    } else if (clip.video) {
+      const video = el('video');
+      Object.assign(video, {muted: true, preload: 'metadata', playsInline: true, tabIndex: -1, src: clip.video});
+      video.setAttribute('aria-hidden', 'true');
+      box.append(video);
+    }
+    if (clip.spans) {
+      const bar = el('div', 'h3cv-onscreen');
+      bar.title = 'When this video is on screen';
+      bar.append(...clip.spans.map((span) => {
+        const part = el('span');
+        part.style.left = `${span.from * 100}%`;
+        part.style.width = `${(span.to - span.from) * 100}%`;
+        return part;
+      }));
+      box.append(bar);
     }
     return box;
   }
@@ -303,12 +328,10 @@ export class BoardView {
     return state;
   }
 
+  // What Classic made of the clip that the board has no way to draw. Several videos are drawn, so they need no tag.
   tag(clip) {
-    const [tag] = clip.tags;
+    const [tag] = clip.tags.filter((item) => item.classic !== false);
     if (!tag) return null;
-    if (tag.classic === false) {
-      return button(tag.text, 'h3cv-tag h3cv-tag-plain', () => this.on.onOpen?.(clip.index), `This clip ${tag.what}. Open it to see and change them.`);
-    }
     return button(tag.text, 'h3cv-tag', () => this.on.onOpenClassic?.(clip.index),
       `This clip has ${tag.what}, which Canvas does not show. Open it in Classic to change that.`);
   }
@@ -321,16 +344,18 @@ export class BoardView {
     return act;
   }
 
-  clip(clip, options) {
-    const node = el('div', 'h3cv-clip');
+  clip(clip, options, remembered = false) {
+    const node = el('div', `h3cv-clip${remembered ? ' h3cv-remembered' : ''}${clip.sounds.length ? ' h3cv-clip-docked' : ''}`);
     node.tabIndex = 0;
     node.dataset.focusKey = `clip:${clip.id}`;
     node.setAttribute('role', 'group');
     node.setAttribute('aria-label', `Clip ${clip.number}${clip.join ? `, ${clip.join.label}` : ''}, ${clip.seconds} seconds, ${clip.stateLabel}`);
-    if (clip.id === options.selected && !options.card) node.setAttribute('aria-current', 'true');
+    if (clip.id === options.selected && !options.card && !options.video) node.setAttribute('aria-current', 'true');
     Object.assign(node.style, {left: px(clip.x), top: px(clip.y), width: px(clip.w), height: px(clip.h)});
     const head = el('div', 'h3cv-clip-head');
-    head.append(el('span', 'h3cv-num', String(clip.number)), el('span', 'h3cv-clip-len', `${clip.seconds} s`));
+    head.append(el('span', 'h3cv-num', String(clip.number)), ...(remembered ? [el('span', 'h3cv-remembered-mark', 'Remembered')] : []),
+      el('span', 'h3cv-clip-len', `${clip.seconds} s`));
+    if (remembered) node.title = `The selected clip looks back at clip ${clip.number}, so people and places stay the same.`;
     const text = el('p', `h3cv-clip-text${clip.prompt ? '' : ' h3cv-placeholder'}`, clip.prompt || 'Nothing written yet');
     const foot = el('div', 'h3cv-clip-foot');
     foot.append(this.stateLine(clip), ...[this.action(clip, options)].filter(Boolean));
@@ -363,19 +388,106 @@ export class BoardView {
     }
   }
 
-  // The label of a join, on the line or in the list. A bridge shows with it, marked by what it is doing.
-  joinLabel(join) {
-    const node = button(join.label, `h3cv-join h3cv-join-${join.editable ? join.kind : 'fixed'}${join.bridge ? ` h3cv-bridged h3cv-bridge-${join.bridge.state}` : ''}`,
+  // What sits under a clip: the piece of each sound it hears, and its other videos with the switch between them.
+  under(clip, options) {
+    const nodes = clip.sounds.map((sound, at) => {
+      const node = button('', `h3cv-chunk${at === clip.sounds.length - 1 ? ' h3cv-chunk-last' : ''}`, () => this.on.onCard?.(sound.key), `${sound.title}: clip ${clip.number} hears ${sound.text} of it`);
+      node.dataset.focusKey = `chunk:${clip.id}:${sound.key}`;
+      node.setAttribute('aria-label', `${sound.title}: clip ${clip.number} hears ${sound.text}`);
+      if (sound.key === options.card) node.setAttribute('aria-current', 'true');
+      Object.assign(node.style, {left: px(sound.x), top: px(sound.y), width: px(sound.w), height: px(sound.h)});
+      node.append(icon('sound'), this.wave(sound.wave), el('span', '', sound.text));
+      return node;
+    });
+    if (!clip.videos.length) return nodes;
+    const bracket = el('div', 'h3cv-bracket');
+    Object.assign(bracket.style, {left: px(clip.x - 14), top: px(clip.y + 24), height: px(clip.bottom - clip.y - 48)});
+    const swap = button(clip.swap.text, 'h3cv-swap', () => this.on.onSwitch?.(clip.index),
+      'When the picture changes from one video to the next, and how. Select it to change that.');
+    swap.dataset.focusKey = clip.swap.key;
+    if (clip.swap.key === options.card) swap.setAttribute('aria-current', 'true');
+    Object.assign(swap.style, {left: px(clip.swap.x), top: px(clip.swap.y)});
+    return [...nodes, bracket, swap, ...clip.videos.map((video) => this.video(clip, video, options))];
+  }
+
+  // A sound's outline as thin bars; a flat line when the recording has no saved outline.
+  wave(bars) {
+    const svg = document.createElementNS(SVG, 'svg'), line = document.createElementNS(SVG, 'path');
+    svg.setAttribute('viewBox', `0 0 ${Math.max(1, bars.length) * 3} 16`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'h3cv-wave');
+    line.setAttribute('d', bars.length ? bars.map((bar, at) => {
+      const tall = Math.max(1.5, bar * 14);
+      return `M ${at * 3 + 1.5} ${Math.round((8 - tall / 2) * 100) / 100} v ${Math.round(tall * 100) / 100}`;
+    }).join(' ') : 'M 0 8 h 3');
+    svg.append(line);
+    return svg;
+  }
+
+  // One of a clip's other videos: the same moment made again, a close-up say.
+  video(clip, video, options) {
+    const node = el('div', 'h3cv-video');
+    node.tabIndex = 0;
+    node.dataset.focusKey = `video:${video.id}`;
+    node.setAttribute('role', 'button');
+    node.setAttribute('aria-label', `${video.name}, another video of clip ${clip.number}, ${video.stateLabel}`);
+    if (clip.id === options.selected && !options.card && options.video === video.id) node.setAttribute('aria-current', 'true');
+    Object.assign(node.style, {left: px(video.x), top: px(video.y), width: px(video.w), height: px(video.h)});
+    const head = el('div', 'h3cv-clip-head');
+    head.append(el('span', 'h3cv-num', video.label), el('span', 'h3cv-clip-len', 'same moment'));
+    const foot = el('div', 'h3cv-clip-foot');
+    foot.append(this.stateLine(video));
+    node.append(head, this.thumb(video), foot);
+    const pick = () => this.on.onVideo?.(clip.index, video.id);
+    node.addEventListener('click', pick);
+    node.addEventListener('keydown', (event) => {
+      if (event.target !== node || (event.key !== 'Enter' && event.key !== ' ')) return;
+      event.preventDefault();
+      pick();
+    });
+    return node;
+  }
+
+  // A bridge: a short generated shot between two clips, on the line where it plays.
+  bridge(bridge, options) {
+    const node = el('div', `h3cv-bridge${bridge.state === 'problem' ? ' h3cv-problem' : ''}`);
+    node.tabIndex = 0;
+    node.dataset.focusKey = bridge.key;
+    node.setAttribute('role', 'button');
+    node.setAttribute('aria-label', `Bridge from clip ${bridge.index} into clip ${bridge.index + 1}, ${bridge.seconds} seconds, ${bridge.stateLabel}`);
+    node.title = bridge.text;
+    if (bridge.key === options.card) node.setAttribute('aria-current', 'true');
+    Object.assign(node.style, {left: px(bridge.x), top: px(bridge.y), width: px(bridge.w), height: px(bridge.h)});
+    const head = el('div', 'h3cv-clip-head');
+    head.append(el('span', 'h3cv-clip-title', 'Bridge'), el('span', 'h3cv-clip-len', `${bridge.seconds} s`));
+    const foot = el('div', 'h3cv-clip-foot');
+    foot.append(this.stateLine(bridge));
+    node.append(head, this.thumb(bridge), foot);
+    const open = () => this.on.onBridge?.(bridge.index, 'open');
+    node.addEventListener('click', open);
+    node.addEventListener('keydown', (event) => {
+      if (event.target !== node || (event.key !== 'Enter' && event.key !== ' ')) return;
+      event.preventDefault();
+      open();
+    });
+    return node;
+  }
+
+  // The label of a join: on the line it is the join alone, because the bridge is a card beside it; in the list it
+  // names the bridge too, marked by what it is doing.
+  joinLabel(join, {line = false} = {}) {
+    const node = button(line ? join.word : join.label, `h3cv-join h3cv-join-${join.editable ? join.kind : 'fixed'}${join.bridge && !line ? ` h3cv-bridged h3cv-bridge-${join.bridge.state}` : ''}`,
       () => this.openJoin(node, join),
       [join.help, join.bridge ? `Bridge: ${join.bridge.text}` : '', join.editable ? 'Choose how this clip follows the one before.' : ''].filter(Boolean).join(' '));
     node.setAttribute('aria-haspopup', 'menu');
     node.setAttribute('aria-label', `${join.label}: how clip ${join.index + 1} follows clip ${join.index}`);
-    if (join.bridge && join.bridge.key === this.options.card) node.setAttribute('aria-current', 'true');
+    if (!line && join.bridge && join.bridge.key === this.options.card) node.setAttribute('aria-current', 'true');
     return node;
   }
 
   join(join) {
-    const node = this.joinLabel(join);
+    const node = this.joinLabel(join, {line: true});
     node.dataset.focusKey = `join:${join.id}`;
     node.style.left = px(join.x);
     node.style.top = px(join.y);
@@ -411,7 +523,9 @@ export class BoardView {
     node.tabIndex = 0;
     node.dataset.focusKey = `card:${card.key}`;
     node.setAttribute('role', 'button');
-    node.setAttribute('aria-label', `${card.subtitle} ${card.title}${card.clips.length ? `, plugged into ${card.clips.length} ${card.clips.length === 1 ? 'clip' : 'clips'}` : ', not plugged in'}`);
+    const count = `${card.clips.length} ${card.clips.length === 1 ? 'clip' : 'clips'}`;
+    node.setAttribute('aria-label', card.kind === 'track' ? `${card.title}, ${card.subtitle}${card.clips.length ? `, heard under ${count}` : ''}`
+      : `${card.subtitle} ${card.title}${card.clips.length ? `, plugged into ${count}` : ', not plugged in'}`);
     if (card.problem) node.title = card.problem;
     if (card.key === options.card) node.setAttribute('aria-current', 'true');
     Object.assign(node.style, {left: px(card.x), top: px(card.y), width: px(card.w), height: px(card.h)});
@@ -449,6 +563,54 @@ export class BoardView {
     this.root.style.backgroundPosition = `${px(x)} ${px(y)}`;
     this.root.style.backgroundSize = `${px(22 * z)} ${px(22 * z)}`;
     this.zoomLabel.textContent = `${Math.round(z * 100)}%`;
+    this.on.onView?.();
+  }
+
+  // Where a thing on the board is, in the board's own measure. target: {kind: 'clip', id} for a clip with all that
+  // sits under it, {kind: 'bridge', key}, or {kind: 'card', key}. Null when it is not drawn.
+  placeOf(target) {
+    const board = this.board;
+    if (!board || !target) return null;
+    if (target.kind === 'clip') {
+      const clip = board.clips.find((item) => item.id === target.id);
+      return clip ? {x: clip.x, y: clip.y, w: clip.w, h: clip.bottom - clip.y} : null;
+    }
+    const found = (target.kind === 'bridge' ? board.bridges : board.cards).find((item) => item.key === target.key);
+    return found ? {x: found.x, y: found.y, w: found.w, h: found.h} : null;
+  }
+
+  // The same place measured on the stage, as the user sees it: {left, top, right, bottom}.
+  rectOf(target) {
+    const at = this.placeOf(target), {x, y, z} = this.view;
+    return at && {left: at.x * z + x, top: at.y * z + y, right: (at.x + at.w) * z + x, bottom: (at.y + at.h) * z + y};
+  }
+
+  // Moves the board so `target` shows with `above`, `below` and `right` pixels of room for what opens around it.
+  // Where the stage is too small for all of it, the target's top left corner is what stays in view. True when the
+  // board moved; the caller applies it.
+  reveal(target, {above = 0, below = 0, right = 0} = {}) {
+    const rect = this.rectOf(target);
+    if (!rect || this.options.phone) return false;
+    const stage = this.stageSize();
+    let down = rect.bottom + below > stage.height ? stage.height - rect.bottom - below : 0;
+    if (rect.top + down < above) down = above - rect.top;
+    let across = rect.right + right > stage.width ? stage.width - rect.right - right : 0;
+    if (rect.left + across < 8) across = 8 - rect.left;
+    if (!down && !across) return false;
+    this.view = {...this.view, x: this.view.x + across, y: this.view.y + down};
+    return true;
+  }
+
+  // Puts the player's slot over the picture of the card it plays: a clip, one of its other videos, or a bridge.
+  // target: {kind: 'clip', id, video} or {kind: 'bridge', key}; null takes the slot away.
+  placeSlot(target) {
+    const board = this.board, clip = target?.kind === 'clip' ? board?.clips.find((item) => item.id === target.id) : null;
+    const card = clip ? (target.video ? clip.videos.find((item) => item.id === target.video) : clip)
+      : target?.kind === 'bridge' ? board?.bridges.find((item) => item.key === target.key) : null;
+    this.slot.hidden = !card || !!this.options.phone;
+    if (!card) return;
+    const picture = PICTURE[target.kind];
+    Object.assign(this.slot.style, {left: px(card.x + 1), top: px(card.y + picture.top), width: px(card.w - 2), height: px(picture.h)});
   }
 
   // The film at a readable size: all of it when it fits, else the selected clip in view.
@@ -515,7 +677,7 @@ export class BoardView {
 
   pointerDown(event) {
     if (this.options.phone || this.world.hidden || this.drag) return;
-    if (event.target?.closest?.('.h3cv-clip, .h3cv-card, .h3cv-zoom, .h3cv-menu, button')) return;
+    if (event.target?.closest?.('.h3cv-clip, .h3cv-video, .h3cv-bridge, .h3cv-card, .h3cv-slot, .h3cv-zoom, .h3cv-menu, button')) return;
     if (event.button !== 0 && event.button !== 1) return;
     this.menu.close({focus: false});
     this.startDrag(event, {kind: 'pan', from: {...this.view}}, true);
@@ -546,14 +708,17 @@ export class BoardView {
       this.apply();
     } else if (drag.kind === 'clip') {
       drag.node.style.transform = `translate(${px(dx / z)}, 0)`;
-      const count = this.board.clips.length;
-      this.mark(clamp(Math.round(drag.clip.index + dx / z / (CLIP.w + CLIP.gap)), 0, count - 1), drag.clip.index);
+      // The clip lands where the clip whose middle is nearest to its own now is.
+      const middle = drag.clip.x + drag.clip.w / 2 + dx / z;
+      const nearest = this.board.clips.reduce((best, clip) => (
+        Math.abs(clip.x + clip.w / 2 - middle) < Math.abs(best.x + best.w / 2 - middle) ? clip : best));
+      this.mark(nearest.index, drag.clip.index);
     } else {
       drag.node.style.transform = `translate(${px(dx / z)}, ${px(dy / z)})`;
       const box = this.root.getBoundingClientRect?.() ?? {left: 0, top: 0};
       const wx = (event.clientX - box.left - this.view.x) / z, wy = (event.clientY - box.top - this.view.y) / z;
       const over = this.board.clips.find((clip) => wx >= clip.x && wx <= clip.x + clip.w && wy >= clip.y && wy <= clip.y + clip.h);
-      this.mark(over && !this.options.readOnly ? over.index : null, null);
+      this.mark(over && !this.options.readOnly && drag.card.kind !== 'track' ? over.index : null, null);
       drag.at = {x: drag.card.x + dx / z, y: drag.card.y + dy / z};
     }
   }

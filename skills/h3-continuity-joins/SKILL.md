@@ -9,7 +9,7 @@ Choose each box's join and visual memory for what that shot needs. A long film m
 
 ## The joins
 
-The Studio has two views of the same Timeline. **Canvas** labels the `continue` join **Extend**; **Classic** labels it **Continue**. Cut, New scene and Transition read the same in both, and the box fields below are identical. Canvas's join label also adds, edits and removes a bridge that adds time (`frames`); a replacement bridge (`mode: "replace"`) is made in Classic.
+The Studio has two views of the same Timeline. **Canvas** labels the `continue` join **Extend**; **Classic** labels it **Continue**. Cut, New scene and Transition read the same in both, and the box fields below are identical. Canvas's join label also adds a bridge that adds time (`frames`); the bridge is then drawn as its own card on the line between the two clips, where it is written, generated, played and removed. A replacement bridge (`mode: "replace"`) is made in Classic.
 
 | Join | Box / Timeline fields | What H3 gets |
 | --- | --- | --- |

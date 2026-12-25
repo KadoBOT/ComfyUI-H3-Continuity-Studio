@@ -1,5 +1,5 @@
-// Canvas's side panel: each field changes the film through the film core, and a field the film refuses goes back
-// to what the film says.
+// What opens around a selection in Canvas, the toolbar and the composer: each control changes the film through the
+// film core, and a field the film refuses goes back to what the film says.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {canvasOn, byClass, byText, menuItems, statusOf} from './canvas_dom.mjs';
@@ -158,6 +158,7 @@ test('a take that lands is shown with Keep and Try again; Keep writes nothing', 
   const takes = async () => ({ok: true, box: {in_use: {created: '2026-01-02', seed: 9}, takes: [
     {folder: 't1', created: '2026-01-01', seed: 1, usable: true, video: {filename: 'old.mp4'}}]}});
   const {view, host, core, filmHost, writes} = canvasOn(three(), {services: {takes}});
+  byClass(view.root, 'h3cv-clip')[0].click();
   view.panel.generate.click();
   await tick();
   assert.equal(filmHost.queued.length, 1);
@@ -200,11 +201,23 @@ test('an earlier take can be watched and put in use, which posts the take and sa
       {folder: 't1', created: '2026-01-01', seed: 77, usable: true, video: {filename: 'old.mp4'}}]}};
   };
   const {view, core, writes} = canvasOn(three(), {services: {takes}});
+  byClass(view.root, 'h3cv-clip')[0].click();
   core.setStatus(statusOf(core, [['done', 'a.mp4']]));
   view.refresh();
   await tick();
-  assert.deepEqual(byClass(view.panel.takesStrip, 'h3cv-take').map((node) => node.textContent), ['Take 1', 'Take 2 · in use']);
-  byClass(view.panel.takesStrip, 'h3cv-take')[0].click();
+  assert.equal(view.panel.takesStrip.hidden, false);
+  assert.equal(view.panel.takeLabel.textContent, 'Take 2 of 2');
+  assert.deepEqual([view.panel.takePrev.disabled, view.panel.takeNext.disabled], [false, true]);
+  view.panel.takeLabel.click();
+  assert.deepEqual(menuItems(view).map((node) => byClass(node, 'h3cv-menu-word')[0].textContent), ['Take 1', 'Take 2 · in use']);
+  view.view.menu.close();
+  view.panel.takePrev.click();
+  assert.equal(view.panel.takeLabel.textContent, 'Take 1 of 2');
+  assert.equal(view.panel.video.src, '/view?filename=old.mp4');
+  view.panel.takeNext.click();
+  assert.equal(view.panel.video.src, '/view?filename=a.mp4');
+  view.panel.takeLabel.click();
+  menuItems(view)[0].click();
   assert.equal(view.panel.video.src, '/view?filename=old.mp4');
   byText(view.panel.decideBox, 'Use take 1')[0].click();
   await tick();
@@ -237,11 +250,14 @@ test('a picture card shows its clips; plugging there writes the mention; an unus
   assert.equal(view.panel.title.textContent, 'Hero');
   assert.equal(view.panel.clipBody.hidden, true);
   assert.equal(view.panel.removeCard.hidden, false);
-  byText(view.panel.cardClips, 'Plug in')[1].click();
+  const chips = () => byClass(view.panel.cardClips, 'h3cv-clipchip');
+  assert.deepEqual(chips().map((chip) => [chip.textContent, chip.getAttribute('aria-pressed')]), [['1', 'false'], ['2', 'false'], ['3', 'false']]);
+  chips()[1].click();
   await tick();
   assert.equal(saved(writes).boxes[1].prompt, 'Clip b. @image1');
+  assert.equal(chips()[1].getAttribute('aria-pressed'), 'true');
   assert.equal(view.panel.removeCard.disabled, true, 'a picture in use stays');
-  byText(view.panel.cardClips, 'Unplug')[0].click();
+  chips()[1].click();
   assert.equal(saved(writes).boxes[1].prompt, 'Clip b.');
   view.panel.removeCard.click();
   assert.deepEqual(saved(writes).pictures ?? [], []);
@@ -264,7 +280,7 @@ test('a character is added, named and plugged in through the Cast functions Clas
   view.panel.name.value = 'Mara Voss';
   view.panel.name.fire('change');
   await tick();
-  byText(view.panel.cardClips, 'Plug in')[0].click();
+  byClass(view.panel.cardClips, 'h3cv-clipchip')[0].click();
   await tick();
   view.castTool.click();
   assert.deepEqual(menuItems(view).map((node) => byClass(node, 'h3cv-menu-word')[0].textContent), ['Character', 'Place', 'Prop']);
@@ -286,6 +302,7 @@ test('a character on a clip with a schedule is unplugged by saving the schedule 
 
 test('the player plays the file of the take in use, and the joined stack of a clip with several videos', async () => {
   const {view, core} = canvasOn(three(), {services: {takes: async () => ({ok: true, busy: false, box: {in_use: null, takes: []}})}});
+  byClass(view.root, 'h3cv-clip')[0].click();
   core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]));
   view.refresh();
   await tick();
@@ -310,11 +327,12 @@ test('a saved take can be deleted: Canvas says how much goes, asks, then removes
     return {ok: true, box: {in_use: {created: '2026-01-02', seed: 9}, takes: left}};
   };
   const {view, core, writes} = canvasOn(three(), {services: {takes}});
+  byClass(view.root, 'h3cv-clip')[0].click();
   core.setStatus(statusOf(core, [['done', 'a.mp4']]));
   view.refresh();
   await tick();
   const before = writes.length;
-  byClass(view.panel.takesStrip, 'h3cv-take')[0].click();
+  view.panel.takePrev.click();
   byText(view.panel.decideBox, 'Delete take 1')[0].click();
   await tick();
   assert.match(view.panel.decideBox.textContent, /Delete take 1 \(3\.0 MB\)\? This can’t be undone\./);
@@ -358,10 +376,16 @@ test('+ Video makes another video of the clip; picking it edits and generates th
   byClass(view.root, 'h3cv-clip')[1].click();
   const part = view.panel.videos;
   assert.equal(part.list.hidden, true);
-  assert.equal(part.switchBox.hidden, true);
+  assert.equal(byClass(view.root, 'h3cv-video').length, 0);
   part.add.click();
   const [layer] = saved(writes).boxes[1].layers;
   assert.equal(layer.prompt, 'Clip b.');
+  // The new video is a card under its clip, and it is the one selected.
+  const stacked = () => byClass(view.root, 'h3cv-video');
+  assert.deepEqual(stacked().map((node) => [byClass(node, 'h3cv-num')[0].textContent, node.getAttribute('aria-current')]), [['2b', 'true']]);
+  assert.equal(byClass(view.root, 'h3cv-clip')[1].getAttribute('aria-current'), null);
+  assert.equal(byClass(view.root, 'h3cv-swap')[0].textContent, 'Switches at 2.1 s · quick fade');
+  assert.deepEqual([view.panel.removeVideo.hidden, view.panel.duplicate.hidden, part.add.hidden], [false, true, true]);
   assert.deepEqual(byClass(part.list, 'h3cv-video-pick').map((node) => [node.textContent, node.getAttribute('aria-pressed')]),
     [['Main video', 'false'], ['Video 2b', 'true']]);
   assert.equal(view.panel.title.textContent, 'Clip 2 · video 2b');
@@ -381,10 +405,18 @@ test('+ Video makes another video of the clip; picking it edits and generates th
   view.refresh();
   assert.equal(view.panel.video.src, '/view?filename=b2.mp4');
   assert.equal(view.panel.generate.textContent, 'Try again');
-  byClass(part.list, 'h3cv-video-pick')[0].click();
+  byClass(view.root, 'h3cv-clip')[1].click();
   assert.equal(view.panel.title.textContent, 'Clip 2');
   assert.equal(view.panel.video.src, '/view?filename=b-stack.mp4');
   assert.equal(view.panel.joinField.hidden, false);
+  assert.deepEqual([view.panel.removeVideo.hidden, view.panel.duplicate.hidden], [true, false]);
+  // The card under the clip selects its video again, and Remove this video takes it out.
+  stacked()[0].click();
+  assert.equal(view.panel.title.textContent, 'Clip 2 · video 2b');
+  view.panel.removeVideo.click();
+  assert.equal(saved(writes).boxes[1].layers, undefined);
+  assert.equal(stacked().length, 0);
+  assert.equal(view.panel.title.textContent, 'Clip 2');
 });
 
 test('the switch between the videos of a clip: when, how soft, and whose sound', () => {
@@ -393,11 +425,17 @@ test('the switch between the videos of a clip: when, how soft, and whose sound',
   const part = view.panel.videos;
   part.add.click();
   const id = saved(writes).boxes[1].layers[0].id;
-  assert.equal(part.switchBox.hidden, false);
+  assert.equal(view.panel.switchBody.hidden, true);
+  // The label between the two videos on the board opens the switch.
+  byClass(view.root, 'h3cv-swap')[0].click();
+  assert.equal(view.panel.title.textContent, 'The switch in clip 2');
+  assert.deepEqual([view.panel.switchBody.hidden, view.panel.clipBody.hidden], [false, true]);
+  assert.equal(byClass(view.root, 'h3cv-swap')[0].getAttribute('aria-current'), 'true');
   const [swap] = byClass(part.swaps, 'h3cv-input');
   swap.value = '1.25';
   swap.fire('change');
   assert.equal(saved(writes).boxes[1].switch.cuts[0].at, 30);
+  assert.equal(byClass(view.root, 'h3cv-swap')[0].textContent, 'Switches at 1.3 s · quick fade');
   assert.deepEqual([...part.fade.children].map((item) => item.value), ['0', '6', '12']);
   part.fade.value = '12';
   part.fade.fire('change');
@@ -408,7 +446,7 @@ test('the switch between the videos of a clip: when, how soft, and whose sound',
   assert.equal(saved(writes).boxes[1].switch.sound, id);
   byText(part.list, 'Remove')[0].click();
   assert.equal(saved(writes).boxes[1].layers, undefined);
-  assert.equal(part.switchBox.hidden, true);
+  assert.deepEqual([view.panel.switchBody.hidden, view.panel.clipBody.hidden, view.panel.title.textContent], [true, false, 'Clip 2']);
   assert.equal(core.pickedLayer(), null);
 });
 
