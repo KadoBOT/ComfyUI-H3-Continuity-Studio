@@ -24,6 +24,7 @@ from . import (
     nodes as continuity,
     project_store,
     prompt_fields,
+    prompt_spec,
     reference_assets,
     refmods,
     still_prompt_preparation,
@@ -35,6 +36,7 @@ from . import (
     story_templates,
     story_vram,
     story_writer,
+    studio_batches,
     takes,
     timeline_prepare as preparation,
 )
@@ -143,6 +145,12 @@ STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
+BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
+BATCHES_ROUTE = "/h3c/timeline/batches"
+BATCH_ROUTE = "/h3c/timeline/batches/{id}"
+BATCH_PAUSE_ROUTE = "/h3c/timeline/batches/{id}/pause"
+BATCH_RESUME_ROUTE = "/h3c/timeline/batches/{id}/resume"
+BATCH_CANCEL_ROUTE = "/h3c/timeline/batches/{id}/cancel"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
@@ -168,6 +176,7 @@ STORY_SETTINGS_ROUTE = "/h3c/story/settings"
 TEMPLATES_ROUTE = "/h3c/story/templates"
 FIELD_ASSIST_ROUTE = "/h3c/prompt/field-assist"
 BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
+CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
 
 
 async def prompt_field_view(request):
@@ -175,6 +184,132 @@ async def prompt_field_view(request):
         return web.json_response(await _run(_FAST_EXECUTOR, prompt_fields.request, await _object(request) or {}))
     except (ValueError, TypeError) as error:
         return web.json_response({'error': str(error)}, status=400)
+
+
+def _resolve_convert_source(body: dict) -> tuple[str, str, str]:
+    """Resolve `(prompt_text, allowed_context, shared_prompt)` from a `/h3c/prompts/convert` request body."""
+    raw_prompt = body.get("prompt")
+    allowed_context = body.get("allowed_context") or ""
+    if not isinstance(allowed_context, str):
+        raise ValueError("allowed_context must be a string.")
+    shared_prompt = body.get("shared_prompt") or ""
+    if not isinstance(shared_prompt, str):
+        raise ValueError("shared_prompt must be a string.")
+
+    if raw_prompt is not None:
+        if not isinstance(raw_prompt, str):
+            raise ValueError("prompt must be a string.")
+        return raw_prompt, allowed_context, shared_prompt
+
+    raw_timeline = body.get("timeline")
+    if isinstance(raw_timeline, str):
+        try:
+            line = json.loads(raw_timeline)
+        except json.JSONDecodeError as err:
+            raise ValueError("timeline must be valid JSON.") from err
+    elif isinstance(raw_timeline, dict):
+        line = raw_timeline
+    else:
+        raise ValueError("Give a prompt, or a timeline with box/box_id (and optional layer/layer_id).")
+
+    if not isinstance(line, dict):
+        raise ValueError("timeline must be a JSON object.")
+    if not shared_prompt and isinstance(line.get("prompt"), str):
+        shared_prompt = line["prompt"]
+    boxes = [b for b in (line.get("boxes") or []) if isinstance(b, dict)]
+    target_box = body.get("box") if body.get("box") is not None else body.get("box_id")
+    clip = next((b for b in boxes if b.get("id") == target_box), None)
+    target_layer = body.get("layer") if body.get("layer") is not None else body.get("layer_id")
+    if clip is not None and target_layer is not None:
+        clip = next(
+            (lyr for lyr in (clip.get("layers") or []) if isinstance(lyr, dict) and lyr.get("id") == target_layer),
+            None,
+        )
+    if clip is None:
+        raise ValueError("Choose a box, and optionally one of its layers, from this Timeline.")
+    return str(clip.get("prompt") or ""), allowed_context, shared_prompt
+
+
+def _convert_prompt_deterministic(
+    prompt_text: str,
+    *,
+    advanced: bool | None,
+    tags: list[dict],
+    carry_ms: int,
+    allowed_context: str,
+    shared_prompt: str,
+) -> dict:
+    res = prompt_spec.raw_to_prompt_spec(prompt_text, advanced=advanced, tags=tags, carry_ms=carry_ms)
+    if allowed_context or shared_prompt:
+        res["warnings"] = prompt_spec.lint_prompt_spec(
+            res["prompt_spec"],
+            allowed_context=allowed_context,
+            shared_prompt=shared_prompt,
+        )
+    return {"ok": True, "mode": "deterministic", **res}
+
+
+async def prompt_convert(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "The prompt convert request is not a JSON object."}, status=400)
+    try:
+        mode = body.get("mode", "deterministic")
+        if mode is None:
+            mode = "deterministic"
+        if not isinstance(mode, str) or mode not in ("deterministic", "ai"):
+            raise ValueError("mode must be 'deterministic' or 'ai'.")
+
+        advanced = body.get("advanced", None)
+        if advanced is not None and not isinstance(advanced, bool):
+            raise ValueError("advanced must be a boolean or null.")
+
+        tags = body.get("tags") or []
+        if not isinstance(tags, list) or any(not isinstance(t, dict) for t in tags):
+            raise ValueError("tags must be a list of objects.")
+
+        raw_carry = body.get("carry_ms", 0)
+        if raw_carry is None:
+            carry_ms = 0
+        elif isinstance(raw_carry, bool) or not isinstance(raw_carry, int) or raw_carry < 0:
+            raise ValueError("carry_ms must be a non-negative integer.")
+        else:
+            carry_ms = raw_carry
+
+        prompt_text, allowed_context, shared_prompt = _resolve_convert_source(body)
+        if mode == "deterministic":
+            result = await _run(
+                _FAST_EXECUTOR,
+                _convert_prompt_deterministic,
+                prompt_text,
+                advanced=advanced,
+                tags=tags,
+                carry_ms=carry_ms,
+                allowed_context=allowed_context,
+                shared_prompt=shared_prompt,
+            )
+            return web.json_response(result)
+
+        snapshot = await _run(_FAST_EXECUTOR, story_writer._resolve_snapshot_from_body, body)
+        backend_ctx = {
+            "snapshot": snapshot,
+            "timeline_id": body.get("timeline_id"),
+            "settings": body.get("settings") if isinstance(body.get("settings"), dict) else None,
+            "sequence": body.get("sequence"),
+            "comfy": story_writer.WRITER_JOBS.comfy,
+        }
+        result = await story_writer.convert_prompt_with_ai(
+            prompt_text,
+            advanced=advanced,
+            tags=tags,
+            carry_ms=carry_ms,
+            allowed_context=allowed_context,
+            shared_prompt=shared_prompt,
+            backend_ctx=backend_ctx,
+        )
+        return web.json_response(result)
+    except (ValueError, TypeError, KeyError, OSError, llm.ChatError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 async def timeline_status(request):
@@ -307,6 +442,107 @@ async def timeline_regeneration(request):
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: regeneration requires a JSON object"}, status=400)
     return web.json_response(await _run_cancellable(_SEQUENCE_EXECUTOR, regeneration.request, body))
+
+
+async def timeline_batch_plan(request):
+    from . import batch_plan
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "H3 Timeline: batch plan requires a JSON object"}, status=400)
+    return web.json_response(await _run_cancellable(_SEQUENCE_EXECUTOR, batch_plan.request, body))
+
+
+def _batch_error_response(error):
+    payload = {"ok": False, "error": str(error), "code": error.code}
+    if isinstance(error.details, dict):
+        payload.update(error.details)
+    return web.json_response(payload, status=error.status)
+
+
+def _batch_runner():
+    return studio_batches.get_runner()
+
+
+async def timeline_batches_list(request):
+    try:
+        query = getattr(request, "query", None) or {}
+        sequence = query.get("sequence") or None
+        include_finished = str(query.get("include_finished", "")).lower() in ("1", "true", "yes")
+        result = await _batch_runner().list_batches(sequence=sequence, include_finished=include_finished)
+        return web.json_response(result)
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batches_create(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response(
+            {"ok": False, "error": "H3 Timeline: batch request requires a JSON object", "code": "invalid_batch"},
+            status=400,
+        )
+    try:
+        headers = getattr(request, "headers", None) or {}
+        request_key = (
+            studio_batches._normalize_request_key(body.get("request_key"))
+            or studio_batches._normalize_request_key(headers.get("Idempotency-Key"))
+        )
+        summary, created = await _batch_runner().create_batch(body, request_key=request_key)
+        return web.json_response({"ok": True, "batch": summary}, status=201 if created else 200)
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batch_get(request):
+    try:
+        summary = await _batch_runner().get_batch(request.match_info["id"])
+        return web.json_response({"ok": True, "batch": summary})
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batch_pause(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: pause request is not valid JSON", "code": "invalid_batch"},
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: pause request requires a JSON object", "code": "invalid_batch"},
+                    status=400,
+                )
+            body = parsed
+    try:
+        summary = await _batch_runner().pause_batch(
+            request.match_info["id"],
+            immediate=bool(body.get("immediate", False)),
+        )
+        return web.json_response({"ok": True, "batch": summary})
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batch_resume(request):
+    try:
+        summary = await _batch_runner().resume_batch(request.match_info["id"])
+        return web.json_response({"ok": True, "batch": summary})
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
+
+
+async def timeline_batch_cancel(request):
+    try:
+        summary = await _batch_runner().cancel_batch(request.match_info["id"])
+        return web.json_response({"ok": True, "batch": summary})
+    except studio_batches.BatchError as error:
+        return _batch_error_response(error)
 
 
 async def timeline_flatten(request):
@@ -904,6 +1140,31 @@ async def story_bridge_draft(request):
             raise ValueError("bridge_frames must be a positive integer.")
         else:
             bridge_frames = raw_frames
+
+        raw_mode = body.get("bridge_mode")
+        if raw_mode is not None and (not isinstance(raw_mode, str) or raw_mode not in ("insert", "flf2va", "edit")):
+            raise ValueError("bridge_mode must be 'insert', 'flf2va', or 'edit'.")
+
+        def _opt_pos_int(field_name):
+            val = body.get(field_name)
+            if val is None:
+                return None
+            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                raise ValueError(f"{field_name} must be a positive integer.")
+            return val
+
+        left_frames = _opt_pos_int("left_frames")
+        right_frames = _opt_pos_int("right_frames")
+        raw_camera = body.get("camera")
+        if raw_camera is not None and not isinstance(raw_camera, dict):
+            raise ValueError("camera must be a JSON object.")
+        raw_seam = body.get("seam_mode")
+        if raw_seam is not None and (not isinstance(raw_seam, str) or raw_seam not in ("auto", "motion_blur", "rack_focus", "foreground_pass")):
+            raise ValueError("seam_mode must be 'auto', 'motion_blur', 'rack_focus', or 'foreground_pass'.")
+        raw_audio_mode = body.get("audio_mode")
+        if raw_audio_mode is not None and (not isinstance(raw_audio_mode, str) or raw_audio_mode not in ("keep_original", "regenerate")):
+            raise ValueError("audio_mode must be 'keep_original' or 'regenerate'.")
+
         backend_ctx = {
             "snapshot": snapshot,
             "timeline_id": body.get("timeline_id"),
@@ -920,6 +1181,12 @@ async def story_bridge_draft(request):
             body.get("after_box_id"),
             instruction=str(body.get("instruction") or ""),
             bridge_frames=bridge_frames,
+            bridge_mode=raw_mode,
+            left_frames=left_frames,
+            right_frames=right_frames,
+            camera=raw_camera,
+            seam_mode=raw_seam,
+            audio_mode=raw_audio_mode,
             backend_ctx=backend_ctx,
         )
         return web.json_response(result)
@@ -1204,6 +1471,7 @@ async def project_save(request):
             story_settings=body.get("story_settings"),
             expected_revision=body.get("expected_revision"),
             client_id=str(body.get("client_id") or ""),
+            folder=body.get("folder"),
         )
         return web.json_response(result, status=409 if result.get("conflict") else 200)
     except (ValueError, OSError, KeyError, TypeError) as error:
@@ -1323,7 +1591,12 @@ async def project_import(request):
         body = await _object(request)
         if body is None:
             raise ValueError("Project import request must be a JSON object.")
-        project = await _run(_FAST_EXECUTOR, project_store.import_json, body)
+        project = await _run(
+            _FAST_EXECUTOR,
+            project_store.import_json,
+            body,
+            folder=body.get("folder"),
+        )
         return web.json_response({"project": project})
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
@@ -1340,6 +1613,7 @@ async def projects_migrate_legacy(request):
 async def library_projects_list(request):
     try:
         query = request.query
+        include_projects = str(query.get("include_projects", "1")).strip().lower() not in ("0", "false", "no")
         result = await _run(
             _FAST_EXECUTOR,
             library_service.list_projects,
@@ -1348,6 +1622,7 @@ async def library_projects_list(request):
             folder=query.get("folder", ""),
             sort=query.get("sort", "updated"),
             direction=query.get("dir", "desc"),
+            include_projects=include_projects,
         )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
@@ -1443,6 +1718,7 @@ async def library_folders_manage(request):
             body.get("action", ""),
             body.get("name", ""),
             body.get("new_name", ""),
+            body.get("move_to", ""),
         )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
@@ -1464,6 +1740,13 @@ def register():
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
+    routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
+    routes.get(BATCHES_ROUTE)(timeline_batches_list)
+    routes.post(BATCHES_ROUTE)(timeline_batches_create)
+    routes.get(BATCH_ROUTE)(timeline_batch_get)
+    routes.post(BATCH_PAUSE_ROUTE)(timeline_batch_pause)
+    routes.post(BATCH_RESUME_ROUTE)(timeline_batch_resume)
+    routes.post(BATCH_CANCEL_ROUTE)(timeline_batch_cancel)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
@@ -1508,6 +1791,7 @@ def register():
     routes.post(STORY_SETTINGS_ROUTE)(story_settings_save)
     routes.get(TEMPLATES_ROUTE)(story_templates_view)
     routes.post('/h3c/prompts/fields')(prompt_field_view)
+    routes.post(CONVERT_PROMPT_ROUTE)(prompt_convert)
     routes.post(FIELD_ASSIST_ROUTE)(prompt_field_assist)
     routes.post(BLOCK_ASSIST_ROUTE)(prompt_block_assist)
     routes.get("/h3c/projects")(projects_list)
@@ -1538,4 +1822,17 @@ def register():
     story_vram.register_prompt_hook(instance)
     from .agent_api import routes as agent_routes
     agent_routes.register(instance)
+    if hasattr(instance, "app") and hasattr(instance.app, "on_startup") and hasattr(instance.app, "on_cleanup"):
+        runner = studio_batches.get_runner(instance)
+
+        async def _batches_start(app):
+            await runner.start()
+
+        async def _batches_close(app):
+            await runner.close()
+
+        if not getattr(instance, "_h3c_studio_batches_hooks", False):
+            instance.app.on_startup.append(_batches_start)
+            instance.app.on_cleanup.append(_batches_close)
+            instance._h3c_studio_batches_hooks = True
     return True

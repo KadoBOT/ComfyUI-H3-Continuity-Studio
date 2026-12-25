@@ -112,3 +112,124 @@ def test_conditioning_encode_skip_ref_audios_omits_pinned_slot(monkeypatch):
 
     conditioning.encode(plan, None, None, None, 640, 384, "match", images, audios, skip_ref_audios=("audio1", "audio2"))
     assert captured["ref_audios"] is None
+
+
+def test_continuing_box_status_matches_when_pin_target_audio_and_carry_audio_both_true():
+    """Clip 2 rendered with pin_target_audio=True (and carry_audio=True on the node) must NOT look stale."""
+    import json
+    import tempfile
+    from pathlib import Path
+    from safetensors.torch import save_file
+    from h3_continuity import timeline_node as tl_node
+
+    with tempfile.TemporaryDirectory() as folder:
+        tmp_path = Path(folder)
+        tl_dict = {
+            "version": 1,
+            "boxes": [
+                {"id": "b001", "frames": 22, "prompt": "clip one", "seed": 1, "cut": True},
+                {"id": "b002", "frames": 17, "prompt": "clip two", "seed": 2, "cut": False},
+            ],
+        }
+        parsed = rules.parse(json.dumps(tl_dict))
+        context = 5
+        width, height = 640, 384
+
+        # Save dummy segment latents whose overlap tokens match cleanly
+        v1 = torch.zeros((1, 24, timing.tokens_for_frames(22), height // 16, width // 16))
+        a1 = torch.zeros((1, 32, 2, timing.ticks_for_frames(22)))
+        v2 = torch.zeros((1, 24, timing.tokens_for_frames(17 + context), height // 16, width // 16))
+        a2 = torch.zeros((1, 32, 2, timing.ticks_for_frames(17 + context)))
+        save_file({"video": v1, "audio": a1}, str(tmp_path / "seg_0001.safetensors"))
+        save_file({"video": v2, "audio": a2}, str(tmp_path / "seg_0002.safetensors"))
+
+        # Settings saved by H3C_Timeline.execute when carry_audio=True and pin_target_audio=True:
+        # effective_carry_audio is False, and pin_target_audio=True is recorded in timeline.settings.
+        e1 = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 22,
+            "context_frames": 0,
+            "carried_audio": False,
+            "latent_width": width,
+            "latent_height": height,
+            "created": "2026-12-22T13:10:00",
+            "timeline": {
+                "box": "b001",
+                "layout": rules.layout_key(parsed, 0, context),
+                "mode": "t2va",
+                "settings": {
+                    "width": width,
+                    "height": height,
+                    "context_frames": 0,
+                    "carry_audio": False,
+                    "ref_image_size": None,
+                    "pin_target_audio": True,
+                },
+            },
+        }
+        e2 = {
+            "index": 2,
+            "stem": "seg_0002",
+            "frames": 17 + context,
+            "context_frames": context,
+            "carried_audio": False,
+            "latent_width": width,
+            "latent_height": height,
+            "created": "2026-12-22T13:15:00",
+            "carried_from": "2026-12-22T13:10:00",
+            "timeline": {
+                "box": "b002",
+                "layout": rules.layout_key(parsed, 1, context),
+                "mode": "t2va",
+                "settings": {
+                    "width": width,
+                    "height": height,
+                    "context_frames": context,
+                    "carry_audio": False,
+                    "ref_image_size": None,
+                    "pin_target_audio": True,
+                },
+            },
+        }
+        manifest = {"version": 1, "name": "test_seq", "segments": [e1, e2]}
+        entries = {1: e1, 2: e2}
+
+        # 1) Same node settings (carry_audio=True, pin_target_audio=True): BOTH clips must be done, no re-render!
+        known_pinned = {
+            "width": width,
+            "height": height,
+            "context_frames": context,
+            "carry_audio": True,
+            "ref_image_size": "match",
+            "audio_context_frames": 0,
+            "pin_target_audio": True,
+        }
+        is_done, reasons = tl_node.status_test(parsed, folder, entries, known_pinned, context, manifest=manifest)
+        assert is_done(0, e1) is True
+        assert is_done(1, e2) is True
+        assert reasons == {}
+
+        # 2) Turning pin_target_audio OFF must mark BOTH clip 1 and clip 2 stale ("settings").
+        known_unpinned = {**known_pinned, "pin_target_audio": False, "carry_audio": False}
+        is_done2, reasons2 = tl_node.status_test(parsed, folder, entries, known_unpinned, context, manifest=manifest)
+        assert is_done2(0, e1) is False
+        assert is_done2(1, e2) is False
+        assert 0 in reasons2 and 1 in reasons2
+
+        # 3) Legacy clip rendered without pin_target_audio (key omitted) matches pin_target_audio=False,
+        #    and becomes stale when pin_target_audio is turned ON.
+        e1_legacy = {**e1, "timeline": {**e1["timeline"], "settings": {k: v for k, v in e1["timeline"]["settings"].items() if k != "pin_target_audio"}}}
+        e2_legacy = {**e2, "timeline": {**e2["timeline"], "settings": {**{k: v for k, v in e2["timeline"]["settings"].items() if k != "pin_target_audio"}, "carry_audio": True}}}
+        entries_legacy = {1: e1_legacy, 2: e2_legacy}
+        manifest_legacy = {"version": 1, "name": "test_seq", "segments": [e1_legacy, e2_legacy]}
+        known_legacy_off = {**known_pinned, "pin_target_audio": False, "carry_audio": True}
+        is_done3, reasons3 = tl_node.status_test(parsed, folder, entries_legacy, known_legacy_off, context, manifest=manifest_legacy)
+        assert is_done3(0, e1_legacy) is True
+        assert is_done3(1, e2_legacy) is True
+        assert reasons3 == {}
+
+        is_done4, reasons4 = tl_node.status_test(parsed, folder, entries_legacy, known_pinned, context, manifest=manifest_legacy)
+        assert is_done4(0, e1_legacy) is False
+        assert is_done4(1, e2_legacy) is False
+        assert 0 in reasons4 and 1 in reasons4

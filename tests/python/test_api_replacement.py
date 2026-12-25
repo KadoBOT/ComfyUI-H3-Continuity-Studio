@@ -101,7 +101,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(ranges, [{"unit_id": "box:a", "range": [0, 107]},
                                   {"unit_id": "replacement:b", "range": [93, 122], "overlay": True, "plays": True},
                                   {"unit_id": "box:b", "range": [107, 214]},
-                                  {"unit_id": "bridge:c", "range": [214, 226]},
+                                  {"unit_id": "bridge:c", "range": [214, 226], "delta_frames": 12},
                                   {"unit_id": "box:c", "range": [226, 333]}])
         self.assertEqual(sum(unit["frames"] for unit in planning.media_units(units)), 333)
 

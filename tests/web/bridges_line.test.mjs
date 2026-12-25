@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {installDom} from './fake_dom.mjs';
 import {allowedRanges, bridgeLine, candidateLine, protectionLine, regionText, replacementLine} from '../../web/h3c_bridges.mjs';
+import {TimelineEditor} from '../../web/h3c_timeline_editor.mjs';
 
 const item = (extra = {}) => ({box: 'b', mode: 'replace', status: 'review', reviewed: false, selection: 'none',
   plays: false, candidates: [], protected: [], ...extra});
@@ -73,4 +75,83 @@ test('candidate rows', () => {
   assert.equal(candidateLine({...candidate, recipe: false}, 2, false), 'Candidate 2 · seed 7 · 29 frames · earlier prompt or seed');
   assert.equal(candidateLine({...candidate, state: 'stale'}, 3, true), 'Candidate 3 · seed 7 · 29 frames · selected · stale: its region, takes or settings changed');
   assert.equal(candidateLine({...candidate, state: 'missing'}, 4, false), 'Candidate 4 · seed 7 · 29 frames · file missing');
+});
+
+test('test_openBridgeFor_scrolls_bridge_details_into_view', () => {
+  installDom();
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.getBoundingClientRect ??= () => ({left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100});
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', {get: () => ({valid: true})});
+  proto.querySelectorAll ??= () => [];
+  proto.querySelector ??= () => null;
+  proto.setCustomValidity ??= () => {};
+  proto.focus ??= () => {};
+  globalThis.CustomEvent ??= class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.detail = init.detail;
+    }
+  };
+  globalThis.getComputedStyle ??= () => ({touchAction: '', getPropertyValue: () => ''});
+
+  const doc = {
+    version: 1,
+    prompt: 'Street.',
+    boxes: [
+      {id: 'a', frames: 90, cut: true, prompt: 'A.', seed: 1},
+      {id: 'b', frames: 90, cut: true, prompt: 'B.', seed: 2},
+    ],
+    bridges: [
+      {before: 'b', mode: 'edit', left: 18, right: 19, seed: 7, prompt: 'Whip across.'},
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+  };
+  const editor = new TimelineEditor(host);
+  const origRaf = globalThis.requestAnimationFrame;
+  try {
+    const scrollCalls = [];
+    editor.bridgeDetails.root.scrollIntoView = (opts) => scrollCalls.push(opts);
+    editor.bridgeDetails.open = false;
+
+    // Without requestAnimationFrame (Node fallback): scrolls synchronously.
+    delete globalThis.requestAnimationFrame;
+    editor.openBridgeFor(1);
+    assert.equal(editor.bridgeDetails.open, true);
+    assert.deepEqual(scrollCalls, [{block: 'start', behavior: 'smooth'}]);
+
+    // With requestAnimationFrame (browser path): defers scrollIntoView to next animation frame.
+    const queued = [];
+    globalThis.requestAnimationFrame = (fn) => { queued.push(fn); return queued.length; };
+    scrollCalls.length = 0;
+    editor.bridgeDetails.open = false;
+    editor.openBridgeFor(1);
+    assert.equal(editor.bridgeDetails.open, true);
+    assert.equal(scrollCalls.length, 0, 'Should wait for rAF before scrolling when rAF exists');
+    assert.ok(queued.length >= 1, 'Expected scroll callback scheduled via requestAnimationFrame');
+    for (const fn of queued) fn();
+    assert.deepEqual(scrollCalls, [{block: 'start', behavior: 'smooth'}]);
+
+    // Mobile CSS tightening on SwitchSection (.h3sw-body) and BridgePanel (.h3cb-*).
+    const swCss = document.getElementById('h3sw-style')?.textContent ?? '';
+    assert.match(swCss, /@media\s*\(max-width:\s*600px\)\s*\{[^}]*\.h3sw-body\s*\{[^}]*padding:\s*0 0 10px 12px/i);
+    const cbCss = document.getElementById('h3cb-style')?.textContent ?? '';
+    assert.match(cbCss, /@media\s*\(max-width:\s*600px\)/i);
+    assert.match(cbCss, /\.h3cb-head[\s\S]*?min-width:\s*0/i);
+    assert.match(cbCss, /\.h3cb-split-wrap[\s\S]*?min-width:\s*0/i);
+    assert.match(cbCss, /\.h3cb-cand-vid[\s\S]*?max-width:\s*100%/i);
+  } finally {
+    if (origRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = origRaf;
+    editor.destroy();
+  }
 });

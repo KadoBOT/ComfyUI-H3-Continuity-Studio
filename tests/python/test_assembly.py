@@ -194,7 +194,7 @@ class BridgeSoundTest(unittest.TestCase):
                                                 **options)
             self.assertEqual(note, "")
             if plan["audio"] is None:
-                soundtrack, parts, ordered = plan["_deferred_audio"]
+                soundtrack, parts, ordered = plan["_deferred_audio"][:3]
                 return nodes._soundtrack_audio(self.folder, soundtrack, parts, ordered)
             return plan["audio"]
 

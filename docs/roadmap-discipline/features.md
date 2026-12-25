@@ -1,9 +1,23 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 27 (`SV1`–`SV4`, Smart Local AI VRAM Retention & Auto-Fit Unload) complete and independently verified (1,602/1,602 tests passing) on isolated branch `feat/smart-local-vram`; awaiting user decision on PR into `feat/h3-story-rewrite-magnetic-cut` and `v2.0.0-rc.5` pre-release.
-**Current Phase:** Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload
+**Status:** Phase 34 (`LF1`–`VG1`, Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes) complete and verified on `feat/library-full-video-queue-mobile`.
+**Current Phase:** Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes
 
 ## Phase Ledgers
+
+- [Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes](phases/2026-12-23-library-full-video-queue-mobile.md)
+
+- [Physical Axis Camera Categorization & 2-Axis Combiner](phases/2026-12-22-camera-axis-combos.md)
+
+- [Structured Prompt JSON Schema (prompt_spec v1)](phases/2026-12-21-structured-prompt-json.md)
+
+- [Join Bridges (FLF2VA & Zero-Time In-Place Replace)](phases/2026-12-21-join-bridges.md)
+
+- [Visual Camera Framing & Movement Picker](phases/2026-12-21-visual-camera-picker.md)
+
+- [Continuous Latent Decode & Halo Audio Continuation](phases/2026-12-21-continuous-latent-decode-audio.md)
+
+- [Long-Chain Anti-Degradation v2](phases/2026-12-21-long-chain-protection-v2.md)
 
 - [Smart Local AI VRAM Retention & Auto-Fit Unload](phases/2026-12-03-smart-local-ai-vram.md)
 
@@ -63,34 +77,48 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 275,
-  "phase": "Phase 27: Smart Local AI VRAM Retention & Auto-Fit Unload",
+  "revision": 303,
+  "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Implement Phase 27 Smart Local AI VRAM Retention & Auto-Fit Unload (SV1-SV4) on feat/smart-local-vram.",
-  "done_when": "SV1-SV4 pass all targeted and full regression tests (node tests/run.mjs), module_versions has 0 drift, git diff --check is clean, and whole-branch review passes.",
-  "last_completed": "Phase 27 (SV1-SV4, Smart Local AI VRAM Retention & Auto-Fit Unload) implemented and independently verified on feat/smart-local-vram (3df17f5, 6ccf774, 222dc0f, 5df08b4).",
-  "in_progress": "None — Phase 27 complete and clean.",
+  "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
+  "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
+  "last_completed": "VG1 (Task 8) + whole-branch final review & fix wave passing and re-review clean at 2ae027b.",
+  "in_progress": "None",
   "next": {
-    "action": "Await user choice: open PR into feat/h3-story-rewrite-magnetic-cut and publish v2.0.0-rc.5 pre-release, or keep on feat/smart-local-vram.",
-    "reason": "All Phase 27 features (SV1-SV4) passed 1,602/1,602 full-suite tests with 0 regressions."
+    "action": "Await user integration choice (merge locally to main, push/PR, or keep branch as-is).",
+    "reason": "All 8 tasks (LF1-VG1), whole-branch review, final fix wave, and full verification gates passed cleanly."
   },
-  "files": [],
+  "files": [
+    "h3_continuity/studio_db.py",
+    "h3_continuity/project_store.py",
+    "h3_continuity/library_service.py",
+    "h3_continuity/store.py",
+    "h3_continuity/timeline_node.py",
+    "h3_continuity/stacks.py",
+    "web/h3c_library_manager.mjs",
+    "web/h3c_sequence_player.mjs",
+    "web/h3c_studio.mjs",
+    "web/h3c_queue_feed.mjs"
+  ],
   "repository": {
-    "branch": "feat/smart-local-vram",
-    "head": "5df08b488412",
+    "branch": "feat/library-full-video-queue-mobile",
+    "head": "2ae027b",
     "dirty": [],
-    "dirty_hash": "75a11da44c802486bc6f65640aa48a730f0f684c5c07a42ba3cd1735eb3fb070"
+    "dirty_hash": ""
   },
   "verification": {
-    "required": "node tools/module_versions.mjs --check; node tests/run.mjs; git diff --check",
-    "last_run": "none (pre-implementation)",
+    "required": "node tools/module_versions.mjs --check && node tests/run.mjs && test_mcp_coverage_guardrail.py && uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v && mkdocs build --strict && roadmap.mjs check --strict",
+    "last_run": "2ae027b: module_versions --check PASS, JS 851/851 PASS, Python 1366/1372 PASS (6 pre-existing test_ph3_image_lazy.py errors), MCP guardrail 5/5 PASS, mcp_adapter 115/115 PASS, mkdocs --strict PASS.",
     "status": "passed",
-    "detail": "1,602/1,602 passed (577/577 JS + 1,025/1,025 Python, 0 errors, 0 tracebacks); module_versions current; git diff clean."
+    "detail": "Phase 34 (LF1-VG1) complete, whole-branch review + final fix wave re-review approved."
   },
   "blockers": [],
   "reload": [
-    "docs/roadmap-discipline/phases/2026-12-03-smart-local-ai-vram.md"
+    "docs/roadmap-discipline/features.md",
+    "docs/roadmap-discipline/phases/2026-12-23-library-full-video-queue-mobile.md",
+    "docs/superpowers/specs/2026-12-23-library-full-video-queue-mobile-design.md",
+    "docs/superpowers/plans/2026-12-23-library-full-video-queue-mobile.md"
   ]
 }
 ```

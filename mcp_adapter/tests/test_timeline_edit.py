@@ -1,10 +1,13 @@
+import ast
 import copy
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from pydantic import ValidationError
 
 from h3c_mcp.tools import StudioTools, Target, TimelineOperation
+from h3c_mcp.tools import timeline as timeline_mod
 from h3c_mcp.transport import StudioClient, StudioError
 from tests.support import FixtureStudio
 
@@ -512,4 +515,853 @@ class TimelineEditTest(unittest.TestCase):
             with self.subTest(op=bad_op.op, bad_op=bad_op.model_dump(exclude_none=True)):
                 with self.assertRaises(StudioError) as err:
                     self.tools.h3_timeline_edit(self.target, copy.deepcopy(self.rev), [bad_op])
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_upsert_and_remove_bridge_insert_flf2va_edit_and_requires(self):
+        self.doc['timeline']['boxes'].append({'id': 'b2', 'frames': 68, 'seed': 42, 'cut': True, 'prompt': 'Kitchen'})
+        self.doc['timeline']['boxes'].append({'id': 'b3', 'frames': 68, 'seed': 99, 'cut': True, 'prompt': 'Roof'})
+
+        # 1. Pure legacy insert bridge omits join-bridges-1 from requires and preserves uint64 seeds.
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_id='b2',
+                bridge_mode='insert',
+                bridge_frames=29,
+                seed='18446744073709551611',
+                bridge_prompt='Smooth dolly push across the corridor.',
+            )],
+        )
+        self.assertEqual(res1['applied_operations'], ['upsert_bridge:b2'])
+        saved1 = json.loads(res1['document_json'])
+        self.assertNotIn('requires', saved1['timeline'])
+        self.assertEqual(saved1['timeline']['boxes'][0]['seed'], 18446744073709551615)
+        self.assertEqual(len(saved1['timeline']['bridges']), 1)
+        br1 = saved1['timeline']['bridges'][0]
+        self.assertEqual(br1['before'], 'b2')
+        self.assertEqual(br1['mode'], 'insert')
+        self.assertEqual(br1['frames'], 29)
+        self.assertEqual(br1['seed'], 18446744073709551611)
+        self.assertEqual(br1['prompt'], 'Smooth dolly push across the corridor.')
+        self.assertNotIn('seam_mode', br1)
+        self.assertNotIn('audio_mode', br1)
+        self.assertNotIn('bypass', br1)
+
+        # 2. Switch b2 to flf2va via box_index with camera + seam_mode -> injects join-bridges-1.
+        cam = {
+            'movement_id': 'move-whip-pan',
+            'variant_id': 'whip-right',
+            'movement': 'Whip-pan',
+            'direction': 'right',
+            'speed': 'fast',
+            'amplitude': 'large',
+        }
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_index=1,
+                bridge_mode='flf2va',
+                bridge_frames=37,
+                bridge_camera=cam,
+                seam_mode='motion_blur',
+                bridge_prompt='Continuous whip-pan right from neon bar into warm kitchen.',
+            )],
+        )
+        saved2 = json.loads(res2['document_json'])
+        self.assertIn('join-bridges-1', saved2['timeline']['requires'])
+        self.assertEqual(len(saved2['timeline']['bridges']), 1)
+        br2 = saved2['timeline']['bridges'][0]
+        self.assertEqual(br2['mode'], 'flf2va')
+        self.assertEqual(br2['frames'], 37)
+        self.assertEqual(br2['camera'], cam)
+        self.assertEqual(br2['seam_mode'], 'motion_blur')
+        self.assertEqual(br2['seed'], 18446744073709551611)
+        self.assertNotIn('left', br2)
+        self.assertNotIn('right', br2)
+        self.assertNotIn('audio_mode', br2)
+
+        # 3. Switch b2 to zero-time edit bridge with left/right, audio_mode, bypass=True (drops frames).
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_id='b2',
+                bridge_mode='edit',
+                left_frames=18,
+                right_frames=19,
+                seam_mode='rack_focus',
+                bridge_audio_mode='keep_original',
+                bypass=True,
+            )],
+        )
+        saved3 = json.loads(res3['document_json'])
+        br3 = saved3['timeline']['bridges'][0]
+        self.assertEqual(br3['mode'], 'edit')
+        self.assertEqual(br3['left'], 18)
+        self.assertEqual(br3['right'], 19)
+        self.assertEqual(br3['seam_mode'], 'rack_focus')
+        self.assertEqual(br3['audio_mode'], 'keep_original')
+        self.assertIs(br3['bypass'], True)
+        self.assertEqual(br3['camera'], cam)
+        self.assertNotIn('frames', br3)
+        self.assertIn('join-bridges-1', saved3['timeline']['requires'])
+
+        # 4. Shorthand bridge dict merged with explicit overrides (also add insert bridge with bypass=True on b3).
+        res4 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='upsert_bridge',
+                    bridge={'before': 'b2', 'audio_mode': 'regenerate', 'seam_mode': 'foreground_pass'},
+                    bridge_camera={
+                        'movement_id': '  move-whip-pan  ',
+                        'variant_id': '  whip-right  ',
+                        'movement': '  Whip-pan  ',
+                        'direction': '  right  ',
+                        'speed': ' fast ',
+                        'amplitude': ' large ',
+                    },
+                    bypass=False,
+                ),
+                TimelineOperation(
+                    op='upsert_bridge',
+                    box_id='b3',
+                    bridge_mode='insert',
+                    bridge_frames=12,
+                    bypass=True,
+                ),
+            ],
+        )
+        saved4 = json.loads(res4['document_json'])
+        by_before4 = {b['before']: b for b in saved4['timeline']['bridges']}
+        self.assertEqual(by_before4['b2']['audio_mode'], 'regenerate')
+        self.assertEqual(by_before4['b2']['seam_mode'], 'foreground_pass')
+        self.assertEqual(by_before4['b2']['camera'], {
+            'movement_id': 'move-whip-pan',
+            'variant_id': 'whip-right',
+            'movement': 'Whip-pan',
+            'direction': 'right',
+            'speed': 'fast',
+            'amplitude': 'large',
+        })
+        self.assertIs(by_before4['b2'].get('bypass', False), False)
+        self.assertIs(by_before4['b3']['bypass'], True)
+        self.assertIn('join-bridges-1', saved4['timeline']['requires'])
+
+        # 5. remove_bridge removes target bridges cleanly while leaving cut=True intact.
+        res5 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 5, 'snapshot': 1},
+            [
+                TimelineOperation(op='remove_bridge', box_id='b2'),
+                TimelineOperation(op='remove_bridge', box_index=2),
+            ],
+        )
+        self.assertEqual(res5['applied_operations'], ['remove_bridge:b2', 'remove_bridge:b3'])
+        saved5 = json.loads(res5['document_json'])
+        self.assertEqual(saved5['timeline']['bridges'], [])
+        boxes5 = {b['id']: b for b in saved5['timeline']['boxes']}
+        self.assertTrue(boxes5['b2']['cut'])
+        self.assertTrue(boxes5['b3']['cut'])
+        self.assertNotIn('join-bridges-1', saved5['timeline'].get('requires', []))
+
+    def test_upsert_and_remove_bridge_validation_errors(self):
+        self.doc['timeline']['boxes'] = [
+            {'id': 'b1', 'frames': 90, 'seed': 1, 'prompt': 'A'},
+            {'id': 'b2', 'frames': 68, 'seed': 2, 'cut': False, 'prompt': 'B continuing'},
+            {'id': 'b3', 'frames': 20, 'seed': 3, 'cut': True, 'loop_to_start': True, 'prompt': 'C looped'},
+        ]
+
+        # Reject retired/invented anchor_mode at the Pydantic model level.
+        with self.assertRaises(ValidationError):
+            TimelineOperation(op='upsert_bridge', box_id='b3', anchor_mode='strict')
+
+        bad_ops = [
+            # Missing target
+            TimelineOperation(op='upsert_bridge', bridge_mode='flf2va', bridge_frames=37),
+            # Box 0 has no predecessor
+            TimelineOperation(op='upsert_bridge', box_id='b1', bridge_mode='insert', bridge_frames=29),
+            # Continuing box (cut=False) cannot host a bridge
+            TimelineOperation(op='upsert_bridge', box_id='b2', bridge_mode='edit', left_frames=18, right_frames=19),
+            # Invalid insert preset length
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='insert', bridge_frames=20),
+            # flf2va out of 10..120 range
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_frames=9),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_frames=121),
+            # Mismatched bridge_frames on edit
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', bridge_frames=37),
+            # Mismatched left/right on insert and flf2va
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='insert', left_frames=10, right_frames=10),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', left_frames=10, right_frames=10),
+            # seam_mode forbidden on insert
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='insert', bridge_frames=29, seam_mode='motion_blur'),
+            # keep_original audio_mode forbidden on insert and flf2va
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='insert', bridge_frames=29, bridge_audio_mode='keep_original'),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_frames=37, bridge_audio_mode='keep_original'),
+            # edit bounds: left < 1, total < 10, total > 120
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=0, right_frames=15),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=5, right_frames=4),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=60, right_frames=61),
+            # edit leaving < 2 surviving frames on loop_to_start final clip (20 - 19 = 1 < 2)
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='edit', left_frames=10, right_frames=19),
+            # Unknown field in shorthand bridge dict (e.g. anchor_mode)
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge={'mode': 'edit', 'left': 10, 'right': 10, 'anchor_mode': 'edge'}),
+            # Invalid camera object (unknown key, bad speed, empty movement, variant_id without movement_id)
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'pan', 'bogus': 1}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'pan', 'speed': 'warp'}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'direction': 'left'}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': '   '}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement': 'Whip-pan', 'variant_id': 'whip-right'}),
+            TimelineOperation(op='upsert_bridge', box_id='b3', bridge_mode='flf2va', bridge_camera={'movement_id': '   ', 'variant_id': 'whip-right', 'movement': 'Whip-pan'}),
+            # remove_bridge missing target or nonexistent bridge
+            TimelineOperation(op='remove_bridge'),
+            TimelineOperation(op='remove_bridge', box_id='b3'),
+        ]
+        for bad_op in bad_ops:
+            with self.subTest(op=bad_op.op, bad_op=bad_op.model_dump(exclude_none=True)):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(self.target, copy.deepcopy(self.rev), [bad_op])
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_set_patch_and_detach_prompt_spec_manage_requires_flag(self):
+        self.doc['timeline']['boxes'][0]['layers'] = [{'id': 'l2', 'seed': 7, 'prompt': 'Alt compiled'}]
+        spec = {
+            'version': 1,
+            'advanced': True,
+            'mode': 'auto',
+            'summary': '<Subject 1> crosses the rain-slicked alley.',
+            'shots': [
+                {
+                    'number': 1,
+                    'start_ms': 0,
+                    'composition': {'framing_id': 'comp-low-3-4', 'shot_size': 'Medium wide shot', 'framing': 'Low framing'},
+                    'camera_chain': {
+                        'movement_id': 'move-side-track',
+                        'variant_id': 'side-track',
+                        'position': 'Low near wet asphalt',
+                        'movement': 'Side tracking',
+                        'speed': 'normal',
+                        'amplitude': 'normal',
+                    },
+                    'action_chain': {'primary_action': '<Subject 1> sprints across the alley'},
+                },
+            ],
+        }
+        layer_spec = {
+            'version': 1,
+            'advanced': False,
+            'shots': [{'number': 1, 'action_chain': {'primary_action': 'Alternate angle'}}],
+        }
+
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [
+                TimelineOperation(op='set_prompt_spec', box_id='b1', prompt_spec=spec),
+                TimelineOperation(op='set_prompt_spec', box_id='b1', layer_id='l2', prompt_spec=layer_spec),
+            ],
+        )
+        self.assertEqual(res1['applied_operations'], ['set_prompt_spec:b1', 'set_prompt_spec:b1/l2'])
+        saved1 = json.loads(res1['document_json'])
+        self.assertIn('structured-prompts-1', saved1['timeline']['requires'])
+        self.assertEqual(saved1['timeline']['boxes'][0]['seed'], 18446744073709551615)
+        self.assertEqual(saved1['timeline']['boxes'][0]['prompt_spec']['summary'], spec['summary'])
+        self.assertEqual(saved1['timeline']['boxes'][0]['layers'][0]['prompt_spec']['version'], 1)
+
+        # patch_prompt_spec deep-merges nested camera_chain without clobbering untouched sibling keys, and can add Shot 2.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='patch_prompt_spec',
+                    box_id='b1',
+                    prompt_spec_patch={
+                        'advanced': False,
+                        'shots': [
+                            {'number': 1, 'camera_chain': {'speed': 'fast', 'amplitude': 'large'}},
+                            {'number': 2, 'start_ms': 2500, 'transition': 'cut', 'action_chain': {'primary_action': 'Turns back'}},
+                        ],
+                    },
+                ),
+            ],
+        )
+        self.assertEqual(res2['applied_operations'], ['patch_prompt_spec:b1'])
+        saved2 = json.loads(res2['document_json'])
+        patched_spec = saved2['timeline']['boxes'][0]['prompt_spec']
+        self.assertIs(patched_spec['advanced'], False)
+        self.assertEqual(patched_spec['shots'][0]['camera_chain']['position'], 'Low near wet asphalt')
+        self.assertEqual(patched_spec['shots'][0]['camera_chain']['movement_id'], 'move-side-track')
+        self.assertEqual(patched_spec['shots'][0]['camera_chain']['speed'], 'fast')
+        self.assertEqual(patched_spec['shots'][0]['camera_chain']['amplitude'], 'large')
+        self.assertEqual(patched_spec['shots'][0]['composition']['framing_id'], 'comp-low-3-4')
+        self.assertEqual(len(patched_spec['shots']), 2)
+        self.assertEqual(patched_spec['shots'][1]['start_ms'], 2500)
+        self.assertEqual(patched_spec['shots'][1]['transition'], 'cut')
+
+        # Detaching b1 keeps compiled prompt and keeps structured-prompts-1 while layer l2 still has prompt_spec.
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='detach_prompt_spec', box_id='b1')],
+        )
+        self.assertEqual(res3['applied_operations'], ['detach_prompt_spec:b1'])
+        saved3 = json.loads(res3['document_json'])
+        self.assertNotIn('prompt_spec', saved3['timeline']['boxes'][0])
+        self.assertEqual(saved3['timeline']['boxes'][0]['prompt'], 'Opening')
+        self.assertIn('structured-prompts-1', saved3['timeline']['requires'])
+
+        # Detaching l2 removes the last prompt_spec and prunes structured-prompts-1 cleanly.
+        res4 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='detach_prompt_spec', box_id='b1', layer_id='l2')],
+        )
+        self.assertEqual(res4['applied_operations'], ['detach_prompt_spec:b1/l2'])
+        saved4 = json.loads(res4['document_json'])
+        self.assertNotIn('prompt_spec', saved4['timeline']['boxes'][0]['layers'][0])
+        self.assertEqual(saved4['timeline']['boxes'][0]['layers'][0]['prompt'], 'Alt compiled')
+        self.assertNotIn('structured-prompts-1', saved4['timeline'].get('requires', []))
+
+    def test_upsert_box_and_layer_reject_conflicting_raw_prompt_on_prompt_spec(self):
+        box_spec = {
+            'version': 1,
+            'advanced': False,
+            'shots': [{'number': 1, 'action_chain': {'primary_action': 'Walks forward'}}],
+        }
+        layer_spec = {
+            'version': 1,
+            'advanced': False,
+            'shots': [{'number': 1, 'action_chain': {'primary_action': 'Close-up reaction'}}],
+        }
+        self.doc['timeline']['requires'] = ['structured-prompts-1', 'video-layers-1']
+        self.doc['timeline']['boxes'][0]['prompt'] = 'Compiled box prompt.'
+        self.doc['timeline']['boxes'][0]['prompt_spec'] = copy.deepcopy(box_spec)
+        self.doc['timeline']['boxes'][0]['layers'] = [
+            {'id': 'l2', 'seed': 9, 'prompt': 'Compiled layer prompt.', 'prompt_spec': copy.deepcopy(layer_spec)},
+        ]
+
+        # Differing raw prompt on box (with prompt_spec omitted OR unchanged) MUST fail with 400 / invalid_arguments.
+        for bad_box_payload in (
+            {'prompt': 'Hand-edited stale raw text'},
+            {'prompt': 'Hand-edited stale raw text', 'prompt_spec': copy.deepcopy(box_spec)},
+        ):
+            with self.assertRaises(StudioError) as err:
+                self.tools.h3_timeline_edit(
+                    self.target,
+                    copy.deepcopy(self.rev),
+                    [TimelineOperation(op='upsert_box', box_id='b1', box=bad_box_payload)],
+                )
+            self.assertEqual(err.exception.code, 'invalid_arguments')
+            self.assertEqual(err.exception.status, 400)
+
+        # Differing raw prompt on layer (with prompt_spec omitted OR unchanged) MUST fail with 400 / invalid_arguments.
+        for bad_layer_payload in (
+            {'prompt': 'Hand-edited stale layer text'},
+            {'prompt': 'Hand-edited stale layer text', 'prompt_spec': copy.deepcopy(layer_spec)},
+        ):
+            with self.assertRaises(StudioError) as err:
+                self.tools.h3_timeline_edit(
+                    self.target,
+                    copy.deepcopy(self.rev),
+                    [TimelineOperation(op='upsert_layer', box_id='b1', layer_id='l2', layer=bad_layer_payload)],
+                )
+            self.assertEqual(err.exception.code, 'invalid_arguments')
+            self.assertEqual(err.exception.status, 400)
+
+        # Exact-match compiled prompt passes idempotently for both box and layer!
+        res_ok = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(op='upsert_box', box_id='b1', box={'prompt': 'Compiled box prompt.', 'frames': 73}),
+                TimelineOperation(op='upsert_layer', box_id='b1', layer_id='l2', layer={'prompt': 'Compiled layer prompt.', 'seed': 10}),
+            ],
+        )
+        saved_ok = json.loads(res_ok['document_json'])
+        self.assertEqual(saved_ok['timeline']['boxes'][0]['frames'], 73)
+        self.assertEqual(saved_ok['timeline']['boxes'][0]['layers'][0]['seed'], 10)
+
+        # Updating prompt_spec OR explicitly detaching (prompt_spec=None) succeeds cleanly.
+        updated_box_spec = copy.deepcopy(box_spec)
+        updated_box_spec['summary'] = 'Updated summary.'
+        res_detach = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(op='upsert_box', box_id='b1', box={'prompt_spec': updated_box_spec}),
+                TimelineOperation(op='upsert_layer', box_id='b1', layer_id='l2', layer={'prompt_spec': None, 'prompt': 'Detached layer raw'}),
+            ],
+        )
+        saved_detach = json.loads(res_detach['document_json'])
+        self.assertEqual(saved_detach['timeline']['boxes'][0]['prompt_spec']['summary'], 'Updated summary.')
+        self.assertNotIn('prompt_spec', saved_detach['timeline']['boxes'][0]['layers'][0])
+        self.assertEqual(saved_detach['timeline']['boxes'][0]['layers'][0]['prompt'], 'Detached layer raw')
+
+    def test_patch_prompt_spec_deep_merges_shot_camera_chain_and_rejects_raw_only_box(self):
+        # Raw-only box rejects patch_prompt_spec with 400 / invalid_arguments.
+        with self.assertRaises(StudioError) as raw_err:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [TimelineOperation(op='patch_prompt_spec', box_id='b1', prompt_spec_patch={'summary': 'New'})],
+            )
+        self.assertEqual(raw_err.exception.code, 'invalid_arguments')
+        self.assertEqual(raw_err.exception.status, 400)
+
+        # Validation errors on set_prompt_spec / patch_prompt_spec / detach_prompt_spec.
+        bad_ops = [
+            TimelineOperation(op='set_prompt_spec', box_id='b1', prompt_spec={'version': 2, 'shots': [{'number': 1}]}),
+            TimelineOperation(op='set_prompt_spec', box_id='b1', prompt_spec={'version': 1, 'shots': []}),
+            TimelineOperation(op='set_prompt_spec', box_id='b1'),
+            TimelineOperation(op='detach_prompt_spec'),
+        ]
+        for bad_op in bad_ops:
+            with self.subTest(op=bad_op.op):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(self.target, copy.deepcopy(self.rev), [bad_op])
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
+        # Unknown patch keys or non-object nested patches fail cleanly on a structured box.
+        self.doc['timeline']['boxes'][0]['prompt_spec'] = {
+            'version': 1,
+            'advanced': True,
+            'shots': [{'number': 1, 'camera_chain': {'position': 'Low', 'movement': 'Orbit'}}],
+        }
+        for bad_patch in (
+            {},
+            {'bogus_top_key': True},
+            {'shots': [{'number': 1, 'description': 'Forbidden redundant narrative'}]},
+            {'shots': [{'number': 1, 'camera_chain': 'not-a-dict'}]},
+            {'shots': [{'number': 0, 'style': 'Bad shot number'}]},
+        ):
+            with self.subTest(bad_patch=bad_patch):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(
+                        self.target,
+                        copy.deepcopy(self.rev),
+                        [TimelineOperation(op='patch_prompt_spec', box_id='b1', prompt_spec_patch=bad_patch)],
+                    )
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_detach_prompt_spec_shifts_shot_clocks_by_carry_ms_once_and_rejects_negative(self):
+        self.doc['timeline']['requires'] = ['structured-prompts-1']
+        self.doc['timeline']['boxes'].append({
+            'id': 'b2',
+            'frames': 121,
+            'seed': 18446744073709551614,
+            'cut': False,
+            'prompt_spec': {
+                'version': 1,
+                'advanced': False,
+                'shots': [
+                    {'number': 1, 'action_chain': {'primary_action': 'Continues walking'}},
+                    {'number': 2, 'start_ms': 2500, 'transition': 'cut', 'action_chain': {'primary_action': 'Turns around'}},
+                    {'number': 10, 'start_ms': 59750, 'transition': 'continue', 'action_chain': {'primary_action': 'Exits frame'}},
+                ],
+            },
+            'prompt': (
+                'integrated_multimodal_description:\n'
+                '[Shot 1] Continues walking. Mentions At 00:02.500, in prose.\n'
+                '[Shot 2] At 00:02.500, the camera cuts to a new shot. Turns around.\n'
+                '[Shot 10] At 00:59.750, the view continues without a cut. Exits frame.\n\n'
+                'overall_soundscape:\nN/A\n\nnon_diegetic_music:\nN/A'
+            ),
+        })
+
+        # Negative carry_ms fails cleanly with 400 / invalid_arguments.
+        with self.assertRaises(StudioError) as bad_err:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [TimelineOperation(op='detach_prompt_spec', box_id='b2', carry_ms=-1)],
+            )
+        self.assertEqual(bad_err.exception.code, 'invalid_arguments')
+        self.assertEqual(bad_err.exception.status, 400)
+
+        # Positive carry_ms shifts Shot 2+ timestamps into the continuing clip's generation clock.
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='detach_prompt_spec', box_id='b2', carry_ms=500)],
+        )
+        self.assertEqual(res1['applied_operations'], ['detach_prompt_spec:b2'])
+        saved1 = json.loads(res1['document_json'])
+        b2 = saved1['timeline']['boxes'][1]
+        self.assertNotIn('prompt_spec', b2)
+        self.assertNotIn('structured-prompts-1', saved1['timeline'].get('requires', []))
+        self.assertIn('[Shot 1] Continues walking. Mentions At 00:02.500, in prose.', b2['prompt'])
+        self.assertIn('[Shot 2] At 00:03.000, the camera cuts to a new shot. Turns around.', b2['prompt'])
+        self.assertIn('[Shot 10] At 01:00.250, the view continues without a cut. Exits frame.', b2['prompt'])
+
+        # Calling detach_prompt_spec again on the already-raw box does not double-shift timestamps.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='detach_prompt_spec', box_id='b2', carry_ms=500)],
+        )
+        saved2 = json.loads(res2['document_json'])
+        self.assertEqual(saved2['timeline']['boxes'][1]['prompt'], b2['prompt'])
+
+    def test_upsert_bridge_accepts_compatible_two_axis_camera_and_preserves_fields(self):
+        self.doc['timeline']['boxes'].append({
+            'id': 'b2', 'frames': 90, 'seed': 18446744073709551614, 'cut': True, 'prompt': 'Second clip',
+        })
+        cam = {
+            'movement_id': 'move-orbit-360',
+            'variant_id': 'orbit-cw',
+            'movement': 'Orbit',
+            'direction': 'Full 360-degree clockwise rotation circling the subject',
+            'speed': 'slow',
+            'amplitude': 'large',
+            'secondary_movement_id': 'move-crane',
+            'secondary_variant_id': 'crane-up',
+            'secondary_movement': 'Crane Up',
+            'secondary_direction': 'Sweeping ascent lifting away from subject to reveal scale',
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_id='b2',
+                bridge_mode='flf2va',
+                bridge_frames=37,
+                bridge_camera=cam,
+            )],
+        )
+        self.assertEqual(res['applied_operations'], ['upsert_bridge:b2'])
+        saved = json.loads(res['document_json'])
+        self.assertIn('join-bridges-1', saved['timeline']['requires'])
+        br = saved['timeline']['bridges'][0]
+        self.assertEqual(br['camera'], cam)
+
+        # Updating bridge_camera with empty secondary strings omits secondary keys cleanly.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(
+                op='upsert_bridge',
+                box_id='b2',
+                bridge_camera={
+                    'movement_id': 'move-orbit-360',
+                    'variant_id': 'orbit-cw',
+                    'movement': 'Orbit',
+                    'secondary_movement_id': '  ',
+                    'secondary_variant_id': '',
+                    'secondary_movement': '',
+                    'secondary_direction': '',
+                },
+            )],
+        )
+        saved2 = json.loads(res2['document_json'])
+        br2 = saved2['timeline']['bridges'][0]
+        for key in ('secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction'):
+            self.assertNotIn(key, br2['camera'])
+
+    def test_upsert_bridge_rejects_orphan_secondary_direction_and_axis_clash(self):
+        self.doc['timeline']['boxes'].append({
+            'id': 'b2', 'frames': 90, 'seed': 18446744073709551614, 'cut': True, 'prompt': 'Second clip',
+        })
+        cases = [
+            (
+                'orphan_secondary_direction',
+                {'movement_id': 'move-orbit-360', 'movement': 'Orbit', 'secondary_direction': 'Lifting upward'},
+                'requires camera.secondary_movement',
+            ),
+            (
+                'secondary_variant_without_id',
+                {'movement_id': 'move-orbit-360', 'movement': 'Orbit', 'secondary_variant_id': 'crane-up', 'secondary_movement': 'Crane Up'},
+                'requires camera.secondary_movement_id',
+            ),
+            (
+                'secondary_without_primary',
+                {'secondary_movement_id': 'move-crane', 'secondary_movement': 'Crane Up'},
+                'requires a non-empty movement or movement_id',
+            ),
+            (
+                'static_plus_motion',
+                {'movement_id': 'move-static', 'movement': 'Static Shot', 'secondary_movement_id': 'move-pan', 'secondary_movement': 'Pan Left'},
+                'Static lock cannot combine with motion',
+            ),
+            (
+                'orbit_plus_side_track',
+                {'movement_id': 'move-orbit-360', 'movement': 'Orbit', 'secondary_movement_id': 'move-side-track', 'secondary_movement': 'Side Tracking'},
+                'Both moves slide or orbit laterally',
+            ),
+            (
+                'mount_rig_plus_drone',
+                {'movement_id': 'move-mount-rig', 'movement': 'Mount Rig', 'secondary_movement_id': 'move-drone', 'secondary_movement': 'Drone Aerial'},
+                'Attached rig cannot fly independently',
+            ),
+            (
+                'name_only_clash_without_ids',
+                {'movement': 'Orbit', 'secondary_movement': 'Side Tracking'},
+                'Both moves slide or orbit laterally',
+            ),
+            (
+                'same_movement_twice',
+                {'movement_id': 'move-push-pull', 'secondary_movement_id': 'move-push-pull'},
+                'Already selected as primary move',
+            ),
+        ]
+        for label, bad_cam, expected_substr in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(
+                        self.target,
+                        copy.deepcopy(self.rev),
+                        [TimelineOperation(op='upsert_bridge', box_id='b2', bridge_mode='flf2va', bridge_camera=bad_cam)],
+                    )
+                self.assertEqual(err.exception.code, 'invalid_arguments')
+                self.assertIn(expected_substr, str(err.exception))
+
+    def test_patch_and_set_prompt_spec_secondary_camera_roundtrip(self):
+        spec = {
+            'version': 1,
+            'advanced': True,
+            'shots': [{
+                'number': 1,
+                'action_chain': {'primary_action': '<Subject 1> strides into frame'},
+                'camera_chain': {
+                    'movement_id': 'move-orbit-360',
+                    'variant_id': 'orbit-cw',
+                    'movement': 'Orbit',
+                    'direction': 'Full 360-degree clockwise rotation circling the subject',
+                    'speed': 'slow',
+                    'amplitude': 'large',
+                    'secondary_movement_id': 'move-crane',
+                    'secondary_variant_id': 'crane-up',
+                    'secondary_movement': 'Crane Up',
+                    'secondary_direction': 'Sweeping ascent lifting away from subject to reveal scale',
+                },
+            }],
+        }
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='set_prompt_spec', box_id='b1', prompt_spec=spec)],
+        )
+        saved1 = json.loads(res1['document_json'])
+        cam1 = saved1['timeline']['boxes'][0]['prompt_spec']['shots'][0]['camera_chain']
+        self.assertEqual(cam1['secondary_movement_id'], 'move-crane')
+        self.assertEqual(cam1['secondary_variant_id'], 'crane-up')
+        self.assertEqual(cam1['secondary_movement'], 'Crane Up')
+        self.assertEqual(cam1['secondary_direction'], 'Sweeping ascent lifting away from subject to reveal scale')
+
+        # Patch secondary camera fields to Roll Clockwise without clobbering primary fields.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(
+                op='patch_prompt_spec',
+                box_id='b1',
+                prompt_spec_patch={
+                    'shots': [{
+                        'number': 1,
+                        'camera_chain': {
+                            'secondary_movement_id': 'move-roll',
+                            'secondary_variant_id': 'roll-cw',
+                            'secondary_movement': 'Roll Clockwise',
+                            'secondary_direction': 'Slow clockwise horizon tilt',
+                        },
+                    }],
+                },
+            )],
+        )
+        saved2 = json.loads(res2['document_json'])
+        cam2 = saved2['timeline']['boxes'][0]['prompt_spec']['shots'][0]['camera_chain']
+        self.assertEqual(cam2['movement_id'], 'move-orbit-360')
+        self.assertEqual(cam2['secondary_movement_id'], 'move-roll')
+        self.assertEqual(cam2['secondary_movement'], 'Roll Clockwise')
+
+        # Clear secondary camera fields back to "".
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(
+                op='patch_prompt_spec',
+                box_id='b1',
+                prompt_spec_patch={
+                    'shots': [{
+                        'number': 1,
+                        'camera_chain': {
+                            'secondary_movement_id': '',
+                            'secondary_variant_id': '',
+                            'secondary_movement': '',
+                            'secondary_direction': '',
+                        },
+                    }],
+                },
+            )],
+        )
+        saved3 = json.loads(res3['document_json'])
+        cam3 = saved3['timeline']['boxes'][0]['prompt_spec']['shots'][0]['camera_chain']
+        self.assertEqual(cam3['movement_id'], 'move-orbit-360')
+        self.assertEqual(cam3['secondary_movement_id'], '')
+        self.assertEqual(cam3['secondary_variant_id'], '')
+        self.assertEqual(cam3['secondary_movement'], '')
+        self.assertEqual(cam3['secondary_direction'], '')
+
+    def test_mcp_movement_axes_matches_camera_catalog_and_rejects_clashes(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        raw = (repo_root / 'web' / 'h3c_camera_catalog.mjs').read_text(encoding='utf-8').strip()
+        prefix = 'export default '
+        self.assertTrue(raw.startswith(prefix))
+        body = raw[len(prefix):].rstrip()
+        if body.endswith(';'):
+            body = body[:-1].rstrip()
+        catalog = json.loads(body)
+
+        expected_axes = {m['id']: tuple(m['axes']) for m in catalog['movements']}
+        self.assertEqual(len(expected_axes), 30)
+        self.assertEqual(timeline_mod._MOVEMENT_AXES, expected_axes)
+
+        # Every catalog camera_movement string resolves back to its movement id.
+        for move in catalog['movements']:
+            for variant in move['variants']:
+                cname = variant['cues']['camera_movement'].strip().lower()
+                self.assertEqual(timeline_mod._MOVEMENT_NAME_TO_ID.get(cname), move['id'], msg=f'Unmapped {cname!r}')
+
+        # All 12 comboRecipes are verified compatible by the isolated MCP helper.
+        recipes = catalog['comboRecipes']
+        self.assertEqual(len(recipes), 12)
+        for recipe in recipes:
+            ok, reason = timeline_mod._can_combine_movements(
+                recipe['primary']['movementId'],
+                recipe['secondary']['movementId'],
+            )
+            self.assertTrue(ok, msg=f"Recipe {recipe['id']} failed: {reason}")
+            self.assertEqual(reason, '')
+
+        # Key physical clash rules return the exact plain-English reason strings.
+        clashes = [
+            ('move-orbit-360', 'move-orbit-360', 'Already selected as primary move'),
+            ('move-static', 'move-pan', 'Static lock cannot combine with motion'),
+            ('move-pov', 'move-mount-rig', 'Only one body-mounted rig allowed'),
+            ('move-mount-rig', 'move-drone', 'Attached rig cannot fly independently'),
+            ('move-push-pull', 'move-ground-skim', 'Both moves travel forward/back'),
+            ('move-orbit-360', 'move-side-track', 'Both moves slide or orbit laterally'),
+            ('move-crane', 'move-pedestal', 'Both moves change camera height'),
+            ('move-pan', 'move-whip-pan', 'Both moves rotate horizontally'),
+            ('move-tilt', 'move-vertical-arc', 'Both moves tilt up/down'),
+            ('move-zoom', 'move-dolly-zoom', 'Both moves change optical zoom'),
+            ('move-selfie', 'move-handheld', 'Already has handheld camera feel'),
+        ]
+        for a, b, expected_reason in clashes:
+            ok, reason = timeline_mod._can_combine_movements(a, b)
+            self.assertFalse(ok, msg=f'Expected clash for {a} + {b}')
+            self.assertEqual(reason, expected_reason)
+
+        # Adapter isolation: zero forbidden imports anywhere under mcp_adapter/src/.
+        forbidden = {'h3_continuity', 'torch', 'av', 'folder_paths', 'comfy'}
+        for py_path in sorted((repo_root / 'mcp_adapter' / 'src').rglob('*.py')):
+            tree = ast.parse(py_path.read_text(encoding='utf-8'), filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertNotIn(alias.name.split('.')[0], forbidden, msg=str(py_path))
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    self.assertNotIn(node.module.split('.')[0], forbidden, msg=str(py_path))
+
+    def test_h3_timeline_edit_passes_through_prompt_warnings_from_save(self):
+        expected_warnings = [{
+            'box_id': 'b1',
+            'code': 'non_camera_field_camera_leak',
+            'severity': 'warning',
+            'shot': 1,
+            'path': 'shots[0].action_chain.primary_action',
+            'message': "Shot 1 action_chain.primary_action mentions camera wording ('dolly in'); move camera framing/motion/lens/focus into composition or camera_chain.",
+        }]
+        base_save = self.host.routes[('POST', '/h3c/agent/projects/save')]
+
+        def save_with_warnings(request):
+            status, payload = base_save(request)
+            if status == 200:
+                payload = {**payload, 'prompt_warnings': expected_warnings}
+            return status, payload
+
+        self.host.routes[('POST', '/h3c/agent/projects/save')] = save_with_warnings
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(
+                op='set_prompt_spec',
+                box_id='b1',
+                prompt_spec={
+                    'version': 1,
+                    'advanced': True,
+                    'shots': [{'number': 1, 'action_chain': {'primary_action': 'Quick dolly in as she turns'}}],
+                },
+            )],
+        )
+        self.assertEqual(res['applied_operations'], ['set_prompt_spec:b1'])
+        self.assertEqual(res.get('prompt_warnings'), expected_warnings)
+
+        # Tool docstrings direct agents toward prompt_spec v1 camera isolation and lint checks.
+        self.assertIn('prompt_warnings', self.tools.h3_timeline_edit.__doc__ or '')
+        self.assertIn('camera_chain', self.tools.h3_timeline_edit.__doc__ or '')
+        self.assertIn('non_camera_field_camera_leak', self.tools.h3_prompt_fields.__doc__ or '')
+        self.assertIn('prompt_spec', self.tools.h3_story_run.__doc__ or '')
+
+    def test_set_chain_settings_sparse_defaults_and_validation(self):
+        ops = [
+            TimelineOperation(
+                op='set_chain_settings',
+                chain_settings={
+                    'context_noise': True,
+                    'continuation_guide': 'auto',
+                    'audio_feather': 6,
+                    'audio_continuation': 'guide',
+                    'video_slices': ['video2', 'video1'],
+                },
+            ),
+        ]
+        res = self.tools.h3_timeline_edit(self.target, {'project': 1, 'snapshot': 1}, ops)
+        self.assertEqual(res['applied_operations'], ['set_chain_settings'])
+        tl = self.doc['timeline']
+        self.assertIs(tl['context_noise'], True)
+        self.assertEqual(tl['continuation_guide'], 'auto')
+        self.assertEqual(tl['audio_feather'], 6)
+        self.assertEqual(tl['audio_continuation'], 'guide')
+        self.assertEqual(tl['video_slices'], ['video1', 'video2'])
+
+        # Resetting every key to its default pops all 5 keys (sparse JSON invariant)
+        reset_ops = [
+            TimelineOperation(
+                op='set_chain_settings',
+                chain_settings={
+                    'context_noise': False,
+                    'continuation_guide': True,
+                    'audio_feather': 0,
+                    'audio_continuation': 'freeze',
+                    'video_slices': [],
+                },
+            ),
+        ]
+        self.tools.h3_timeline_edit(self.target, {'project': 2, 'snapshot': 1}, reset_ops)
+        for key in ('context_noise', 'continuation_guide', 'audio_feather', 'audio_continuation', 'video_slices'):
+            self.assertNotIn(key, self.doc['timeline'])
+
+        bad_chain_ops = [
+            TimelineOperation(op='set_chain_settings'),
+            TimelineOperation(op='set_chain_settings', chain_settings={}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'unknown': True}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'context_noise': 'yes'}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'continuation_guide': 'always'}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'audio_feather': 17}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'audio_feather': True}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'audio_continuation': 'blend'}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'video_slices': ['video0']}),
+        ]
+        for bad_op in bad_chain_ops:
+            with self.subTest(bad_op=bad_op.model_dump(exclude_none=True)):
+                with self.assertRaises(StudioError) as err:
+                    self.tools.h3_timeline_edit(self.target, {'project': 3, 'snapshot': 1}, [bad_op])
                 self.assertEqual(err.exception.code, 'invalid_arguments')

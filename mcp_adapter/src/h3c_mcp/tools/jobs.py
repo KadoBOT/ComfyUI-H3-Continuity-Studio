@@ -1,7 +1,7 @@
-"""Async job status polling (with optional bounded wait + MCP progress), cancel, resume, and abandon."""
+"""Async job status polling (with optional bounded wait + MCP progress), cancel, resume, abandon, and server batch control."""
 import time
-from typing import Any
-from urllib.parse import quote
+from typing import Any, Literal
+from urllib.parse import quote, urlencode
 
 import anyio
 from mcp.server.mcpserver import Context
@@ -12,6 +12,13 @@ from ..transport import StudioError
 from .registry import ToolGroup, studio_tool
 
 _ACTIVE_STATES = frozenset({'accepted', 'queued', 'running', 'submitting'})
+
+
+def _require_batch_id(batch_id: str | None, action: str) -> str:
+    cleaned = batch_id.strip() if isinstance(batch_id, str) else ''
+    if not cleaned:
+        raise StudioError(f'action="{action}" requires a non-empty batch_id.', code='invalid_arguments')
+    return cleaned
 
 
 class JobTools(ToolGroup):
@@ -38,6 +45,7 @@ class JobTools(ToolGroup):
         routes=(
             'GET /h3c/api/v1/jobs/{job_id}',
             'GET /h3c/story/job',
+            'GET /h3c/timeline/batches/{id}',
             'POST /h3c/stills/result',
             'POST /h3c/reference-assets/result',
             'GET /history/{id}',
@@ -51,7 +59,7 @@ class JobTools(ToolGroup):
         include_history: bool = False,
         ctx: Context | None = None,
     ) -> dict[str, Any]:
-        """Poll job status once (or wait up to 60s with MCP progress notifications). Never submits new work."""
+        """Poll job status once (or wait up to 60s with MCP progress notifications). Server batch handles (`kind='batch'`) poll `/h3c/timeline/batches/{id}` directly without a local receipt and stop waiting once paused or terminal. Never submits new work."""
         started = time.monotonic()
         result = await anyio.to_thread.run_sync(lambda: self._poll_once(job, include_history=include_history))
         if wait_seconds <= 0 or result.get('state') not in _ACTIVE_STATES:
@@ -78,10 +86,14 @@ class JobTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/api/v1/jobs/{job_id}/cancel', 'POST /h3c/story/cancel'),
+        routes=(
+            'POST /h3c/api/v1/jobs/{job_id}/cancel',
+            'POST /h3c/story/cancel',
+            'POST /h3c/timeline/batches/{id}/cancel',
+        ),
     )
     def h3_cancel_job(self, job: JobHandle) -> dict[str, Any]:
-        """Request scoped cancellation of a managed or Story job. Never clears the global ComfyUI queue."""
+        """Request scoped cancellation of a managed, Story, or server batch job. Never clears the global ComfyUI queue."""
         if job.kind != 'managed':
             return self.native_jobs.cancel(job)
         return self.post(PREFIX + '/jobs/' + quote(job.id, safe='') + '/cancel', {})
@@ -92,13 +104,59 @@ class JobTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/api/v1/jobs/{job_id}/resume',),
+        routes=(
+            'POST /h3c/api/v1/jobs/{job_id}/resume',
+            'POST /h3c/timeline/batches/{id}/resume',
+        ),
     )
     def h3_resume_job(self, job: JobHandle) -> dict[str, Any]:
-        """Reconcile retained evidence for a held job without rerunning failed or uncertain work."""
+        """Resume a paused server batch job or reconcile retained evidence for a held job without rerunning failed or uncertain work."""
         if job.kind != 'managed':
-            return self.native_jobs.status(job)
+            return self.native_jobs.resume(job)
         return self.post(PREFIX + '/jobs/' + quote(job.id, safe='') + '/resume', {})
+
+    @studio_tool(
+        'h3_batch_jobs',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=(
+            'GET /h3c/timeline/batches',
+            'GET /h3c/timeline/batches/{id}',
+            'POST /h3c/timeline/batches/{id}/pause',
+            'POST /h3c/timeline/batches/{id}/resume',
+            'POST /h3c/timeline/batches/{id}/cancel',
+        ),
+    )
+    def h3_batch_jobs(
+        self,
+        action: Literal['list', 'get', 'pause', 'resume', 'cancel'],
+        batch_id: str | None = None,
+        sequence: str | None = None,
+        immediate: bool = False,
+        include_finished: bool = False,
+    ) -> dict[str, Any]:
+        """List, inspect, pause (graceful after current clip or immediate=True), resume, or cancel server-side Studio batch renders without requiring a target or local receipt."""
+        if action == 'list':
+            params: dict[str, str] = {}
+            if sequence:
+                params['sequence'] = sequence
+            if include_finished:
+                params['include_finished'] = '1'
+            path = '/h3c/timeline/batches' + (('?' + urlencode(params)) if params else '')
+            return self.client.json(path)
+        ident = _require_batch_id(batch_id, action)
+        base = '/h3c/timeline/batches/' + quote(ident, safe='')
+        if action == 'get':
+            return self.client.json(base)
+        if action == 'pause':
+            return self.post(base + '/pause', {'immediate': bool(immediate)})
+        if action == 'resume':
+            return self.post(base + '/resume', {})
+        if action == 'cancel':
+            return self.post(base + '/cancel', {})
+        raise StudioError(f'Unsupported batch job action: {action!r}.', code='invalid_arguments')
 
     @studio_tool(
         'h3_abandon_job',

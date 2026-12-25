@@ -1,12 +1,12 @@
 // Videos in one clip: up to four H3 generations sharing the clip's time, and the switch plan that says which one is
 // on screen. The main video is the box itself; the others live in its `layers`. Mirrors h3_continuity/layers.py.
-import {isFresh, newId, playedFrames} from './h3c_timeline_model.mjs?v=097905203ae5';
-export {LAYERS_FEATURE as FEATURE} from './h3c_timeline_model.mjs?v=097905203ae5';
+import {isFresh, newId, playedFrames} from './h3c_timeline_model.mjs?v=35b0fd790585';
+export {LAYERS_FEATURE as FEATURE} from './h3c_timeline_model.mjs?v=35b0fd790585';
 
 export const MAX_VIDEOS = 4;
 export const MAX_FADE = 12;
 export const DEFAULT_FADE = 6;
-export const LAYER_FIELDS = ['id', 'seed', 'prompt', 'first', 'last', 'previews', 'memory', 'memories', 'dialogue'];
+export const LAYER_FIELDS = ['id', 'seed', 'prompt', 'prompt_spec', 'first', 'last', 'previews', 'memory', 'memories', 'dialogue'];
 const LETTERS = 'bcd';
 
 const played = (state, index) => {
@@ -81,8 +81,16 @@ export function layerView(state, index, id) {
   const layer = layers?.find((item) => item.id === id);
   if (!layer) return state;
   const boxes = [...state.boxes];
-  boxes[index] = {...clip, ...Object.fromEntries(LAYER_FIELDS.slice(1).map((key) => [key, layer[key]])),
-    frames: played(state, index), exact: true, cut: true};
+  const nextBox = {
+    ...clip,
+    ...Object.fromEntries(LAYER_FIELDS.slice(1).filter((key) => key !== 'prompt_spec').map((key) => [key, layer[key]])),
+    frames: played(state, index),
+    exact: true,
+    cut: true,
+  };
+  if (layer.prompt_spec && typeof layer.prompt_spec === 'object') nextBox.prompt_spec = layer.prompt_spec;
+  else delete nextBox.prompt_spec;
+  boxes[index] = nextBox;
   return {...state, boxes};
 }
 
@@ -90,8 +98,18 @@ export function addVideo(state, index) {
   const box = state.boxes[index];
   if ((box.layers?.length ?? 0) >= MAX_VIDEOS - 1) return null;
   const id = newId(state), frames = played(state, index);
-  (box.layers ??= []).push({id, seed: box.seed, prompt: box.prompt, first: '', last: '', previews: [], memory: 'off',
-    memories: [], dialogue: 'cues'});
+  (box.layers ??= []).push({
+    id,
+    seed: box.seed,
+    prompt: box.prompt,
+    ...(box.prompt_spec && typeof box.prompt_spec === 'object' ? {prompt_spec: structuredClone(box.prompt_spec)} : {}),
+    first: '',
+    last: '',
+    previews: [],
+    memory: 'off',
+    memories: [],
+    dialogue: 'cues',
+  });
   box.switch ??= {cuts: [], fade: DEFAULT_FADE, sound: 'screen'};
   const last = onScreenBars(box, frames).at(-1);
   box.switch.cuts.push({at: box.switch.cuts.length ? Math.round((last.start + last.end) / 2) : Math.round(frames / 2),

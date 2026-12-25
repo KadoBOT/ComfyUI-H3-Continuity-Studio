@@ -4,16 +4,16 @@
 // board; with nothing selected the board shows the film and nothing else. The host talks to it by the same names it
 // uses for the Classic Studio. Nothing here knows the Classic Studio's code.
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=b0745dfd2405';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=794c3d3fa3d7';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=afafd3e863bd';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=26be19a61df7';
-import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=d925df2776eb';
+import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=e3d6f1fe29f6';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=0aba0e96184f';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=0d742a784265';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=7fbbaf5f1b39';
+import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=c7dae68ce951';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=02c80d7d3434';
-import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
+import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=1a7c925420b5';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
+import { historyShortcut } from './h3c_history.mjs?v=ed83a634a9e8';
 
 const POSITIONS_KEY = 'h3c.canvas.cards';
 const EDITABLE = ['INPUT', 'TEXTAREA', 'SELECT'];

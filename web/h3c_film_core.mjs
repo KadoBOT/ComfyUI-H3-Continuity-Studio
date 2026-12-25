@@ -2,16 +2,17 @@
 // subscribes to it and draws what it reports. Nothing here, or in anything this imports, touches the page.
 // host: read() -> JSON text, write(text, typing), context() -> carried frames, connected() -> {images, audios},
 // queue(count, box?, bridge?), changed() after every edit.
-import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
-import * as videoLayers from './h3c_layers.mjs?v=097905203ae5';
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=097905203ae5';
+import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import * as videoLayers from './h3c_layers.mjs?v=35b0fd790585';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=35b0fd790585';
+import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 import {MAX_TAKES, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
-import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=7b41e5392b9a';
+import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=d4f4f4c39cd7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {joinRegion} from './h3c_partial_video.mjs?v=f87f214c112b';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=5b2174196aef';
+import {joinRegion} from './h3c_partial_video.mjs?v=dc0f68c1bdf9';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=5d9635833e2c';
 
 // A clip Render skips: it has a saved take, current or outdated.
 export function hasTake(status) {
@@ -58,6 +59,14 @@ export function needsAutoRender(box, status) {
   return !hasTake(status);
 }
 
+// Whether batch outdated detection may include `box` (mirrors h3_continuity/batch_plan.py:_is_excluded).
+export function isBatchEligible(box) {
+  if (!box || box.imported === true) return false;
+  if (typeof box.source_take === 'string' ? box.source_take.trim() : Boolean(box.source_take)) return false;
+  if (box.freeze) return false;
+  return true;
+}
+
 // The other videos of `box` without a take, by the status item of its clip (all of them before a status).
 export function videosToRender(box, status) {
   return (box.layers ?? []).filter((layer) => !hasTake(status?.videos?.find((video) => video.id === layer.id)));
@@ -71,7 +80,7 @@ export const TYPING_PAUSE = 200;
 
 // The fields a view reads and writes through the core. The Studio's editor forwards each of these names to it.
 export const CORE_FIELDS = ['host', 'state', 'selected', 'selectionAnchor', 'selectedIds', 'picked', 'selectedShot',
-  'status', 'statusById', 'bridgeById', 'lastGoodStatus', 'stale', 'queuing', 'queueBatch', 'followNote',
+  'status', 'statusById', 'bridgeById', 'lastGoodStatus', 'stale', 'queuing', 'queueBatch', 'batchBusy', 'followNote',
   'typingTimer', 'editRevision'];
 
 export class FilmCore {
@@ -91,6 +100,7 @@ export class FilmCore {
     this.stale = true;
     this.queuing = false;
     this.queueBatch = false;
+    this.batchBusy = false;
     this.followNote = '';
     this.typingTimer = null;
     this.editRevision = 0;
@@ -570,7 +580,7 @@ export class FilmCore {
 
   setPrompt(text) {
     const video = this.video();
-    if (!video) return false;
+    if (!video || video.prompt_spec) return false;
     video.prompt = text;
     return this.typed();
   }
@@ -579,6 +589,36 @@ export class FilmCore {
   setSharedPrompt(text) {
     this.state.prompt = text;
     return this.typed();
+  }
+
+  applyPromptSpec(nextSpec, { structural = false } = {}) {
+    const video = this.video();
+    if (this.readOnly.length || !video) return false;
+    const norm = normalizePromptSpec(nextSpec);
+    const compiled = compilePromptSpec(norm);
+    const sameSpec = video.prompt_spec && JSON.stringify(video.prompt_spec) === JSON.stringify(norm);
+    if (sameSpec && video.prompt === compiled) return true;
+    video.prompt_spec = norm;
+    video.prompt = compiled;
+    if (structural) {
+      this.host?.undoStep?.();
+      this.commit();
+      this.host?.undoStep?.();
+    } else {
+      this.typed();
+    }
+    return true;
+  }
+
+  detachPromptSpec({ compiledPrompt = null } = {}) {
+    const video = this.video();
+    if (this.readOnly.length || !video?.prompt_spec || !this.ready()) return false;
+    video.prompt = compiledPrompt ?? compilePromptSpec(video.prompt_spec);
+    delete video.prompt_spec;
+    this.host?.undoStep?.();
+    this.commit();
+    this.host?.undoStep?.();
+    return true;
   }
 
   setMemory(mode) {
@@ -666,7 +706,10 @@ export class FilmCore {
 
   // The few seconds of the film around the join into clip `index`, or null while no video covers it.
   joinRegion(index) {
-    return joinRegion(this.state, this.status, index);
+    return joinRegion(this.state, this.status, index, {
+      statusOf: (item) => this.statusOf(item),
+      bridgeStatusOf: (id) => this.bridgeStatusOf(id),
+    });
   }
 
   // What stands in the way of a bridge that adds time into clip `index`, as model.bridgeCheck says it.
@@ -723,7 +766,7 @@ export class FilmCore {
   // Generates only the bridge into clip `index`, with its saved seed, or a new one for another go. Whether it queued.
   async generateBridge(index, {again = false} = {}) {
     const bridge = model.bridgeOf(this.state, index);
-    if (!bridge || this.queuing) return false;
+    if (!bridge || this.queuing || this.host.batchActive?.()) return false;
     if (again && !this.setBridgeSeed(index, null)) return false;
     return this.submit(1, null, bridge.before);
   }
@@ -979,7 +1022,7 @@ export class FilmCore {
   // yet.
   remaining() {
     const nativeCount = this.state.boxes.filter((box) => box.imported !== true).length;
-    const bridges = model.keptBridges(this.state);
+    const bridges = model.keptBridges(this.state).filter((bridge) => bridge.bypass !== true);
     const indexOf = (bridge) => this.state.boxes.findIndex((box) => box.id === bridge.before);
     if (this.stale || !this.status?.ok) {
       return nativeCount + videoLayers.layerIds(this.state).length + bridges.filter((bridge) => (!model.isReplacement(bridge) || bridge.review)
@@ -991,6 +1034,22 @@ export class FilmCore {
     };
     const videos = this.state.boxes.reduce((sum, box) => sum + videosToRender(box, this.statusOf(box)).length, 0);
     return this.state.boxes.filter((box) => needsAutoRender(box, this.statusOf(box))).length + videos + bridges.filter(queued).length;
+  }
+
+  // Eligible outdated boxes plus outdated video layers belonging to eligible boxes (0 when status is stale or missing).
+  outdatedCount() {
+    if (this.stale || !this.status?.ok) return 0;
+    let total = 0;
+    for (const box of this.state.boxes) {
+      if (!isBatchEligible(box)) continue;
+      const boxStatus = this.statusOf(box);
+      if (boxStatus?.status === 'outdated') total += 1;
+      for (const layer of box.layers ?? []) {
+        const video = boxStatus?.videos?.find((item) => item.id === layer.id);
+        if (video?.status === 'outdated') total += 1;
+      }
+    }
+    return total;
   }
 
   // The clip the next run renders: the other videos of the clips before the next box without a take come first.
@@ -1008,11 +1067,92 @@ export class FilmCore {
     return index < 0 ? null : index + 1;
   }
 
-  async queue() {
+  async queue(reviewOutdated = this.reviewOutdated) {
     if (!this.ready()) return;
+    if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    if (!this.ready() || this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
     const remaining = this.remaining();
-    if (remaining > 0) await this.submit(remaining);
+    const outdated = this.outdatedCount();
+    if (!remaining && !outdated) return;
+    if (this.host.isManaged?.()) {
+      await this.submit(Math.max(1, remaining + outdated));
+      return;
+    }
+    if (!outdated) {
+      await this.submit(remaining);
+      return;
+    }
+    if (typeof this.host.batchPreflight !== 'function' || typeof reviewOutdated !== 'function') {
+      if (remaining > 0) await this.submit(remaining);
+      return;
+    }
+    this.batchBusy = true;
+    this.emit({kind: 'busy', what: 'batch', on: true});
+    let result = null;
+    let fallbackRemaining = 0;
+    try {
+      const preflight = await this.host.batchPreflight();
+      if (!preflight?.plan?.ok) {
+        this.setStatus({ok: false, error: preflight?.plan?.error ?? 'Could not inspect outdated clips for batch render.'});
+        return;
+      }
+      if (!preflight.plan.outdated_items?.length) {
+        fallbackRemaining = this.remaining();
+        if (!fallbackRemaining) return;
+      } else {
+        result = await reviewOutdated(preflight.plan);
+        if (!result || result.action === 'cancel') return;
+        if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
+          this.setStatus({ok: false, error: 'The Timeline changed while reviewing the batch; press Render again.'});
+          return;
+        }
+      }
+    } catch (error) {
+      this.setStatus({ok: false, error: `Could not prepare batch render: ${error?.message ?? error}`});
+      return;
+    } finally {
+      this.batchBusy = false;
+      this.emit({kind: 'busy', what: 'batch', on: false});
+    }
+    if (fallbackRemaining > 0) {
+      await this.submit(fallbackRemaining);
+      return;
+    }
+    if (result.action === 'skip_outdated') {
+      const nextRemaining = this.remaining();
+      if (nextRemaining > 0) await this.submit(nextRemaining);
+      return;
+    }
+    if (result.action === 'render') {
+      const steps = result.steps ?? [];
+      if (!steps.length) return;
+      if (!steps.some((step) => step.role !== 'unrendered')) {
+        const nextRemaining = this.remaining();
+        if (nextRemaining > 0) await this.submit(nextRemaining);
+        return;
+      }
+      await this.submitSteps(steps);
+    }
+  }
+
+  async submitSteps(steps) {
+    if (!this.ready()) return false;
+    if (this.readOnly?.length || this.queuing || !steps?.length) return false;
+    const needsSeedCheck = steps.some((step) => step.kind !== 'bridge');
+    if (needsSeedCheck && this.seedError !== '') return false;
+    this.queuing = true;
+    this.emit({kind: 'busy', what: 'submit', on: true});
+    try {
+      await this.host.queueSteps(steps);
+      return true;
+    } catch (error) {
+      this.setStatus({ok: false, error: `Could not queue: ${error?.message ?? error}`});
+      return false;
+    } finally {
+      this.queuing = false;
+      this.emit({kind: 'busy', what: 'submit', on: false});
+    }
   }
 
   async queueNext() {
@@ -1034,7 +1174,7 @@ export class FilmCore {
     if (!this.ready()) return outcome;
     const box = this.state?.boxes?.[boxIndex];
     if (!box || (typeof this.host.hasVideo === 'function' && !this.host.hasVideo())
-        || this.readOnly?.length || this.queuing || this.queueBatch
+        || this.readOnly?.length || this.queuing || this.queueBatch || this.host.batchActive?.()
         || this.seedError !== '') {
       return outcome;
     }
@@ -1153,7 +1293,15 @@ export class FilmCore {
     this.emit({kind: 'busy', what: 'submit', on: true});
     try {
       const hasPreallocated = options != null && options.seedOverride != null;
-      if (!hasPreallocated && !this.queueBatch) {
+      // Multi-step non-managed whole-sequence batches run on the server, which prepares trims/seeds lazily per step.
+      const isServerBatch = !this.host.isManaged?.()
+        && count >= 2
+        && box == null
+        && bridge == null
+        && layer == null
+        && patch == null
+        && options?.flatten == null;
+      if (!hasPreallocated && !this.queueBatch && !isServerBatch) {
         const targets = bridge != null || layer != null || patch != null || options?.flatten != null ? [] : box != null ? [this.state.boxes[box - 1]]
           : this.state.boxes.filter(item => needsAutoRender(item, this.statusOf(item))).slice(0, count);
         let changed = false;
@@ -1240,7 +1388,7 @@ export class FilmCore {
       && hasTake(this.statusOf(this.state.boxes[following]));
     const why = this.readOnly.length > 0 ? 'read_only'
       : this.host.hasVideo?.() === false ? 'no_video_output'
-        : this.queuing || this.queueBatch ? 'busy'
+        : this.queuing || this.queueBatch || Boolean(this.host.batchActive?.()) ? 'busy'
           : this.seedError ? 'bad_seed'
             : tooLong ? 'too_long'
               : problems.length ? 'problems' : '';
@@ -1259,14 +1407,20 @@ export class FilmCore {
     const count = this.state.boxes.length;
     const ok = this.status?.ok === true;
     const bridges = model.keptBridges(this.state);
+    const activeBridges = bridges.filter((bridge) => bridge.bypass !== true);
     const onScreen = model.seconds(model.totalFrames(this.state));
     let summary = `${count} ${count === 1 ? 'clip' : 'clips'} · ` + (videoLayers.hasLayers(this.state)
       ? `on screen ${onScreen} s · renders ${model.seconds(videoLayers.renderFrames(this.state))} s` : `${onScreen} s`);
-    const replaced = bridges.filter(model.isReplacement).length, inserted = bridges.length - replaced;
+    const legacyReplaced = activeBridges.filter(model.isReplacement).length;
+    const inPlaceEdits = activeBridges.filter(model.isEditBridge).length;
+    const inserted = activeBridges.length - legacyReplaced - inPlaceEdits;
     if (inserted) {
       summary += ` · ${inserted} ${inserted === 1 ? 'bridge' : 'bridges'}, +${model.seconds(model.insertedFrames(this.state))} s`;
     }
-    if (replaced) summary += ` · ${replaced} ${replaced === 1 ? 'replacement' : 'replacements'}`;
+    if (inPlaceEdits) {
+      summary += ` · ${inPlaceEdits} ${inPlaceEdits === 1 ? 'in-place join' : 'in-place joins'} (0s)`;
+    }
+    if (legacyReplaced) summary += ` · ${legacyReplaced} ${legacyReplaced === 1 ? 'replacement' : 'replacements'}`;
     if (model.isLoopEnabled(this.state)) summary += ' · ↻ Loop';
     if (ok && !this.stale) summary += ` · ${this.status.message}`;
     const seamCount = ok && !this.stale ? (this.status.seam_warnings?.length ?? 0) : 0;
@@ -1279,13 +1433,23 @@ export class FilmCore {
   }
 
   // What the button that renders everything left says. remaining: the count when the caller already has it.
-  renderAllLabel(remaining = this.remaining()) {
-    return this.state.boxes.length && !remaining ? 'All rendered' : `Render ${remaining} remaining`;
+  renderAllLabel(remaining = this.remaining(), outdated = this.outdatedCount()) {
+    const count = this.state.boxes.length;
+    if (count && !remaining && !outdated) return 'All rendered';
+    if (remaining > 0 && outdated > 0) return `Render ${remaining} remaining (+${outdated} outdated)`;
+    if (!remaining && outdated > 0) return `Re-render ${outdated} outdated`;
+    return `Render ${remaining} remaining`;
   }
 
-  // Whether Render next and Render remaining can queue now.
-  canRenderRemaining(remaining = this.remaining()) {
-    return !(this.host.hasVideo?.()===false || !remaining || this.queuing || this.host.feeding?.()
-      || this.seedError || this.readOnly.length > 0);
+  // Whether Render next can queue now.
+  canRenderNext(remaining = this.remaining()) {
+    return !(this.host.hasVideo?.() === false || !remaining || this.queuing || this.batchBusy
+      || this.host.feeding?.() || this.seedError || this.readOnly.length > 0);
+  }
+
+  // Whether Render remaining / Re-render outdated can queue now.
+  canRenderRemaining(remaining = this.remaining(), outdated = this.outdatedCount()) {
+    return !(this.host.hasVideo?.() === false || (!remaining && !outdated) || this.queuing || this.batchBusy
+      || this.host.feeding?.() || this.seedError || this.readOnly.length > 0);
   }
 }

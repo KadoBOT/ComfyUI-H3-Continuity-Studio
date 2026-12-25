@@ -10,153 +10,137 @@ Every clip after the first says how it meets the clip before it. [Canvas](../get
 | **Cut** | Tick **Cut** in **Settings → Join with previous clip**. | No carried frames: a new camera angle. With [visual memory](visual-memory.md), people, clothes and place can still hold. |
 | **New scene** | Tick **New scene**. | A cut to a new place, time or look. Visual memory keeps its history while the new prompt defines the new setting. |
 | **Transition** | Available through the [Story bible](../story/cast.md)'s **Join** selector (Continue, Transition, Cut, New scene, with an optional note). | A scene-driven transition generated *inside* H3 that grows out of the scene. It writes the same flags, so rendering is unchanged. |
-| **Bridge** | **Insert bridge** on a clip that cuts. | Generated frames on the join, which add time. Regenerating a reviewed region within the video's length instead is [unavailable for now](#replacement-bridges). See below. |
+| **Bridge** | **In-Place Replace (0s)**, **FLF2VA Insert**, or **Latent Insert** in **Settings → Bridge** on a clip that cuts. | A unified Join Bridge connecting two rendered clips without re-rendering either clip: keep total duration and locked audio unchanged (**In-Place Replace (0s)**), or insert unique transition frames (**FLF2VA Insert** / **Latent Insert**). See below. |
 | **Loop to start** | **Loop to start** switch in **Settings** (available on the **last clip** only). | Locks the last clip's closing frame to Clip 1's opening frame (rendered frame 0, or Clip 1's First guide/slot before Clip 1 renders), suppresses late continuity-protection capstone locking so the ending pose lands smoothly, and trims the duplicate wrap frame with a 35 ms cyclic audio crossfade on full-video export. See [Seamless loop](../build/frame-guides.md#seamless-loop-loop-to-start). |
 
 Story planning chooses between seamless continuation, an in-scene transition and a hard cut according to your story, rhythm and Guide. **Existing Timeline boundaries and Cut flags remain authoritative**: Story never overrides a join you set.
 
 !!! tip "Reversible seam warnings after editing a continuing clip"
-    Trimming (`trim_out`), splitting, deleting, or tail-patching a clip whose next clip is set to **Continue** never silently discards the next clip's render or forces it to **Cut**. Studio displays a reversible **seam warning** with three explicit actions—**Keep as Cut**, **Insert Bridge**, or **Re-render from clip N+1**—and undoing the edit or bypassing the tail patch restores the original seam cleanly. See [Reversible soft seam warnings](../build/video-editing.md#reversible-soft-seam-warnings).
+    Trimming (`trim_out`), splitting, deleting, or tail-patching a clip whose next clip is set to **Continue** never silently discards the next clip's render or forces it to **Cut**. Studio displays a reversible **seam warning** with explicit actions—**Keep as Cut**, **In-Place Replace (0s)** / **Insert Bridge**, or **Re-render from clip N+1**—and undoing the edit or bypassing the tail patch restores the original seam cleanly. See [Reversible soft seam warnings](../build/video-editing.md#reversible-soft-seam-warnings).
 
-## Bridges
+## Join Bridges { #bridges }
 
-A **bridge** turns the hard cut between two *rendered* clips into a generated move. **Neither clip renders again**, and every clip keeps its render and its Timeline time. A bridge has one of two modes:
+A **Join Bridge** turns the hard cut between two *rendered* clips into a generated camera move or transition. **Neither clip renders again**, every clip keeps its own take, and all three bridge modes share unified take history (`takes/`), checkpoints, undo/redo, multi-track overlays, Managed API execution, and MCP authoring.
 
-| Mode | What H3 renders | Use it when |
-| --- | --- | --- |
-| **Insert time** | New frames between the two clips. The full video gets longer. | Nothing under the cut has to stay in sync with the picture. |
-| **Replace around the cut** | A region you confirm, the end of the clip before and the start of the clip after, regenerated with exactly as many frames. The video keeps its length and every recording stays in place. | Unavailable for now: generated candidates still jump at their joins. See [Replacement bridges](#replacement-bridges). |
+Choose between three modes in **Settings → Bridge**:
 
-### Insert one
+| Mode | Schema `mode` | Timeline delta | Lengths (24 fps) | Engine & anchors | Use it when |
+| --- | --- | --- | --- | --- | --- |
+| **In-Place Replace (0s)** | `"edit"` | **`0` frames** (unchanged) | `10–120` frames (`17k + 3` presets: **`20, 37, 54, 71, 88, 105`**; default `37f` split `18 / 19`) | Shared FLF2VA (`MiniMaxH3ImageToVideo`) + 1-frame-per-end trim anchored on surviving frames `A[V_A - left - 1]` → `B[right]` | A [locked recording](../sound/dialogue.md#lock-a-recording) crosses the cut, timing/beats must stay exact, or two mismatched scenes need a seamless transition with zero duration drift. |
+| **FLF2VA Insert** | `"flf2va"` | `+frames` (full video only) | `10–120` frames (`17k + 3` presets: **`20, 37, 54, 71, 88`**; default `37f`) | Same shared FLF2VA + 1-frame-per-end trim anchored on `A[V_A - 1]` → `B[0]` | You want deliberate extra transition time between visually different scenes, or between imported, trimmed, patched, or multi-layer clips. |
+| **Latent Insert** | `"insert"` | `+frames` (full video only) | **`12, 29, 46`** frames (default `29f`) | Pure `t2va` latent carry from `A`'s tail + frozen latents from `B`'s head | You want classic latent-carry blending between visually matching scenes and adding time to the full video is fine. |
 
-Select a clip after clip 1 that starts with **Cut** or **New scene**, and open **Settings → Bridge**.
+### Add and configure a bridge
+
+Select a clip after clip 1 that starts with **Cut** or **New scene** (with an abutting clip before it on the same track), and open **Settings → Bridge**.
 
 [![The bridge panel](../assets/screens/bridge.png){ align=right width=300 }](../assets/screens/bridge.png)
 
-**Insert bridge** is on whenever this clip and the one before it both have resolvable rendered footage with at least **5 visible frames** on each side—including **trimmed**, **razor-split** (`source_take`), **exact-length** (dropped-frame), **outdated** (`kept`), **patched**, and **stacked** clips. Otherwise it is off and the line underneath says why (for example, "Render box 3 first."). While a recording is [locked to the sequence clock](../sound/dialogue.md#lock-a-recording), **Insert bridge** is off and the join stays a cut: *A locked recording keeps its place, so this join stays a cut: a bridge would add time, and replacement bridges are unavailable.*
+In the empty state, pick one of three buttons—**+ In-Place Replace (0s)**, **+ FLF2VA Insert**, or **+ Latent Insert**—or drag an `[In, Out]` range straddling a cut seam on the Timeline and click **Edit range** to create an **In-Place Replace (0s)** bridge covering that exact span.
 
-A new bridge has 29 frames, a new seed and a copy of the clip's prompt. Its panel has:
+Both **In-Place Replace (0s)** and **FLF2VA Insert** work across **native H3 takes**, **imported external videos**, **trimmed** (`trim_in`/`trim_out`), **razor-split** (`source_take`), **exact-length**, **outdated** (`kept`), **patched**, and **multi-layer (`layers`)** clips whenever both sides have rendered footage and enough surviving frames (`>= 1` visible frame per side for **FLF2VA Insert**; `V_A - left >= 1` and `V_B - right >= 1` for **In-Place Replace (0s)**, or `V_B - right >= 2` when the final clip uses **Loop to start**). **Latent Insert** requires at least **5 visible frames** on each side.
 
-- A **mode** selector: **Insert time** or **Replace around the cut**, which is off while replacements are unavailable. Switching keeps the length; switching back to Insert time drops the confirmed region and any selected candidate.
-- **Length**: 12, 29 or 46 new frames, with their seconds.
-- **Seed**, with a button for a new one.
-- **Bridge prompt** and **AI Draft Bridge**: describe how the shot moves from the clip before into this one, or click **AI Draft Bridge** to have a wired ComfyUI `Generate Text` node or configured HTTP AI backend inspect both clips' edge frames and prompts and propose a transition prompt (never auto-renders). See [Unblocked Insertion Bridges and AI Draft Bridge](../build/video-editing.md#unblocked-insertion-bridges-and-ai-draft-bridge).
-- **Render bridge**, **Play** and **Remove bridge**.
-- A line with the bridge's state (plus an **Edge stale · re-render** badge if an adjacent trim or edge patch changed after the bridge rendered).
+While a recording is [locked to the sequence clock](../sound/dialogue.md#lock-a-recording) across the cut, **In-Place Replace (0s)** stays enabled and keeps total duration and locked audio untouched; time-inserting modes (**FLF2VA Insert** and **Latent Insert**) warn and advise switching to **In-Place Replace (0s)**, bypassing, or removing the bridge.
 
-A small **diamond** on the join, in the bridge's state colour, opens the bridge when clicked. The status line adds bridges and the time they add, for example *6 clips · 30.8 s · 1 bridge, +1.9 s*. Replacements are counted separately and add no time: *6 clips · 30.8 s · 1 bridge, +1.9 s · 2 replacements*.
+The unified Bridge panel provides mode-adaptive controls:
+
+- **Mode selector**: switch freely between **In-Place Replace (0s)**, **FLF2VA Insert**, and **Latent Insert**. Re-rendering after a mode switch automatically archives the previous mode's take under `takes/` so you can compare or revert via [Takes](takes.md).
+- **Length**: `17k + 3` grid-native presets (`20, 37, 54, 71, 88` for FLF2VA Insert; `20, 37, 54, 71, 88, 105` for In-Place Replace) or any custom integer `10–120` frames (`12, 29, 46` for Latent Insert). Grid-native `17k + 3` presets generate `G = N + 2 = 17k + 5` frames with zero wasted frames.
+- **Before cut / After cut split** *(In-Place Replace only)*: numeric field and split slider (`1 .. N-1`, clamped so at least 1 surviving frame remains on each side) controlling how many frames come from the tail of clip A vs the head of clip B.
+- **Seed**: fixed seed with a shuffle button for fresh takes.
+- **Camera move (`Pick move…`)**: opens the **Visual Camera Picker** in **movement-only mode** with all **30 animated camera-movement archetypes** across 5 physical-axis tabs, **`+ Combine 2nd move`** (hard 2-axis cap with live conflict dimming), and **12 Combos & Weird Recipes** (e.g., *Rising Spiral*, *Pull-Pan Reveal*, *Gritty Chase*), plus independent Move 1 / Move 2 direction/variant chips, speed (`slow`, `normal`, `fast`), and amplitude (`small`, `normal`, `large`). Choosing a 1- or 2-axis camera move (or a non-`Auto` seam cue) compiles a complete ready-to-render prompt automatically, even if the bridge prompt box is left blank.
+- **Seam cues (`seam_mode`)** *(FLF2VA Insert & In-Place Replace)*:
+  - **Auto (H3)** (`auto`): lets MiniMax-H3 resolve the transition naturally from Picture 1 to Picture 2 using your camera move and prompt.
+  - **Motion blur** (`motion_blur`): adds a brief kinetic motion-blur cue at the peak of the camera move so differing scenes sweep cleanly out and in.
+  - **Rack focus** (`rack_focus`): adds a soft optical defocus through the midpoint before sharpening onto Picture 2.
+  - **Foreground pass** (`foreground_pass`): passes briefly behind a natural foreground silhouette or architectural edge at the midpoint.
+  All seam cues are CFG=1-safe (zero screen-FX lint tokens).
+- **Audio (`audio_mode`)** *(In-Place Replace only)*:
+  - **Keep original audio** (`keep_original`, default): pins the real audio covering the edit window via `latents.pin_target_audio` during sampling (strict 3-tier priority: active `pin_target_audio` lane → overlapping locked `in_full_video` audio tracks → spliced clip A/B waveforms) and plays lossless original audio with a 20 ms raised-cosine crossfade on export—zero Audio-VAE generational loss and zero drift.
+  - **Regenerate audio** (`regenerate`): generates fresh transition audio alongside the new video, trimmed by 1 frame on each end and crossfaded at the outer boundaries.
+  *(FLF2VA Insert and Latent Insert always generate audio for their newly inserted frames.)*
+- **Bypass**: toggles the bridge out of full-video, draft, and multi-track playback **without deleting its rendered take**, letting you instantly A/B-compare the original hard cut against the rendered bridge using **Play join**.
+- **Bridge prompt & AI Draft Bridge**: write transition prose directly or click **AI Draft Bridge** (`POST /h3c/story/bridge-draft`) to have your wired ComfyUI `Generate Text` node or configured HTTP AI backend inspect the exact mode-aware boundary keyframes (`A[V_A - 1]` / `B[0]` for insert/FLF2VA, or `A[V_A - left - 1]` / `B[right]` for In-Place Replace) along with your chosen 1- or 2-axis camera move (forwarding both primary and secondary movement fields), seam cue, and audio mode, proposing a CFG=1-safe prompt (never auto-renders).
+- **Render bridge**, **Play**, **Play join**, and **Remove**: render only this bridge, audition the bridge take itself (scrubbing continuously across `[start - left, start + right)` for **In-Place Replace**, or holding at the cut for inserting bridges), audition ±1.75 s around the join in context with the full soundtrack, or remove the bridge.
+
+On the Timeline—both the classic single-track strip and multi-track **TrackEditor** (`All video lanes` summary and expanded video rows)—a clickable **diamond** marks every bridge (color-coded by mode and status, dimmed when bypassed or pending), and **In-Place Replace (0s)** bridges also draw a spanning **bracket overlay** across `[cut - left, cut + right)`.
 
 ### What H3 renders
 
-An insertion bridge run carries the last frames of the clip before from its saved latents (as a continuing clip does) and freezes the first frames of the clip after the same way. H3 generates only the frames in between. With 39 context frames and clips of at least 39 frames:
+#### Shared FLF2VA engine (`FLF2VA Insert` and `In-Place Replace`)
+
+Both **FLF2VA Insert** (`mode: "flf2va"`) and **In-Place Replace (0s)** (`mode: "edit"`) run through one shared endpoint-driven `MiniMaxH3ImageToVideo(first_frame, last_frame)` pass:
+
+1. Studio extracts the two exact boundary frames from the visible/composited footage (stretching mismatched aspect ratios to exact `(width, height)` via `crop="disabled"` so there is zero aspect-ratio jump on export):
+   - **FLF2VA Insert**: `Picture 1 = A[V_A - 1]`, `Picture 2 = B[0]`.
+   - **In-Place Replace (0s)**: `Picture 1 = A[V_A - left - 1]`, `Picture 2 = B[right]`.
+2. H3 generates `G = next_grid(N + 2)` frames (`17k + 5`, natively equal to `N + 2` on all `17k + 3` presets) with the FL2VA timestamp alignment header, your prompt, camera clause, and optional seam cue—and with `pin_target_audio` when **In-Place Replace** uses **Keep original audio**.
+3. `H3C_SaveSegment` trims `trim_start_frames = 1` duplicate endpoint frame from the front and back (with sample-exact audio slicing at 24, 48, and 72 fps), delivering the `N` unique interior frames (`br[1..N]`) directly between `Picture 1` and `Picture 2` with zero duplicate boundary frames.
+
+| Preset interior frames (`N`) | Generated run (`G = N + 2`) | Duration at 24 fps |
+| --- | --- | --- |
+| 20 | 22 | 0.83 s |
+| 37 | 39 | 1.54 s |
+| 54 | 56 | 2.25 s |
+| 71 | 73 | 2.96 s |
+| 88 | 90 | 3.67 s |
+| 105 *(In-Place Replace)* | 107 | 4.38 s |
+
+#### Latent Insert (`mode: "insert"`)
+
+An insertion bridge carries the last frames of the clip before from its saved latents (as a continuing clip does) and freezes the first frames of the clip after the same way (encoding via `vae`/`audio_vae` automatically when edges are off-grid, trimmed, patched, or stacked). H3 generates only the frames in between. With 39 context frames and clips of at least 39 frames:
 
 | New frames | Run | Adds to the full video |
 | --- | --- | --- |
-| 12 | 90 | 0.5 s |
-| 29 | 107 | 1.2 s |
-| 46 | 124 | 1.9 s |
+| 12 | 90 | 0.50 s |
+| 29 | 107 | 1.21 s |
+| 46 | 124 | 1.92 s |
 
-H3 gets the shared prompt and the bridge prompt, as text to video with audio. A bridge sends **no** pictures, references, first or last frame, guides, timed text or memory, so write the bridge prompt to describe the move on its own; any `@image2` mention reads as "the described subject". The frozen frames carry the look at both ends.
+All Join Bridges send **no** external reference pictures, guides, timed text, or visual memory (raw `@mentions` are stripped and `<Video 1>` is never used); the boundary frames or frozen latents carry the visual look at both ends.
 
 ### Only the full video gets longer
 
-An insertion bridge lives on the join, outside the clips. Clip starts, audio lanes, timed text, the seconds the Story writes for, the check, drift, memory and pins never see it. The full video plays each rendered bridge between its two clips, so after a 29-frame bridge before clip 4, everything from clip 4 on plays 1.2 s later in the full video than on the Timeline. A recording ticked [In the full video](../sound/audio.md#in-the-full-video) moves with the clips: it stops where a bridge plays and goes on after it from where it stopped, so each clip still plays over the part of the recording it has on the Timeline, and the bridge plays its own audio in between. A bridge *inside* a long recording therefore interrupts it for the bridge's length. For a recording that must play without a break, [lock it](../sound/dialogue.md#lock-a-recording) and keep the cut.
+Time-inserting bridges (**Latent Insert** and **FLF2VA Insert**) live on the join, outside the clips. Clip starts, audio lanes, timed text, the seconds the Story writes for, the check, drift, memory and pins never see them. The full video plays each active rendered inserting bridge between its two clips, so after a 29-frame inserting bridge before clip 4, everything from clip 4 on plays 1.21 s later in the full video than on the Timeline. A recording ticked [In the full video](../sound/audio.md#in-the-full-video) moves with the clips: it stops where a time-inserting bridge plays and goes on after it from where it stopped, so each clip still plays over the part of the recording it has on the Timeline, and the bridge plays its own audio in between (unless the lane sets [Plays through bridges](../sound/audio.md#plays-through-bridges), which keeps it running unbroken). An inserting bridge *inside* a long recording therefore interrupts it for the bridge's length unless **Plays through bridges** is on. For a recording that must play without shifting the clips' audio timing, use **In-Place Replace (0s)** or [lock it](../sound/dialogue.md#lock-a-recording) and keep the cut.
+
+By contrast, **In-Place Replace (0s)** (`mode: "edit"`) adds **`0` frames** (`delta_frames = 0`): every clip keeps its exact start frame and every locked or ticked recording stays sample-locked across the cut. If an on-screen or unknown [dialogue cue](../sound/dialogue.md) overlaps `[cut - left, cut + right)`, the Bridge panel displays a non-blocking amber warning so you can inspect lip-sync (with **Keep original audio**) or switch away from **Regenerate audio** if you want to preserve spoken words.
 
 ### When a bridge needs a render
 
-A bridge needs a render when it has no take yet, or when its prompt, length or seed changed, the node's width, height, context or audio changed, a clip beside it rendered again, an adjacent trim or edge patch changed (**Edge stale · re-render**), or its files are missing. Until it renders, the full video leaves it out and the join plays as a hard cut. The state line says which:
+A bridge needs a render when it has no take yet, or when its mode, prompt, camera move, seam cue, audio mode, length/split or seed changed, the node's width, height, context or audio changed, a clip beside it rendered again, an adjacent trim/patch/layer on its watched edge changed (**Edge stale · re-render**), or (for **In-Place Replace** with **Keep original audio**) an overlapping pinned/locked audio track changed. Swapping non-locked background music never invalidates rendered bridges, and toggling **Bypass** or editing a sibling bridge never cascades stale invalidations to adjacent cuts.
+
+Until a bridge renders (or while **Bypass** is on), the full video leaves it out and the join plays as a hard cut. The state line says which:
 
 | Line | Means |
 | --- | --- |
-| Rendered, 29 frames. | The full video plays it. |
-| Needs a render: box 3 rendered again. | It has an older take, which the full video leaves out. |
+| Rendered, 37 frames. | The full video plays it. |
+| Bypassed — playing original cut. | A rendered take is saved on disk, but **Bypass** is on so playback uses the untouched cut. |
+| Edge stale · re-render. | An adjacent trim, patch, layer, or flattened take modified the bridge's watched edge (`window = 1` for FLF2VA Insert; `left + 1` / `right + 1` for In-Place Replace; `context` window for Latent Insert). |
+| Needs a render: box 3 rendered again. | It has an older take, which the full video leaves out until re-rendered. |
 | Plays as a cut until it renders. | No take yet. |
 | Render box 3 first. | A clip it joins isn't rendered. |
 | Waiting for the Timeline's status. | The Studio hasn't read the status since the last edit. |
 
-A bridge whose adjacent clip has fewer than 5 visible frames, or whose prompt and the shared prompt are both empty, has a problem: its panel and diamond turn red and it can't render. On-grid intact edges slice latents directly; off-grid or faded/composited edges automatically encode through `H3C_Timeline.vae` (and `audio_vae` when `carry_audio` is enabled).
+A bridge that violates surviving-frame bounds (including cross-bridge non-overlap across a shared middle clip, or leaving `< 2` surviving frames on a final clip with **Loop to start**), or that has no prompt, no camera move, and `seam_mode: "auto"` with an empty shared prompt, turns red and explains what to fix before rendering.
 
 ### Rendering and removing
 
 | Button | Renders |
 | --- | --- |
-| **Render bridge** | Only this bridge, keeping both clips. |
-| **▶ Render N remaining** | Every clip that has no saved take, then every bridge that needs a render and has no problem, in Timeline order. A replacement counts once its region is confirmed and it has no candidate for its prompt and seed. |
-| **Render next** | The next clip, or once every clip is rendered, the next bridge or confirmed replacement. |
-| **Play** | The bridge's take in the player, labelled "Bridge before box 4". |
+| **Render bridge** | Only this bridge (even if **Bypass** is currently on), keeping both clips intact. |
+| **▶ Render N remaining** | Every clip without a saved take, then every active (non-bypassed) bridge that needs a render and has no problem, in Timeline order. |
+| **Render next** | The next clip, or once every clip is rendered, the next active bridge. |
+| **Play** / **Play join** | Plays the bridge take alone (scrubbing across `[start - left, start + right)` for In-Place Replace), or plays ±1.75 s around the cut in full-video context. |
 
-Nothing renders a bridge again by itself. **Remove bridge** takes it out so the join plays as a cut. Turning **Cut** and **New scene** off on its clip, deleting the clip or the one before it, or moving it to the front also removes the bridge. **Undo** restores the bridge with the clip. A Story **Write** that replaces the clips leaves no bridge behind.
-
-Earlier bridge takes are kept in `takes/`, and one that still joins both clips can be put back; see [Takes](takes.md).
+Nothing renders a bridge again by itself. **Remove** takes it out so the join plays as a cut (archiving earlier bridge takes into `takes/`). Turning **Cut** and **New scene** off on its clip, deleting the clip or the one before it, or moving it to the front also removes the bridge. **Undo** restores the bridge with the clip. Earlier bridge takes remain recoverable via [Takes](takes.md).
 
 ## Replacement bridges
 
-An inserted bridge interrupts a recording that plays across the cut: the recording stops for the bridge's length and goes on after it, unless the lane is set to [play through bridges](../sound/audio.md#plays-through-bridges), which keeps it running and moves what the later clips hear. A **replacement** makes room for the move inside the video instead. H3 regenerates a short region around the cut, the last frames of the clip before and the first frames of the clip after, and the full video plays the new frames in their place. The video keeps its length, every later clip keeps its start, and recordings are never cut, moved, stretched or padded with silence.
+Zero-time in-place transitions around a cut are now powered by **In-Place Replace (0s)** (`mode: "edit"`, described under [Join Bridges](#bridges) above), which uses the shared FLF2VA + 1-frame-per-end trim engine and unified `manifest["bridges"]` storage.
 
-!!! warning "Unavailable"
-    Replacement bridges are switched off in this version. In tests with real generations, every candidate still jumped at its joins: the light and the faces snap from one clip's look to the other's instead of blending across the region. Until a construction passes, **Replace around the cut** is hidden and its mode is off. For a replacement already in a Timeline, the state line reads *Replacement bridges are unavailable because generated candidates still jump at their joins, so the original cut plays.* Nothing renders or plays it, and its panel offers only **Remove bridge**. The rest of this section describes replacements as they work once they are available.
+!!! note "Legacy `mode: "replace"` bridges remain disabled"
+    Older experimental Timelines that contain a legacy `mode: "replace"` entry still parse safely without corrupting the project, but legacy T2VA dual-end replacement generation stays permanently switched off (`replacement.UNAVAILABLE`). For any legacy `mode: "replace"` entry in an existing Timeline, the Bridge panel shows a read-only migration banner so you can switch it to **In-Place Replace (0s)** (`mode: "edit"`) or remove it.
 
-### Add a replacement
+!!! note "Feature flag & older installs"
+    Timelines using **FLF2VA Insert**, **In-Place Replace (0s)**, bridge `camera`, `seam_mode`, `audio_mode`, or `bypass` automatically declare `"join-bridges-1"` in `timeline.requires`. Pure legacy **Latent Insert** (`mode: "insert"`) Timelines omit `"join-bridges-1"` and stay backward-compatible.
 
-On a clip that cuts, press **Replace around the cut** in **Settings → Bridge**, or switch an existing bridge's mode. While a recording is [locked](../sound/dialogue.md#lock-a-recording), every new bridge is a replacement. A new replacement covers 29 frames, 14 before the cut and 15 after, with a new seed and a copy of the clip's prompt.
-
-The panel adds to the bridge controls:
-
-- **Length**: 12, 29 or 46 frames replaced (0.50, 1.21 or 1.92 s).
-- **Before the cut**: how many of those frames come from the end of the clip before; the rest come from the start of this clip, shown as *after: 15*. The split can be uneven.
-- A line listing the splits that fit, for example *Allowed before the cut for 29 frames: 0–9, 20–29.*, or *No split of 29 frames fits here.* when none does.
-- **Use suggested**, when the Timeline proposes a different region: 29 frames before 12 and 46, split as evenly as the protected footage allows.
-- The exact region, for example *Replaces box 1 frames 93–106 and box 2 frames 0–14: 29 frames (1.21 s) from 3.88 s to 5.08 s. The video keeps its length and every recording stays in place.*
-- The protected footage near the cut, **Protect footage**, and the review and candidate controls below.
-
-The region has to leave each clip at least one of its frames, and at least 5 frames on each side for the run to carry and freeze, for example *the replacement before box 2 leaves 3 frames of box 2 beside it; H3 needs at least 5 to freeze*. Two replacements on one clip can't take the same frames.
-
-### What keeps footage
-
-A replacement never covers footage that is protected. The panel lists what lies near the cut, in red when it keeps footage:
-
-- **On-screen speech.** A [dialogue cue](../sound/dialogue.md) whose portrayal is **On screen**, or **Unknown**: a line no one has looked at is not treated as silence.
-- **Voiceover** may continue over the replacement and isn't red.
-- **Unchecked cues.** An on-screen or unknown cue in either clip that isn't checked against the recording stops the replacement until you check it: *check cue 'c3' (Mara: 'Over here') against the recording before replacing footage near it*.
-- **A changed recording.** When the file on a cue's audio lane changed, the replacement waits until you check that cue against the new file, which binds it to that file, or remove the cue.
-- **Marked footage.** Open **Protect footage**, choose the clip, the seconds of its own footage (**From**, **To**) and what happens there, a glance or a reaction, then **Protect**. The mark belongs to the take the clip plays now; after you switch takes it reads *marked on an earlier take of box 2* and stops the replacement until you mark it again or **Remove** it.
-
-When protection rules out the region, the state line names it, for example *Mara speaks on screen from 4.21 s to 5.50 s, inside the region (3.88 s to 5.08 s): shorten or move the region, or mark that part of the line as off-screen voiceover.* Shorten the region, move the split, or keep the cut. Nothing widens the region or adds time by itself.
-
-### Review, render and select
-
-1. **Play region in the full video** plays the region with a second either side, with its recordings. It needs a full video, so render every clip first.
-2. **Confirm region** confirms these exact frames. It is on once both clips are rendered and the region has no problem.
-3. **Render candidate** renders the confirmed region with the bridge's seed and prompt. The candidate is saved beside the clips and plays only once you select it.
-4. Each candidate has a row, for example *Candidate 1 · seed 1234 · 29 frames*: **In context** plays it between up to 2 s of the surviving footage on each side, with the recording; **Original** plays the same moment as the original cut; **Candidate** plays only the new frames.
-5. **Select** plays the candidate in the full video in place of the original footage. Only a current candidate of a confirmed region can be selected. **Use original cut** goes back to the original footage and keeps the candidates.
-
-Render more candidates with new seeds or a new prompt and compare them before selecting. A selected candidate keeps playing while another renders.
-
-### What a replacement run reads
-
-The run carries frames of the clip before that end where the region starts, not that clip's original last frames, and freezes frames of the clip after that start where the region ends, so both ends guide toward the footage that stays next to the new frames. H3 generates only the region's frames; the carried and frozen frames are context and don't play. When the surviving frames don't start on H3's 17-frame latent grid, the run decodes and re-encodes them first. As with an insertion bridge, the run gets the shared prompt and the bridge prompt and no pictures, references, guides, timed text or memory.
-
-### When a replacement plays the original cut
-
-The original footage plays until a selected candidate is current. The state line says why:
-
-| Line | Means |
-| --- | --- |
-| Render box 3 first. The full video plays the original cut. | A clip beside the region isn't rendered. |
-| Confirm the region before rendering a candidate. The full video plays the original cut. | Watch the region, then confirm it. |
-| Confirm the region again: its footage, cues or settings changed since you confirmed it. The full video plays the original cut. | The region, a take beside it, a cue or mark near it, a locked recording or the node's settings changed. |
-| Region confirmed: render a candidate. The full video plays the original cut. | No candidate yet for this prompt and seed. |
-| Review the candidates, then select one or keep the original cut. | Candidates exist; none is selected. |
-| The selected candidate plays in the full video in place of the original cut. | |
-| The selected candidate plays in the full video; its prompt or seed changed since, so render a new candidate to compare. | The selection is still current; the prompt or seed now differs from it. |
-| The selected candidate is stale, so the full video plays the original cut. | Its region, a take beside it or the settings changed since it rendered. Select a current candidate. |
-
-A pending or failed render, a stale selection and a missing file all leave the original footage and audio in place. A replacement never falls back to inserting time.
-
-**Remove bridge** removes the replacement and the original cut plays, with no change in timing. **Undo** restores it with its selection, which plays again only while it is still current. Candidates live in the sequence folder as `replace@<id>-<candidate>.mp4`, with `_preview.mp4` (in context) and `_original.mp4` beside each. Projects attached to the [Timeline API](../automation/api.md) list replacements for the Studio; the API never renders or selects them, and **Render candidate** is off there.
-
-!!! note "Older installs"
-    An older H3 Continuity install ignores insertion bridges in the Timeline and the sequence folder, and its Studio drops them when it saves. An install from before replacements stops on a Timeline that has one, with *bridge 1 frames must be 12, 29 or 46*, rather than playing it as added time.
-
-With [Lock audio to boxes](../sound/audio.md#lock-audio-to-boxes), as without it, an inserted bridge is silent in that lane and plays its own audio, and the following boxes keep their assigned source windows. The separate sequence-clock lock still restricts insertion bridges. Box locking stays off when enabling it would change how a selected soundtrack plays around a bridge, and identifies the bridge to resolve; no bridge is automatically removed or converted.
+With [Lock audio to boxes](../sound/audio.md#lock-audio-to-boxes), a time-inserting bridge (**Latent Insert** or **FLF2VA Insert**) contributes silence from that lane and plays its own audio (unless the lane [plays through bridges](../sound/audio.md#plays-through-bridges)), while following boxes keep their assigned source windows; **In-Place Replace (0s)** adds zero time so every box-locked and sequence-locked recording stays on its exact original clock.

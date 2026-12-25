@@ -1,7 +1,7 @@
 // What Canvas shows for a sound placed in time: a way to hear the recording, what it is, and the piece of it each
 // clip hears. Where it lies in time, its trim and its description are set on Classic's timeline; nothing here
 // changes the film.
-import { button, el } from './h3c_canvas_view.mjs?v=afafd3e863bd';
+import { button, el } from './h3c_canvas_view.mjs?v=0d742a784265';
 
 export class SoundPart {
   // on: onClip(index): show clip `index`.

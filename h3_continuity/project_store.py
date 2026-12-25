@@ -17,7 +17,7 @@ from pathlib import Path
 
 import folder_paths
 
-from . import nodes, store, studio_db, takes, timing
+from . import nodes, prompt_spec, store, studio_db, takes, timing
 
 LOCK = threading.RLock()
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -301,14 +301,21 @@ def _upsert_meta_and_fts_in_tx(
     default_origin: str = "studio",
     force_archived: bool | None = None,
     default_custom_title: str = "",
+    folder: str | None = None,
 ) -> dict:
+    norm_folder = studio_db._validate_mandatory_folder(folder) if folder is not None else None
     boxes = timeline.get("boxes") if isinstance(timeline, dict) and isinstance(timeline.get("boxes"), list) else []
     content_hash = studio_db.compute_content_hash(title, sequence, boxes)
     existing_meta = db.execute(
         "SELECT * FROM library_meta WHERE project_key = ?", (project_id,)
     ).fetchone()
     if existing_meta is not None:
-        folder = existing_meta["folder"]
+        existing_folder = (existing_meta["folder"] or "").strip()
+        resolved_folder = (
+            norm_folder
+            if norm_folder is not None
+            else (existing_folder or studio_db.DEFAULT_FOLDER)
+        )
         pinned = int(existing_meta["pinned"])
         archived = int(bool(force_archived)) if force_archived is not None else int(existing_meta["archived"])
         trashed_at = existing_meta["trashed_at"]
@@ -316,7 +323,7 @@ def _upsert_meta_and_fts_in_tx(
         origin = existing_meta["origin"] or default_origin
         final_created = float(existing_meta["created"])
     else:
-        folder = ""
+        resolved_folder = norm_folder if norm_folder is not None else studio_db.DEFAULT_FOLDER
         pinned = 0
         archived = int(bool(force_archived)) if force_archived is not None else 0
         trashed_at = None
@@ -324,6 +331,10 @@ def _upsert_meta_and_fts_in_tx(
         origin = default_origin
         final_created = float(created if created is not None else updated)
 
+    db.execute(
+        "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+        (resolved_folder, float(updated)),
+    )
     db.execute(
         """
         INSERT INTO library_meta
@@ -343,7 +354,7 @@ def _upsert_meta_and_fts_in_tx(
         """,
         (
             project_id,
-            folder,
+            resolved_folder,
             pinned,
             archived,
             trashed_at,
@@ -363,11 +374,11 @@ def _upsert_meta_and_fts_in_tx(
         INSERT INTO projects_fts (project_key, title, sequence, folder, body)
         VALUES (?, ?, ?, ?, ?)
         """,
-        (project_id, fts_title or "", sequence or "", folder or "", fts_body or ""),
+        (project_id, fts_title or "", sequence or "", resolved_folder, fts_body or ""),
     )
     return {
         "project_key": project_id,
-        "folder": folder,
+        "folder": resolved_folder,
         "pinned": bool(pinned),
         "archived": bool(archived),
         "trashed_at": float(trashed_at) if trashed_at is not None else None,
@@ -429,11 +440,13 @@ def sync_all_fts() -> None:
         rows = db.execute(
             """
             SELECT p.id, p.title, p.sequence, p.timeline_json, p.story_settings_json,
-                   COALESCE(m.folder, '') AS folder, COALESCE(m.custom_title, '') AS custom_title
+                   COALESCE(NULLIF(TRIM(m.folder), ''), ?) AS folder,
+                   COALESCE(m.custom_title, '') AS custom_title
             FROM projects p
             LEFT JOIN library_meta m ON m.project_key = p.id
             WHERE p.revision > 0
-            """
+            """,
+            (studio_db.DEFAULT_FOLDER,),
         ).fetchall()
         for row in rows:
             try:
@@ -607,6 +620,7 @@ def save_current(
     story_settings=None,
     expected_revision=None,
     client_id: str = "",
+    folder: str | None = None,
     _notify: bool = True,
 ) -> dict:
     """Atomically upsert a project in studio.sqlite3; returns {id, revision, updated, disk_sig, conflict?}."""
@@ -614,10 +628,13 @@ def save_current(
     seq = _validate_sequence(sequence)
     provided_title = _normalize_title(title) if title is not None else None
     provided_tl = _normalize_timeline(timeline) if timeline is not None else None
+    if isinstance(provided_tl, dict):
+        prompt_spec.sync_timeline_prompts(provided_tl)
     if story_settings is not None and not isinstance(story_settings, dict):
         raise ValueError("story_settings must be a JSON object.")
     if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
         raise ValueError("expected_revision must be a non-negative integer.")
+    norm_folder = studio_db._validate_mandatory_folder(folder) if folder is not None else None
     clean_client_id = str(client_id or "")
 
     with LOCK:
@@ -628,8 +645,18 @@ def save_current(
             existing_sig = existing["disk_sig"] if existing is not None else ""
 
             if expected_revision is not None and current_rev != expected_revision:
+                existing_folder_matches = True
+                if existing is not None and norm_folder is not None:
+                    meta_row = db.execute(
+                        "SELECT folder FROM library_meta WHERE project_key = ?", (pid,)
+                    ).fetchone()
+                    existing_folder = (
+                        (meta_row["folder"] or "").strip() if meta_row is not None else ""
+                    ) or studio_db.DEFAULT_FOLDER
+                    existing_folder_matches = existing_folder == norm_folder
                 if (
                     existing is not None
+                    and existing_folder_matches
                     and seq == existing["sequence"]
                     and (provided_title is None or provided_title == existing["title"])
                     and (provided_tl is None or _canonical_json(provided_tl) == _canonical_json(existing["timeline"]))
@@ -688,6 +715,7 @@ def save_current(
                 if story_settings is not None
                 else copy.deepcopy((existing or {}).get("story_settings") or {})
             )
+            checkpoint_name = str(settings.get("legacy_checkpoint_name") or "")
             revision = current_rev + 1
             updated = time.time()
             created = float(row["created"]) if (row is not None and row["created"]) else updated
@@ -701,9 +729,9 @@ def save_current(
             db.execute(
                 """
                 INSERT INTO projects
-                    (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                    (id, title, sequence, revision, disk_sig, box_count, duration_s, checkpoint_name,
                      timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     sequence = excluded.sequence,
@@ -711,6 +739,7 @@ def save_current(
                     disk_sig = excluded.disk_sig,
                     box_count = excluded.box_count,
                     duration_s = excluded.duration_s,
+                    checkpoint_name = excluded.checkpoint_name,
                     timeline_json = excluded.timeline_json,
                     story_settings_json = excluded.story_settings_json,
                     workflow_snapshot_json = excluded.workflow_snapshot_json,
@@ -724,6 +753,7 @@ def save_current(
                     disk_sig,
                     box_count,
                     duration_s,
+                    checkpoint_name,
                     tl_json,
                     ss_json,
                     workflow_snapshot_json,
@@ -748,6 +778,7 @@ def save_current(
                 updated=updated,
                 created=created,
                 clear_custom_title=clear_custom_title,
+                folder=norm_folder,
             )
 
     if _notify:
@@ -1552,6 +1583,20 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
                 db.execute("DELETE FROM projects WHERE id = ?", (pid,))
                 db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
                 db.execute("DELETE FROM projects_fts WHERE project_key = ?", (pid,))
+                other_shared = (
+                    db.execute(
+                        "SELECT 1 FROM projects WHERE sequence = ? AND revision > 0 LIMIT 1",
+                        (seq,),
+                    ).fetchone()
+                    is not None
+                    if seq
+                    else False
+                )
+
+            if seq and not other_shared:
+                from . import studio_batches
+
+                studio_batches.cancel_paused_for_sequence(seq)
 
             media_deleted = False
             if delete_media and media_target and os.path.isdir(media_target):
@@ -1609,6 +1654,9 @@ def duplicate_project(project_id, new_title=None) -> dict:
             elif "story" in copied_tl and title:
                 copied_tl["story"] = {"title": title}
 
+            source_meta = studio_db.meta_get(pid) or {}
+            source_folder = (source_meta.get("folder") or "").strip() or studio_db.DEFAULT_FOLDER
+
             try:
                 save_current(
                     new_id,
@@ -1616,6 +1664,7 @@ def duplicate_project(project_id, new_title=None) -> dict:
                     sequence=new_seq,
                     timeline=copied_tl,
                     story_settings=copy.deepcopy(source.get("story_settings") or {}),
+                    folder=source_folder,
                     _notify=False,
                 )
             except Exception:
@@ -1660,7 +1709,7 @@ def export_json(project_id) -> dict:
         }
 
 
-def import_json(payload) -> dict:
+def import_json(payload, *, folder: str | None = None) -> dict:
     """Import lightweight JSON archive into a new independent project_id."""
     if isinstance(payload, str):
         payload = json.loads(payload)
@@ -1668,8 +1717,16 @@ def import_json(payload) -> dict:
         raise ValueError("Project import payload must be a JSON object.")
     if "timeline" not in payload and payload.get("format") != "h3c-project-json":
         raise ValueError("Project import payload is missing 'timeline'.")
+    if folder is not None and not isinstance(folder, str):
+        raise ValueError("Folder name must be text.")
 
     meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    resolved_folder = studio_db.DEFAULT_FOLDER
+    for candidate in (folder, payload.get("folder"), meta.get("folder")):
+        if isinstance(candidate, str) and candidate.strip():
+            resolved_folder = studio_db._normalize_folder_name(candidate, allow_empty=False)
+            break
+
     title = _normalize_title(meta.get("title") or payload.get("title"), default="Imported project")
     raw_seq = meta.get("sequence") or payload.get("sequence") or "timeline"
     tl = _normalize_timeline(payload.get("timeline") or {})
@@ -1697,7 +1754,14 @@ def import_json(payload) -> dict:
         else:
             seq = validated_seq
         new_id = uuid.uuid4().hex[:16]
-        save_current(new_id, title=title, sequence=seq, timeline=tl, story_settings=story_settings)
+        save_current(
+            new_id,
+            title=title,
+            sequence=seq,
+            timeline=tl,
+            story_settings=story_settings,
+            folder=resolved_folder,
+        )
         studio_db.meta_upsert(new_id, origin="import")
         return load_current(new_id)
 
@@ -1919,14 +1983,19 @@ def _insert_migrated_project_in_tx(
     tl_json = _encode_json(timeline)
     ss_json = _encode_json(story_settings)
     box_count, duration_s = _project_metrics(timeline)
+    checkpoint_name = (
+        str(story_settings.get("legacy_checkpoint_name") or "")
+        if isinstance(story_settings, dict)
+        else ""
+    )
     disk_sig = _compute_disk_sig(pid, title, sequence, revision, tl_json, ss_json)
     snap_json = _encode_json(workflow_snapshot) if isinstance(workflow_snapshot, dict) else None
     cur = db.execute(
         """
         INSERT OR IGNORE INTO projects
-            (id, title, sequence, revision, disk_sig, box_count, duration_s,
+            (id, title, sequence, revision, disk_sig, box_count, duration_s, checkpoint_name,
              timeline_json, story_settings_json, workflow_snapshot_json, created, updated)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             pid,
@@ -1936,6 +2005,7 @@ def _insert_migrated_project_in_tx(
             disk_sig,
             box_count,
             duration_s,
+            checkpoint_name,
             tl_json,
             ss_json,
             snap_json,

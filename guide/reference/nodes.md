@@ -79,7 +79,7 @@ Picks the model the sampler uses for this run (`H3C_ContinuationModel`): `contin
 
 Optional sampling protection (`H3C_ContinuityProtection`) against progressive darkening, warm/green color burn, contrast/saturation creep, shadow crush, and edge halos across continuing chains, same-scene visual-memory cuts, and visual chunk patches (`Veda Sparse Attention` and native dense attention). Feed the chosen sampling `model`, Timeline `latent` and Timeline `segment`; outputs, in order, are `model` (0), `latent` (1), `segment` (2), and explanatory `info` (3). Send the model to the guider, latent to the sampler and **returned segment to Save Segment**. `enabled` defaults on; disabling it returns the original inputs. Existing workflows keep their current behavior until this node is added.
 
-Protection resolves each clip back to its clean scene root—and anchors visual chunk patches (`ai_chunk` and `keyframe_chunk`) directly to the host clip's base segment—stabilizing generated `x0` latents plus carried `video` / `video_audio` references (leaving keyframes and still `@image*` plates unchanged) separately on H3's 1-frame and 4-frame latent phases using mean alignment, upper-clamped channel std, and 3x3 high-frequency overshoot damping. `strength` (default `0.70`, `0` disables latent stabilization) scales the correction tapering cleanly over the final quarter of sampling; `mode` (`"full"` default, or `"contrast_only"` for dark-into-bright camera pans) controls whether channel means are also pulled to the anchor. Both normal and denoised outputs restore original carried video and held audio/ending regions bit-identically (`carryErr = 0.0`). Turn off old **Context noise**; Context Windows are unsupported. Protected continuations, visual chunk patches, and `cut_memory` clips bypass disk cache; **Arm D audio-only patches** (`audio_patch`), **GPU Flatten** passes, fresh `new_scene` + `memory='off'` clips, appearance changes, bridges, replacements, and layers pass through cleanly. See [wiring, verified results, and limits](../continuity/long-chains.md#h3-continuity-protection).
+Protection resolves each clip back to its clean scene root—matching continuing clips via a zero-VAE 8×8 RGB framing window and anchoring visual chunk patches (`ai_chunk` and `keyframe_chunk`) directly to the host clip's base segment—stabilizing generated `x0` latents plus carried `video` / `video_audio` references (leaving keyframes and still `@image*` plates unchanged) separately on H3's 1-frame and 4-frame latent phases using upper-clamped channel std and gradient-masked (`flat_mask`) dual-scale 3×3 + 5×5 soft-knee high-frequency damping. `strength` (default `0.70`, `0` disables latent stabilization) scales the correction tapering cleanly over the final quarter of sampling; `mode` selects `"full"` (default: 24-channel mean + std + dual-scale HF), `"photometric"` (3D linear RGB `p95`/`y_p15` subspace only, auto-gating on scene shifts and leaving 21 orthogonal geometry/motion channels untouched), or `"contrast_only"` (free exposure for dark-into-bright pans). `feature_guard` (default `0.55`, `0` disables) adds Veda-compatible mid-late DiT `double_block` spatial HF damping strictly on carried prefix hidden tokens (`~0%` latency overhead); opt-in `tail_noise_aug` (default `0.0`, `0.0–0.30`) injects tapered in-loop Flow-Matching prefix noise with an honest timestep mask when long chains need extra motion vitality. Both normal and denoised outputs restore original carried video and held audio/ending regions bit-identically (`carryErr = 0.0`). Turn off old **Context noise**; Context Windows are unsupported. Protected continuations, visual chunk patches, and `cut_memory` clips bypass disk cache; **Arm D audio-only patches** (`audio_patch`), **GPU Flatten** passes, fresh `new_scene` + `memory='off'` clips, appearance changes, bridges, replacements, and layers pass through cleanly (ignoring `strength`, `mode`, `attention_balance`, `attention_blocks`, `feature_guard`, and `tail_noise_aug` for disk-cache keys). See [wiring, verified results, and limits](../continuity/long-chains.md#h3-continuity-protection).
 
 Optional `attention_balance` (default 1 = unchanged) and `attention_blocks` (default `31-33, 36-44, 47`) remain available only as an experimental native-attention path (incompatible with Veda sparse attention). See [attention balance](../continuity/long-chains.md#attention-balance).
 
@@ -89,7 +89,42 @@ Experimental (`H3C_SigmasTail`). Raises the last few noise levels before zero (`
 
 ## H3 Context Windows, H3 Join Chain
 
-For [long clips](../build/long-clips.md). **H3 Context Windows** (`H3C_ContextWindows`) wraps ComfyUI's MiniMax H3 Context Windows (model → model); **H3 Join Chain** (`H3C_JoinChain`) joins saved continuing segments into one latent for refinement.
+For [long clips](../build/long-clips.md). **H3 Context Windows** (`H3C_ContextWindows`) wraps ComfyUI's MiniMax H3 Context Windows (model → model); **H3 Join Chain** (`H3C_JoinChain`) joins saved continuing segments into one latent for refinement (applying an adaptive 4-tick raised-cosine audio crossfade automatically whenever overlaps diverge, and bit-exact slicing otherwise).
+
+## H3 Context AV Decode
+
+Opt-in context-warmed single-clip audio+video decoder (`H3C_ContextAVDecode`). Decodes MiniMax H3 audio with chunked overlap-discard BigVGAN Halo (`core_ticks = 256`, `halo_ticks = 40` = 1.0 s lookback from the previous saved clip when `segment` is connected) and native **`raw`** BigVGAN gain by default so clips avoid `VAEDecodeAudio`'s per-clip `std * 5.0` loudness shifts and match **H3 Export Continuous Latent**.
+
+| Input | Type | Notes |
+| --- | --- | --- |
+| `samples` | LATENT | Sampler output MiniMax H3 nested AV latent. |
+| `vae` | VAE | MiniMax H3 Video VAE (`ViT3DDecoder` or `Sol-H3-VAE`). |
+| `audio_vae` | VAE, optional | MiniMax H3 Audio VAE (BigVGAN). Unconnected returns `audio = None`. |
+| `segment` | H3C_SEGMENT, optional | From H3 Timeline or H3 Continue; supplies `context_frames` and previous audio/video halo. |
+| `audio_normalize` | combo, optional | `raw` (default, native BigVGAN gain) or `std5` (per-clip `max(1, std * 5)`). |
+| `halo_ticks` | int, advanced | `0`–`128` step `8`, default `40` (1.0 s; `>= 32` covers BigVGAN's ~30.5-tick half-RF). |
+| `core_ticks` | int, advanced | `32`–`1024` step `32`, default `256` (6.4 s core per BigVGAN chunk). |
+| `video_output` | combo, advanced | `full_clip` (default; drop-in for `H3 Save Segment`, `guide_frames`, `save_memory_frames`, RIFE/upscalers) or `new_frames_only` (1-chunk-warmed lightweight preview skipping dead carried `ViT3DDecoder` chunks). |
+
+Outputs: `images` (`IMAGE`), `audio` (`AUDIO`), `info` (`STRING`).
+
+## H3 Export Continuous Latent
+
+Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLatent`, output node). Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches latents per scene, streams Video VAE chunks directly into PyAV in O(1) RAM (standard `ViT3DDecoder`, `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback, or generic `VAE.decode`), decodes scene audio via chunked BigVGAN Halo with bandlimited sinc A/V clock rate-matching, and joins scene cuts with 0-frame video cuts and zero-latency audio de-click. Writes `<name><output_suffix>.mp4` without modifying `manifest.json` or saved takes.
+
+| Input | Type | Notes |
+| --- | --- | --- |
+| `name` | string | Sequence folder under `output/h3_sequences` (default `"timeline"`). |
+| `vae` | VAE | MiniMax H3 Video VAE. |
+| `audio_vae` | VAE, optional | MiniMax H3 Audio VAE. Unconnected reuses saved segment waveforms (skipping `film_std5` to avoid double normalization). |
+| `crf`, `codec` | int, combo | Quality (`0`–`51`, default `16`) and codec (`H.264` or `HEVC`). |
+| `audio_normalize` | combo | `raw` (default, matches `H3C_ContextAVDecode`) or `film_std5` (single film-wide `max(1, std * 5)`). |
+| `first_segment`, `last_segment` | int, optional | Inclusive segment range (`last_segment = 0` exports through the last saved segment). |
+| `output_suffix` | string, optional | Sanitized filename suffix inside the sequence folder (default `"_continuous"`). |
+| `audio_core_ticks`, `audio_halo_ticks` | int, advanced | BigVGAN Halo chunking (`256` core / `40` halo default). |
+| `loop_trim` | bool, advanced | Trim 1 wrap frame on the final scene and apply cyclic loop audio crossfade. |
+
+Outputs: `video_path` (`STRING`), `info` (`STRING`). See [Long continuing chains](../continuity/long-chains.md#continuous-latent-export-halo-av-decode).
 
 ## H3 Scene Map
 

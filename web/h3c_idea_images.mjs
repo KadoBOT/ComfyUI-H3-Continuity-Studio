@@ -1,5 +1,6 @@
 // Idea images belong to Story, independently of Timeline render references.
-import {decorateIcon} from './h3c_icons.mjs?v=edbca2e6dbfe';
+import {decorateIcon} from './h3c_icons.mjs?v=fcff206d77b5';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=2e48aec35ad1';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -14,13 +15,26 @@ function images(raw) {
 }
 
 export function ideaImagesRow(input, set) {
-  if (!document.getElementById('h3ci-style')) {
+  if (!document.getElementById?.('h3ci-style')) {
     const style = el('style'); style.id = 'h3ci-style';
     style.textContent = `.h3ci-root{display:flex;flex-direction:column;gap:8px;min-width:0}
-      .h3ci-grid{display:flex;flex-wrap:wrap;gap:8px}.h3ci-card{width:140px;max-width:100%;min-width:0}
-      .h3ci-card img{width:100%;height:90px;object-fit:contain;background:#15171b;border-radius:4px}
-      .h3ci-name{font-size:11px;overflow-wrap:anywhere}.h3ci-actions{display:flex;gap:4px;flex-wrap:wrap}
-      .h3ci-root button{cursor:pointer}.h3ci-root>.h3cx-idea-add{align-self:flex-start}.h3ci-note{font-size:11px;color:#aab1bd;overflow-wrap:anywhere}`;
+      .h3ci-grid{display:flex;flex-wrap:wrap;gap:8px}
+      .h3ci-card{position:relative;width:96px;max-width:100%;min-width:0;border:1px solid #343a46;border-radius:6px;background:#1a1c22;overflow:hidden;transition:border-color 120ms ease}
+      .h3ci-card:hover,.h3ci-card:focus-within{border-color:#5b84c9}
+      .h3ci-preview,.h3cx-studio .h3ci-preview{position:relative;display:block;width:100%;height:88px;min-height:88px;padding:0!important;margin:0;border:0;background:#15171c;cursor:zoom-in;overflow:hidden}
+      .h3ci-preview:focus-visible{outline:2px solid #8fbcff;outline-offset:-2px}
+      .h3ci-preview img{display:block;width:100%;height:100%;object-fit:cover}
+      .h3ci-actions{position:absolute;top:4px;right:4px;z-index:2;display:inline-flex;gap:3px;opacity:0;pointer-events:none;transition:opacity 120ms ease}
+      .h3ci-card:hover .h3ci-actions,.h3ci-card:focus-within .h3ci-actions{opacity:1;pointer-events:auto}
+      .h3ci-corner-btn,.h3cx-studio .h3ci-actions .h3ci-corner-btn.h3ci-button:not([role=tab]):has(>.h3ci-sr){width:20px;height:20px;min-width:20px;min-height:20px;padding:0!important;margin:0;
+        display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid rgba(255,255,255,.22);
+        background:rgba(13,15,20,.86);color:#dfe3ea;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease}
+      .h3ci-corner-btn svg,.h3cx-studio .h3ci-actions .h3ci-corner-btn.h3ci-button svg{width:11px;height:11px;flex:0 0 11px}
+      .h3ci-corner-btn:hover:not(:disabled),.h3cx-studio .h3ci-actions .h3ci-corner-btn.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){background:#3d6bb8;border-color:#6b97e0;color:#fff}
+      .h3ci-corner-btn.is-danger:hover:not(:disabled),.h3cx-studio .h3ci-actions .h3ci-corner-btn.is-danger.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){background:#b93c3c;border-color:#e06c6c;color:#fff}
+      .h3ci-name{padding:4px 6px;font-size:10px;color:#cdd4e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-top:1px solid #262b36}
+      .h3ci-root button{cursor:pointer}.h3ci-root>.h3cx-idea-add{align-self:flex-start}.h3ci-note{font-size:11px;color:#aab1bd;overflow-wrap:anywhere}
+      @media(pointer:coarse){.h3ci-actions{opacity:1;pointer-events:auto}}`;
     document.head.append(style);
   }
   const root = el('div', 'h3ci-root'), grid = el('div', 'h3ci-grid');
@@ -39,14 +53,49 @@ export function ideaImagesRow(input, set) {
     grid.replaceChildren();
     read().forEach((item, index) => {
       const card = el('div', 'h3ci-card');
-      const preview = Object.assign(el('img'), {src: input.viewUrl(item.file), alt: `Idea image ${index + 1}`});
-      const name = el('div', 'h3ci-name', `${index + 1}. ${item.file.filename}`);
+      const url = input.viewUrl(item.file);
+      const label = item.file?.filename ? `${index + 1}. ${item.file.filename}` : `Idea image ${index + 1}`;
+      const previewBtn = el('button', 'h3ci-preview');
+      previewBtn.type = 'button';
+      previewBtn.title = `${label} · Click to preview`;
+      previewBtn.setAttribute('aria-label', `Preview ${label}`);
+      previewBtn.setAttribute('aria-haspopup', 'dialog');
+      const preview = Object.assign(el('img'), {src: url, alt: `Idea image ${index + 1}`, draggable: false});
+      previewBtn.append(preview);
+      previewBtn.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        openImageLightbox({src: url, title: label, opener: previewBtn, mount: root});
+      });
+
+      const name = el('div', 'h3ci-name', label);
+      name.title = label;
+
       const actions = el('div', 'h3ci-actions');
-      const replace = el('button', 'h3ct-button', 'Replace'), remove = el('button', 'h3ct-button', 'Remove');
-      replace.type = remove.type = 'button'; replace.disabled = remove.disabled = !!blocked;
-      replace.addEventListener('click', () => pick(index));
-      remove.addEventListener('click', () => save(read().filter((_, position) => position !== index)));
-      actions.append(replace, remove); card.append(preview, name, actions); grid.append(card);
+      const replace = el('button', 'h3ci-corner-btn');
+      replace.type = 'button';
+      decorateIcon(replace, 'upload', 'Replace');
+      replace.title = `Replace ${label}`;
+      replace.disabled = !!blocked;
+      replace.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        pick(index);
+      });
+
+      const remove = el('button', 'h3ci-corner-btn is-danger');
+      remove.type = 'button';
+      decorateIcon(remove, 'close', 'Remove');
+      remove.title = `Remove ${label}`;
+      remove.disabled = !!blocked;
+      remove.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        save(read().filter((_, position) => position !== index));
+      });
+
+      actions.append(replace, remove);
+      card.append(previewBtn, actions, name);
+      grid.append(card);
     });
     add.disabled = !!blocked;
   };

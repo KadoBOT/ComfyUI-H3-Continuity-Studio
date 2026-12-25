@@ -1,11 +1,11 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=3d1144e79fc7';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=3bf3abf1af4e';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=097905203ae5';
-import {icon,iconButton} from './h3c_icons.mjs?v=edbca2e6dbfe';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=35b0fd790585';
+import {icon,iconButton} from './h3c_icons.mjs?v=fcff206d77b5';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5b2174196aef';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5d9635833e2c';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -96,8 +96,11 @@ const CSS=`
 .h3ct-lane .h3ci-button.h3ct-lane-action{min-width:22px;min-height:22px;padding:3px!important;color:#8b93a1;background:transparent;border-color:transparent}
 .h3ct-lane .h3ci-button.h3ct-lane-action:hover:not(:disabled){color:#e8ecf2;background:#ffffff14;filter:none}.h3ct-lane-action svg{width:14px;height:14px}
 .h3ct-lane-action.h3ct-lane-delete{opacity:0}.h3ct-track-head:hover .h3ct-lane-delete,.h3ct-lane-header:hover .h3ct-lane-delete,.h3ct-lane-delete:focus-visible{opacity:1}
-.h3ct-track-row.selected>.h3ct-track-head{background:#30405a}.h3ct-track-clip{position:absolute;top:4px;bottom:4px;background:#34584f;border:1px solid #63857c;border-radius:3px;overflow:hidden;color:#edf5f0;cursor:grab;touch-action:none;padding:3px 6px;text-align:left;font:12px/1.3 system-ui}
-.h3ct-track-row:nth-child(even) .h3ct-track-clip{background:#5c5130;border-color:#9a8951}.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}
+.h3ct-track-row.selected>.h3ct-track-head{background:#30405a}.h3ct-track-clip{position:absolute;top:4px;bottom:4px;background:#263c36;border:1px solid #4c6f66;border-radius:4px;overflow:hidden;color:#eef3f8;cursor:grab;touch-action:none;padding:3px 6px;text-align:left;font:12px/1.3 system-ui;transition:border-color .12s ease,background-color .12s ease}
+.h3ct-track-clip:hover{border-color:#749e93;background:#2c463f}
+.h3ct-track-row:nth-child(even) .h3ct-track-clip{background:#473e25;border-color:#847445}
+.h3ct-track-row:nth-child(even) .h3ct-track-clip:hover{border-color:#ad995e;background:#53482b}
+.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px;border-color:#729cdd}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}
 .h3ct-track-clip.trimmed-left{border-left:2px dotted #9dbef1}.h3ct-track-clip.trimmed-right{border-right:2px dotted #9dbef1}
 .h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.missing{background:#3a2b1c;border-color:#d9a04a;border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
 .h3ct-track-body.h3ct-drop-over{outline:2px dashed #729cdd;outline-offset:-2px;background:rgba(114,156,221,.12)}
@@ -108,9 +111,26 @@ const CSS=`
 .h3ct-track-body .h3ct-video-drop-slot:focus-visible{outline:2px solid #8fbcff;outline-offset:1px}
 .h3ct-track-body .h3ct-video-drop-slot:disabled{opacity:.45;cursor:default}
 .h3ct-track-clip.problem{border-color:#e0605a;box-shadow:inset 0 0 0 1px #e0605a}.h3ct-track-clip.warning:not(.problem){border-color:#d9a04a}
-.h3ct-track-clip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.45;pointer-events:none}.h3ct-track-clip span{position:relative}.h3ct-track-clip .h3ct-stripes{position:absolute;left:0;right:0;bottom:0;z-index:1;pointer-events:none}.h3ct-track-clip .h3ct-stripe .on{position:absolute;top:0;bottom:0}
-.h3ct-track-clip .h3ct-handle{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:ew-resize;background:#ffffff18;z-index:2}
-.h3ct-track-clip .h3ct-handle.left{left:0;right:auto}.h3ct-track-clip .h3ct-handle.right{right:0;left:auto}.h3ct-track-add{display:flex;align-items:center;gap:6px;position:sticky;left:0;padding:6px 8px;width:max-content;color:#c3cad4;font-size:12px}
+.h3ct-track-clip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.62;pointer-events:none;z-index:0;transition:opacity .12s ease}
+.h3ct-track-clip:hover img,.h3ct-track-clip.selected img{opacity:.76}
+.h3ct-track-clip.has-thumb::before{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:linear-gradient(90deg,rgba(15,17,22,.88) 0%,rgba(15,17,22,.58) 48%,rgba(15,17,22,.16) 100%)}
+.h3ct-track-clip span{position:relative}
+.h3ct-track-clip .h3ct-boxlabel{position:relative;z-index:2;display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:1px 8px 0 0;overflow:hidden;white-space:nowrap;pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+.h3ct-track-clip .h3ct-clip-title{font-weight:600;font-size:11px;color:#f1f5fb;letter-spacing:.01em;flex:0 0 auto}
+.h3ct-track-clip .h3ct-clip-meta{display:inline-flex;align-items:center;padding:0 5px;border-radius:999px;background:rgba(15,17,22,.66);border:1px solid rgba(255,255,255,.15);color:#d3dce9;font-size:10px;font-weight:500;line-height:15px;font-variant-numeric:tabular-nums;flex:0 0 auto;text-shadow:none}
+.h3ct-track-clip .h3ct-clip-meta.is-done{border-color:rgba(124,212,167,.36);color:#bcecd3}
+.h3ct-track-clip .h3ct-clip-meta.is-next{border-color:rgba(196,154,58,.48);color:#f3d796}
+.h3ct-track-clip .h3ct-clip-meta.is-warn{border-color:rgba(217,160,74,.58);background:rgba(58,43,28,.8);color:#f6d499}
+.h3ct-track-clip .h3ct-stack-badge{flex:0 0 auto}
+.h3ct-track-clip .h3ct-stripes{position:absolute;left:0;right:0;bottom:0;z-index:2;pointer-events:none}.h3ct-track-clip .h3ct-stripe .on{position:absolute;top:0;bottom:0}
+.h3ct-track-clip .h3ct-handle{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:ew-resize;background:transparent;z-index:3;transition:background-color .12s ease,border-color .12s ease}
+.h3ct-track-clip .h3ct-handle::after{content:"";position:absolute;top:50%;left:50%;width:2px;height:14px;transform:translate(-50%,-50%);border-radius:2px;background:rgba(223,227,234,.6);opacity:0;pointer-events:none;transition:opacity .12s ease,background-color .12s ease,box-shadow .12s ease}
+.h3ct-track-clip:hover .h3ct-handle::after,.h3ct-track-clip:focus-within .h3ct-handle::after,.h3ct-track-clip.selected .h3ct-handle::after{opacity:.75}
+.h3ct-track-clip .h3ct-handle:hover{background:rgba(61,107,184,.28)}
+.h3ct-track-clip .h3ct-handle:hover::after{opacity:1;background:#9dbef1;box-shadow:0 0 6px rgba(157,190,241,.75)}
+.h3ct-track-clip .h3ct-handle.left{left:0;right:auto;border-left:2px solid transparent}.h3ct-track-clip .h3ct-handle.right{right:0;left:auto;border-right:2px solid transparent}
+.h3ct-track-clip .h3ct-handle.left:hover{border-left-color:#9dbef1}.h3ct-track-clip .h3ct-handle.right:hover{border-right-color:#9dbef1}
+.h3ct-track-add{display:flex;align-items:center;gap:6px;position:sticky;left:0;padding:6px 8px;width:max-content;color:#c3cad4;font-size:12px}
 .h3ct-track-footer{flex:0 0 auto;background:#1d2027;border-top:1px solid #3c4350}.h3ct-track-message{margin:0;padding:0 8px;max-width:80ch;color:#edbd83;font-size:12px}.h3ct-track-message:empty{display:none}.h3ct-snap-guide{position:absolute;top:0;bottom:0;width:1px;background:#c8dfff;pointer-events:none;z-index:5}
 .h3ct-track-editor .h3ct-empty{position:absolute;inset:4px 6px;padding:0;display:flex;align-items:center;gap:6px;pointer-events:none}.h3ct-track-editor .h3ct-empty>*{pointer-events:auto}.h3ct-track-editor .h3ct-empty .h3ct-video-drop-slot{position:static;top:auto;bottom:auto;height:100%;width:clamp(140px,32%,260px);flex:0 1 auto}.h3ct-track-editor .h3ct-button{white-space:nowrap}
 .h3ct-lane.h3ct-independent>.h3ct-track{display:none!important}
@@ -122,7 +142,7 @@ const CSS=`
 .h3ct-independent .h3ct-audio>.h3ct-row,.h3ct-independent .h3ct-text-lane{display:none!important}
 .h3ct-independent .h3ct-audio .h3ct-audio-lanes>.h3ct-row{display:none!important}
 .h3cx-track{display:flex;flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
-@media(pointer:coarse){.h3ci-button,.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:44px;min-width:44px}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:96px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}}
+@media(pointer:coarse){.h3ci-button,.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:44px;min-width:44px}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:96px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
 `;
 export class TrackEditor {
  constructor(editor) {
@@ -290,6 +310,7 @@ export class TrackEditor {
   const masterTrack=videoTracks.find(t=>t.id===this.selectedTrack)??videoTracks[0]??null;
   this.attachVideoDrop(master.body,masterTrack?.id??null);
   for(const p of visibleSpans(state,trackIndex))if(p.id)this.clip(master.body,trackIndex.indexById.get(p.id)??-1,p.start,p.end,false,ctx);
+  if(this.editor.buildBridgeOverlayNodes)master.body.append(...this.editor.buildBridgeOverlayNodes(this.span,{trackIndex}));
   if(this.editor.buildRangeOverlayNodes)master.body.append(...this.editor.buildRangeOverlayNodes(this.span));
   if(!this.expanded&&canImport&&masterTrack){
    const masterTail=trackIndex.durationFrames;
@@ -335,6 +356,7 @@ export class TrackEditor {
     });
     row.body.append(seam);
    }
+   if(this.editor.buildBridgeOverlayNodes)row.body.append(...this.editor.buildBridgeOverlayNodes(this.span,{trackId:track.id,trackIndex}));
    if(this.editor.buildRangeOverlayNodes)row.body.append(...this.editor.buildRangeOverlayNodes(this.span,{trackId:track.id}));
    const tailStart=trackBoxes.length?placements[trackBoxes[trackBoxes.length-1]].end:0;
    if(!trackBoxes.length){
@@ -484,10 +506,19 @@ export class TrackEditor {
    status?.status==='outdated'?`Outdated take, still playing: ${status.reason??'the box changed since it was rendered'} Regenerate it to update it.`:status?.reason,
    box.prompt.trim().slice(0,160),...info.problems,...seamWarnings.map(w=>w.message),
    checkIssue?'Continuity check found issues (open Takes → Continuity check).':'',...info.warnings].filter(Boolean).join('\n');
-  const thumb=status?.thumb;if(thumb){const img=el('img');img.dataset.src=this.editor.host.viewUrl(thumb);img.alt='';img.draggable=false;item.append(img);}
+  const thumb=status?.thumb;
+  item.classList.toggle('has-thumb',Boolean(thumb));
+  if(thumb){const img=el('img');img.dataset.src=this.editor.host.viewUrl(thumb);img.alt='';img.draggable=false;item.append(img);}
   const mark={done:' ✓',next:' ●',outdated:' ⟳',missing:' ⚠'}[status?.status]??'';
   const warn=!info.problems.length&&(seamWarnings.length>0||checkIssue)?' ⚠':'';
-  const label=el('span','h3ct-boxlabel',`${cutMark?'✂ ':''}#${index+1} · ${model.seconds(visible)} s${mark}${warn}`);
+  const takeCount=Number(status?.takes)>1?` · ${status.takes}t`:'';
+  const label=el('span','h3ct-boxlabel');
+  label.append(el('span','h3ct-clip-title',`${cutMark?'✂ ':''}#${index+1}`));
+  const meta=el('span','h3ct-clip-meta',`${model.seconds(visible)}s${takeCount}${mark}${warn}`);
+  if(status?.status==='outdated'||status?.status==='missing'||warn)meta.classList.add('is-warn');
+  else if(status?.status==='done')meta.classList.add('is-done');
+  else if(status?.status==='next')meta.classList.add('is-next');
+  label.append(meta);
   if(isMissing)label.append(el('span','h3ct-missing-badge','Missing video'));
   else if(isImported)label.append(el('span','h3ct-imported-badge','Imported'));
   if(isLoopClosing){

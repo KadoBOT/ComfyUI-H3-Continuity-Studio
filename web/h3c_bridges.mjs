@@ -1,32 +1,80 @@
-// The Box page's bridge into the selected box: the Bridge field on a cut, then the panel. An insertion bridge adds
-// frames between the two boxes; a replacement regenerates a reviewed region around the cut with exactly as many frames,
-// so the video keeps its length and recordings stay in place. Plain DOM without ComfyUI imports; the editor's host
-// queues the run, and Play asks the Studio to show a take or candidate. Every region, protection and choice comes from
-// the Timeline's status.
-import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import {decorateIcon} from './h3c_icons.mjs?v=edbca2e6dbfe';
+// The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
+// FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
+// Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
+import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import {decorateIcon} from './h3c_icons.mjs?v=fcff206d77b5';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=a3614e041349';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
 .h3cb-wrap { display: flex; flex-direction: column; gap: 4px; }
-.h3cb-wrap[hidden], .h3cb-wrap [hidden] { display: none; }
-.h3cb-root { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; min-width: 0;
-  background: rgba(0,0,0,.12); border: 1px solid #465066; border-radius: 4px; }
+.h3cb-wrap[hidden], .h3cb-wrap [hidden] { display: none !important; }
+.h3cb-root { display: flex; flex-direction: column; gap: 7px; padding: 8px 9px; min-width: 0;
+  background: rgba(0,0,0,.14); border: 1px solid #465066; border-radius: 6px; }
 .h3cb-root.problem { border-color: #e0605a; }
-.h3cb-head, .h3cb-row, .h3cb-badges, .h3cb-prompt-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.h3cb-head, .h3cb-row, .h3cb-badges, .h3cb-prompt-head, .h3cb-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3cb-title { margin-right: auto; font-weight: 600; }
 .h3cb-prompt-head .h3ct-label { margin-right: auto; }
-.h3cb-badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid #5a6782; background: rgba(90,103,130,.2); color: #dce3f0; }
+.h3cb-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid #5a6782; background: rgba(90,103,130,.2); color: #dce3f0; }
 .h3cb-badge.warn { border-color: #c49a3a; background: rgba(196,154,58,.18); color: #f6d586; }
 .h3cb-badge.stale { border-color: #e0605a; background: rgba(224,96,90,.18); color: #ffb3ad; }
-.h3cb-prompt { display: flex; flex-direction: column; gap: 3px; }
-.h3cb-state { color: #c7cdd8; overflow-wrap: anywhere; }
+.h3cb-badge.muted { border-color: #6b768c; background: rgba(107,118,140,.22); color: #c7d0e0; }
+.h3cb-prompt { display: flex; flex-direction: column; gap: 4px; }
+.h3cb-state { color: #c7cdd8; overflow-wrap: anywhere; font-size: 12px; }
 .h3cb-state.problem, .h3cb-list .problem { color: #ff8a80; }
 .h3cb-list { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }
 .h3cb-list li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .h3cb-note { color: #f0c674; }
+.h3cb-migration { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: 5px; border: 1px solid #8a6d3b; background: rgba(196,154,58,.14); color: #f6d586; font-size: 12px; }
+.h3cb-split-wrap { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 140px; }
+.h3cb-slider { flex: 1 1 120px; min-width: 90px; accent-color: #6ea5ff; cursor: pointer; }
+.h3cb-cam-pill { font-size: 12px; padding: 2px 8px; border-radius: 4px; border: 1px solid #486492; background: rgba(35,48,70,.75); color: #e6f0ff; }
+.h3cb-cam-pill.muted { border-color: #3a4252; background: rgba(255,255,255,.04); color: #9aa6b8; }
+.h3cb-pill-btn { padding: 3px 9px; border-radius: 999px; border: 1px solid #3c4558; background: #1c212c; color: #c3cddc; font: 12px/1.3 inherit; cursor: pointer; }
+.h3cb-pill-btn:hover:not(:disabled) { border-color: #617396; color: #f3f7ff; }
+.h3cb-pill-btn[aria-pressed="true"] { background: #263c5e; border-color: #6ea5ff; color: #f3f8ff; }
+.h3cb-bypass[aria-pressed="true"] { background: #3b2d18; border-color: #d9a04a; color: #f6e3bf; }
+@media (max-width:600px) {
+  .h3cb-wrap, .h3cb-root, .h3cb-prompt { min-width: 0; }
+  .h3cb-head, .h3cb-row, .h3cb-fields, .h3cb-actions, .h3cb-split-wrap, .h3cb-cand-foot, .h3cb-badges, .h3cb-pills, .h3cb-prompt-head, .h3cb-migration {
+    display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%;
+  }
+  .h3cb-title { flex: 1 1 100%; min-width: 0; }
+  .h3cb-split-wrap { flex: 1 1 100%; min-width: 0; }
+  .h3cb-slider { flex: 1 1 100%; min-width: 0; width: 100%; }
+  .h3cb-root .h3ct-field, .h3cx-inspector .h3cb-root .h3ct-field { flex: 1 1 100%; flex-wrap: wrap; min-width: 0; }
+  .h3cb-root .h3ct-field > .h3ct-label, .h3cx-inspector .h3cb-root .h3ct-field > .h3ct-label { flex: 0 1 auto; min-width: 0; }
+  .h3cb-root input:not([type="checkbox"]), .h3cb-root select, .h3cb-root textarea { min-width: 0; max-width: 100%; }
+  .h3cb-badge, .h3cb-cam-pill { max-width: 100%; overflow-wrap: break-word; }
+  .h3cb-cand-vid, .h3cb-root video { max-width: 100%; height: auto; }
+}
 `;
+
+export const BRIDGE_QUICK_MOVEMENT_IDS = [
+  'move-whip-pan',
+  'move-push-pull',
+  'move-push-past',
+  'move-lateral-reveal',
+  'move-side-track',
+  'move-orbit-360',
+  'move-crane',
+  'move-handheld',
+];
+
+export const SEAM_MODE_OPTIONS = [
+  { value: 'auto', label: 'Auto (H3)', title: 'Let MiniMax-H3 resolve the transition naturally between both anchor frames' },
+  { value: 'motion_blur', label: 'Motion blur', title: 'Brief kinetic motion blur at the peak of the camera move (CFG=1-safe)' },
+  { value: 'rack_focus', label: 'Rack focus', title: 'Brief soft optical defocus through the midpoint, then sharpen onto Clip B' },
+  { value: 'foreground_pass', label: 'Foreground pass', title: 'Pass briefly behind a foreground silhouette or edge to motivate a clean wipe' },
+];
+
+export const AUDIO_MODE_OPTIONS = [
+  { value: 'keep_original', label: 'Keep original audio', title: 'Pins original or locked audio during sampling and plays lossless original audio on export' },
+  { value: 'regenerate', label: 'Regenerate audio', title: 'Generates fresh transition audio trimmed to the edit span with 20 ms outer crossfades' },
+];
+
 const WAIT = "Wait for the Timeline's status to catch up with the last edit.";
 const WAITING = "Waiting for the Timeline's status.";
 const RENDER = 'Render only this bridge with its saved seed, keeping both boxes';
@@ -35,9 +83,7 @@ const CANDIDATE = 'Render a candidate for the confirmed region with the saved se
 const ORIGINAL = ' The full video plays the original cut.';
 const EXPERIMENTAL = 'Experimental: replacement joins are not yet validated with real generations. Watch both joins '
   + 'and the dialogue against the recording before selecting a candidate.';
-const LOCKED = 'A locked recording keeps its place, so a bridge here replaces footage instead of adding time';
-const KEEP_CUT = 'A locked recording keeps its place, so this join stays a cut: a bridge would add time, and replacement '
-  + 'bridges are unavailable';
+const LOCKED = 'A locked recording keeps its place, so use In-Place Replace (0s) instead of adding time';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -75,7 +121,18 @@ const sentence = (note) => `${note.charAt(0).toUpperCase()}${note.slice(1)}.`;
 const clock = (frames) => (frames / model.FPS).toFixed(2);
 const span = (start, end) => `${clock(start)}–${clock(end)} s`;
 
-// The replacement panel's state line for its status `item`; `problem` is the editor's own reason, first.
+export function formatBridgeCamera(camera) {
+  if (!camera || !String(camera.movement ?? '').trim()) return '';
+  const cap = (s) => s ? `${s.charAt(0).toUpperCase()}${s.slice(1)}` : '';
+  const primary = String(camera.movement).trim();
+  const secondary = String(camera.secondary_movement ?? '').trim();
+  const parts = [secondary ? `${primary} + ${secondary}` : primary];
+  if (camera.speed) parts.push(cap(String(camera.speed).trim()));
+  if (camera.amplitude) parts.push(cap(String(camera.amplitude).trim()));
+  return parts.join(' · ');
+}
+
+// The legacy replacement panel's state line for its status `item`; `problem` is the editor's own reason, first.
 export function replacementLine(item, problem = '') {
   if (problem) return {text: problem, problem: true};
   if (!item) return {text: WAITING, problem: false};
@@ -99,18 +156,32 @@ export function replacementLine(item, problem = '') {
 
 // The panel's state line for the bridge's status `item`, undefined until the status catches up. `problem` is the
 // editor's own reason the bridge can't render, and comes first.
-export function bridgeLine(item, problem = '') {
-  if (item?.mode === 'replace') return replacementLine(item, problem);
+export function bridgeLine(item, problem = '', bridge = null) {
+  if (item?.mode === 'replace' || model.isReplacement(bridge)) return replacementLine(item, problem);
   if (problem) return {text: problem, problem: true};
+  if (bridge?.bypass === true) {
+    return {text: 'Bypassed — the full video plays the original cut (saved bridge take is kept).', problem: false};
+  }
   if (!item) return {text: WAITING, problem: false};
   if (item.status === 'problem') return {text: sentence(item.note), problem: true};
-  if (item.status === 'done') return {text: `Rendered, ${item.video.frames} frames.`, problem: false};
+  if (item.status === 'done') {
+    const frames = item.video?.frames ?? (model.isEditBridge(bridge) ? (bridge.left + bridge.right) : bridge?.frames);
+    if (item.mode === 'edit' || model.isEditBridge(bridge)) {
+      return {text: `Rendered, replaces ${frames} frames in place (total time +0.00 s).`, problem: false};
+    }
+    return {text: `Rendered, ${frames} frames.`, problem: false};
+  }
   if (item.status === 'waiting') return {text: sentence(item.note), problem: false};
   if (item.note) return {text: `Needs a render: ${item.note}.`, problem: false};
+  if (item.mode === 'edit' || model.isEditBridge(bridge)) {
+    const left = bridge?.left ?? item.left ?? 18;
+    const right = bridge?.right ?? item.right ?? 19;
+    return {text: `Ready — replaces ${left}f before cut + ${right}f after cut (total time +0.00 s).`, problem: false};
+  }
   return {text: 'Plays as a cut until it renders.', problem: false};
 }
 
-// The region a replacement into box `index` covers (status `region`), in each box's own frames.
+// The region a legacy replacement into box `index` covers (status `region`), in each box's own frames.
 export function regionText(region, index) {
   const parts = [];
   if (region.left) parts.push(`box ${index} frames ${region.before[1]}–${region.before[2] - 1}`);
@@ -161,8 +232,8 @@ function hasEditedBox(state, index) {
   return model.droppedFrames(state, index) > 0;
 }
 
-// Clear badges shown on an insertion bridge when it carries trimmed/patched footage or is edge-stale.
-export function bridgeBadges(state, index, item) {
+// Badges shown on an active Join Bridge (edited edges, stale edges, bypassed, dialogue warnings).
+export function bridgeBadges(state, index, item, bridge = null) {
   const badges = [];
   const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
   const edited = Boolean(item?.edited_edges) || (before !== null && hasEditedBox(state, before)) || hasEditedBox(state, index);
@@ -181,6 +252,21 @@ export function bridgeBadges(state, index, item) {
       title: item?.note ? sentence(item.note) : 'An adjacent clip edge changed since this bridge was rendered',
     });
   }
+  if (bridge?.bypass === true) {
+    badges.push({
+      kind: 'bypassed',
+      text: 'Bypassed',
+      title: 'Original hard cut plays in the full video; saved bridge take stays on disk',
+    });
+  }
+  for (const warn of item?.dialogue_warnings ?? []) {
+    if (!warn?.message) continue;
+    badges.push({
+      kind: 'dialogue',
+      text: warn.message,
+      title: warn.message,
+    });
+  }
   return badges;
 }
 
@@ -192,64 +278,164 @@ function timeInput(label) {
 }
 
 export class BridgePanel {
-  // editor: the Timeline editor, whose queueBridge() renders the selected box's bridge or replacement candidate.
+  // editor: the Timeline editor, whose queueBridge() renders the selected box's bridge.
   constructor(editor) {
     injectStyle();
     this.editor = editor;
     this.drafting = false;
     this.draftNoteBoxId = null;
-    this.insertButton = button('Insert bridge', '', () => this.add('insert'));
+    this.cameraPicker = null;
+    this._customLengthOpen = false;
+    this._lengthMode = null;
+
+    // Empty-state creation buttons
+    this.editButton = button('In-Place Replace (0s)', '', () => this.add('edit'));
+    this.flf2vaButton = button('FLF2VA Insert', '', () => this.add('flf2va'));
+    this.insertButton = button('Latent Insert', '', () => this.add('insert'));
     this.replaceButton = button('Replace around the cut', '', () => this.add('replace'));
     this.field = el('div', 'h3ct-field');
-    this.field.append(el('span', 'h3ct-label', 'Bridge'), this.insertButton, this.replaceButton);
+    this.field.append(
+      el('span', 'h3ct-label', 'Bridge'),
+      this.editButton,
+      this.flf2vaButton,
+      this.insertButton,
+      this.replaceButton,
+    );
     this.hint = el('p', 'h3ct-hint');
+
+    // Panel header
     this.titleEl = el('span', 'h3cb-title');
     this.modeSelect = el('select', 'h3ct-select');
     this.modeSelect.setAttribute('aria-label', 'Bridge mode');
-    for (const [value, label] of [['insert', 'Insert time'], ['replace', 'Replace around the cut']]) {
-      const option = el('option', null, label); option.value = value; this.modeSelect.append(option);
+    for (const [value, label] of [
+      ['edit', 'In-Place Replace (0s)'],
+      ['flf2va', 'FLF2VA Insert'],
+      ['insert', 'Latent Insert'],
+      ['replace', 'Legacy replacement'],
+    ]) {
+      const option = el('option', null, label);
+      option.value = value;
+      this.modeSelect.append(option);
     }
     this.modeSelect.addEventListener('change', () => {
+      this._customLengthOpen = false;
       model.setBridgeMode(editor.state, editor.selected, this.modeSelect.value);
       editor.commit();
     });
+    this.bypassButton = button('Bypass', 'Toggle A/B bypass without deleting rendered bridge take', () => this.edit((bridge) => {
+      if (bridge.bypass === true) delete bridge.bypass;
+      else bridge.bypass = true;
+    }), 'h3cb-bypass');
+    this.bypassButton.setAttribute('aria-pressed', 'false');
     this.renderButton = button('Render bridge', RENDER, () => editor.queueBridge(), 'h3ct-primary');
     this.playButton = button('Play', '', () => this.root.dispatchEvent(new CustomEvent('h3c-play-bridge',
       {bubbles: true, detail: {box: editor.box().id}})));
+    this.playJoinButton = button('Play join', 'Play across this cut in the full video', () => {
+      const region = editor.joinPreviewRegion?.();
+      if (region) this.root.dispatchEvent(new CustomEvent('h3c-play-region', {bubbles: true, detail: region}));
+    });
     this.removeButton = button('Remove bridge', 'Take the bridge out, so the join plays as a cut', () => {
       model.removeBridge(editor.state, editor.selected);
       editor.commit();
     });
     const head = el('div', 'h3cb-head');
-    head.append(this.titleEl, this.modeSelect, this.renderButton, this.playButton, this.removeButton);
+    head.append(this.titleEl, this.modeSelect, this.bypassButton, this.renderButton, this.playButton, this.playJoinButton, this.removeButton);
+
+    // Legacy `replace` migration notice
+    this.migrationEl = el('div', 'h3cb-migration');
+    this.migrationEl.hidden = true;
+    const migrateBtn = button(
+      'Switch to In-Place Replace (0s)',
+      'Convert this disabled legacy replacement bridge into an active zero-time FLF2VA in-place bridge',
+      () => {
+        model.setBridgeMode(editor.state, editor.selected, 'edit');
+        editor.commit();
+      },
+      'h3ct-primary',
+    );
+    this.migrationEl.append(
+      el('span', null, 'Legacy replacement bridge (unavailable) — switch to In-Place Replace (0s) or remove.'),
+      migrateBtn,
+    );
+
     this.badgesEl = el('div', 'h3cb-badges');
     this.badgesEl.hidden = true;
+
+    // Length, custom length, Before/After split + slider, Seed
     this.lengthSelect = el('select', 'h3ct-select');
     this.lengthSelect.setAttribute('aria-label', 'Bridge length');
-    for (const frames of model.BRIDGE_FRAMES) {
-      const choice = el('option', null, `${frames} frames · ${clock(frames)} s`);
-      choice.value = String(frames);
-      this.lengthSelect.append(choice);
-    }
-    this.lengthSelect.addEventListener('change', () => this.edit((bridge) => {
+    this.lengthSelect.addEventListener('change', () => {
+      if (this.lengthSelect.value === 'custom') {
+        this._customLengthOpen = true;
+        this.render();
+        return;
+      }
+      this._customLengthOpen = false;
       const frames = Number(this.lengthSelect.value);
-      if (model.isReplacement(bridge)) model.setCoverage(bridge, frames, Math.round(bridge.left * frames / (bridge.left + bridge.right)));
-      else bridge.frames = frames;
+      this.edit((bridge) => {
+        if (model.isEditBridge(bridge)) {
+          const prevTotal = (Number(bridge.left) || 1) + (Number(bridge.right) || 1);
+          const nextLeft = Math.round((Number(bridge.left) || Math.floor(frames / 2)) * frames / prevTotal);
+          model.setEditCoverage(bridge, frames, nextLeft);
+        } else if (model.isReplacement(bridge)) {
+          model.setCoverage(bridge, frames, Math.round(bridge.left * frames / (bridge.left + bridge.right)));
+        } else {
+          bridge.frames = frames;
+        }
+      });
+    });
+
+    this.customLengthInput = el('input', 'h3ct-number');
+    this.customLengthInput.type = 'number';
+    this.customLengthInput.min = String(model.BRIDGE_MIN_FRAMES);
+    this.customLengthInput.max = String(model.BRIDGE_MAX_FRAMES);
+    this.customLengthInput.step = '1';
+    this.customLengthInput.setAttribute('aria-label', 'Custom bridge frames');
+    this.customLengthInput.hidden = true;
+    this.customLengthInput.addEventListener('change', () => this.edit((bridge) => {
+      const frames = Math.max(model.BRIDGE_MIN_FRAMES, Math.min(model.BRIDGE_MAX_FRAMES, Math.round(Number(this.customLengthInput.value) || 37)));
+      if (model.isEditBridge(bridge)) {
+        const prevTotal = (Number(bridge.left) || 1) + (Number(bridge.right) || 1);
+        model.setEditCoverage(bridge, frames, Math.round((Number(bridge.left) || Math.floor(frames / 2)) * frames / prevTotal));
+      } else if (model.isFlf2vaBridge(bridge)) {
+        bridge.frames = frames;
+      }
     }));
+
     this.leftInput = el('input', 'h3ct-number');
-    this.leftInput.type = 'number'; this.leftInput.min = '0'; this.leftInput.step = '1';
+    this.leftInput.type = 'number';
+    this.leftInput.min = '1';
+    this.leftInput.step = '1';
     this.leftInput.setAttribute('aria-label', 'Frames replaced before the cut');
     this.leftInput.addEventListener('change', () => this.edit((bridge) => {
-      model.setCoverage(bridge, bridge.left + bridge.right, Number(this.leftInput.value));
+      if (model.isEditBridge(bridge)) {
+        model.setEditCoverage(bridge, (Number(bridge.left) || 1) + (Number(bridge.right) || 1), Number(this.leftInput.value));
+      } else {
+        model.setCoverage(bridge, bridge.left + bridge.right, Number(this.leftInput.value));
+      }
     }));
     this.rightEl = el('span', 'h3ct-hint');
-    this.leftField = field('Before the cut', this.leftInput, this.rightEl);
-    this.leftField.title = 'How many of the replaced frames come from the end of the box before the cut; the rest come '
-      + 'from the start of this box';
+    this.leftField = field('Before cut', this.leftInput, this.rightEl);
+    this.leftField.title = 'How many of the replaced frames come from the end of the clip before the cut; the rest come from the start of this clip';
+
+    this.splitSlider = el('input', 'h3cb-slider');
+    this.splitSlider.type = 'range';
+    this.splitSlider.min = '1';
+    this.splitSlider.max = '36';
+    this.splitSlider.step = '1';
+    this.splitSlider.setAttribute('aria-label', 'Split frames before and after cut');
+    this.splitSlider.addEventListener('input', () => this.edit((bridge) => {
+      if (!model.isEditBridge(bridge)) return;
+      model.setEditCoverage(bridge, (Number(bridge.left) || 1) + (Number(bridge.right) || 1), Number(this.splitSlider.value));
+    }));
+    this.splitWrap = el('div', 'h3cb-split-wrap');
+    this.splitWrap.append(this.leftField, this.splitSlider);
+
     this.suggestButton = button('Use suggested', '', () => this.edit((bridge) => {
       const [frames, left] = this.item()?.proposal ?? [];
       if (frames != null) model.setCoverage(bridge, frames, left);
     }));
+
     this.seedInput = el('input', 'h3ct-number');
     this.seedInput.type = 'number';
     this.seedInput.min = '0';
@@ -264,7 +450,55 @@ export class BridgePanel {
     const roll = decorateIcon(button('', '', () => this.edit((bridge) => { bridge.seed = model.newSeed(); })),
       'shuffle', 'Choose a new seed for the next render');
     const row = el('div', 'h3cb-row');
-    row.append(field('Length', this.lengthSelect), this.leftField, this.suggestButton, field('Seed', this.seedInput, roll));
+    row.append(
+      field('Length', this.lengthSelect, this.customLengthInput),
+      this.splitWrap,
+      this.suggestButton,
+      field('Seed', this.seedInput, roll),
+    );
+
+    // Camera move selector row (movement-only CameraPickerModal)
+    this.cameraSummaryEl = el('span', 'h3cb-cam-pill muted', 'None (optional)');
+    this.cameraPickButton = button('Pick move…', 'Open the visual camera movement picker', () => this.openCameraPicker());
+    decorateIcon(this.cameraPickButton, 'motion', 'Pick move…', {text: true});
+    this.cameraClearButton = button('Clear', 'Clear selected camera movement', () => this.edit((bridge) => {
+      delete bridge.camera;
+    }));
+    this.cameraClearButton.hidden = true;
+    this.cameraRow = el('div', 'h3cb-row');
+    this.cameraRow.append(el('span', 'h3ct-label', 'Camera move'), this.cameraSummaryEl, this.cameraPickButton, this.cameraClearButton);
+
+    // Seam cues row (`flf2va` and `edit`)
+    this.seamButtons = new Map();
+    this.seamRow = el('div', 'h3cb-row');
+    this.seamRow.append(el('span', 'h3ct-label', 'Seam cues'));
+    const seamPills = el('div', 'h3cb-pills');
+    for (const opt of SEAM_MODE_OPTIONS) {
+      const pill = button(opt.label, opt.title, () => this.edit((bridge) => {
+        bridge.seam_mode = opt.value;
+      }), 'h3cb-pill-btn');
+      pill.setAttribute('aria-pressed', 'false');
+      this.seamButtons.set(opt.value, pill);
+      seamPills.append(pill);
+    }
+    this.seamRow.append(seamPills);
+
+    // Audio mode row (`edit` only)
+    this.audioButtons = new Map();
+    this.audioRow = el('div', 'h3cb-row');
+    this.audioRow.append(el('span', 'h3ct-label', 'Audio'));
+    const audioPills = el('div', 'h3cb-pills');
+    for (const opt of AUDIO_MODE_OPTIONS) {
+      const pill = button(opt.label, opt.title, () => this.edit((bridge) => {
+        bridge.audio_mode = opt.value;
+      }), 'h3cb-pill-btn');
+      pill.setAttribute('aria-pressed', 'false');
+      this.audioButtons.set(opt.value, pill);
+      audioPills.append(pill);
+    }
+    this.audioRow.append(audioPills);
+
+    // Legacy `replace` candidate review root (preserved for legacy timelines when backend allows it)
     this.allowedEl = el('div', 'h3ct-hint');
     this.regionEl = el('div', 'h3cb-state');
     this.protectedEl = el('ul', 'h3cb-list');
@@ -283,11 +517,13 @@ export class BridgePanel {
     this.noteEl = el('div', 'h3ct-hint h3cb-note', EXPERIMENTAL);
     this.replaceRoot = el('div', 'h3cb-prompt');
     this.replaceRoot.append(this.allowedEl, this.regionEl, this.protectedEl, this.protectForm, review, this.candidatesEl, this.noteEl);
+
+    // Prompt + AI Draft Bridge
     this.promptEl = el('textarea', 'h3ct-text');
     this.promptEl.rows = 3;
     this.promptEl.setAttribute('aria-label', 'Bridge prompt');
-    this.promptEl.placeholder = 'How the shot moves from the box before into this one';
-    this.promptEl.title = 'Sent after the shared prompt, with no pictures or sounds: a mention reads as the described subject or sound';
+    this.promptEl.placeholder = 'How the shot moves from the clip before into this one (optional if camera move or seam cue is picked)';
+    this.promptEl.title = 'Compiled with any selected camera movement and seam cue; mentions are stripped';
     this.promptEl.addEventListener('input', () => {
       const bridge = model.bridgeOf(this.editor.state, this.editor.selected);
       if (!bridge) return;
@@ -303,13 +539,30 @@ export class BridgePanel {
     promptHead.append(el('span', 'h3ct-label', 'Bridge prompt'), this.draftButton);
     const prompt = el('div', 'h3cb-prompt');
     prompt.append(promptHead, this.promptEl, this.draftNoteEl);
+
     this.stateEl = el('div', 'h3cb-state');
     this.stateEl.setAttribute('role', 'status');
     this.panel = el('div', 'h3cb-root');
     this.panel.setAttribute('aria-label', 'Bridge');
-    this.panel.append(head, this.badgesEl, row, this.replaceRoot, prompt, this.stateEl);
+    this.panel.append(
+      head,
+      this.migrationEl,
+      this.badgesEl,
+      row,
+      this.cameraRow,
+      this.seamRow,
+      this.audioRow,
+      this.replaceRoot,
+      prompt,
+      this.stateEl,
+    );
     this.root = el('div', 'h3cb-wrap');
     this.root.append(this.hint, this.panel);
+  }
+
+  destroy() {
+    this.cameraPicker?.destroy?.();
+    this.cameraPicker = null;
   }
 
   buildProtectForm() {
@@ -331,6 +584,84 @@ export class BridgePanel {
     form.append(el('p', 'h3ct-hint', 'Mark a gesture, reaction or other moment the region must not take. Times are '
       + "seconds of the box's own footage; the mark belongs to the take it plays now."), row);
     return form;
+  }
+
+  openCameraPicker() {
+    if (this.editor.readOnly?.length) return;
+    const bridge = model.bridgeOf(this.editor.state, this.editor.selected);
+    if (!bridge || model.isReplacement(bridge)) return;
+    this.cameraPicker ??= new CameraPickerModal({
+      modes: ['movement'],
+      showRigPosition: false,
+      allowCombine: true,
+      title: 'Pick bridge camera movement',
+      subtitle: 'Choose up to 2 orthogonal camera moves to carry the shot across the cut',
+      applyLabel: 'Apply movement',
+      quickMovementIds: BRIDGE_QUICK_MOVEMENT_IDS,
+      onApply: (patch, selection) => {
+        const live = model.bridgeOf(this.editor.state, this.editor.selected);
+        if (!live) return {ok: false, error: 'Bridge no longer exists.'};
+        const movement = String(patch.camera_movement || selection?.variant?.cues?.camera_movement || selection?.movement?.label || '').trim();
+        if (!movement) return {ok: false, error: 'Select a camera movement first.'};
+        const secondaryMovement = String(patch.camera_secondary_movement || selection?.secondaryVariant?.cues?.camera_movement || selection?.secondaryMovement?.label || '').trim();
+        const secondaryDirection = String(patch.camera_secondary_direction ?? selection?.secondaryVariant?.cues?.camera_direction ?? '').trim();
+        const cam = {
+          ...(selection?.movementId ? {movement_id: selection.movementId} : {}),
+          ...(selection?.variantId ? {variant_id: selection.variantId} : {}),
+          movement,
+          ...(patch.camera_direction ? {direction: String(patch.camera_direction).trim()} : {}),
+          ...(selection?.cameraSpeed ? {speed: selection.cameraSpeed.toLowerCase()} : {}),
+          ...(selection?.cameraAmplitude ? {amplitude: selection.cameraAmplitude.toLowerCase()} : {}),
+          ...(secondaryMovement ? {
+            ...(selection?.secondaryMovementId ? {secondary_movement_id: selection.secondaryMovementId} : {}),
+            ...(selection?.secondaryVariantId ? {secondary_variant_id: selection.secondaryVariantId} : {}),
+            secondary_movement: secondaryMovement,
+            ...(secondaryDirection ? {secondary_direction: secondaryDirection} : {}),
+          } : {}),
+        };
+        this.editor.host?.undoStep?.();
+        live.camera = cam;
+        this.editor.commit();
+        this.editor.host?.undoStep?.();
+        return {ok: true};
+      },
+      onClear: () => {
+        const live = model.bridgeOf(this.editor.state, this.editor.selected);
+        if (!live) return {ok: true};
+        this.editor.host?.undoStep?.();
+        delete live.camera;
+        this.editor.commit();
+        this.editor.host?.undoStep?.();
+        return {ok: true};
+      },
+    });
+    const cam = bridge.camera ?? null;
+    const initialSelection = cam ? {
+      movementId: cam.movement_id ?? null,
+      variantId: cam.variant_id ?? null,
+      movement: cam.movement ?? '',
+      direction: cam.direction ?? '',
+      secondaryMovementId: cam.secondary_movement_id ?? null,
+      secondaryVariantId: cam.secondary_variant_id ?? null,
+      secondaryMovement: cam.secondary_movement ?? '',
+      secondaryDirection: cam.secondary_direction ?? '',
+      cameraSpeed: cam.speed ?? null,
+      cameraAmplitude: cam.amplitude ?? null,
+    } : null;
+    const currentCues = cam ? {
+      camera_movement: cam.movement ?? '',
+      camera_direction: cam.direction ?? '',
+      camera_secondary_movement: cam.secondary_movement ?? '',
+      camera_secondary_direction: cam.secondary_direction ?? '',
+      camera_speed: cam.speed ?? '',
+      camera_amplitude: cam.amplitude ?? '',
+    } : {};
+    this.cameraPicker.open({
+      initialMode: 'movement',
+      currentCues,
+      initialSelection,
+      readOnly: Boolean(this.editor.readOnly?.length),
+    });
   }
 
   item() {
@@ -380,12 +711,12 @@ export class BridgePanel {
     this.editor.commit();
   }
 
-  // The region with a second either side, on the full video's clock, which rendered insertion bridges lengthen.
+  // The region with a second either side, on the full video's clock, which rendered inserting bridges lengthen.
   playRegion() {
     const editor = this.editor, region = this.item()?.region;
     if (!region) return;
     const index = editor.selected;
-    const inserted = model.keptBridges(editor.state).filter((bridge) => !model.isReplacement(bridge)
+    const inserted = model.keptBridges(editor.state).filter((bridge) => !model.isZeroTimeBridge(bridge) && bridge.bypass !== true
       && editor.state.boxes.findIndex((box) => box.id === bridge.before) <= index
       && editor.bridgeStatusOf(bridge.before)?.status === 'done').reduce((sum, bridge) => sum + bridge.frames, 0);
     this.root.dispatchEvent(new CustomEvent('h3c-play-region', {bubbles: true, detail: {
@@ -397,22 +728,26 @@ export class BridgePanel {
       detail: {box: this.editor.box().id, file, label}}));
   }
 
-  // Why the server renders no replacement bridges, or ''.
+  // Why the server renders no legacy replacement bridges, or ''.
   unavailable() {
     return this.editor.status?.replacement_unavailable ?? '';
   }
 
-  // Why the Bridge field's buttons are off, or '' when they are on. An insertion accepts both up-to-date ('done')
-  // and outdated ('outdated' / kept) rendered clips as long as both sides have >= 5 visible frames.
+  // Why a Bridge creation mode button is disabled, or '' when enabled.
   blocked(mode) {
     const editor = this.editor;
     if (editor.stale || !editor.status?.ok) return WAIT;
     const index = editor.selected;
     if (mode === 'replace') return this.unavailable() && sentence(this.unavailable());
-    const check = model.bridgeCheck(editor.state, index, {statusOf: (box) => editor.statusOf(box)});
-    if (check.why === 'locked') return this.unavailable() ? KEEP_CUT : LOCKED;
-    if (check.why === 'problem') return check.problem;
-    return check.why === 'clips' ? `Render ${check.clips.map((n) => `box ${n}`).join(' and ')} first.` : '';
+    if ((mode === 'insert' || mode === 'flf2va') && model.lockedClips(editor.state).length) return LOCKED;
+    const problem = model.bridgeProblem(editor.state, index, mode);
+    if (problem) return problem;
+    const beforeIdx = tracks.enabled(editor.state) ? tracks.previousIndex(editor.state, index) : index > 0 ? index - 1 : null;
+    const pair = beforeIdx !== null ? [beforeIdx, index] : [index];
+    const waiting = pair
+      .filter((idx) => !['done', 'outdated'].includes(editor.statusOf(editor.state.boxes[idx])?.status))
+      .map((idx) => idx + 1);
+    return waiting.length ? `Render ${waiting.map((n) => `box ${n}`).join(' and ')} first.` : '';
   }
 
   async draftWithAI() {
@@ -425,6 +760,9 @@ export class BridgePanel {
     if (beforeIdx === null) return null;
     const beforeBox = editor.state.boxes[beforeIdx];
     const targetBoxId = box.id;
+    const mode = model.bridgeMode(bridge);
+    const isEdit = mode === 'edit';
+    const isFlf = mode === 'flf2va';
     this.drafting = true;
     this.draftNoteBoxId = targetBoxId;
     this.draftNoteEl.textContent = 'Drafting bridge prompt…';
@@ -437,14 +775,22 @@ export class BridgePanel {
         result = await editor.host.draftBridge({
           beforeBoxId: beforeBox.id,
           afterBoxId: box.id,
-          bridgeFrames: bridge.frames,
+          bridgeMode: mode,
+          ...(isEdit ? { leftFrames: bridge.left, rightFrames: bridge.right, audioMode: bridge.audio_mode ?? 'keep_original' }
+            : { bridgeFrames: bridge.frames }),
+          ...(bridge.camera ? { camera: structuredClone(bridge.camera) } : {}),
+          ...(isEdit || isFlf ? { seamMode: bridge.seam_mode ?? 'auto' } : {}),
         });
       } else if (typeof editor.host?.storyClient?.draftBridge === 'function') {
         result = await editor.host.storyClient.draftBridge({
           timeline: JSON.parse(model.serialize(editor.state)),
           before_box_id: beforeBox.id,
           after_box_id: box.id,
-          bridge_frames: bridge.frames,
+          bridge_mode: mode,
+          ...(isEdit ? { left_frames: bridge.left, right_frames: bridge.right, audio_mode: bridge.audio_mode ?? 'keep_original' }
+            : { bridge_frames: bridge.frames }),
+          ...(bridge.camera ? { camera: structuredClone(bridge.camera) } : {}),
+          ...(isEdit || isFlf ? { seam_mode: bridge.seam_mode ?? 'auto' } : {}),
         });
       } else {
         throw new Error('AI Draft Bridge is unavailable on this host.');
@@ -478,17 +824,59 @@ export class BridgePanel {
     }
   }
 
+  _syncLengthOptions(mode, currentFrames) {
+    const presets = mode === 'edit' ? model.EDIT_BRIDGE_PRESETS
+      : mode === 'flf2va' ? model.FLF2VA_BRIDGE_PRESETS
+      : model.BRIDGE_FRAMES;
+    const allowCustom = mode === 'edit' || mode === 'flf2va';
+    if (this._lengthMode !== mode) {
+      this._lengthMode = mode;
+      const opts = presets.map((frames) => {
+        const opt = el('option', null, `${frames}f · ${clock(frames)} s`);
+        opt.value = String(frames);
+        return opt;
+      });
+      if (allowCustom) {
+        const customOpt = el('option', null, `Custom (${model.BRIDGE_MIN_FRAMES}–${model.BRIDGE_MAX_FRAMES}f)`);
+        customOpt.value = 'custom';
+        opts.push(customOpt);
+      }
+      this.lengthSelect.replaceChildren(...opts);
+    }
+    const isPreset = presets.includes(currentFrames);
+    const showCustom = allowCustom && (this._customLengthOpen || !isPreset);
+    this.lengthSelect.value = showCustom ? 'custom' : String(isPreset ? currentFrames : presets[0]);
+    this.customLengthInput.hidden = !showCustom;
+    if (showCustom && document.activeElement !== this.customLengthInput) {
+      this.customLengthInput.value = String(currentFrames);
+    }
+  }
+
   renderField(index) {
-    const insert = this.blocked('insert'), replace = this.blocked('replace');
-    this.insertButton.disabled = !!insert;
-    this.insertButton.title = insert || `Add new frames that move from box ${index}'s end into this box's start. `
-      + 'Both boxes keep their renders, and the full video gets longer';
+    const editBlocked = this.blocked('edit');
+    const flfBlocked = this.blocked('flf2va');
+    const insertBlocked = this.blocked('insert');
+    const replaceBlocked = this.blocked('replace');
+    const locked = model.lockedClips(this.editor.state).length > 0;
+
+    this.editButton.disabled = !!editBlocked;
+    this.editButton.title = editBlocked || `Replace the tail of box ${index} and head of box ${index + 1} in place with zero duration change; keeps locked audio in sync`;
+    this.flf2vaButton.disabled = !!flfBlocked;
+    this.flf2vaButton.title = flfBlocked || `Insert unique FLF2VA transition frames between box ${index}'s last frame and box ${index + 1}'s first frame`;
+    this.insertButton.disabled = !!insertBlocked;
+    this.insertButton.title = insertBlocked || `Add new latent-carry frames moving from box ${index}'s end into this box's start`;
     this.replaceButton.hidden = !!this.unavailable();
-    this.replaceButton.disabled = !!replace;
-    this.replaceButton.title = replace || `Regenerate a reviewed region around this cut with exactly as many frames: the `
-      + 'video keeps its length and recordings stay in place. Experimental';
-    const hint = !this.unavailable() ? replace || (insert && insert !== LOCKED ? `Insert bridge: ${insert}` : '')
-      : insert === KEEP_CUT ? `${KEEP_CUT}.` : insert && insert !== WAIT ? `Insert bridge: ${insert}` : insert;
+    this.replaceButton.disabled = !!replaceBlocked;
+    this.replaceButton.title = replaceBlocked || `Regenerate a reviewed region around this cut with exactly as many frames. Experimental`;
+
+    let hint = '';
+    if (editBlocked && flfBlocked && insertBlocked) {
+      hint = editBlocked === WAIT ? WAIT : editBlocked;
+    } else if (locked && !editBlocked) {
+      hint = 'Locked recording active: use In-Place Replace (0s) to keep audio in sync.';
+    } else if (insertBlocked && insertBlocked !== LOCKED && insertBlocked !== WAIT && editBlocked) {
+      hint = `Insert bridge: ${insertBlocked}`;
+    }
     this.hint.textContent = hint;
     this.hint.hidden = !hint;
   }
@@ -496,6 +884,7 @@ export class BridgePanel {
   renderReplacement(bridge, item, index, problem) {
     const editor = this.editor;
     const frames = bridge.left + bridge.right;
+    this.leftInput.min = '0';
     this.leftInput.max = String(frames);
     if (document.activeElement !== this.leftInput) this.leftInput.value = String(bridge.left);
     this.rightEl.textContent = `· after: ${bridge.right}`;
@@ -582,45 +971,126 @@ export class BridgePanel {
       this.clearDraftNote();
       return;
     }
-    const replacing = model.isReplacement(bridge);
+
+    const mode = model.bridgeMode(bridge);
+    const replacing = mode === 'replace';
+    const isEdit = mode === 'edit';
+    const isFlf = mode === 'flf2va';
+    const readOnly = (editor.readOnly?.length ?? 0) > 0;
+
     if (replacing || this.draftNoteBoxId !== box.id) this.clearDraftNote();
+
     const item = editor.stale ? undefined : editor.bridgeStatusOf(box.id);
     const problem = model.bridgeProblem(editor.state, index);
-    const line = replacing ? replacementLine(item, problem) : bridgeLine(item, problem);
+    const line = replacing ? replacementLine(item, problem) : bridgeLine(item, problem, bridge);
+
     this.titleEl.textContent = `${replacing ? 'Replacement' : 'Bridge'} before box ${index + 1}`;
-    this.modeSelect.value = replacing ? 'replace' : 'insert';
+    this.modeSelect.value = mode;
+    this.modeSelect.disabled = readOnly;
     const locked = model.lockedClips(editor.state).length > 0;
-    this.modeSelect.options[0].disabled = locked && replacing;
-    this.modeSelect.options[1].disabled = !!this.unavailable();
-    this.modeSelect.title = this.unavailable() ? sentence(this.unavailable()) : locked ? LOCKED
-      : 'Insert time adds frames between the boxes; Replace around the cut keeps the video length';
-    this.lengthSelect.value = String(replacing ? bridge.left + bridge.right : bridge.frames);
-    this.leftField.hidden = !replacing;
+    for (const opt of this.modeSelect.options) {
+      if (opt.value === 'replace') {
+        opt.hidden = !replacing;
+        opt.disabled = !!this.unavailable();
+      } else if (opt.value === 'insert' || opt.value === 'flf2va') {
+        opt.disabled = locked && mode !== opt.value;
+      } else {
+        opt.disabled = false;
+      }
+    }
+    this.modeSelect.title = locked ? LOCKED
+      : 'In-Place Replace (0s) keeps total duration unchanged; FLF2VA Insert and Latent Insert add frames at the cut';
+
+    // Migration banner for disabled legacy `replace`
+    this.migrationEl.hidden = !(replacing && !!this.unavailable());
+
+    // Bypass toggle (all 3 Join Bridge modes)
+    this.bypassButton.hidden = replacing;
+    this.bypassButton.disabled = readOnly;
+    this.bypassButton.setAttribute('aria-pressed', String(bridge.bypass === true));
+    this.bypassButton.textContent = bridge.bypass === true ? 'Bypassed' : 'Bypass';
+
+    // Length & split controls
+    const totalFrames = model.isZeroTimeBridge(bridge) ? ((Number(bridge.left) || 0) + (Number(bridge.right) || 0)) : (Number(bridge.frames) || 29);
+    this._syncLengthOptions(mode, totalFrames);
+    this.lengthSelect.disabled = readOnly;
+    this.customLengthInput.disabled = readOnly;
+
+    this.splitWrap.hidden = !(isEdit || replacing);
+    this.leftField.hidden = !(isEdit || replacing);
+    this.splitSlider.hidden = !isEdit;
     this.suggestButton.hidden = !replacing;
-    this.replaceRoot.hidden = !replacing || item?.status === 'unavailable';
+    if (isEdit) {
+      this.leftInput.min = '1';
+      this.leftInput.max = String(Math.max(1, totalFrames - 1));
+      this.leftInput.disabled = readOnly;
+      if (document.activeElement !== this.leftInput) this.leftInput.value = String(bridge.left);
+      this.rightEl.textContent = `· After cut: ${bridge.right}`;
+      this.splitSlider.min = '1';
+      this.splitSlider.max = String(Math.max(1, totalFrames - 1));
+      this.splitSlider.disabled = readOnly;
+      this.splitSlider.value = String(bridge.left);
+    }
+
+    // Camera move bar (`insert`, `flf2va`, `edit`)
+    this.cameraRow.hidden = replacing;
+    const camLabel = formatBridgeCamera(bridge.camera);
+    this.cameraSummaryEl.textContent = camLabel || 'None (optional)';
+    this.cameraSummaryEl.classList.toggle('muted', !camLabel);
+    this.cameraPickButton.disabled = readOnly;
+    this.cameraClearButton.hidden = !bridge.camera;
+    this.cameraClearButton.disabled = readOnly;
+
+    // Seam cues (`flf2va`, `edit`)
+    this.seamRow.hidden = !(isEdit || isFlf);
+    const activeSeam = bridge.seam_mode ?? 'auto';
+    for (const [val, btn] of this.seamButtons) {
+      btn.setAttribute('aria-pressed', String(activeSeam === val));
+      btn.disabled = readOnly;
+    }
+
+    // Audio mode (`edit` only)
+    this.audioRow.hidden = !isEdit;
+    const activeAudio = bridge.audio_mode ?? 'keep_original';
+    for (const [val, btn] of this.audioButtons) {
+      btn.setAttribute('aria-pressed', String(activeAudio === val));
+      btn.disabled = readOnly;
+    }
+
+    // Legacy replace controls
+    this.replaceRoot.hidden = !replacing || item?.status === 'unavailable' || !!this.unavailable();
     this.seedInput.value = bridge.seed ?? '';
+    this.seedInput.disabled = readOnly;
     if (this.promptEl.value !== (bridge.prompt ?? '')) this.promptEl.value = bridge.prompt ?? '';
+    this.promptEl.disabled = readOnly;
+
     this.stateEl.textContent = line.text;
     this.stateEl.classList.toggle('problem', line.problem);
     this.panel.classList.toggle('problem', line.problem);
-    const badges = replacing ? [] : bridgeBadges(editor.state, index, item);
+
+    const badges = replacing ? [] : bridgeBadges(editor.state, index, item, bridge);
     this.badgesEl.hidden = !badges.length;
     this.badgesEl.replaceChildren(...badges.map((badge) => {
-      const chip = el('span', `h3cb-badge ${badge.kind === 'stale' ? 'stale' : 'warn'}`, badge.text);
+      const cls = badge.kind === 'stale' ? 'stale' : badge.kind === 'bypassed' ? 'muted' : 'warn';
+      const chip = el('span', `h3cb-badge ${cls}`, badge.text);
       chip.title = badge.title;
       return chip;
     }));
+
     const canDraft = typeof editor.host?.draftBridge === 'function' || typeof editor.host?.storyClient?.draftBridge === 'function';
     this.draftButton.hidden = replacing;
     this.draftButton.textContent = this.drafting ? 'Drafting…' : 'AI Draft Bridge';
-    this.draftButton.disabled = replacing || this.drafting || !canDraft || (editor.readOnly?.length > 0);
+    this.draftButton.disabled = replacing || this.drafting || !canDraft || readOnly;
     this.draftButton.title = canDraft
       ? 'Ask AI to draft a transition prompt from both clip edges (never auto-renders)'
       : 'Connect Generate Text or configure an AI story provider to draft a bridge prompt';
-    if (replacing) this.renderReplacement(bridge, item, index, problem);
+
+    if (replacing && !this.unavailable()) this.renderReplacement(bridge, item, index, problem);
+
     this.renderButton.textContent = replacing ? 'Render candidate' : 'Render bridge';
     let why;
     if (editor.queuing) why = 'Wait until the run is queued.';
+    else if (editor.host?.batchActive?.()) why = 'A server batch is running. Pause it first to render this bridge.';
     else if (problem) why = problem;
     else if (!item) why = WAIT;
     else if (replacing) {
@@ -628,11 +1098,16 @@ export class BridgePanel {
         + 'through the API, which leaves replacements to the Studio.'
         : ['unavailable', 'problem', 'waiting', 'review'].includes(item.status) ? line.text : '';
     } else why = item.status === 'problem' || item.status === 'waiting' ? line.text : '';
-    this.renderButton.disabled = !!why;
+    this.renderButton.disabled = readOnly || !!why;
     this.renderButton.title = why || (replacing ? CANDIDATE : RENDER);
+
     const take = replacing ? null : editor.bridgeStatusOf(box.id)?.video;
     this.playButton.hidden = replacing;
     this.playButton.disabled = !take;
     this.playButton.title = take ? 'Play the bridge’s take in the player' : 'The bridge has no take yet';
+
+    const joinRegion = !replacing && typeof editor.joinPreviewRegion === 'function' ? editor.joinPreviewRegion() : null;
+    this.playJoinButton.hidden = replacing || !joinRegion;
+    this.playJoinButton.disabled = !joinRegion;
   }
 }

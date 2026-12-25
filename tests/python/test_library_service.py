@@ -310,19 +310,25 @@ class LibraryServiceTest(unittest.TestCase):
 
         res = library_service.list_projects()
         folder_map = {f["name"]: f["count"] for f in res["folders"]}
-        self.assertEqual(folder_map, {"Clients": 1, "Empty Folder": 0})
+        self.assertEqual(folder_map, {"Clients": 1, "Empty Folder": 0, "General": 0})
 
         library_service.manage_folder("rename", "Clients", "Client Work")
         res = library_service.list_projects()
-        self.assertEqual({f["name"]: f["count"] for f in res["folders"]}, {"Client Work": 1, "Empty Folder": 0})
+        self.assertEqual(
+            {f["name"]: f["count"] for f in res["folders"]},
+            {"Client Work": 1, "Empty Folder": 0, "General": 0},
+        )
         self.assertEqual(res["projects"][0]["folder"], "Client Work")
 
         library_service.manage_folder("delete", "Client Work")
         res = library_service.list_projects()
-        self.assertEqual({f["name"]: f["count"] for f in res["folders"]}, {"Empty Folder": 0})
+        self.assertEqual(
+            {f["name"]: f["count"] for f in res["folders"]},
+            {"Empty Folder": 0, "General": 1},
+        )
         self.assertEqual(len(res["projects"]), 1)
         self.assertEqual(res["projects"][0]["id"], p1)
-        self.assertEqual(res["projects"][0]["folder"], "")
+        self.assertEqual(res["projects"][0]["folder"], "General")
 
     def test_duplicate_and_bulk_actions_with_partial_failure_and_delete_media(self):
         p1 = self._save_project("b1", "One", "Seq-B1", rendered_count=1)
@@ -436,6 +442,291 @@ class LibraryServiceTest(unittest.TestCase):
             self.assertFalse((self.seq_root / dup_proj["sequence"]).exists())
 
         asyncio.run(call_routes())
+
+    def test_include_projects_false_returns_folders_and_counts_without_manifest_reads(self):
+        self._save_project("g1", "General One", "Seq-G1", rendered_count=1, updated=1001.0)
+        self._save_project("g2", "General Two", "Seq-G2", rendered_count=2, updated=1002.0)
+        self._save_project("g3", "General Three", "Seq-G3", rendered_count=1, updated=1003.0)
+        s1 = self._save_project("s1", "Short One", "Seq-S1", rendered_count=1, updated=1004.0)
+        s2 = self._save_project("s2", "Short Two", "Seq-S2", rendered_count=2, updated=1005.0)
+        library_service.update_meta(s1, folder="Shorts")
+        library_service.update_meta(s2, folder="Shorts")
+        with library_service._RENDERED_CACHE_LOCK:
+            library_service._RENDERED_CACHE.clear()
+
+        real_load_manifest = store.load_manifest
+        calls = []
+
+        def counting_load(folder_path):
+            calls.append(folder_path)
+            return real_load_manifest(folder_path)
+
+        with mock.patch.object(store, "load_manifest", side_effect=counting_load):
+            res = library_service.list_projects(view="active", include_projects=False)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["projects"], [])
+        self.assertEqual(res["default_folder"], "General")
+        self.assertEqual(res["counts"]["active"], 5)
+        self.assertEqual({f["name"]: f["count"] for f in res["folders"]}, {"General": 3, "Shorts": 2})
+        self.assertEqual(len(calls), 0, f"Expected 0 manifest reads, got: {calls}")
+
+        # Per-view folder counts stay accurate when projects are archived without reading manifests.
+        library_service.update_meta(s2, archived=True)
+        with mock.patch.object(store, "load_manifest", side_effect=counting_load):
+            arch_res = library_service.list_projects(view="archived", include_projects=False)
+        self.assertEqual(arch_res["projects"], [])
+        self.assertEqual(arch_res["counts"]["archived"], 1)
+        self.assertEqual({f["name"]: f["count"] for f in arch_res["folders"]}, {"General": 0, "Shorts": 1})
+        self.assertEqual(len(calls), 0)
+
+    def test_list_projects_folder_reads_only_that_folder_manifests_and_invalidates_cache(self):
+        self._save_project("g1", "General One", "Seq-Gen-1", rendered_count=1, updated=1001.0)
+        self._save_project("g2", "General Two", "Seq-Gen-2", rendered_count=1, updated=1002.0)
+        s1 = self._save_project("s1", "Short One", "Seq-Sh-1", rendered_count=1, updated=1003.0)
+        s2 = self._save_project("s2", "Short Two", "Seq-Sh-2", rendered_count=1, updated=1004.0)
+        library_service.update_meta(s1, folder="Shorts")
+        library_service.update_meta(s2, folder="Shorts")
+        with library_service._RENDERED_CACHE_LOCK:
+            library_service._RENDERED_CACHE.clear()
+
+        real_load_manifest = store.load_manifest
+        calls = []
+
+        def tracking_load(folder_path):
+            calls.append(os.path.basename(folder_path))
+            return real_load_manifest(folder_path)
+
+        with mock.patch.object(store, "load_manifest", side_effect=tracking_load):
+            first = library_service.list_projects(folder="Shorts", include_projects=True)
+            self.assertEqual({p["id"] for p in first["projects"]}, {s1, s2})
+            self.assertEqual({p["id"]: p["rendered"] for p in first["projects"]}, {s1: 1, s2: 1})
+            self.assertEqual(sorted(calls), ["Seq-Sh-1", "Seq-Sh-2"])
+
+            # Repeat call hits mtime/size cache: 0 additional load_manifest reads.
+            calls.clear()
+            second = library_service.list_projects(folder="Shorts", include_projects=True)
+            self.assertEqual({p["id"]: p["rendered"] for p in second["projects"]}, {s1: 1, s2: 1})
+            self.assertEqual(calls, [])
+
+            # Modify manifest.json on disk (add a rendered segment) -> invalidates cache for that sequence only.
+            sh1_dir = self.seq_root / "Seq-Sh-1"
+            manifest = real_load_manifest(str(sh1_dir))
+            manifest["segments"].append(
+                {
+                    "index": 2,
+                    "stem": "seg_0002",
+                    "timeline": {"box": "b1"},
+                    "video": {"file": "seg_0002.mp4"},
+                }
+            )
+            store.write_manifest(str(sh1_dir), manifest)
+
+            calls.clear()
+            third = library_service.list_projects(folder="Shorts", include_projects=True)
+            self.assertEqual({p["id"]: p["rendered"] for p in third["projects"]}, {s1: 2, s2: 1})
+            self.assertEqual(calls, ["Seq-Sh-1"])
+
+            # Removing manifest.json evicts stale cache and reports rendered == 0 without calling load_manifest.
+            (sh1_dir / store.MANIFEST).unlink()
+            calls.clear()
+            fourth = library_service.list_projects(folder="Shorts", include_projects=True)
+            self.assertEqual({p["id"]: p["rendered"] for p in fourth["projects"]}, {s1: 0, s2: 1})
+            self.assertEqual(calls, [])
+
+    def test_get_item_and_bulk_action_are_single_row_not_full_scan(self):
+        boxes = [{"id": "b1", "frames": 22, "seed": 1, "prompt": "Shot 1"}]
+        p1 = self._save_project("sr1", "Twin Story", "Seq-SR1", boxes=boxes, rendered_count=1, updated=2001.0)
+        p2 = self._save_project("sr2", "Twin Story", "Seq-SR2", boxes=boxes, rendered_count=1, updated=2002.0)
+        p3 = self._save_project("sr3", "Unique Story", "Seq-SR3", boxes=boxes, rendered_count=1, updated=2003.0)
+
+        with mock.patch.object(
+            library_service,
+            "_load_scalar_rows",
+            side_effect=AssertionError("Single-row mutation must not call _load_scalar_rows"),
+        ):
+            meta_res = library_service.update_meta(p1, pinned=True, folder="Client A")
+            self.assertTrue(meta_res["ok"])
+            self.assertEqual(meta_res["project"]["folder"], "Client A")
+            self.assertTrue(meta_res["project"]["pinned"])
+            self.assertTrue(meta_res["project"]["is_duplicate"])
+            self.assertTrue(meta_res["project"]["duplicate_group"])
+
+            unique_res = library_service.update_meta(p3, pinned=True)
+            self.assertFalse(unique_res["project"]["is_duplicate"])
+            self.assertEqual(unique_res["project"]["duplicate_group"], "")
+
+            trashed = library_service.trash_project(p1)
+            self.assertIsNotNone(trashed["project"]["trashed_at"])
+            self.assertFalse(trashed["project"]["is_duplicate"])
+
+            restored = library_service.restore_project(p1)
+            self.assertIsNone(restored["project"]["trashed_at"])
+            self.assertTrue(restored["project"]["is_duplicate"])
+
+            bulk_res = library_service.bulk_action([p1, p2], "move", folder="Client B")
+            self.assertEqual(bulk_res["succeeded"], [p1, p2])
+            self.assertEqual(bulk_res["failed"], [])
+
+            arch_res = library_service.bulk_action([p3], "archive")
+            self.assertEqual(arch_res["succeeded"], [p3])
+
+    def test_update_meta_and_bulk_move_reject_empty_folder(self):
+        pid = self._save_project("ef1", "Mandatory Folder Story", "Seq-EF1")
+        with self.assertRaises(ValueError):
+            library_service.update_meta(pid, folder="")
+        with self.assertRaises(ValueError):
+            library_service.update_meta(pid, folder="   ")
+
+        mv_empty = library_service.bulk_action([pid], "move", folder="")
+        self.assertTrue(mv_empty["ok"])
+        self.assertEqual(mv_empty["succeeded"], [])
+        self.assertEqual(len(mv_empty["failed"]), 1)
+        self.assertEqual(mv_empty["failed"][0]["id"], pid)
+
+        mv_spaces = library_service.bulk_action([pid], "move", folder="   ")
+        self.assertEqual(mv_spaces["succeeded"], [])
+        self.assertEqual(len(mv_spaces["failed"]), 1)
+        mv_none = library_service.bulk_action([pid], "move", folder=None)
+        self.assertEqual(mv_none["succeeded"], [])
+        self.assertEqual(len(mv_none["failed"]), 1)
+        self.assertEqual(studio_db.meta_get(pid)["folder"], "General")
+
+    def test_manage_folder_delete_moves_to_destination_without_sync_all_fts(self):
+        p1 = self._save_project("mf1", "Move Folder Story", "Seq-MF1")
+        library_service.manage_folder("create", "Shorts")
+        library_service.manage_folder("create", "Client A")
+        library_service.update_meta(p1, folder="Shorts")
+
+        with mock.patch.object(
+            project_store,
+            "sync_all_fts",
+            side_effect=AssertionError("manage_folder must not call sync_all_fts"),
+        ), mock.patch.object(
+            library_service,
+            "_load_scalar_rows",
+            side_effect=AssertionError("manage_folder must compute folder counts via SQL"),
+        ):
+            renamed = library_service.manage_folder("rename", "Shorts", "Short Clips")
+            self.assertTrue(renamed["ok"])
+            self.assertEqual(renamed["folder"], "Short Clips")
+            self.assertEqual(
+                {f["name"]: f["count"] for f in renamed["folders"]},
+                {"Client A": 0, "General": 0, "Short Clips": 1},
+            )
+            self.assertIn(p1, studio_db.fts_search("Short Clips"))
+
+            deleted = library_service.manage_folder("delete", "Short Clips", move_to="Client A")
+            self.assertTrue(deleted["ok"])
+            self.assertEqual(deleted["moved_to"], "Client A")
+            self.assertEqual(
+                {f["name"]: f["count"] for f in deleted["folders"]},
+                {"Client A": 1, "General": 0},
+            )
+            self.assertEqual(studio_db.meta_get(p1)["folder"], "Client A")
+            self.assertIn(p1, studio_db.fts_search("Client A"))
+
+            with self.assertRaises(ValueError):
+                library_service.manage_folder("rename", "General", "Other")
+            with self.assertRaises(ValueError):
+                library_service.manage_folder("delete", "General")
+
+    def test_http_routes_include_projects_move_to_save_import_and_agent_save_folder(self):
+        from h3_continuity.agent_api import projects as agent_projects
+        from h3_continuity.timeline_api.contracts import APIError
+
+        p1 = self._save_project("rt1", "Route Folder Story", "Seq-RT1", rendered_count=1)
+
+        class FakeRequest:
+            def __init__(self, *, query=None, match_info=None, payload=None):
+                self.query = query or {}
+                self.match_info = match_info or {}
+                self._payload = payload
+
+            async def json(self):
+                if self._payload is None:
+                    raise ValueError("no body")
+                return self._payload
+
+        async def run_checks():
+            # GET /h3c/library/projects?include_projects=0
+            resp = await routes.library_projects_list(
+                FakeRequest(query={"view": "active", "include_projects": "0"})
+            )
+            self.assertEqual(resp.status, 200)
+            data = json.loads(resp.text)
+            self.assertEqual(data["projects"], [])
+            self.assertEqual(data["default_folder"], "General")
+            self.assertEqual(data["counts"]["active"], 1)
+
+            # POST /h3c/projects/{id}/save with folder
+            resp_save = await routes.project_save(
+                FakeRequest(
+                    match_info={"id": p1},
+                    payload={
+                        "title": "Route Folder Story",
+                        "sequence": "Seq-RT1",
+                        "timeline": {"version": 1, "boxes": []},
+                        "folder": "Saved Folder",
+                    },
+                )
+            )
+            self.assertEqual(resp_save.status, 200)
+            self.assertEqual(studio_db.meta_get(p1)["folder"], "Saved Folder")
+
+            # POST /h3c/projects/{id}/save rejects empty folder
+            resp_bad_save = await routes.project_save(
+                FakeRequest(
+                    match_info={"id": p1},
+                    payload={
+                        "title": "Route Folder Story",
+                        "sequence": "Seq-RT1",
+                        "timeline": {"version": 1, "boxes": []},
+                        "folder": "",
+                    },
+                )
+            )
+            self.assertEqual(resp_bad_save.status, 400)
+
+            # POST /h3c/library/folders delete with move_to
+            resp_del = await routes.library_folders_manage(
+                FakeRequest(payload={"action": "delete", "name": "Saved Folder", "move_to": "Dest Folder"})
+            )
+            self.assertEqual(resp_del.status, 200)
+            del_data = json.loads(resp_del.text)
+            self.assertEqual(del_data["moved_to"], "Dest Folder")
+            self.assertEqual(studio_db.meta_get(p1)["folder"], "Dest Folder")
+
+            # POST /h3c/projects/import with folder
+            resp_imp = await routes.project_import(
+                FakeRequest(
+                    payload={
+                        "format": "h3c-project-json",
+                        "title": "Imported From Route",
+                        "sequence": "Seq-Imp-Route",
+                        "timeline": {"version": 1, "boxes": []},
+                        "folder": "Imported Folder",
+                    }
+                )
+            )
+            self.assertEqual(resp_imp.status, 200)
+            imp_id = json.loads(resp_imp.text)["project"]["id"]
+            self.assertEqual(studio_db.meta_get(imp_id)["folder"], "Imported Folder")
+
+        asyncio.run(run_checks())
+
+        # POST /h3c/agent/projects/save forwards optional folder and rejects empty folder
+        target = {"kind": "native", "project_id": p1, "timeline_node": "1"}
+        read_view = agent_projects.read(target)
+        doc = json.loads(read_view["document_json"])
+        saved_view = agent_projects.save(
+            target, read_view["revision"], doc, folder="Agent Folder"
+        )
+        self.assertEqual(studio_db.meta_get(p1)["folder"], "Agent Folder")
+
+        with self.assertRaises(APIError) as err_ctx:
+            agent_projects.save(target, saved_view["revision"], doc, folder="")
+        self.assertEqual(err_ctx.exception.status, 400)
 
 
 if __name__ == "__main__":

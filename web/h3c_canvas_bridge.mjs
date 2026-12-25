@@ -2,9 +2,9 @@
 // happens in it, its length, and the way to generate it on its own; its take plays in its card on the board. Every
 // change goes through the film core. A bridge that replaces footage around the cut needs frame-accurate review, so
 // it is shown here and edited in Classic.
-import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
-import { button, el } from './h3c_canvas_view.mjs?v=afafd3e863bd';
-import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
+import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import { button, el } from './h3c_canvas_view.mjs?v=0d742a784265';
+import { decorateIcon } from './h3c_icons.mjs?v=fcff206d77b5';
 
 export class BridgePart {
   // on: onGenerate(index, {again}), onRemove(index), onChanged().

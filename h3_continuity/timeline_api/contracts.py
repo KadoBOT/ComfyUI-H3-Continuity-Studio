@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from jsonschema import Draft202012Validator
 
-from .. import h3_prompt_schema, timing
+from .. import h3_prompt_schema, prompt_spec, timing
 
 API_VERSION = 1
 
@@ -145,13 +145,15 @@ def _schemas():
     moment = _object({"box": ID, "frame": FRAME, "label": TEXT}, ("box", "frame"), extra=True)
     endpoint = {"anyOf": [IMAGE, {"const": ""}]}
     # A clip's other videos: up to three more H3 generations of its time. Native parsing checks the swaps.
-    layer = _object({"id": ID, "seed": SEED, "prompt": TEXT, "first": endpoint, "last": endpoint,
+    ps_schema = prompt_spec.prompt_spec_json_schema(advanced=True)
+    layer = _object({"id": ID, "seed": SEED, "prompt": TEXT, "prompt_spec": ps_schema, "first": endpoint, "last": endpoint,
                      "previews": _array(preview), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast"]},
                      "memories": _array(moment, maxItems=3), "dialogue": {"enum": ["cues", "manual"]}}, ("id",))
     switch = _object({"cuts": _array(_object({"at": FRAME, "to": ID}, ("at", "to")), minItems=1),
                       "fade": {"type": "integer", "minimum": 0, "maximum": 12}, "sound": ID,
                       "align": {"type": "object"}}, ("cuts", "fade", "sound"))
     box = _object({"track": ID, "start": FRAME, "id": ID, "frames": POSITIVE, "seconds": POSITIVE, "seed": SEED, "prompt": TEXT,
+                   "prompt_spec": ps_schema,
                    "cut": BOOL, "new_scene": BOOL, "exact": BOOL, "loop_to_start": BOOL, "first": {"anyOf": [IMAGE, {"const": ""}]},
                    "last": {"anyOf": [IMAGE, {"const": ""}]}, "previews": _array(preview),
                    "plate_changes": _array(change), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast"]},
@@ -159,15 +161,38 @@ def _schemas():
                    "dialogue": {"enum": ["cues", "manual"]}, "layers": _array(layer, maxItems=3), "switch": switch},
                   extra=True)
     box["anyOf"] = [{"required": ["frames"]}, {"required": ["seconds"]}]
+    bridge_camera = _object(
+        {"movement_id": TEXT, "variant_id": TEXT, "movement": TEXT, "direction": TEXT,
+         "secondary_movement_id": TEXT, "secondary_variant_id": TEXT,
+         "secondary_movement": TEXT, "secondary_direction": TEXT,
+         "speed": {"enum": ["", "slow", "normal", "fast"]},
+         "amplitude": {"enum": ["", "small", "normal", "large"]}},
+    )
+    seam_mode = {"enum": ["auto", "motion_blur", "rack_focus", "foreground_pass"]}
+    bridge_audio_mode = {"enum": ["keep_original", "regenerate"]}
     insertion = _object({"before": ID, "mode": {"const": "insert"}, "frames": {"type": "integer", "enum": [12, 29, 46]},
-                         "seed": SEED, "prompt": TEXT}, ("before", "frames"), extra=True)
-    # Native preparation checks that left + right is 12, 29 or 46.
+                         "seed": SEED, "prompt": TEXT, "camera": bridge_camera, "bypass": BOOL},
+                        ("before", "frames"), extra=True)
+    insertion["not"] = {"anyOf": [{"required": ["left"]}, {"required": ["right"]}, {"required": ["seam_mode"]}]}
+    flf2va_bridge = _object({"before": ID, "mode": {"const": "flf2va"},
+                             "frames": {"type": "integer", "minimum": 10, "maximum": 120},
+                             "seed": SEED, "prompt": TEXT, "camera": bridge_camera,
+                             "seam_mode": seam_mode, "bypass": BOOL},
+                            ("before", "mode", "frames"), extra=True)
+    flf2va_bridge["not"] = {"anyOf": [{"required": ["left"]}, {"required": ["right"]}]}
+    edit_span = {"type": "integer", "minimum": 1, "maximum": 119}
+    edit_bridge = _object({"before": ID, "mode": {"const": "edit"}, "left": edit_span, "right": edit_span,
+                           "seed": SEED, "prompt": TEXT, "camera": bridge_camera,
+                           "seam_mode": seam_mode, "audio_mode": bridge_audio_mode, "bypass": BOOL},
+                          ("before", "mode", "left", "right"), extra=True)
+    edit_bridge["not"] = {"required": ["frames"]}
+    # Native preparation checks that legacy replace left + right is 12, 29 or 46.
     coverage = {"type": "integer", "minimum": 0, "maximum": 46}
     replacing = _object({"before": ID, "mode": {"const": "replace"}, "left": coverage, "right": coverage,
                          "seed": SEED, "prompt": TEXT, "review": TEXT, "selected": TEXT},
                         ("before", "mode", "left", "right"), extra=True)
     replacing["not"] = {"required": ["frames"]}
-    bridge = {"oneOf": [insertion, replacing]}
+    bridge = {"oneOf": [insertion, flf2va_bridge, edit_bridge, replacing]}
     audio_window = _object({'offset': NONNEGATIVE, 'source_start': NONNEGATIVE, 'duration': POSITIVE},
                            ('offset', 'source_start', 'duration'))
     box_windows = _object({'version': {'const': 1, 'type': 'integer'}, 'source': {'type': 'object'},
@@ -203,10 +228,12 @@ def _schemas():
                     "timed_text": {"type": ["object", "null"]}, "bible": {},
                     "context_noise": BOOL, "continuation_guide": {"anyOf": [BOOL, {"const": "auto"}]},
                     "audio_feather": {"type": "integer", "minimum": 0, "maximum": 16},
+                    "audio_continuation": {"enum": ["freeze", "guide"]},
                     "video_slices": _array({"type": "string", "pattern": "^video[1-9][0-9]*$"}, uniqueItems=True)},
                    ("boxes",), extra=True)
     line["not"] = {"anyOf": [{"required": ["render_box"]}, {"required": ["render_bridge"]},
-                              {"required": ["render_layer"]}, {"required": ["rebuild_continuity"]}]}
+                              {"required": ["render_layer"]}, {"required": ["rebuild_continuity"]},
+                              {"required": ["unfreeze_ending"]}]}
     binding = {"oneOf": [
         _object({"kind": {"const": "reference_replacement"}, "slot": SLOT}, ("kind", "slot")),
         _object({"kind": {"const": "picture"}, "slot": IMAGE,
@@ -228,7 +255,9 @@ def _schemas():
         _object({"kind": {"const": "all"}}, ("kind",)),
         _object({"kind": {"const": "boxes"}, "ids": _array(ID, minItems=1, uniqueItems=True), "rerender": BOOL,
                  "rebuild_continuity": _object({"box": ID, "fingerprint": SHA, "rebuild": {"const": True}},
-                                               ("box", "fingerprint"))}, ("kind", "ids"))]}
+                                               ("box", "fingerprint"))}, ("kind", "ids")),
+        _object({"kind": {"const": "bridges"}, "ids": _array(ID, minItems=1, uniqueItems=True), "rerender": BOOL},
+                ("kind", "ids"))]}
     version = {"api_version": {"type": "integer", "const": 1}}
     responses = {
         "asset": _object({**version, "id": ID, "sha256": SHA, "kind": TEXT, "kinds": _array(TEXT), "size": FRAME,

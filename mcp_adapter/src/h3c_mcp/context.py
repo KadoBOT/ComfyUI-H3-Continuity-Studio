@@ -33,7 +33,7 @@ class Target(BaseModel):
 class JobHandle(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
-    kind: Literal['managed', 'video', 'story', 'still', 'reference']
+    kind: Literal['managed', 'video', 'story', 'still', 'reference', 'batch']
     id: str
     target: Target | None = None
     request_key: str | None = None
@@ -47,8 +47,15 @@ class VideoSelection(BaseModel):
     rerender: bool = False
     rebuild_continuity: dict[str, Any] | None = None
     defer_full_video: bool = False
+    include_outdated: bool = False
+    unfreeze_ending: bool = False
 
     def wire_managed(self) -> dict[str, Any]:
+        if self.unfreeze_ending:
+            raise StudioError(
+                'Managed projects do not support unfreeze_ending; fork to native first.',
+                code='unsupported_target_operation',
+            )
         data: dict[str, Any] = {'kind': self.kind}
         if self.ids:
             data['ids'] = list(self.ids)
@@ -68,6 +75,10 @@ class VideoSelection(BaseModel):
             data['rebuild_continuity'] = self.rebuild_continuity
         if self.defer_full_video:
             data['defer_full_video'] = True
+        if self.include_outdated:
+            data['include_outdated'] = True
+        if self.unfreeze_ending:
+            data['unfreeze_ending'] = True
         return data
 
 

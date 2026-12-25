@@ -15,6 +15,7 @@ from . import timed_text
 from . import audio_windows
 from . import layers
 from . import patches
+from . import prompt_spec
 from . import scene_maps
 
 MAX_FRAMES = 362
@@ -35,16 +36,34 @@ AUDIO_SLOTS = [f"audio{i}" for i in range(1, MAX_REF_AUDIOS + 1)]
 MAX_SEED = 2**64 - 1
 # A bridge's new frames: 17j - 5, so carried and frozen ends of 17k + 5 frames keep the run on H3's latent grid.
 BRIDGE_FRAMES = (12, 29, 46)
+# Grid-native 17k + 3 interior presets for FLF2VA insert and zero-time in-place edit bridges (generated = N + 2 on 17k + 5).
+FLF2VA_BRIDGE_PRESETS = (20, 37, 54, 71, 88)
+EDIT_BRIDGE_PRESETS = (20, 37, 54, 71, 88, 105)
+BRIDGE_MIN_FRAMES = 10
+BRIDGE_MAX_FRAMES = 120
+BRIDGE_MODES = ("insert", "flf2va", "edit", "replace")
+BRIDGE_SEAM_MODES = ("auto", "motion_blur", "rack_focus", "foreground_pass")
+BRIDGE_AUDIO_MODES = ("keep_original", "regenerate")
+BRIDGE_CAMERA_KEYS = frozenset((
+    "movement_id", "variant_id", "movement", "direction", "speed", "amplitude",
+    "secondary_movement_id", "secondary_variant_id", "secondary_movement", "secondary_direction",
+))
+BRIDGE_CAMERA_SPEEDS = ("", "slow", "normal", "fast")
+BRIDGE_CAMERA_AMPLITUDES = ("", "small", "normal", "large")
 MENTION = re.compile(r"(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)", re.IGNORECASE)
 CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
 MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
+AUDIO_CONTINUATION_MODES = ("freeze", "guide")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
+JOIN_BRIDGES_FEATURE = "join-bridges-1"
+STRUCTURED_PROMPTS_FEATURE = prompt_spec.FEATURE
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
-REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH, layers.FEATURE,
-            tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE)
+REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH,
+            layers.FEATURE, tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE,
+            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE)
 
 
 _BOX_MUTATION_GEN = 0
@@ -70,6 +89,7 @@ class Box:
     story_outdated: bool = False
     prompt_origin: str = "ai"
     loop_to_start: bool = False
+    prompt_spec: dict | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "_ready", True)
@@ -125,6 +145,7 @@ class Timeline:
     continuation_guide: bool | str = True
     context_noise: bool = False
     audio_feather: int = 0
+    audio_continuation: str = "freeze"
     # Reference video slots each box receives only its own time of, as audio clips are cut by Timeline time.
     video_slices: list = field(default_factory=list)
     # The other videos of the clips that hold several, and their switch plans, by clip id; see layers.py.
@@ -298,7 +319,7 @@ def parse(text):
     target = data.get("render_box")
     if target is not None and (type(target) is not int or not 1 <= target <= len(boxes)):
         raise _error("render_box must be the number of a box in this timeline")
-    parsed = Timeline(_text(data.get("prompt"), "the shared prompt"), [_box(raw, n) for n, raw in enumerate(boxes, 1)], target)
+    parsed = Timeline(_text(data.get("prompt"), "the shared prompt"), [_box(raw, n, requires) for n, raw in enumerate(boxes, 1)], target)
     parsed.exact = [_exact(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.imported = [_imported(raw, n, box) for n, (raw, box) in enumerate(zip(boxes, parsed.boxes), 1)]
     parsed.import_name = [_text(raw.get("import_name"), f"box {n} import_name") for n, raw in enumerate(boxes, 1)]
@@ -489,6 +510,9 @@ def parse(text):
     parsed.audio_feather = data.get("audio_feather", 0)
     if type(parsed.audio_feather) is not int or not 0 <= parsed.audio_feather <= 16:
         raise _error("audio_feather must be a whole number of audio ticks from 0 to 16")
+    parsed.audio_continuation = data.get("audio_continuation", "freeze")
+    if not isinstance(parsed.audio_continuation, str) or parsed.audio_continuation not in AUDIO_CONTINUATION_MODES:
+        raise _error("audio_continuation must be 'freeze' or 'guide'")
     parsed.video_slices = data.get("video_slices", [])
     if (not isinstance(parsed.video_slices, list) or len(set(map(str, parsed.video_slices))) != len(parsed.video_slices)
             or any(slot not in VIDEO_SLOTS for slot in parsed.video_slices)):
@@ -628,7 +652,13 @@ def audio_box_spans(timeline):
             start += visible_frames(timeline, index) / FPS
     if timeline.bridges:
         at = {box.id: round(box_start(timeline, index) * FPS) for index, box in enumerate(timeline.boxes)}
-        bridges = [(at[bridge["before"]], bridge["frames"]) for bridge in timeline.bridges if bridge["before"] in at]
+        bridges = [
+            (at[bridge["before"]], bridge["frames"])
+            for bridge in timeline.bridges
+            if bridge["before"] in at
+            and bridge.get("mode", "insert") not in ("edit", "replace")
+            and bridge.get("bypass") is not True
+        ]
         for span in spans:
             frames = sum(count for start, count in bridges if start <= at[span["id"]])
             if frames:
@@ -752,7 +782,7 @@ def _story_data(raw):
     }
 
 
-def _box(raw, n):
+def _box(raw, n, requires=()):
     if not isinstance(raw, dict):
         raise _error(f"box {n} must be a JSON object")
     box_id = str(raw.get("id") or f"box{n}")
@@ -780,12 +810,132 @@ def _box(raw, n):
     loop_to_start = raw.get("loop_to_start", False)
     if type(loop_to_start) is not bool:
         raise _error(f"box {n} loop_to_start must be true or false")
-    return Box(box_id, frames, _text(raw.get("prompt"), f"box {n} prompt"), seed, bool(raw.get("cut")),
+    raw_spec = raw.get("prompt_spec")
+    validated_spec = None
+    if raw_spec is not None:
+        if STRUCTURED_PROMPTS_FEATURE not in requires:
+            raise _error(f"box {n} structured prompt requires {STRUCTURED_PROMPTS_FEATURE}")
+        try:
+            validated_spec = prompt_spec.validate_prompt_spec(raw_spec)
+        except ValueError as err:
+            raise _error(f"box {n}: {err}") from None
+        box_prompt = prompt_spec.compile_prompt_spec(validated_spec)
+    else:
+        box_prompt = _text(raw.get("prompt"), f"box {n} prompt")
+    return Box(box_id, frames, box_prompt, seed, bool(raw.get("cut")),
                _image_slot(raw.get("first"), f"box {n} first frame"),
                _image_slot(raw.get("last"), f"box {n} last frame"), _previews(raw.get("previews", []), n),
                _changes(raw.get("plate_changes", []), n), raw.get("memory", "off"), raw.get("memories", []),
                bool(raw.get("new_scene")), raw.get("flf_refmods") is True,
-               beat, ending_summary, story_outdated, prompt_origin, loop_to_start)
+               beat, ending_summary, story_outdated, prompt_origin, loop_to_start, validated_spec)
+
+
+def _bridge_camera(raw, index):
+    if raw is None:
+        return None
+    n = index + 1
+    if not isinstance(raw, dict):
+        raise BridgeError(index, f"bridge {n} camera must be an object")
+    extra = sorted(set(raw) - BRIDGE_CAMERA_KEYS)
+    if extra:
+        raise BridgeError(index, f"bridge {n} camera has unknown key(s): {', '.join(extra)}")
+    out = {}
+    for key in ("movement_id", "variant_id", "movement", "direction", "speed", "amplitude"):
+        if key in raw and raw[key] is not None:
+            if not isinstance(raw[key], str):
+                raise BridgeError(index, f"bridge {n} camera.{key} must be text")
+            out[key] = raw[key].strip()
+    for key in ("secondary_movement_id", "secondary_variant_id", "secondary_movement", "secondary_direction"):
+        if key in raw and raw[key] is not None:
+            if not isinstance(raw[key], str):
+                raise BridgeError(index, f"bridge {n} camera.{key} must be text")
+            val = raw[key].strip()
+            if val:
+                out[key] = val
+    if out.get("speed", "") not in BRIDGE_CAMERA_SPEEDS:
+        raise BridgeError(index, f"bridge {n} camera.speed must be slow, normal or fast")
+    if out.get("amplitude", "") not in BRIDGE_CAMERA_AMPLITUDES:
+        raise BridgeError(index, f"bridge {n} camera.amplitude must be small, normal or large")
+    movement_id = out.get("movement_id") or ""
+    variant_id = out.get("variant_id") or ""
+    if variant_id and not movement_id:
+        raise BridgeError(index, f"bridge {n} camera.variant_id requires camera.movement_id")
+    sec_move_id = out.get("secondary_movement_id") or ""
+    sec_var_id = out.get("secondary_variant_id") or ""
+    sec_move = out.get("secondary_movement") or ""
+    sec_dir = out.get("secondary_direction") or ""
+    has_secondary = bool(sec_move_id or sec_var_id or sec_move or sec_dir)
+    if sec_var_id and not sec_move_id:
+        raise BridgeError(index, f"bridge {n} camera.secondary_variant_id requires camera.secondary_movement_id")
+    if sec_dir and not (sec_move or sec_move_id):
+        raise BridgeError(
+            index,
+            f"bridge {n} camera.secondary_direction requires camera.secondary_movement or camera.secondary_movement_id",
+        )
+    if has_secondary and not (out.get("movement") or movement_id):
+        raise BridgeError(index, f"bridge {n} camera secondary movement requires a primary movement")
+    movements = None
+    if movement_id or sec_move_id:
+        from . import camera_catalog
+        movements = camera_catalog.load_camera_catalog().get("movements", [])
+    if movement_id:
+        move = next((m for m in movements if m.get("id") == movement_id), None)
+        if move is None:
+            raise BridgeError(index, f"bridge {n} camera.movement_id {movement_id!r} is not in the camera catalog")
+        variants = move.get("variants") or []
+        chosen_variant = None
+        if variant_id:
+            chosen_variant = next((v for v in variants if v.get("id") == variant_id), None)
+            if chosen_variant is None:
+                raise BridgeError(
+                    index,
+                    f"bridge {n} camera.variant_id {variant_id!r} does not belong to movement {movement_id!r}",
+                )
+        elif move.get("defaultVariant"):
+            chosen_variant = next((v for v in variants if v.get("id") == move["defaultVariant"]), None)
+        if chosen_variant is None and variants:
+            chosen_variant = variants[0]
+        cues = (chosen_variant or {}).get("cues") or {}
+        if not out.get("movement"):
+            out["movement"] = str(cues.get("camera_movement") or move.get("label") or "").strip()
+        if not out.get("direction") and cues.get("camera_direction"):
+            out["direction"] = str(cues["camera_direction"]).strip()
+    if not out.get("movement"):
+        raise BridgeError(index, f"bridge {n} camera needs a nonempty movement")
+    if sec_move_id:
+        sec_move_obj = next((m for m in movements if m.get("id") == sec_move_id), None)
+        if sec_move_obj is None:
+            raise BridgeError(
+                index,
+                f"bridge {n} camera.secondary_movement_id {sec_move_id!r} is not in the camera catalog",
+            )
+        sec_variants = sec_move_obj.get("variants") or []
+        chosen_sec = None
+        if sec_var_id:
+            chosen_sec = next((v for v in sec_variants if v.get("id") == sec_var_id), None)
+            if chosen_sec is None:
+                raise BridgeError(
+                    index,
+                    f"bridge {n} camera.secondary_variant_id {sec_var_id!r} does not belong to movement {sec_move_id!r}",
+                )
+        elif sec_move_obj.get("defaultVariant"):
+            chosen_sec = next((v for v in sec_variants if v.get("id") == sec_move_obj["defaultVariant"]), None)
+        if chosen_sec is None and sec_variants:
+            chosen_sec = sec_variants[0]
+        sec_cues = (chosen_sec or {}).get("cues") or {}
+        if not out.get("secondary_movement"):
+            out["secondary_movement"] = str(sec_cues.get("camera_movement") or sec_move_obj.get("label") or "").strip()
+        if not out.get("secondary_direction") and sec_cues.get("camera_direction"):
+            out["secondary_direction"] = str(sec_cues["camera_direction"]).strip()
+    if out.get("secondary_movement_id") or out.get("secondary_movement"):
+        from . import camera_catalog
+        ok, reason = camera_catalog.can_combine_movements(
+            {"movement_id": out.get("movement_id") or "", "movement": out.get("movement") or ""},
+            {"movement_id": out.get("secondary_movement_id") or "", "movement": out.get("secondary_movement") or ""},
+        )
+        if not ok:
+            raise BridgeError(index, f"bridge {n} camera secondary movement conflicts with primary: {reason}")
+    return out
 
 
 def _bridges(raw, parsed):
@@ -801,7 +951,7 @@ def _bridges(raw, parsed):
         if before not in positions:
             raise BridgeError(index, f"bridge {n} leads into box {before!r}, which this Timeline doesn't have")
         position = positions[before]
-        previous=previous_index(parsed,position)
+        previous = previous_index(parsed, position)
         if previous is None:
             raise BridgeError(index, f"bridge {n} leads into box 1, which has no box before it")
         if not is_fresh(parsed, position):
@@ -810,14 +960,16 @@ def _bridges(raw, parsed):
         if before in taken:
             raise BridgeError(index, f"bridges {taken[before] + 1} and {n} both lead into box {position + 1}")
         mode = item.get("mode", "insert")
-        if mode not in ("insert", "replace"):
-            raise BridgeError(index, f"bridge {n} mode must be insert or replace")
+        if mode not in BRIDGE_MODES:
+            raise BridgeError(index, f"bridge {n} mode must be insert, flf2va, edit or replace")
+        bypass = item.get("bypass", False)
+        if type(bypass) is not bool:
+            raise BridgeError(index, f"bridge {n} bypass must be true or false")
         if mode == "replace":
             if layers.stacked(parsed, position):
                 raise BridgeError(index, f"bridge {n} leads into box {position + 1}, which has several videos")
             if layers.stacked(parsed, previous):
                 raise BridgeError(index, f"bridge {n} leads out of box {position}, which has several videos")
-        if mode == "replace":
             if "frames" in item:
                 raise BridgeError(index, f"bridge {n} replaces footage, so it has left and right coverage, not frames")
             left, right = item.get("left"), item.get("right")
@@ -828,12 +980,53 @@ def _bridges(raw, parsed):
             for key in ("review", "selected"):
                 if key in item and not isinstance(item[key], str):
                     raise BridgeError(index, f"bridge {n} {key} must be text")
-        else:
+        elif mode == "edit":
+            if "frames" in item:
+                raise BridgeError(index, f"bridge {n} replaces footage in-place, so it has left and right coverage, not frames")
+            left, right = item.get("left"), item.get("right")
+            if type(left) is not int or type(right) is not int or left < 1 or right < 1:
+                raise BridgeError(index, f"bridge {n} left and right must each be at least 1 frame")
+            total = left + right
+            if not BRIDGE_MIN_FRAMES <= total <= BRIDGE_MAX_FRAMES:
+                raise BridgeError(
+                    index,
+                    f"bridge {n} replaces {total} frames; an edit bridge covers {BRIDGE_MIN_FRAMES} to {BRIDGE_MAX_FRAMES} frames",
+                )
+            seam_mode = item.get("seam_mode", "auto")
+            if seam_mode not in BRIDGE_SEAM_MODES:
+                raise BridgeError(index, f"bridge {n} seam_mode must be auto, motion_blur, rack_focus or foreground_pass")
+            audio_mode = item.get("audio_mode", "keep_original")
+            if audio_mode not in BRIDGE_AUDIO_MODES:
+                raise BridgeError(index, f"bridge {n} audio_mode must be keep_original or regenerate")
+            camera = _bridge_camera(item.get("camera"), index)
+        elif mode == "flf2va":
+            if "left" in item or "right" in item:
+                raise BridgeError(index, f"bridge {n} inserts frames, so it has frames, not left or right")
+            frames = item.get("frames")
+            if type(frames) is not int or not BRIDGE_MIN_FRAMES <= frames <= BRIDGE_MAX_FRAMES:
+                raise BridgeError(
+                    index,
+                    f"bridge {n} frames must be a whole number from {BRIDGE_MIN_FRAMES} to {BRIDGE_MAX_FRAMES}",
+                )
+            seam_mode = item.get("seam_mode", "auto")
+            if seam_mode not in BRIDGE_SEAM_MODES:
+                raise BridgeError(index, f"bridge {n} seam_mode must be auto, motion_blur, rack_focus or foreground_pass")
+            if "audio_mode" in item and item["audio_mode"] is not None and item["audio_mode"] != "regenerate":
+                raise BridgeError(index, f"bridge {n} flf2va audio_mode can only be regenerate")
+            camera = _bridge_camera(item.get("camera"), index)
+        else:  # mode == "insert"
+            if "left" in item or "right" in item:
+                raise BridgeError(index, f"bridge {n} inserts frames, so it has frames, not left or right")
+            if "seam_mode" in item and item["seam_mode"] is not None:
+                raise BridgeError(index, f"bridge {n} insert mode does not support seam_mode; use flf2va or edit")
+            if "audio_mode" in item and item["audio_mode"] is not None and item["audio_mode"] != "regenerate":
+                raise BridgeError(index, f"bridge {n} insert audio_mode can only be regenerate")
             frames = item.get("frames")
             if type(frames) is not int:
                 raise BridgeError(index, f"bridge {n} frames must be 12, 29 or 46")
             if frames not in BRIDGE_FRAMES:
                 raise BridgeError(index, f"bridge {n} has {frames} frames; a bridge has 12, 29 or 46")
+            camera = _bridge_camera(item.get("camera"), index)
         seed = item.get("seed")
         if seed is None:
             seed = zlib.crc32(f"bridge:{before}".encode("utf-8"))
@@ -846,9 +1039,35 @@ def _bridges(raw, parsed):
         if mode == "replace":
             bridges.append({"before": before, "mode": "replace", "left": left, "right": right, "seed": seed,
                             "prompt": prompt or "", **{key: item[key] for key in ("review", "selected") if key in item}})
+        elif mode == "edit":
+            entry = {
+                "before": before, "mode": "edit", "left": left, "right": right, "seed": seed,
+                "prompt": prompt or "", "seam_mode": seam_mode, "audio_mode": audio_mode,
+            }
+            if camera is not None:
+                entry["camera"] = camera
+            if "bypass" in item or bypass:
+                entry["bypass"] = bypass
+            bridges.append(entry)
+        elif mode == "flf2va":
+            entry = {
+                "before": before, "mode": "flf2va", "frames": frames, "seed": seed,
+                "prompt": prompt or "", "seam_mode": seam_mode,
+            }
+            if camera is not None:
+                entry["camera"] = camera
+            if "bypass" in item or bypass:
+                entry["bypass"] = bypass
+            bridges.append(entry)
         else:
-            bridges.append({"before": before, "frames": frames, "seed": seed, "prompt": prompt or "",
-                            **({"mode": "insert"} if "mode" in item else {})})
+            entry = {"before": before, "frames": frames, "seed": seed, "prompt": prompt or ""}
+            if "mode" in item:
+                entry["mode"] = "insert"
+            if camera is not None:
+                entry["camera"] = camera
+            if "bypass" in item or bypass:
+                entry["bypass"] = bypass
+            bridges.append(entry)
     return bridges
 
 
@@ -1183,7 +1402,12 @@ def resolved_previews(timeline, index, context):
         return result
     frames, carried = box_length(timeline, index, context)
     last = frames - (0 if carried else 1)
-    shots = _shot_frames(timeline.boxes[index].prompt, carried, last)
+    box = timeline.boxes[index]
+    shot_prompt = (
+        prompt_spec.compile_prompt_spec(box.prompt_spec, carry_ms=round(carried * 1000 / FPS))
+        if box.prompt_spec is not None else box.prompt
+    )
+    shots = _shot_frames(shot_prompt, carried, last)
     result = []
     for saved in saved_previews:
         item = deepcopy(saved)
@@ -1457,7 +1681,11 @@ def total_timeline_frames(timeline):
         return spans[-1]["outputEnd"] if spans else 0
     return (
         sum(visible_frames(timeline, i) for i in range(len(timeline.boxes)))
-        + sum(bridge["frames"] for bridge in timeline.bridges)
+        + sum(
+            bridge["frames"]
+            for bridge in timeline.bridges
+            if bridge.get("mode", "insert") != "edit" and bridge.get("bypass") is not True
+        )
     )
 
 
@@ -1605,16 +1833,22 @@ def carry_conflict(timeline, index, context):
             f"make box {index + 1} a cut, or give box {previous + 1} at least {context} frames, which moves every later box")
 
 
-def assemble_prompt(timeline, index):
+def assemble_prompt(timeline, index, context=0):
     cache = _cache(timeline)
-    key = ("assemble_prompt", index)
+    key = ("assemble_prompt", index, context)
     cached = cache.get(key)
     if cached is not None:
         return cached
     inactive = [clip["slot"] for clip in timeline.audio_clips if clip not in active_audio_clips(timeline, index)]
     from . import reference_assets
+    box = timeline.boxes[index]
+    if box.prompt_spec is not None:
+        carry_ms = 0 if (not context or is_fresh(timeline, index)) else round(context * 1000 / FPS)
+        box_prompt = prompt_spec.compile_prompt_spec(box.prompt_spec, carry_ms=carry_ms)
+    else:
+        box_prompt = box.prompt
     prompt = join_prompts(*(without_disabled_refs(part.strip(), timeline.disabled_refs + inactive)
-                            for part in (timeline.prompt, timeline.boxes[index].prompt)))
+                            for part in (timeline.prompt, box_prompt)))
     prompt = join_prompts(prompt, reference_assets.native_prompt(timeline, index))
     result = scene_maps.insert(prompt, scene_maps.video_parts(timeline, index))
     cache[key] = result
@@ -1624,6 +1858,7 @@ def assemble_prompt(timeline, index):
 def join_prompts(shared, prompt):
     """Shared direction sits at clip-header scope (before [Shot 1]) inside a structured prompt, governing all shots."""
     if shared and (prompt.startswith(("integrated_multimodal_description:", "subject_definitions:",
+                                      "summary:", "retention_analysis:", "detailed_description:",
                                       "For the target video,", "How the reference pictures align"))
                    and "\noverall_soundscape:" in prompt and "\nnon_diegetic_music:" in prompt):
         shot_one = re.search(r"(?m)(?:^|:)[ \t]*(\[Shot 1\])(?=\s|$)", prompt)
@@ -1904,7 +2139,7 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     frames, carried = box_length(timeline, index, context)
-    text = assemble_prompt(timeline, index)
+    text = assemble_prompt(timeline, index, context)
     if not text:
         raise _error(f"box {n} has no prompt")
     from . import dialogue
@@ -2055,7 +2290,7 @@ def layout_key(timeline, index, context=39):
     box = timeline.boxes[index]
     fresh = is_fresh(timeline, index)
     slots = box_slots(timeline, index, context)
-    value = {"prompt": assemble_prompt(timeline, index), "frames": played_frames(timeline, index),
+    value = {"prompt": assemble_prompt(timeline, index, context), "frames": played_frames(timeline, index),
              "seed": box.seed, "fresh": fresh, "first": slots.first, "last": slots.last}
     if timeline.tracks is not None and not fresh:
         # Only what differs from the sequential layout joins the key, so converting a project to tracks
@@ -2074,7 +2309,9 @@ def layout_key(timeline, index, context=39):
         value["continuation_guide"] = timeline.continuation_guide
     if not fresh and timeline.context_noise:
         value["context_noise"] = True
-    if not fresh and timeline.audio_feather:
+    if not fresh and timeline.audio_continuation != "freeze":
+        value["audio_continuation"] = timeline.audio_continuation
+    elif not fresh and timeline.audio_feather:
         value["audio_feather"] = timeline.audio_feather
     if timeline.reference_replacements:
         value['reference_replacements'] = timeline.reference_replacements
@@ -2147,16 +2384,20 @@ def layout_key(timeline, index, context=39):
     return result
 
 
-def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_size, *, audio_context_frames=0):
+def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_size, *,
+                 audio_context_frames=0, pin_target_audio=None):
     """The node settings that change what H3 renders for a box; unknown (None) values stay None."""
+    effective_carry = False if pin_target_audio else carry_audio
     result = {"width": width, "height": height, "context_frames": 0 if fresh else context,
-              "carry_audio": False if fresh else carry_audio,
+              "carry_audio": False if fresh else effective_carry,
               "ref_image_size": ref_image_size if mode == "ref2va" else None}
+    if pin_target_audio is not None:
+        result["pin_target_audio"] = bool(pin_target_audio)
     if audio_context_frames is None:
         if not fresh:
             result['audio_context_frames'] = None
-    elif context is not None and carry_audio is not None:
-        audio = effective_audio_context(context, carry_audio and not fresh, audio_context_frames)
+    elif context is not None and effective_carry is not None:
+        audio = effective_audio_context(context, effective_carry and not fresh, audio_context_frames)
         if audio not in (0, context):
             result['audio_context_frames'] = audio
     elif audio_context_frames:
@@ -2167,8 +2408,11 @@ def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_siz
 def settings_match(saved, wanted):
     """Compare known render settings, including an omitted legacy follow-video audio budget."""
     if not all(key in saved and saved[key] == value for key, value in wanted.items()
-               if key != 'audio_context_frames' and value is not None):
+               if key not in ('audio_context_frames', 'pin_target_audio') and value is not None):
         return False
+    if 'pin_target_audio' in wanted and wanted['pin_target_audio'] is not None:
+        if bool(saved.get('pin_target_audio', False)) != bool(wanted['pin_target_audio']):
+            return False
     context, carry = wanted.get('context_frames'), wanted.get('carry_audio')
     requested = wanted.get('audio_context_frames', 0)
     if context is None or carry is None or requested is None:

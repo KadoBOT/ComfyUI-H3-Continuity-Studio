@@ -97,7 +97,8 @@ class SoundtrackWindowsTest(unittest.TestCase):
         parsed=parse([box('a',240,exact=True),box('b',96,cut=True,exact=True)],audio_clips=[lane],requires=[audio_windows.FEATURE],bridges=[dict(before='b',frames=12)])
         self.assertEqual([problem for problem in dialogue.lock_conflicts(parsed) if 'inserts' in problem],
                          ['@audio1 is locked to the sequence clock, but the bridge before box 2 inserts 0.50 s inside it, '
-                          'so the recording stops there while the bridge plays: remove the bridge, so the join plays as a cut.'])
+                          'so the recording stops there while the bridge plays: switch this bridge to In-Place Replace '
+                          '(0s) to keep recordings in sync, bypass it, or remove the bridge.'])
 
     def test_replacement_identity_tracks_effective_bound_source_changes(self):
         lane=self.lane();lane['box_windows']['by_box']['b']['duration']=3

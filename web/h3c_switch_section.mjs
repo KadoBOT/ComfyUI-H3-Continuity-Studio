@@ -32,6 +32,7 @@ const CSS = `
 .h3cx-studio details[open] > summary::before { background: #3f6fbf radial-gradient(circle at 19px 50%, #fff 5px, transparent 5.5px); box-shadow: none; }
 .h3cx-studio details:not([open]) > summary { color: #858c99; }
 @media (pointer: coarse) { .h3sw-head { min-height: 44px; } }
+@media (max-width:600px) { .h3sw-body { padding: 0 0 10px 12px; } }
 `;
 
 function injectStyle() {

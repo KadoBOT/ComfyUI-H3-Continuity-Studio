@@ -17,14 +17,14 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 ## Identity and exact documents
 
 - **Target (`Target`)**: Managed target: `{"kind":"managed","id":"<project UUID>"}`. Native target: `{"kind":"native","project_id":"<saved project id>","timeline_node":"2"}`. Legacy `story_node` and `graph` target fields are retired.
-- **Job handle (`JobHandle`)**: `{"kind":"managed"|"video"|"story"|"still"|"reference","id":"...","target":...,"request_key":...}`.
+- **Job handle (`JobHandle`)**: `{"kind":"managed"|"video"|"story"|"still"|"reference"|"batch","id":"...","target":...,"request_key":...}`.
 - **Exact documents & `uint64` seeds**: `h3_get_project` returns `document_json` (a JSON **string**), `revision`, and for native targets a lightweight `checkpoints` summary list. Managed revisions are `{"project":N}`; native revisions are `{"project":N,"snapshot":M}`. Pass revisions unchanged. Parse/edit/stringify `document_json` with arbitrary-precision integers (seeds can reach `18446744073709551615`) and preserve unknown creative/consumer fields. For structured NLE or settings mutations without manual full-document editing, use `h3_timeline_edit`.
 - **Direct structured outputs**: All metadata, list, plan, status, take, job, and inspection tools return direct structured JSON objects (no opaque `arguments_json` or `data_json` wrappers). `document_json` and `workflow_json` remain JSON strings specifically for lossless `uint64` and opaque-field round-trips.
 - **Native document shape**: `{title,sequence,timeline,settings,story_settings,extra_widgets,...}`. Story brief (`title`, `premise`, `rules`, `format`, `template`, `total_seconds`, `pacing`, `clip_count`, `dialogue_mode`, `dialogue_language`, `audio_mood`, `prompt_detail`, `continuity_notes`, `idea_images`), per-clip `beat`, `ending_summary`, `story_outdated`, `prompt_origin`, `cast`, `schedule`, and Cast entities/style live directly on `timeline` (`timeline.story`, `timeline.boxes[]`, `timeline.bible`). `settings` includes `width`, `height`, `context_frames`, `carry_audio`, `ref_image_size`, `audio_context_frames`, and `pin_target_audio`. Other captured workflow widget inputs live in `extra_widgets` (`node_id/type/widget_name`).
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (63 tools)
+## Tool catalog (65 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -82,9 +82,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_save_project`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target`, `expected_revision`, `document_json`
+- **Parameters**: `target`, `expected_revision`, `document_json`, `folder?` (native targets only; non-empty Library folder name)
 - **Routes**: `PUT /h3c/api/v1/projects/{project_id}`, `POST /h3c/agent/projects/save`
-- **Behavior**: Replaces saved authored data under its current revision. Reread on `409` revision or busy conflicts; no automatic merge.
+- **Behavior**: Replaces saved authored data under its current revision. Native saves accept an optional non-empty `folder` (defaults to the project's existing folder or `"General"` on new projects; passing `folder` on a managed target fails with `unsupported_target_operation`), authoritatively compile structured `prompt_spec` clips, and attach `prompt_warnings` whenever structured boxes/layers have lint warnings (including `non_camera_field_camera_leak` and `summary_camera_leak`). Reread on `409` revision or busy conflicts; no automatic merge.
 
 #### `h3_register_workflow`
 - **Safety**: `WRITE`, `IDEM`
@@ -106,9 +106,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_project_import_json`
 - **Safety**: `WRITE`
-- **Parameters**: `archive_json`, `timeline_node` (default `"1"`)
+- **Parameters**: `archive_json`, `timeline_node` (default `"1"`), `folder?` (optional non-empty Library folder name; defaults to archive `folder` or `"General"`)
 - **Routes**: `POST /h3c/projects/import`
-- **Behavior**: Imports a lightweight `h3c-project-json` archive into a new independent native project and returns its new native target.
+- **Behavior**: Imports a lightweight `h3c-project-json` archive into a new independent native project (placed in `folder` when given, otherwise the archive's `folder` or `"General"`) and returns its new native target.
 
 #### `h3_project_manage`
 - **Safety**: `DESTRUCTIVE`
@@ -126,27 +126,27 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_library_search`
 - **Safety**: `RO`, `IDEM`
-- **Parameters**: `q` (default `""`), `view` (`active` | `pinned` | `archived` | `trash` | `duplicates` | `empty` | `all`, default `active`), `folder` (default `""`), `sort` (`updated` | `created` | `title` | `clips`, default `updated`), `direction` (`asc` | `desc`, default `desc`)
+- **Parameters**: `q` (default `""`), `view` (`active` | `pinned` | `archived` | `trash` | `duplicates` | `empty` | `all`, default `active`), `folder` (default `""`), `sort` (`updated` | `created` | `title` | `clips`, default `updated`), `direction` (`asc` | `desc`, default `desc`), `include_projects` (default `true`)
 - **Routes**: `GET /h3c/library/projects`
-- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, and sort order.
+- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, and sort order. Pass `include_projects=false` for a fast folder-first summary (`projects: []`, `default_folder: "General"`, view `counts`, and per-view `folders` counts without reading per-project manifests), then expand one folder with `folder="<name>"` and `include_projects=true`.
 
 #### `h3_library_update_meta`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `project_id`, `title?`, `folder?`, `pinned?`, `archived?`
+- **Parameters**: `project_id`, `title?`, `folder?` (must be non-empty when supplied), `pinned?`, `archived?`
 - **Routes**: `POST /h3c/library/projects/{id}/meta`
-- **Behavior**: Updates Library Manager metadata (`title` performs bidirectional rename syncing `timeline.story.title` and project revision, `folder`, `pinned`, `archived`).
+- **Behavior**: Updates Library Manager metadata (`title` performs bidirectional rename syncing `timeline.story.title` and project revision, non-empty `folder` since every project belongs to a folder defaulting to `"General"`, `pinned`, `archived`).
 
 #### `h3_library_lifecycle`
 - **Safety**: `DESTRUCTIVE`
-- **Parameters**: `action` (`archive` | `unarchive` | `trash` | `restore` | `duplicate` | `delete` | `move`), `project_ids` (list of IDs), `folder` (default `""`), `delete_media` (default `false`)
+- **Parameters**: `action` (`archive` | `unarchive` | `trash` | `restore` | `duplicate` | `delete` | `move`), `project_ids` (list of IDs), `folder` (default `""`; must be non-empty when `action="move"`), `delete_media` (default `false`)
 - **Routes**: `POST /h3c/library/projects/{id}/trash`, `POST /h3c/library/projects/{id}/restore`, `POST /h3c/library/projects/{id}/duplicate`, `POST /h3c/library/projects/{id}/delete`, `POST /h3c/library/bulk`
-- **Behavior**: Performs single-project or bulk Library lifecycle actions (archive/unarchive, soft trash/restore, duplicate, move to folder, or permanent delete with optional `delete_media`).
+- **Behavior**: Performs single-project or bulk Library lifecycle actions (archive/unarchive, soft trash/restore, duplicate, move to a non-empty folder, or permanent delete with optional `delete_media`).
 
 #### `h3_library_folders`
 - **Safety**: `DESTRUCTIVE`
-- **Parameters**: `action` (`create` | `rename` | `delete`), `name`, `new_name` (default `""`)
+- **Parameters**: `action` (`create` | `rename` | `delete`), `name`, `new_name` (default `""`), `move_to` (default `""`; destination folder when `action="delete"`, defaults to `"General"`)
 - **Routes**: `POST /h3c/library/folders`
-- **Behavior**: Creates, renames, or deletes a Library Manager folder.
+- **Behavior**: Creates, renames, or deletes a Library Manager folder. The default `"General"` folder is protected and cannot be renamed or deleted; deleting a custom folder moves its projects to `move_to` (or `"General"` when omitted) and returns updated folder counts.
 
 ### Timeline & render tools
 
@@ -166,16 +166,17 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`
 - **Parameters**: `target`, `expected_revision`, `operations` (non-empty list of typed `TimelineOperation` objects)
 - **Routes**: `POST /h3c/agent/projects/read`, `POST /h3c/agent/projects/save`, `GET /h3c/api/v1/projects/{project_id}`, `PUT /h3c/api/v1/projects/{project_id}`
-- **Behavior**: Revision-checked, `uint64`-seed-safe NLE, Cast/Bible, Story, and settings editor that preserves unknown metadata and automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`). Supported `operations[].op` values:
-  - `set_settings` (`settings`, including `pin_target_audio` and chain settings)
+- **Behavior**: Revision-checked, `uint64`-seed-safe NLE, Structured Prompt JSON (`prompt_spec`), Join Bridges, Cast/Bible, Story, and settings editor that preserves unknown metadata, automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`, `join-bridges-1`, `structured-prompts-1`), and surfaces `prompt_warnings` on native saves whenever structured boxes/layers trigger lint warnings. Author new or advanced-mode clips as `prompt_spec` v1 via `set_prompt_spec`/`patch_prompt_spec` (keeping ALL camera/framing/lens/focus/bokeh wording strictly inside `shots[].composition` and `shots[].camera_chain`). Supported `operations[].op` values:
+  - `set_settings` (`settings`, including `pin_target_audio` and Timeline node settings)
+  - `set_chain_settings` (`chain_settings`, sparse Timeline-level long-chain keys: `context_noise`, `continuation_guide` [`true | false | "auto"`], `audio_feather` [`0..16`], `audio_continuation` [`"freeze" | "guide"`], `video_slices` [`["video1", ...]`]; setting a default or `null` omits the key)
   - `set_loop` (`loop` boolean, optional `box_id` or `box_index` defaulting to the last clip — sets/clears `loop_to_start` on the last clip only, rejecting non-last, imported, freeze-frame, or multi-layer last clips, and omitting `loop_to_start` when `false`)
-  - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip
+  - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start` and optional `prompt_spec`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip; rejects a conflicting raw `prompt` write onto an existing `prompt_spec`-backed box with `400 invalid_arguments` unless `prompt_spec` is updated or detached (exact-match compiled `prompt` passes idempotently)
   - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)
   - `split_box` (`box_id`, `frame`, `new_box_id?`, `source_take?`, `seed?`) — transfers `loop_to_start` from `left` to `right` when splitting a looped last clip
   - `freeze_frame` (`box_id`, `freeze` or `frame` + `source_take`, `new_box_id?`, `index?`)
   - `add_patch` (`box_id`, `patch`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
   - `add_marker` (`marker`), `remove_marker` (`marker_id`)
-  - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`)
+  - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`) — enforces the same `400 invalid_arguments` write-conflict guard if a differing raw `prompt` is sent onto an existing `prompt_spec`-backed layer without updating or detaching `prompt_spec`
   - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`; `"through_bridges": true` keeps the recording running while inserted bridges play and adds `audio-through-bridges-1` to `requires`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
   - `set_scene_map` (`box_id`, `scene_map`)
   - `upsert_cast_entity` (`entity_id?`, `name?`, `kind?`: `character` | `place` | `prop`, `description?`, `voice?`, `pictures?`, `looks?`) — creates or updates an entity in `timeline.bible.entities`, auto-allocating `e{next}` and incrementing `bible.next` on insert while preserving unspecified fields on update
@@ -184,18 +185,23 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `set_box_cast` (`box_id`, `cast` mapping subject labels to bible entity IDs, `merge` default `false`, `promote_memory` default `true` auto-promoting `"scene"`/unset `memory` to `"cast"` when non-empty)
   - `set_box_schedule` (`box_id`, `schedule`: `{entities: [entity_ids], place?: entity_id | null}` or `null` to clear, `promote_memory` default `true`)
   - `set_story` (`story_patch` merging validated fields into `timeline.story`: `title`, `premise`, `rules`, `format`, `template`, `total_seconds` `0..600`, `pacing`: `auto` | `fast` | `balanced` | `slow`, `clip_count` `0..100`, `dialogue_mode`: `auto` | `none` | `minimal` | `dialogue`, `dialogue_language`, `audio_mood`, `prompt_detail`: `standard` | `advanced`, `continuity_notes`, `idea_images`)
+  - `upsert_bridge` (`box_id?` or `box_index?`, optional shorthand `bridge` dict merged with explicit overrides: `bridge_mode?`: `insert` | `flf2va` | `edit`, `bridge_frames?` (`12` | `29` | `46` for `insert`, `10..120` with `17k + 3` presets `20` | `37` | `54` | `71` | `88` for `flf2va`), `left_frames?` and `right_frames?` (`>= 1` each, `left_frames + right_frames` in `10..120` with `17k + 3` presets `20` | `37` | `54` | `71` | `88` | `105` for `edit`, defaulting to `18` / `19`), `seed?`, `bridge_prompt?`, `bridge_camera?` (`{movement_id?, variant_id?, movement?, direction?, speed?: "" | slow | normal | fast, amplitude?: "" | small | normal | large, secondary_movement_id?, secondary_variant_id?, secondary_movement?, secondary_direction?}` — hard 2-axis cap across the 30-archetype physical-axis catalog; rejects orphan `secondary_direction`, `secondary_variant_id` without `secondary_movement_id`, `secondary_*` without primary, static+motion, dual body rigs, rig+translation, or shared physical axis clashes with `400 invalid_arguments`), `seam_mode?`: `auto` | `motion_blur` | `rack_focus` | `foreground_pass` (`flf2va` and `edit` only), `bridge_audio_mode?`: `keep_original` | `regenerate` (`edit` only, default `keep_original`), `bypass?` boolean) — enforces the cut-seam precondition (`cut: true` with an abutting same-track predecessor) and frame/loop bounds, preserves `uint64` seeds, and automatically adds `"join-bridges-1"` to `timeline.requires` when needed (omitted on pure legacy `insert` bridges)
+  - `remove_bridge` (`box_id?` or `box_index?`) — removes the bridge targeting that cut while leaving `cut: true` intact and pruning `"join-bridges-1"` from `timeline.requires` when no remaining bridge needs it
+  - `set_prompt_spec` (`box_id`, `layer_id?`, `prompt_spec`: v1 structured prompt JSON object with `version: 1` and non-empty `shots[]`, where each `shots[].camera_chain` optionally accepts 2-axis secondary camera fields `secondary_movement_id`, `secondary_variant_id`, `secondary_movement`, `secondary_direction`) — sets `prompt_spec` on the target box or layer and adds `"structured-prompts-1"` to `timeline.requires`; the host save endpoint authoritatively validates and compiles `prompt` into clean label-free MiniMax-H3 prose (including compound 2-axis camera clauses)
+  - `patch_prompt_spec` (`box_id`, `layer_id?`, `prompt_spec_patch`) — deep-merges partial updates into top-level fields (`advanced`, `mode`, `task_types`, `subject_definitions`, `summary`, `retention_analysis`, `alignment`, `style`, `overall_soundscape`, `non_diegetic_music`) and per-shot `shots[]` keyed by `number` (`composition`, `subject_state`, `action_chain`, `camera_chain` including optional `secondary_movement_id`/`secondary_variant_id`/`secondary_movement`/`secondary_direction`, `environment_feedback`, `lighting`, `continuity`, `dialogue`, `scene_sound`, `style`, `start_ms`, `transition`) without clobbering untouched sibling fields; rejects raw-only boxes/layers with `400 invalid_arguments` (use `h3_prompt_convert` + `set_prompt_spec` first)
+  - `detach_prompt_spec` (`box_id`, `layer_id?`, `carry_ms?` `>= 0`) — removes `prompt_spec` while keeping the compiled `prompt` text intact for freehand editing (when `carry_ms > 0` on a continuing multi-shot clip, shifts `[Shot 2+]` `At MM:SS.mmm,` timestamps forward by `carry_ms` into raw generation-clock time, matching Studio UI detach), pruning `"structured-prompts-1"` from `timeline.requires` when no remaining box or layer carries `prompt_spec`
 
 #### `h3_plan_video`
 - **Safety**: `RO`, `IDEM`
-- **Parameters**: `target`, `expected_revision`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`)
-- **Routes**: `POST /h3c/api/v1/projects/{project_id}/plan`, `POST /h3c/timeline/prepare`, `POST /h3c/timeline/regeneration`
-- **Behavior**: Inspects render dependencies, reuse, continuity preflight, and `plan_sha256` without queueing GPU work. Managed projects support `all` and `boxes` (layers, patches, and GPU flatten are native-only).
+- **Parameters**: `target`, `expected_revision`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`, `include_outdated?`, `unfreeze_ending?`), `server_batch` (default `false`)
+- **Routes**: `POST /h3c/api/v1/projects/{project_id}/plan`, `POST /h3c/timeline/prepare`, `POST /h3c/timeline/regeneration`, `POST /h3c/timeline/batch-plan`
+- **Behavior**: Inspects render dependencies, reuse, continuity preflight, and `plan_sha256` without queueing GPU work. Managed projects support `all`, `boxes`, and `bridges` (layers, patches, GPU flatten, and `unfreeze_ending` are native-only; managed `all` already includes outdated units and ignores `include_outdated`). `kind="all"` includes active `insert`, `flf2va`, and `edit` bridges while skipping legacy `replace` bridges and `bypass: true` bridges; explicit `kind="bridges"` can target a bypassed bridge on demand. On native targets, `kind="all"` with `include_outdated=true` or `server_batch=true` calls `POST /h3c/timeline/batch-plan` to compute canonical batch order, attaches a `batch_plan` summary (`total_steps`, `outdated_count`, `steps`, `affected_replacements`, `skip_outdated_blocked`) included in `plan_sha256`, and skips blocking regeneration preflight when the first step sets `unfreeze_ending=true` (or when `server_batch=true`). When `server_batch=true` and `include_outdated=false`, `batch-plan` is called with `selected_outdated=[]` so `batch_plan.steps` lists unrendered items only (excluding `forced_outdated` and legacy `replace` bridges) and `plan.blocked` reflects `skip_outdated_blocked.blocked`. `server_batch=true` requires `target.kind="native"` and `selection.kind="all"`. On native `kind="boxes"`, `unfreeze_ending=true` generates a fresh ending without freezing to the continuing follower (cannot be combined with `rebuild_continuity`).
 
 #### `h3_render_video`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target`, `expected_revision`, `request_key`, `plan_sha256`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`), `takes_count` (1–10, default `1`)
-- **Routes**: `POST /h3c/api/v1/projects/{project_id}/jobs`, `POST /prompt`
-- **Behavior**: Submits approved video render work under a permanent `request_key` and reviewed `plan_sha256`. Native renders submit one unit (or `takes_count` unique-seed runs with idempotent child keys) and return durable job handle(s); continuity rebuild receipts modify only the submitted run, never the saved Timeline.
+- **Parameters**: `target`, `expected_revision`, `request_key`, `plan_sha256`, `selection` (`VideoSelection`: `kind`: `all` | `boxes` | `bridges` | `layers` | `patches` | `flatten`, `ids?`, `rerender?`, `rebuild_continuity?`, `defer_full_video?`, `include_outdated?`, `unfreeze_ending?`), `takes_count` (1–10, default `1`), `server_batch` (default `false`)
+- **Routes**: `POST /h3c/api/v1/projects/{project_id}/jobs`, `GET /h3c/projects/{id}`, `GET /h3c/timeline/batches`, `POST /h3c/timeline/batches`, `POST /prompt`
+- **Behavior**: Submits approved video render work under a permanent `request_key` and reviewed `plan_sha256`. Native renders with `server_batch=false` submit one unit (or `takes_count` unique-seed runs with idempotent child keys) and return durable job handle(s); continuity rebuild receipts and transient `unfreeze_ending` flags (from `include_outdated=true` on `kind="all"` or `unfreeze_ending=true` on `kind="boxes"`) modify only the submitted run, never the saved Timeline. With `server_batch=true` (strictly `target.kind="native"`, `selection.kind="all"`, `takes_count=1`), claims the trimmed `request_key` in the local `ReceiptStore` and reconciles existing server batches via `GET /h3c/timeline/batches?include_finished=1` plus revision-free `GET /h3c/projects/{id}?meta=1` before re-running `batch-plan` (so retries after Step 0 write-back revision/seed mutations, step progress, completion, or dropped `201` acknowledgements replay cleanly while mismatched `mode`/`project_id`/`timeline_node`/`sequence` or warm-store `plan_sha256` still raise `idempotency_conflict`), submits new batches via `POST /h3c/timeline/batches` (mode `"steps"` when `include_outdated=true`, mode `"unrendered"` with `"next"` slots when `include_outdated=false`, even for 1-step plans), rejects when `include_outdated=false` and `skip_outdated_blocked.blocked` is true, forwards `request_key` in both body and `Idempotency-Key` header (handling both `201` creation and `200` idempotent replay), and returns `JobHandle(kind="batch")`.
 
 #### `h3_timeline_build_video`
 - **Safety**: `WRITE`, `IDEM`
@@ -298,7 +304,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `action` (`outline` | `expand` | `ripple` | `write` | `cast` | `check` | `still_prompts`), `target` (native), `expected_revision`, `request_key`, `total_seconds?`, `context_frames?`, `pacing?` (`auto` | `fast` | `balanced` | `slow`), `clip_count?`, `scope?` (`full` | `empty_prompts` | `unrendered`), `replace_existing?`, `box_id?`, `force` (default `false`), `instruction?`, `update_premise?`, `update_cast?`, `advanced?`, `mode?` (`sync` | `generate` | `extract`), `bind_clips?`, `from_box_id?`, `all_unexpanded?`, `include_protected` (default `false`), `all_later` (default `false`), `rendered_ids?`, `boxes?`, `instructions?`, `source?`, `options?`
 - **Routes**: `POST /h3c/story/outline`, `POST /h3c/story/expand`, `POST /h3c/story/ripple`, `POST /h3c/story/write`, `POST /h3c/story/cast`, `POST /h3c/story/check`, `POST /h3c/still-prompts/prepare`
 - **Behavior**: Starts an async native Story/Cast/continuity/still-prompt job:
-  - `write`: one-shot full-story writer (`scope`: `full` | `empty_prompts` | `unrendered`, `total_seconds`, `pacing`, `clip_count`, `replace_existing`, `advanced`, `update_cast`) planning timed clips, creating/updating Cast, and expanding clip prompts sequentially with live progress (`{timeline, notes, suggestions, cast_changes, expanded_box_ids}`).
+  - `write`: one-shot full-story writer (`scope`: `full` | `empty_prompts` | `unrendered`, `total_seconds`, `pacing`, `clip_count`, `replace_existing`, `advanced`, `update_cast`) planning timed clips, creating/updating Cast, and expanding clip prompts sequentially into structured `prompt_spec` v1 JSON (with camera/lens/focus/bokeh isolated in `composition` + `camera_chain`) with live progress (`{timeline, notes, suggestions, cast_changes, expanded_box_ids}`).
   - `cast`: AI Cast Director (`mode`: `sync` | `generate` | `extract`, `instruction`, `bind_clips`) creating/updating `timeline.bible` entities & style and binding `box.cast`/`box.schedule` (`{timeline, notes, cast_changes, bound_box_ids}`).
   - `outline`, `expand`, `ripple`: stage-by-stage outline planning (`total_seconds`, `pacing`, `clip_count`, `replace_existing`, `update_cast`), single-clip prompt expansion/revision (`box_id`, `instruction`, `update_premise`, `update_cast`, `advanced`), and downstream ripple (`from_box_id` or `all_unexpanded=true`, `update_cast`, `advanced`).
   - `replace_existing` (tri-state on `outline` and `write`): omit / `null` (`auto`) to adapt unrendered clip structure to `total_seconds`/`clip_count` (or replace an empty/blank starter timeline) while keeping already-rendered clips untouched and planning only the remaining duration/clips to continue from them; `true` to replace all unrendered clips while preserving rendered clips; `false` to keep existing clip count and durations unchanged (protecting rendered clips and reporting a note if `total_seconds`/`clip_count` was not applied).
@@ -307,9 +313,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_story_draft`
 - **Safety**: `WRITE`, `OPEN`
-- **Parameters**: `kind` (`chunk_edit` | `bridge`), `target` (native), `expected_revision`, `instruction` (default `""`), `box_id?`, `patch_id?`, `patch_kind?`, `history?`, `in_frame?`, `out_frame?`, `exit_mode?`, `audio_mode?`, `loosen_ref?`, `current_prompt?`, `context_frames?`, `chunk_media_mode?`, `before_box_id?`, `after_box_id?`, `bridge_frames?`
+- **Parameters**: `kind` (`chunk_edit` | `bridge`), `target` (native), `expected_revision`, `instruction` (default `""`), `box_id?`, `patch_id?`, `patch_kind?`, `history?`, `in_frame?`, `out_frame?`, `exit_mode?`, `audio_mode?` (`keep_original` | `regenerate` for `bridge`), `loosen_ref?`, `current_prompt?`, `context_frames?`, `chunk_media_mode?`, `before_box_id?`, `after_box_id?`, `bridge_frames?`, `bridge_mode?` (`insert` | `flf2va` | `edit`), `left_frames?`, `right_frames?`, `camera?`, `seam_mode?` (`auto` | `motion_blur` | `rack_focus` | `foreground_pass`)
 - **Routes**: `POST /h3c/story/chunk-edit`, `POST /h3c/story/bridge-draft`
-- **Behavior**: Drafts a synchronous AI sub-clip chunk-edit prompt (`chunk_edit`) or insertion bridge prompt (`bridge`) for review without queueing GPU renders.
+- **Behavior**: Drafts a synchronous AI sub-clip chunk-edit prompt (`chunk_edit`) or Join Bridge prompt (`bridge`, supporting `insert`, `flf2va`, and zero-time `edit` modes with mode-aware boundary keyframes, 1- or 2-axis `camera` including `secondary_*` fields, CFG=1-safe `seam_mode`, and `audio_mode`) for review without queueing GPU renders.
 
 #### `h3_story_bible_status`
 - **Safety**: `RO`, `IDEM`
@@ -321,19 +327,25 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `action` (`apply` | `assign`), `target` (native), `expected_revision`, `bible?`, `links?` (`{box_id: {label: entity_id | null | "new"}}`), `box?`, `entity?`
 - **Routes**: `POST /h3c/timeline/bible`
-- **Behavior**: Validates and computes Cast Entity Registry deltas without mutating saved state directly: `apply` validates `bible` plus optional explicit `links` and returns `{ok, bible, casts}` without rewriting clip prompts; `assign` inserts one Cast entity into one clip as the next `<Subject N>` and returns `{ok, prompts, casts, schedules, subject, changed}`. Splice returned deltas into `document_json` and save via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct revision-checked persisted Cast edits.
+- **Behavior**: Validates and computes Cast Entity Registry deltas without mutating saved state directly: `apply` validates `bible` plus optional explicit `links` and returns `{ok, bible, casts}` without rewriting clip prompts; `assign` inserts one Cast entity into one clip as the next `<Subject N>` and returns `{ok, prompts, prompt_specs, casts, schedules, subject, changed}` (updating `prompt_spec` directly on structured clips so save-time compilation preserves Cast edits). Splice returned deltas into `document_json` and save via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct revision-checked persisted Cast edits.
 
 #### `h3_prompt_fields`
 - **Safety**: `RO`, `IDEM`
-- **Parameters**: `prompt?`, `target?`, `expected_revision?`, `box?`, `layer?`, `tags?`
+- **Parameters**: `prompt?`, `prompt_spec?`, `target?`, `expected_revision?`, `box?`, `layer?`, `tags?`
 - **Routes**: `POST /h3c/prompts/fields`
-- **Behavior**: Parses an H3 prompt into the Studio Sections/Details form structure (`sections[].entries[]`, Python string offsets, `summary` counts for `shots`, `cues`, `advanced_cues`, `dialogue`, `unstructured_text`, and prompt lints). Pass either literal `prompt` or saved native `target` + `box` (optional `layer`).
+- **Behavior**: Inspects and lints a raw H3 prompt, structured `prompt_spec` v1 JSON object, or saved native `target` + `box` (optional `layer`). Returns `{mode ("structured" | "raw"), prompt_spec, compiled_prompt, structured, sections, summary, warnings}` including live contradiction and camera-isolation warnings (`camera_height_clash`, `camera_axis_clash`, `dof_focus_clash`, `summary_camera_leak`, `non_camera_field_camera_leak`, `static_camera_motion_clash`, `unsolicited_screen_fx`, `unbound_subject_ref`) and cross-clip continuation lints.
+
+#### `h3_prompt_convert`
+- **Safety**: `RO`, `IDEM`, `OPEN`
+- **Parameters**: `mode` (`deterministic` | `ai`, default `deterministic`), `prompt?`, `target?`, `expected_revision?`, `box_id?`, `layer_id?`, `advanced?`, `tags?`, `carry_ms?`
+- **Routes**: `POST /h3c/prompts/convert`
+- **Behavior**: Stateless read-only converter transforming a raw H3 prompt or saved native `box_id` (optional `layer_id`) into structured `prompt_spec` v1 JSON (`{ok, mode, prompt_spec, compiled_prompt, warnings, notes, dropped_narratives, unparsed_prose_shots}`). `deterministic` runs instant zero-LLM parsing of legacy `Key: Value` cues and sections (applying `carry_ms` clock subtraction when supplied); `ai` invokes the configured text AI backend to decompose pure-prose `[Shot N]` paragraphs into full causal Action/Camera/Lighting/Acting chains while preserving `@imageN`/`@videoN`/`@audioN`/`<Subject N>`/`<d>` tokens. Persist accepted output via `h3_timeline_edit` (`set_prompt_spec`).
 
 #### `h3_prompt_assist`
 - **Safety**: `WRITE`, `OPEN`
-- **Parameters**: `kind` (`field` | `block`), `mode` (`generate` | `enhance`), `style` (`short` | `detailed` | `elaborate`, default `short`), `field_key?`, `current_value` (default `""`), `block_key?`, `scope?` (`shot` | `tab`), `shot_number?`, `current_fields?`, `feedback` (default `""`), `context?`, `target?`, `expected_revision?`, `box_id?`
+- **Parameters**: `kind` (`field` | `block`), `mode` (`generate` | `enhance`), `style` (`short` | `detailed` | `elaborate`, default `short`), `field_key?`, `field_path?`, `current_value` (default `""`), `block_key?`, `scope?` (`shot` | `tab`), `shot_number?`, `current_fields?`, `prompt_spec?`, `feedback` (default `""`), `context?`, `target?`, `expected_revision?`, `box_id?`
 - **Routes**: `POST /h3c/prompt/field-assist`, `POST /h3c/prompt/block-assist`
-- **Behavior**: AI-generates or enhances a single prompt or Cast field (`field`, including Cast keys `cast_description`, `cast_voice`, `cast_style`, `cast_look`) or an entire structured block (`block`, up to 80 fields) using `short`, `detailed`, or `elaborate` writing styles.
+- **Behavior**: AI-generates or enhances a single prompt or Cast field (`field`, supporting `prompt_spec` + `field_path` e.g. `shots[0].action_chain.displacement`, new Action chain fields `subject_state_summary`/`displacement`/`contact_or_reaction`/`final_state`, legacy aliases, and Cast keys `cast_description`/`cast_voice`/`cast_style`/`cast_look`) or an entire structured block (`block`, up to 80 fields) using `short`, `detailed`, or `elaborate` writing styles. Auto-hydrates `prompt_spec` from the saved target `box_id` when omitted.
 
 ### Stills, references, descriptions & scene maps tools
 
@@ -426,20 +438,26 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 #### `h3_job_status`
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `job` (`JobHandle`), `wait_seconds` (0–60, default `0`), `include_history` (default `false`)
-- **Routes**: `GET /h3c/api/v1/jobs/{job_id}`, `GET /h3c/story/job`, `POST /h3c/stills/result`, `POST /h3c/reference-assets/result`, `GET /history/{id}`, `GET /queue`
-- **Behavior**: Polls job status once (or waits up to 60 seconds while emitting MCP progress notifications). Retains evidence/proposals and returns a concise `history_summary` unless `include_history=true`. Never submits new native work.
+- **Routes**: `GET /h3c/api/v1/jobs/{job_id}`, `GET /h3c/story/job`, `GET /h3c/timeline/batches/{id}`, `POST /h3c/stills/result`, `POST /h3c/reference-assets/result`, `GET /history/{id}`, `GET /queue`
+- **Behavior**: Polls job status once (or waits up to 60 seconds while emitting MCP progress notifications). Server batch handles (`kind="batch"`) query `GET /h3c/timeline/batches/{id}` directly without requiring a local receipt and treat `paused`, `succeeded`, `failed`, and `cancelled` as settled (stopping `wait_seconds` immediately). Retains evidence/proposals and returns a concise `history_summary` unless `include_history=true`. Never submits new native work.
 
 #### `h3_cancel_job`
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `job` (`JobHandle`)
-- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/cancel`, `POST /h3c/story/cancel`
-- **Behavior**: Requests scoped cancellation of a managed or Story job. Never clears the global ComfyUI queue.
+- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/cancel`, `POST /h3c/story/cancel`, `POST /h3c/timeline/batches/{id}/cancel`
+- **Behavior**: Requests scoped cancellation of a managed, Story, or server batch job (no local receipt required for `kind="batch"`). Never clears the global ComfyUI queue.
 
 #### `h3_resume_job`
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `job` (`JobHandle`)
-- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/resume`
-- **Behavior**: Reconciles retained evidence for a held job without rerunning uncertain or failed work.
+- **Routes**: `POST /h3c/api/v1/jobs/{job_id}/resume`, `POST /h3c/timeline/batches/{id}/resume`
+- **Behavior**: Resumes a `paused` server batch job (directly against `/h3c/timeline/batches/{id}/resume`, no local receipt required) or reconciles retained evidence for a held job without rerunning uncertain or failed work.
+
+#### `h3_batch_jobs`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `action` (`list` | `get` | `pause` | `resume` | `cancel`), `batch_id?` (required for `get`/`pause`/`resume`/`cancel`), `sequence?` (optional filter for `list`), `immediate` (default `false`; for `pause`, interrupt active clip instead of waiting for it to finish), `include_finished` (default `false`; for `list`)
+- **Routes**: `GET /h3c/timeline/batches`, `GET /h3c/timeline/batches/{id}`, `POST /h3c/timeline/batches/{id}/pause`, `POST /h3c/timeline/batches/{id}/resume`, `POST /h3c/timeline/batches/{id}/cancel`
+- **Behavior**: Host-global management tool for server-side Studio batch renders (no dummy `target` or local receipt required). Lists active/paused (or finished) batches and sequence-matched direct prompts (`sequence_prompts` when `sequence` is supplied), inspects full per-step batch state, pauses gracefully after the current clip (or immediately when `immediate=true`), resumes a `paused` batch (refreshing saved project timeline edits), or performs a scoped cancel affecting only that batch's queued/running prompt.
 
 #### `h3_abandon_job`
 - **Safety**: `DESTRUCTIVE`, `IDEM`
@@ -453,7 +471,7 @@ The server registers three workflow prompts discoverable via `prompts/list` and 
 
 | Prompt | Arguments | Purpose |
 | --- | --- | --- |
-| `author_story` | `premise`, `target_seconds=30`, `project_id=""` | Guides reading H3 authoring skills, setting Story brief & Cast (`h3_timeline_edit`), running full story/Cast/outline/expand jobs (`h3_story_run` `write`/`cast`/`outline`/`expand`/`ripple`), syncing Cast links (`h3_story_bible_update`), and validating prompts (`h3_prompt_fields`). |
+| `author_story` | `premise`, `target_seconds=30`, `project_id=""` | Guides reading H3 authoring skills, setting Story brief (`prompt_detail: "advanced"` in advanced mode) & Cast (`h3_timeline_edit`), authoring clips as structured `prompt_spec` v1 JSON (`h3_story_run` `write`/`cast`/`outline`/`expand`/`ripple` with `advanced=True` or `h3_timeline_edit` `set_prompt_spec`/`patch_prompt_spec`) with strict camera isolation (`composition` + `camera_chain` only), syncing Cast links (`h3_story_bible_update`), checking `prompt_warnings` on save, and validating prompts (`h3_prompt_fields` incl. `non_camera_field_camera_leak`). |
 | `render_and_review` | `project_id`, `timeline_node="1"`, `selection_kind="all"` | Guides checking `execution_ready`, running `h3_plan_video`, submitting with `h3_render_video`, polling `h3_job_status(wait_seconds=30)`, and inspecting frames with `h3_extract_frame` + `h3_view_image` + `h3_timeline_build_video`. |
 | `continuity_audit` | `project_id`, `timeline_node="1"` | Guides auditing takes (`h3_timeline_status`), Cast/bible readiness (`h3_story_bible_status`, `h3_references_catalog`), prompt lints (`h3_prompt_fields`), visual QC (`h3_story_run` `check`), and frame inspection (`h3_view_image`). |
 
@@ -463,9 +481,9 @@ The host `/h3c/agent/catalog` lists all eight canonical `skills/*` packages, com
 
 `h3c://instructions` is the maintained host bundle. Allowlisted `h3c://docs/...` guides (17 reference docs) and `h3c://examples/...` clients supplement skills. Reading them is ordinary context, not automatic client skill activation. Filesystem installer fallback remains `skills/install.py`.
 
-`h3_capabilities` returns `coverage` classifying all 23 ComfyUI nodes, all HTTP routes (`mcp_covered`, `internal_mcp`, `ui_only`), skills, and feature groups. Arbitrary transport paths, secret API key writes (`/h3c/story/key`), global ComfyUI queue clearing, browser synchronization, editor graph compilation, WebAudio waveform/beat analysis, playback/layout/session Undo, and disabled replacement bridge generation remain outside the MCP tool surface.
+`h3_capabilities` returns `coverage` classifying all 23 ComfyUI nodes, all HTTP routes (`mcp_covered`, `internal_mcp`, `ui_only`), skills, and feature groups. Arbitrary transport paths, secret API key writes (`/h3c/story/key`), global ComfyUI queue clearing, browser synchronization, editor graph compilation, WebAudio waveform/beat analysis, playback/layout/session Undo, and disabled legacy `mode: "replace"` bridge generation remain outside the MCP tool surface (while unified Join Bridges `insert`, `flf2va`, and zero-time `edit` are fully covered).
 
-`H3C_ContinuityProtection` is graph guidance (`enabled` default on, `strength` default `0.70`, `mode` `'full'` or `'contrast_only'`, plus optional experimental native-attention `attention_balance` / `attention_blocks`), inspectable with `h3_inspect_nodes(node="H3C_ContinuityProtection")`; there is no separate tool or Timeline JSON control. In a captured workflow, feed it the sampling model and native Timeline latent/segment, then route its model to the guider, latent to the sampler and **returned segment to Save Segment**. Old pixel `context_noise` must be off; Context Windows are rejected; protected sampling bypasses disk cache while disabled and fresh pass-through paths keep cache hits. Adding/toggling it does not invalidate old takes automatically: Regenerate or start an independent generation. See [long chains](../guide/continuity/long-chains.md#h3-continuity-protection) for details.
+`H3C_ContinuityProtection` is graph guidance (`enabled` default on, `strength` default `0.70`, `mode` `'full'` [default], `'photometric'`, or `'contrast_only'`, Veda-compatible DiT `feature_guard` default `0.55`, opt-in zero-VAE `tail_noise_aug` default `0.0`, plus optional experimental native-attention `attention_balance` / `attention_blocks`), inspectable with `h3_inspect_nodes(node="H3C_ContinuityProtection")`; there is no separate tool or Timeline JSON control. In a captured workflow, feed it the sampling model and native Timeline latent/segment, then route its model to the guider, latent to the sampler and **returned segment to Save Segment**. Old pixel `context_noise` must be off; Context Windows are rejected; protected sampling bypasses disk cache while disabled and fresh pass-through paths keep cache hits (ignoring `strength`, `mode`, `attention_balance`, `attention_blocks`, `feature_guard`, and `tail_noise_aug`). Adding/toggling it does not invalidate old takes automatically: Regenerate or start an independent generation. See [long chains](../guide/continuity/long-chains.md#h3-continuity-protection) for details.
 
 ## Verification evidence
 

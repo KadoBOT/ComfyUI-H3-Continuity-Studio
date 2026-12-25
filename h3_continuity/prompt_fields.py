@@ -4,7 +4,7 @@ tests/fixtures/prompt_field_cases.json holds the browser's results for both pars
 import json
 import re
 
-from . import h3_prompt_validate as validate, timeline as rules
+from . import h3_prompt_validate as validate, prompt_spec as ps_mod, timeline as rules
 
 TITLES = {
     'subject_definitions': 'Subjects & references', 'summary': 'Summary', 'retention_analysis': 'Reference retention',
@@ -355,16 +355,59 @@ def _previous_box(raw_timeline, line, boxes, index):
     return boxes[index - 1] if index else None
 
 
+def inspect_prompt_spec(spec, tags=(), *, allowed_context='', shared_prompt='', previous=None, same_scene=True, continuous=True):
+    """Structured prompt_spec v1 inspection returning compiled prose, synthesized sections, counts, and lint warnings."""
+    validated = ps_mod.validate_prompt_spec(spec)
+    compiled = ps_mod.compile_prompt_spec(validated)
+    base = inspect(compiled, tags, allowed_context=allowed_context, previous=None)
+    warnings = ps_mod.lint_prompt_spec(validated, allowed_context=allowed_context, shared_prompt=shared_prompt)
+    if previous:
+        warnings.extend(validate.lint_continuation_pair(previous, compiled, same_scene=same_scene, continuous=continuous))
+    populated_fields = sum(1 for _, _, text in ps_mod._iter_leaf_strings(validated) if text)
+    dialogue_count = sum(len(s.get('dialogue') or ()) for s in validated['shots'])
+    return {
+        'mode': 'structured',
+        'structured': True,
+        'prompt_spec': validated,
+        'compiled_prompt': compiled,
+        'sections': base['sections'],
+        'summary': {
+            **base['summary'],
+            'shots': len(validated['shots']),
+            'advanced': bool(validated['advanced']),
+            'populated_fields': populated_fields,
+            'dialogue': dialogue_count,
+            'warning_count': len(warnings),
+        },
+        'warnings': warnings,
+    }
+
+
 def request(body):
-    """{prompt, tags?} or a saved {timeline, box, layer?, tags?}; tags map <Picture N> labels to slots as the Studio does."""
+    """{prompt, tags?}, {prompt_spec, tags?}, or a saved {timeline, box, layer?, tags?}."""
+    tags = body.get('tags') or []
+    allowed_context = body.get('allowed_context') or ''
+    if not isinstance(tags, list) or any(not isinstance(tag, dict) for tag in tags):
+        raise ValueError('The prompt must be text and tags a list of {tag, name} objects.')
+    if not isinstance(allowed_context, str):
+        raise ValueError('allowed_context must be text.')
+
+    direct_spec = body.get('prompt_spec')
+    if direct_spec is not None:
+        return inspect_prompt_spec(direct_spec, tags, allowed_context=allowed_context,
+                                   shared_prompt=str(body.get('shared_prompt') or ''))
+
     prompt = body.get('prompt')
     previous, same_scene, continuous = None, True, True
+    clip_spec = None
+    shared_prompt = ''
     if prompt is None:
         try:
             raw_timeline = body['timeline']
             line = json.loads(raw_timeline)
         except (KeyError, TypeError, json.JSONDecodeError) as error:
-            raise ValueError('Give a prompt, or a box of a saved Timeline.') from error
+            raise ValueError('Give a prompt, prompt_spec, or a box of a saved Timeline.') from error
+        shared_prompt = str(line.get('prompt') or '')
         boxes = [box for box in line.get('boxes') or [] if isinstance(box, dict)]
         index = next((i for i, box in enumerate(boxes) if box.get('id') == body.get('box')), None)
         clip = boxes[index] if index is not None else None
@@ -373,19 +416,25 @@ def request(body):
         elif clip is not None:
             prev_box = _previous_box(raw_timeline, line, boxes, index)
             if prev_box is not None:
-                previous = prev_box.get('prompt') or ''
+                prev_spec = prev_box.get('prompt_spec')
+                previous = ps_mod.compile_prompt_spec(prev_spec) if isinstance(prev_spec, dict) else (prev_box.get('prompt') or '')
                 cut = bool(clip.get('cut', False))
                 new_scene = bool(clip.get('new_scene', False))
                 same_scene = not (cut and new_scene)
                 continuous = not cut
         if clip is None:
             raise ValueError('Choose a box, and optionally one of its layers, from this Timeline.')
+        clip_spec = clip.get('prompt_spec')
         prompt = clip.get('prompt') or ''
-    tags = body.get('tags') or []
-    allowed_context = body.get('allowed_context') or ''
-    if not isinstance(prompt, str) or not isinstance(tags, list) or any(not isinstance(tag, dict) for tag in tags):
+    if clip_spec is not None:
+        return inspect_prompt_spec(clip_spec, tags, allowed_context=allowed_context,
+                                   shared_prompt=shared_prompt, previous=previous,
+                                   same_scene=same_scene, continuous=continuous)
+    if not isinstance(prompt, str):
         raise ValueError('The prompt must be text and tags a list of {tag, name} objects.')
-    if not isinstance(allowed_context, str):
-        raise ValueError('allowed_context must be text.')
-    return inspect(prompt, tags, allowed_context=allowed_context, previous=previous,
-                   same_scene=same_scene, continuous=continuous)
+    result = inspect(prompt, tags, allowed_context=allowed_context, previous=previous,
+                     same_scene=same_scene, continuous=continuous)
+    result['mode'] = 'raw'
+    result['prompt_spec'] = None
+    result['compiled_prompt'] = prompt
+    return result

@@ -210,7 +210,10 @@ export function followingIndex(state, index, durationOrIndex = null) {
 }
 export function outputSpans(state, durationOrIndex = null) {
   const idx = typeof durationOrIndex === 'function' ? buildIndex(state, durationOrIndex) : (durationOrIndex ?? buildIndex(state));
-  const events=(state.bridges??[]).filter(b=>b.mode!=='replace').map(b=>({at:startFrame(state,b.before,idx),frames:b.frames,id:b.before})).sort((a,b)=>a.at-b.at);
+  const events=(state.bridges??[])
+    .filter(b => (b.mode ?? 'insert') !== 'replace' && b.mode !== 'edit' && b.bypass !== true)
+    .map(b=>({at:startFrame(state,b.before,idx),frames:b.frames,id:b.before}))
+    .sort((a,b)=>a.at-b.at);
   const result=[]; let frame=0, output=0;
   for (const event of events) {
     if (event.at>frame) { result.push({start:frame,end:event.at,outputStart:output,outputEnd:output+event.at-frame,bridgeId:null}); output+=event.at-frame; }

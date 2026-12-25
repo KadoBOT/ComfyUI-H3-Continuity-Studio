@@ -4,17 +4,17 @@
 // sheet. For a clip: its takes, what happens in it, its length, what it remembers. For a bridge, a switch between a
 // clip's videos, a character, a picture or a sound: its few fields. Every change goes through the film core, or
 // through the Cast functions Classic's Cast page calls.
-import * as model from './h3c_timeline_model.mjs?v=097905203ae5';
-import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=b0745dfd2405';
+import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=e3d6f1fe29f6';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
-import { MAX_MOMENTS } from './h3c_film_core.mjs?v=ca9529bd4762';
-import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=37d5ed6e6dc5';
-import { VoicePart } from './h3c_canvas_voice.mjs?v=c5e86185bbd4';
-import { BridgePart } from './h3c_canvas_bridge.mjs?v=e5958b594b65';
-import { SoundPart } from './h3c_canvas_sound.mjs?v=27dca6182f43';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=afafd3e863bd';
+import { MAX_MOMENTS } from './h3c_film_core.mjs?v=c21bd4f54a4d';
+import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=715e66af3490';
+import { VoicePart } from './h3c_canvas_voice.mjs?v=5612da2ad862';
+import { BridgePart } from './h3c_canvas_bridge.mjs?v=869f7c222ed6';
+import { SoundPart } from './h3c_canvas_sound.mjs?v=9f5ee05c58bf';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
+import { button, el } from './h3c_canvas_view.mjs?v=0d742a784265';
 
 const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};

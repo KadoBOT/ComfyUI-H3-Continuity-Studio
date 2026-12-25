@@ -1,6 +1,7 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=097905203ae5';
-import {splitWindows} from './h3c_audio_windows.mjs?v=a7031516f2b3';
+import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=35b0fd790585';
+import {splitWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
+import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 const number = (shot) => Number(/\d+/.exec(shot.label)[0]);
 // A later shot's cut time in milliseconds of generated video (replay included), or null when it has none.
@@ -22,6 +23,34 @@ const roundUp = (frames, fresh, context) => Math.max(limits(fresh, context).min,
 export function splitTiming(state, index, shotNumber, context) {
   const box = state.boxes[index];
   if (box.layers?.length) throw new Error('Split is not available on a clip with several videos.');
+  if (box.prompt_spec && typeof box.prompt_spec === 'object') {
+    const spec = normalizePromptSpec(box.prompt_spec);
+    const shots = spec.shots;
+    const at = shots.findIndex((s) => s.number === shotNumber);
+    if (at <= 0) throw new Error('Choose a shot after the first one.');
+    if (new Set(shots.map((s) => s.number)).size !== shots.length) throw new Error('Give each shot a unique number before splitting.');
+    const fresh = isFresh(state, index), carry = fresh ? 0 : context;
+    const carryMs = Math.round(carry * 1000 / FPS);
+    const localMs = shots[at].start_ms;
+    const ms = localMs + carryMs;
+    const cut = localMs * FPS / 1000;
+    if (localMs == null || cut < 0 || (!carry && cut === 0) || cut >= box.frames) {
+      throw new Error('Give this shot a cut timestamp inside the box’s new time (format: “At MM:SS.mmm,”).');
+    }
+    const times = shots.map((s, i) => i === 0 ? 0 : s.start_ms);
+    if (times.some((t, i) => t == null || (i && t <= times[i - 1]) || t * FPS / 1000 >= box.frames)) {
+      throw new Error('Every later shot needs an increasing cut timestamp inside this box before splitting.');
+    }
+    if (box.exact) {
+      const left = cut === 0 ? 0 : Math.min(Math.max(1, Math.round(cut)), box.frames - 1);
+      return { at, ms, localMs, cut: left, carry, left, right: box.frames - left, added: 0 };
+    }
+    const left = cut === 0 ? 0 : roundUp(cut, fresh, context), right = roundUp(box.frames - cut, true, context);
+    if (left > limits(fresh, context).max || right > limits(true, context).max) {
+      throw new Error('This cut cannot fit both halves within H3’s clip limit.');
+    }
+    return { at, ms, localMs, cut, carry, left, right, added: left + right - box.frames };
+  }
   const { shots } = promptShots(box.prompt);
   const at = shots.findIndex((s) => number(s) === shotNumber);
   if (at <= 0) throw new Error('Choose a shot after the first one.');
@@ -126,10 +155,160 @@ function halfPrompt(parsed, kept, shared, offset, first, last, duration) {
     }));
 }
 
+function mapStrings(value, fn) {
+  if (typeof value === 'string') return fn(value);
+  if (Array.isArray(value)) return value.map((item) => mapStrings(item, fn));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapStrings(v, fn)]));
+  }
+  return value;
+}
+
+function collectStrings(value, out = []) {
+  if (typeof value === 'string') { if (value) out.push(value); }
+  else if (Array.isArray(value)) { for (const item of value) collectStrings(item, out); }
+  else if (value && typeof value === 'object') { for (const v of Object.values(value)) collectStrings(v, out); }
+  return out;
+}
+
+function halfPromptSpec(spec, keptShots, shared, localOffsetMs, first, last, duration) {
+  const norm = normalizePromptSpec(spec);
+  const shotMap = new Map(keptShots.map((s, i) => [s.number, i + 1]));
+  const renumberShots = (text) => prose(text, (part) => part.replace(/\[Shot \d+\](?:,\s*\[Shot \d+\])*/gi,
+    (list) => [...list.matchAll(/\d+/g)].map((m) => shotMap.get(Number(m[0])))
+      .filter(Boolean).map((n) => `[Shot ${n}]`).join(', ')));
+
+  const nextShots = keptShots.map((s, i) => {
+    const cloned = mapStrings(structuredClone(s), renumberShots);
+    cloned.number = i + 1;
+    cloned.start_ms = i === 0 ? 0 : Math.max(0, (s.start_ms ?? 0) - localOffsetMs);
+    if (i === 0) cloned.transition = '';
+    return cloned;
+  });
+
+  const definitions = norm.subject_definitions ?? [];
+  function usedBy(text) {
+    const chosen = new Set();
+    for (let pass = 0; pass <= definitions.length; pass++) {
+      for (const def of definitions) {
+        const defText = `${def.description} ${(def.sources ?? []).map((x) => `${x.role} @${x.slot}`).join(' ')}`;
+        const voice = /^@audio\d+$/.test(def.target) && /voice/.test(defText)
+          && [...chosen].some((label) => label.startsWith('<Subject ') && defText.includes(label));
+        if (!chosen.has(def.target) && (text.includes(def.target) || voice)) {
+          chosen.add(def.target);
+          text += ` ${defText}`;
+        }
+      }
+    }
+    return chosen;
+  }
+
+  const common = [shared ?? '', norm.style ?? '', norm.overall_soundscape ?? '', norm.non_diegetic_music ?? ''].join('\n');
+  const usedPerShot = nextShots.map((s) => usedBy(`${common}\n${collectStrings(s).join('\n')}`));
+  const selectedTargets = new Set(usedPerShot.flatMap((set) => [...set]));
+  const keptDefs = definitions.filter((d) => selectedTargets.has(d.target)).map((d) => mapStrings(structuredClone(d), renumberShots));
+  const keptRet = (norm.retention_analysis ?? [])
+    .filter((r) => selectedTargets.has(r.target))
+    .map((r) => {
+      const mappedShots = (r.shots ?? []).map((n) => shotMap.get(n)).filter(Boolean);
+      const inferredShots = usedPerShot.flatMap((set, i) => (set.has(r.target) ? [i + 1] : []));
+      return {
+        ...mapStrings(structuredClone(r), renumberShots),
+        shots: mappedShots.length ? mappedShots : inferredShots,
+      };
+    });
+
+  const subjectMap = new Map(
+    keptDefs.filter((d) => d.target.startsWith('<Subject ')).map((d, i) => [d.target, `<Subject ${i + 1}>`]),
+  );
+  const speakerMap = new Map();
+  for (const s of nextShots) {
+    for (const dlg of s.dialogue ?? []) {
+      for (const id of dlg.speakers ?? []) {
+        if (!speakerMap.has(id)) speakerMap.set(id, `S${speakerMap.size + 1}`);
+      }
+    }
+  }
+  const remapTags = (text) => prose(text, (part) => part
+    .replace(/<Subject \d+>/g, (tag) => subjectMap.get(tag) ?? tag)
+    .replace(/\((S\d+(?:,S\d+)*)\)/g, (_, ids) => {
+      const kept = ids.split(',').map((id) => speakerMap.get(id)).filter(Boolean);
+      return kept.length ? `(${kept.join(',')})` : '';
+    }));
+
+  const remappedDefs = keptDefs.map((d) => ({
+    ...d,
+    target: subjectMap.get(d.target) ?? d.target,
+    description: remapTags(d.description),
+  }));
+  const remappedRet = keptRet.map((r) => ({
+    ...r,
+    target: subjectMap.get(r.target) ?? r.target,
+    scope: remapTags(r.scope),
+    detail: remapTags(r.detail),
+  }));
+  const remappedShots = nextShots.map((s) => {
+    const out = mapStrings(s, remapTags);
+    out.dialogue = (out.dialogue ?? []).map((d) => ({
+      ...d,
+      speakers: (d.speakers ?? []).map((id) => speakerMap.get(id) ?? id),
+      identity: remapTags(d.identity ?? ''),
+    }));
+    return out;
+  });
+
+  const alignment = [];
+  if (!remappedDefs.length) {
+    const parts = [
+      first && `@${first} (from [Shot 1]) aligns with the 0.00-second mark`,
+      last && `@${last} (from [Shot ${remappedShots.length}]) aligns with the ${duration.toFixed(2)}-second mark`,
+    ].filter(Boolean);
+    if (parts.length) alignment.push(`How the reference pictures align with the target video — ${parts.join('; ')}.`);
+  }
+
+  let taskTypes = [];
+  let summary = '';
+  if (remappedDefs.length) {
+    const types = ['reference generation'];
+    if (first || last || remappedDefs.some((d) => /(?:first|last|key)[ -]frame/.test(d.description))) types.push('keyframe completion');
+    if (remappedDefs.some((d) => /^@audio/.test(d.target) && /audio reuse/.test(d.description))) types.push('audio reuse');
+    if (remappedDefs.some((d) => /^@audio/.test(d.target) && /voice|sound|music/.test(d.description))) types.push('audio reference');
+    taskTypes = types;
+    const droppedTags = definitions
+      .map((d) => d.target)
+      .filter((t) => !selectedTargets.has(t));
+    const origSummary = norm.summary ? remapTags(renumberShots(norm.summary)) : '';
+    const hasDropped = droppedTags.some((t) => (norm.summary ?? '').includes(t));
+    summary = origSummary && !hasDropped
+      ? origSummary
+      : `${remappedShots.length} shot${remappedShots.length === 1 ? '' : 's'} featuring ${remappedDefs.map((d) => d.target).join(', ')}.`;
+  }
+
+  return normalizePromptSpec({
+    ...norm,
+    mode: remappedDefs.length ? 'auto' : 'base',
+    task_types: taskTypes,
+    subject_definitions: remappedDefs,
+    summary,
+    retention_analysis: remappedRet,
+    alignment,
+    shots: remappedShots,
+    overall_soundscape: remapTags(norm.overall_soundscape),
+    non_diegetic_music: remapTags(norm.non_diegetic_music),
+  });
+}
+
 export function splitBox(state, index, shotNumber, context) {
   const timing = splitTiming(state, index, shotNumber, context);
-  const original = state.boxes[index], parsed = promptShots(original.prompt);
-  const halves = [parsed.shots.slice(0, timing.at), parsed.shots.slice(timing.at)];
+  const original = state.boxes[index];
+  const hasSpec = Boolean(original.prompt_spec && typeof original.prompt_spec === 'object');
+  const parsed = hasSpec ? null : promptShots(original.prompt);
+  const specShots = hasSpec ? normalizePromptSpec(original.prompt_spec).shots : null;
+  const halves = hasSpec
+    ? [specShots.slice(0, timing.at), specShots.slice(timing.at)]
+    : [parsed.shots.slice(0, timing.at), parsed.shots.slice(timing.at)];
+  const shotNumberOf = (s) => (hasSpec ? s.number : number(s));
+  const allOrigShots = hasSpec ? specShots : parsed.shots;
   const wasLoopedLast = isLoopClosing(state, index);
   const left = { ...structuredClone(original), frames: timing.left, last: '' };
   delete left.loop_to_start;
@@ -148,10 +327,18 @@ export function splitBox(state, index, shotNumber, context) {
   }
   for (const [side, box] of [left, right].entries()) {
     if (!box.frames) continue;
-    const offset = side ? timing.ms : 0;
-    box.prompt = halfPrompt(parsed, halves[side], state.prompt, offset, side || timing.carry ? '' : box.first,
-      side && wasLoopedLast ? '' : box.last, (box.frames + (side ? 0 : timing.carry)) / FPS);
-    const shotMap = new Map(halves[side].map((s, i) => [number(s), i + 1]));
+    const firstGuide = side || timing.carry ? '' : box.first;
+    const lastGuide = side && wasLoopedLast ? '' : box.last;
+    const halfDur = (box.frames + (side ? 0 : timing.carry)) / FPS;
+    if (hasSpec) {
+      const localOffset = side ? (timing.localMs ?? Math.max(0, timing.ms - Math.round(timing.carry * 1000 / FPS))) : 0;
+      box.prompt_spec = halfPromptSpec(original.prompt_spec, halves[side], state.prompt, localOffset, firstGuide, lastGuide, halfDur);
+      box.prompt = compilePromptSpec(box.prompt_spec);
+    } else {
+      const offset = side ? timing.ms : 0;
+      box.prompt = halfPrompt(parsed, halves[side], state.prompt, offset, firstGuide, lastGuide, halfDur);
+    }
+    const shotMap = new Map(halves[side].map((s, i) => [shotNumberOf(s), i + 1]));
     // A saved guide can sit outside its named shot: partition by position.
     const boundary = timing.cut + (timing.carry ? 1 : 0);
     const last = box.frames - (side || !timing.carry ? 1 : 0);
@@ -168,7 +355,7 @@ export function splitBox(state, index, shotNumber, context) {
     box.previews = [];
     let orphan = halves[side].length;
     for (const preview of original.previews ?? []) {
-      const belongs = preview.guide || !parsed.shots.some((s) => number(s) === preview.shot)
+      const belongs = preview.guide || !allOrigShots.some((s) => shotNumberOf(s) === preview.shot)
         ? (preview.frame >= boundary ? 1 : 0) === side : shotMap.has(preview.shot);
       if (!belongs) continue;
       const saved = structuredClone(preview);

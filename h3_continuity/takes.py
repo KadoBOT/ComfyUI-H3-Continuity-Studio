@@ -88,7 +88,8 @@ def busy(folder):
                     return True
             except ValueError:
                 continue
-    return False
+    from . import studio_batches
+    return studio_batches.has_active_batch(folder)
 
 
 def read_entry(path, *, _stat=None):
@@ -187,6 +188,7 @@ class _Sequence:
         self.name = os.path.basename(self.folder)
         self.bridge_known = bridges.settings(self.known.get("width"), self.known.get("height"), self.context,
                                              self.known.get("carry_audio"), audio_context_frames=self.known.get('audio_context_frames', 0))
+        self.pin_target_audio = bool((self.known or {}).get("pin_target_audio"))
         self._box_indices = {item.id: number for number, item in enumerate(self.parsed.boxes)}
         self._bridges_by_before = {item["before"]: item for item in self.parsed.bridges}
         self.reload()
@@ -410,7 +412,8 @@ def bridge_fit(sequence, bridge, take):
         return f"render {' and '.join(f'box {number}' for number in waiting)} first"
     before_dir, before_entry = before_pair
     after_dir, after_entry = after_pair
-    wanted = bridges.key(variant, chosen, sequence.bridge_known, folder=sequence.folder, manifest=sequence.manifest)
+    wanted = bridges.key(variant, chosen, sequence.bridge_known, folder=sequence.folder, manifest=sequence.manifest,
+                         pin_target_audio=getattr(sequence, "pin_target_audio", False))
     return bridges.reason(
         sequence.folder,
         entry,
@@ -488,7 +491,8 @@ def warnings(sequence, index):
         listed = ", ".join(map(str, numbers[:-1])) + f" and {numbers[-1]}"
         found.append(f"Boxes {listed} remember a frame of box {index + 1} and will need a new render.")
     done = {number for number in range(len(sequence.parsed.boxes)) if sequence.done(number)}
-    for state in bridges.states(sequence.folder, sequence.parsed, sequence.manifest, done, sequence.bridge_known):
+    for state in bridges.states(sequence.folder, sequence.parsed, sequence.manifest, done, sequence.bridge_known,
+                                pin_target_audio=getattr(sequence, "pin_target_audio", False)):
         if state.status == "done" and state.index in (index, index + 1):
             found.append(f"The bridge before box {state.index + 1} will need a new render.")
     for bridge in sequence.parsed.replacements:
@@ -806,7 +810,8 @@ def _follow_sequence(sequence, *, cancelled=None):
             followed.append({"box": item.id, "created": take["entry"].get("created")})
     if sequence.parsed.bridges:
         done = {number for number in range(len(sequence.parsed.boxes)) if sequence.done(number)}
-        for state in bridges.states(sequence.folder, sequence.parsed, sequence.manifest, done, sequence.bridge_known):
+        for state in bridges.states(sequence.folder, sequence.parsed, sequence.manifest, done, sequence.bridge_known,
+                                    pin_target_audio=getattr(sequence, "pin_target_audio", False)):
             _check_cancelled(cancelled)
             if state.status not in ("pending", "next"):
                 continue
@@ -1054,7 +1059,8 @@ def status(body, *, cancelled=None):
                         break
                 if not need_follow and sequence.parsed.bridges:
                     done = {number for number in range(len(sequence.parsed.boxes)) if sequence.done(number)}
-                    for state in bridges.states(sequence.folder, sequence.parsed, sequence.manifest, done, sequence.bridge_known):
+                    for state in bridges.states(sequence.folder, sequence.parsed, sequence.manifest, done, sequence.bridge_known,
+                                                pin_target_audio=getattr(sequence, "pin_target_audio", False)):
                         if state.status in ("pending", "next"):
                             need_follow = True
                             break

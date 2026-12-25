@@ -111,6 +111,12 @@ export function bindProjectState(host, {id, sequence, revision = 0, timeline, re
   if (sequence && nameWidget) nameWidget.value = sequence;
   host.projectStore.bind(id, revision, record?.disk_sig);
   if (record) host.projectStore.lastLoaded = record;
+  if (record || revision > 0) {
+    host._pendingFolder = null;
+    host._currentFolder = typeof record?.folder === 'string' && record.folder.trim()
+      ? record.folder.trim()
+      : null;
+  }
   const text = typeof timeline === 'string'
     ? timeline
     : stringifyJSON(timeline && typeof timeline === 'object' ? timeline : {version: 1, prompt: '', boxes: []});
@@ -126,6 +132,7 @@ export function bindProjectState(host, {id, sequence, revision = 0, timeline, re
 
 export function resetToBlankDraft(host, {
   title = '',
+  folder = '',
   findWidget,
   stringifyJSON = defaultStringifyJSON,
   parseJSON = defaultParseJSON,
@@ -135,6 +142,7 @@ export function resetToBlankDraft(host, {
   host.saved?.cancelPending?.();
   host.projectStore?.cancelPending?.();
   const cleanTitle = String(title ?? '').trim().slice(0, 120);
+  const cleanFolder = String(folder ?? '').trim();
   const newPid = generateProjectId();
   const sequence = makeSequenceSlug(cleanTitle, newPid);
   const preserved = preservedSourcesFrom(host.widget?.value, parseJSON);
@@ -162,12 +170,15 @@ export function resetToBlankDraft(host, {
     record: null,
     status: '',
   }, {findWidget, stringifyJSON, onSwitched});
+  host._pendingFolder = cleanFolder || null;
+  host._currentFolder = cleanFolder || null;
   return {
     id: newPid,
     title: cleanTitle || sequence,
     sequence,
     revision: 0,
     timeline,
+    ...(cleanFolder ? {folder: cleanFolder} : {}),
     unsaved: true,
   };
 }
@@ -230,8 +241,12 @@ export async function createTimelineProject(host, title = '', opts = {}) {
       throw new Error('Resolve the saved draft conflict before creating a new story.');
     }
     const cleanTitle = String(title ?? '').trim().slice(0, 120);
+    const cleanFolder = String(opts?.folder ?? '').trim();
+    if (opts?.createFolder && cleanFolder && typeof host.libraryRequest === 'function') {
+      await host.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
+    }
     if (!cleanTitle) {
-      return resetToBlankDraft(host, opts);
+      return resetToBlankDraft(host, {...opts, folder: cleanFolder});
     }
     const newPid = generateProjectId();
     const sequence = makeSequenceSlug(cleanTitle, newPid);
@@ -259,7 +274,9 @@ export async function createTimelineProject(host, title = '', opts = {}) {
     host.projectStore.bind(newPid, 0);
     let res;
     try {
-      res = await host.projectStore.saveNow({title: projectTitle, sequence, timeline});
+      const savePayload = {title: projectTitle, sequence, timeline};
+      if (cleanFolder) savePayload.folder = cleanFolder;
+      res = await host.projectStore.saveNow(savePayload);
       if (res?.conflict) throw new Error('Could not create story due to a revision conflict.');
     } catch (error) {
       host.projectStore.bind(prevPid, prevRev, prevDiskSig);
@@ -276,6 +293,7 @@ export async function createTimelineProject(host, title = '', opts = {}) {
       sequence,
       revision: rev,
       updated: res?.updated ?? Date.now() / 1000,
+      ...(cleanFolder ? {folder: cleanFolder} : {}),
       ...(res?.disk_sig ? {disk_sig: res.disk_sig} : {}),
       timeline,
       story_settings: {},

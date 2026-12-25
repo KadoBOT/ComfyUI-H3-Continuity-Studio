@@ -24,6 +24,7 @@ DB_FILENAME = "studio.sqlite3"
 SCHEMA_VERSION = 1
 VALID_KV_KINDS = ("workflow", "job", "library", "deleted", "names")
 MAX_FOLDER_NAME = 80
+DEFAULT_FOLDER = "General"
 _HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
 _FTS_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _UNSET = object()
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS projects (
     disk_sig TEXT NOT NULL DEFAULT '',
     box_count INTEGER NOT NULL DEFAULT 0,
     duration_s REAL NOT NULL DEFAULT 0.0,
+    checkpoint_name TEXT NOT NULL DEFAULT '',
     timeline_json TEXT NOT NULL DEFAULT '{}',
     story_settings_json TEXT NOT NULL DEFAULT '{}',
     workflow_snapshot_json TEXT,
@@ -95,6 +97,7 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 CREATE INDEX IF NOT EXISTS idx_projects_sequence ON projects(sequence);
 CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated DESC);
+CREATE INDEX IF NOT EXISTS idx_projects_rev_updated ON projects(revision, updated DESC, id ASC);
 
 CREATE TABLE IF NOT EXISTS project_checkpoints (
     id TEXT PRIMARY KEY,
@@ -131,6 +134,37 @@ CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
     body,
     tokenize='unicode61 remove_diacritics 2'
 );
+
+CREATE TABLE IF NOT EXISTS studio_batches (
+    id TEXT PRIMARY KEY,
+    sequence TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,                  -- queued | running | paused | succeeded | failed | cancelled
+    mode TEXT NOT NULL,                   -- steps | unrendered
+    timeline_node TEXT NOT NULL,
+    context_frames INTEGER NOT NULL DEFAULT 39,
+    total_steps INTEGER NOT NULL,
+    current_index INTEGER NOT NULL DEFAULT 0,
+    completed_steps INTEGER NOT NULL DEFAULT 0,
+    current_prompt_id TEXT,
+    pause_requested INTEGER NOT NULL DEFAULT 0,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    pause_reason TEXT NOT NULL DEFAULT '',
+    request_key TEXT,                     -- optional idempotency key (MCP / retries)
+    request_digest TEXT,                  -- canonical SHA-256 of request payload for request_key
+    error_json TEXT,                      -- {"code", "message", "node_id"?, "node_type"?, "step_index"?}
+    steps_json TEXT NOT NULL,             -- JSON list of step dicts with per-step state/prompt_id/error
+    graph_json TEXT NOT NULL,             -- {"prompt": {...}, "outputs": [...], "workflow": {...} | null}
+    base_timeline_json TEXT NOT NULL,     -- Current timeline JSON string carried by the batch
+    created REAL NOT NULL,
+    updated REAL NOT NULL,
+    finished REAL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_batches_state ON studio_batches(state, created ASC);
+CREATE INDEX IF NOT EXISTS idx_studio_batches_sequence ON studio_batches(sequence, updated DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_batches_request_key
+    ON studio_batches(request_key) WHERE request_key IS NOT NULL AND request_key != '';
 
 PRAGMA user_version = 1;
 """
@@ -181,6 +215,17 @@ def _ensure_schema(target: str, real_path: str) -> None:
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA_SQL)
+            project_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()
+            }
+            if "checkpoint_name" not in project_cols:
+                conn.execute(
+                    "ALTER TABLE projects ADD COLUMN checkpoint_name TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+                (DEFAULT_FOLDER, time.time()),
+            )
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA synchronous=FULL")
         finally:
@@ -212,6 +257,7 @@ def _ensure_initialized(target: str, real_path: str) -> None:
         from . import project_store
 
         project_store.migrate_h3c_projects_if_needed(target)
+        migrate_mandatory_folders_if_needed(target)
         _MIGRATED_PATHS.add(real_path)
 
 
@@ -430,6 +476,170 @@ def migrate_h3c_agent_if_needed(path: str | None = None) -> int:
             return imported
 
 
+def migrate_mandatory_folders_if_needed(path: str | None = None) -> int:
+    """One-time idempotent migration enforcing mandatory General folder and projects.checkpoint_name."""
+    target = path or db_path()
+    real_path = _canonical_path(target)
+    with _lock_for(real_path):
+        with _schema_transaction(target, real_path) as db:
+            row = db.execute(
+                "SELECT value FROM studio_meta WHERE key = 'mandatory_folders_v1'"
+            ).fetchone()
+            if row is not None and row["value"] == "1":
+                return 0
+
+            now = time.time()
+            db.execute(
+                "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+                (DEFAULT_FOLDER, now),
+            )
+
+            # 1) Backfill projects.checkpoint_name from story_settings_json.legacy_checkpoint_name.
+            cp_updated: set[str] = set()
+            cp_rows = db.execute(
+                """
+                SELECT id, story_settings_json
+                FROM projects
+                WHERE revision > 0
+                  AND checkpoint_name = ''
+                  AND story_settings_json LIKE '%legacy_checkpoint_name%'
+                """
+            ).fetchall()
+            for cp_row in cp_rows:
+                try:
+                    ss = json.loads(cp_row["story_settings_json"] or "{}")
+                except ValueError:
+                    continue
+                if isinstance(ss, dict):
+                    cp_name = str(ss.get("legacy_checkpoint_name") or "")
+                    if cp_name:
+                        db.execute(
+                            "UPDATE projects SET checkpoint_name = ? WHERE id = ?",
+                            (cp_name, cp_row["id"]),
+                        )
+                        cp_updated.add(cp_row["id"])
+
+            # 2) Create missing library_meta rows (folder='General') for saved projects.
+            touched_folder_keys: list[str] = []
+            missing_meta_parsed: dict[str, tuple[str, str, dict[str, Any], dict[str, Any]]] = {}
+            missing_rows = db.execute(
+                """
+                SELECT p.id, p.title, p.sequence, p.timeline_json, p.story_settings_json,
+                       p.checkpoint_name, p.created, p.updated
+                FROM projects p
+                LEFT JOIN library_meta m ON m.project_key = p.id
+                WHERE p.revision > 0 AND m.project_key IS NULL
+                """
+            ).fetchall()
+            for mrow in missing_rows:
+                pid = mrow["id"]
+                title = mrow["title"] or "Untitled project"
+                sequence = mrow["sequence"] or ""
+                try:
+                    tl = json.loads(mrow["timeline_json"] or "{}")
+                    if not isinstance(tl, dict):
+                        tl = {}
+                except ValueError:
+                    tl = {}
+                try:
+                    ss = json.loads(mrow["story_settings_json"] or "{}")
+                    if not isinstance(ss, dict):
+                        ss = {}
+                except ValueError:
+                    ss = {}
+                boxes = tl.get("boxes") if isinstance(tl.get("boxes"), list) else []
+                content_hash = compute_content_hash(title, sequence, boxes)
+                cp_name = mrow["checkpoint_name"] or str(ss.get("legacy_checkpoint_name") or "")
+                origin = "legacy" if cp_name else "studio"
+                created_ts = float(mrow["created"] or mrow["updated"] or now)
+                updated_ts = float(mrow["updated"] or created_ts)
+                db.execute(
+                    """
+                    INSERT OR IGNORE INTO library_meta
+                        (project_key, folder, pinned, archived, trashed_at, custom_title,
+                         origin, content_hash, created, updated)
+                    VALUES (?, ?, 0, 0, NULL, '', ?, ?, ?, ?)
+                    """,
+                    (pid, DEFAULT_FOLDER, origin, content_hash, created_ts, updated_ts),
+                )
+                touched_folder_keys.append(pid)
+                missing_meta_parsed[pid] = (title, sequence, tl, ss)
+
+            # 3) Move empty/whitespace library_meta.folder rows into General.
+            empty_cond = "TRIM(folder, ' ' || char(9) || char(10) || char(13)) = ''"
+            empty_rows = db.execute(
+                f"SELECT project_key FROM library_meta WHERE {empty_cond}"
+            ).fetchall()
+            empty_keys = [r["project_key"] for r in empty_rows]
+            if empty_keys:
+                db.execute(
+                    f"UPDATE library_meta SET folder = ?, updated = ? WHERE {empty_cond}",
+                    (DEFAULT_FOLDER, now),
+                )
+                touched_folder_keys.extend(empty_keys)
+
+            # 4) Refresh projects_fts ONLY for touched project IDs (zero timeline_json reads for indexed rows).
+            deduped_touched = list(dict.fromkeys(touched_folder_keys))
+            updated_fts = _update_fts_folder_in_tx(db, deduped_touched, DEFAULT_FOLDER)
+            missing_fts = [pid for pid in deduped_touched if pid not in updated_fts]
+            if missing_fts:
+                from . import project_store
+
+                chunk_size = 400
+                for idx in range(0, len(missing_fts), chunk_size):
+                    chunk = missing_fts[idx : idx + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = db.execute(
+                        f"""
+                        SELECT p.id, p.title, p.sequence, p.timeline_json, p.story_settings_json,
+                               COALESCE(m.custom_title, '') AS custom_title
+                        FROM projects p
+                        LEFT JOIN library_meta m ON m.project_key = p.id
+                        WHERE p.revision > 0 AND p.id IN ({placeholders})
+                        """,
+                        chunk,
+                    ).fetchall()
+                    for prow in rows:
+                        pid = prow["id"]
+                        if pid in missing_meta_parsed:
+                            title, sequence, tl, ss = missing_meta_parsed[pid]
+                        else:
+                            title = prow["title"] or ""
+                            sequence = prow["sequence"] or ""
+                            try:
+                                tl = json.loads(prow["timeline_json"] or "{}")
+                                if not isinstance(tl, dict):
+                                    tl = {}
+                            except ValueError:
+                                tl = {}
+                            try:
+                                ss = json.loads(prow["story_settings_json"] or "{}")
+                                if not isinstance(ss, dict):
+                                    ss = {}
+                            except ValueError:
+                                ss = {}
+                        custom_title = prow["custom_title"] or ""
+                        fts_title = (
+                            f"{custom_title} {title}".strip()
+                            if custom_title and custom_title != title
+                            else title
+                        )
+                        fts_body = project_store._extract_fts_body(tl, ss)
+                        db.execute("DELETE FROM projects_fts WHERE project_key = ?", (pid,))
+                        db.execute(
+                            """
+                            INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (pid, fts_title or "", sequence or "", DEFAULT_FOLDER, fts_body or ""),
+                        )
+
+            db.execute(
+                "INSERT OR REPLACE INTO studio_meta (key, value) VALUES ('mandatory_folders_v1', '1')"
+            )
+            return len(set(deduped_touched) | cp_updated)
+
+
 # ---------------------------------------------------------------------------
 # KV state (backs main's saved_state / story_library / story_names)
 # ---------------------------------------------------------------------------
@@ -635,6 +845,60 @@ def _normalize_folder_name(name: str, *, allow_empty: bool = False) -> str:
     return cleaned
 
 
+def _validate_mandatory_folder(name: str) -> str:
+    if not isinstance(name, str):
+        raise ValueError("Folder name must be text.")
+    cleaned = " ".join(name.split())
+    if not cleaned:
+        raise ValueError("Every project must belong to a folder.")
+    return _normalize_folder_name(cleaned, allow_empty=False)
+
+
+def _update_fts_folder_in_tx(
+    db: sqlite3.Connection, project_keys: list[str], folder: str
+) -> set[str]:
+    """Update only the `folder` column of existing projects_fts rows without reading timeline_json."""
+    unique_keys = list(dict.fromkeys(k for k in project_keys if k))
+    if not unique_keys:
+        return set()
+    updated_keys: set[str] = set()
+    chunk_size = 400
+    for idx in range(0, len(unique_keys), chunk_size):
+        chunk = unique_keys[idx : idx + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = db.execute(
+            f"""
+            SELECT project_key, title, sequence, body
+            FROM projects_fts
+            WHERE project_key IN ({placeholders})
+            """,
+            chunk,
+        ).fetchall()
+        if not rows:
+            continue
+        by_key: dict[str, sqlite3.Row] = {}
+        for row in rows:
+            by_key[row["project_key"]] = row
+        found_keys = list(by_key.keys())
+        del_placeholders = ",".join("?" for _ in found_keys)
+        db.execute(
+            f"DELETE FROM projects_fts WHERE project_key IN ({del_placeholders})",
+            found_keys,
+        )
+        db.executemany(
+            """
+            INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                (key, row["title"], row["sequence"], folder, row["body"])
+                for key, row in by_key.items()
+            ],
+        )
+        updated_keys.update(found_keys)
+    return updated_keys
+
+
 def meta_get(project_key: str) -> dict[str, Any] | None:
     with connect() as db:
         row = db.execute(
@@ -678,14 +942,17 @@ def meta_upsert(
 ) -> dict[str, Any]:
     if not isinstance(project_key, str) or not project_key:
         raise ValueError("project_key is required.")
-    norm_folder = _normalize_folder_name(folder, allow_empty=True) if folder is not None else None
+    norm_folder = _validate_mandatory_folder(folder) if folder is not None else None
     now = time.time()
     with transaction() as db:
         existing = db.execute(
             "SELECT * FROM library_meta WHERE project_key = ?", (project_key,)
         ).fetchone()
         if existing is not None:
-            final_folder = norm_folder if norm_folder is not None else existing["folder"]
+            existing_folder = (existing["folder"] or "").strip()
+            final_folder = (
+                norm_folder if norm_folder is not None else (existing_folder or DEFAULT_FOLDER)
+            )
             final_pinned = int(bool(pinned)) if pinned is not None else int(existing["pinned"])
             final_archived = int(bool(archived)) if archived is not None else int(existing["archived"])
             final_trashed = (
@@ -699,7 +966,7 @@ def meta_upsert(
             final_created = float(created) if created is not None else float(existing["created"])
             final_updated = float(updated) if updated is not None else now
         else:
-            final_folder = norm_folder if norm_folder is not None else ""
+            final_folder = norm_folder if norm_folder is not None else DEFAULT_FOLDER
             final_pinned = int(bool(pinned)) if pinned is not None else 0
             final_archived = int(bool(archived)) if archived is not None else 0
             final_trashed = (
@@ -713,11 +980,10 @@ def meta_upsert(
             final_created = float(created) if created is not None else now
             final_updated = float(updated) if updated is not None else now
 
-        if final_folder:
-            db.execute(
-                "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
-                (final_folder, now),
-            )
+        db.execute(
+            "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+            (final_folder, now),
+        )
 
         db.execute(
             """
@@ -749,6 +1015,8 @@ def meta_upsert(
                 final_updated,
             ),
         )
+        if norm_folder is not None or (existing is not None and final_folder != existing["folder"]):
+            _update_fts_folder_in_tx(db, [project_key], final_folder)
         row = db.execute(
             "SELECT * FROM library_meta WHERE project_key = ?", (project_key,)
         ).fetchone()
@@ -786,6 +1054,8 @@ def folder_create(name: str) -> str:
 
 def folder_rename(old_name: str, new_name: str) -> str:
     old_clean = _normalize_folder_name(old_name)
+    if old_clean == DEFAULT_FOLDER:
+        raise ValueError(f"The default '{DEFAULT_FOLDER}' folder cannot be renamed.")
     new_clean = _normalize_folder_name(new_name)
     if old_clean == new_clean:
         return new_clean
@@ -799,6 +1069,12 @@ def folder_rename(old_name: str, new_name: str) -> str:
         ).fetchone()
         if exists_folder is None and exists_meta is None:
             raise ValueError(f"Folder '{old_clean}' does not exist.")
+        affected = [
+            row["project_key"]
+            for row in db.execute(
+                "SELECT project_key FROM library_meta WHERE folder = ?", (old_clean,)
+            ).fetchall()
+        ]
         db.execute(
             "UPDATE library_meta SET folder = ?, updated = ? WHERE folder = ?",
             (new_clean, now, old_clean),
@@ -808,18 +1084,41 @@ def folder_rename(old_name: str, new_name: str) -> str:
             "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
             (new_clean, now),
         )
+        _update_fts_folder_in_tx(db, affected, new_clean)
     return new_clean
 
 
-def folder_delete(name: str) -> None:
+def folder_delete(name: str, move_to: str | None = None) -> str:
     cleaned = _normalize_folder_name(name)
+    if cleaned == DEFAULT_FOLDER:
+        raise ValueError(f"The default '{DEFAULT_FOLDER}' folder cannot be deleted.")
+    if move_to is None:
+        target = DEFAULT_FOLDER
+    else:
+        if not isinstance(move_to, str):
+            raise ValueError("Destination folder name must be text.")
+        target = _normalize_folder_name(move_to) if move_to.strip() else DEFAULT_FOLDER
+    if target == cleaned:
+        raise ValueError("Choose a different destination folder.")
     now = time.time()
     with transaction() as db:
         db.execute(
-            "UPDATE library_meta SET folder = '', updated = ? WHERE folder = ?",
-            (now, cleaned),
+            "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+            (target, now),
+        )
+        affected = [
+            row["project_key"]
+            for row in db.execute(
+                "SELECT project_key FROM library_meta WHERE folder = ?", (cleaned,)
+            ).fetchall()
+        ]
+        db.execute(
+            "UPDATE library_meta SET folder = ?, updated = ? WHERE folder = ?",
+            (target, now, cleaned),
         )
         db.execute("DELETE FROM library_folders WHERE name = ?", (cleaned,))
+        _update_fts_folder_in_tx(db, affected, target)
+    return target
 
 
 # ---------------------------------------------------------------------------

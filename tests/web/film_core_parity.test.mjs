@@ -76,3 +76,33 @@ test('a take put in use: Classic\'s Use and the core post the same request and s
   assert.equal(JSON.parse(bare.host.text).boxes[1].seed, 99);
   assert.equal('source_take' in JSON.parse(bare.host.text).boxes[1], false);
 });
+
+test('v2.12-v2.15 parity: prompt_spec, edit bridges, outdated batch counts, and server-batch seed deferral match', async () => {
+  const doc = FILMS.find((item) => item.name === 'unified bridges (flf2va and edit)').text;
+  const classic = editorOn(doc), bare = coreOn(doc);
+  classic.editor.setStatus({
+    ok: true,
+    message: '1/3 done',
+    boxes: [{id: 'a', status: 'outdated'}, {id: 'b', status: 'done'}, {id: 'c', status: 'pending'}],
+    bridges: [{box: 'b', status: 'done'}, {box: 'c', status: 'done'}],
+  });
+  bare.core.setStatus({
+    ok: true,
+    message: '1/3 done',
+    boxes: [{id: 'a', status: 'outdated'}, {id: 'b', status: 'done'}, {id: 'c', status: 'pending'}],
+    bridges: [{box: 'b', status: 'done'}, {box: 'c', status: 'done'}],
+  });
+  assert.equal(classic.editor.outdatedCount(), 1);
+  assert.equal(bare.core.outdatedCount(), 1);
+  assert.equal(classic.editor.summaryEl.textContent, bare.core.summary());
+  assert.match(bare.core.summary(), /in-place join \(0s\)/);
+  assert.equal(bare.core.renderAllLabel(), 'Render 1 remaining (+1 outdated)');
+
+  // Server-batch submit (count >= 2, whole sequence, non-managed) does not mutate randomize seeds upfront in browser.
+  const randDoc = film([clip('a', {seed_mode: 'randomize', seed: 10}), clip('b', {seed_mode: 'randomize', seed: 20})]);
+  const sb = coreOn(randDoc);
+  sb.host.isManaged = () => false;
+  await sb.core.submit(2);
+  assert.equal(sb.core.state.boxes[0].seed, 10);
+  assert.equal(sb.core.state.boxes[1].seed, 20);
+});

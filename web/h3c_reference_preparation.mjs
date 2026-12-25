@@ -1,4 +1,5 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=edbca2e6dbfe';
+import {icon,iconButton} from './h3c_icons.mjs?v=fcff206d77b5';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=2e48aec35ad1';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
@@ -344,23 +345,14 @@ export class ReferencePreparationPanel {
   destroy() {this.asked++;this.closePreview();}
   previewImage(file,label,opener) {
     this.closePreview();
-    const dialog=this.previewDialog=element('dialog','h3cr-image-preview');dialog.setAttribute('aria-label',`${label} preview`);
-    dialog.style.cssText='width:min(1200px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:12px;box-sizing:border-box;overflow:auto;background:#15171c;color:var(--input-text,#ddd);border:1px solid #535b6c;border-radius:8px;font:14px/1.45 system-ui,sans-serif';
-    const finish=()=>{
-      dialog.remove();
-      if(this.previewDialog===dialog){this.previewDialog=null;if(opener?.isConnected!==false)opener?.focus?.({preventScroll:true});}
-    };
-    const dismiss=()=>{dialog.close?.();finish();};
-    const head=element('div');head.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px';
-    const close=action('Close',dismiss);head.append(element('strong',null,label),close);
-    const img=element('img');img.src=this.host.viewUrl(file);img.alt=label;
-    img.style.cssText='display:block;width:auto;height:auto;max-width:100%;max-height:calc(100dvh - 96px);margin:auto;object-fit:contain';
-    dialog.append(head,img);
-    dialog.addEventListener('click',event=>{if(event.target===dialog)dismiss();});
-    dialog.addEventListener('keydown',event=>{event.stopPropagation?.();if(event.key==='Escape'){event.preventDefault?.();dismiss();}});
-    dialog.addEventListener('cancel',event=>{event.preventDefault?.();event.stopPropagation?.();dismiss();});
-    dialog.addEventListener('close',finish);
-    (document.body??this.root).append(dialog);dialog.showModal?.();close.focus?.();
+    const dialog=this.previewDialog=openImageLightbox({
+      src:this.host.viewUrl(file),
+      title:label,
+      opener,
+      className:'h3cr-image-preview',
+      mount:this.root,
+      onClose:()=>{if(this.previewDialog===dialog)this.previewDialog=null;},
+    });
   }
   async open(keys=[]) {
     this.highlight=new Set(keys);this.root.open=true;await this.refresh();
