@@ -242,6 +242,30 @@ class ReferenceWorkflowTests(unittest.TestCase):
             for n in self._nodes_of_type(btype):
                 self.assertEqual(n.get("mode"), 4, f"{btype} should default to mode: 4 (Bypass)")
 
+    def test_no_unmerged_canvas_studio_view_references(self):
+        forbidden = re.compile(
+            r"\b(?:in Canvas|Canvas,\s*Classic|Canvas\s*\|\s*Classic|H3\s+Canvas|Canvas\s+board|Canvas\s+view)\b",
+            re.I,
+        )
+        for node in self.nodes:
+            title = str(node.get("title", ""))
+            self.assertIsNone(forbidden.search(title), f"Node {node.get('id')} title mentions Canvas view: {title!r}")
+            for val in node.get("widgets_values") or []:
+                if isinstance(val, str):
+                    self.assertIsNone(
+                        forbidden.search(val),
+                        f"Node {node.get('id')} ({node.get('type')}) widget text mentions Canvas view: {val[:160]!r}",
+                    )
+            for k, val in (node.get("widgets_values_named") or {}).items():
+                if isinstance(val, str):
+                    self.assertIsNone(
+                        forbidden.search(val),
+                        f"Node {node.get('id')} ({node.get('type')}) widget[{k}] mentions Canvas view: {val[:160]!r}",
+                    )
+            if node.get("type") in ("Note", "MarkdownNote"):
+                text = str((node.get("widgets_values_named") or {}).get("text", "") or ((node.get("widgets_values") or [""])[0]))
+                self.assertNotRegex(text, r"\bCanvas\b", f"Note node {node.get('id')} should not mention Canvas: {text[:160]!r}")
+
 
 if __name__ == "__main__":
     unittest.main()
