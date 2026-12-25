@@ -3,8 +3,8 @@
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
 import * as model from './h3c_timeline_model.mjs?v=125a5ad4cf64';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import {decorateIcon} from './h3c_icons.mjs?v=fcff206d77b5';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=a3614e041349';
+import {decorateIcon} from './h3c_icons.mjs?v=1fc051d9b2d6';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=c7f9265e9ae2';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `

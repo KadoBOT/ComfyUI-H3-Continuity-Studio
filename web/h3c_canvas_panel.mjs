@@ -9,12 +9,12 @@ import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=ab981e
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
 import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
 import { MAX_MOMENTS } from './h3c_film_core.mjs?v=83e5baf236d2';
-import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=559ddc0e261c';
-import { VoicePart } from './h3c_canvas_voice.mjs?v=29323b4c52c4';
-import { BridgePart } from './h3c_canvas_bridge.mjs?v=50091b6d6408';
-import { SoundPart } from './h3c_canvas_sound.mjs?v=8c0a86c285d2';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
-import { button, el } from './h3c_canvas_view.mjs?v=222c3a3251cc';
+import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=a9bdce014dd1';
+import { VoicePart } from './h3c_canvas_voice.mjs?v=b4681037b1a2';
+import { BridgePart } from './h3c_canvas_bridge.mjs?v=eb041928a8cf';
+import { SoundPart } from './h3c_canvas_sound.mjs?v=c58e7c318943';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=1fc051d9b2d6';
+import { button, el } from './h3c_canvas_view.mjs?v=0f4be73342ac';
 
 const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};

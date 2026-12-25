@@ -3,7 +3,7 @@
 import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=125a5ad4cf64';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {icon} from './h3c_icons.mjs?v=fcff206d77b5';
+import {icon} from './h3c_icons.mjs?v=1fc051d9b2d6';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
 const STYLE_ID = 'h3csp-style';
