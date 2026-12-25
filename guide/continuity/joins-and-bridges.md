@@ -1,6 +1,6 @@
 # Joins and bridges
 
-Every clip after the first says how it meets the clip before it. [Canvas](../getting-started/canvas.md) calls the **Continue** join **Extend**; it is the same setting, and **Cut** and **New scene** have the same names in both views.
+Every clip after the first says how it meets the clip before it. [Canvas](../getting-started/canvas.md) calls the **Continue** join **Extend**; it is the same setting, and **Cut**, **New scene** and **Transition** have the same names in both views. In Canvas, the label between two clips changes the join, [adds a bridge](../getting-started/canvas.md#a-bridge-between-two-clips) and plays the join.
 
 ## The join types
 

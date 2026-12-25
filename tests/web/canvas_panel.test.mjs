@@ -77,18 +77,67 @@ test('a picture starts or ends a clip where the film allows it', () => {
   assert.equal(view.panel.firstNote.hidden, false);
 });
 
-test('remembering is Off or Same scene; another mode is named with the way to Classic', () => {
-  const {view, host, writes} = canvasOn(film([clip('a'), clip('b', {memory: 'scene'}), clip('c', {memory: 'cast'})]));
-  assert.equal(view.panel.memoryOff.getAttribute('aria-pressed'), 'true');
+test('remembering: every way Classic has, chosen from one list', () => {
+  const {view, core, writes} = canvasOn(film([clip('a'), clip('b', {memory: 'scene'}), clip('c', {memory: 'cast'})]));
+  const mode = view.panel.memoryMode, values = () => [...mode.children].map(item => item.value);
+  assert.equal(mode.value, 'off');
+  assert.deepEqual(values(), ['off', 'scene', 'scene_tail', 'selected']);
   byClass(view.root, 'h3cv-clip')[1].click();
-  assert.equal(view.panel.memoryScene.getAttribute('aria-pressed'), 'true');
-  view.panel.memoryOff.click();
+  assert.equal(mode.value, 'scene');
+  assert.equal(view.panel.moments.hidden, true);
+  mode.value = 'scene_tail';
+  mode.fire('change');
+  assert.equal(saved(writes).boxes[1].memory, 'scene_tail');
+  assert.match(view.panel.memoryNote.textContent, /end of the clip before/i);
+  mode.value = 'off';
+  mode.fire('change');
   assert.equal(saved(writes).boxes[1].memory, 'off');
   byClass(view.root, 'h3cv-clip')[2].click();
-  assert.equal(view.panel.memorySeg.hidden, true);
-  assert.match(view.panel.memoryNote.textContent, /Cast/);
-  view.panel.memoryLink.click();
-  assert.deepEqual(host.calls.at(-1), ['switch', 'classic', 'box']);
+  assert.deepEqual(values(), ['off', 'scene', 'scene_tail', 'selected', 'cast']);
+  assert.equal(mode.value, 'cast');
+  assert.equal(core.state.boxes[2].memory, 'cast');
+});
+
+test('remembering moments I choose: an earlier clip, a time and what to keep, up to three', () => {
+  const {view, core, writes} = canvasOn(film([clip('a'), clip('b'), clip('c', {memory: 'selected'})]));
+  core.setStatus(statusOf(core, [['done', 'a.mp4'], ['done', 'b.mp4']]));
+  byClass(view.root, 'h3cv-clip')[2].click();
+  const panel = view.panel;
+  assert.equal(panel.moments.hidden, false);
+  assert.deepEqual([...panel.momentSource.children].map(item => [item.value, item.textContent]), [['a', 'Clip 1'], ['b', 'Clip 2']]);
+  assert.equal(panel.momentSource.value, 'b');
+  assert.match(panel.momentVideo.src, /b\.mp4/);
+  assert.equal(panel.momentAdd.disabled, true);
+  panel.momentSource.value = 'a';
+  panel.momentSource.fire('change');
+  assert.match(panel.momentVideo.src, /a\.mp4/);
+  panel.momentTime.value = '0.5';
+  panel.momentTime.fire('change');
+  panel.momentText.value = 'red door';
+  panel.momentText.fire('input');
+  assert.equal(panel.momentAdd.disabled, false);
+  panel.momentAdd.click();
+  assert.deepEqual(saved(writes).boxes[2].memories, [{box: 'a', frame: 12, label: 'red door'}]);
+  assert.equal(panel.momentText.value, '');
+  const rows = () => byClass(panel.momentList, 'h3cv-moment');
+  assert.equal(rows().length, 1);
+  assert.match(rows()[0].textContent, /Clip 1 · 0\.50 s/);
+  const label = byClass(rows()[0], 'h3cv-moment-text')[0];
+  label.value = 'green door';
+  label.fire('change');
+  assert.equal(saved(writes).boxes[2].memories[0].label, 'green door');
+  byText(rows()[0], 'Remove')[0].click();
+  assert.deepEqual(saved(writes).boxes[2].memories, []);
+  assert.match(panel.momentCount.textContent, /0 of 3/);
+});
+
+test('Same scene offers the end of the clip before once the scene has moved on', () => {
+  const {view, writes} = canvasOn(film([clip('a'), clip('b'), clip('c', {memory: 'scene'})]));
+  byClass(view.root, 'h3cv-clip')[2].click();
+  assert.equal(view.panel.memoryTail.hidden, false);
+  view.panel.memoryTail.click();
+  assert.equal(saved(writes).boxes[2].memory, 'scene_tail');
+  assert.equal(view.panel.memoryTail.hidden, true);
 });
 
 test('Something is not right: the first remedy sets Same scene, the second makes another take', async () => {
@@ -217,7 +266,9 @@ test('a character is added, named and plugged in through the Cast functions Clas
   await tick();
   byText(view.panel.cardClips, 'Plug in')[0].click();
   await tick();
-  view.characterTool.click();
+  view.castTool.click();
+  assert.deepEqual(menuItems(view).map((node) => byClass(node, 'h3cv-menu-word')[0].textContent), ['Character', 'Place', 'Prop']);
+  menuItems(view)[0].click();
   await tick();
   assert.deepEqual(cast.calls, [['apply', 'Mara Voss', ''], ['assign', 'a', 'e1'], ['add', 'character']]);
   assert.equal(view.panel.title.textContent, 'Character 2');
@@ -245,4 +296,184 @@ test('the player plays the file of the take in use, and the joined stack of a cl
   core.setStatus(made);
   view.refresh();
   assert.equal(view.panel.video.src, '/view?filename=a-stack.mp4');
+});
+
+test('a saved take can be deleted: Canvas says how much goes, asks, then removes it and lists the takes again', async () => {
+  const asked = [];
+  let left = [{folder: 't1', created: '2026-01-01', seed: 77, usable: true, video: {filename: 'old.mp4'}}];
+  const takes = async (action, body) => {
+    asked.push([action, body.apply ?? null]);
+    if (action === 'delete') {
+      if (body.apply) left = [];
+      return {ok: true, count: 1, bytes: 3 * 1024 ** 2};
+    }
+    return {ok: true, box: {in_use: {created: '2026-01-02', seed: 9}, takes: left}};
+  };
+  const {view, core, writes} = canvasOn(three(), {services: {takes}});
+  core.setStatus(statusOf(core, [['done', 'a.mp4']]));
+  view.refresh();
+  await tick();
+  const before = writes.length;
+  byClass(view.panel.takesStrip, 'h3cv-take')[0].click();
+  byText(view.panel.decideBox, 'Delete take 1')[0].click();
+  await tick();
+  assert.match(view.panel.decideBox.textContent, /Delete take 1 \(3\.0 MB\)\? This can’t be undone\./);
+  assert.deepEqual(asked.filter(([action]) => action === 'delete'), [['delete', false]]);
+  byText(view.panel.decideBox, 'Delete')[0].click();
+  await tick();
+  await tick();
+  assert.deepEqual(asked.filter(([action]) => action === 'delete'), [['delete', false], ['delete', true]]);
+  assert.equal(view.panel.takesStrip.hidden, true);
+  assert.equal(view.panel.video.src, '/view?filename=a.mp4');
+  assert.equal(writes.length, before, 'deleting a saved take does not change the film');
+});
+
+test('Try again can make up to six takes at once', async () => {
+  const {view, core, filmHost} = canvasOn(three());
+  core.setStatus(statusOf(core, [['done', 'a.mp4']]));
+  view.refresh();
+  const count = view.panel.takeCount;
+  assert.deepEqual([...count.children].map((item) => item.textContent), ['1 take', '2 takes', '3 takes', '4 takes', '5 takes', '6 takes']);
+  count.value = '3';
+  count.fire('change');
+  assert.equal(view.panel.generate.textContent, 'Try again, 3 takes');
+  view.panel.generate.click();
+  await tick();
+  await tick();
+  assert.equal(filmHost.queued.length, 3);
+  byClass(view.root, 'h3cv-clip')[1].click();
+  assert.equal(count.value, '1');
+});
+
+const withVideos = (core, rows) => core.setStatus({ok: true, boxes: core.state.boxes.map((box) => {
+  const made = rows[box.id];
+  return made ? {id: box.id, status: 'done', video: {file: {filename: made.main}, frames: box.frames, fps: 24},
+    ...(made.stack ? {stack: {file: {filename: made.stack}}} : {}),
+    videos: (box.layers ?? []).map((layer) => (made[layer.id] ? {id: layer.id, status: 'done', video: {file: {filename: made[layer.id]}}} : {id: layer.id, status: 'pending'}))}
+    : {id: box.id, status: 'pending'};
+})});
+
+test('+ Video makes another video of the clip; picking it edits and generates that video', async () => {
+  const {view, core, filmHost, writes} = canvasOn(three());
+  byClass(view.root, 'h3cv-clip')[1].click();
+  const part = view.panel.videos;
+  assert.equal(part.list.hidden, true);
+  assert.equal(part.switchBox.hidden, true);
+  part.add.click();
+  const [layer] = saved(writes).boxes[1].layers;
+  assert.equal(layer.prompt, 'Clip b.');
+  assert.deepEqual(byClass(part.list, 'h3cv-video-pick').map((node) => [node.textContent, node.getAttribute('aria-pressed')]),
+    [['Main video', 'false'], ['Video 2b', 'true']]);
+  assert.equal(view.panel.title.textContent, 'Clip 2 · video 2b');
+  assert.equal(view.panel.generate.textContent, 'Generate video 2b');
+  assert.equal(view.panel.takesStrip.hidden, true);
+  assert.equal(view.panel.joinField.hidden, true);
+  view.panel.prompt.value = 'A close-up of her hands.';
+  view.panel.prompt.fire('input');
+  core.flushTyping();
+  assert.equal(saved(writes).boxes[1].layers[0].prompt, 'A close-up of her hands.');
+  assert.equal(saved(writes).boxes[1].prompt, 'Clip b.');
+  view.panel.generate.click();
+  await tick();
+  await tick();
+  assert.equal(filmHost.queued.at(-1)[4], layer.id);
+  withVideos(core, {b: {main: 'b.mp4', stack: 'b-stack.mp4', [layer.id]: 'b2.mp4'}});
+  view.refresh();
+  assert.equal(view.panel.video.src, '/view?filename=b2.mp4');
+  assert.equal(view.panel.generate.textContent, 'Try again');
+  byClass(part.list, 'h3cv-video-pick')[0].click();
+  assert.equal(view.panel.title.textContent, 'Clip 2');
+  assert.equal(view.panel.video.src, '/view?filename=b-stack.mp4');
+  assert.equal(view.panel.joinField.hidden, false);
+});
+
+test('the switch between the videos of a clip: when, how soft, and whose sound', () => {
+  const {view, core, writes} = canvasOn(three());
+  byClass(view.root, 'h3cv-clip')[1].click();
+  const part = view.panel.videos;
+  part.add.click();
+  const id = saved(writes).boxes[1].layers[0].id;
+  assert.equal(part.switchBox.hidden, false);
+  const [swap] = byClass(part.swaps, 'h3cv-input');
+  swap.value = '1.25';
+  swap.fire('change');
+  assert.equal(saved(writes).boxes[1].switch.cuts[0].at, 30);
+  assert.deepEqual([...part.fade.children].map((item) => item.value), ['0', '6', '12']);
+  part.fade.value = '12';
+  part.fade.fire('change');
+  assert.equal(saved(writes).boxes[1].switch.fade, 12);
+  assert.deepEqual([...part.sound.children].map((item) => item.textContent), ['The video on screen', 'Main video', 'Video 2b']);
+  part.sound.value = id;
+  part.sound.fire('change');
+  assert.equal(saved(writes).boxes[1].switch.sound, id);
+  byText(part.list, 'Remove')[0].click();
+  assert.equal(saved(writes).boxes[1].layers, undefined);
+  assert.equal(part.switchBox.hidden, true);
+  assert.equal(core.pickedLayer(), null);
+});
+
+test('a clip that already holds four videos says why it takes no more', () => {
+  const {view, core} = canvasOn(three());
+  byClass(view.root, 'h3cv-clip')[1].click();
+  for (let made = 0; made < 3; made += 1) view.panel.videos.add.click();
+  assert.equal(core.state.boxes[1].layers.length, 3);
+  assert.equal(view.panel.videos.add.disabled, true);
+  assert.match(view.panel.videos.note.textContent, /at most 4 videos/);
+});
+
+test('a character card says how they sound and holds a recording of their voice, through the Cast functions Classic calls', async () => {
+  const cast = {calls: [], busy: false, note: ''};
+  const mara = {id: 'e1', kind: 'character', name: 'Mara', pictures: [], description: '', looks: [], voice: 'low and dry'};
+  const yard = {id: 'e2', kind: 'place', name: 'Yard', pictures: [], description: '', looks: []};
+  const {view, core} = canvasOn(three({bible: {entities: [mara, yard], next: 3}}), {host: {editor: {cast}}});
+  cast.applyEntity = async (entity) => { cast.calls.push(['apply', entity.voice]); return true; };
+  cast.uploadClip = async (entity, file) => {
+    cast.calls.push(['upload', entity.id, file.name]);
+    core.state.bible.entities[0].voice_clip = 'audio1';
+    core.state.voice_clips = [{slot: 'audio1', file: {filename: 'mara.wav', type: 'input', subfolder: ''}}];
+    return true;
+  };
+  cast.removeClip = async (entity) => { cast.calls.push(['remove', entity.voice_clip]); return true; };
+  const [first, second] = byClass(view.root, 'h3cv-card');
+  first.click();
+  const voice = view.panel.voice;
+  assert.equal(voice.root.hidden, false);
+  assert.equal(voice.words.value, 'low and dry');
+  assert.equal(voice.file.textContent, 'No recording yet');
+  assert.equal(voice.play.hidden, true);
+  assert.equal(voice.remove.hidden, true);
+  voice.words.value = '  bright, quick  ';
+  voice.words.fire('change');
+  await tick();
+  voice.words.value = '';
+  voice.words.fire('change');
+  await tick();
+  voice.input.files = [{name: 'mara.wav'}];
+  voice.input.fire('change');
+  await tick();
+  view.refresh();
+  assert.equal(view.panel.voice.file.textContent, 'mara.wav');
+  assert.equal(view.panel.voice.play.hidden, false);
+  assert.equal(view.panel.voice.upload.textContent, 'Replace…');
+  view.panel.voice.play.click();
+  assert.equal(view.panel.voice.audio.src, '/view?filename=mara.wav');
+  assert.equal(view.panel.voice.play.textContent, 'Stop');
+  view.panel.voice.remove.click();
+  await tick();
+  assert.deepEqual(cast.calls, [['apply', 'bright, quick'], ['apply', undefined], ['upload', 'e1', 'mara.wav'], ['remove', 'audio1']]);
+  second.click();
+  assert.equal(view.panel.voice.root.hidden, true, 'a place has no voice');
+});
+
+test('a start or end picture is generated in Classic: the link opens that clip on its picture generator', () => {
+  const opened = [];
+  const {view, host, writes} = canvasOn(three(), {host: {editor: {cast: null, openStillTarget: (box, target) => opened.push([box, target])}}});
+  byClass(view.root, 'h3cv-clip')[2].click();
+  assert.equal(view.panel.firstMake.hidden, false, 'clip 3 starts new, so it can start on a picture');
+  view.panel.lastMake.click();
+  assert.deepEqual(host.calls, [['switch', 'classic', 'box']]);
+  assert.deepEqual(opened, [['c', {kind: 'last'}]]);
+  byClass(view.root, 'h3cv-clip')[1].click();
+  assert.equal(view.panel.firstMake.hidden, true, 'clip 2 carries on from clip 1');
+  assert.deepEqual(writes, []);
 });

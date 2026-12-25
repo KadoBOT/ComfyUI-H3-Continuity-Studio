@@ -29,7 +29,9 @@ for (const {name, text} of FILMS) {
   });
 }
 
-const three = () => film([clip('a'), clip('b', {memory: 'scene'}), clip('c', {cut: true})]);
+const three = () => film([clip('a'), clip('b', {memory: 'scene'}), clip('c', {cut: true})], {bible: {version: 1, entities: [], next: 1}});
+const made = (core) => core.setStatus({ok: true, boxes: core.state.boxes.map((box) => ({id: box.id, status: 'done',
+  video: {file: {filename: `${box.id}.mp4`}, frames: box.frames, fps: 24}}))});
 const pictures = {connected: () => ({images: [{name: 'image1', title: 'Hero', preview: '/hero.png', studio: true}],
   audios: [], videos: [], video_audios: []})};
 const card = (view, at) => byClass(view.root, 'h3cv-clip')[at];
@@ -48,7 +50,17 @@ const ROWS = [
     (core) => core.moveTo(0, 1)],
   ['a clip duplicated', (view) => { card(view, 1).click(); view.panel.duplicate.click(); }, (core) => core.duplicateClip(1)],
   ['a clip deleted', (view) => { card(view, 1).click(); view.panel.remove.click(); }, (core) => core.deleteClip(1)],
-  ['remembering turned off', (view) => { card(view, 1).click(); view.panel.memoryOff.click(); }, (core) => core.setMemoryOf(1, 'off')],
+  ['remembering turned off', (view) => { card(view, 1).click(); set(view.panel.memoryMode, 'off'); }, (core) => core.setMemoryOf(1, 'off')],
+  ['remembering the end of the clip before', (view) => { card(view, 1).click(); set(view.panel.memoryMode, 'scene_tail'); },
+    (core) => core.setMemoryOf(1, 'scene_tail')],
+  ['a remembered moment', (view) => { card(view, 1).click(); set(view.panel.memoryMode, 'selected'); view.panel.momentText.value = 'red door';
+    view.panel.momentText.fire('input'); view.panel.momentAdd.click(); },
+    (core) => { core.setMemoryOf(1, 'selected'); core.addMoment(1, {box: 'a', frame: 0, label: 'red door'}); }],
+  ['a Transition from the join label', (view) => { byClass(view.root, 'h3cv-join')[0].click(); menuItems(view)[3].click(); },
+    (core) => core.setJoinOf(1, 'transition')],
+  ['a bridge from the join it crosses', (view) => { byClass(view.root, 'h3cv-join')[1].click(); menuItems(view)[4].click(); },
+    (core) => core.addBridge(2)],
+  ['another video of a clip', (view) => { card(view, 1).click(); view.panel.videos.add.click(); }, (core) => core.addVideoOf(1)],
   ['a picture plugged in', async (view) => { card(view, 2).click(); view.panel.plugButton.click(); menuItems(view)[0].click(); await tick(); },
     (core) => core.plug(2, 'image1')],
   ['a first frame', (view) => set(view.panel.first, 'image1'), (core) => core.setGuide(0, 'first', 'image1')],
@@ -60,13 +72,16 @@ for (const [what, inCanvas, inCore] of ROWS) {
   test(`${what}: the Canvas control saves what the core's operation saves`, async () => {
     const shown = canvasOn(three(), {services: pictures});
     shown.core.ask = () => true;
+    made(shown.core);
+    shown.view.refresh();
     await inCanvas(shown.view);
     const plain = coreOn(three(), pictures);
     plain.core.ask = () => true;
+    made(plain.core);
     await inCore(plain.core);
     assert.ok(plain.host.writes.length > 0, 'the operation writes');
-    const ids = (text) => text.replace(/"id":"[^"]+"/g, '"id":"*"').replace(/"seed":\d+/g, '"seed":0');
-    const same = what === 'a clip duplicated' || what === 'a clip added at the end cap' ? ids : (text) => text;
+    const ids = (text) => text.replace(/"(id|to)":"[^"]+"/g, '"$1":"*"').replace(/"seed":\d+/g, '"seed":0');
+    const same = ['a clip duplicated', 'a clip added at the end cap', 'a bridge from the join it crosses', 'another video of a clip'].includes(what) ? ids : (text) => text;
     assert.equal(same(shown.filmHost.text), same(plain.host.text));
     assert.equal(shown.writes.length, plain.host.writes.length, 'in as many writes');
   });

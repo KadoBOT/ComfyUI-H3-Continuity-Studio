@@ -1,7 +1,7 @@
 // Voice clips: sound files uploaded into the Timeline for a character's voice, in slots numbered after the node's
 // three wired audio inputs. The Cast page gives each to a character, the Studio lists them among the audio
 // references, and the node sends a clip whole to H3 in each box where its character speaks.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 
 export const LONG_CLIP_SECONDS = 30;
 const FIRST_SLOT = 4;
@@ -32,6 +32,13 @@ export function freeAudioSlot(state) {
 
 export function freeVoiceSlot(state) {
   return freeAudioSlot(state);
+}
+
+// `entity` with its voice set to the trimmed `text`, or without `voice` when `text` is empty.
+export function withVoice(entity, text) {
+  const {voice, ...rest} = structuredClone(entity);
+  const value = text.trim();
+  return value ? {...rest, voice: value} : rest;
 }
 
 export function voiceClipOf(state, entity) {

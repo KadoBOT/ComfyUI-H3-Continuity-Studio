@@ -1,9 +1,9 @@
 // What Canvas's one Next button says, what Export video says, and what the film bar plays. Nothing here touches
 // the page.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import * as model from './h3c_timeline_model.mjs?v=1d09bac72502';
 import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import { clipState } from './h3c_canvas_board.mjs?v=8fd4a6ea0985';
-import { exportedVideo, videoExport } from './h3c_partial_video.mjs?v=19e2dd158f01';
+import { clipState } from './h3c_canvas_board.mjs?v=aa3e38380e00';
+import { exportedVideo, videoExport } from './h3c_partial_video.mjs?v=7a61ac46352f';
 
 // The next useful step, first match wins: write the first clip, describe a clip with no prompt, generate a clip
 // with no take, update a clip that is out of date, else add what happens next. busy: {number} while a clip
@@ -26,6 +26,16 @@ export function nextStep({state, statusOf = () => null, busy = null, readOnly = 
   };
   return step('describe', 'empty', 'Describe') ?? step('generate', 'ready', 'Generate') ?? step('update', 'outdated', 'Update')
     ?? {kind: 'add', index: boxes.length - 1, label: 'Add what happens next', disabled: false};
+}
+
+// Generate all: every run the film still needs, as the core counts them (`remaining`). Offered when there are two
+// or more, every clip is written, and nothing is generating.
+export function allStep({state, remaining = 0, busy = null, readOnly = false} = {}) {
+  const boxes = state?.boxes ?? [];
+  const written = boxes.every((box) => box.imported === true || String(box.prompt ?? '').trim());
+  const show = !readOnly && !busy && remaining >= 2 && written && !(state && tracks.enabled(state));
+  return {show, count: remaining, label: `Generate all ${remaining}`,
+    title: 'Generates every clip and bridge that has no take yet, in film order. Clips that are out of date keep their take.'};
 }
 
 // What Export video does now. 'download' carries the file; 'build' asks the host for the master; 'building' waits.

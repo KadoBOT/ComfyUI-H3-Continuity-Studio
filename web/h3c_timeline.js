@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=da25228e3f0a';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=4cd059248724';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=cf1de6ed3441';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
@@ -12,20 +12,20 @@ import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent } from './h3c_render_watch.mjs?v=273020090d55';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead } from './h3c_queue_feed.mjs?v=9392f926e4e3';
-import { studio, studioIfBuilt } from './h3c_studio.mjs?v=457b6ac253b9';
+import { studio, studioIfBuilt } from './h3c_studio.mjs?v=35211c2f7ae4';
 import { interfaceFor, rememberInterface, rememberedInterface, shownShell } from './h3c_shells.mjs?v=3ab651786ab5';
-import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=7515951283bd';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=b037071c71bd';
-import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=c49abd244fd6';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, isStarterBlankTimeline, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=993d753c0d6c';
-import { pictureRefs } from './h3c_pictures.mjs?v=c33912e599b2';
-import { voiceRefs } from './h3c_voices.mjs?v=47840cdc8720';
+import { canvas, canvasIfBuilt } from './h3c_canvas.mjs?v=c462da54964b';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=113febc0840c';
+import { TimelineEditor, buildRunRequest } from './h3c_timeline_editor.mjs?v=04edf17322cf';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, isStarterBlankTimeline, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=1d09bac72502';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=0256f6d0961d';
+import { pictureRefs } from './h3c_pictures.mjs?v=9cfbe8215b72';
+import { voiceRefs } from './h3c_voices.mjs?v=0f283fd2008f';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=289cdcbc486f';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=d9ee835980bc';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=a46898aee483';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=9863224b12ff';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7f99cfb06e5e';
-import { TakesClient } from './h3c_takes.mjs?v=ef0225486f39';
+import { TakesClient } from './h3c_takes.mjs?v=a42298305db3';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=5fb5b1c1368e';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -2127,6 +2127,31 @@ export class TimelineHost {
     heightWidget.value = h;
     this.node.setDirtyCanvas?.(true, true);
     this.settingChanged('width');
+    return true;
+  }
+
+  // A film setting kept on the node, for a view that shows it: {value, values (a list's choices), locked (wired from
+  // another node)}, or null when the node has none.
+  setting(name) {
+    const widget = SETTINGS.includes(name) ? findWidget(this.node, name) : null;
+    if (!widget) return null;
+    return {value: widget.value, values: Array.isArray(widget.options?.values) ? [...widget.options.values] : null,
+      locked: isLinked(this.node, name)};
+  }
+
+  // Sets how much a continuing clip carries over ('context_frames') or whether its sound comes too ('carry_audio'),
+  // as changing the widget on the node does. Whether it changed.
+  setSetting(name, value) {
+    if (!['context_frames', 'carry_audio'].includes(name)) return false;
+    const widget = findWidget(this.node, name);
+    if (!widget || isLinked(this.node, name)) return false;
+    const values = widget.options?.values;
+    const next = name === 'carry_audio' ? !!value
+      : Array.isArray(values) ? values.find((item) => String(item) === String(value)) : value;
+    if (next === undefined || widget.value === next) return false;
+    widget.value = next;
+    this.node.setDirtyCanvas?.(true, true);
+    this.settingChanged(name);
     return true;
   }
 
