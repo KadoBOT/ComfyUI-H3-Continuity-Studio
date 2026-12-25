@@ -185,10 +185,10 @@ def run_tests() -> None:
             assert page.locator("#h3w-tab-nodes").get_attribute("aria-selected") == "true"
             assert "H3C_Timeline" in page.locator('[data-node-detail="true"]').inner_text()
 
-            # 3. Tab 2 — All 25 Custom Nodes Explorer
+            # 3. Tab 2 — All 26 Custom Nodes Explorer
             node_rows = page.locator('[data-node-list="true"] button.h3w-item-row')
-            assert node_rows.count() == 25, f"Expected 25 node rows, got {node_rows.count()}"
-            for idx in range(25):
+            assert node_rows.count() == 26, f"Expected 26 node rows, got {node_rows.count()}"
+            for idx in range(26):
                 row = node_rows.nth(idx)
                 node_id = row.get_attribute("data-node-id")
                 row.click()
@@ -200,13 +200,13 @@ def run_tests() -> None:
 
             # Stage filter + search
             page.locator('button.h3w-chip[data-stage="continuity"]').click()
-            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 6
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 7
             page.locator('button.h3w-chip[data-stage="all"]').click()
             search_nodes = page.locator('input[aria-label="Search custom nodes"]')
             search_nodes.fill("ContinuityProtection")
             assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 1
             search_nodes.fill("")
-            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 25
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 26
             assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in nodes tab"
             _assert_no_overflow(page, "nodes tab desktop")
 
@@ -301,7 +301,7 @@ def run_tests() -> None:
         assert not page_errors, f"Page errors observed: {page_errors}"
         assert not http_errors, f"HTTP >=400 responses observed: {http_errors}"
         print(
-            f"PASS: feature_wizard.py verified 25 nodes, 65 MCP tools, all 6 goals, "
+            f"PASS: feature_wizard.py verified 26 nodes, 65 MCP tools, all 6 goals, "
             f"hash deep links, desktop+mobile zero overflow, and {len(collected_links)} guide links."
         )
     finally:

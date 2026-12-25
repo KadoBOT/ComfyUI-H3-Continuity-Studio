@@ -53,9 +53,9 @@ class ReferenceWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.links), 50)
         self.assertGreaterEqual(len(self.groups), 6)
 
-    def test_all_25_h3c_nodes_present(self):
+    def test_all_26_h3c_nodes_present(self):
         expected = _discover_extension_h3c_nodes()
-        self.assertEqual(len(expected), 25)
+        self.assertEqual(len(expected), 26)
         try:
             from h3_continuity.extension import H3ContinuityExtension
             runtime_set = {cls.__name__ for cls in asyncio.run(H3ContinuityExtension().get_node_list())}
@@ -235,8 +235,9 @@ class ReferenceWorkflowTests(unittest.TestCase):
         # Legacy/opt-in/alt nodes are cleanly bypassed (mode: 4)
         bypassed_types = [
             "H3C_Sequence", "H3C_Continue", "H3C_Story", "H3C_StoryTurn", "H3C_ReleaseLocalAI",
-            "H3C_PH3ImageStill", "H3C_ContextWindows", "H3C_JoinChain", "H3C_ExportContinuousLatent",
-            "H3C_StillConditioning", "H3C_SceneMap", "H3FaceAtlasRescale", "H3FaceAtlasStitchChunked",
+            "H3C_PH3ImageStill", "H3C_ContextWindows", "H3C_SceneMemoryLoRA", "H3C_JoinChain",
+            "H3C_ExportContinuousLatent", "H3C_StillConditioning", "H3C_SceneMap",
+            "H3FaceAtlasRescale", "H3FaceAtlasStitchChunked",
         ]
         for btype in bypassed_types:
             for n in self._nodes_of_type(btype):

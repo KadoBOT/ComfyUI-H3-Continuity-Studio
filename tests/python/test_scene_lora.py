@@ -1,0 +1,821 @@
+"""CPU unit tests for Test-Time Low-Rank Scene Memory LoRA Bank (`H3C_SceneMemoryLoRA`)."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+import comfy.latent_formats
+import comfy.ldm.minimax.model as mm_model
+import comfy.lora
+import comfy.model_base
+import comfy.model_patcher
+import comfy.patcher_extension as pe
+
+from h3_continuity import disk_cache, extension, nodes, scene_lora, store, timeline
+
+
+class FrozenInt8Linear(nn.Module):
+    """Simulated quantized INT8 linear projection whose `.weight` is non-floating `torch.int8`."""
+
+    def __init__(self, in_features: int, out_features: int, *, seed: int = 0):
+        super().__init__()
+        self.in_features = int(in_features)
+        self.out_features = int(out_features)
+        gen = torch.Generator("cpu").manual_seed(seed)
+        fp_w = torch.randn((out_features, in_features), generator=gen, dtype=torch.float32) * (1.0 / (in_features ** 0.5))
+        scale = fp_w.abs().amax().clamp_min(1e-6) / 127.0
+        q_w = torch.clamp(torch.round(fp_w / scale), -127, 127).to(torch.int8)
+        self.register_buffer("weight", q_w)
+        self.register_buffer("weight_scale", scale.to(torch.float32))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.weight.to(dtype=torch.float32) * self.weight_scale
+        return F.linear(x.float(), w).to(dtype=x.dtype)
+
+
+class MockH3Attention(nn.Module):
+    def __init__(self, hidden: int, *, quantized: bool = False, seed: int = 0):
+        super().__init__()
+        self.hidden = hidden
+        if quantized:
+            self.qkv_proj = FrozenInt8Linear(hidden, hidden * 3, seed=seed + 1)
+            self.out_proj = FrozenInt8Linear(hidden, hidden, seed=seed + 2)
+        else:
+            gen = torch.Generator("cpu").manual_seed(seed)
+            self.qkv_proj = nn.Linear(hidden, hidden * 3, bias=False)
+            self.out_proj = nn.Linear(hidden, hidden, bias=False)
+            with torch.no_grad():
+                self.qkv_proj.weight.copy_(
+                    torch.randn(self.qkv_proj.weight.shape, generator=gen) / (hidden ** 0.5)
+                )
+                self.out_proj.weight.copy_(
+                    torch.randn(self.out_proj.weight.shape, generator=gen) / (hidden ** 0.5)
+                )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        q, k, v = self.qkv_proj(x).chunk(3, dim=-1)
+        attn = F.scaled_dot_product_attention(q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0)).squeeze(0)
+        return self.out_proj(attn)
+
+
+class MockH3MLP(nn.Module):
+    def __init__(self, hidden: int, ffn: int, *, quantized: bool = False, seed: int = 0):
+        super().__init__()
+        if quantized:
+            self.fc1 = FrozenInt8Linear(hidden, ffn, seed=seed + 3)
+            self.fc2 = FrozenInt8Linear(ffn, hidden, seed=seed + 4)
+        else:
+            gen = torch.Generator("cpu").manual_seed(seed + 10)
+            self.fc1 = nn.Linear(hidden, ffn, bias=False)
+            self.fc2 = nn.Linear(ffn, hidden, bias=False)
+            with torch.no_grad():
+                self.fc1.weight.copy_(torch.randn(self.fc1.weight.shape, generator=gen) / (hidden ** 0.5))
+                self.fc2.weight.copy_(torch.randn(self.fc2.weight.shape, generator=gen) / (ffn ** 0.5))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fc2(F.silu(self.fc1(x)))
+
+
+class MockH3Block(nn.Module):
+    def __init__(self, hidden: int, ffn: int, *, quantized: bool = False, seed: int = 0):
+        super().__init__()
+        self.norm1 = nn.RMSNorm(hidden)
+        self.norm2 = nn.RMSNorm(hidden)
+        self.attn = MockH3Attention(hidden, quantized=quantized, seed=seed)
+        self.mlp = MockH3MLP(hidden, ffn, quantized=quantized, seed=seed)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + 0.25 * self.attn(self.norm1(x))
+        x = x + 0.25 * self.mlp(self.norm2(x))
+        return x
+
+
+class MockMiniMaxH3DiT(nn.Module):
+    """Lightweight 50-block MiniMax H3 DiT mock supporting `WrappersMP.DIFFUSION_MODEL` and AV stream packing."""
+
+    def __init__(self, hidden_size: int = 32, num_layers: int = 50, *, quantized: bool = False, seed: int = 7):
+        super().__init__()
+        torch.manual_seed(seed)
+        self.dtype = torch.float32
+        self.hidden_size = hidden_size
+        self.latents_dim = 24
+        self.audio_latents_dim = 32
+        self.patch_size = (1, 2, 2)
+        patch_dim = self.latents_dim * 4
+        self.video_patch_proj = nn.Linear(patch_dim + 1, hidden_size)
+        self.blocks = nn.ModuleList(
+            [MockH3Block(hidden_size, hidden_size * 2, quantized=quantized, seed=seed + i * 13) for i in range(num_layers)]
+        )
+        self.video_out = nn.Linear(hidden_size, patch_dim)
+
+    def forward(self, x, timestep, context=None, transformer_options=None, **kwargs):
+        topts = transformer_options if transformer_options is not None else {}
+        wrappers = pe.get_all_wrappers(pe.WrappersMP.DIFFUSION_MODEL, topts)
+        return pe.WrapperExecutor.new_class_executor(self._forward, self, wrappers).execute(
+            x, timestep, context=context, transformer_options=topts, **kwargs
+        )
+
+    def _forward(self, x, timestep, context=None, transformer_options=None, **kwargs):
+        is_av = isinstance(x, (list, tuple))
+        video_x = x[0] if is_av else x
+        audio_x = x[1] if is_av else None
+        b, c, t, h, w = video_x.shape
+        rows = mm_model.patchify_video(video_x.float(), self.patch_size)
+        sigma_col = (timestep.flatten()[0].float() / 1000.0).expand(rows.shape[0], 1)
+        tok = self.video_patch_proj(torch.cat([rows, sigma_col], dim=-1))
+        if context is not None and context.numel() > 0:
+            ctx_tok = context[0].float()
+            if ctx_tok.shape[-1] == self.hidden_size:
+                tok = torch.cat([ctx_tok, tok], dim=0)
+                ctx_len = ctx_tok.shape[0]
+            else:
+                ctx_len = 0
+        else:
+            ctx_len = 0
+        for blk in self.blocks:
+            tok = blk(tok)
+        vid_tok = tok[ctx_len:]
+        v_rows = self.video_out(vid_tok)
+        v_pred = mm_model.unpatchify_video(v_rows, t, h // 2, w // 2, c, self.patch_size).to(video_x.dtype)
+        if is_av:
+            a_pred = torch.zeros_like(audio_x)
+            return [v_pred, a_pred]
+        return v_pred
+
+
+def make_mock_patcher(*, num_layers: int = 50, quantized: bool = False, seed: int = 7):
+    import types
+    core = comfy.model_base.MiniMaxH3.__new__(comfy.model_base.MiniMaxH3)
+    nn.Module.__init__(core)
+    core.model_config = types.SimpleNamespace(unet_config={})
+    core.diffusion_model = MockMiniMaxH3DiT(hidden_size=32, num_layers=num_layers, quantized=quantized, seed=seed)
+    core.latent_format = comfy.latent_formats.MiniMaxH3Video()
+    core.latent_shapes = None
+    return comfy.model_patcher.ModelPatcher(core, torch.device("cpu"), torch.device("cpu"))
+
+
+def evaluate_patcher_video(patcher, video_xt: torch.Tensor, sigma: float = 0.5) -> torch.Tensor:
+    """Evaluate `patcher` using its isolated `model_options` (`transformer_options` + `model_function_wrapper`)."""
+    dm = patcher.model.diffusion_model
+    topts = copy.copy(patcher.model_options.get("transformer_options") or {})
+    wrapper = patcher.model_options.get("model_function_wrapper")
+    audio_xt = torch.zeros((1, 32, 2, 8), dtype=video_xt.dtype, device=video_xt.device)
+    ctx = torch.zeros((1, 1, dm.hidden_size), dtype=video_xt.dtype, device=video_xt.device)
+    ts = torch.tensor([sigma * 1000.0], dtype=torch.float32, device=video_xt.device)
+
+    def _raw_apply(inp, t_val, **c_kw):
+        return dm(inp, t_val, context=c_kw.get("c_crossattn"), transformer_options=c_kw.get("transformer_options"))[0]
+
+    if wrapper is not None:
+        return wrapper(_raw_apply, {"input": [video_xt, audio_xt], "timestep": ts, "c": {"c_crossattn": ctx, "transformer_options": topts}})
+    return _raw_apply([video_xt, audio_xt], ts, c_crossattn=ctx, transformer_options=topts)
+
+
+def write_saved_segment(
+    folder: str,
+    *,
+    index: int,
+    box_id: str,
+    video: torch.Tensor,
+    frames: int = 22,
+    context_frames: int = 0,
+    seed: int = 101,
+) -> dict:
+    """Persist a native H3 segment `.safetensors` and register it in `manifest.json`."""
+    os.makedirs(folder, exist_ok=True)
+    manifest = store.load_manifest(folder)
+    stem = store.stem(index)
+    audio = torch.zeros((1, 32, 2, 37), dtype=torch.float32)
+    entry = {
+        "index": index,
+        "stem": stem,
+        "frames": frames,
+        "context_frames": context_frames,
+        "carried_audio": False,
+        "latent_width": int(video.shape[4] * 16),
+        "latent_height": int(video.shape[3] * 16),
+        "video": None,
+        "audio_sample_rate": None,
+        "description": f"clip {box_id}",
+        "created": f"2026-12-25T12:00:{index:02d}",
+        "timeline": {"box": box_id, "seed": seed},
+    }
+    store.save_segment(folder, entry, video, audio, None)
+    manifest["segments"] = [e for e in manifest["segments"] if e.get("index") != index]
+    manifest["segments"].append(entry)
+    manifest["segments"].sort(key=lambda e: e["index"])
+    store.write_manifest(folder, manifest)
+    return entry
+
+
+class SceneMemoryLoRATests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="h3c-scene-lora-")
+        with scene_lora._MEM_CACHE_LOCK:
+            scene_lora._MEM_CACHE.clear()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_node_registered_in_extension_with_valid_schema(self):
+        node_list = asyncio.run(extension.H3ContinuityExtension().get_node_list())
+        self.assertIn(scene_lora.H3C_SceneMemoryLoRA, node_list)
+        schema = scene_lora.H3C_SceneMemoryLoRA.define_schema()
+        self.assertEqual(schema.node_id, "H3C_SceneMemoryLoRA")
+        self.assertEqual(schema.category, "H3 Continuity")
+        input_names = [inp.id for inp in schema.inputs]
+        for expected in ("model", "segment", "enabled", "strength", "rank", "steps", "lr", "blocks", "targets", "spatial_crop", "lora_path"):
+            self.assertIn(expected, input_names)
+
+    def test_online_flow_matching_loss_strictly_decreases_while_base_weights_stay_bit_identical(self):
+        for quantized in (False, True):
+            with self.subTest(quantized=quantized):
+                patcher = make_mock_patcher(num_layers=50, quantized=quantized, seed=19)
+                dm = patcher.model.diffusion_model
+                # Mix requires_grad flags prior to adaptation to prove exact restoration
+                if not quantized:
+                    dm.blocks[0].attn.qkv_proj.weight.requires_grad_(True)
+                    dm.blocks[25].attn.qkv_proj.weight.requires_grad_(False)
+                orig_flags = {name: p.requires_grad for name, p in dm.named_parameters()}
+                orig_state = {k: v.detach().clone() for k, v in dm.state_dict().items()}
+
+                gen = torch.Generator("cpu").manual_seed(123)
+                x_root = torch.randn((1, 24, 7, 8, 8), generator=gen, dtype=torch.float32) * 0.8 + 0.35
+
+                adapter = scene_lora.adapt_scene_lora(
+                    dm,
+                    x_root,
+                    rank=4,
+                    steps=6,
+                    lr=8e-3,
+                    weight_decay=1e-4,
+                    blocks="24-44",
+                    targets="attn",
+                    spatial_crop=6,
+                    max_tokens=5,
+                    seed=77,
+                )
+
+                self.assertEqual(adapter.rank, 4)
+                # 21 blocks (24..44 inclusive) * 2 linear targets (qkv_proj, out_proj) = 42 LoRA pairs
+                self.assertEqual(len(adapter.layers), 42)
+                step_losses = adapter.metadata["step_losses"]
+                initial_loss = adapter.metadata["initial_loss"]
+                final_loss = adapter.metadata["final_loss"]
+                self.assertEqual(len(step_losses), 6)
+                trajectory = [initial_loss, *step_losses]
+                for earlier, later in zip(trajectory, trajectory[1:]):
+                    self.assertLess(later, earlier, f"Expected strictly decreasing loss trajectory, got {trajectory}")
+                self.assertLess(final_loss, initial_loss)
+
+                # Every single base weight & buffer must remain bit-identical!
+                after_state = dm.state_dict()
+                for key, orig_tensor in orig_state.items():
+                    self.assertTrue(torch.equal(orig_tensor, after_state[key]), f"Base tensor {key} was mutated!")
+                for name, p in dm.named_parameters():
+                    self.assertEqual(p.requires_grad, orig_flags[name], f"requires_grad flag changed on {name}")
+
+    def test_real_comfy_minimax_h3_model_and_pdd_heads_online_adaptation(self):
+        """Verify end-to-end autograd & loss decrease on ComfyUI's actual `MiniMaxH3Model` (including PDD heads)."""
+        for pdd_steps in (1, 4):
+            with self.subTest(pdd_steps=pdd_steps):
+                import comfy.ops
+                torch.manual_seed(33)
+                real_dm = mm_model.MiniMaxH3Model(
+                    hidden_size=48,
+                    num_layers=6,
+                    token_refiner_num_layers=1,
+                    num_attention_heads=3,
+                    attention_head_dim=16,
+                    ffn_hidden_size=96,
+                    latents_dim=24,
+                    audio_latents_dim=32,
+                    patch_size=(1, 2, 2),
+                    text_dim=32,
+                    timestep_input_dim=32,
+                    time_embed_hidden_size=48,
+                    time_embed_dim=24,
+                    rope_inv_freq_len=2,
+                    pdd_steps=pdd_steps,
+                    dtype=torch.float32,
+                    device="cpu",
+                    operations=comfy.ops.manual_cast,
+                )
+                with torch.no_grad():
+                    gen_init = torch.Generator("cpu").manual_seed(33 + pdd_steps)
+                    for name, p in real_dm.named_parameters():
+                        if "norm" in name:
+                            p.fill_(1.0)
+                        elif p.ndim >= 2:
+                            p.copy_(torch.randn(p.shape, generator=gen_init) * (1.0 / (p.shape[-1] ** 0.5)))
+                        else:
+                            p.zero_()
+                real_dm.rope.inv_freq.copy_(torch.linspace(0.01, 1.0, 2))
+                snap = {k: v.detach().clone() for k, v in real_dm.state_dict().items()}
+
+                x_root = torch.randn((1, 24, 2, 4, 4), dtype=torch.float32) * 0.7 - 0.2
+                adapter = scene_lora.adapt_scene_lora(
+                    real_dm,
+                    x_root,
+                    rank=4,
+                    steps=5,
+                    lr=1e-2,
+                    blocks="2-4",
+                    targets="attn_mlp",
+                    spatial_crop=4,
+                    seed=11,
+                )
+                traj = [adapter.metadata["initial_loss"], *adapter.metadata["step_losses"]]
+                for a_val, b_val in zip(traj, traj[1:]):
+                    self.assertLess(b_val, a_val, f"Real MiniMaxH3Model (pdd={pdd_steps}) loss did not strictly decrease: {traj}")
+                for k, v in snap.items():
+                    self.assertTrue(torch.equal(v, real_dm.state_dict()[k]), f"Real MiniMaxH3Model weight {k} mutated!")
+
+    def test_comfyui_safetensors_persistence_export_and_stamp_invalidation(self):
+        patcher = make_mock_patcher(num_layers=50, seed=5)
+        seq_dir = os.path.join(self.tmpdir, "seq_cache")
+        gen = torch.Generator("cpu").manual_seed(500)
+        x_root_v1 = torch.randn((1, 24, 5, 4, 4), generator=gen)
+        entry_1 = write_saved_segment(seq_dir, index=1, box_id="b1", video=x_root_v1)
+
+        tl = timeline.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 22, "prompt": "Scene A opening", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": ""},
+                        {"id": "b2", "frames": 22, "prompt": "Scene A shot 2", "seed": 2, "cut": False, "new_scene": False, "first": "", "last": ""},
+                    ],
+                }
+            )
+        )
+        by_index = {1: entry_1}
+        src_info = scene_lora.source_info(tl, 1, by_index, is_done=lambda i, e: True, folder=seq_dir)
+        self.assertEqual(src_info["status"], "ready")
+        seg_2 = nodes.SegmentPlan(
+            sequence=nodes.SequenceRef("seq_cache", seq_dir, 2, entry_1, None, None),
+            context_frames=5,
+            carried_ticks=0,
+            frames=22,
+            latent_size=(4, 4),
+            carried_video=x_root_v1[:, :, :2],
+            carried_audio=None,
+            scene_lora_source=src_info,
+        )
+
+        # First call: cache miss -> runs online TTT and writes `.safetensors`
+        out1 = scene_lora.H3C_SceneMemoryLoRA.execute(
+            patcher, seg_2, enabled=True, strength=0.85, rank=4, steps=4, lr=8e-3, blocks="24-28"
+        )
+        patched_m1, lora_path_1, info_1 = out1.args
+        self.assertTrue(os.path.isfile(lora_path_1))
+        self.assertIn(os.path.join("scene_anchors", "scene_b1_"), lora_path_1)
+        self.assertTrue(lora_path_1.endswith("_r4.safetensors"))
+        self.assertIn("adapted scene_b1", info_1)
+
+        # Verify exported `.safetensors` loads cleanly via ComfyUI's native `comfy.lora.load_lora`!
+        loaded_adapter = scene_lora.load_scene_lora(lora_path_1)
+        comfy_sd = loaded_adapter.to_comfy_state_dict()
+        key_map = comfy.lora.model_lora_keys_unet(patcher.model, {})
+        comfy_patches = comfy.lora.load_lora(comfy_sd, key_map, log_missing=True)
+        # 5 blocks (24..28) * 2 targets = 10 target weights loaded natively by ComfyUI
+        self.assertEqual(len(comfy_patches), 10)
+
+        # Second call on unchanged root: instant cache hit (0 adaptation calls)!
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=AssertionError("Should have hit disk cache!")):
+            out2 = scene_lora.H3C_SceneMemoryLoRA.execute(
+                patcher, seg_2, enabled=True, strength=0.85, rank=4, steps=4, lr=8e-3, blocks="24-28"
+            )
+        _, lora_path_2, info_2 = out2.args
+        self.assertEqual(lora_path_1, lora_path_2)
+        self.assertIn("loaded cached scene_b1", info_2)
+
+        # Standalone reuse across projects via `lora_path` without a Timeline segment:
+        out_ext = scene_lora.H3C_SceneMemoryLoRA.execute(
+            patcher, None, enabled=True, strength=0.85, lora_path=lora_path_1
+        )
+        m_ext, ext_file, ext_info = out_ext.args
+        self.assertEqual(ext_file, lora_path_1)
+        self.assertIn("loaded external LoRA", ext_info)
+        probe_x = torch.randn((1, 24, 2, 4, 4))
+        self.assertTrue(torch.allclose(evaluate_patcher_video(patched_m1, probe_x), evaluate_patcher_video(m_ext, probe_x), atol=1e-6))
+
+        # Modify root latent on disk (changing size/mtime -> `latent_stamp` invalidation!)
+        x_root_v2 = torch.randn((1, 24, 7, 4, 4), generator=gen) * 1.3 - 0.6
+        entry_1_new = write_saved_segment(seq_dir, index=1, box_id="b1", video=x_root_v2, frames=29)
+        seg_2.scene_lora_source = scene_lora.source_info(tl, 1, {1: entry_1_new}, is_done=lambda i, e: True, folder=seq_dir)
+        out3 = scene_lora.H3C_SceneMemoryLoRA.execute(
+            patcher, seg_2, enabled=True, strength=0.85, rank=4, steps=4, lr=8e-3, blocks="24-28"
+        )
+        _, lora_path_3, info_3 = out3.args
+        self.assertNotEqual(lora_path_3, lora_path_1, "Updated root latent_stamp must invalidate cached LoRA filename!")
+        self.assertIn("adapted scene_b1", info_3)
+
+    def test_multi_scene_bank_switching_scene_a_to_scene_b_to_scene_a_without_bleed(self):
+        patcher = make_mock_patcher(num_layers=50, seed=29)
+        seq_dir = os.path.join(self.tmpdir, "multi_scene")
+
+        tl_doc = {
+            "version": 1,
+            "bible": {
+                "next": 3,
+                "entities": [
+                    {"id": "e1", "kind": "place", "name": "Kitchen", "description": "Warm sunlit kitchen", "pictures": [], "looks": []},
+                    {"id": "e2", "kind": "place", "name": "Neon Alley", "description": "Blue rain alley", "pictures": [], "looks": []},
+                ],
+            },
+            "boxes": [
+                # Scene A (Clips 1, 2, 3)
+                {"id": "b1", "frames": 22, "prompt": "Kitchen establishing", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                {"id": "b2", "frames": 22, "prompt": "Kitchen continuation", "seed": 2, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                {"id": "b3", "frames": 22, "prompt": "Kitchen reverse cut", "seed": 3, "cut": True, "new_scene": False, "memory": "off", "first": "", "last": ""},
+                # Scene B (Clips 4, 5)
+                {"id": "b4", "frames": 22, "prompt": "Alley flashback root", "seed": 4, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e2"}},
+                {"id": "b5", "frames": 22, "prompt": "Alley shot 2", "seed": 5, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e2"}},
+                # Return to Scene A across new_scene=True cut! (Clip 6)
+                {"id": "b6", "frames": 22, "prompt": "Return to Kitchen", "seed": 6, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+            ],
+        }
+        parsed = timeline.parse(json.dumps(tl_doc))
+
+        # Verify pure root resolution across all 6 boxes:
+        self.assertIsNone(scene_lora.resolve_scene_root(parsed, 0))  # Clip 1: establishes Scene A
+        self.assertEqual(scene_lora.resolve_scene_root(parsed, 1), 0)  # Clip 2 -> Scene A (box 0)
+        self.assertEqual(scene_lora.resolve_scene_root(parsed, 2), 0)  # Clip 3 (same-scene cut, memory='off') -> Scene A (box 0)
+        self.assertIsNone(scene_lora.resolve_scene_root(parsed, 3))  # Clip 4: establishes Scene B (zero Scene A bleed!)
+        self.assertEqual(scene_lora.resolve_scene_root(parsed, 4), 3)  # Clip 5 -> Scene B (box 3)
+        self.assertEqual(scene_lora.resolve_scene_root(parsed, 5), 0)  # Clip 6 (new_scene=True return) -> Scene A (box 0)!
+
+        # Distinct clean scene root latents for Scene A (warm positive bias) vs Scene B (cool negative pattern)
+        gen_a = torch.Generator("cpu").manual_seed(111)
+        gen_b = torch.Generator("cpu").manual_seed(222)
+        x_root_a = torch.randn((1, 24, 5, 4, 4), generator=gen_a) * 0.5 + 1.25
+        x_root_b = torch.randn((1, 24, 5, 4, 4), generator=gen_b) * 0.5 - 1.25
+
+        probe = torch.zeros((1, 24, 2, 4, 4), dtype=torch.float32)
+        base_pred = evaluate_patcher_video(patcher, probe, sigma=0.5)
+
+        def make_seg(idx: int, by_idx: dict[int, dict]):
+            info = scene_lora.source_info(parsed, idx, by_idx, is_done=lambda i, e: True, folder=seq_dir)
+            return nodes.SegmentPlan(
+                sequence=nodes.SequenceRef("multi_scene", seq_dir, idx + 1, None, None, None),
+                context_frames=0 if parsed.boxes[idx].cut else 5,
+                carried_ticks=0,
+                frames=22,
+                latent_size=(4, 4),
+                carried_video=None if parsed.boxes[idx].cut else x_root_a[:, :, :2],
+                carried_audio=None,
+                timeline={"box": parsed.boxes[idx].id},
+                scene_lora_source=info,
+            )
+
+        by_index: dict[int, dict] = {}
+
+        # Clip 1 (Scene A root, unrendered): clean passthrough!
+        m1, file1, info1 = scene_lora.H3C_SceneMemoryLoRA.execute(
+            patcher, make_seg(0, by_index), strength=1.0, rank=4, steps=5, lr=1e-2, blocks="24-30"
+        ).args
+        self.assertEqual(file1, "")
+        self.assertIn("passed through", info1)
+        self.assertTrue(torch.equal(evaluate_patcher_video(m1, probe), base_pred))
+
+        # Render Clip 1 (Scene A root)
+        by_index[1] = write_saved_segment(seq_dir, index=1, box_id="b1", video=x_root_a)
+
+        # Clip 2 (Scene A continuation): adapts & caches Scene A LoRA
+        m2, file2, info2 = scene_lora.H3C_SceneMemoryLoRA.execute(
+            patcher, make_seg(1, by_index), strength=1.0, rank=4, steps=5, lr=1e-2, blocks="24-30"
+        ).args
+        self.assertIn("scene_b1_", file2)
+        self.assertIn("adapted scene_b1", info2)
+        pred_scene_a = evaluate_patcher_video(m2, probe)
+        self.assertFalse(torch.equal(pred_scene_a, base_pred))
+
+        # Clip 3 (Scene A cut with memory='off'): loads cached Scene A LoRA
+        m3, file3, info3 = scene_lora.H3C_SceneMemoryLoRA.execute(
+            patcher, make_seg(2, by_index), strength=1.0, rank=4, steps=5, lr=1e-2, blocks="24-30"
+        ).args
+        self.assertEqual(file3, file2)
+        self.assertIn("loaded cached scene_b1", info3)
+        self.assertTrue(torch.equal(evaluate_patcher_video(m3, probe), pred_scene_a))
+
+        # Clip 4 (Scene B root, new_scene=True, unrendered): MUST pass through cleanly with ZERO Scene A bleed!
+        m4, file4, info4 = scene_lora.H3C_SceneMemoryLoRA.execute(
+            patcher, make_seg(3, by_index), strength=1.0, rank=4, steps=5, lr=1e-2, blocks="24-30"
+        ).args
+        self.assertEqual(file4, "")
+        self.assertIn("passed through", info4)
+        self.assertTrue(torch.equal(evaluate_patcher_video(m4, probe), base_pred))
+
+        # Render Clip 4 (Scene B root)
+        by_index[4] = write_saved_segment(seq_dir, index=4, box_id="b4", video=x_root_b)
+
+        # Clip 5 (Scene B continuation): adapts & caches Scene B LoRA (distinct from Scene A!)
+        m5, file5, info5 = scene_lora.H3C_SceneMemoryLoRA.execute(
+            patcher, make_seg(4, by_index), strength=1.0, rank=4, steps=5, lr=1e-2, blocks="24-30"
+        ).args
+        self.assertIn("scene_b4_", file5)
+        self.assertNotEqual(file5, file2)
+        pred_scene_b = evaluate_patcher_video(m5, probe)
+        self.assertFalse(torch.equal(pred_scene_b, base_pred))
+        self.assertFalse(torch.allclose(pred_scene_b, pred_scene_a, atol=1e-4))
+
+        # Clip 6 (Return to Scene A across new_scene=True cut!): reloads cached Scene A LoRA with 0 TTT steps & 0 Scene B bleed!
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=AssertionError("Return to Scene A must reload cache!")):
+            m6, file6, info6 = scene_lora.H3C_SceneMemoryLoRA.execute(
+                patcher, make_seg(5, by_index), strength=1.0, rank=4, steps=5, lr=1e-2, blocks="24-30"
+            ).args
+        self.assertEqual(file6, file2)
+        self.assertIn("loaded cached scene_b1", info6)
+        pred_return_a = evaluate_patcher_video(m6, probe)
+        self.assertTrue(torch.equal(pred_return_a, pred_scene_a))
+
+    def test_selected_memory_callback_and_place_look_transition_root_resolution(self):
+        # 1. Explicit `memory='selected'` callback across `new_scene=True` without Story Bible
+        tl_sel = timeline.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "a1", "frames": 22, "prompt": "Scene A", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": ""},
+                        {"id": "b1", "frames": 22, "prompt": "Scene B", "seed": 2, "cut": True, "new_scene": True, "first": "", "last": ""},
+                        {
+                            "id": "a2",
+                            "frames": 22,
+                            "prompt": "Return to Scene A via selected memory",
+                            "seed": 3,
+                            "cut": True,
+                            "new_scene": True,
+                            "memory": "selected",
+                            "memories": [{"box": "a1", "frame": 0, "label": "Scene A room"}],
+                            "first": "",
+                            "last": "",
+                        },
+                    ],
+                }
+            )
+        )
+        self.assertEqual(scene_lora.resolve_scene_root(tl_sel, 2), 0)
+
+        # 2. Story Bible place look change resets root at the new look's starting box
+        tl_looks = timeline.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "bible": {
+                        "next": 2,
+                        "entities": [
+                            {
+                                "id": "e1",
+                                "kind": "place",
+                                "name": "Lab",
+                                "description": "Clean lab",
+                                "pictures": [],
+                                "looks": [{"from": "b3", "description": "Ruined dark lab", "pictures": []}],
+                            }
+                        ],
+                    },
+                    "boxes": [
+                        {"id": "b1", "frames": 22, "prompt": "Clean lab 1", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b2", "frames": 22, "prompt": "Clean lab 2", "seed": 2, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b3", "frames": 22, "prompt": "Ruined lab root", "seed": 3, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b4", "frames": 22, "prompt": "Ruined lab 2", "seed": 4, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                    ],
+                }
+            )
+        )
+        self.assertEqual(scene_lora.resolve_scene_root(tl_looks, 1), 0)
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_looks, 2))  # b3 starts the new look -> establishes fresh root!
+        self.assertEqual(scene_lora.resolve_scene_root(tl_looks, 3), 2)  # b4 anchors to b3, NOT b1!
+
+    def test_model_patcher_clone_isolation_and_strength_zero_exact_identity(self):
+        base_patcher = make_mock_patcher(num_layers=50, seed=41)
+        dm = base_patcher.model.diffusion_model
+
+        x_a = torch.ones((1, 24, 3, 4, 4)) * 0.9
+        x_b = torch.ones((1, 24, 3, 4, 4)) * -0.9
+        adapter_a = scene_lora.adapt_scene_lora(dm, x_a, rank=4, steps=4, lr=1e-2, blocks="24-27", seed=1)
+        adapter_b = scene_lora.adapt_scene_lora(dm, x_b, rank=4, steps=4, lr=1e-2, blocks="24-27", seed=2)
+
+        probe = torch.randn((1, 24, 2, 4, 4), generator=torch.Generator("cpu").manual_seed(99))
+        expected_base = evaluate_patcher_video(base_patcher, probe)
+
+        clone_a = scene_lora.patch_model_with_scene_lora(base_patcher, adapter_a, strength=1.0)
+        clone_b = scene_lora.patch_model_with_scene_lora(base_patcher, adapter_b, strength=1.0)
+        clone_zero = scene_lora.patch_model_with_scene_lora(base_patcher, adapter_a, strength=0.0)
+
+        # Node execute with strength=0 and enabled=False must skip adaptation and match base_patcher bit-for-bit!
+        with mock.patch.object(scene_lora, "get_or_adapt_scene_lora", side_effect=AssertionError("Must not run when strength=0")):
+            node_zero = scene_lora.H3C_SceneMemoryLoRA.execute(base_patcher, None, enabled=True, strength=0.0).args[0]
+            node_off = scene_lora.H3C_SceneMemoryLoRA.execute(base_patcher, None, enabled=False, strength=1.0).args[0]
+
+        # Interleaved evaluation proves zero leakage across shared `diffusion_model`!
+        out_a_1 = evaluate_patcher_video(clone_a, probe)
+        out_base_mid = evaluate_patcher_video(base_patcher, probe)
+        out_b_1 = evaluate_patcher_video(clone_b, probe)
+        out_zero = evaluate_patcher_video(clone_zero, probe)
+        out_node_zero = evaluate_patcher_video(node_zero, probe)
+        out_node_off = evaluate_patcher_video(node_off, probe)
+        out_a_2 = evaluate_patcher_video(clone_a, probe)
+        out_base_after = evaluate_patcher_video(base_patcher, probe)
+
+        self.assertTrue(torch.equal(out_base_mid, expected_base))
+        self.assertTrue(torch.equal(out_base_after, expected_base))
+        self.assertTrue(torch.equal(out_zero, expected_base))
+        self.assertTrue(torch.equal(out_node_zero, expected_base))
+        self.assertTrue(torch.equal(out_node_off, expected_base))
+        self.assertTrue(torch.equal(out_a_1, out_a_2))
+        self.assertFalse(torch.equal(out_a_1, expected_base))
+        self.assertFalse(torch.equal(out_b_1, expected_base))
+        self.assertFalse(torch.allclose(out_a_1, out_b_1, atol=1e-4))
+        self.assertNotIn("h3c_scene_lora", base_patcher.model_options)
+
+    def test_disk_cache_graph_hasher_handles_passthrough_and_active_scene_lora(self):
+        seq_dir = os.path.join(self.tmpdir, "dc_seq")
+        e1 = write_saved_segment(seq_dir, index=1, box_id="b1", video=torch.ones((1, 24, 2, 4, 4)))
+        seg_fresh = nodes.SegmentPlan(
+            sequence=nodes.SequenceRef("dc_seq", seq_dir, 1, None, None, None),
+            context_frames=0,
+            carried_ticks=0,
+            frames=22,
+            latent_size=(4, 4),
+            carried_video=None,
+            carried_audio=None,
+            scene_lora_source={"status": "skip", "reason": "Establishing new scene root."},
+        )
+        seg_active = nodes.SegmentPlan(
+            sequence=nodes.SequenceRef("dc_seq", seq_dir, 2, e1, None, None),
+            context_frames=0,
+            carried_ticks=0,
+            frames=22,
+            latent_size=(4, 4),
+            carried_video=None,
+            carried_audio=None,
+            scene_lora_source={"status": "ready", "root_index": 0, "root_box": "b1", "source": e1},
+        )
+
+        class _FakeDynPrompt:
+            def __init__(self, graph_dict):
+                self._g = graph_dict
+
+            def has_node(self, nid):
+                return nid in self._g
+
+            def get_node(self, nid):
+                return self._g[nid]
+
+        def hash_with_segment(seg_obj, strength=0.85, enabled=True):
+            dp = _FakeDynPrompt(
+                {
+                    "1": {"class_type": "H3C_Timeline", "inputs": {}},
+                    "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                    "3": {
+                        "class_type": "H3C_SceneMemoryLoRA",
+                        "inputs": {"model": ["2", 0], "segment": ["1", 3], "enabled": enabled, "strength": strength},
+                    },
+                    "4": {"class_type": "Sampler", "inputs": {"model": ["3", 0], "positive": ["1", 0], "latent": ["1", 2]}},
+                    "5": {"class_type": "H3C_DiskCache", "inputs": {"result": ["4", 0], "keys.key0": ["1", 0], "keys.key1": ["1", 2]}},
+                }
+            )
+            fake_exec = mock.MagicMock()
+            fake_exec.output_cache.get_local.side_effect = lambda nid: (
+                mock.MagicMock(outputs=["pos", "neg", "lat", seg_obj]) if nid == "1" else None
+            )
+            with mock.patch.object(disk_cache, "node_class", return_value=None):
+                return disk_cache.describe_key(dp, "5", "first_pass", {"key0": "pos", "key1": "lat"}, fake_exec)[0]
+
+        k_fresh = hash_with_segment(seg_fresh, strength=0.85, enabled=True)
+        k_disabled = hash_with_segment(seg_active, strength=0.85, enabled=False)
+        k_zero = hash_with_segment(seg_active, strength=0.0, enabled=True)
+        k_active_85 = hash_with_segment(seg_active, strength=0.85, enabled=True)
+        k_active_50 = hash_with_segment(seg_active, strength=0.50, enabled=True)
+
+        self.assertEqual(k_fresh, k_disabled)
+        self.assertEqual(k_fresh, k_zero)
+        self.assertNotEqual(k_active_85, k_fresh)
+        self.assertNotEqual(k_active_85, k_active_50)
+
+    def test_phase0_probe_alignment_on_5k_plus_2_roots_and_in_chain_context_resets(self):
+        """Verify every probe starts strictly on H3 Phase 0 (`t0 % 5 == 0`) on 7-token/12-token roots and `src_ctx=39` resets."""
+        # Label each temporal token `t` with value `float(t)` so we can recover exact sliced token offsets!
+        for t_total in (7, 12, 17):
+            x_labeled = torch.arange(t_total, dtype=torch.float32).view(1, 1, t_total, 1, 1).expand(1, 24, t_total, 4, 4).clone()
+            probes = scene_lora._build_stratified_probes(
+                x_labeled,
+                patch_size=(1, 2, 2),
+                sigma_range=(0.25, 0.75),
+                num_strata=4,
+                max_tokens=5,
+                spatial_crop=4,
+                seed=7,
+                device=torch.device("cpu"),
+            )
+            for sigma_m, x_t_m, target_v_m in probes:
+                # x_t = (1 - sigma)*x_crop + sigma*eps, target_v = eps - x_crop => x_crop = x_t - sigma * target_v
+                recovered_crop = x_t_m - sigma_m * target_v_m
+                t0 = int(round(float(recovered_crop[0, 0, 0, 0, 0].item())))
+                self.assertEqual(
+                    t0 % 5,
+                    0,
+                    f"Off-phase probe slice t0={t0} on {t_total}-token root breaks H3 (1,4,4,4,4) temporal RoPE!",
+                )
+
+        # In-chain appearance reset (`src_ctx=39` -> `anc_start=12`, `12 % 5 == 2`) on a 90f (27-token) saved segment:
+        seq_dir = os.path.join(self.tmpdir, "phase0_reset_seq")
+        t_seg = 27  # 90f = 39f context (12 tokens) + 51f played -> 27 tokens total
+        seg_video = torch.arange(t_seg, dtype=torch.float32).view(1, 1, t_seg, 1, 1).expand(1, 24, t_seg, 4, 4).clone()
+        reset_entry = write_saved_segment(seq_dir, index=2, box_id="b2", video=seg_video, frames=90, context_frames=39)
+        loaded_clean = scene_lora._load_clean_root_video(seq_dir, reset_entry)
+        first_token_idx = int(round(float(loaded_clean[0, 0, 0, 0, 0].item())))
+        self.assertGreaterEqual(first_token_idx, 12, "Must exclude pre-reset carried context tokens (< 12)!")
+        self.assertEqual(first_token_idx, 15, "Must snap anc_start=12 up to Phase-0 boundary 15 (15 % 5 == 0)!")
+        self.assertEqual(first_token_idx % 5, 0)
+
+    def test_in_chain_plate_changes_and_mid_chain_place_tags_preserve_canonical_root(self):
+        # Case A: `b1 (new_scene, place=e1) -> b2 (cut=False, plate_changes=[...], schedule=None) -> b3 (cut=False, place=e1)`
+        tl_plate_reset = timeline.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "bible": {
+                        "next": 2,
+                        "entities": [{"id": "e1", "kind": "place", "name": "Stage", "description": "Stage", "pictures": [], "looks": []}],
+                    },
+                    "boxes": [
+                        {"id": "b1", "frames": 22, "prompt": "Stage act 1 @image1", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b2", "frames": 39, "prompt": "Stage blackout change @image1", "seed": 2, "cut": False, "new_scene": False, "plate_changes": [{"frame": 0, "slot": "image1", "revision": ""}], "first": "", "last": ""},
+                        {"id": "b3", "frames": 22, "prompt": "Stage act 2 @image1", "seed": 3, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b4", "frames": 22, "prompt": "Cutaway", "seed": 4, "cut": True, "new_scene": True, "first": "", "last": ""},
+                        {"id": "b5", "frames": 22, "prompt": "Return to Stage @image1", "seed": 5, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                    ],
+                }
+            )
+        )
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_plate_reset, 0))
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_plate_reset, 1))  # b2 resets appearance
+        self.assertEqual(
+            scene_lora.resolve_scene_root(tl_plate_reset, 2),
+            1,
+            "b3 must anchor to in-chain plate_changes reset b2 (1), NOT bypass it back to b1 (0)!",
+        )
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_plate_reset, 3))
+        self.assertEqual(
+            scene_lora.resolve_scene_root(tl_plate_reset, 4),
+            1,
+            "Cross-scene return b5 after in-chain plate_changes at b2 must anchor to b2 (1)!",
+        )
+
+        # Case B: `b1 (new_scene, schedule=None) -> b2 (cut=False, place=e1) -> b3 (cut=False, place=e1)`
+        # plus cross-scene `b4 (new_scene, place=e2) -> b5 (new_scene, place=e1)`
+        tl_mid_place = timeline.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "bible": {
+                        "next": 3,
+                        "entities": [
+                            {"id": "e1", "kind": "place", "name": "Hall", "description": "Hall", "pictures": [], "looks": []},
+                            {"id": "e2", "kind": "place", "name": "Roof", "description": "Roof", "pictures": [], "looks": []},
+                        ],
+                    },
+                    "boxes": [
+                        {"id": "b1", "frames": 22, "prompt": "Hall establish", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": ""},
+                        {"id": "b2", "frames": 22, "prompt": "Hall pan", "seed": 2, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b3", "frames": 22, "prompt": "Hall close", "seed": 3, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b4", "frames": 22, "prompt": "Roof cutaway", "seed": 4, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e2"}},
+                        {"id": "b5", "frames": 22, "prompt": "Return to Hall", "seed": 5, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                    ],
+                }
+            )
+        )
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_mid_place, 0))
+        self.assertEqual(scene_lora.resolve_scene_root(tl_mid_place, 1), 0)
+        self.assertEqual(
+            scene_lora.resolve_scene_root(tl_mid_place, 2),
+            0,
+            "b3 must resolve to canonical scene root b1 (0), NOT mid-chain continuation b2 (1)!",
+        )
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_mid_place, 3))
+        self.assertEqual(
+            scene_lora.resolve_scene_root(tl_mid_place, 4),
+            0,
+            "Cross-scene return b5 must follow b2's continuation chain back to canonical Phase-0 root b1 (0)!",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -251,6 +251,7 @@ class SegmentPlan:
     bridge_splicer: object = None
     protection_source: dict | None = None
     protection_receipt: object | None = None
+    scene_lora_source: dict | None = None
     audio_vae: object = None
     patch_meta: dict | None = None
     audio_continuation: str = "freeze"
