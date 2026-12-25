@@ -146,8 +146,23 @@ def clock(value, audio_clips, placements=None):
     result = dict(start=source['start'], source_start=source['source_start'], duration=source['duration'], resolved=resolved)
     if value['sync_audio'] and 'box_windows' in source:
         result['box_windows'] = copy.deepcopy(source['box_windows'])
-        if placements is not None: result['placements'] = [w for w in placements if w['slot']==value['audio_slot']]
+    # What each box hears is part of the clock when the boxes each hear their own window.
+    if value['sync_audio'] and placements is not None and ('box_windows' in source or any(
+            w['slot'] == value['audio_slot'] and w['box'] is not None for w in placements)):
+        result['placements'] = [w for w in placements if w['slot']==value['audio_slot']]
     return result
+
+
+def _per_box(value, effective, placements):
+    """The windows a synced lane's text follows when the boxes each hear their own window of its audio: the audio is
+    locked to them, or plays through a bridge. None for audio heard as one window."""
+    if 'box_windows' in effective:
+        if placements is None: raise ValueError('H3 Timeline: bound timed text needs resolved audio windows')
+    elif not (value['sync_audio'] and effective['resolved'] and any(
+            w['slot'] == value['audio_slot'] and w['box'] is not None for w in placements or [])):
+        return None
+    from . import audio_windows
+    return audio_windows.coalesce(w for w in placements if w['slot']==value['audio_slot'])
 
 
 def _ranges(items, effective, source_start, source_end):
@@ -174,10 +189,8 @@ def project(value, audio_clips, box_start, frames, carried=0, *, placements=None
                   replay_end_ms=_milliseconds(carried / FPS), cues=[], words=[])
     if value is None or not value["enabled"] or not effective["resolved"]:
         return result
-    if 'box_windows' in effective:
-        if placements is None: raise ValueError('H3 Timeline: bound timed text needs resolved audio windows')
-        from . import audio_windows
-        windows = audio_windows.coalesce(w for w in placements if w['slot']==value['audio_slot'])
+    windows = _per_box(value, effective, placements)
+    if windows is not None:
         result['source_windows'] = []
         for window in windows:
             part = project(dict(value, sync_audio=False, **{key:window[key] for key in ('start','source_start','duration')}),
@@ -218,10 +231,9 @@ def active(value, audio_clips, movie_time, *, placements=None):
     effective = clock(value, audio_clips)
     if value is None or not value["enabled"] or not effective["resolved"]:
         return []
-    if 'box_windows' in effective:
-        if placements is None: raise ValueError('H3 Timeline: bound timed text needs resolved audio windows')
-        from . import audio_windows
-        return [cue for window in audio_windows.coalesce(w for w in placements if w['slot']==value['audio_slot'])
+    windows = _per_box(value, effective, placements)
+    if windows is not None:
+        return [cue for window in windows
                 for cue in active(dict(value,sync_audio=False,**{key:window[key] for key in ('start','source_start','duration')}),[],movie_time)]
     items = _ranges(value["cues"], effective, effective["source_start"], effective["source_start"] + effective["duration"])
     return [item for item in items if item["movie_start"] <= movie_time < item["movie_end"]]

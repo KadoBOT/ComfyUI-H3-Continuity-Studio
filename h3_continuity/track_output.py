@@ -172,6 +172,8 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
                                      source_take=parsed.source_take, freeze=parsed.freeze, patches=parsed.patches)
     if quality != 'master':
         payload['quality'] = quality
+    if soundtrack and parsed.bridges:
+        payload['bridge_sound'] = store.BRIDGE_SOUND
     if mode == 'full' and rules.is_loop_trim_active(parsed):
         payload['loop_trim'] = True
     if active_bridges is not None:
@@ -277,7 +279,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         from safetensors import safe_open
         with safe_open(os.path.join(folder,source['audio']),framework='pt') as stream:
             source_sound=(stream.get_tensor('waveform'),int(stream.metadata()['sample_rate']))
-    sound_items = []
+    sound_items, own_sound = [], []
     prev_sound_id = None
     for row in rows:
         count = row['outputEnd']-row['outputStart']
@@ -301,6 +303,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                           and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
         played = store.played_frames(entry) if entry is not None and not break_seam else None
         sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
+        # Under a soundtrack, an inserted bridge still plays its own audio.
+        own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
         prev_sound_id = None if break_seam else row['sound']
     sound = media.assemble_entry_audio(sound_items, loop_wrap=loop_trim)
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
@@ -308,9 +312,10 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(tracks.document(parsed)) if s['bridgeId']}
         priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
         coverage = []
-        for row in rows:
+        for row, own in zip(rows, own_sound):
             cnt = row['outputEnd'] - row['outputStart']
-            if row['bridgeId'] in inserting_bridges:
+            is_inserting = row['bridgeId'] in inserting_bridges
+            if is_inserting:
                 cov = []
             elif row['bridgeId']:
                 owner_id = row['sound'] if row['sound'] in parsed.placements else None
@@ -337,7 +342,10 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     )
                     for s in row['sources'][:1]
                 ]
-            coverage.append(dict(frames=cnt, coverage=cov))
+            entry_cov = dict(frames=cnt, coverage=cov, inserted=is_inserting)
+            if is_inserting and own:
+                entry_cov['own'] = own
+            coverage.append(entry_cov)
         sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
     filename = f'tracks@{key}.mp4'
     path = os.path.join(folder, filename)

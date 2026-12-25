@@ -132,7 +132,8 @@ one destination fail, even for identical bytes. Destination selectors are:
 Loader values use relative paths plus the ComfyUI type annotation, for example
 `references/portrait.png [input]`. Shared loader consumers necessarily observe
 the same filename. Lanes are never created or retimed: preserve `start`,
-`source_start`, `duration`, `description`, `layer`, and `in_full_video`. An
+`source_start`, `duration`, `description`, `layer`, `in_full_video`, and
+`through_bridges`. An
 enabled lane cannot have both a file and a connected audio socket. Reference
 disablement follows native Timeline rules.
 
@@ -592,4 +593,6 @@ spelling, readable intervals, onset/clear timing, motion/transition state, and
 decoded frame counts. Reference audio conditions H3. An uploaded clip with
 `"in_full_video": true` makes the full video play the recording instead of H3's
 audio (see `timeline-audio`); mixing it with H3's audio belongs to the consuming
-workflow.
+workflow. A lane with `"through_bridges": true` (reader feature
+`audio-through-bridges-1`) keeps running while an inserted bridge plays, so each
+box after the bridge hears it later by the bridge's length.

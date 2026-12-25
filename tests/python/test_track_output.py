@@ -103,6 +103,37 @@ class TrackOutputTest(unittest.TestCase):
    chunks.extend(p.to_ndarray() for p in converter.resample(None));wave=np.concatenate(chunks,axis=1)
    for second,want in [(.5,.1),(1.5,.6),(3,.1)]:self.assertAlmostEqual(float(wave[:,int(second*8000):int((second+.1)*8000)].mean()),want,delta=.04)
    self.assertGreaterEqual(wave.shape[1],30000);self.assertLess(wave.shape[1],31024)
+ def test_a_bridge_pushes_the_soundtrack_and_plays_its_own_sound(self):
+  from unittest import mock
+  from h3_continuity import store,audio_tracks
+  # Once from the Timeline's start, once with half a second of no picture before the first clip.
+  for lead in (0,12):
+   p=rules.parse(json.dumps(dict(version=1,requires=[tracks.FEATURE],tracks=[dict(id='v1',type='video',name='Video 1')],
+    boxes=[dict(id='A',track='v1',start=lead,frames=24,exact=True,cut=True,prompt='A field.'),dict(id='B',track='v1',start=lead+24,frames=24,exact=True,cut=True,prompt='A detail.')],
+    bridges=[dict(before='B',frames=12,seed=1,prompt='A move.')])))
+   with tempfile.TemporaryDirectory() as folder:
+    entries=[]
+    for index,name in enumerate(['A','B'],1):
+     media.write_segment_video(os.path.join(folder,name+'.mp4'),torch.zeros(24,32,48,3),24,16)
+     entries.append(dict(index=index,stem=name,frames=24,context_frames=0,timeline=dict(box=name),video=dict(file=name+'.mp4',fps=24,frames=24)))
+    media.write_segment_video(os.path.join(folder,'bridge@B.mp4'),torch.zeros(12,32,48,3),24,16)
+    bridge=dict(box='B',stem='bridge@B',frames=22,context_frames=5,played=12,audio_sample_rate=8000,timeline=dict(bridge='B'),video=dict(file='bridge@B.mp4',fps=24,frames=12))
+    # The bridge's saved audio: its 5 carried frames, the 12 it plays, and 5 more.
+    store.save_segment(folder,bridge,torch.zeros(1,24,1,1,1),torch.zeros(1,1),torch.cat([torch.zeros(2,1667),torch.full((2,4000),.6),torch.zeros(2,1667)],dim=1))
+    # The song is at .1 until clip B starts on the Timeline and at .3 under clip B.
+    cut=(lead+24)*8000//24
+    song=torch.cat([torch.full((1,2,cut),.1),torch.full((1,2,8000),.3)],dim=2)
+    clip=dict(slot='audio1',file=dict(filename='song.wav',type='input'),start=0,source_start=0,duration=(lead+48)/24)
+    with mock.patch.object(audio_tracks,'marked',return_value=[clip]),mock.patch.object(audio_tracks,'soundtrack_sources',return_value=[]),mock.patch.object(audio_tracks,'read',return_value=dict(waveform=song,sample_rate=8000)):
+     record,note=track_output.build(folder,'test',p,dict(segments=entries,bridges=[bridge]),16,'full')
+    self.assertTrue(record,note);self.assertEqual(record['frames'],lead+60)
+    converter=av.AudioResampler(format='fltp',layout='stereo',rate=8000)
+    with av.open(os.path.join(folder,record['file'])) as container:
+     chunks=[p.to_ndarray() for f in container.decode(audio=0) for p in converter.resample(f)]
+    chunks.extend(p.to_ndarray() for p in converter.resample(None));wave=np.concatenate(chunks,axis=1)
+    # The song from the Timeline's start (also where there is no picture), the bridge's own sound, then clip B's part of the song to the last frame.
+    for second,want in [(.2,.1),(lead/24+.4,.1),(lead/24+1.2,.6),(lead/24+1.7,.3),(lead/24+2.3,.3)]:
+     self.assertAlmostEqual(float(wave[:,int(second*8000):int((second+.1)*8000)].mean()),want,delta=.04,msg=(lead,second))
  def test_empty_picture_interval_is_black_and_bridges_pause_all_tracks(self):
   p=parsed();p.placements['A'].update(start=12,end=102);p.placements['B'].update(start=39,end=72)
   p.all_bridges=[dict(before='B',frames=12)]
