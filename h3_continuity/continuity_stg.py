@@ -190,7 +190,10 @@ def resolve_segment_tokens(segment) -> tuple[int, int, int, bool]:
         else 0
     )
     frames = int(getattr(segment, "frames", 0) or 0)
-    total_tok = timing.tokens_for_frames(frames) if frames > 0 else 0
+    try:
+        total_tok = timing.tokens_for_frames(frames) if frames > 0 else 0
+    except ValueError:
+        total_tok = 0
     return ctx_tok, end_tok, total_tok, skip_video
 
 
@@ -321,45 +324,57 @@ class _StgDoubleBlockPatch:
         if mode == "temporal_skip":
             if gen_span <= 0:
                 return self._call_inner(args, extra_args)
-            res = self._call_inner(args, extra_args)
+            gen_orig = h_in[..., s_gen0:s_gen1, :].clone()
+            res = self._call_inner(dict(args, img=h_in.clone()), extra_args)
             h_out = res["img"]
             h_mod = h_out.clone()
-            h_mod[..., s_gen0:s_gen1, :] = h_in[..., s_gen0:s_gen1, :].to(dtype=h_mod.dtype)
+            h_mod[..., s_gen0:s_gen1, :] = gen_orig.to(dtype=h_mod.dtype)
             self.state.perturbed_block_calls += 1
             return dict(res, img=h_mod)
 
         if mode == "context_contrast":
             if ctx_span <= 0:
                 return self._call_inner(args, extra_args)
-            h_pert_in = h_in.clone()
-            h_pert_in[..., s_ctx0:s_ctx1, :] = _compute_prefix_mean(h_in[..., s_ctx0:s_ctx1, :])
-            res = self._call_inner(dict(args, img=h_pert_in), extra_args)
+            ctx_orig = h_in[..., s_ctx0:s_ctx1, :].clone()
+            ctx_mean = _compute_prefix_mean(ctx_orig)
+            if torch.allclose(ctx_orig.float(), ctx_mean.float(), rtol=1e-5, atol=1e-6):
+                self.state.perturbed_block_calls += 1
+                return self._call_inner(args, extra_args)
+            h_work = h_in.clone()
+            h_work[..., s_ctx0:s_ctx1, :] = ctx_mean
+            res = self._call_inner(dict(args, img=h_work), extra_args)
             h_out = res["img"]
             h_mod = h_out.clone()
-            # Keep block b's residual update while preserving clean prefix highway features for blocks > b.
-            ctx_res = h_out[..., s_ctx0:s_ctx1, :].float() - h_pert_in[..., s_ctx0:s_ctx1, :].float()
-            h_mod[..., s_ctx0:s_ctx1, :] = (h_in[..., s_ctx0:s_ctx1, :].float() + ctx_res).to(dtype=h_mod.dtype)
+            # Keep block b's residual update (against immutable pre-block ctx_mean, since real DiTBlock
+            # mutates args["img"] in place via _mod_gate) while preserving clean prefix highway features.
+            ctx_res = h_out[..., s_ctx0:s_ctx1, :].float() - ctx_mean.float()
+            h_mod[..., s_ctx0:s_ctx1, :] = (ctx_orig.float() + ctx_res).to(dtype=h_mod.dtype)
             self.state.perturbed_block_calls += 1
             return dict(res, img=h_mod)
 
         # mode == "hybrid": combines prefix-continuity contrast with generated-token residual block damping.
         if ctx_span <= 0 and gen_span <= 0:
             return self._call_inner(args, extra_args)
-        call_args = args
-        h_pert_in = h_in
-        if ctx_span > 0:
-            h_pert_in = h_in.clone()
-            h_pert_in[..., s_ctx0:s_ctx1, :] = _compute_prefix_mean(h_in[..., s_ctx0:s_ctx1, :])
-            call_args = dict(args, img=h_pert_in)
-        res = self._call_inner(call_args, extra_args)
+        ctx_orig = h_in[..., s_ctx0:s_ctx1, :].clone() if ctx_span > 0 else None
+        ctx_mean = _compute_prefix_mean(ctx_orig) if ctx_orig is not None else None
+        has_ctx_contrast = (
+            ctx_orig is not None
+            and ctx_mean is not None
+            and not torch.allclose(ctx_orig.float(), ctx_mean.float(), rtol=1e-5, atol=1e-6)
+        )
+        gen_orig = h_in[..., s_gen0:s_gen1, :].clone() if gen_span > 0 else None
+        h_work = h_in.clone()
+        if has_ctx_contrast:
+            h_work[..., s_ctx0:s_ctx1, :] = ctx_mean
+        res = self._call_inner(dict(args, img=h_work), extra_args)
         h_out = res["img"]
         h_mod = h_out.clone()
-        if ctx_span > 0:
-            ctx_res = h_out[..., s_ctx0:s_ctx1, :].float() - h_pert_in[..., s_ctx0:s_ctx1, :].float()
-            h_mod[..., s_ctx0:s_ctx1, :] = (h_in[..., s_ctx0:s_ctx1, :].float() + ctx_res).to(dtype=h_mod.dtype)
-        if gen_span > 0:
+        if has_ctx_contrast:
+            ctx_res = h_out[..., s_ctx0:s_ctx1, :].float() - ctx_mean.float()
+            h_mod[..., s_ctx0:s_ctx1, :] = (ctx_orig.float() + ctx_res).to(dtype=h_mod.dtype)
+        if gen_orig is not None:
             keep = HYBRID_GEN_RESIDUAL_KEEP if ctx_span > 0 else 0.0
-            gen_in_f = h_in[..., s_gen0:s_gen1, :].float()
+            gen_in_f = gen_orig.float()
             gen_out_f = h_out[..., s_gen0:s_gen1, :].float()
             h_mod[..., s_gen0:s_gen1, :] = (gen_in_f + keep * (gen_out_f - gen_in_f)).to(dtype=h_mod.dtype)
         self.state.perturbed_block_calls += 1

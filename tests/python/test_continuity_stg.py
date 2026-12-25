@@ -150,7 +150,9 @@ class _MockH3DiT(nn.Module):
                     _blk.attn.veda_calls += 1
                     gen_slice = img_h[_blk.gen_start:_blk.gen_end]
                     out[_blk.gen_start:_blk.gen_end] += 0.45 * torch.tanh(gen_slice * 1.5)
-                return img_h + out
+                # Mutate img_h in place just like real MiniMaxH3Model.DiTBlock._mod_gate (x[a:b].addcmul_)!
+                img_h.add_(out)
+                return img_h
 
             if ("double_block", i) in blocks_replace:
                 def block_wrap(b_args, _fn=_raw_block):
@@ -728,6 +730,147 @@ class RealMiniMaxH3AndProtectionCompositionTest(unittest.TestCase):
         for out in outputs:
             self.assertTrue(torch.equal(out["samples"].tensors[0][:, :, :12], originals))
             self.assertTrue(torch.equal(out["samples"].tensors[0][:, :, -7:], segment.ending_video))
+
+    def test_real_tiny_minimax_h3_inplace_mod_gate_all_modes_and_flat_prefix_invariance(self):
+        """Regression for in-place DiTBlock._mod_gate mutation on real MiniMaxH3Model across all STG modes."""
+        torch.manual_seed(808)
+        dm = tiny_model()  # real MiniMaxH3Model (num_layers=3: blocks 0, 1, 2)
+
+        class _RealTinyCore(nn.Module):
+            def __init__(self, diffusion_model):
+                super().__init__()
+                self.diffusion_model = diffusion_model
+                self.latent_shapes = None
+                self.model_sampling = types.SimpleNamespace(audio_scale=1.0)
+                self.text = torch.randn(1, 5, 64)
+                self.audio = torch.randn(1, 32, 2, 12)
+
+            def apply_model(self, video_x, timestep, **c):
+                topts = dict(c.get("transformer_options") or {})
+                audio_m = torch.ones((1, 1, 2, self.audio.shape[-1]), dtype=torch.float32)
+                out_v, _ = self.diffusion_model.forward(
+                    [video_x.clone(), self.audio.clone()],
+                    timestep * 1000.0,
+                    self.text,
+                    transformer_options=topts,
+                    denoise_mask=c.get("denoise_mask"),
+                    audio_denoise_mask=audio_m,
+                )
+                return out_v
+
+        core = _RealTinyCore(dm)
+        base = comfy.model_patcher.ModelPatcher(core, torch.device("cpu"), torch.device("cpu"))
+
+        # 56f clip (17*3 + 5) -> 17 latent video tokens; 22f carry -> 7 prefix tokens
+        seg_cont = _plan(22, 56, latent_size=(4, 6))
+        ctx_tok = 7
+        total_tok = 17
+        video_x = torch.randn(1, 24, total_tok, 4, 6)
+        mask_cont = torch.ones(1, 1, total_tok, 4, 6)
+        mask_cont[:, :, :ctx_tok] = 0.0
+        sigma = torch.tensor([0.75])  # u = 0.25 inside [0.10, 0.38]
+
+        with torch.no_grad():
+            v_clean = core.apply_model(video_x, sigma, denoise_mask=mask_cont)
+
+            # 1) All 3 modes on continuing clip produce non-zero guidance delta on real in-place MiniMaxH3Model!
+            mode_outputs = {}
+            for mode in ("context_contrast", "temporal_skip", "hybrid"):
+                guided = nodes.H3C_ContinuationModel.execute(
+                    base,
+                    seg_cont,
+                    stg_scale=1.2,
+                    stg_mode=mode,
+                    stg_blocks="1",
+                    stg_start=0.10,
+                    stg_end=0.38,
+                ).args[0]
+                fn = guided.model_options["model_function_wrapper"]
+                v_stg = fn(
+                    guided.model.apply_model,
+                    {"input": video_x, "timestep": sigma, "c": {"denoise_mask": mask_cont}},
+                )
+                mode_outputs[mode] = v_stg
+                max_diff = float((v_stg[:, :, ctx_tok:] - v_clean[:, :, ctx_tok:]).abs().max().item())
+                self.assertGreater(max_diff, 1e-4, f"Real MiniMaxH3Model {mode} must not be a no-op!")
+                self.assertEqual(float((v_stg[:, :, :ctx_tok] - v_clean[:, :, :ctx_tok]).abs().max().item()), 0.0, mode)
+                self.assertLessEqual(
+                    v_stg[:, :, ctx_tok:].std(unbiased=False).item(),
+                    v_clean[:, :, ctx_tok:].std(unbiased=False).item() + 1e-6,
+                    mode,
+                )
+
+            self.assertFalse(torch.allclose(mode_outputs["context_contrast"], mode_outputs["temporal_skip"], atol=1e-4))
+            self.assertFalse(torch.allclose(mode_outputs["hybrid"], mode_outputs["context_contrast"], atol=1e-4))
+            self.assertFalse(torch.allclose(mode_outputs["hybrid"], mode_outputs["temporal_skip"], atol=1e-4))
+
+            # 2) Fresh/cut clip (ctx_tok == 0): both temporal_skip AND hybrid produce non-zero guidance on real MiniMaxH3Model!
+            seg_fresh = _plan(0, 56, latent_size=(4, 6))
+            v_clean_fresh = core.apply_model(video_x, sigma)
+            for fresh_mode in ("temporal_skip", "hybrid"):
+                guided_fresh = nodes.H3C_ContinuationModel.execute(
+                    base,
+                    seg_fresh,
+                    stg_scale=1.2,
+                    stg_mode=fresh_mode,
+                    stg_blocks="1",
+                    stg_start=0.10,
+                    stg_end=0.38,
+                ).args[0]
+                v_stg_fresh = guided_fresh.model_options["model_function_wrapper"](
+                    guided_fresh.model.apply_model,
+                    {"input": video_x, "timestep": sigma, "c": {}},
+                )
+                fresh_diff = float((v_stg_fresh - v_clean_fresh).abs().max().item())
+                self.assertGreater(fresh_diff, 1e-4, f"Fresh ctx_tok=0 {fresh_mode} must not be a no-op!")
+                self.assertLessEqual(
+                    v_stg_fresh.std(unbiased=False).item(),
+                    v_clean_fresh.std(unbiased=False).item() + 1e-6,
+                    fresh_mode,
+                )
+
+            # 3) Flat-prefix invariance in context_contrast: when prefix hidden tokens entering block 1
+            # already equal their spatiotemporal mean, context_contrast produces exact v_stg == v_clean!
+            pre_flatten_base = base.clone()
+
+            def flatten_prefix_after_block0(b_args, extra_args):
+                res0 = extra_args["original_block"](b_args)
+                h0 = res0["img"].clone()
+                layout = b_args["layout"]
+                va, _, _ = next(s for s in layout.segments if s[2] == "video")
+                ft = (4 // 2) * (6 // 2)
+                s0, s1 = va, va + ctx_tok * ft
+                h0[s0:s1] = h0[s0:s1].float().mean(dim=0, keepdim=True).to(h0.dtype)
+                return dict(res0, img=h0)
+
+            pre_flatten_base.set_model_patch_replace(flatten_prefix_after_block0, "dit", "double_block", 0)
+            v_flat_clean = core.apply_model(
+                video_x,
+                sigma,
+                denoise_mask=mask_cont,
+                transformer_options=pre_flatten_base.model_options["transformer_options"],
+            )
+            guided_flat = nodes.H3C_ContinuationModel.execute(
+                pre_flatten_base,
+                seg_cont,
+                stg_scale=1.5,
+                stg_mode="context_contrast",
+                stg_blocks="1",
+                stg_start=0.10,
+                stg_end=0.38,
+            ).args[0]
+            v_flat_stg = guided_flat.model_options["model_function_wrapper"](
+                guided_flat.model.apply_model,
+                {
+                    "input": video_x,
+                    "timestep": sigma,
+                    "c": {
+                        "denoise_mask": mask_cont,
+                        "transformer_options": guided_flat.model_options["transformer_options"],
+                    },
+                },
+            )
+            self.assertTrue(torch.equal(v_flat_stg, v_flat_clean))
 
 
 if __name__ == "__main__":
