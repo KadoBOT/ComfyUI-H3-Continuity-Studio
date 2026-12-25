@@ -305,7 +305,7 @@ export class TrackEditor {
   const connectedSets=cache?.connectedSets??this.editor.connectedSets();
   const context=this.editor.host.context();
   const described=cache?.described??new Array(state.boxes.length);
-  const ctx={renderIndex,trackIndex,connectedSets,context,described};
+  const ctx={renderIndex,trackIndex,connectedSets,context,described,continuityReports:cache?.continuityReports??null};
   const videoTracks=state.tracks.filter(t=>t.type==='video');
   const canImport=!this.editor.readOnly.length&&typeof this.editor.host?.importVideo==='function';
   const master=this.row({id:'combined',type:'video',name:'All video lanes'},false);
@@ -535,6 +535,7 @@ export class TrackEditor {
      : `Loop to start: closes seamlessly into ${loopInfo?.sourceLabel??'Clip 1 frame 0'}`;
    label.append(badge);
   }
+  this.editor.drawContinuityBadge?.(label,index,visible,this.span,0,ctx?.continuityReports);
   item.append(label);
   if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
   item.addEventListener('click',event=>{event.stopPropagation();const idx=Number(item.dataset.index);this.selectedTrack=this.editor.state.boxes[idx]?.track??this.selectedTrack;this.editor.selectClip(idx,event);});
