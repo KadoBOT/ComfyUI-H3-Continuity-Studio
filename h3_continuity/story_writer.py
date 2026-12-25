@@ -5766,15 +5766,24 @@ async def draft_bridge_prompt(
     story = _story_meta(working)
     template_block = story_templates.load_prompt_block(story["template"])
     json_example = '{"prompt": "...", "note": "..."}'
-    if eff_mode in ("flf2va", "edit"):
-        mode_desc = (
-            "zero-time in-place FL2VA replacement bridge sweeping smoothly from outgoing anchor Picture 1 "
-            "into incoming anchor Picture 2"
-            if eff_mode == "edit"
-            else "FL2VA insertion bridge connecting Picture 1 (final frame of BEFORE) into Picture 2 (first frame of AFTER)"
-        )
+    if eff_mode == "edit":
         system_parts = [
-            f"You write one concise MiniMax H3 {mode_desc}.",
+            "You write one concise MiniMax H3 zero-time in-place Ref2VA transition bridge that moves seamlessly "
+            "from the outgoing shot into the incoming shot in one continuous single-take camera shot with zero hard cuts.",
+            "Write natural visual transition prose describing the continuous camera move, lighting shift, and "
+            "subjects sweeping smoothly from the outgoing anchor into the incoming anchor. Honor any requested "
+            "camera movement and seam_mode.",
+            "STRICT RULES: Do NOT include `@imageN`, `@videoN`, `@audioN`, `@chunk`, `<Video 1>`, or `<Video 2>` tags "
+            "(the studio supplies the `<Video 1>`/`<Video 2>` transition header automatically). "
+            "Do NOT use screen-FX or film-artifact words (`lens flare`, `light leak`, `flicker`, `overlay`, "
+            "`vignette`, `grain`, `35mm`, `16mm`, `anamorphic`, `vintage`, `analog`, `scratches`, `letterbox`, `VHS`, `CRT`).",
+            f"Reply with a single flat JSON object: {json_example}.",
+            "Put the ready-to-render bridge transition prose in `prompt`, and a concise 1-sentence director's note in `note`.",
+        ]
+    elif eff_mode == "flf2va":
+        system_parts = [
+            "You write one concise MiniMax H3 FL2VA insertion bridge connecting Picture 1 (final frame of BEFORE) "
+            "into Picture 2 (first frame of AFTER).",
             "Write natural visual transition prose describing the continuous camera move, lighting shift, and "
             "subjects connecting Picture 1 into Picture 2. Honor any requested camera movement and seam_mode.",
             "STRICT RULES: Do NOT include `@imageN`, `@videoN`, `@audioN`, `@chunk`, or `<Video 1>` tags. "
@@ -5817,8 +5826,8 @@ async def draft_bridge_prompt(
 
     if eff_mode == "edit":
         user_parts.append(
-            f"Bridge mode: edit (zero-time in-place FL2VA replace across {eff_left} frames before cut + "
-            f"{eff_right} frames after cut = {eff_bridge_frames} frames, {eff_bridge_frames / FPS:.2f}s)."
+            f"Bridge mode: edit (zero-time in-place Ref2VA two-clip transition across {eff_left} frames "
+            f"before cut + {eff_right} frames after cut = {eff_bridge_frames} frames, {eff_bridge_frames / FPS:.2f}s)."
         )
         user_parts.append(
             f"Audio mode: {eff_audio_mode} "
@@ -5853,7 +5862,11 @@ async def draft_bridge_prompt(
 
     before_lines = [f"BEFORE clip: Clip {before_idx + 1} ({clean_before_id})"]
     if before_src:
-        anchor_lbl = "anchor keyframe(s) ending at outgoing Picture 1" if eff_mode in ("flf2va", "edit") else "closing keyframe(s)"
+        anchor_lbl = (
+            "anchor keyframe(s) ending at the outgoing anchor"
+            if eff_mode == "edit"
+            else ("anchor keyframe(s) ending at outgoing Picture 1" if eff_mode == "flf2va" else "closing keyframe(s)")
+        )
         before_lines.append(f"Visual source: {before_src} ({len(before_imgs)} {anchor_lbl} attached)")
     if str(before_box.get("beat") or "").strip():
         before_lines.append(f"Beat: {str(before_box['beat']).strip()}")
@@ -5865,7 +5878,11 @@ async def draft_bridge_prompt(
 
     after_lines = [f"AFTER clip: Clip {after_idx + 1} ({clean_after_id})"]
     if after_src:
-        anchor_lbl = "anchor keyframe(s) starting at incoming Picture 2" if eff_mode in ("flf2va", "edit") else "opening keyframe(s)"
+        anchor_lbl = (
+            "anchor keyframe(s) starting at the incoming anchor"
+            if eff_mode == "edit"
+            else ("anchor keyframe(s) starting at incoming Picture 2" if eff_mode == "flf2va" else "opening keyframe(s)")
+        )
         after_lines.append(f"Visual source: {after_src} ({len(after_imgs)} {anchor_lbl} attached)")
     if str(after_box.get("beat") or "").strip():
         after_lines.append(f"Beat: {str(after_box['beat']).strip()}")

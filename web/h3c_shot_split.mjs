@@ -1,5 +1,6 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed } from './h3c_timeline_model.mjs?v=35b0fd790585';
+import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed, visibleFrames } from './h3c_timeline_model.mjs?v=125a5ad4cf64';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {splitWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
@@ -312,8 +313,20 @@ export function splitBox(state, index, shotNumber, context) {
   const wasLoopedLast = isLoopClosing(state, index);
   const left = { ...structuredClone(original), frames: timing.left, last: '' };
   delete left.loop_to_start;
+  delete left.trim_in;
+  delete left.trim_out;
   const right = { ...structuredClone(original), id: timing.left ? newId(state) : original.id,
     seed: newSeed(), frames: timing.right, cut: true, first: '' };
+  delete right.trim_in;
+  delete right.trim_out;
+  if (tracks.enabled(state) && Number.isSafeInteger(original.start)) {
+    if (timing.left) {
+      left.start = original.start;
+      right.start = original.start + timing.left;
+    } else {
+      right.start = original.start;
+    }
+  }
   if (wasLoopedLast) right.loop_to_start = true;
   else delete right.loop_to_start;
   if (timing.left) {
@@ -377,6 +390,9 @@ export function splitBox(state, index, shotNumber, context) {
   // At the replay boundary the preceding box already contains the entire left half.
   splitWindows(state, original.id, timing.left ? left.id : null, right.id, timing.cut / FPS);
   state.boxes.splice(index, 1, ...(timing.left ? [left, right] : [right]));
+  if (tracks.enabled(state)) {
+    tracks.resolveOverlaps(state, { trackId: original.track, duration: (_, i) => visibleFrames(state, i) });
+  }
   clearNonLastLoop(state);
   return timing;
 }

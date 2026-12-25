@@ -2,11 +2,11 @@
 // clip that has several, the piece of each sound a clip hears, the cards plugged into clips, the wires, and the same
 // film as rows for a phone. Nothing here touches the page, and nothing here is saved: all of it is read from what the
 // film already says.
-import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
+import * as model from './h3c_timeline_model.mjs?v=125a5ad4cf64';
 import { promptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import { scheduleFor } from './h3c_cast_links.mjs?v=b16c22762122';
-import { onScreenBars } from './h3c_layers.mjs?v=35b0fd790585';
+import { onScreenBars } from './h3c_layers.mjs?v=125a5ad4cf64';
 import { boxWindows } from './h3c_audio_windows.mjs?v=5464653c452f';
 
 // Canvas's words for the joins. The guide names Classic's words beside them.

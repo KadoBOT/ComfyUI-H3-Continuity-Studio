@@ -235,6 +235,92 @@ export function predecessor(state, id, duration = length) {
   const spans = placements(state, duration), at = spans.find(p => p.id === id);
   return at ? spans.find(p => p.id !== id && p.track === at.track && p.end === at.start)?.id ?? null : null;
 }
+export function findOverlaps(state, duration = length) {
+  if (!enabled(state)) return [];
+  const spans = placements(state, duration).map((p, index) => ({ ...p, index }));
+  const byTrack = new Map();
+  for (const p of spans) {
+    let items = byTrack.get(p.track);
+    if (!items) { items = []; byTrack.set(p.track, items); }
+    items.push(p);
+  }
+  const overlaps = [];
+  for (const track of state.tracks) {
+    if (track?.type !== 'video') continue;
+    const sorted = (byTrack.get(track.id) ?? []).sort((a, b) => (a.start - b.start) || (a.index - b.index));
+    if (sorted.length < 2) continue;
+    let prev = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      const cur = sorted[i];
+      if (cur.start < prev.end) {
+        overlaps.push({
+          trackId: track.id,
+          trackName: track.name,
+          leftId: prev.id,
+          leftIndex: prev.index,
+          rightId: cur.id,
+          rightIndex: cur.index,
+          overlap: prev.end - cur.start,
+        });
+      }
+      if (cur.end > prev.end) prev = cur;
+    }
+  }
+  return overlaps;
+}
+export function resolveOverlaps(state, { trackId = null, duration = length } = {}) {
+  if (!enabled(state)) return [];
+  const moved = [];
+  for (const track of state.tracks) {
+    if (track?.type !== 'video') continue;
+    if (trackId != null && track.id !== trackId) continue;
+    const items = [];
+    for (let i = 0; i < state.boxes.length; i++) {
+      const box = state.boxes[i];
+      if (box?.track === track.id && Number.isSafeInteger(box.start) && box.start >= 0) {
+        items.push({ box, index: i });
+      }
+    }
+    items.sort((a, b) => (a.box.start - b.box.start) || (a.index - b.index));
+    let cursor = 0;
+    for (const { box, index } of items) {
+      if (box.start < cursor) {
+        const from = box.start;
+        box.start = cursor;
+        moved.push({ id: box.id, index, track: track.id, trackName: track.name, from, to: cursor, delta: cursor - from });
+      }
+      cursor = box.start + Math.max(0, duration(box, index));
+    }
+  }
+  if (moved.length && Array.isArray(state.overlap_switches) && state.overlap_switches.length) {
+    const byId = new Map(placements(state, duration).map((p) => [p.id, p]));
+    const windows = [];
+    const kept = [];
+    for (const sw of state.overlap_switches) {
+      const a = byId.get(sw?.from), b = byId.get(sw?.to);
+      if (!a || !b || a.track === b.track) continue;
+      const start = Math.max(a.start, b.start), end = Math.min(a.end, b.end);
+      if (end - start < 2) continue;
+      if (windows.some((w) => w.start < end && start < w.end && [sw.from, sw.to].some((id) => w.ids.includes(id)))) continue;
+      let fade = Math.max(0, Math.min(12, Number.isInteger(sw.fade) ? sw.fade : 0));
+      let minAt = start + 1, maxAt = end - 1;
+      while (fade >= 0) {
+        minAt = Math.max(start + 1, start + Math.floor(fade / 2));
+        maxAt = Math.min(end - 1, end - Math.ceil(fade / 2));
+        if (minAt <= maxAt) break;
+        fade -= 1;
+      }
+      if (fade < 0 || minAt > maxAt) continue;
+      const baseAt = Number.isInteger(sw.at) ? sw.at : Math.floor((start + end) / 2);
+      sw.fade = fade;
+      sw.at = Math.max(minAt, Math.min(maxAt, baseAt));
+      windows.push({ start, end, ids: [sw.from, sw.to] });
+      kept.push(sw);
+    }
+    state.overlap_switches = kept;
+  }
+  return moved;
+}
 export function validate(state, duration = length) {
   if (!enabled(state)) {
     if (state.boxes.some(b => 'track' in b || 'start' in b) || state.text_lanes || state.overlap_switches) fail('placement needs tracks');
@@ -254,16 +340,22 @@ export function validate(state, duration = length) {
   }
   const spans = placements(state, duration);
   const byTrack = new Map(), byId = new Map();
-  for (const p of spans) {
-    byId.set(p.id, p);
-    let list = byTrack.get(p.track);
-    if (!list) { list = []; byTrack.set(p.track, list); }
-    list.push(p);
-  }
+  spans.forEach((p, index) => {
+    const entry = { ...p, index };
+    byId.set(p.id, entry);
+    let items = byTrack.get(p.track);
+    if (!items) { items = []; byTrack.set(p.track, items); }
+    items.push(entry);
+  });
   for (const track of state.tracks) {
     if (track.type !== 'video') continue;
-    const sorted = (byTrack.get(track.id) ?? []).sort((a,b) => a.start-b.start);
-    for (let i=1;i<sorted.length;i++) if (sorted[i].start < sorted[i-1].end) fail(`clips overlap on ${track.name}`);
+    const sorted = (byTrack.get(track.id) ?? []).sort((a, b) => (a.start - b.start) || (a.index - b.index));
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].start < sorted[i - 1].end) {
+        const overlap = sorted[i - 1].end - sorted[i].start;
+        fail(`clips overlap on ${track.name} (Clip ${sorted[i - 1].index + 1} and Clip ${sorted[i].index + 1} overlap by ${overlap} ${overlap === 1 ? 'frame' : 'frames'})`);
+      }
+    }
   }
   const occupied = new Set();
   for (const audio of state.audio_clips ?? []) {

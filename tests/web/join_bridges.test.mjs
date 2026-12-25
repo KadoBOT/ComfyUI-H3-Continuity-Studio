@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { installDom, findAll, buttonNamed } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
-import { BridgePanel, BRIDGE_QUICK_MOVEMENT_IDS, formatBridgeCamera } from '../../web/h3c_bridges.mjs';
+import { BridgePanel, BRIDGE_QUICK_MOVEMENT_IDS, bridgeLine, formatBridgeCamera } from '../../web/h3c_bridges.mjs';
+import { TakesPanel } from '../../web/h3c_takes.mjs';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import { Studio } from '../../web/h3c_studio.mjs';
 
@@ -36,12 +37,59 @@ function setupDom() {
       get() { return Boolean(this.parentNode); },
     });
   }
-  globalThis.CustomEvent ??= class CustomEvent {
+  const origCreate = document.createElement.bind(document);
+  const patchStyle = (node) => {
+    node.style.setProperty ??= function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty ??= function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  document.createElement = (tag) => patchStyle(origCreate(tag));
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  document.querySelector ??= () => null;
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return String(selector).split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      if (s === tag) return true;
+      if (s.startsWith('.') && this.classList?.contains(s.slice(1))) return true;
+      if (s.includes('.')) {
+        const [t, ...cls] = s.split('.');
+        if (t && t !== tag) return false;
+        return cls.every((c) => this.classList?.contains(c));
+      }
+      return false;
+    });
+  };
+  proto.querySelectorAll = function querySelectorAll(selector) {
+    const parts = String(selector).split(',').map((p) => p.trim()).filter(Boolean);
+    return findAll(this, (node) => node !== this && parts.some((p) => node.matches?.(p)));
+  };
+  const origDispatch = proto.dispatchEvent;
+  proto.dispatchEvent = function dispatchEvent(event) {
+    if (event && event.target === undefined) event.target = this;
+    return origDispatch.call(this, event);
+  };
+  proto.querySelector = function querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  globalThis.window ??= globalThis;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  globalThis.CustomEvent = class CustomEvent {
     constructor(type, init = {}) {
       this.type = type;
       this.bubbles = Boolean(init.bubbles);
+      this.cancelable = Boolean(init.cancelable);
       this.detail = init.detail;
+      this.defaultPrevented = false;
     }
+    preventDefault() { this.defaultPrevented = true; }
+    stopPropagation() {}
   };
   globalThis.getComputedStyle ??= () => ({ touchAction: '', getPropertyValue: () => '' });
   document.body ??= document.createElement('body');
@@ -123,8 +171,8 @@ test('BridgePanel empty state renders 3 mode buttons and allows In-Place Replace
   editBtn.click();
   assert.equal(state.bridges.length, 1);
   assert.equal(state.bridges[0].mode, 'edit');
-  assert.equal(state.bridges[0].left, 18);
-  assert.equal(state.bridges[0].right, 19);
+  assert.equal(state.bridges[0].left, 14);
+  assert.equal(state.bridges[0].right, 15);
   assert.equal(state.bridges[0].audio_mode, 'keep_original');
   assert.equal(state.bridges[0].seam_mode, 'auto');
 });
@@ -140,8 +188,8 @@ test('BridgePanel shows mode-adaptive controls, movement-only camera picker, sea
       box: 'b',
       mode: 'edit',
       status: 'next',
-      left: 18,
-      right: 19,
+      left: 14,
+      right: 15,
       audio_mode: 'keep_original',
       dialogue_warnings: [{ kind: 'dialogue_keep_original', message: 'On-screen dialogue in edit window — original audio is kept' }],
     }],
@@ -160,11 +208,11 @@ test('BridgePanel shows mode-adaptive controls, movement-only camera picker, sea
   assert.equal(panel.badgesEl.hidden, false);
   assert.match(panel.badgesEl.textContent, /On-screen dialogue/);
 
-  // Adjust split slider
-  panel.splitSlider.value = '22';
+  // Adjust split slider (default edit span is 29f = 14 + 15)
+  panel.splitSlider.value = '18';
   panel.splitSlider.fire('input');
-  assert.equal(state.bridges[0].left, 22);
-  assert.equal(state.bridges[0].right, 15);
+  assert.equal(state.bridges[0].left, 18);
+  assert.equal(state.bridges[0].right, 11);
 
   // Pick camera movement via movement-only modal
   panel.cameraPickButton.click();
@@ -454,6 +502,8 @@ test('Review fixes #2, #5, #8, #9: SETTINGS includes pin_target_audio, remaining
       bridges: [{ box: 'b', mode: 'edit', status: 'next', bypass: true }],
     });
     assert.equal(ed.remaining(), 0, 'live remaining() must skip unrendered bypassed bridge');
+    assert.equal(ed.renderNextButton.disabled, true);
+    assert.equal(ed.renderButton.textContent, 'All rendered');
     assert.equal(ed.renderButton.disabled, true);
     assert.doesNotMatch(ed.summaryEl.textContent, /\+0\.0\s*s|bridge|in-place/i, 'bypassed bridge omitted from header summary');
 
@@ -629,4 +679,238 @@ test('BridgePanel 2-axis combiner stages recipes, recalls both moves, and forwar
   assert.match(model.bridgeProblem(state, 1), /secondary direction/i);
 
   panel.destroy();
+});
+
+test('Studio Viewer exposes bridge switcher & live bridge previews', () => {
+  setupDom();
+
+  const editor = {
+    state: {
+      version: 1,
+      prompt: '',
+      boxes: [
+        { id: 'a', frames: 48, exact: true, prompt: 'A.' },
+        { id: 'b', frames: 48, exact: true, cut: true, prompt: 'B.' },
+      ],
+      bridges: [{ before: 'b', mode: 'flf2va', frames: 37, prompt: 'Whip.' }],
+    },
+    selected: 1,
+    playheadFrame: 24,
+    zoom: 1,
+    readOnly: [],
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 48 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 48 } },
+      ],
+      bridges: [
+        { box: 'b', mode: 'flf2va', status: 'done', video: { file: { filename: 'br_b.mp4' }, frames: 37 } },
+      ],
+    },
+    fullLink: Object.assign(document.createElement('a'), { hidden: true }),
+    fullDownloadLink: Object.assign(document.createElement('a'), { download: '' }),
+    laneEl: document.createElement('div'),
+    box() { return this.state.boxes[this.selected]; },
+    statusOf(b) { return this.status.boxes.find((x) => x.id === b?.id) ?? null; },
+    bridgeStatusOf(id) { return this.status.bridges.find((x) => x.box === id) ?? null; },
+    pickedLayer() { return null; },
+    pickedLabel() { return ''; },
+    cast: { pinTargets: () => [], refresh() {} },
+    takes: { list: null },
+    host: { projectAttached: false },
+    activeRange() { return null; },
+    setPlayhead(f) { this.playheadFrame = f; },
+    setLaneView({ zoom = 1 } = {}) { this.zoom = zoom; },
+    renderHint() {},
+    renderTrack() {},
+    commit() {},
+    regions() { return { lane: this.laneEl }; },
+  };
+
+  let currentWatch = { running: true, turn: false, step: 4, total: 10, remaining: 1, preview: { source: 'kj', mime: 'image/webp', data: 'QUJD', step: 4, total: 10, msPerStep: 500 } };
+  let activeRunningBridge = 'b';
+  let activeRunningBox = null;
+  const host = {
+    editor,
+    watch: () => currentWatch,
+    runningBridge: () => activeRunningBridge,
+    runningBox: () => activeRunningBox,
+    runningLayer: () => null,
+    batchState: () => null,
+    viewUrl: (f) => `/view/${f.filename}`,
+    title: () => 'Test Project',
+    story: () => null,
+    titleOf: () => '',
+    undoStep() {},
+    stop: async () => {},
+    history: { canUndo: false, canRedo: false, list: () => [], endGroup() {} },
+  };
+
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+
+  // Viewer mode displays live bridge preview + badge when bridge is rendering (even before any rendered take exists).
+  editor.status.bridges = [{ box: 'b', mode: 'flf2va', status: 'next' }];
+  studio.bridgeBox = 'b';
+  studio.view = 'bridge';
+  studio.refreshPlayer(currentWatch);
+  assert.equal(studio.view, 'bridge', 'bridge view stays active while bridge is rendering');
+  assert.equal(studio.screen.firstElementChild?.classList?.contains('h3cx-live'), true);
+  assert.match(studio.badge.textContent, /Live · bridge before clip 2 · step 4 of 10/);
+  assert.equal(studio.bridgeViewButton.hidden, false);
+
+  // Restore idle rendered bridge -> bridgeViewButton remains visible and separate from viewTrack.
+  activeRunningBridge = null;
+  currentWatch = { running: false, turn: false, step: 0, total: 0, remaining: 0, preview: null };
+  editor.status.bridges = [{ box: 'b', mode: 'flf2va', status: 'done', video: { file: { filename: 'br_b.mp4' }, frames: 37 } }];
+  studio.refreshPlayer(currentWatch);
+  assert.equal(studio.bridgeViewButton.hidden, false);
+  assert.deepEqual(studio.viewTrack.children, [studio.fullButton, studio.takeButton]);
+});
+
+test('bridge preview & classic mobile regressions: Takes in_use Play, long joinPreviewRegion, bridge diamond z-index, and mobile CSS/tap', () => {
+  setupDom();
+
+  // 1. bridgeLine edit fallback uses 14f/15f (matching 29f default)
+  assert.match(bridgeLine({ mode: 'edit', status: 'next' }, '', { before: 'b', mode: 'edit' }).text, /14f before cut \+ 15f after cut/);
+
+  // 2. TakesSection renders Play on active in_use cards for bridge & patch takes with autoplay:true
+  const playEvents = [];
+  const fakeTakesEditor = {
+    state: {
+      boxes: [{ id: 'a', frames: 48 }, { id: 'b', frames: 48, cut: true }],
+      bridges: [{ before: 'b', mode: 'flf2va', frames: 37 }],
+    },
+    selected: 1,
+    status: {
+      ok: true,
+      boxes: [{ id: 'a', status: 'done' }, { id: 'b', status: 'done' }],
+      bridges: [{ box: 'b', status: 'done', video: { file: { filename: 'br_active.mp4' } } }],
+    },
+    readOnly: [],
+    host: {
+      projectAttached: false,
+      takes: async () => ({
+        ok: true,
+        box: null,
+        bridge: { in_use: { created: '2026-01-01T00:00:00Z', seed: 7, video: { filename: 'br_active.mp4' } }, takes: [] },
+      }),
+    },
+    box() { return this.state.boxes[1]; },
+    statusOf(b) { return this.status.boxes.find((x) => x.id === b?.id); },
+    bridgeStatusOf(id) { return this.status.bridges.find((x) => x.box === id); },
+  };
+  const takesPanel = new TakesPanel(fakeTakesEditor);
+  takesPanel.list = {
+    box: 'b',
+    found: {
+      ok: true,
+      box: null,
+      bridge: { in_use: { created: '2026-01-01T00:00:00Z', seed: 7, video: { filename: 'br_active.mp4' } }, takes: [] },
+    },
+  };
+  takesPanel.bridgeSection.root.addEventListener('h3c-play-bridge', (e) => playEvents.push(e.detail));
+  takesPanel.show();
+  const activePlayBtn = buttonNamed(takesPanel.bridgeSection.inUseEl, 'Play');
+  assert.ok(activePlayBtn, 'Active bridge take card must expose a Play button');
+  activePlayBtn.click();
+  assert.deepEqual(playEvents, [{ box: 'b', autoplay: true }]);
+
+  // 3. joinPreviewRegion covers long (72f) inserting and (96f) edit bridges without truncating mid-bridge,
+  //    and skips edge_stale bridges.
+  const longEditor = new TimelineEditor({
+    text: JSON.stringify({
+      version: 1,
+      boxes: [
+        { id: 'a', frames: 96, exact: true, prompt: 'A.' },
+        { id: 'b', frames: 96, exact: true, cut: true, prompt: 'B.' },
+      ],
+      bridges: [{ before: 'b', mode: 'flf2va', frames: 72, prompt: 'Long crane.' }],
+    }),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view/${f.filename}`,
+    changed() {},
+    undoStep() {},
+  });
+  try {
+    longEditor.setStatus({
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 96 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 96 } },
+      ],
+      bridges: [{ box: 'b', mode: 'flf2va', status: 'done', video: { file: { filename: 'br72.mp4' }, frames: 72 } }],
+    });
+    // Clip A = 0..4s, Bridge = 4..7s (72f = 3s), Clip B starts at 7s -> region must start at 3.25s (0.75s before bridge) and end at 8.75s.
+    assert.deepEqual(longEditor.joinPreviewRegion(1), { start: 3.25, end: 8.75 });
+
+    // Stale bridge must NOT extend the clock
+    longEditor.setStatus({
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 96 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 96 } },
+      ],
+      bridges: [{ box: 'b', mode: 'flf2va', status: 'done', edge_stale: true, video: { file: { filename: 'br72.mp4' }, frames: 72 } }],
+    });
+    assert.deepEqual(longEditor.joinPreviewRegion(1), { start: 2.25, end: 5.75 });
+
+    // Long edit bridge (48f left + 48f right = 96f = 4s around seam at 4s) -> covers [1.25s, 6.75s]
+    longEditor.state.bridges = [{ before: 'b', mode: 'edit', left: 48, right: 48, prompt: 'Long morph.' }];
+    longEditor.setStatus({
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 96 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 96 } },
+      ],
+      bridges: [{ box: 'b', mode: 'edit', status: 'done', left: 48, right: 48, video: { file: { filename: 'edit96.mp4' }, frames: 96 } }],
+    });
+    assert.deepEqual(longEditor.joinPreviewRegion(1), { start: 1.25, end: 6.75 });
+
+    // 4. Bridge diamond CSS z-index beats .h3ct-seam-handle (z-index: 4)
+    const editorCss = document.getElementById('h3ct-style')?.textContent ?? '';
+    const seamZ = Number(/\.h3ct-seam-handle\s*\{[^}]*z-index:\s*(\d+)/.exec(editorCss)?.[1] ?? 0);
+    const bridgeZ = Number(/\.h3ct-bridge-mark\s*\{[^}]*z-index:\s*(\d+)/.exec(editorCss)?.[1] ?? 0);
+    assert.ok(bridgeZ > seamZ, `expected .h3ct-bridge-mark z-index (${bridgeZ}) > .h3ct-seam-handle (${seamZ})`);
+  } finally {
+    longEditor.destroy();
+  }
+
+  // 5. Classic Timeline mobile CSS & TrackEditor load-order safety + mobile clip tap does not eject off Timeline
+  const trackCss = readFileSync(new URL('../../web/h3c_track_editor.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(trackCss, /\.h3cx-track\{display:flex/, 'TrackEditor must not override mobile .h3cx-track display:none');
+
+  const studio = new Studio();
+  const studioCss = document.getElementById('h3cx-style')?.textContent ?? '';
+  assert.match(studioCss, /\.h3cx-studio\s*\{[^}]*overflow:\s*clip/);
+  assert.match(studioCss, /\.h3cx-track > \.h3ct-lane > \.h3ct-ruler\s*\{\s*order:\s*1;\s*\}/);
+  assert.match(studioCss, /\.h3cx-track > \.h3ct-lane > \.h3ct-track\s*\{\s*order:\s*2;\s*\}/);
+  assert.match(studioCss, /\.h3cx-track > \.h3ct-lane > \.h3ct-stills\s*\{\s*order:\s*5;/);
+  assert.match(studioCss, /\.h3cx-studio \.h3cx-track-toolbar \.h3ct-button\.h3cx-mobile-edit-clip\s*\{\s*display:none;\s*\}/);
+  assert.match(studioCss, /\.h3cx-studio \.h3cx-bar \.h3cx-inspector-toggle\s*\{\s*display:none;\s*\}/);
+  assert.match(studioCss, /\.h3cx-studio \.h3ct-still\s*\{\s*min-height:0;\s*padding:0;\s*\}/);
+  assert.match(studioCss, /\.h3cx-studio\[data-mobile-page="timeline"\] \.h3cx-track > \.h3ct-lane\s*\{[^}]*min-height:220px/);
+  assert.match(studioCss, /\.h3ct-track-editor/);
+  assert.match(studioCss, /\.h3ct-playhead-overlay/);
+
+  // Mobile Timeline clip tap keeps user on mobilePage === 'timeline'
+  studio.mobileMedia = { matches: true, addEventListener() {} };
+  studio.mobilePage = 'timeline';
+  studio.root.dataset.mobilePage = 'timeline';
+  let refreshed = 0;
+  studio.refresh = () => { refreshed += 1; };
+  studio.inspect({ kind: 'clip', box: 'b' });
+  assert.equal(studio.mobilePage, 'timeline', 'tapping a clip on mobile Timeline must not eject to Clip tab');
+  assert.equal(refreshed, 1);
+
+  // Explicit mobile Edit clip button opens the Clip inspector
+  let openedPage = null;
+  studio.setPage = (p) => { openedPage = p; };
+  studio.mobileEditClipBtn.click();
+  assert.equal(openedPage, 'box');
 });

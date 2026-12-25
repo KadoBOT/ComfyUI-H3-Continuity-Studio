@@ -4,12 +4,12 @@
 // board; with nothing selected the board shows the film and nothing else. The host talks to it by the same names it
 // uses for the Classic Studio. Nothing here knows the Classic Studio's code.
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
-import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=e3d6f1fe29f6';
-import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=0aba0e96184f';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=0d742a784265';
-import { FilmSettings } from './h3c_canvas_settings.mjs?v=7fbbaf5f1b39';
-import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=c7dae68ce951';
+import * as model from './h3c_timeline_model.mjs?v=125a5ad4cf64';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=ab981ebbe21f';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=dc2687bc1d8c';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=222c3a3251cc';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=3511c375c8ef';
+import {CanvasPanel, COMPOSER_WIDTH} from './h3c_canvas_panel.mjs?v=4839b3b5c173';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=02c80d7d3434';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=1a7c925420b5';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';

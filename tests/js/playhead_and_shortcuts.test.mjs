@@ -1301,11 +1301,16 @@ test('Ruler Markers (M, click seek, drag, snap target), Multi-Select + Grouped M
   assert.ok(insertBridgeBtn, 'banner must have Insert Bridge CTA');
   assert.ok(rerenderBtn, 'banner must have Re-render from clip 2 CTA');
 
-  // Test Keep as Cut CTA
+  // Test Keep as Cut CTA (growing b from 51f continuing to 56f cut pushes c/d right with zero overlap)
   keepCutBtn.click();
   assert.equal(editor.state.boxes[1].cut, true);
-  // Restore cut: false and test Insert Bridge CTA (zero GPU queue)
+  assert.equal(editor.state.boxes[1].frames, 56);
+  assert.equal(editor.state.boxes[2].start, 112);
+  tracks.validate(editor.state);
+  // Restore cut: false and original starts, then test Insert Bridge CTA (zero GPU queue)
   editor.state.boxes[1].cut = false;
+  editor.state.boxes[2].start = 107;
+  editor.state.boxes[3].start = 163;
   editor.commit();
   editor.setStatus(editor.lastGoodStatus);
   const insertBtn2 = findAll(editor.seamBannerEl, (n) => n.tagName === 'BUTTON' && /Insert Bridge/i.test(n.textContent))[0];
@@ -1313,9 +1318,12 @@ test('Ruler Markers (M, click seek, drag, snap target), Multi-Select + Grouped M
   assert.equal(editor.state.boxes[1].cut, true);
   assert.ok(editor.state.bridges?.some((br) => br.before === 'b'));
   assert.equal(queued.length, 0, 'Insert Bridge CTA must not auto-queue GPU');
+  tracks.validate(editor.state);
   // Restore and test Re-render from clip 2 CTA
   editor.state.bridges = [];
   editor.state.boxes[1].cut = false;
+  editor.state.boxes[2].start = 107;
+  editor.state.boxes[3].start = 163;
   editor.commit();
   editor.setStatus(editor.lastGoodStatus);
   const rerenderBtn2 = findAll(editor.seamBannerEl, (n) => n.tagName === 'BUTTON' && /Re-render from clip 2/i.test(n.textContent))[0];
