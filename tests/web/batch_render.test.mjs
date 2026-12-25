@@ -4,7 +4,7 @@ import {registerHooks} from 'node:module';
 import {installDom, findAll, buttonNamed} from './fake_dom.mjs';
 import * as editorMod from '../../web/h3c_timeline_editor.mjs';
 import {TimelineFace} from '../../web/h3c_timeline_face.mjs';
-const {buildRunRequest, TimelineEditor} = editorMod;
+const {buildRunRequest, prepareBatchStep, TimelineEditor} = editorMod;
 import {resolveBatchSteps, openBatchRenderDialog} from '../../web/h3c_batch_render.mjs';
 
 function setupDialogDom() {
@@ -699,7 +699,8 @@ test('test_render_head_and_face_states_across_all_four_combinations', () => {
     canRenderAll: !editor.renderButton.disabled,
   });
 
-  // 1) (remaining=0, outdated=0) — imported/pinned/frozen outdated clips are excluded.
+  // 1) (remaining=0, outdated=0) — imported/pinned/frozen outdated clips are excluded;
+  // eligible done clips enable "Re-render all" while Render next stays disabled.
   editor.setStatus({
     ok: true,
     message: '3/3 done',
@@ -715,11 +716,42 @@ test('test_render_head_and_face_states_across_all_four_combinations', () => {
   syncFace();
   assert.equal(editor.outdatedCount(), 0);
   assert.equal(editor.remaining(), 0);
-  assert.equal(editor.renderButton.textContent, 'All rendered');
-  assert.equal(editor.renderButton.disabled, true);
+  assert.equal(editor.rerenderableCount(), 4);
+  assert.equal(editor.renderButton.textContent, 'Re-render all');
+  assert.equal(editor.renderButton.disabled, false);
   assert.equal(editor.renderNextButton.disabled, true);
-  assert.equal(face.allButton.disabled, true);
+  assert.equal(face.allButton.disabled, false);
   assert.equal(face.nextButton.disabled, true);
+
+  // 1b) (remaining=0, outdated=0, rerenderable=0) — only excluded clips (imported/pinned/frozen) or managed mode stays "All rendered" disabled.
+  const {editor: edExcl} = makeEditor({
+    version: 1,
+    boxes: [
+      {id: 'imp', frames: 39, prompt: '', imported: true},
+      {id: 'pin', frames: 39, prompt: 'Pinned', source_take: '2026-01-01T00-00-00'},
+      {id: 'frz', frames: 39, prompt: 'Frozen', freeze: {source_take: '2026-01-01T00-00-00', frame: 0}},
+    ],
+  });
+  edExcl.setStatus({
+    ok: true,
+    message: '3/3 done',
+    boxes: [
+      {id: 'imp', status: 'done'},
+      {id: 'pin', status: 'done'},
+      {id: 'frz', status: 'done'},
+    ],
+  });
+  assert.equal(edExcl.rerenderableCount(), 0);
+  assert.equal(edExcl.renderButton.textContent, 'All rendered');
+  assert.equal(edExcl.renderButton.disabled, true);
+
+  const {editor: edManagedDone} = makeEditor({
+    version: 1,
+    boxes: [{id: 'b1', frames: 39, prompt: 'One'}],
+  }, {isManaged: () => true});
+  edManagedDone.setStatus({ok: true, message: '1/1 done', boxes: [{id: 'b1', status: 'done'}]});
+  assert.equal(edManagedDone.renderButton.textContent, 'All rendered');
+  assert.equal(edManagedDone.renderButton.disabled, true);
 
   // 2) (remaining=3, outdated=0) — b1/b2/b3 pending with imported/pinned/frozen outdated clips excluded.
   const doc3 = {
@@ -1870,7 +1902,44 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
     assert.match(host.progress(), /Batch paused/);
     assert.equal(host.face.progressEl.classList.contains('h3ct-face-warn'), true);
 
-    // 13) onRemoved calls feed.close() without cancelling server batch.
+    // 13) onExecuted status.rendering & serverBatch.current_step populate runningBridge()/runningBox()/progress().
+    host.serverBatch = null;
+    host.requested = null;
+    host.requestedBridge = null;
+    host.activeRendering = null;
+    node.onExecuted({h3c_timeline: [{ok: true, rendering: {kind: 'bridge', id: 'b2', index: 2, mode: 'flf2va'}}]});
+    assert.equal(host.runningBridge(), 'b2');
+    assert.equal(host.runningBox(), null);
+
+    // Direct bridge run shows bridge progress string
+    await host.queue(1, null, 'b2');
+    mock.emit('execution_start', {prompt_id: 'direct-1'});
+    mock.emit('progress', {prompt_id: 'direct-1', value: 3, max: 8});
+    assert.match(host.progress(), /Rendering bridge before clip 2 · step 3 of 8/);
+    mock.emit('execution_success', {prompt_id: 'direct-1'});
+    assert.equal(host.runningBridge(), null);
+    assert.equal(host.activeRendering, null);
+
+    // Active serverBatch current_step exposes runningBridge() and runningLayer()
+    host.serverBatch = {
+      id: 'srv-bridge-step',
+      sequence: 'seq-a',
+      state: 'running',
+      current_step: {kind: 'bridge', id: 'b2', number: 2, label: 'Bridge 1→2'},
+    };
+    assert.equal(host.runningBridge(), 'b2');
+    assert.equal(host.runningBox(), null);
+    host.serverBatch = {
+      id: 'srv-layer-step',
+      sequence: 'seq-a',
+      state: 'running',
+      current_step: {kind: 'layer', id: 'l1', box_id: 'b1', box_number: 1, label: 'Clip 1 · Video A'},
+    };
+    assert.equal(host.runningBridge(), null);
+    assert.equal(host.runningBox(), 1);
+    assert.equal(host.runningLayer(), 'l1');
+
+    // 14) onRemoved calls feed.close() without cancelling server batch.
     let feedClosed = 0;
     host.feed = {close() { feedClosed += 1; }, stop() {}};
     host.serverBatch = {id: 'srv-keep', sequence: 'seq-a', state: 'running'};
@@ -1881,4 +1950,190 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
   } finally {
     if (!host.removed) node.onRemoved?.();
   }
+});
+
+test('rerender_all mode resolves done clips/layers/bridges, preserves seeds by default, and wires editor.queue()', async () => {
+  const body = setupDialogDom();
+  const plan = {
+    ok: true,
+    order: ['b1', 'b2', 'b3'],
+    unrendered_count: 0,
+    outdated_items: [],
+    rendered_items: [
+      {key: 'box:b1', kind: 'box', id: 'b1', number: 1, label: 'Clip 1', reason: '', deferred: false},
+      {key: 'layer:l1', kind: 'layer', id: 'l1', box_id: 'b1', box_number: 1, label: 'Clip 1 · Video A', reason: '', deferred: false},
+      {key: 'box:b2', kind: 'box', id: 'b2', number: 2, label: 'Clip 2', reason: '', deferred: false},
+      {key: 'box:b3', kind: 'box', id: 'b3', number: 3, label: 'Clip 3', reason: '', deferred: false},
+    ],
+    box_meta: {
+      b1: {
+        id: 'b1', number: 1, status: 'done', reason: '', deferred: false,
+        following_id: 'b2', incompatible_rebuild: false, incompatible_reason: '',
+        required_continuations: [], upstream_prerequisites: [],
+        memory_loop_dependents: [{id: 'b3', number: 3, kind: 'loop', reason: 'Loops to Clip 1'}],
+      },
+      b2: {
+        id: 'b2', number: 2, status: 'done', reason: '', deferred: false,
+        following_id: null, incompatible_rebuild: false, incompatible_reason: '',
+        required_continuations: [], upstream_prerequisites: [], memory_loop_dependents: [],
+      },
+      b3: {
+        id: 'b3', number: 3, status: 'done', reason: '', deferred: false,
+        following_id: null, incompatible_rebuild: false, incompatible_reason: '',
+        required_continuations: [], upstream_prerequisites: [], memory_loop_dependents: [],
+      },
+    },
+    layers_meta: [
+      {id: 'l1', box_id: 'b1', box_number: 1, label: 'A', status: 'done', reason: ''},
+    ],
+    bridges_meta: [
+      {id: 'b3', number: 3, prev_id: 'b2', mode: 'insert', status: 'done', can_auto_render: false, is_replacement: false, has_selected_candidate: false},
+    ],
+  };
+
+  // 1) Pure resolveBatchSteps in selectableDone mode: all selected -> unfreeze_ending=true on b1, bridge affected.
+  const resolvedAll = resolveBatchSteps(
+    plan,
+    ['box:b1', 'layer:l1', 'box:b2', 'box:b3'],
+    {selectableDone: true, includeRenderedBridges: true},
+  );
+  assert.deepEqual(
+    resolvedAll.steps.map((s) => [s.kind, s.id, s.role, s.unfreeze_ending ?? null, s.defer_full_video]),
+    [
+      ['box', 'b1', 'rerender', true, true],
+      ['layer', 'l1', 'rerender', null, true],
+      ['box', 'b2', 'rerender', false, true],
+      ['box', 'b3', 'rerender', false, true],
+      ['bridge', 'b3', 'affected', null, false],
+    ],
+  );
+  assert.deepEqual(resolvedAll.locked_required, {});
+
+  // Unchecking b3 (loop dependent of b1) does NOT silently re-add b3; instead reports soft warning.
+  const resolvedWithoutB3 = resolveBatchSteps(
+    plan,
+    ['box:b1'],
+    {selectableDone: true, includeRenderedBridges: false},
+  );
+  assert.deepEqual(resolvedWithoutB3.steps.map((s) => [s.id, s.unfreeze_ending]), [['b1', false]]);
+  assert.match(resolvedWithoutB3.soft_warnings.b3?.message ?? '', /May remain outdated after Clip 1/);
+
+  // 2) openBatchRenderDialog({mode: 'rerender_all'}): Keep current seeds defaults ON, stamps keep_seed: true.
+  const pKeep = openBatchRenderDialog({plan, mode: 'rerender_all', mount: body});
+  let dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  assert.match(dialog.textContent, /Re-render all clips\?/);
+  const keepCb = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.option === 'keep-seeds')[0];
+  assert.ok(keepCb);
+  assert.equal(keepCb.checked, true);
+  buttonNamed(dialog, 'Re-render 5 in order').click();
+  const resKeep = await pKeep;
+  assert.equal(resKeep.action, 'render');
+  assert.equal(resKeep.keepSeeds, true);
+  assert.equal(resKeep.steps[0].keep_seed, true);
+  assert.equal(resKeep.steps[1].keep_seed, true);
+  assert.equal(resKeep.steps[4].keep_seed, undefined);
+
+  // Unchecking Keep current seeds omits keep_seed on returned steps.
+  const pReroll = openBatchRenderDialog({plan, mode: 'rerender_all', mount: body});
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const keepCb2 = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.option === 'keep-seeds')[0];
+  keepCb2.checked = false;
+  keepCb2.fire('change');
+  buttonNamed(dialog, 'Re-render 5 in order').click();
+  const resReroll = await pReroll;
+  assert.equal(resReroll.action, 'render');
+  assert.equal(resReroll.keepSeeds, false);
+  assert.equal(resReroll.steps[0].keep_seed, undefined);
+
+  // 3) prepareBatchStep respects step.keep_seed === true for randomized box & layer, still rolls if seed == null.
+  const randState = {
+    version: 1,
+    boxes: [
+      {
+        id: 'b1', frames: 39, prompt: 'One', seed: 777, seed_mode: 'randomize',
+        layers: [{id: 'l1', prompt: 'Alt', seed: 888, seed_mode: 'randomize'}],
+      },
+      {id: 'b2', frames: 39, prompt: 'Two', seed: null, seed_mode: 'randomize'},
+    ],
+  };
+  const prepBox = prepareBatchStep({state: randState, step: {kind: 'box', id: 'b1', number: 1, keep_seed: true}, nextSeed: () => 9999});
+  assert.equal(randState.boxes[0].seed, 777);
+  assert.equal(prepBox.changed, false);
+  const prepLayer = prepareBatchStep({state: randState, step: {kind: 'layer', id: 'l1', box_id: 'b1', box_number: 1, keep_seed: true}, nextSeed: () => 9999});
+  assert.equal(randState.boxes[0].layers[0].seed, 888);
+  assert.equal(prepLayer.changed, false);
+  const prepNull = prepareBatchStep({state: randState, step: {kind: 'box', id: 'b2', number: 2, keep_seed: true}, nextSeed: () => 5555});
+  assert.equal(randState.boxes[1].seed, 5555);
+  assert.equal(prepNull.changed, true);
+
+  // 4) editor.queue() when all rendered calls batchPreflight({includeAll: true}), opens dialog, submits steps with keep_seed.
+  const doc = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', seed: 10, seed_mode: 'randomize', layers: [{id: 'l1', prompt: 'Alt', seed: 11}]},
+      {id: 'b2', frames: 39, prompt: 'Two', seed: 20, seed_mode: 'randomize'},
+      {id: 'b3', frames: 39, prompt: 'Three', seed: 30, cut: true},
+    ],
+    bridges: [{before: 'b3', mode: 'insert', frames: 34, prompt: 'Bridge', seed: 99}],
+  };
+  const preflightArgs = [];
+  const {editor, calls} = makeEditor(doc, {
+    batchPreflight: async (opts) => {
+      calls.preflight += 1;
+      preflightArgs.push(opts);
+      return {plan, snapshot: 'snap-all', isUnchanged: () => true};
+    },
+  });
+  editor.setStatus({
+    ok: true,
+    message: '3/3 done',
+    boxes: [
+      {id: 'b1', status: 'done', videos: [{id: 'l1', status: 'done'}]},
+      {id: 'b2', status: 'done'},
+      {id: 'b3', status: 'done'},
+    ],
+    bridges: [{box: 'b3', status: 'done', mode: 'insert'}],
+  });
+  assert.equal(editor.renderButton.textContent, 'Re-render all');
+  assert.equal(editor.renderButton.disabled, false);
+
+  const qPromise = editor.queue();
+  await flushMicrotasks();
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  assert.ok(dialog);
+  assert.match(dialog.textContent, /Re-render all clips\?/);
+  buttonNamed(dialog, 'Re-render 5 in order').click();
+  await qPromise;
+  assert.deepEqual(preflightArgs, [{includeAll: true}]);
+  assert.equal(calls.queueSteps.length, 1);
+  assert.deepEqual(calls.queueSteps[0].map((s) => [s.kind, s.id, s.role, Boolean(s.keep_seed)]), [
+    ['box', 'b1', 'rerender', true],
+    ['layer', 'l1', 'rerender', true],
+    ['box', 'b2', 'rerender', true],
+    ['box', 'b3', 'rerender', true],
+    ['bridge', 'b3', 'affected', false],
+  ]);
+
+  // 5) rerender_all dialog exposes per-bridge checkboxes, Select none -> 0 steps (primary disabled),
+  //    and selecting only the bridge queues a standalone bridge rerender.
+  const pSelectNone = openBatchRenderDialog({plan, mode: 'rerender_all', mount: body});
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const bridgeCb = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.key === 'bridge:b3')[0];
+  assert.ok(bridgeCb, 'rerender_all must render a checkbox for rendered bridge b3');
+  assert.equal(bridgeCb.checked, true);
+  assert.equal(bridgeCb.disabled, true, 'bridge checkbox is locked while adjacent clip is checked');
+  buttonNamed(dialog, 'Select none').click();
+  const bridgeCbAfterNone = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.key === 'bridge:b3')[0];
+  assert.equal(bridgeCbAfterNone.checked, false);
+  assert.equal(bridgeCbAfterNone.disabled, false);
+  const primaryAfterNone = buttonNamed(dialog, 'Re-render 0 in order');
+  assert.equal(primaryAfterNone.disabled, true, 'Select none must disable primary button with 0 steps');
+  bridgeCbAfterNone.checked = true;
+  bridgeCbAfterNone.fire('change');
+  const primaryBridgeOnly = buttonNamed(dialog, 'Re-render 1 in order');
+  assert.equal(primaryBridgeOnly.disabled, false);
+  primaryBridgeOnly.click();
+  const resBridgeOnly = await pSelectNone;
+  assert.equal(resBridgeOnly.action, 'render');
+  assert.deepEqual(resBridgeOnly.steps.map((s) => [s.kind, s.id, s.role]), [['bridge', 'b3', 'rerender']]);
 });

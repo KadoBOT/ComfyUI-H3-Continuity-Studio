@@ -210,7 +210,9 @@ class Planner:
             bypass = bool(bridge.get("bypass"))
             br_frames = bridges.bridge_frames(bridge)
             conflict = bridges.problem(parsed, bridge)
-            if mode in ("flf2va", "edit"):
+            if mode == "edit":
+                carried, frozen, generated = bridges.edit_generated_frames(parsed, bridge)
+            elif mode == "flf2va":
                 carried, frozen = 0, 0
                 generated = bridges.flf2va_generated_frames(br_frames)
             else:
