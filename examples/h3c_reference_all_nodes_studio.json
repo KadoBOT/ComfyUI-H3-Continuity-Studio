@@ -1,8 +1,8 @@
 {
   "id": "b7c9d4e2-3a1f-4c8b-9e6d-1f2a3b4c5d6e",
   "revision": 0,
-  "last_node_id": 71,
-  "last_link_id": 110,
+  "last_node_id": 72,
+  "last_link_id": 111,
   "nodes": [
     {
       "id": 1,
@@ -472,7 +472,8 @@
           "name": "MODEL",
           "type": "MODEL",
           "links": [
-            29
+            29,
+            111
           ]
         }
       ],
@@ -3080,8 +3081,7 @@
           "type": "MODEL",
           "links": [
             36,
-            38,
-            77
+            38
           ]
         }
       ],
@@ -6146,6 +6146,69 @@
         "audio_context_frames": 0,
         "audio_continuation": "freeze"
       }
+    },
+    {
+      "id": 72,
+      "type": "MiniMaxH3SigmaShift",
+      "pos": [
+        6160,
+        860
+      ],
+      "size": [
+        300,
+        90
+      ],
+      "flags": {},
+      "order": 71,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 111
+        },
+        {
+          "localized_name": "shift_video",
+          "name": "shift_video",
+          "type": "FLOAT",
+          "widget": {
+            "name": "shift_video"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "shift_audio",
+          "name": "shift_audio",
+          "type": "FLOAT",
+          "widget": {
+            "name": "shift_audio"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "MODEL",
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            77
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3SigmaShift"
+      },
+      "title": "FaceRefiner SigmaShift (Unwrapped)",
+      "widgets_values": [
+        12.0,
+        3.0
+      ],
+      "widgets_values_named": {
+        "shift_video": 12.0,
+        "shift_audio": 3.0
+      }
     }
   ],
   "links": [
@@ -6751,7 +6814,7 @@
     ],
     [
       77,
-      35,
+      72,
       0,
       55,
       0,
@@ -7020,6 +7083,14 @@
       62,
       10,
       "IMAGE"
+    ],
+    [
+      111,
+      8,
+      0,
+      72,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [

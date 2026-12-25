@@ -173,6 +173,30 @@ class ReferenceWorkflowTests(unittest.TestCase):
         face_guider = self._source_of_input(face_sampler, "guider")[0]
         self.assertEqual(self._source_of_input(face_guider, "conditioning")[0]["type"], "H3ConditioningSyncFromLatents")
 
+        # Regression: FaceRefiner's BasicGuider model must NOT be downstream of H3C_ContinuityProtection
+        # (which rejects FaceRefiner's cropped atlas latent on continuing clips).
+        face_model_src = self._source_of_input(face_guider, "model")
+        self.assertIsNotNone(face_model_src)
+        self.assertEqual(face_model_src[0]["type"], "MiniMaxH3SigmaShift")
+
+        upstream_types = set()
+        queue = [face_model_src[0]]
+        seen_ids = set()
+        while queue:
+            cur = queue.pop(0)
+            if cur["id"] in seen_ids:
+                continue
+            seen_ids.add(cur["id"])
+            upstream_types.add(cur["type"])
+            for inp in cur.get("inputs", []):
+                lid = inp.get("link")
+                if lid is not None:
+                    src_id = self.links_by_id[lid][1]
+                    queue.append(self.nodes_by_id[src_id])
+
+        self.assertNotIn("H3C_ContinuityProtection", upstream_types)
+        self.assertIn("ModelPreviewOverrideKJ", upstream_types)
+
         v2v_init = self._source_of_input(face_sampler, "latent_image")[0]
         self.assertEqual(self._source_of_input(v2v_init, "samples")[0]["type"], "VAEEncode")
         self.assertEqual(self._source_of_input(v2v_init, "audio_latent")[0]["type"], "VAEEncodeAudio")
