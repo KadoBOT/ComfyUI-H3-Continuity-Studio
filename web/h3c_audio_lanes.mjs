@@ -665,6 +665,20 @@ export class AudioLanes {
     toggle.addEventListener('change',async()=>{await this.setBoxLock(toggle.checked);this.renderSettings();});
     bound.append(toggle);this.settings.append(bound);
     if(!eligibility.ok)this.settings.append(node('div','h3ct-hint',eligibility.conflicts.join(' ')));
+    const through=node('label','h3ct-field','Plays through bridges'),runs=node('input');
+    runs.type='checkbox';runs.checked=clip.through_bridges===true;runs.setAttribute('aria-label','Plays through bridges');
+    through.title='Keep this recording running while an inserted bridge plays, instead of stopping it for the bridge. '
+      + 'Each clip after the bridge then hears the recording later by the bridge’s length, so it is marked outdated '
+      + 'until it is generated again in step with it.';
+    runs.addEventListener('change',()=>{
+      if(runs.checked)clip.through_bridges=true;else delete clip.through_bridges;
+      this.editor.commit();
+    });
+    through.append(runs);this.settings.append(through);
+    // Playing through bridges reads on past the end of the clip's selection, by as long as the bridges inside it.
+    const reads=clip.through_bridges===true?Math.max(0,...resolveWindows(clip,model.audioBoxSpans(this.editor.state)).map(w=>w.source_start+w.duration)):0;
+    if(sourceDuration!==null && reads>sourceDuration+1e-6)this.settings.append(node('div','h3ct-hint',
+      `Played through its bridges, this recording ends ${(reads-sourceDuration).toFixed(2)} s before its last clip does; the rest is silent.`));
     const beats = node('div', 'h3ct-row');
     beats.append(this.beatButton, this.snapField, this.beatMessage);
     this.settings.append(beats);

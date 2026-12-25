@@ -107,7 +107,9 @@ audio crossfade at the wrap boundary.
 
 Placed original audio uses native `start` (movie seconds), `source_start` (original
 recording seconds), `duration`, `source_duration`, file, slot and optional
-`in_full_video:true`. Keep the original song source offset: a 12.5-second source
+`in_full_video:true` and `through_bridges:true` (which needs
+`"audio-through-bridges-1"` in `requires`, and makes each box after an inserted
+bridge hear the recording later by the bridge's length). Keep the original song source offset: a 12.5-second source
 in-point does not become movie time 12.5. Timed text uses its own source/movie
 clock projection and the original Whisper JSON SHA; `audio_slot` and `sync_audio`
 bind its clock to the placed recording. Full-video mixing respects the plan's

@@ -125,6 +125,11 @@ def manifest_stamp(folder):
     return (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
 
 
+# How a soundtrack plays around an inserted bridge. A full video built before the bridge pushed the soundtrack and
+# played its own audio is out of date; one without both a soundtrack and an inserted bridge is not.
+BRIDGE_SOUND = "bridge-pushes-soundtrack-1"
+
+
 def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), *, blend_seams=True, loop_trim=False):
     """Version the ordered delivered videos and their saved audio sources, then those of the spliced `bridges`, then
     the `soundtrack_sources` of the clips the full video plays instead of their audio.
@@ -154,6 +159,8 @@ def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), 
         sources.append([entry, stamps])
     if sources and soundtrack_sources:
         sources.append(["soundtrack", list(soundtrack_sources)])
+        if any(not entry.get("candidate") for entry in bridges):
+            sources.append(["bridge_sound", BRIDGE_SOUND])
     if sources and loop_trim:
         sources.append(["loop_trim", True])
     prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"

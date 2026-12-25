@@ -263,6 +263,15 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
                + round(target_start * sample_rate / AUDIO_TICKS_PER_SECOND))
 
 
+def entry_audio_window(entry, first, count, waveform, sample_rate):
+    """(`count` frames of `entry`'s saved `waveform` from its played frame `first`, `sample_rate`), or None without
+    a waveform. The saved audio starts with the entry's carried frames, which it does not play."""
+    if waveform is None or not sample_rate:
+        return None
+    start = sample_at_frame(int(entry.get("context_frames") or 0) + first, sample_rate)
+    return waveform[..., start:start + sample_at_frame(count, sample_rate)], sample_rate
+
+
 def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wrap=False):
     """Assemble audio for `(entry, first, count, played, waveform, sample_rate, break_seam[, continues_prev])` items.
 
