@@ -55,7 +55,7 @@ Studio's [Story](writer.md) tab reads and updates the Cast entity registry acros
 
 - **Full Cast creation & editing**: AI can create, update, or remove characters, places, and props (including text-only entries before reference plates exist), update `bible.style.look`, attach clip `schedule` and `<Subject N>` `cast` bindings, and promote `memory` from `scene` to `cast` automatically.
 - **Joins**: click any seam pill between clips on the Timeline (or the clip header's Join chip) to set **Continue**, **Transition**, **Cut**, or **New scene** with an optional join cue.
-- **Direct clip prompts**: expanding a beat writes directly into the clip's prompt using the entity descriptions, voices, looks and pictures active at that clip. Clips are plain text you own — there is no hidden compiled prompt layer.
+- **Transparent clip prompts**: expanding a beat writes structured `prompt_spec` v1 JSON using the entity descriptions, voices, looks, and pictures active at that clip and compiles clean MiniMax-H3 prose directly into `box.prompt` (always visible in the read-only **Raw text** preview, with one-click **Detach to raw text** whenever you want freehand prose control).
 - **Priority**: your Story rules, premise, Cast entries, clip beat, and shot rules take precedence over a [template](templates.md).
 - **Looks**: when a character's appearance changes at a clip, record it as a look from that clip so later Story expansions and Vision checks stay consistent.
 

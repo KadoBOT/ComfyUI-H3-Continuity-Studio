@@ -174,10 +174,9 @@ class LockConflictTest(unittest.TestCase):
         [message] = dialogue.lock_conflicts(timeline)
         self.assertIn("box 2", message)
         self.assertIn("1.21 s", message)
-        self.assertTrue(message.endswith("remove the bridge, so the join plays as a cut."))
-        with mock.patch.object(replacement, "UNAVAILABLE", ""):
-            [message] = dialogue.lock_conflicts(timeline)
-        self.assertTrue(message.endswith("replace within the existing duration, or remove the bridge."))
+        self.assertTrue(message.endswith(
+            "switch this bridge to In-Place Replace (0s) to keep recordings in sync, bypass it, or remove the bridge."
+        ))
 
     def test_bridge_before_the_recording_moves_with_it(self):
         boxes = [box("a", 107), box("b", 107, cut=True)]

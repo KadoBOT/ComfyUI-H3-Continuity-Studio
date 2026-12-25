@@ -105,3 +105,76 @@ test('a take with nothing recorded has no line for it', async () => {
   const {section} = await listed(1);
   assert.deepEqual(findAll(section.root, (item) => item.className === 'h3ctk-details'), []);
 });
+
+test('takes render calm 2-row cards with borderless gold stars, seed pill, status pill, and icon-assisted actions', async () => {
+  const requests = [];
+  const take = (n, extra = {}) => ({
+    folder: `takes/t${n}`, created: `2026-12-19T10:0${n}:00`, seed: 100 + n, usable: true,
+    video: output(`t${n}.mp4`), rating: n === 1 ? 3 : 0, tag: n === 1 ? 'keeper' : '', ...extra,
+  });
+  const editor = {
+    state: {boxes: [{id: 'a'}]}, selected: 0, stale: false, activeTab: 'takes',
+    status: {ok: true, boxes: [{id: 'a', status: 'done', video: output('a.mp4')}]},
+    host: {
+      projectAttached: false,
+      takes: async (action, body) => {
+        requests.push([action, body]);
+        return {ok: true, bridge: null, box: {in_use: take(0), takes: [take(1)], warnings: []}};
+      },
+    },
+    box() { return this.state.boxes[this.selected]; },
+    statusOf(box) { return this.status.boxes.find((item) => item.id === box?.id); },
+  };
+  const panel = new TakesPanel(editor);
+  panel.render();
+  await settle();
+  const section = panel.boxSection;
+
+  // Active take card: 2 rows + Active status pill + icon-assisted New take & ghost Delete
+  assert.equal(findAll(section.inUseEl, (n) => n.classList?.contains('h3ctk-card-top')).length, 1);
+  assert.equal(findAll(section.inUseEl, (n) => n.classList?.contains('h3ctk-card-bottom')).length, 1);
+  assert.equal(findAll(section.inUseEl, (n) => n.classList?.contains('h3ctk-why'))[0].textContent, 'Active');
+  const activeDel = buttonNamed(section.inUseEl, 'Delete');
+  assert.equal(activeDel.classList.contains('h3ctk-delete'), true);
+  assert.equal(activeDel.children[1].className, 'h3ci-sr');
+
+  // Saved take card: Row 1 meta + borderless stars + pill tag, Row 2 status pill + icon-assisted actions
+  const row = rowsOf(section)[0];
+  assert.equal(findAll(row, (n) => n.classList?.contains('h3ctk-card-top')).length, 1);
+  assert.equal(findAll(row, (n) => n.classList?.contains('h3ctk-card-bottom')).length, 1);
+  assert.equal(findAll(row, (n) => n.classList?.contains('h3ctk-time'))[0].textContent, '12-19 10:01');
+  assert.equal(findAll(row, (n) => n.classList?.contains('h3ctk-seed'))[0].textContent, 'seed 101');
+  assert.equal(findAll(row, (n) => n.classList?.contains('h3ctk-why'))[0].textContent, 'Can be used');
+
+  const stars = findAll(row, (n) => n.classList?.contains('h3ctk-star'));
+  assert.equal(stars.length, 5);
+  for (const star of stars) assert.equal(star.classList.contains('h3ct-button'), false, 'stars must be borderless, not boxed .h3ct-button');
+  assert.deepEqual(stars.map((s) => s.getAttribute('aria-pressed')), ['true', 'true', 'true', 'false', 'false']);
+  assert.deepEqual(stars.map((s) => s.textContent), ['★', '★', '★', '☆', '☆']);
+
+  const playBtn = buttonNamed(row, 'Play');
+  const useBtn = buttonNamed(row, 'Use');
+  const compBtn = buttonNamed(row, 'Add to Comp');
+  const delBtn = buttonNamed(row, 'Delete');
+  assert.equal(playBtn.children[0].tagName, 'SVG');
+  assert.equal(playBtn.children[1].className, 'h3ci-caption');
+  assert.equal(useBtn.classList.contains('h3ctk-use'), true);
+  assert.equal(useBtn.children[0].tagName, 'SVG');
+  assert.equal(compBtn.children[0].tagName, 'SVG');
+  assert.equal(delBtn.classList.contains('h3ctk-delete'), true);
+  assert.equal(delBtn.children[0].tagName, 'SVG');
+  assert.equal(delBtn.children[1].className, 'h3ci-sr');
+
+  // Clicking star 4 sends rate update
+  stars[3].click();
+  await settle();
+  assert.deepEqual(requests.find(([action]) => action === 'rate'), ['rate', {created: '2026-12-19T10:01:00', rating: 4, tag: 'keeper'}]);
+
+  // Rated/hover gold star rules match .h3cx-studio .h3ctk-stars specificity in cascade order
+  const css = document.getElementById('h3ctk-style')?.textContent ?? '';
+  const pressedIdx = css.indexOf('.h3cx-studio .h3ctk-stars .h3ctk-star[aria-pressed="true"]');
+  const groupHoverIdx = css.indexOf('.h3cx-studio .h3ctk-stars:hover .h3ctk-star');
+  const siblingIdx = css.indexOf('.h3cx-studio .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star');
+  const directHoverIdx = css.indexOf('.h3cx-studio .h3ctk-stars .h3ctk-star:hover:not(:disabled)');
+  assert.ok(pressedIdx > 0 && groupHoverIdx > pressedIdx && siblingIdx > groupHoverIdx && directHoverIdx > siblingIdx);
+});

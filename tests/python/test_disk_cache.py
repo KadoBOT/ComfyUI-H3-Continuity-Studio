@@ -95,8 +95,9 @@ def run(graph, cache_type=execution.CacheType.RAM_PRESSURE):
                                             cache_args={"ram": 8, "ram_inactive": 8, "lru": 0})
         valid = await execution.validate_prompt("test", graph, None)
         assert valid[0], valid
-        await executor.execute_async(graph, "test", {}, ["out"])
-        assert executor.success, executor.status_messages
+        result = await executor.execute_async(graph, "test", {}, ["out"])
+        outcome = result if result is not None else executor
+        assert outcome.success, outcome.status_messages
         return executor
     RAN.clear()
     SEEN.clear()
@@ -287,7 +288,7 @@ class ProtectionSchedulerTest(unittest.TestCase):
             patch.start();self.addCleanup(patch.stop)
 
     def graph(self, *, enabled=True, fresh=False, manifest='a', mode='use', key=None, kind='',
-              strength=0.70, prot_mode='full'):
+              strength=0.70, prot_mode='full', feature_guard=0.0, tail_noise_aug=0.0):
         graph=prompt(manifest=manifest,mode=mode)
         graph['tl']['class_type']='TestProtectionTimeline'
         graph['tl']['inputs']['fresh']=fresh
@@ -295,7 +296,7 @@ class ProtectionSchedulerTest(unittest.TestCase):
         graph['model']=dict(class_type='TestProtectionModel',inputs={})
         graph['protect']=dict(class_type='H3C_ContinuityProtection',inputs=dict(
             model=['model',0],latent=['tl',1],segment=['tl',3],enabled=enabled,
-            strength=strength,mode=prot_mode))
+            strength=strength,mode=prot_mode,feature_guard=feature_guard,tail_noise_aug=tail_noise_aug))
         graph['s1']['class_type']='TestProtectedSampler'
         graph['s1']['inputs'].update(model=['protect',0],latent=['protect',1])
         if key is not None:graph['cache']['inputs']['keys.key3']=['protect',key]
@@ -325,8 +326,10 @@ class ProtectionSchedulerTest(unittest.TestCase):
         for enabled,fresh in ((False,False),(True,True)):
             with mock.patch.object(disk_cache,'save',wraps=disk_cache.save) as save, \
                     mock.patch.object(disk_cache,'load',wraps=disk_cache.load) as load:
-                run(self.graph(enabled=enabled,fresh=fresh,strength=0.70,prot_mode='full'))
-                run(self.graph(enabled=enabled,fresh=fresh,manifest='next',strength=0.35,prot_mode='contrast_only'))
+                run(self.graph(enabled=enabled,fresh=fresh,strength=0.70,prot_mode='full',
+                               feature_guard=0.0,tail_noise_aug=0.0))
+                run(self.graph(enabled=enabled,fresh=fresh,manifest='next',strength=0.35,prot_mode='contrast_only',
+                               feature_guard=0.55,tail_noise_aug=0.08))
             self.assertNotIn('TestProtectedSampler',RAN)
             self.assertEqual(save.call_count,1)
             self.assertEqual(load.call_count,1)

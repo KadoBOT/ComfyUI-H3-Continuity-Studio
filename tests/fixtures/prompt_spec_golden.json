@@ -1,0 +1,1141 @@
+{
+  "version": 1,
+  "compile_cases": [
+    {
+      "id": "nadia_ref2va_advanced",
+      "carry_ms": 0,
+      "spec": {
+        "version": 1,
+        "advanced": true,
+        "mode": "auto",
+        "task_types": ["reference generation"],
+        "subject_definitions": [
+          {
+            "target": "<Subject 1>",
+            "description": "Nadia, a young woman in a weathered navy bomber jacket",
+            "sources": [{"slot": "image1", "role": "appearance"}]
+          }
+        ],
+        "summary": "<Subject 1> bolts down a rain-slicked alley as twin surveillance drones sweep overhead.",
+        "retention_analysis": [
+          {
+            "target": "<Subject 1>",
+            "shots": [1],
+            "scope": "",
+            "relationship": "fully_preserved",
+            "detail": "facial identity and weathered navy bomber jacket remain consistent"
+          }
+        ],
+        "alignment": [],
+        "style": "Live-action night cinematography with practical alley lighting and wet concrete texture",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "transition": "",
+            "style": "",
+            "composition": {
+              "framing_id": "comp-low-3-4",
+              "shot_size": "Medium wide shot",
+              "framing": "Low three-quarter framing placing <Subject 1> off-center left against narrow wet brick walls"
+            },
+            "subject_state": {
+              "summary": "<Subject 1> crouched behind a damp steel dumpster, shoulders coiled",
+              "gaze": "Her eyes stay locked upward on the sweeping crimson beams",
+              "expression": "Her jaw is clenched in tense focus",
+              "breathing": "Short visible breaths mist in the cold air",
+              "posture": "Her weight rests low on the balls of her feet",
+              "hands": "Her right hand grips the wet brick corner for leverage"
+            },
+            "action_chain": {
+              "initial_state": "<Subject 1> holds motionless in the narrow shadow behind the dumpster as two drones sweep overhead",
+              "trigger": "A crimson scanning beam clips the steel rim inches above her shoulder",
+              "primary_action": "<Subject 1> lunges forward across the rain-slicked asphalt into a low sprint",
+              "additional_actions": [],
+              "displacement": "She drives three rapid paces down-alley with forward torso lean and splash momentum",
+              "contact_or_reaction": "Her boots slap through a puddle, throwing a sharp fan of spray sideways as both drones bank sharply to track her",
+              "final_state": "<Subject 1> skids behind a corrugated archway further down the alley, turning her head back toward the sweeping beams"
+            },
+            "camera_chain": {
+              "movement_id": "move-side-track",
+              "variant_id": "side-track",
+              "position": "Camera positioned low near the wet asphalt beside <Subject 1>",
+              "movement": "Side tracking",
+              "direction": "right-to-left alongside her sprint",
+              "speed": "fast",
+              "amplitude": "large",
+              "subject_followed": "<Subject 1>",
+              "focus": "Focus holds crisply on <Subject 1>'s face and upper torso while wet foreground pipes blur past",
+              "depth_of_field": "Moderate shallow depth of field keeping <Subject 1> sharp against softened alley lights"
+            },
+            "environment_feedback": {
+              "physical_response": "Splashed puddle water arcs across the alley floor and rain-darkened fabric clings to her moving shoulders",
+              "effects": [
+                {
+                  "trigger": "The red scanner beam crosses fine rain",
+                  "effect": "a sharp crimson light shaft cuts through the mist",
+                  "motion": "sweeping downward across the brick wall",
+                  "response": "glinting off wet puddles and the metal dumpster edge"
+                }
+              ]
+            },
+            "lighting": {
+              "lighting": "Dim sodium alley spill undercut by pulsing crimson drone searchlights",
+              "light_direction": "Overhead back-left searchlight beams rake downward through the rain",
+              "colour_contrast": "Cold steel-blue night shadows contrast against sharp crimson highlights",
+              "reflections": "Broken crimson streaks shimmer across the wet asphalt",
+              "atmosphere": "Fine cold drizzle and drifting mist glow inside the beams",
+              "materials": "Damp matte concrete, slicked steel, and dark rain-darkened nylon"
+            },
+            "continuity": {
+              "continuity": "Matches the preceding clip's wet alley floor, soaked jacket shoulders, and crimson beam colour",
+              "recovery": "Motion carries fluidly into her crouch behind the archway without freezing"
+            },
+            "dialogue": [
+              {
+                "speakers": ["S1"],
+                "identity": "<Subject 1>",
+                "language": "English",
+                "text": "Move—now!",
+                "delivery": "urgent whispered",
+                "voiceover": false,
+                "singing": false,
+                "from_previous": false,
+                "to_next": false,
+                "cutoff": false
+              }
+            ],
+            "scene_sound": "Sharp boot splashes in puddles, accelerating twin electric rotor hum overhead, and steady rain pattering on steel"
+          }
+        ],
+        "overall_soundscape": "Steady night rain over narrow concrete walls, distant city hum, accelerating electric drone rotors, and sharp wet footsteps.",
+        "non_diegetic_music": ""
+      },
+      "expected": "subject_definitions:\n<Subject 1> is Nadia, a young woman in a weathered navy bomber jacket; appearance reference: @image1\n\nsummary:\n[reference generation] <Subject 1> bolts down a rain-slicked alley as twin surveillance drones sweep overhead.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - facial identity and weathered navy bomber jacket remain consistent\n\ndetailed_description:\nLive-action night cinematography with practical alley lighting and wet concrete texture.\n[Shot 1] Medium wide shot, low three-quarter framing placing <Subject 1> off-center left against narrow wet brick walls. <Subject 1> crouched behind a damp steel dumpster, shoulders coiled. Her weight rests low on the balls of her feet. Her eyes stay locked upward on the sweeping crimson beams. Her jaw is clenched in tense focus. Her right hand grips the wet brick corner for leverage. Short visible breaths mist in the cold air. <Subject 1> holds motionless in the narrow shadow behind the dumpster as two drones sweep overhead. A crimson scanning beam clips the steel rim inches above her shoulder. <Subject 1> lunges forward across the rain-slicked asphalt into a low sprint. She drives three rapid paces down-alley with forward torso lean and splash momentum. Her boots slap through a puddle, throwing a sharp fan of spray sideways as both drones bank sharply to track her. <Subject 1> skids behind a corrugated archway further down the alley, turning her head back toward the sweeping beams. Camera positioned low near the wet asphalt beside <Subject 1>. The camera tracks sideways, right-to-left alongside her sprint at fast speed with large amplitude, following <Subject 1>. Focus holds crisply on <Subject 1>'s face and upper torso while wet foreground pipes blur past. Moderate shallow depth of field keeping <Subject 1> sharp against softened alley lights. Splashed puddle water arcs across the alley floor and rain-darkened fabric clings to her moving shoulders. The red scanner beam crosses fine rain, a sharp crimson light shaft cuts through the mist, sweeping downward across the brick wall, glinting off wet puddles and the metal dumpster edge. Dim sodium alley spill undercut by pulsing crimson drone searchlights. Overhead back-left searchlight beams rake downward through the rain. Cold steel-blue night shadows contrast against sharp crimson highlights. Broken crimson streaks shimmer across the wet asphalt. Fine cold drizzle and drifting mist glow inside the beams. Damp matte concrete, slicked steel, and dark rain-darkened nylon. Matches the preceding clip's wet alley floor, soaked jacket shoulders, and crimson beam colour. Motion carries fluidly into her crouch behind the archway without freezing. <Subject 1> (S1), urgent whispered, says: <d>[English] Move—now!</d> Sharp boot splashes in puddles, accelerating twin electric rotor hum overhead, and steady rain pattering on steel.\n\noverall_soundscape:\nSteady night rain over narrow concrete walls, distant city hum, accelerating electric drone rotors, and sharp wet footsteps.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "nadia_ref2va_concise",
+      "carry_ms": 0,
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "auto",
+        "task_types": ["reference generation"],
+        "subject_definitions": [
+          {
+            "target": "<Subject 1>",
+            "description": "Nadia, a young woman in a weathered navy bomber jacket",
+            "sources": [{"slot": "image1", "role": "appearance"}]
+          }
+        ],
+        "summary": "<Subject 1> bolts down a rain-slicked alley as twin surveillance drones sweep overhead.",
+        "retention_analysis": [
+          {
+            "target": "<Subject 1>",
+            "shots": [1],
+            "scope": "",
+            "relationship": "fully_preserved",
+            "detail": "facial identity and weathered navy bomber jacket remain consistent"
+          }
+        ],
+        "alignment": [],
+        "style": "Live-action night cinematography with practical alley lighting and wet concrete texture",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "transition": "",
+            "style": "",
+            "composition": {
+              "framing_id": "comp-low-3-4",
+              "shot_size": "Medium wide shot",
+              "framing": "Low three-quarter framing placing <Subject 1> off-center left against narrow wet brick walls"
+            },
+            "subject_state": {
+              "summary": "<Subject 1> crouched behind a damp steel dumpster, shoulders coiled",
+              "gaze": "Her eyes stay locked upward on the sweeping crimson beams",
+              "expression": "Her jaw is clenched in tense focus",
+              "breathing": "Short visible breaths mist in the cold air",
+              "posture": "Her weight rests low on the balls of her feet",
+              "hands": "Her right hand grips the wet brick corner for leverage"
+            },
+            "action_chain": {
+              "initial_state": "<Subject 1> holds motionless in the narrow shadow behind the dumpster as two drones sweep overhead",
+              "trigger": "A crimson scanning beam clips the steel rim inches above her shoulder",
+              "primary_action": "<Subject 1> lunges forward across the rain-slicked asphalt into a low sprint",
+              "additional_actions": [],
+              "displacement": "She drives three rapid paces down-alley",
+              "contact_or_reaction": "Her boots slap through a puddle",
+              "final_state": "<Subject 1> skids behind a corrugated archway"
+            },
+            "camera_chain": {
+              "movement_id": "move-side-track",
+              "variant_id": "side-track",
+              "position": "Camera positioned low near the wet asphalt beside <Subject 1>",
+              "movement": "Side tracking",
+              "direction": "right-to-left alongside her sprint",
+              "speed": "fast",
+              "amplitude": "large",
+              "subject_followed": "<Subject 1>",
+              "focus": "Focus holds crisply on <Subject 1>'s face",
+              "depth_of_field": "Moderate shallow depth of field"
+            },
+            "environment_feedback": {
+              "physical_response": "Splashed puddle water arcs across the alley floor",
+              "effects": [
+                {
+                  "trigger": "The red scanner beam crosses fine rain",
+                  "effect": "a sharp crimson light shaft cuts through the mist",
+                  "motion": "sweeping downward",
+                  "response": "glinting off wet puddles"
+                }
+              ]
+            },
+            "lighting": {
+              "lighting": "Dim sodium alley spill undercut by pulsing crimson drone searchlights",
+              "light_direction": "Overhead back-left searchlight beams",
+              "colour_contrast": "Cold steel-blue night shadows",
+              "reflections": "Broken crimson streaks",
+              "atmosphere": "Fine cold drizzle",
+              "materials": "Damp matte concrete"
+            },
+            "continuity": {
+              "continuity": "Matches preceding alley wetness",
+              "recovery": "Motion carries fluidly"
+            },
+            "dialogue": [
+              {
+                "speakers": ["S1"],
+                "identity": "<Subject 1>",
+                "language": "English",
+                "text": "Move—now!",
+                "delivery": "urgent whispered",
+                "voiceover": false,
+                "singing": false,
+                "from_previous": false,
+                "to_next": false,
+                "cutoff": false
+              }
+            ],
+            "scene_sound": "Sharp boot splashes in puddles and steady rain"
+          }
+        ],
+        "overall_soundscape": "Steady night rain and drone rotors.",
+        "non_diegetic_music": ""
+      },
+      "expected": "subject_definitions:\n<Subject 1> is Nadia, a young woman in a weathered navy bomber jacket; appearance reference: @image1\n\nsummary:\n[reference generation] <Subject 1> bolts down a rain-slicked alley as twin surveillance drones sweep overhead.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - facial identity and weathered navy bomber jacket remain consistent\n\ndetailed_description:\nLive-action night cinematography with practical alley lighting and wet concrete texture.\n[Shot 1] Medium wide shot, low three-quarter framing placing <Subject 1> off-center left against narrow wet brick walls. <Subject 1> crouched behind a damp steel dumpster, shoulders coiled. <Subject 1> lunges forward across the rain-slicked asphalt into a low sprint. Camera positioned low near the wet asphalt beside <Subject 1>. The camera tracks sideways, right-to-left alongside her sprint at fast speed with large amplitude, following <Subject 1>. Focus holds crisply on <Subject 1>'s face. Moderate shallow depth of field. Dim sodium alley spill undercut by pulsing crimson drone searchlights. <Subject 1> (S1), urgent whispered, says: <d>[English] Move—now!</d> Sharp boot splashes in puddles and steady rain.\n\noverall_soundscape:\nSteady night rain and drone rotors.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "base_two_shot_carry_0",
+      "carry_ms": 0,
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "auto",
+        "task_types": [],
+        "subject_definitions": [],
+        "summary": "",
+        "retention_analysis": [],
+        "alignment": [],
+        "style": "Clean warm morning live-action cinematography",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "transition": "",
+            "style": "",
+            "composition": {
+              "framing_id": "size-cu",
+              "shot_size": "Close-up",
+              "framing": "Centered framing on a stainless espresso portafilter above a white ceramic demitasse"
+            },
+            "subject_state": {
+              "summary": "A barista's steady hand rests beside the warm machine",
+              "gaze": "",
+              "expression": "",
+              "breathing": "",
+              "posture": "",
+              "hands": ""
+            },
+            "action_chain": {
+              "initial_state": "",
+              "trigger": "",
+              "primary_action": "Dark crema-rich espresso pours in a glossy double stream into the cup",
+              "additional_actions": [],
+              "displacement": "",
+              "contact_or_reaction": "",
+              "final_state": ""
+            },
+            "camera_chain": {
+              "movement_id": "move-push-pull",
+              "variant_id": "push-in",
+              "position": "",
+              "movement": "Push In",
+              "direction": "pushing smoothly toward the cup rim",
+              "speed": "slow",
+              "amplitude": "small",
+              "subject_followed": "the rising crema",
+              "focus": "",
+              "depth_of_field": ""
+            },
+            "environment_feedback": {"physical_response": "", "effects": []},
+            "lighting": {
+              "lighting": "Warm morning window light illuminates the counter",
+              "light_direction": "",
+              "colour_contrast": "",
+              "reflections": "",
+              "atmosphere": "",
+              "materials": ""
+            },
+            "continuity": {"continuity": "", "recovery": ""},
+            "dialogue": [],
+            "scene_sound": "Steady hiss of espresso extraction and quiet ceramic resonance"
+          },
+          {
+            "number": 2,
+            "start_ms": 2500,
+            "transition": "cut",
+            "style": "",
+            "composition": {
+              "framing_id": "size-mcu",
+              "shot_size": "Medium close-up",
+              "framing": "Soft three-quarter framing across the wooden cafe bar"
+            },
+            "subject_state": {"summary": "", "gaze": "", "expression": "", "breathing": "", "posture": "", "hands": ""},
+            "action_chain": {
+              "initial_state": "",
+              "trigger": "",
+              "primary_action": "The barista lifts the steaming ceramic cup cleanly off the drip tray",
+              "additional_actions": [],
+              "displacement": "",
+              "contact_or_reaction": "",
+              "final_state": ""
+            },
+            "camera_chain": {
+              "movement_id": "move-static",
+              "variant_id": "static",
+              "position": "",
+              "movement": "Static Shot",
+              "direction": "",
+              "speed": "",
+              "amplitude": "",
+              "subject_followed": "the ceramic cup",
+              "focus": "",
+              "depth_of_field": ""
+            },
+            "environment_feedback": {"physical_response": "", "effects": []},
+            "lighting": {
+              "lighting": "Warm morning window light illuminates the counter",
+              "light_direction": "",
+              "colour_contrast": "",
+              "reflections": "",
+              "atmosphere": "",
+              "materials": ""
+            },
+            "continuity": {"continuity": "", "recovery": ""},
+            "dialogue": [],
+            "scene_sound": "Soft porcelain clink against the saucer"
+          },
+          {
+            "number": 3,
+            "start_ms": 4200,
+            "transition": "continue",
+            "style": "",
+            "composition": {"framing_id": "", "shot_size": "", "framing": ""},
+            "subject_state": {"summary": "", "gaze": "", "expression": "", "breathing": "", "posture": "", "hands": ""},
+            "action_chain": {
+              "initial_state": "",
+              "trigger": "",
+              "primary_action": "Steam curls gently upward as the barista slides the saucer forward",
+              "additional_actions": [],
+              "displacement": "",
+              "contact_or_reaction": "",
+              "final_state": ""
+            },
+            "camera_chain": {
+              "movement_id": "",
+              "variant_id": "",
+              "position": "",
+              "movement": "",
+              "direction": "",
+              "speed": "",
+              "amplitude": "",
+              "subject_followed": "",
+              "focus": "",
+              "depth_of_field": ""
+            },
+            "environment_feedback": {"physical_response": "", "effects": []},
+            "lighting": {"lighting": "", "light_direction": "", "colour_contrast": "", "reflections": "", "atmosphere": "", "materials": ""},
+            "continuity": {"continuity": "", "recovery": ""},
+            "dialogue": [],
+            "scene_sound": ""
+          }
+        ],
+        "overall_soundscape": "Quiet morning cafe hum, gentle espresso hiss, and crisp porcelain contact.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] Clean warm morning live-action cinematography. Close-up, centered framing on a stainless espresso portafilter above a white ceramic demitasse. A barista's steady hand rests beside the warm machine. Dark crema-rich espresso pours in a glossy double stream into the cup. The camera pushes in, pushing smoothly toward the cup rim at slow speed with small amplitude, following the rising crema. Warm morning window light illuminates the counter. Steady hiss of espresso extraction and quiet ceramic resonance.\n[Shot 2] At 00:02.500, the camera cuts to a new shot. Medium close-up, soft three-quarter framing across the wooden cafe bar. The barista lifts the steaming ceramic cup cleanly off the drip tray. The camera remains static, framing the ceramic cup. Warm morning window light illuminates the counter. Soft porcelain clink against the saucer.\n[Shot 3] At 00:04.200, the view continues without a cut. Steam curls gently upward as the barista slides the saucer forward.\n\noverall_soundscape:\nQuiet morning cafe hum, gentle espresso hiss, and crisp porcelain contact.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "base_two_shot_carry_500",
+      "carry_ms": 500,
+      "spec_ref": "base_two_shot_carry_0",
+      "expected": "integrated_multimodal_description:\n[Shot 1] Clean warm morning live-action cinematography. Close-up, centered framing on a stainless espresso portafilter above a white ceramic demitasse. A barista's steady hand rests beside the warm machine. Dark crema-rich espresso pours in a glossy double stream into the cup. The camera pushes in, pushing smoothly toward the cup rim at slow speed with small amplitude, following the rising crema. Warm morning window light illuminates the counter. Steady hiss of espresso extraction and quiet ceramic resonance.\n[Shot 2] At 00:03.000, the camera cuts to a new shot. Medium close-up, soft three-quarter framing across the wooden cafe bar. The barista lifts the steaming ceramic cup cleanly off the drip tray. The camera remains static, framing the ceramic cup. Warm morning window light illuminates the counter. Soft porcelain clink against the saucer.\n[Shot 3] At 00:04.700, the view continues without a cut. Steam curls gently upward as the barista slides the saucer forward.\n\noverall_soundscape:\nQuiet morning cafe hum, gentle espresso hiss, and crisp porcelain contact.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "base_flf2va_alignment",
+      "carry_ms": 0,
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "auto",
+        "task_types": [],
+        "subject_definitions": [],
+        "summary": "",
+        "retention_analysis": [],
+        "alignment": [
+          "How the reference pictures align with the target video — @image1 (from [Shot 1]) aligns with the 0.00-second mark; @image2 (from [Shot 1]) aligns with the 2.00-second mark."
+        ],
+        "style": "",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "transition": "",
+            "style": "",
+            "composition": {"framing_id": "size-ws", "shot_size": "Wide shot", "framing": "Wide shot framing the mist-covered harbor pier"},
+            "subject_state": {"summary": "", "gaze": "", "expression": "", "breathing": "", "posture": "", "hands": ""},
+            "action_chain": {
+              "initial_state": "",
+              "trigger": "",
+              "primary_action": "A wooden skiff drifts smoothly from the left piling to the lantern post",
+              "additional_actions": [],
+              "displacement": "",
+              "contact_or_reaction": "",
+              "final_state": ""
+            },
+            "camera_chain": {
+              "movement_id": "move-pan",
+              "variant_id": "pan-right",
+              "position": "",
+              "movement": "Pan Right",
+              "direction": "",
+              "speed": "slow",
+              "amplitude": "small",
+              "subject_followed": "",
+              "focus": "",
+              "depth_of_field": ""
+            },
+            "environment_feedback": {"physical_response": "", "effects": []},
+            "lighting": {"lighting": "", "light_direction": "", "colour_contrast": "", "reflections": "", "atmosphere": "", "materials": ""},
+            "continuity": {"continuity": "", "recovery": ""},
+            "dialogue": [],
+            "scene_sound": "Gentle harbor water lapping against wood"
+          }
+        ],
+        "overall_soundscape": "Soft harbor water and distant gulls.",
+        "non_diegetic_music": ""
+      },
+      "expected": "How the reference pictures align with the target video — @image1 (from [Shot 1]) aligns with the 0.00-second mark; @image2 (from [Shot 1]) aligns with the 2.00-second mark.\n\nintegrated_multimodal_description:\n[Shot 1] Wide shot framing the mist-covered harbor pier. A wooden skiff drifts smoothly from the left piling to the lantern post. The camera pans right at slow speed with small amplitude. Gentle harbor water lapping against wood.\n\noverall_soundscape:\nSoft harbor water and distant gulls.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "static_camera_suppression",
+      "carry_ms": 0,
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "auto",
+        "task_types": [],
+        "subject_definitions": [],
+        "summary": "",
+        "retention_analysis": [],
+        "alignment": [],
+        "style": "",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "transition": "",
+            "style": "",
+            "composition": {"framing_id": "", "shot_size": "Medium shot", "framing": ""},
+            "subject_state": {"summary": "", "gaze": "", "expression": "", "breathing": "", "posture": "", "hands": ""},
+            "action_chain": {
+              "initial_state": "",
+              "trigger": "",
+              "primary_action": "A clock pendulum swings steadily inside a glass cabinet",
+              "additional_actions": [],
+              "displacement": "",
+              "contact_or_reaction": "",
+              "final_state": ""
+            },
+            "camera_chain": {
+              "movement_id": "move-static",
+              "variant_id": "static",
+              "position": "",
+              "movement": "Static Shot",
+              "direction": "sweeping left",
+              "speed": "fast",
+              "amplitude": "large",
+              "subject_followed": "the brass pendulum",
+              "focus": "",
+              "depth_of_field": ""
+            },
+            "environment_feedback": {"physical_response": "", "effects": []},
+            "lighting": {"lighting": "", "light_direction": "", "colour_contrast": "", "reflections": "", "atmosphere": "", "materials": ""},
+            "continuity": {"continuity": "", "recovery": ""},
+            "dialogue": [],
+            "scene_sound": ""
+          }
+        ],
+        "overall_soundscape": "",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] Medium shot. A clock pendulum swings steadily inside a glass cabinet. The camera remains static, framing the brass pendulum.\n\noverall_soundscape:\nN/A\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "multi_action_effects_dialogue",
+      "carry_ms": 0,
+      "spec": {
+        "version": 1,
+        "advanced": true,
+        "mode": "auto",
+        "task_types": [],
+        "subject_definitions": [],
+        "summary": "",
+        "retention_analysis": [],
+        "alignment": [],
+        "style": "",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "transition": "",
+            "style": "Crisp twilight naturalism",
+            "composition": {"framing_id": "", "shot_size": "Full shot", "framing": ""},
+            "subject_state": {"summary": "", "gaze": "", "expression": "", "breathing": "", "posture": "", "hands": ""},
+            "action_chain": {
+              "initial_state": "Two climbers brace on a narrow slate ledge",
+              "trigger": "Loose gravel slides from above",
+              "primary_action": "The lead climber snaps a carabiner onto the anchor bolt",
+              "additional_actions": [
+                "She pulls slack through the belay loop",
+                "Her partner shifts his boots onto a wider foothold"
+              ],
+              "displacement": "Both lean inward toward the cliff face",
+              "contact_or_reaction": "Pebbles bounce off their helmets into the gorge",
+              "final_state": "Both hold steady against the rock wall"
+            },
+            "camera_chain": {
+              "movement_id": "",
+              "variant_id": "",
+              "position": "",
+              "movement": "",
+              "direction": "",
+              "speed": "",
+              "amplitude": "",
+              "subject_followed": "",
+              "focus": "",
+              "depth_of_field": ""
+            },
+            "environment_feedback": {
+              "physical_response": "Chalk dust lifts off the stone edge",
+              "effects": [
+                {"trigger": "Wind gust strikes the ridge", "effect": "fine snow scatters sideways", "motion": "spiraling off the cliff", "response": "stinging against their jackets"},
+                {"trigger": "Carabiner gate closes", "effect": "a sharp metallic glint flashes on the bolt", "motion": "", "response": ""}
+              ]
+            },
+            "lighting": {"lighting": "", "light_direction": "", "colour_contrast": "", "reflections": "", "atmosphere": "", "materials": ""},
+            "continuity": {"continuity": "", "recovery": ""},
+            "dialogue": [
+              {
+                "speakers": ["S1"],
+                "identity": "<Subject 1>",
+                "language": "English",
+                "text": "I remember that ridge well.",
+                "delivery": "calm",
+                "voiceover": true,
+                "singing": false,
+                "from_previous": false,
+                "to_next": false,
+                "cutoff": false
+              },
+              {
+                "speakers": ["S2"],
+                "identity": "<Subject 2>",
+                "language": "English",
+                "text": "Hold on—",
+                "delivery": "",
+                "voiceover": false,
+                "singing": true,
+                "from_previous": true,
+                "to_next": false,
+                "cutoff": true
+              }
+            ],
+            "scene_sound": "Metallic carabiner snap and rushing ridge wind"
+          }
+        ],
+        "overall_soundscape": "Howling ridge wind and scattering scree.",
+        "non_diegetic_music": "Low cello drone building slowly."
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] Crisp twilight naturalism. Full shot. Two climbers brace on a narrow slate ledge. Loose gravel slides from above. The lead climber snaps a carabiner onto the anchor bolt. She pulls slack through the belay loop. Her partner shifts his boots onto a wider foothold. Both lean inward toward the cliff face. Pebbles bounce off their helmets into the gorge. Both hold steady against the rock wall. Chalk dust lifts off the stone edge. Wind gust strikes the ridge, fine snow scatters sideways, spiraling off the cliff, stinging against their jackets. Carabiner gate closes, a sharp metallic glint flashes on the bolt. <Subject 1> (S1), calm, says in an off-screen voiceover: <d>[English] I remember that ridge well.</d> while the corresponding on-screen characters' lips remain completely closed. <Subject 2> (S2) sings: <d>[English] <scenetrans>Hold on—<cutoff></d> The audio continues seamlessly across the cut. Metallic carabiner snap and rushing ridge wind.\n\noverall_soundscape:\nHowling ridge wind and scattering scree.\n\nnon_diegetic_music:\nLow cello drone building slowly."
+    },
+    {
+      "id": "empty_role_and_custom_move",
+      "carry_ms": 0,
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "auto",
+        "task_types": ["reference generation", "audio reference"],
+        "subject_definitions": [
+          {
+            "target": "<Subject 1>",
+            "description": "is Kenji, an audio engineer at a mixing console",
+            "sources": [
+              {"slot": "@image1", "role": ""},
+              {"slot": "audio1", "role": "voice reference"}
+            ]
+          }
+        ],
+        "summary": "<Subject 1> rides the console faders while referencing @video1.",
+        "retention_analysis": [
+          {
+            "target": "<Subject 1>",
+            "shots": [1],
+            "scope": "",
+            "relationship": "fully_preserved",
+            "detail": "matches @image1"
+          }
+        ],
+        "alignment": [],
+        "style": "",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "transition": "",
+            "style": "",
+            "composition": {"framing_id": "", "shot_size": "Medium shot", "framing": ""},
+            "subject_state": {"summary": "", "gaze": "", "expression": "", "breathing": "", "posture": "", "hands": ""},
+            "action_chain": {
+              "initial_state": "",
+              "trigger": "",
+              "primary_action": "<Subject 1> pushes three motorized faders up while checking @video1 on the monitor",
+              "additional_actions": [],
+              "displacement": "",
+              "contact_or_reaction": "",
+              "final_state": ""
+            },
+            "camera_chain": {
+              "movement_id": "",
+              "variant_id": "",
+              "position": "",
+              "movement": "gliding sideways on rails",
+              "direction": "across the glowing console",
+              "speed": "Slow",
+              "amplitude": "Small",
+              "subject_followed": "<Subject 1>",
+              "focus": "",
+              "depth_of_field": ""
+            },
+            "environment_feedback": {"physical_response": "", "effects": []},
+            "lighting": {"lighting": "", "light_direction": "", "colour_contrast": "", "reflections": "", "atmosphere": "", "materials": ""},
+            "continuity": {"continuity": "", "recovery": ""},
+            "dialogue": [],
+            "scene_sound": ""
+          }
+        ],
+        "overall_soundscape": "Soft studio room tone guided by @audio1.",
+        "non_diegetic_music": ""
+      },
+      "expected": "subject_definitions:\n<Subject 1> is Kenji, an audio engineer at a mixing console; reference: @image1; voice reference: @audio1\n\nsummary:\n[reference generation + audio reference] <Subject 1> rides the console faders while referencing @video1.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - matches @image1\n\ndetailed_description:\n[Shot 1] Medium shot. <Subject 1> pushes three motorized faders up while checking @video1 on the monitor. The camera moves with gliding sideways on rails, across the glowing console at slow speed with small amplitude, following <Subject 1>.\n\noverall_soundscape:\nSoft studio room tone guided by @audio1.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_pull_pan_concise",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "A lantern swings above the pier"},
+            "camera_chain": {
+              "movement_id": "move-push-pull",
+              "variant_id": "pull-out",
+              "movement": "Pull Out",
+              "secondary_movement_id": "move-pan",
+              "secondary_variant_id": "pan-left",
+              "secondary_movement": "Pan Left",
+              "speed": "slow",
+              "amplitude": "small"
+            }
+          }
+        ],
+        "overall_soundscape": "Soft harbor water.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] A lantern swings above the pier. The camera pulls out while panning left at slow speed with small amplitude.\n\noverall_soundscape:\nSoft harbor water.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_rising_spiral_full",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "<Subject 1> stands at the center of the courtyard"},
+            "camera_chain": {
+              "movement_id": "move-orbit-360",
+              "variant_id": "orbit-cw",
+              "movement": "Orbit",
+              "direction": "Full 360-degree clockwise rotation circling the subject",
+              "secondary_movement_id": "move-crane",
+              "secondary_variant_id": "crane-up",
+              "secondary_movement": "Crane Up",
+              "secondary_direction": "Sweeping ascent lifting away from subject to reveal scale",
+              "speed": "slow",
+              "amplitude": "large",
+              "subject_followed": "<Subject 1>"
+            }
+          }
+        ],
+        "overall_soundscape": "Distant wind across stone.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] <Subject 1> stands at the center of the courtyard. The camera orbits, full 360-degree clockwise rotation circling the subject, while craning up, sweeping ascent lifting away from subject to reveal scale, at slow speed with large amplitude, following <Subject 1>.\n\noverall_soundscape:\nDistant wind across stone.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_acrobatic_fpv",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "A courier weaves through hanging cables"},
+            "camera_chain": {
+              "movement_id": "move-fpv",
+              "variant_id": "fpv",
+              "movement": "FPV Flythrough",
+              "direction": "Fast banking agile flight weaving through obstacles toward the subject",
+              "secondary_movement_id": "move-roll",
+              "secondary_variant_id": "barrel",
+              "secondary_movement": "Barrel roll",
+              "secondary_direction": "Continuous 360-degree barrel roll along the lens axis",
+              "speed": "fast",
+              "amplitude": "large"
+            }
+          }
+        ],
+        "overall_soundscape": "Rushing wind.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] A courier weaves through hanging cables. The camera weaves in an FPV flythrough, fast banking agile flight weaving through obstacles toward the subject, while executing a continuous barrel roll, continuous 360-degree barrel roll along the lens axis, at fast speed with large amplitude.\n\noverall_soundscape:\nRushing wind.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_gritty_chase_feel",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "<Subject 1> sprints through the wet tunnel"},
+            "camera_chain": {
+              "movement_id": "move-low-chase",
+              "variant_id": "low-chase",
+              "movement": "Low-Angle Chase",
+              "direction": "Low aggressive chase sweeping tightly past and around the moving subject",
+              "secondary_movement_id": "move-handheld",
+              "secondary_variant_id": "shake-slight",
+              "secondary_movement": "Shake Slightly",
+              "secondary_direction": "Subtle handheld micro-tremor",
+              "speed": "fast",
+              "amplitude": "large",
+              "subject_followed": "<Subject 1>"
+            }
+          }
+        ],
+        "overall_soundscape": "Pounding footsteps.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] <Subject 1> sprints through the wet tunnel. The camera sweeps in a low-angle chase, low aggressive chase sweeping tightly past and around the moving subject, at fast speed with large amplitude, with subtle handheld micro-tremor, following <Subject 1>.\n\noverall_soundscape:\nPounding footsteps.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_gritty_chase_feel_primary",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "<Subject 1> sprints through the wet tunnel"},
+            "camera_chain": {
+              "movement_id": "move-handheld",
+              "variant_id": "shake-slight",
+              "movement": "Shake Slightly",
+              "direction": "Subtle handheld micro-tremor",
+              "secondary_movement_id": "move-low-chase",
+              "secondary_variant_id": "low-chase",
+              "secondary_movement": "Low-Angle Chase",
+              "secondary_direction": "Low aggressive chase sweeping tightly past and around the moving subject",
+              "speed": "fast",
+              "amplitude": "large",
+              "subject_followed": "<Subject 1>"
+            }
+          }
+        ],
+        "overall_soundscape": "Pounding footsteps.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] <Subject 1> sprints through the wet tunnel. The camera sweeps in a low-angle chase, low aggressive chase sweeping tightly past and around the moving subject, at fast speed with large amplitude, with subtle handheld micro-tremor, following <Subject 1>.\n\noverall_soundscape:\nPounding footsteps.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "compound_gritty_chase_feel_empty_dir",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "mode": "base",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "Boots splash along the alley"},
+            "camera_chain": {
+              "movement_id": "move-low-chase",
+              "variant_id": "low-chase",
+              "movement": "Low-Angle Chase",
+              "secondary_movement_id": "move-handheld",
+              "secondary_variant_id": "shake-slight",
+              "secondary_movement": "Shake Slightly",
+              "speed": "fast",
+              "amplitude": "large"
+            }
+          }
+        ],
+        "overall_soundscape": "Splashing rain.",
+        "non_diegetic_music": ""
+      },
+      "expected": "integrated_multimodal_description:\n[Shot 1] Boots splash along the alley. The camera sweeps in a low-angle chase at fast speed with large amplitude, with subtle handheld shake.\n\noverall_soundscape:\nSplashing rain.\n\nnon_diegetic_music:\nN/A"
+    }
+  ],
+  "raw_convert_cases": [
+    {
+      "id": "raw_legacy_37_cues",
+      "carry_ms": 500,
+      "raw_text": "How the reference pictures align with the target video — @image1 aligns with 0.00s.\n\nsubject_definitions:\n<Subject 1> is Nadia in a navy jacket; appearance reference: @image1; reference: @image2\n\nsummary:\n[reference generation] <Subject 1> crosses the wet alley.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - face and jacket\n\ndetailed_description:\nCrisp night cinematography.\n[Shot 1]\nStyle: Practical wet night look\nComposition: Low three-quarter framing\nInitial state: <Subject 1> crouches behind a dumpster\nTrigger: Red scanner light clips the dumpster\nAction 1: <Subject 1> sprints across the asphalt\nAction 2: She vaults a wooden crate\nContact: Boots slap through a puddle\nReaction: Drones bank sharply overhead\nShot size: Medium wide shot\nCamera position: Low near the asphalt\nCamera movement: Side Tracking\nCamera direction: right-to-left alongside her sprint\nCamera speed: Fast\nCamera amplitude: Large\nCamera subject: <Subject 1>\nFocus: Crisp on <Subject 1>\nEffect 1 trigger: Red beam hits drizzle\nEffect 1: Crimson light shaft\nEffect 1 motion: sweeping down the bricks\nEffect 1 response: glinting on wet steel\nPhysical response: Puddle spray arcs sideways\nLighting: Dim sodium spill and red beams\nLight direction: Overhead back-left\nColour and contrast: Cold blue vs crimson\nReflections: Broken streaks on asphalt\nAtmosphere: Cold fine drizzle\nMaterials: Wet concrete and damp nylon\nDepth of field: Moderate shallow depth of field\nGaze: Eyes locked on the beams\nExpression: Jaw clenched\nBreathing: Short visible mist breaths\nPosture: Weight forward low\nHands: Right hand gripping brick\nContinuity: Matches wet alley from clip 1\nRecovery: Smooth deceleration into crouch\nEnd state: <Subject 1> crouched behind archway\nDialogue: <Subject 1> (S1), urgent, says: <d>[English] Go!</d>\nScene sound: Wet boot splashes and rotor hum\n[Shot 2] At 00:03.000, the camera cuts to a new shot.\nAction: <Subject 1> peers around the brick corner\n\noverall_soundscape:\nSteady rain and rotor hum.\n\nnon_diegetic_music:\nN/A",
+      "expected_checks": {
+        "advanced": true,
+        "mode": "auto",
+        "alignment_len": 1,
+        "sources": [{"slot": "image1", "role": "appearance"}, {"slot": "image2", "role": ""}],
+        "shot_count": 2,
+        "shot1_action": {
+          "initial_state": "<Subject 1> crouches behind a dumpster",
+          "trigger": "Red scanner light clips the dumpster",
+          "primary_action": "<Subject 1> sprints across the asphalt",
+          "additional_actions": ["She vaults a wooden crate"],
+          "contact_or_reaction": "Boots slap through a puddle. Drones bank sharply overhead",
+          "final_state": "<Subject 1> crouched behind archway"
+        },
+        "shot1_camera": {
+          "position": "Low near the asphalt",
+          "movement": "Side Tracking",
+          "direction": "right-to-left alongside her sprint",
+          "speed": "fast",
+          "amplitude": "large",
+          "subject_followed": "<Subject 1>",
+          "focus": "Crisp on <Subject 1>",
+          "depth_of_field": "Moderate shallow depth of field"
+        },
+        "shot1_effect_count": 1,
+        "shot1_dialogue_text": "Go!",
+        "shot2_start_ms": 2500,
+        "shot2_transition": "cut",
+        "dropped_narratives": [],
+        "unparsed_prose_shots": []
+      }
+    },
+    {
+      "id": "raw_hybrid_dropped_narrative",
+      "carry_ms": 0,
+      "raw_text": "integrated_multimodal_description:\n[Shot 1] High aerial view watching Nadia run down the street.\nComposition: Low angle framing\nAction: Nadia sprints under the bridge\nCamera movement: Side Tracking\n\noverall_soundscape:\nRain.\n\nnon_diegetic_music:\nN/A",
+      "expected_checks": {
+        "advanced": false,
+        "shot1_primary_action": "Nadia sprints under the bridge",
+        "dropped_narratives": [{"shot": 1, "text": "High aerial view watching Nadia run down the street."}],
+        "unparsed_prose_shots": []
+      }
+    },
+    {
+      "id": "raw_pure_prose",
+      "carry_ms": 0,
+      "raw_text": "A lone lantern sways gently above a rainy cobblestone dock while fog drifts past moored boats.",
+      "expected_checks": {
+        "advanced": false,
+        "shot1_primary_action": "A lone lantern sways gently above a rainy cobblestone dock while fog drifts past moored boats.",
+        "dropped_narratives": [],
+        "unparsed_prose_shots": [1]
+      }
+    },
+    {
+      "id": "raw_flf2va_alignment_roundtrip",
+      "carry_ms": 0,
+      "raw_text": "How the reference pictures align with the target video — @image1 (from [Shot 1]) aligns with the 0.00-second mark.\n\nintegrated_multimodal_description:\n[Shot 1] A skiff drifts past the harbor piling.\n\noverall_soundscape:\nWater lapping.\n\nnon_diegetic_music:\nN/A",
+      "expected_checks": {
+        "advanced": false,
+        "mode": "auto",
+        "alignment_len": 1,
+        "unparsed_prose_shots": [1]
+      }
+    }
+  ],
+  "lint_cases": [
+    {
+      "id": "camera_height_clash_low_vs_high",
+      "spec": {
+        "version": 1,
+        "advanced": true,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "composition": {"framing_id": "lens-fisheye-low-8", "shot_size": "Wide shot", "framing": "Fisheye Low 8mm"},
+            "camera_chain": {"position": "High aerial crane rig straight overhead"}
+          }
+        ]
+      },
+      "expected_codes": ["camera_height_clash"],
+      "expected_paths": ["shots[0].camera_chain.position"]
+    },
+    {
+      "id": "camera_height_clash_high_vs_ground",
+      "spec": {
+        "version": 1,
+        "advanced": true,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "composition": {"framing_id": "height-over-head", "shot_size": "Wide shot", "framing": "Over-the-Head High"},
+            "camera_chain": {"position": "Ground-level low angle skimming the floor"}
+          }
+        ]
+      },
+      "expected_codes": ["camera_height_clash"],
+      "expected_paths": ["shots[0].camera_chain.position"]
+    },
+    {
+      "id": "dof_focus_clash",
+      "spec": {
+        "version": 1,
+        "advanced": true,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "camera_chain": {
+              "focus": "Rack focus shifting onto soft bokeh background",
+              "depth_of_field": "Deep focus keeping everything sharp front to back"
+            }
+          }
+        ]
+      },
+      "expected_codes": ["dof_focus_clash"],
+      "expected_paths": ["shots[0].camera_chain.depth_of_field"]
+    },
+    {
+      "id": "summary_camera_leak",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "summary": "A low-angle dolly tracking shot follows Nadia through the market.",
+        "shots": [{"number": 1, "start_ms": 0, "action_chain": {"primary_action": "Nadia weaves past market stalls"}}]
+      },
+      "expected_codes": ["summary_camera_leak"],
+      "expected_paths": ["summary"]
+    },
+    {
+      "id": "static_camera_motion_clash",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "camera_chain": {"movement_id": "move-static", "movement": "Static Shot", "direction": "panning left", "speed": "fast"}
+          }
+        ]
+      },
+      "expected_codes": ["static_camera_motion_clash"],
+      "expected_paths": ["shots[0].camera_chain.movement"]
+    },
+    {
+      "id": "unsolicited_screen_fx",
+      "spec": {
+        "version": 1,
+        "advanced": true,
+        "style": "Shot on 35mm film with subtle vignette",
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "lighting": {"atmosphere": "Warm dusk with anamorphic lens flare"}
+          }
+        ]
+      },
+      "expected_codes": ["unsolicited_screen_fx"],
+      "expected_paths": ["style", "shots[0].lighting.atmosphere"]
+    },
+    {
+      "id": "unbound_subject_ref",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "subject_definitions": [
+          {"target": "<Subject 1>", "description": "Nadia", "sources": [{"slot": "image1", "role": "appearance"}]}
+        ],
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "action_chain": {"primary_action": "<Subject 1> hands the key to <Subject 2>"}
+          }
+        ]
+      },
+      "expected_codes": ["unbound_subject_ref"],
+      "expected_paths": ["shots[0].action_chain.primary_action"]
+    },
+    {
+      "id": "camera_axis_clash_orbit_vs_side",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "camera_chain": {
+              "movement_id": "move-orbit-360",
+              "movement": "Orbit",
+              "secondary_movement_id": "move-side-track",
+              "secondary_movement": "Side Tracking"
+            }
+          }
+        ]
+      },
+      "expected_codes": ["camera_axis_clash"],
+      "expected_paths": ["shots[0].camera_chain.secondary_movement"]
+    },
+    {
+      "id": "static_primary_with_secondary",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "camera_chain": {
+              "movement_id": "move-static",
+              "movement": "Static Shot",
+              "secondary_movement_id": "move-pan",
+              "secondary_movement": "Pan Left"
+            }
+          }
+        ]
+      },
+      "expected_codes": ["static_camera_motion_clash"],
+      "expected_paths": ["shots[0].camera_chain.movement"]
+    },
+    {
+      "id": "moving_primary_with_static_secondary",
+      "spec": {
+        "version": 1,
+        "advanced": false,
+        "shots": [
+          {
+            "number": 1,
+            "start_ms": 0,
+            "camera_chain": {
+              "movement_id": "move-push-pull",
+              "movement": "Push In",
+              "secondary_movement_id": "move-static",
+              "secondary_movement": "Static Shot"
+            }
+          }
+        ]
+      },
+      "expected_codes": ["camera_axis_clash", "static_camera_motion_clash"],
+      "expected_paths": ["shots[0].camera_chain.secondary_movement", "shots[0].camera_chain.movement"]
+    }
+  ],
+  "catalog_movement_cases": {
+    "Static Shot": "The camera remains static.",
+    "Push In": "The camera pushes in.",
+    "Pull Out": "The camera pulls out.",
+    "Zoom In": "The camera zooms in.",
+    "Zoom Out": "The camera zooms out.",
+    "Crash Zoom": "The camera snaps in with a crash zoom.",
+    "Snap Zoom": "The camera snaps tightly with a rapid focal zoom.",
+    "Pan Left": "The camera pans left.",
+    "Pan Right": "The camera pans right.",
+    "Tilt Up": "The camera tilts up.",
+    "Tilt Down": "The camera tilts down.",
+    "Pedestal Up": "The camera pedestals up.",
+    "Pedestal Down": "The camera pedestals down.",
+    "Side Tracking": "The camera tracks sideways.",
+    "Truck Left": "The camera trucks left.",
+    "Truck Right": "The camera trucks right.",
+    "Tracking Shot": "The camera tracks smoothly.",
+    "Backward Tracking": "The camera tracks backward.",
+    "Follow Tracking": "The camera tracks forward behind the subject.",
+    "Ground Skim Forward": "The camera skims forward inches above the ground.",
+    "Ground Skim Backward": "The camera skims backward inches above the ground.",
+    "Push Past": "The camera pushes closely past the foreground.",
+    "Push Through": "The camera pushes cleanly through the opening.",
+    "Lateral Reveal Left": "The camera slides left in a lateral reveal.",
+    "Lateral Reveal Right": "The camera slides right in a lateral reveal.",
+    "Counter-Motion": "The camera glides in opposing counter-motion.",
+    "Crane Down": "The camera cranes down.",
+    "Crane Up": "The camera cranes up.",
+    "Drone Aerial": "The camera glides in a drone aerial sweep.",
+    "FPV Flythrough": "The camera weaves in an FPV flythrough.",
+    "Low-Angle Chase": "The camera sweeps in a low-angle chase.",
+    "180° Arc": "The camera sweeps in a 180-degree arc.",
+    "Arc Shot": "The camera arcs around.",
+    "Orbit": "The camera orbits.",
+    "Reverse Orbit": "The camera counter-orbits in reverse.",
+    "Bullet Time": "The camera sweeps in a bullet-time orbital arc.",
+    "S-Curve Glide": "The camera glides along a sinuous S-curve.",
+    "Vertical Arc": "The camera arcs vertically.",
+    "Pendulum Swing": "The camera swings in a pendulum arc.",
+    "Swoop": "The camera swoops in a curving aerial arc.",
+    "Dive": "The camera dives steeply downward.",
+    "Whip-pan": "The camera whip-pans.",
+    "Handheld": "The camera moves handheld.",
+    "Shake Slightly": "The camera trembles with subtle handheld shake.",
+    "Shake Strongly": "The camera jolts with strong handheld shake.",
+    "Roll Clockwise": "The camera rolls clockwise.",
+    "Roll Counterclockwise": "The camera rolls counterclockwise.",
+    "Barrel roll": "The camera executes a continuous barrel roll.",
+    "POV": "The camera moves in first-person POV.",
+    "Selfie Handheld": "The camera tracks in arm's-length selfie handheld.",
+    "Wide Selfie Handheld": "The camera tracks in an ultra-wide 0.5x arm's-length selfie handheld.",
+    "Mount Rig": "The camera holds a locked body-mounted rig perspective.",
+    "Dolly Zoom": "The camera performs a dolly zoom."
+  }
+}

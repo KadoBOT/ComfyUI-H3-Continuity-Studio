@@ -1,0 +1,1232 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installDom, findAll} from './fake_dom.mjs';
+
+installDom();
+
+// Enhance FakeElement for SequencePlayer tests: media element methods, src reflection, querySelectorAll.
+const baseCreateElement = document.createElement;
+function installMediaDom() {
+  document.createElement = (tag) => {
+    const node = baseCreateElement(tag);
+    node.matches = (selector) => {
+      if (selector === 'video') return node.tagName === 'VIDEO';
+      if (selector === 'audio') return node.tagName === 'AUDIO';
+      if (selector.startsWith('.')) return node.classList.contains(selector.slice(1));
+      return node.tagName === selector.toUpperCase();
+    };
+    node.querySelectorAll = (selector) => findAll(node, (n) => n !== node && n.matches?.(selector));
+    node.querySelector = (selector) => node.querySelectorAll(selector)[0] ?? null;
+
+    if (tag === 'video' || tag === 'audio') {
+      node.paused = true;
+      node.ended = false;
+      node.muted = false;
+      node.volume = 1;
+      node.playbackRate = 1;
+      node.currentTime = 0;
+      node.readyState = 0;
+      node.playsInline = false;
+      node.controls = false;
+      node.preload = '';
+      node.playCalls = 0;
+      node.pauseCalls = 0;
+      node.loadCalls = 0;
+      node.srcHistory = [];
+      Object.defineProperty(node, 'src', {
+        configurable: true,
+        get() { return this.getAttribute('src') ?? ''; },
+        set(val) {
+          this.setAttribute('src', val);
+          this.srcHistory.push(val);
+        },
+      });
+      node.play = () => {
+        node.paused = false;
+        node.ended = false;
+        node.playCalls += 1;
+        return Promise.resolve();
+      };
+      node.pause = () => {
+        node.paused = true;
+        node.pauseCalls += 1;
+      };
+      node.load = () => {
+        node.loadCalls += 1;
+      };
+    }
+    return node;
+  };
+}
+installMediaDom();
+
+// Deterministic rAF + performance.now harness for SequencePlayer tests.
+let rafIdSeq = 0;
+const rafQueue = new Map();
+const cancelledRafIds = [];
+let fakeNowMs = 1000;
+
+globalThis.requestAnimationFrame = (cb) => {
+  const id = ++rafIdSeq;
+  rafQueue.set(id, cb);
+  return id;
+};
+globalThis.cancelAnimationFrame = (id) => {
+  cancelledRafIds.push(id);
+  rafQueue.delete(id);
+};
+const realPerfNow = performance.now.bind(performance);
+function useFakeClock(startMs = 1000) {
+  fakeNowMs = startMs;
+  performance.now = () => fakeNowMs;
+  rafQueue.clear();
+  cancelledRafIds.length = 0;
+}
+function restoreClock() {
+  performance.now = realPerfNow;
+  rafQueue.clear();
+}
+function stepRaf(deltaMs = 16) {
+  fakeNowMs += deltaMs;
+  const batch = [...rafQueue.entries()];
+  rafQueue.clear();
+  for (const [, cb] of batch) cb(fakeNowMs);
+}
+
+const {buildSequencePlaylist, SequencePlayer} = await import('../../web/h3c_sequence_player.mjs');
+
+const viewUrl = (file) => `/view/${file.filename}${file.v ? `?v=${file.v}` : ''}`;
+
+function makeStatusBox(id, filename, {frames = 48, stackFilename = null, width = 1280, height = 720, status = 'done'} = {}) {
+  const item = {
+    id,
+    status,
+    video: filename ? {file: {filename, subfolder: 'h3_sequences/seq', type: 'output'}, frames, fps: 24, width, height} : undefined,
+  };
+  if (stackFilename) {
+    item.stack = {file: {filename: stackFilename, subfolder: 'h3_sequences/seq', type: 'output'}, frames, fps: 24};
+  }
+  return item;
+}
+
+// ============================================================================
+// Part A: buildSequencePlaylist()
+// ============================================================================
+
+test('buildSequencePlaylist honors trim_in/trim_out and prefers entry.stack.file with sourceStartSec === 0', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      // Clip 1: exact 72f, trimmed [12..60) -> 48f visible, unstacked -> sourceStartSec = 12/24 = 0.5, sourceEndSec = 60/24 = 2.5
+      {id: 'a', frames: 72, exact: true, trim_in: 12, trim_out: 60},
+      // Clip 2: exact 72f, trimmed [24..72) -> 48f visible, STACKED -> sourceStartSec = 0, sourceEndSec = 48/24 = 2.0
+      {id: 'b', frames: 72, exact: true, trim_in: 24, trim_out: 72},
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'seg1.mp4', {frames: 72}),
+      makeStatusBox('b', 'seg2.mp4', {frames: 72, stackFilename: 'seg2_stack.mp4'}),
+    ],
+  };
+
+  const pl = buildSequencePlaylist(state, status, viewUrl);
+  assert.equal(pl.mode, 'full');
+  assert.equal(pl.renderedBoxes, 2);
+  assert.equal(pl.totalBoxes, 2);
+  assert.equal(pl.totalFrames, 96);
+  assert.equal(pl.totalDuration, 4);
+  assert.equal(pl.hasOverlapApprox, false);
+  assert.equal(pl.hasPendingBridge, false);
+  assert.equal(pl.replacesClipAudio, false);
+  assert.equal(pl.segments.length, 2);
+
+  assert.equal(pl.segments[0].id, 'box:a');
+  assert.equal(pl.segments[0].kind, 'box');
+  assert.equal(pl.segments[0].boxId, 'a');
+  assert.equal(pl.segments[0].clipNumber, 1);
+  assert.equal(pl.segments[0].url, '/view/seg1.mp4');
+  assert.equal(pl.segments[0].sourceStartSec, 0.5);
+  assert.equal(pl.segments[0].sourceEndSec, 2.5);
+  assert.equal(pl.segments[0].outputStartSec, 0);
+  assert.equal(pl.segments[0].outputEndSec, 2);
+  assert.equal(pl.segments[0].timelineStartFrame, 0);
+  assert.equal(pl.segments[0].timelineFrames, 48);
+  assert.equal(pl.segments[0].movesTimeline, true);
+
+  assert.equal(pl.segments[1].id, 'box:b');
+  assert.equal(pl.segments[1].url, '/view/seg2_stack.mp4');
+  assert.equal(pl.segments[1].sourceStartSec, 0);
+  assert.equal(pl.segments[1].sourceEndSec, 2);
+  assert.equal(pl.segments[1].outputStartSec, 2);
+  assert.equal(pl.segments[1].outputEndSec, 4);
+  assert.equal(pl.segments[1].timelineStartFrame, 48);
+  assert.equal(pl.segments[1].timelineFrames, 48);
+  assert.equal(pl.segments[1].movesTimeline, true);
+
+  assert.deepEqual(pl.clock, [
+    [0, 48, 0, 1],
+    [48, 48, 48, 1],
+  ]);
+  assert.equal(typeof pl.key, 'string');
+  assert.ok(pl.key.length > 0);
+});
+
+test('buildSequencePlaylist inserts FLF2VA/insert bridges with movesTimeline=false and flags pending bridges', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, cut: true},
+      {id: 'c', frames: 48, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b', mode: 'flf2va', frames: 24},
+      {before: 'c', mode: 'insert', frames: 12},
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4'),
+      makeStatusBox('b', 'b.mp4'),
+      makeStatusBox('c', 'c.mp4'),
+    ],
+    bridges: [
+      {box: 'b', mode: 'flf2va', status: 'done', video: {file: {filename: 'br_b.mp4'}, frames: 24, fps: 24}},
+      {box: 'c', mode: 'insert', status: 'pending'},
+    ],
+  };
+
+  const pl = buildSequencePlaylist(state, status, viewUrl);
+  assert.equal(pl.mode, 'full');
+  assert.equal(pl.hasPendingBridge, true);
+  assert.equal(pl.segments.length, 4); // a, bridge:b, b, c (bridge:c skipped as pending)
+  assert.deepEqual(pl.segments.map((s) => s.id), ['box:a', 'bridge:b', 'box:b', 'box:c']);
+
+  const br = pl.segments[1];
+  assert.equal(br.kind, 'bridge');
+  assert.equal(br.boxId, 'b');
+  assert.equal(br.url, '/view/br_b.mp4');
+  assert.equal(br.sourceStartSec, 0);
+  assert.equal(br.sourceEndSec, 1);
+  assert.equal(br.outputStartSec, 2);
+  assert.equal(br.outputEndSec, 3);
+  assert.equal(br.timelineStartFrame, 48);
+  assert.equal(br.movesTimeline, false);
+
+  assert.equal(pl.segments[2].outputStartSec, 3);
+  assert.equal(pl.segments[2].outputEndSec, 5);
+  assert.equal(pl.segments[2].timelineStartFrame, 48);
+
+  assert.equal(pl.totalFrames, 168); // 48 + 24 + 48 + 48
+  assert.deepEqual(pl.clock, [
+    [0, 48, 0, 1],
+    [48, 24, 48, 0],
+    [72, 48, 48, 1],
+    [120, 48, 96, 1],
+  ]);
+
+  // Bypassed bridge is ignored and does NOT set hasPendingBridge.
+  const bypassed = buildSequencePlaylist(
+    {...state, bridges: [{before: 'c', mode: 'insert', frames: 12, bypass: true}]},
+    {...status, bridges: [{box: 'c', mode: 'insert', status: 'pending', bypass: true}]},
+    viewUrl,
+  );
+  assert.equal(bypassed.hasPendingBridge, false);
+  assert.equal(bypassed.segments.length, 3);
+});
+
+test('buildSequencePlaylist trims and splices edit bridges (left/right) and falls back when unrendered', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b', mode: 'edit', left: 12, right: 12},
+    ],
+  };
+  const renderedStatus = {
+    ok: true,
+    boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')],
+    bridges: [{box: 'b', mode: 'edit', status: 'done', left: 12, right: 12, video: {file: {filename: 'edit_b.mp4'}, frames: 24, fps: 24}}],
+  };
+
+  const pl = buildSequencePlaylist(state, renderedStatus, viewUrl);
+  assert.equal(pl.mode, 'full');
+  assert.equal(pl.hasPendingBridge, false);
+  assert.equal(pl.totalFrames, 96);
+  assert.equal(pl.totalDuration, 4);
+  assert.deepEqual(pl.segments.map((s) => s.id), ['box:a', 'bridge:b', 'box:b']);
+
+  // Box A trimmed by left=12 (0.5s): 0..1.5s
+  assert.equal(pl.segments[0].sourceStartSec, 0);
+  assert.equal(pl.segments[0].sourceEndSec, 1.5);
+  assert.equal(pl.segments[0].outputStartSec, 0);
+  assert.equal(pl.segments[0].outputEndSec, 1.5);
+  assert.equal(pl.segments[0].timelineStartFrame, 0);
+  assert.equal(pl.segments[0].timelineFrames, 36);
+
+  // Edit bridge covers seam-12 .. seam+12 (36..60): source 0..1s, output 1.5..2.5s, movesTimeline=true
+  assert.equal(pl.segments[1].kind, 'bridge');
+  assert.equal(pl.segments[1].url, '/view/edit_b.mp4');
+  assert.equal(pl.segments[1].sourceStartSec, 0);
+  assert.equal(pl.segments[1].sourceEndSec, 1);
+  assert.equal(pl.segments[1].outputStartSec, 1.5);
+  assert.equal(pl.segments[1].outputEndSec, 2.5);
+  assert.equal(pl.segments[1].timelineStartFrame, 36);
+  assert.equal(pl.segments[1].timelineFrames, 24);
+  assert.equal(pl.segments[1].movesTimeline, true);
+
+  // Box B advances sourceStartSec by right=12 (0.5s): source 0.5..2.0s, output 2.5..4.0s
+  assert.equal(pl.segments[2].sourceStartSec, 0.5);
+  assert.equal(pl.segments[2].sourceEndSec, 2);
+  assert.equal(pl.segments[2].outputStartSec, 2.5);
+  assert.equal(pl.segments[2].outputEndSec, 4);
+  assert.equal(pl.segments[2].timelineStartFrame, 60);
+  assert.equal(pl.segments[2].timelineFrames, 36);
+
+  assert.deepEqual(pl.clock, [
+    [0, 36, 0, 1],
+    [36, 24, 36, 1],
+    [60, 36, 60, 1],
+  ]);
+
+  // Unrendered edit bridge falls back to unmodified clips and flags hasPendingBridge.
+  const unrenderedStatus = {
+    ok: true,
+    boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')],
+    bridges: [{box: 'b', mode: 'edit', status: 'pending', left: 12, right: 12}],
+  };
+  const fallback = buildSequencePlaylist(state, unrenderedStatus, viewUrl);
+  assert.equal(fallback.hasPendingBridge, true);
+  assert.equal(fallback.segments.length, 2);
+  assert.equal(fallback.segments[0].sourceEndSec, 2);
+  assert.equal(fallback.segments[1].sourceStartSec, 0);
+});
+
+test('buildSequencePlaylist applies loop_trim (-1 frame on final clip) and stops at contiguous rendered prefix', () => {
+  const loopState = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 24, exact: true},
+      {id: 'b', frames: 24, exact: true, loop_to_start: true},
+    ],
+  };
+  const fullStatus = {
+    ok: true,
+    boxes: [makeStatusBox('a', 'a.mp4', {frames: 24}), makeStatusBox('b', 'b.mp4', {frames: 24})],
+  };
+  const fullPl = buildSequencePlaylist(loopState, fullStatus, viewUrl);
+  assert.equal(fullPl.mode, 'full');
+  assert.equal(fullPl.totalFrames, 47);
+  assert.ok(Math.abs(fullPl.segments[1].sourceEndSec - 23 / 24) < 1e-6);
+  assert.ok(Math.abs(fullPl.segments[1].outputEndSec - 47 / 24) < 1e-6);
+  assert.deepEqual(fullPl.clock, [
+    [0, 24, 0, 1],
+    [24, 23, 24, 1],
+  ]);
+
+  // Prefix stop: clip 1 rendered, clip 2 missing, clip 3 rendered -> mode 'so_far' with only clip 1, no loop_trim.
+  const threeState = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 24, exact: true},
+      {id: 'b', frames: 24, exact: true},
+      {id: 'c', frames: 24, exact: true, loop_to_start: true},
+    ],
+  };
+  const partialStatus = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 24}),
+      {id: 'b', status: 'pending'},
+      makeStatusBox('c', 'c.mp4', {frames: 24}),
+    ],
+  };
+  const soFarPl = buildSequencePlaylist(threeState, partialStatus, viewUrl);
+  assert.equal(soFarPl.mode, 'so_far');
+  assert.equal(soFarPl.renderedBoxes, 1);
+  assert.equal(soFarPl.totalBoxes, 3);
+  assert.equal(soFarPl.segments.length, 1);
+  assert.equal(soFarPl.totalFrames, 24);
+
+  // Clip 1 missing -> mode 'none'
+  const nonePl = buildSequencePlaylist(threeState, {
+    ok: true,
+    boxes: [{id: 'a', status: 'pending'}, makeStatusBox('b', 'b.mp4', {frames: 24}), {id: 'c', status: 'pending'}],
+  }, viewUrl);
+  assert.equal(nonePl.mode, 'none');
+  assert.equal(nonePl.segments.length, 0);
+  assert.equal(nonePl.renderedBoxes, 0);
+});
+
+test('buildSequencePlaylist emits synthetic gap segments on multi-track visibleSpans and flags hasOverlapApprox', () => {
+  const state = {
+    version: 1,
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      // Track 1: [0..48), Track 2 gap [48..72), Track 1: [72..120), Track 2 overlap [96..144)
+      {id: 'a', frames: 48, exact: true, track: 'v1', start: 0},
+      {id: 'b', frames: 48, exact: true, track: 'v1', start: 72},
+      {id: 'c', frames: 48, exact: true, track: 'v2', start: 96},
+    ],
+    overlap_switches: [
+      {id: 'sw1', from: 'b', to: 'c', at: 108, fade: 6, sound: 'screen'},
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      makeStatusBox('b', 'b.mp4', {frames: 48}),
+      makeStatusBox('c', 'c.mp4', {frames: 48}),
+    ],
+  };
+  const pl = buildSequencePlaylist(state, status, viewUrl);
+  assert.equal(pl.mode, 'full');
+  assert.equal(pl.renderedBoxes, 3);
+  assert.equal(pl.totalBoxes, 3);
+  assert.equal(pl.hasOverlapApprox, true);
+
+  // Expected visibleSpans: [0..48) a, [48..72) gap, [72..108) b, [108..144) c (offset 12f inside c!)
+  assert.equal(pl.segments.length, 4);
+  assert.equal(pl.segments[0].kind, 'box');
+  assert.equal(pl.segments[0].boxId, 'a');
+  assert.equal(pl.segments[1].kind, 'gap');
+  assert.equal(pl.segments[1].url, null);
+  assert.equal(pl.segments[1].outputStartSec, 2);
+  assert.equal(pl.segments[1].outputEndSec, 3);
+  assert.equal(pl.segments[1].movesTimeline, true);
+
+  // Clip b plays [72..108) -> source 0..1.5s
+  assert.equal(pl.segments[2].boxId, 'b');
+  assert.equal(pl.segments[2].sourceStartSec, 0);
+  assert.equal(pl.segments[2].sourceEndSec, 1.5);
+  // Clip c starts at frame 96, becomes visible at frame 108 -> offset 12f = 0.5s..2.0s
+  assert.equal(pl.segments[3].boxId, 'c');
+  assert.equal(pl.segments[3].sourceStartSec, 0.5);
+  assert.equal(pl.segments[3].sourceEndSec, 2);
+  assert.equal(pl.totalFrames, 144);
+
+  // Hard cut (fade: 0) does NOT flag hasOverlapApprox.
+  const hardCut = buildSequencePlaylist(
+    {...state, overlap_switches: [{id: 'sw1', from: 'b', to: 'c', at: 108, fade: 0, sound: 'screen'}]},
+    status,
+    viewUrl,
+  );
+  assert.equal(hardCut.hasOverlapApprox, false);
+});
+
+test('buildSequencePlaylist resolves in_full_video soundtracks from status.soundtrack_files with clip.file fallback', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, cut: true},
+    ],
+    bridges: [{before: 'b', mode: 'insert', frames: 24}],
+    audio_clips: [
+      // Wired soundtrack (no clip.file on timeline JSON; resolved via status.soundtrack_files)
+      {slot: 'audio1', start: 0, source_start: 1.5, duration: 10, in_full_video: true},
+      // Uploaded soundtrack fallback (not in status.soundtrack_files)
+      {slot: 'audio2', start: 2, source_start: 0, duration: 4, in_full_video: true, file: {filename: 'up.wav', subfolder: '', type: 'input'}},
+      // Not marked in_full_video -> ignored
+      {slot: 'audio3', start: 0, source_start: 0, duration: 4, in_full_video: false, file: {filename: 'ref.wav', subfolder: '', type: 'input'}},
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')],
+    bridges: [{box: 'b', mode: 'insert', status: 'done', video: {file: {filename: 'br.mp4'}, frames: 24, fps: 24}}],
+    soundtrack_files: {
+      audio1: {filename: 'wired_snap.flac', subfolder: 'h3_sequences/seq', type: 'output'},
+    },
+  };
+
+  const pl = buildSequencePlaylist(state, status, viewUrl);
+  assert.equal(pl.replacesClipAudio, true);
+  assert.equal(pl.totalDuration, 5); // 2s + 1s bridge + 2s
+  assert.equal(pl.audioTracks.length, 2);
+
+  assert.equal(pl.audioTracks[0].slot, 'audio1');
+  assert.equal(pl.audioTracks[0].url, '/view/wired_snap.flac');
+  assert.deepEqual(pl.audioTracks[0].windows, [
+    {outputStartSec: 0, outputEndSec: 5, sourceStartSec: 1.5},
+  ]);
+
+  // audio2 started at timeline 2s (start of box b), shifted by 1s bridge to output 3s..5s.
+  assert.equal(pl.audioTracks[1].slot, 'audio2');
+  assert.equal(pl.audioTracks[1].url, '/view/up.wav');
+  assert.deepEqual(pl.audioTracks[1].windows, [
+    {outputStartSec: 3, outputEndSec: 5, sourceStartSec: 0},
+  ]);
+});
+
+// ============================================================================
+// Part B: SequencePlayer
+// ============================================================================
+
+test('SequencePlayer mounts at most 2 <video> elements for 25 clips, sets width/height, and gates standby preload', () => {
+  useFakeClock(1000);
+  try {
+    const boxes = Array.from({length: 25}, (_, i) => ({id: `b${i}`, frames: 120, exact: true})); // 5s each
+    const status = {ok: true, boxes: boxes.map((b, i) => makeStatusBox(b.id, `clip_${i}.mp4`, {frames: 120}))};
+    const pl = buildSequencePlaylist({version: 1, boxes}, status, viewUrl);
+
+    const player = new SequencePlayer(pl, {width: 1344, height: 768});
+    assert.equal(player.dataset.view, 'full');
+    assert.equal(player.root.dataset.view, 'full');
+    assert.equal(player.duration, 125);
+    assert.equal(player.paused, true);
+
+    const videos = player.root.querySelectorAll('video');
+    assert.equal(videos.length, 2, 'must strictly mount at most 2 <video> elements');
+    for (const v of videos) {
+      assert.equal(v.getAttribute('width'), '1344');
+      assert.equal(v.getAttribute('height'), '768');
+      assert.equal(v.playsInline, true);
+      assert.equal(v.controls, false);
+    }
+
+    // Active slot loaded clip_0; standby MUST stay empty while active readyState < 2 and remaining > 2.5s!
+    const [slot0, slot1] = videos;
+    assert.equal(slot0.getAttribute('src'), '/view/clip_0.mp4');
+    assert.equal(slot1.getAttribute('src'), null, 'standby must stay empty until active is ready or remaining <= 2.5s');
+
+    // Once active slot reaches readyState >= 2, standby preloads ONLY activeIndex + 1 (clip_1), muted & paused.
+    slot0.readyState = 2;
+    slot0.fire('loadeddata');
+    assert.equal(slot1.getAttribute('src'), '/view/clip_1.mp4');
+    assert.equal(slot1.muted, true);
+    assert.equal(slot1.paused, true);
+
+    // 1-segment playlist: standby stays empty even after active reaches readyState 4.
+    const singlePl = buildSequencePlaylist(
+      {version: 1, boxes: [{id: 'only', frames: 48, exact: true}]},
+      {ok: true, boxes: [makeStatusBox('only', 'only.mp4', {frames: 48})]},
+      viewUrl,
+    );
+    const singlePlayer = new SequencePlayer(singlePl);
+    const [sv0, sv1] = singlePlayer.root.querySelectorAll('video');
+    sv0.readyState = 4;
+    sv0.fire('loadeddata');
+    assert.equal(sv0.getAttribute('src'), '/view/only.mp4');
+    assert.equal(sv1.getAttribute('src'), null, 'standby must stay empty on 1-segment playlist');
+
+    player.destroy();
+    singlePlayer.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('SequencePlayer advances seamlessly across segment boundaries and gap timers, firing callbacks', () => {
+  useFakeClock(5000);
+  try {
+    const state = {
+      version: 1,
+      tracks: [{id: 'v1', type: 'video', name: 'Video 1'}],
+      boxes: [
+        {id: 'a', frames: 48, exact: true, track: 'v1', start: 0},   // 0..2s
+        {id: 'b', frames: 48, exact: true, track: 'v1', start: 72},  // 3..5s (gap 2..3s)
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 48})],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+
+    const times = [];
+    const playStates = [];
+    let endedCount = 0;
+    const player = new SequencePlayer(pl, {
+      onTimeUpdate: (t) => times.push(t),
+      onPlayStateChange: (p) => playStates.push(p),
+      onEnded: () => { endedCount += 1; },
+    });
+
+    const [slot0, slot1] = player.root.querySelectorAll('video');
+    slot0.readyState = 4;
+    slot0.fire('loadeddata');
+
+    player.play();
+    assert.equal(player.paused, false);
+    assert.deepEqual(playStates, [true]);
+
+    // Advance near end of clip A (sourceEndSec = 2.0) -> enters gap segment [2..3s].
+    slot0.currentTime = 1.99;
+    stepRaf(16);
+    assert.ok(player.currentTime >= 2 && player.currentTime <= 3, `expected in gap, got ${player.currentTime}`);
+    // Standby should preload clip B during the gap!
+    assert.equal(slot1.getAttribute('src'), '/view/b.mp4');
+
+    // Advance gap timer by 500ms -> outputTime ~ 2.5s.
+    stepRaf(500);
+    assert.ok(Math.abs(player.currentTime - 2.5) < 0.05, `expected ~2.5s in gap, got ${player.currentTime}`);
+
+    // Advance another 550ms -> exits gap into clip B (active swaps to slot1, playing!).
+    stepRaf(550);
+    assert.equal(player.paused, false);
+    assert.equal(slot1.paused, false, 'clip B slot must be playing after gap');
+    assert.equal(slot1.classList.contains('h3csp-active'), true);
+
+    // Reach end of clip B (sourceEndSec = 2.0) -> stops and fires onEnded.
+    slot1.currentTime = 1.99;
+    stepRaf(16);
+    assert.equal(player.paused, true);
+    assert.equal(endedCount, 1);
+    assert.equal(player.currentTime, 5);
+    assert.ok(times.length > 0);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('SequencePlayer mutes <video> elements when replacesClipAudio is true and syncs <audio> windows', () => {
+  useFakeClock(2000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+      ],
+      audio_clips: [
+        {slot: 'audio1', start: 1, source_start: 5, duration: 2, in_full_video: true},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')],
+      soundtrack_files: {audio1: {filename: 'ost.flac', subfolder: '', type: 'output'}},
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+
+    const [v0, v1] = player.root.querySelectorAll('video');
+    const audios = player.root.querySelectorAll('audio');
+    assert.equal(audios.length, 1);
+    const audioEl = audios[0];
+    assert.equal(audioEl.getAttribute('src'), '/view/ost.flac');
+
+    // Unmuted player with soundtrack MUST still keep BOTH <video> slots muted!
+    player.muted = false;
+    assert.equal(v0.muted, true);
+    assert.equal(v1.muted, true);
+    assert.equal(audioEl.muted, false);
+
+    // Play at t = 0.5s (before window [1..3s]) -> audio paused.
+    player.seek(0.5);
+    player.play();
+    assert.equal(audioEl.paused, true);
+
+    // Seek inside window [1..3s] at t = 1.5s -> expected audio source time = 5 + (1.5 - 1) = 5.5s.
+    player.seek(1.5);
+    assert.equal(audioEl.paused, false);
+    assert.ok(Math.abs(audioEl.currentTime - 5.5) < 1e-6);
+
+    // Drift correction (> 0.12s) during rAF tick (after >= 100ms throttle).
+    v0.currentTime = 1.7;
+    audioEl.currentTime = 5.0; // drifted by 0.7s
+    stepRaf(120);
+    assert.ok(Math.abs(audioEl.currentTime - 5.7) < 1e-6);
+
+    // Mute player -> mutes audioEl too; unmute -> unmutes audioEl while keeping <video> muted.
+    player.muted = true;
+    assert.equal(audioEl.muted, true);
+    assert.equal(v0.muted, true);
+    player.muted = false;
+    assert.equal(audioEl.muted, false);
+    assert.equal(v0.muted, true);
+
+    // Pause -> pauses audioEl.
+    player.pause();
+    assert.equal(audioEl.paused, true);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('SequencePlayer handles playRegion({start, end, loop}) across a clip boundary', () => {
+  useFakeClock(3000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+      ],
+    };
+    const status = {ok: true, boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')]};
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    v0.readyState = 4;
+    v0.fire('loadeddata');
+
+    // Region spans clip A (1.5s) -> clip B (2.5s), looping.
+    player.playRegion({start: 1.5, end: 2.5, loop: true});
+    assert.equal(player.paused, false);
+    assert.ok(Math.abs(player.currentTime - 1.5) < 1e-6);
+    assert.equal(v0.classList.contains('h3csp-active'), true);
+
+    // Cross boundary into clip B (v1 becomes active).
+    v0.currentTime = 1.99;
+    stepRaf(16);
+    assert.equal(v1.classList.contains('h3csp-active'), true);
+    assert.equal(player.paused, false);
+
+    // Reach region end at 2.5s (0.5s into clip B) -> loops back to 1.5s in clip A!
+    v1.currentTime = 0.52;
+    stepRaf(16);
+    assert.equal(player.paused, false);
+    assert.ok(Math.abs(player.currentTime - 1.5) < 0.02);
+
+    // Non-looping region stops cleanly at end.
+    player.playRegion({start: 2.2, end: 2.8, loop: false});
+    const active = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-active'));
+    active.currentTime = 0.81;
+    stepRaf(16);
+    assert.equal(player.paused, true);
+    assert.ok(Math.abs(player.currentTime - 2.8) < 0.02);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('SequencePlayer updatePlaylist appends newly rendered clips without resetting currentTime or reloading active slot', () => {
+  useFakeClock(4000);
+  try {
+    const boxes = [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true},
+    ];
+    const pl1 = buildSequencePlaylist(
+      {version: 1, boxes},
+      {ok: true, boxes: [makeStatusBox('a', 'a.mp4'), {id: 'b', status: 'pending'}]},
+      viewUrl,
+    );
+    assert.equal(pl1.mode, 'so_far');
+    assert.equal(pl1.segments.length, 1);
+
+    const player = new SequencePlayer(pl1);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    v0.readyState = 4;
+    v0.fire('loadeddata');
+    player.seek(1.1);
+    player.play();
+    const srcCountBefore = v0.srcHistory.length;
+
+    // Clip B finishes rendering -> updatePlaylist extends playlist to 4s without interrupting clip A.
+    const pl2 = buildSequencePlaylist(
+      {version: 1, boxes},
+      {ok: true, boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')]},
+      viewUrl,
+    );
+    assert.equal(pl2.mode, 'full');
+    player.updatePlaylist(pl2);
+
+    assert.equal(player.duration, 4);
+    assert.ok(Math.abs(player.currentTime - 1.1) < 1e-6, 'currentTime must not reset on append');
+    assert.equal(player.paused, false, 'playback must continue uninterrupted');
+    assert.equal(v0.srcHistory.length, srcCountBefore, 'active video must not reload on append');
+    assert.equal(v1.getAttribute('src'), '/view/b.mp4', 'newly appended next clip should preload into standby');
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('SequencePlayer release() cancels rAF and pauses + strips src + calls load() on BOTH video slots and all audio elements', () => {
+  useFakeClock(6000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},
+        {id: 'b', frames: 48, exact: true},
+      ],
+      audio_clips: [
+        {slot: 'audio1', start: 0, source_start: 0, duration: 4, in_full_video: true, file: {filename: 'ost.wav', subfolder: '', type: 'input'}},
+      ],
+    };
+    const status = {ok: true, boxes: [makeStatusBox('a', 'a.mp4'), makeStatusBox('b', 'b.mp4')]};
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+
+    const player = new SequencePlayer(pl);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    const [audioEl] = player.root.querySelectorAll('audio');
+    v0.readyState = 4;
+    v0.fire('loadeddata'); // populates standby v1 with b.mp4
+    player.play();
+
+    assert.equal(v0.getAttribute('src'), '/view/a.mp4');
+    assert.equal(v1.getAttribute('src'), '/view/b.mp4');
+    assert.equal(audioEl.getAttribute('src'), '/view/ost.wav');
+    assert.ok(rafQueue.size > 0, 'rAF loop should be scheduled while playing');
+
+    const v0LoadsBefore = v0.loadCalls;
+    const v1LoadsBefore = v1.loadCalls;
+    const aLoadsBefore = audioEl.loadCalls;
+
+    player.release();
+
+    assert.equal(player.paused, true);
+    assert.equal(rafQueue.size, 0, 'rAF must be cancelled on release');
+    assert.ok(cancelledRafIds.length > 0, 'cancelAnimationFrame must be called');
+
+    for (const [label, el, prevLoads] of [['v0', v0, v0LoadsBefore], ['v1', v1, v1LoadsBefore], ['audio', audioEl, aLoadsBefore]]) {
+      assert.equal(el.paused, true, `${label} must be paused`);
+      assert.equal(el.getAttribute('src'), null, `${label} must have src attribute removed`);
+      assert.ok(el.loadCalls > prevLoads, `${label} must call .load() to release Windows file handles`);
+    }
+
+    // Resuming after release() cleanly reloads media and soundtrack audio without throwing.
+    const playPromise = player.play();
+    assert.equal(typeof playPromise?.then, 'function', 'play() should return a Promise like HTMLMediaElement');
+    assert.equal(player.paused, false);
+    assert.equal(player.root.querySelectorAll('audio').length, 1);
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('SequencePlayer edge cases: remaining <= 2.5s preload gate, loop wrap, pre-metadata seek, active take swap, and reference_replacements fallback', () => {
+  useFakeClock(7000);
+  try {
+    // 1. remaining <= 2.5s gate triggers standby preload even when readyState is still 0.
+    const twoBoxes = [{id: 'a', frames: 120, exact: true}, {id: 'b', frames: 120, exact: true}]; // 5s each
+    const pl = buildSequencePlaylist(
+      {version: 1, boxes: twoBoxes},
+      {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 120}), makeStatusBox('b', 'b.mp4', {frames: 120})]},
+      viewUrl,
+    );
+    const player = new SequencePlayer(pl, {loop: true});
+    const [v0, v1] = player.root.querySelectorAll('video');
+    assert.equal(v1.getAttribute('src'), null);
+
+    // Seeking before loadedmetadata updates pending seek so loadedmetadata never snaps back to 0.
+    player.seek(3.0); // remaining = 2.0s <= 2.5s -> standby preloads b.mp4!
+    assert.equal(v1.getAttribute('src'), '/view/b.mp4');
+    v0.fire('loadedmetadata');
+    assert.ok(Math.abs(v0.currentTime - 3.0) < 1e-6, 'loadedmetadata must honor latest seek');
+
+    // 2. Seamless loop wrap from last segment back to segment 0 via preloaded standby slot.
+    player.play();
+    v0.currentTime = 4.99;
+    stepRaf(16); // advances to segment 1 (b.mp4 on v1)
+    assert.equal(v1.classList.contains('h3csp-active'), true);
+    v1.readyState = 4;
+    v1.fire('loadeddata'); // loop=true -> preloads segment 0 (a.mp4) into standby v0!
+    assert.equal(v0.getAttribute('src'), '/view/a.mp4');
+    v1.currentTime = 4.99;
+    stepRaf(16); // loops seamlessly back to segment 0 on v0!
+    assert.equal(player.paused, false);
+    assert.equal(v0.classList.contains('h3csp-active'), true);
+    assert.ok(player.currentTime < 0.1);
+
+    // 3. updatePlaylist when active segment's take changes preserves currentTime and playing state.
+    player.seek(1.25);
+    const swappedPl = buildSequencePlaylist(
+      {version: 1, boxes: twoBoxes},
+      {ok: true, boxes: [makeStatusBox('a', 'a_v2.mp4', {frames: 120}), makeStatusBox('b', 'b.mp4', {frames: 120})]},
+      viewUrl,
+    );
+    player.updatePlaylist(swappedPl);
+    assert.equal(player.paused, false);
+    assert.ok(Math.abs(player.currentTime - 1.25) < 1e-6);
+    const active = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-active'));
+    assert.equal(active.getAttribute('src'), '/view/a_v2.mp4');
+
+    // 4. Offline reference_replacements fallback: wired replacement without status.soundtrack_files does not play stale clip.file;
+    // file replacement resolves to replacement.file.
+    const replacedPl = buildSequencePlaylist(
+      {
+        version: 1,
+        boxes: [{id: 'a', frames: 48, exact: true}],
+        audio_clips: [
+          {slot: 'audio4', start: 0, source_start: 0, duration: 2, in_full_video: true, file: {filename: 'stale.wav', subfolder: '', type: 'input'}},
+          {slot: 'audio5', start: 0, source_start: 0, duration: 2, in_full_video: true, file: {filename: 'orig5.wav', subfolder: '', type: 'input'}},
+        ],
+        reference_replacements: {
+          audio4: {source: 'audio1'},
+          audio5: {file: {filename: 'rep5.wav', subfolder: '', type: 'input'}},
+        },
+      },
+      {ok: true, boxes: [makeStatusBox('a', 'a.mp4')]},
+      viewUrl,
+    );
+    assert.equal(replacedPl.replacesClipAudio, true);
+    assert.deepEqual(replacedPl.audioTracks.map((t) => [t.slot, t.url]), [['audio5', '/view/rep5.wav']]);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+// Helper: make a fake <video> behave like Chromium before loadedmetadata
+// (changing src resets readyState=0 & currentTime=0; setting currentTime while readyState===0 is ignored).
+function makeChromiumStrictVideo(video) {
+  let internalTime = video.currentTime || 0;
+  Object.defineProperty(video, 'currentTime', {
+    configurable: true,
+    get() { return internalTime; },
+    set(val) {
+      if ((this.readyState ?? 0) === 0) return;
+      internalTime = val;
+    },
+  });
+  Object.defineProperty(video, 'src', {
+    configurable: true,
+    get() { return this.getAttribute('src') ?? ''; },
+    set(val) {
+      this.setAttribute('src', val);
+      this.srcHistory.push(val);
+      this.readyState = 0;
+      internalTime = 0;
+    },
+  });
+}
+
+test('Fix #1: _swapToStandby preserves pre-metadata seek when standby has readyState === 0', () => {
+  useFakeClock(8000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},                                // 0..2s
+        {id: 'b', frames: 72, exact: true, trim_in: 24, trim_out: 72},     // source 1..3s, output 2..4s
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 72})],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    makeChromiumStrictVideo(v0);
+    makeChromiumStrictVideo(v1);
+
+    // Clip 1 becomes ready -> standby v1 starts preloading b.mp4 with readyState === 0.
+    v0.readyState = 4;
+    v0.fire('loadeddata');
+    assert.equal(v1.getAttribute('src'), '/view/b.mp4');
+    assert.equal(v1.readyState, 0);
+    assert.equal(v1.currentTime, 0);
+
+    // Advance Clip 1 to its end -> swaps to v1 BEFORE loadedmetadata has fired on v1.
+    player.play();
+    v0.currentTime = 1.99;
+    stepRaf(16);
+    assert.equal(v1.classList.contains('h3csp-active'), true);
+    assert.equal(v1.currentTime, 0, 'strict Chromium ignores currentTime before loadedmetadata');
+
+    // Now loadedmetadata fires on v1 -> must seek to seg.sourceStartSec (1.0), NOT stay at 0.0!
+    v1.readyState = 1;
+    v1.fire('loadedmetadata');
+    assert.ok(Math.abs(v1.currentTime - 1.0) < 1e-6, `expected 1.0 after loadedmetadata, got ${v1.currentTime}`);
+
+    // Also verify seeking directly into middle of a preloaded-but-readyState-0 standby slot (t=2.5 -> source 1.5).
+    player.seek(0.5);
+    const curActive = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-active'));
+    const curStandby = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-standby'));
+    curActive.readyState = 4;
+    curActive.fire('loadeddata');
+    assert.equal(curStandby.getAttribute('src'), '/view/b.mp4');
+    assert.equal(curStandby.readyState, 0);
+    player.seek(2.5); // swaps to curStandby at localOffset=0.5 -> targetSourceSec=1.5 while readyState===0
+    assert.equal(curStandby.classList.contains('h3csp-active'), true);
+    curStandby.readyState = 1;
+    curStandby.fire('loadedmetadata');
+    assert.ok(Math.abs(curStandby.currentTime - 1.5) < 1e-6, `expected 1.5 after loadedmetadata, got ${curStandby.currentTime}`);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('Fix #2: _tick holds _outputTime and skips atSegEnd while active video awaits loadedmetadata', () => {
+  useFakeClock(9000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+      ],
+      audio_clips: [
+        {slot: 'audio1', start: 0, source_start: 0, duration: 4, in_full_video: true, file: {filename: 'ost.wav', subfolder: '', type: 'input'}},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 48})],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const updates = [];
+    const player = new SequencePlayer(pl, {onTimeUpdate: (t) => updates.push(t)});
+    const [v0, v1] = player.root.querySelectorAll('video');
+    const [audioEl] = player.root.querySelectorAll('audio');
+    makeChromiumStrictVideo(v0);
+    makeChromiumStrictVideo(v1);
+
+    // Cross-clip seek directly to t=3.0 (1.0s into Clip 2, targetSourceSec=1.0) on strict Chromium video (readyState=0).
+    player.seek(3.0);
+    player.play();
+    const active = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-active'));
+    assert.equal(active.getAttribute('src'), '/view/b.mp4');
+    assert.equal(active.readyState, 0);
+    assert.equal(active.currentTime, 0);
+    assert.ok(Math.abs(audioEl.currentTime - 3.0) < 1e-6);
+
+    // First: normal async load (ended === false, readyState === 0, currentTime === 0) must hold _outputTime at 3.0.
+    updates.length = 0;
+    stepRaf(120);
+    assert.equal(player.paused, false);
+    assert.ok(Math.abs(player.currentTime - 3.0) < 1e-6, `expected held outputTime 3.0, got ${player.currentTime}`);
+    assert.ok(Math.abs(audioEl.currentTime - 3.0) < 1e-6, `audio must not jump backwards, got ${audioEl.currentTime}`);
+    assert.equal(updates.some((t) => t < 2.5), false, 'must not emit bogus backwards onTimeUpdate');
+
+    // Second: stale ended flag while readyState is still 0 must NOT prematurely trigger atSegEnd.
+    active.ended = true;
+    stepRaf(120);
+    assert.equal(player.paused, false, 'must not end/advance while awaiting loadedmetadata');
+    assert.ok(Math.abs(player.currentTime - 3.0) < 1e-6, `expected held outputTime 3.0, got ${player.currentTime}`);
+
+    // Once metadata loads, pending seek applies and normal rAF playback resumes smoothly.
+    active.ended = false;
+    active.readyState = 1;
+    active.fire('loadedmetadata');
+    assert.ok(Math.abs(active.currentTime - 1.0) < 1e-6);
+    active.currentTime = 1.25;
+    stepRaf(16);
+    assert.ok(Math.abs(player.currentTime - 3.25) < 1e-6);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('Fix #3: onEnded between rAF ticks respects playRegion ending at a clip boundary without overshooting', () => {
+  useFakeClock(10000);
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 48})],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    v0.readyState = 4;
+    v0.fire('loadeddata');
+
+    // Non-looping region ending exactly at Clip 1 boundary (2.0s).
+    player.playRegion({start: 0.5, end: 2.0, loop: false});
+    v0.currentTime = 1.9;
+    stepRaf(16); // _outputTime is 1.9 (< 2.0 - 0.025)
+    assert.ok(Math.abs(player.currentTime - 1.9) < 1e-6);
+
+    // Active video fires 'ended' between rAF ticks -> must stop at 2.0 on Clip 1, NOT advance to Clip 2!
+    v0.fire('ended');
+    assert.equal(player.paused, true, 'non-looping region ending at clip boundary must pause');
+    assert.ok(Math.abs(player.currentTime - 2.0) < 1e-6, `expected 2.0, got ${player.currentTime}`);
+    assert.equal(v0.classList.contains('h3csp-active'), true, 'must not overshoot into Clip 2');
+    assert.equal(v1.paused, true);
+
+    // Looping region ending exactly at Clip 1 boundary (2.0s).
+    player.playRegion({start: 0.5, end: 2.0, loop: true});
+    v0.currentTime = 1.9;
+    stepRaf(16);
+    v0.fire('ended');
+    assert.equal(player.paused, false, 'looping region ending at clip boundary must keep playing');
+    assert.ok(Math.abs(player.currentTime - 0.5) < 1e-6, `expected loop back to 0.5, got ${player.currentTime}`);
+    assert.equal(v0.classList.contains('h3csp-active'), true, 'must stay in Clip 1 instead of overshooting to Clip 2');
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});
+
+test('Fix #4: buildSequencePlaylist treats status="missing" imported clips as unplayable and stops contiguous prefix', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, imported: true},
+      {id: 'c', frames: 48, exact: true},
+    ],
+  };
+  const statusWithMissingSecond = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      makeStatusBox('b', 'deleted_import.mp4', {frames: 48, status: 'missing'}),
+      makeStatusBox('c', 'c.mp4', {frames: 48}),
+    ],
+  };
+  const pl = buildSequencePlaylist(state, statusWithMissingSecond, viewUrl);
+  assert.equal(pl.mode, 'so_far');
+  assert.equal(pl.renderedBoxes, 1);
+  assert.equal(pl.totalBoxes, 3);
+  assert.deepEqual(pl.segments.map((s) => s.id), ['box:a']);
+
+  // Missing first clip (even with stack & video descriptors present) yields mode='none'.
+  const statusWithMissingFirst = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'deleted_first.mp4', {frames: 48, stackFilename: 'stack_a.mp4', status: 'missing'}),
+      makeStatusBox('b', 'b.mp4', {frames: 48}),
+      makeStatusBox('c', 'c.mp4', {frames: 48}),
+    ],
+  };
+  const plNone = buildSequencePlaylist(state, statusWithMissingFirst, viewUrl);
+  assert.equal(plNone.mode, 'none');
+  assert.equal(plNone.renderedBoxes, 0);
+  assert.equal(plNone.segments.length, 0);
+});
+
+test('SequencePlayer injects @media (max-width: 600px) mobile reflow rules for controls, scrubber, and 44px touch targets', () => {
+  const pl = buildSequencePlaylist(
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]},
+    viewUrl,
+  );
+  const player = new SequencePlayer(pl);
+  const css = document.getElementById('h3csp-style')?.textContent ?? '';
+  const mobileBlockMatch = /@media\s*\(\s*max-width:\s*600px\s*\)\s*\{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(mobileBlockMatch, 'h3csp-style must include a @media (max-width: 600px) block');
+  const mobileCss = mobileBlockMatch[1];
+
+  assert.match(
+    mobileCss,
+    /\.h3csp-root\s+\.h3csp-controls\s*\{[^}]*flex-wrap:\s*wrap[^}]*gap:\s*4px[^}]*padding:\s*6px\s+8px/i,
+    'mobile controls must wrap with compact gap and padding',
+  );
+  assert.match(
+    mobileCss,
+    /\.h3csp-root\s+\.h3csp-scrubber-wrap\s*\{[^}]*flex:\s*1\s+1\s+100%[^}]*order:\s*-1[^}]*height:\s*auto[^}]*min-height:\s*36px/i,
+    'mobile scrubber-wrap must span full first row with auto height and min-height 36px',
+  );
+  assert.match(
+    mobileCss,
+    /\.h3csp-root\s+(?:\.h3csp-scrubber-wrap\s+)?\.h3csp-scrubber\s*\{[^}]*min-height:\s*36px/i,
+    'mobile scrubber must override Studio input min-height cleanly without overflowing wrap',
+  );
+  assert.match(
+    mobileCss,
+    /\.h3csp-root\s+\.h3csp-btn\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px[^}]*padding:\s*6px/i,
+    'mobile player buttons must keep 44x44 touch targets with compact padding',
+  );
+  player.destroy();
+});
+
+test('SequencePlayer updatePlaylist clamps active _region when duration shrinks and clears/pauses emptied region without looping', () => {
+  useFakeClock(11000);
+  try {
+    // 1. Shrinking-clamp: 2 clips (4s total), looping region [1.0, 3.8] -> clip B trimmed to 1s (3s total).
+    const twoFullState = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true}, // 0..2s
+        {id: 'b', frames: 48, exact: true}, // 2..4s
+      ],
+    };
+    const twoFullStatus = {
+      ok: true,
+      boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), makeStatusBox('b', 'b.mp4', {frames: 48})],
+    };
+    const pl4s = buildSequencePlaylist(twoFullState, twoFullStatus, viewUrl);
+    const player = new SequencePlayer(pl4s);
+    const [v0, v1] = player.root.querySelectorAll('video');
+    v0.readyState = 4;
+    v0.fire('loadeddata');
+
+    player.playRegion({start: 1.0, end: 3.8, loop: true});
+    assert.equal(player.paused, false);
+    assert.deepEqual(player._region, {start: 1.0, end: 3.8, loop: true});
+
+    // Shrink clip B to 24 frames (1s) -> total duration becomes 3s; region must clamp end to 3.0.
+    const pl3s = buildSequencePlaylist(
+      {
+        version: 1,
+        boxes: [
+          {id: 'a', frames: 48, exact: true},
+          {id: 'b', frames: 48, exact: true, trim_in: 0, trim_out: 24},
+        ],
+      },
+      twoFullStatus,
+      viewUrl,
+    );
+    assert.equal(pl3s.totalDuration, 3);
+    player.updatePlaylist(pl3s);
+    assert.equal(player.paused, false, 'non-empty clamped region keeps playing');
+    assert.deepEqual(player._region, {start: 1.0, end: 3.0, loop: true});
+
+    // Advance into clip B and reach clamped end (3.0s = 1.0s into clip B) -> loops back to 1.0s.
+    player._seekInternal(2.5, {fromRegion: true, emit: false});
+    const activeInB = player.root.querySelectorAll('video').find((v) => v.classList.contains('h3csp-active'));
+    activeInB.currentTime = 0.99;
+    stepRaf(16);
+    assert.equal(player.paused, false);
+    assert.ok(Math.abs(player.currentTime - 1.0) < 0.02, `expected loop to 1.0, got ${player.currentTime}`);
+
+    // 2. Emptied-region clear: looping region [2.2, 2.9] inside clip B, then clip B deleted -> duration shrinks to 2s <= region.start.
+    player.playRegion({start: 2.2, end: 2.9, loop: true});
+    assert.equal(player.paused, false);
+    assert.deepEqual(player._region, {start: 2.2, end: 2.9, loop: true});
+
+    const pl2s = buildSequencePlaylist(
+      {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+      {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]},
+      viewUrl,
+    );
+    assert.equal(pl2s.totalDuration, 2);
+
+    const timeUpdates = [];
+    player.onTimeUpdate = (t) => timeUpdates.push(t);
+    player.updatePlaylist(pl2s);
+
+    assert.equal(player._region, null, 'emptied region must be cleared');
+    assert.equal(player.paused, true, 'playing past an emptied region must pause instead of seek-looping');
+    assert.equal(player.currentTime, 2, 'currentTime clamps to new duration');
+    assert.equal(rafQueue.size, 0, 'no rAF tick loop may remain scheduled after pausing emptied region');
+
+    // Stepping rAF repeatedly must not trigger any further seeks or updates.
+    const updatesAfterClear = timeUpdates.length;
+    for (let i = 0; i < 5; i++) stepRaf(16);
+    assert.equal(timeUpdates.length, updatesAfterClear, 'no infinite 60fps seek loop after emptied region');
+    assert.equal(player.paused, true);
+
+    player.destroy();
+  } finally {
+    restoreClock();
+  }
+});

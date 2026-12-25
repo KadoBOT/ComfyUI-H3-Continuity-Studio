@@ -45,7 +45,7 @@ With at least one clip ticked, the full video plays **only** the ticked clips:
 - the sample rate is the first ticked clip's (in slot order) and the audio is stereo if any ticked clip is;
 - there are no fades.
 
-The full video rebuilds on its own a moment after a ticked clip changes, with nothing re-rendered, and the Full video view names the clips it plays. Ticking never puts a rendered clip out of date. If a ticked clip's file is missing the full video isn't rebuilt and the Studio names the file. Clip and bridge takes keep H3's audio, and unticking every clip brings H3's audio back. With [inserted bridges](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer), a ticked clip starts with its clip after the bridges before it, then plays straight through. [Replacement bridges](../continuity/joins-and-bridges.md#replacement-bridges) add no time, so a ticked clip plays at its own place across them.
+The full video rebuilds on its own a moment after a ticked clip changes, with nothing re-rendered, and the Full video view names the clips it plays. Ticking never puts a rendered clip out of date. If a ticked clip's file is missing the full video isn't rebuilt and the Studio names the file. Clip and bridge takes keep H3's audio, and unticking every clip brings H3's audio back. With [inserted bridges](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer) (`Latent Insert` or `FLF2VA Insert`), a ticked clip starts with its clip after the bridges before it, then plays straight through. **In-Place Replace (0s)** [Join Bridges](../continuity/joins-and-bridges.md#replacement-bridges) add no time, so a ticked clip plays at its exact place across them.
 
 ## Lock audio to boxes
 

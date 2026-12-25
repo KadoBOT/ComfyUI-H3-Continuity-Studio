@@ -31,7 +31,7 @@ _STORY_RESERVED = {
 }
 _TRANSIENT_RENDER_KEYS = (
     'render_box', 'render_bridge', 'render_layer', 'render_patch', 'render_flatten',
-    'rebuild_continuity', 'defer_full_video',
+    'rebuild_continuity', 'defer_full_video', 'unfreeze_ending',
 )
 
 
@@ -397,7 +397,16 @@ class NativeJobs:
     def _post(self, path, body, *, timeout=None):
         return self.client.json(path, method='POST', body=body, timeout=timeout)
 
-    def _prepare(self, target, revision, selection):
+    def _prepare(self, target, revision, selection, *, server_batch=False):
+        plan, graph, ui, outputs, _, _ = self._prepare_impl(target, revision, selection, server_batch=server_batch)
+        return plan, graph, ui, outputs
+
+    def _prepare_impl(self, target, revision, selection, *, server_batch=False):
+        if server_batch and (target.kind != 'native' or selection.get('kind', 'all') != 'all'):
+            raise StudioError(
+                'server_batch=True requires target.kind="native" and selection.kind="all".',
+                code='unsupported_target_operation',
+            )
         context = self.ctx.context(target, revision, 'video_plan')
         api = copy.deepcopy(context['workflow']['api'])
         node = target.timeline_node
@@ -409,6 +418,9 @@ class NativeJobs:
             assets=context.get('assets', []),
         ))
         line = copy.deepcopy(prepared['timeline'])
+        base_timeline = copy.deepcopy(line)
+        for transient in _TRANSIENT_RENDER_KEYS:
+            base_timeline.pop(transient, None)
         kind = selection.get('kind', 'all')
         ids = selection.get('ids', [])
         if kind not in ('all', 'boxes', 'bridges', 'layers', 'patches', 'flatten') or not isinstance(ids, list) or any(not isinstance(v, str) for v in ids):
@@ -430,44 +442,113 @@ class NativeJobs:
             raise StudioError(str(status.get('error')), code='invalid_native_state')
         by_id = {row.get('id', row.get('box')): row for row in status.get('boxes', [])}
 
+        if selection.get('unfreeze_ending') and selection.get('rebuild_continuity') is not None:
+            raise StudioError('unfreeze_ending cannot be combined with rebuild_continuity.', code='invalid_arguments')
+
+        include_outdated = bool(selection.get('include_outdated'))
         unit = None
-        if kind in ('all', 'boxes'):
-            for index, box in enumerate(boxes):
-                if (kind == 'boxes' and box['id'] in ids) or (kind == 'all' and by_id.get(box['id'], {}).get('status') not in ('done', 'outdated')):
-                    unit = dict(kind='box', id=box['id'], index=index + 1)
-                    break
-        if unit is None and kind in ('all', 'bridges'):
-            for row in status.get('bridges', []):
-                identity = row.get('box', row.get('before'))
-                if row.get('mode', 'insert') == 'replace':
-                    continue
-                if (kind == 'bridges' and identity in ids) or (kind == 'all' and row.get('status') != 'done'):
-                    unit = dict(kind='bridge', id=identity)
-                    break
-        if unit is None and kind == 'layers':
-            unit = dict(kind='layer', id=ids[0])
-        elif unit is None and kind == 'patches':
-            unit = dict(kind='patch', id=ids[0])
-        elif unit is None and kind == 'flatten':
-            unit = dict(kind='flatten', id=ids[0])
+        batch_plan_summary = None
+        use_unfreeze = False
+        if kind == 'all' and (include_outdated or server_batch):
+            bp_body = dict(
+                name=context['name'], timeline=encoded(line).decode(),
+                settings=context['settings'], workflow=api, timeline_node=node,
+            )
+            if not include_outdated:
+                bp_body['selected_outdated'] = []
+            bp = self._post('/h3c/timeline/batch-plan', bp_body)
+            if not bp.get('ok'):
+                raise StudioError(str(bp.get('error') or 'Batch plan failed.'), code='invalid_native_state')
+            all_steps = [
+                step for step in (bp.get('steps') or [])
+                if not (step.get('kind') == 'bridge' and step.get('mode') not in ('insert', 'flf2va', 'edit'))
+            ]
+            steps = all_steps if include_outdated else [step for step in all_steps if step.get('role') == 'unrendered']
+            first_step = steps[0] if steps else None
+            if first_step is not None:
+                step_kind = first_step.get('kind')
+                step_id = first_step.get('id')
+                if step_kind == 'box':
+                    box_index = next((i + 1 for i, b in enumerate(boxes) if b.get('id') == step_id), first_step.get('number'))
+                    unit = dict(kind='box', id=step_id, index=box_index)
+                    use_unfreeze = bool(include_outdated and first_step.get('unfreeze_ending'))
+                elif step_kind == 'layer':
+                    unit = dict(kind='layer', id=step_id)
+                elif step_kind == 'bridge':
+                    unit = dict(kind='bridge', id=step_id)
+                else:
+                    raise StudioError(f'Unsupported batch plan step kind: {step_kind!r}.', code='invalid_native_state')
+            batch_plan_summary = dict(
+                total_steps=len(steps),
+                outdated_count=len(bp.get('outdated_items') or []),
+                steps=steps,
+                affected_replacements=bp.get('affected_replacements') or [],
+                skip_outdated_blocked=bp.get('skip_outdated_blocked') or {'blocked': False, 'blockers': []},
+            )
+        else:
+            if kind == 'boxes' and selection.get('unfreeze_ending'):
+                use_unfreeze = True
+            if kind in ('all', 'boxes'):
+                for index, box in enumerate(boxes):
+                    if (kind == 'boxes' and box['id'] in ids) or (kind == 'all' and by_id.get(box['id'], {}).get('status') not in ('done', 'outdated')):
+                        unit = dict(kind='box', id=box['id'], index=index + 1)
+                        break
+            if unit is None and kind in ('all', 'bridges'):
+                bridge_by_before = {
+                    b.get('before'): b
+                    for b in (line.get('bridges') or [])
+                    if isinstance(b, dict) and isinstance(b.get('before'), str)
+                }
+                for row in status.get('bridges', []):
+                    identity = row.get('box', row.get('before'))
+                    bridge_def = bridge_by_before.get(identity) or {}
+                    mode = row.get('mode') or bridge_def.get('mode') or 'insert'
+                    if mode not in ('insert', 'flf2va', 'edit'):
+                        continue
+                    is_bypassed = (
+                        row.get('bypass') is True
+                        or (row.get('bypass') is None and bridge_def.get('bypass') is True)
+                        or row.get('status') == 'bypassed'
+                    )
+                    if kind == 'bridges' and identity in ids:
+                        unit = dict(kind='bridge', id=identity)
+                        break
+                    if kind == 'all' and not is_bypassed and row.get('status') != 'done':
+                        unit = dict(kind='bridge', id=identity)
+                        break
+            if unit is None and kind == 'layers':
+                unit = dict(kind='layer', id=ids[0])
+            elif unit is None and kind == 'patches':
+                unit = dict(kind='patch', id=ids[0])
+            elif unit is None and kind == 'flatten':
+                unit = dict(kind='flatten', id=ids[0])
 
         preflight = None
-        if unit and unit['kind'] == 'box':
+        if unit and unit['kind'] == 'box' and not use_unfreeze and not server_batch:
             preflight = self._post('/h3c/timeline/regeneration', dict(
                 name=context['name'], timeline=encoded(line).decode(),
                 settings=context['settings'], box=unit['id'], workflow=api, timeline_node=node,
             ))
-        blocked = bool(preflight and preflight.get('needs_rebuild') and selection.get('rebuild_continuity') != preflight.get('receipt'))
+        if server_batch and not include_outdated and batch_plan_summary is not None:
+            blocked = bool(batch_plan_summary['skip_outdated_blocked'].get('blocked'))
+        else:
+            blocked = bool(not use_unfreeze and preflight and preflight.get('needs_rebuild') and selection.get('rebuild_continuity') != preflight.get('receipt'))
         plan = dict(
             target=target.wire(), revision=revision, selection=selection, unit=unit,
             preparation_sha256=digest(prepared), authored_sha256=digest(context['timeline']),
             workflow_sha256=digest(api), preflight=preflight, blocked=blocked,
         )
+        if server_batch:
+            plan['server_batch'] = True
+        if batch_plan_summary is not None:
+            plan['batch_plan'] = batch_plan_summary
         for transient in _TRANSIENT_RENDER_KEYS:
             line.pop(transient, None)
         if unit:
             if unit['kind'] == 'box':
                 line['render_box'] = unit['index']
+                if use_unfreeze:
+                    line['unfreeze_ending'] = True
             elif unit['kind'] == 'bridge':
                 line['render_bridge'] = unit['id']
             elif unit['kind'] == 'layer':
@@ -481,13 +562,141 @@ class NativeJobs:
         if selection.get('defer_full_video'):
             line['defer_full_video'] = True
         set_input(api, node, 'timeline', encoded(line).decode())
-        return plan, closure(api, context['outputs']), context['workflow']['ui'], context['outputs']
+        return plan, closure(api, context['outputs']), context['workflow']['ui'], context['outputs'], context, base_timeline
 
-    def prepare(self, target, revision, selection):
-        plan, _, _, _ = self._prepare(target, revision, selection)
+    def prepare(self, target, revision, selection, *, server_batch=False):
+        plan, _, _, _ = self._prepare(target, revision, selection, server_batch=server_batch)
         return dict(target=target.wire(), revision=revision, plan_sha256=digest(plan), plan=plan)
 
-    def submit_video(self, target, revision, selection, plan_sha256, request_key, *, takes_count=1):
+    def _find_server_batch(self, request_key):
+        needle = request_key.strip()
+        reply = self.client.json('/h3c/timeline/batches?include_finished=1')
+        for item in reply.get('batches') or ():
+            raw_key = item.get('request_key') if isinstance(item, dict) else None
+            if isinstance(raw_key, str) and raw_key.strip() == needle:
+                return item
+        return None
+
+    @staticmethod
+    def _check_batch_replay_match(batch, target, sequence, expected_mode, request_key):
+        batch_pid = batch.get('project_id')
+        if (
+            batch.get('mode') != expected_mode
+            or (batch_pid and target.project_id and batch_pid != target.project_id)
+            or batch.get('timeline_node') != target.timeline_node
+            or (sequence and batch.get('sequence') != sequence)
+        ):
+            raise StudioError(
+                f'Request key {request_key!r} already belongs to a different batch.',
+                code='idempotency_conflict',
+                status=409,
+            )
+
+    @staticmethod
+    def _batch_result(record):
+        batch = record.get('batch') if isinstance(record.get('batch'), dict) else record
+        return dict(
+            job=dict(kind='batch', id=record['id'], target=record['target'], request_key=record['request_key']),
+            state=batch.get('state', record['state']),
+            data=batch,
+        )
+
+    def _record_batch_receipt(self, request_key, request_hash, target, batch):
+        record = dict(
+            request_sha256=request_hash,
+            state=batch['state'],
+            kind='batch',
+            id=batch['id'],
+            target=target.wire(),
+            request_key=request_key,
+            batch=batch,
+        )
+        self.store.write(request_key, record)
+        return self._batch_result(record)
+
+    def submit_video(self, target, revision, selection, plan_sha256, request_key, *, takes_count=1, server_batch=False):
+        if server_batch:
+            if target.kind != 'native' or selection.get('kind', 'all') != 'all' or takes_count != 1:
+                raise StudioError(
+                    'server_batch=True requires target.kind="native", selection.kind="all", and takes_count=1.',
+                    code='unsupported_target_operation',
+                )
+            if not isinstance(request_key, str) or not request_key.strip():
+                raise StudioError('Submitting a server batch requires a non-empty request_key.', code='invalid_request_key')
+            clean_key = request_key.strip()
+            include_outdated = bool(selection.get('include_outdated'))
+            expected_mode = 'steps' if include_outdated else 'unrendered'
+            request_hash = digest(dict(
+                kind='batch', target=target.wire(), revision=revision, selection=selection, plan_sha256=plan_sha256,
+            ))
+            with self.store.claim(clean_key, request_hash) as record:
+                if record is not None:
+                    return self._batch_result(record)
+
+                existing_batch = self._find_server_batch(clean_key)
+                if existing_batch is not None:
+                    meta = self.client.json('/h3c/projects/' + quote(target.project_id, safe='') + '?meta=1')
+                    self._check_batch_replay_match(
+                        existing_batch, target, meta.get('sequence') or '', expected_mode, clean_key,
+                    )
+                    return self._record_batch_receipt(clean_key, request_hash, target, existing_batch)
+
+                plan, _, ui, outputs, context, base_timeline = self._prepare_impl(
+                    target, revision, selection, server_batch=True,
+                )
+                if digest(plan) != plan_sha256:
+                    raise StudioError('Native plan changed; inspect a fresh plan.', code='plan_conflict')
+                batch_summary = plan.get('batch_plan') or {}
+                skip_blocked = batch_summary.get('skip_outdated_blocked') or {}
+                if not include_outdated and skip_blocked.get('blocked'):
+                    blockers = skip_blocked.get('blockers') or []
+                    reasons = [
+                        str(item.get('message') or item.get('reason') or item.get('id') or 'outdated prerequisite')
+                        for item in blockers if isinstance(item, dict)
+                    ]
+                    raise StudioError(
+                        'Cannot skip outdated items: ' + ('; '.join(reasons) or 'required outdated prerequisite exists.'),
+                        code='skip_outdated_blocked',
+                        details=skip_blocked,
+                    )
+                bp_steps = batch_summary.get('steps') or []
+                if not bp_steps:
+                    raise StudioError('No eligible native batch steps remain.', code='nothing_to_render')
+                if expected_mode == 'steps':
+                    batch_steps = copy.deepcopy(bp_steps)
+                else:
+                    count = len(bp_steps)
+                    batch_steps = [
+                        {'kind': 'next', 'label': f'Run {i + 1}', 'defer_full_video': i < count - 1}
+                        for i in range(count)
+                    ]
+                node = target.timeline_node
+                clean_api = copy.deepcopy(context['workflow']['api'])
+                clean_api[node]['inputs']['timeline'] = encoded(base_timeline).decode()
+                clean_graph = closure(clean_api, outputs)
+                raw_ctx = (context.get('settings') or {}).get('context_frames')
+                context_frames = raw_ctx if type(raw_ctx) is int and raw_ctx >= 0 else None
+                story = base_timeline.get('story')
+                raw_title = story.get('title') if isinstance(story, dict) else None
+                title = raw_title if isinstance(raw_title, str) and raw_title.strip() else context['name']
+                body = dict(
+                    sequence=context['name'],
+                    project_id=target.project_id,
+                    title=title,
+                    mode=expected_mode,
+                    steps=batch_steps,
+                    timeline_node=node,
+                    context_frames=context_frames,
+                    prompt=clean_graph,
+                    outputs=list(outputs),
+                    workflow=ui if isinstance(ui, dict) else None,
+                    base_timeline=base_timeline,
+                    request_key=clean_key,
+                )
+                reply = self.client.json('/h3c/timeline/batches', method='POST', body=body, key=clean_key)
+                batch = reply.get('batch') if isinstance(reply.get('batch'), dict) else reply
+                return self._record_batch_receipt(clean_key, request_hash, target, batch)
+
         if type(takes_count) is not int or not 1 <= takes_count <= 10:
             raise StudioError('takes_count must be an integer between 1 and 10.', code='invalid_arguments')
         if takes_count == 1:
@@ -580,6 +789,17 @@ class NativeJobs:
                 and isinstance(row[3], dict) and row[3].get('h3c_agent') == record['provenance'])
 
     def status(self, handle, *, include_history=False):
+        if handle.kind == 'batch':
+            reply = self.client.json('/h3c/timeline/batches/' + quote(handle.id, safe=''))
+            batch = reply.get('batch') if isinstance(reply.get('batch'), dict) else reply
+            state = batch['state']
+            return dict(
+                job=handle.model_dump(exclude_none=True),
+                state=state,
+                execution_completed=state == 'succeeded',
+                result_available=state in ('succeeded', 'failed', 'cancelled'),
+                data=batch,
+            )
         if not handle.request_key:
             raise StudioError('Native status requires its retained request key.', code='receipt_required')
         old = self.store.load(handle.request_key)
@@ -617,12 +837,19 @@ class NativeJobs:
             return self._result(record, include_history=include_history)
 
     def cancel(self, handle):
+        if handle.kind == 'batch':
+            return self._post('/h3c/timeline/batches/' + quote(handle.id, safe='') + '/cancel', {})
         if handle.kind == 'story':
             record = self.store.load(handle.request_key)
             if record and record['id'] == handle.id and record.get('remote_id'):
                 return self._post('/h3c/story/cancel', {'job': record['remote_id']})
         raise StudioError('This host has no safely scoped native cancellation API; use Studio to stop the identified prompt.',
                           code='scoped_cancellation_unavailable')
+
+    def resume(self, handle):
+        if handle.kind == 'batch':
+            return self._post('/h3c/timeline/batches/' + quote(handle.id, safe='') + '/resume', {})
+        return self.status(handle)
 
     def start_still(self, target, revision, args, key, reference=False):
         request_hash = digest(dict(kind='reference' if reference else 'still', target=target.wire(), revision=revision, args=args))

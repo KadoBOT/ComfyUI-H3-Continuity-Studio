@@ -20,11 +20,13 @@ import folder_paths
 from PIL import Image
 
 from . import (
+    camera_catalog,
     media,
     nodes,
     patches,
     project_store,
     prompt_fields,
+    prompt_spec,
     stacks,
     still_prompt_preparation,
     store,
@@ -314,6 +316,10 @@ def _build_clip_structured_format(
     update_cast: bool = True,
     advanced: bool = False,
 ) -> dict:
+    source_schema = _strict_obj({
+        "slot": {"type": "string"},
+        "role": {"type": "string"},
+    })
     dialogue_schema = _strict_obj({
         "speakers": {"type": "array", "items": {"type": "string"}},
         "identity": {"type": "string"},
@@ -326,37 +332,67 @@ def _build_clip_structured_format(
         "to_next": {"type": "boolean"},
         "cutoff": {"type": "boolean"},
     })
+    subject_state_props = {"summary": {"type": "string"}}
+    action_chain_props = {
+        "primary_action": {"type": "string"},
+        "additional_actions": {"type": "array", "items": {"type": "string"}},
+    }
+    lighting_props = {"lighting": {"type": "string"}}
+    if advanced:
+        subject_state_props.update({
+            "gaze": {"type": "string"},
+            "expression": {"type": "string"},
+            "breathing": {"type": "string"},
+            "posture": {"type": "string"},
+            "hands": {"type": "string"},
+        })
+        action_chain_props = {
+            "initial_state": {"type": "string"},
+            "trigger": {"type": "string"},
+            "primary_action": {"type": "string"},
+            "additional_actions": {"type": "array", "items": {"type": "string"}},
+            "displacement": {"type": "string"},
+            "contact_or_reaction": {"type": "string"},
+            "final_state": {"type": "string"},
+        }
+        lighting_props.update({
+            "light_direction": {"type": "string"},
+            "colour_contrast": {"type": "string"},
+            "reflections": {"type": "string"},
+            "atmosphere": {"type": "string"},
+            "materials": {"type": "string"},
+        })
+
     shot_props = {
         "number": {"type": "integer"},
-        "start_seconds": {"type": "number"},
-        "transition": {"type": "string"},
-        "description": {"type": "string"},
+        "start_ms": {"type": "integer"},
+        "transition": {"type": "string", "enum": list(prompt_spec.TRANSITION_ENUM)},
         "style": {"type": "string"},
+        "composition": _strict_obj({
+            "shot_size": {"type": "string"},
+            "framing": {"type": "string"},
+        }),
+        "subject_state": _strict_obj(subject_state_props),
+        "action_chain": _strict_obj(action_chain_props),
+        "camera_chain": _strict_obj({
+            "position": {"type": "string"},
+            "movement": {"type": "string"},
+            "direction": {"type": "string"},
+            "secondary_movement": {"type": "string"},
+            "secondary_direction": {"type": "string"},
+            "speed": {"type": "string", "enum": list(prompt_spec.SPEED_ENUM)},
+            "amplitude": {"type": "string", "enum": list(prompt_spec.AMPLITUDE_ENUM)},
+            "subject_followed": {"type": "string"},
+            "focus": {"type": "string"},
+            "depth_of_field": {"type": "string"},
+        }),
+        "lighting": _strict_obj(lighting_props),
         "dialogue": {"type": "array", "items": dialogue_schema},
         "scene_sound": {"type": "string"},
     }
     if advanced:
-        shot_props.update({
-            "action": _strict_obj({
-                "initial_state": {"type": "string"},
-                "trigger": {"type": "string"},
-                "actions": {"type": "array", "items": {"type": "string"}},
-                "contact": {"type": "string"},
-                "reaction": {"type": "string"},
-                "physical_response": {"type": "string"},
-            }),
-            "camera": _strict_obj({
-                "composition": {"type": "string"},
-                "shot_size": {"type": "string"},
-                "camera_position": {"type": "string"},
-                "camera_movement": {"type": "string"},
-                "camera_direction": {"type": "string"},
-                "camera_speed": {"type": "string"},
-                "camera_amplitude": {"type": "string"},
-                "camera_subject": {"type": "string"},
-                "focus": {"type": "string"},
-                "depth_of_field": {"type": "string"},
-            }),
+        shot_props["environment_feedback"] = _strict_obj({
+            "physical_response": {"type": "string"},
             "effects": {
                 "type": "array",
                 "items": _strict_obj({
@@ -366,39 +402,23 @@ def _build_clip_structured_format(
                     "response": {"type": "string"},
                 }),
             },
-            "lighting": _strict_obj({
-                "lighting": {"type": "string"},
-                "light_direction": {"type": "string"},
-                "colour_contrast": {"type": "string"},
-                "reflections": {"type": "string"},
-                "atmosphere": {"type": "string"},
-                "materials": {"type": "string"},
-            }),
-            "acting": _strict_obj({
-                "gaze": {"type": "string"},
-                "expression": {"type": "string"},
-                "breathing": {"type": "string"},
-                "posture": {"type": "string"},
-                "hands": {"type": "string"},
-            }),
-            "continuity": _strict_obj({
-                "continuity": {"type": "string"},
-                "recovery": {"type": "string"},
-                "end_state": {"type": "string"},
-            }),
         })
+        shot_props["continuity"] = _strict_obj({
+            "continuity": {"type": "string"},
+            "recovery": {"type": "string"},
+        })
+
     props = {
         "subject_definitions": {
             "type": "array",
             "items": _strict_obj({
-                "label": {"type": "string"},
+                "target": {"type": "string"},
                 "description": {"type": "string"},
+                "sources": {"type": "array", "items": source_schema},
             }),
         },
-        "summary": _strict_obj({
-            "task_types": {"type": "array", "items": {"type": "string"}},
-            "text": {"type": "string"},
-        }),
+        "task_types": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string"},
         "retention_analysis": {
             "type": "array",
             "items": _strict_obj({
@@ -465,32 +485,33 @@ CLIP_ADVANCED_NO_CAST_REVISION_PREMISE_FORMAT = _build_clip_structured_format(
     "h3_story_clip_advanced_no_cast_revision_premise", revision=True, update_premise=True, update_cast=False, advanced=True
 )
 
-STRUCTURED_PROMPT_INSTRUCTIONS = """Structured MiniMax H3 JSON output (following the official MiniMax H3 Base & Full-Reference Prompt Guides):
-- Fill the JSON fields cleanly — the studio compiles your JSON deterministically into canonical MiniMax H3 sections (`subject_definitions`, `summary`, `retention_analysis`, `detailed_description` / `integrated_multimodal_description`, `overall_soundscape`, `non_diegetic_music`).
+STRUCTURED_PROMPT_INSTRUCTIONS = """Structured MiniMax H3 `prompt_spec` v1 JSON output (following the official MiniMax H3 Base & Full-Reference Prompt Guides):
+- Fill the typed JSON fields cleanly with natural, label-free clauses — the studio compiles your JSON deterministically into clean MiniMax H3 shot prose (`subject_definitions`, `summary`, `retention_analysis`, `detailed_description` / `integrated_multimodal_description`, `overall_soundscape`, `non_diegetic_music`) with ZERO `Key: Value` cue prefixes.
+- Strict camera isolation: ALL camera framing, shot size, angle, lens, camera movement, focus, bokeh, and depth-of-field wording belongs **exclusively** inside `shots[].composition` and `shots[].camera_chain` — NEVER mention camera angles, shot sizes, framing, lenses, camera movement, bokeh, depth of field, or focus pulls inside `summary`, `style`, `subject_definitions`, `retention_analysis`, `shots[].style`, `subject_state`, `action_chain`, `environment_feedback`, `lighting`, `continuity`, `scene_sound`, or `overall_soundscape` (so subsequent visual-picker or MCP camera edits never contradict the rest of the prompt).
 - Full-Reference mode (whenever subjects or `@imageN` / `@audioN` / `@videoN` references are used):
-  - `subject_definitions`: keep or define every referenced `<Subject N>`, `<Picture N>`, `<Video N>`, or `<Audio N>` cleanly with balanced parentheses or `; appearance reference: @imageN`.
-  - `summary`: ALWAYS populate `task_types` (e.g. `["reference generation"]`, `["keyframe completion", "reference generation"]`, `"audio reference"`) and a concise 1-2 sentence `text` using the defined `<Subject N>` labels.
+  - `subject_definitions`: define every referenced `<Subject N>`, `<Picture N>`, `<Video N>`, or `<Audio N>` with `target`, `description` (no leading `is`), and `sources: [{"slot": "image1", "role": "appearance"}]` (bare slot ID without `@`; bare role like `"appearance"`, `"environment"`, `"clothing"`, `"voice"`, or `""`; ONLY use provided available slots).
+  - `task_types`: ALWAYS populate canonical tags (e.g. `["reference generation"]`, `["keyframe completion", "reference generation"]`, `["audio reference"]`).
+  - `summary`: write a concise 1-2 sentence **strictly camera-free** story/event summary using the defined `<Subject N>` labels — NEVER mention camera angles, shot sizes, framing, lenses, focus pulls, bokeh, depth of field, or camera movements inside `summary` so future camera edits never contradict it.
   - `retention_analysis`: ALWAYS include one entry per defined `<Subject N>` / reference with `shots` (e.g. `[1]`), `relationship` (`"fully_preserved"`, `"partially_preserved"`, `"attribute_transfer"`, or `"weak_reference"` for visuals; `"fully_copy"`, `"partially_copy"`, `"reference"`, or `"weak_reference"` for audio), and a concise `detail`.
-- Base mode (no subjects/references): leave `subject_definitions: []`, `summary.text: ""`, and `retention_analysis: []`.
-- `style`: concise overall visual style sentence (e.g. live-action cinematography, practical lighting, texture, depth of field). Keep framing clean and full-frame: do not add unsolicited vignette, film grain, lens flare, or letterboxing unless requested.
-- `shots`: 1 or more shots in playback order. Shot 1 has `start_seconds: 0` (no timestamp). Later shots have strictly increasing `start_seconds` within the clip duration and `transition` (`"cut"`, `"continue"`, or `""`).
-- Put each shot's main visual narrative in `description` (do NOT put `Sound:`, `Breathing:`, `Lighting:`, or other cue labels inside `description` — use the dedicated JSON fields). Put diegetic shot foley in `scene_sound`, and spoken lines in `dialogue` (with stable speaker IDs like `["S1"]`, `language` like `"English"`, verbatim `text`).
+- Base mode (no subjects/references): leave `subject_definitions: []`, `task_types: []`, `summary: ""`, and `retention_analysis: []`.
+- `style`: concise overall visual style sentence (e.g. live-action cinematography, practical lighting, texture). Keep framing clean and full-frame: do not add unsolicited vignette, film grain, lens flare, or letterboxing unless requested.
+- `shots`: 1 or more shots in playback order with NO freeform `description` field. Shot 1 has `start_ms: 0`. Later shots have strictly increasing clip-local `start_ms` (milliseconds within the clip duration) and `transition` (`"cut"`, `"continue"`, or `""`).
+- Compose each shot cleanly across its structured groups (`composition`, `subject_state`, `action_chain`, `camera_chain`, `lighting`, `dialogue`, `scene_sound`) as natural clauses without repeating cue labels (`Composition:`, `Camera movement:`, `Lighting:`, `Sound:`, etc.). Put spoken lines in `dialogue` (stable speaker IDs like `["S1"]`, `language` like `"English"`, verbatim `text`).
 - `overall_soundscape`: 1-4 sentences summarizing clip-wide ambient & physical sound (do not repeat dialogue here; use `"N/A"` only for complete silence).
 - `non_diegetic_music`: audience-only background music description (instrumentation, tempo, dynamics), or `"N/A"` if none.
 - `ending_summary`: a concrete visual snapshot of the EXACT final frame at `t = duration` seconds (after the clip's action and camera movement complete) — specify final subject locations, completed poses/expressions, updated prop/object states, final camera framing/position, and visible physical consequences. Whenever action or camera motion occurs, make `ending_summary` clearly visually distinct from the opening frame (never merely restate the beat or opening pose)."""
 
-ADVANCED_PROMPT_INSTRUCTIONS = """Advanced prompt mode is ON — apply the MiniMax H3 Singularity enhanced writing structure on top of the official MiniMax H3 sections.
-Every per-shot field is optional (leave truly inapplicable fields as `""` or `[]`), so omit anything that does not apply to the shot, but actively populate many meaningful fields across `action`, `camera`, `lighting`, `acting`, and `continuity` inside each shot object (never leave all advanced categories blank):
+ADVANCED_PROMPT_INSTRUCTIONS = f"""Advanced prompt mode is ON — apply the MiniMax H3 Singularity enhanced writing structure inside `prompt_spec` v1 (`Shot ≈ composition + subject_state + action_chain + camera_chain + environment_feedback + lighting + continuity + dialogue + scene_sound`).
+Every per-shot subfield is optional (leave truly inapplicable strings `""` or lists `[]`), so omit anything that does not apply, but actively populate rich, physically coherent fields across `composition`, `subject_state`, `action_chain`, `camera_chain`, `lighting`, and `continuity` inside each shot object (never leave all advanced categories blank, and NEVER embed `Key: Value` labels inside field text):
 
 1. Reference & subject discipline (Singularity §§3-4): keep persistent appearance, environment, and prop definitions in `subject_definitions` (no time-axis actions there); do not treat every reference image as an automatic first frame, and never redefine a `<Subject N>` inconsistently across shots.
-2. Summary progression (Singularity §5): write `summary.text` as the main visual action, its progression, and the reached state — not merely a plot premise.
-3. Shot narrative flow (Singularity §§7 & 20, in `shot.description`): open with framing/subject placement, move from starting state through continuous causal action and camera relationship to physical/lighting feedback and closing state using explicit temporal links (initially, then, as the action continues, at contact, finally). Do not pack too many simultaneous actions into one shot, and keep cue labels (`Lighting:`, `Breathing:`, `Sound:`, etc.) out of `description`.
-4. Action chain — processes, not bare verbs (`action`, Singularity §§8 & 20): follow `initial_state -> trigger -> actions` (use mechanical verbs like shift weight, brace, draw back, accelerate, recoil, recover, settle; keep distant/background motion explicitly continuous) `-> contact -> reaction -> physical_response` (cloth, hair, dust, water, recoil, momentum).
-5. Camera chain — 5 concrete elements bound to action (`camera`, Singularity §9): specify `composition` (Wide shot / Medium shot / Close-up / Extreme close-up), `shot_size` (Wide / Medium / Close-up / Extreme close-up), `camera_position`, `camera_movement` (e.g. Static Shot, Push In, Pull Out, Pan Left, Pan Right, Truck Left, Truck Right, Tilt Up, Tilt Down, Tracking Shot, Arc Shot, Orbit, Swoop, Whip-pan, Dive, Barrel roll, Handheld, POV, Shake Slightly), `camera_direction`, `camera_speed` (Slow / Normal / Fast), `camera_amplitude` (Small / Normal / Large), `camera_subject`, `focus`, and `depth_of_field`. Never write vague "dynamic camera" or "cinematic camera".
-6. VFX & physical feedback (`effects`, Singularity §10): follow `trigger -> effect form -> motion/trajectory -> environmental/subject response` (Sparks, Smoke, Dust, Debris, Water, Energy, Explosion, Lightning). Include entries ONLY when a real visual/physical effect happens; otherwise `[]`.
-7. Lighting & materials (`lighting`, Singularity §11): replace generic quality words ("cinematic", "epic", "high quality") with concrete controls — `lighting` (e.g. Natural daylight, Warm tungsten, Cool overcast, Side light, Backlight, Soft even key), `light_direction`, `colour_contrast`, `reflections`, `atmosphere`, and tactile `materials` (skin, metal, fabric, glass, stone, wood). Apply motion blur only when justified by rapid movement.
-8. Character acting via observable micro-actions (`acting`, Singularity §13): convert abstract emotions into visible mechanics instead of emotion labels — `gaze` (direction, tracking, blinking), `expression` (brows, lips, jaw), `breathing` (chest/shoulders, exertion recovery), `posture` (spine, shoulders, weight), and `hands` (grip tension, fingers, hesitation).
-9. Continuity & synchronized audio (`continuity` + `scene_sound` / `overall_soundscape`, Singularity §§12 & 14): preserve screen direction, prop ownership/state, persistent damage/wetness, `recovery`, and `end_state`, and synchronize diegetic sound effects with visible events."""
+2. Camera-free summary & non-camera field isolation (Singularity §5): write `summary` as the main visual event, its progression, and reached outcome using `<Subject N>` labels — strictly camera-free; enforce the exact same camera-isolation rule across all non-camera Singularity groups (`style`, `subject_definitions`, `retention_analysis`, `shots[].style`, `subject_state`, `action_chain`, `environment_feedback`, `lighting`, `continuity`, `scene_sound`, `overall_soundscape`) — zero shot sizes, angles, framing, lenses, camera motion, focus pulls, bokeh, or depth-of-field wording outside `composition` and `camera_chain`.
+3. Action chain — 6 causal steps, processes not bare verbs (`action_chain`, Singularity §§8 & 20): follow `initial_state -> trigger -> primary_action` (+ optional `additional_actions`) `-> displacement` (trajectory, weight shift, stride/momentum) `-> contact_or_reaction` (impact point, recoil, immediate response) `-> final_state` (exact settled end state at the end of the shot). Use crisp, label-free natural sentences without duplicating adjacent steps.
+4. Camera chain — physically consistent composition & motion (`camera_chain` + `composition`, Singularity §9): specify `composition.shot_size` ({' / '.join(camera_catalog.framing_shot_size_suggestions())}), `composition.framing` ({', '.join(camera_catalog.framing_composition_suggestions())}), `camera_chain.position` (MUST match framing height — never pair low framing with aerial/overhead position), `camera_chain.movement` (e.g. {', '.join(camera_catalog.camera_movement_suggestions())}), `direction`, optional `secondary_movement` and `secondary_direction` (leave `""` for single-axis shots; you may combine at most 2 orthogonal physical axes such as Orbit + Crane Up or Pull Out + Pan Left, or layer a handheld Feel move onto a spatial/optical move, but NEVER combine `"Static Shot"` with motion or pair two moves competing on the same physical axis), lowercase `speed` (`""`, `"slow"`, `"normal"`, `"fast"`), lowercase `amplitude` (`""`, `"small"`, `"normal"`, `"large"`), `subject_followed`, `focus`, and `depth_of_field` (never pair deep focus with rack/shallow bokeh focus; leave direction/secondary_movement/secondary_direction/speed/amplitude `""` when `movement` is `"Static Shot"`). Never write vague "dynamic camera" or "cinematic camera". Keep ALL camera framing, shot size, angle, lens, movement, focus, bokeh, and depth-of-field wording exclusively inside `composition` and `camera_chain` — never leak it into `style`, `subject_state`, `action_chain`, `environment_feedback`, `lighting`, `continuity`, or `retention_analysis`.
+5. Environment & physical feedback (`environment_feedback`, Singularity §10): put cloth/hair/water/dust follow-through in `physical_response`, and populate `effects[]` (`trigger -> effect -> motion -> response`) ONLY when a real visual/physical effect happens (Sparks, Smoke, Dust, Debris, Water, Energy, Explosion, Lightning); otherwise `[]`.
+6. Lighting & materials (`lighting`, Singularity §11): replace generic quality words ("cinematic", "epic", "high quality") with concrete controls — `lighting` (e.g. Natural daylight, Warm tungsten, Cool overcast, Side light, Backlight, Soft even key), `light_direction`, `colour_contrast`, `reflections`, `atmosphere`, and tactile `materials` (skin, metal, fabric, glass, stone, wood).
+7. Character acting via observable micro-actions (`subject_state`, Singularity §13): open with `summary` (subject stance/placement) and convert abstract emotions into visible mechanics — `gaze` (direction, tracking, blinking), `expression` (brows, lips, jaw), `breathing` (chest/shoulders, exertion recovery), `posture` (spine, shoulders, weight), and `hands` (grip tension, fingers, hesitation).
+8. Continuity & synchronized audio (`continuity` + `scene_sound` / `overall_soundscape`, Singularity §§12 & 14): preserve screen direction, prop ownership/state, persistent damage/wetness (`continuity`), and motion settling (`recovery` — closing pose/state belongs in `action_chain.final_state`), and synchronize diegetic sound effects with visible events."""
 
 CHUNK_EDIT_RESPONSE_FORMAT = {
     "type": "json_schema",
@@ -1469,6 +1490,400 @@ def _apply_cast_bindings(
         count=1,
     )
     return f"{header}\n\n{body}", cast_map, schedule
+
+
+def _sync_structured_requires(timeline_dict: dict) -> None:
+    """Keep `prompt_spec.FEATURE` in `timeline_dict['requires']` iff any box or layer carries `prompt_spec`."""
+    if not isinstance(timeline_dict, dict):
+        return
+    any_structured = False
+    for b in timeline_dict.get("boxes") or ():
+        if not isinstance(b, dict):
+            continue
+        if b.get("prompt_spec") is not None:
+            any_structured = True
+            break
+        for lyr in b.get("layers") or ():
+            if isinstance(lyr, dict) and lyr.get("prompt_spec") is not None:
+                any_structured = True
+                break
+        if any_structured:
+            break
+    reqs = list(timeline_dict.get("requires") or ())
+    if any_structured:
+        if prompt_spec.FEATURE not in reqs:
+            reqs.append(prompt_spec.FEATURE)
+        timeline_dict["requires"] = reqs
+    elif prompt_spec.FEATURE in reqs:
+        reqs = [r for r in reqs if r != prompt_spec.FEATURE]
+        if reqs:
+            timeline_dict["requires"] = reqs
+        else:
+            timeline_dict.pop("requires", None)
+
+
+def _sanitize_prompt_spec_mentions(
+    spec: dict,
+    allowed: dict[str, set[str]],
+    shared: dict[str, set[str]],
+    *,
+    notes: list[str],
+    max_videos: int | None = None,
+) -> dict:
+    """Strip unknown or over-limit `@slot` references directly on a `prompt_spec` v1 dict before compiling."""
+    working = prompt_spec.normalize_prompt_spec(spec)
+    kept = {
+        "image": set(shared.get("image") or ()),
+        "audio": set(shared.get("audio") or ()),
+        "video": set(shared.get("video") or ()),
+    }
+    limits = {
+        "image": rules.MAX_REF_IMAGES,
+        "audio": rules.MAX_REF_AUDIOS,
+        "video": rules.MAX_REF_VIDEOS if max_videos is None else max(0, int(max_videos)),
+    }
+    stripped_unknown: list[str] = []
+    trimmed_over_limit: list[str] = []
+
+    def _allow_slot(kind: str, num: int) -> str | None:
+        slot = f"{kind}{num}"
+        if slot not in allowed.get(kind, set()):
+            if slot not in stripped_unknown:
+                stripped_unknown.append(slot)
+            return None
+        bucket = "video" if kind == "video_audio" else kind
+        key_slot = slot.replace("video_audio", "video", 1) if kind == "video_audio" else slot
+        if key_slot not in kept[bucket]:
+            if len(kept[bucket]) >= limits[bucket]:
+                if slot not in trimmed_over_limit:
+                    trimmed_over_limit.append(slot)
+                return None
+            kept[bucket].add(key_slot)
+        return slot
+
+    def _clean_text(text: str) -> str:
+        if not isinstance(text, str) or "@" not in text:
+            return text if isinstance(text, str) else ""
+        changed = False
+
+        def _rep(match):
+            nonlocal changed
+            ok = _allow_slot(match.group(1).lower(), int(match.group(2)))
+            if ok is None:
+                changed = True
+                return ""
+            return f"@{ok}"
+
+        cleaned = rules.MENTION.sub(_rep, text)
+        if changed:
+            cleaned = _DANGLING_REF_CLAUSE_RE.sub("", cleaned)
+            cleaned = _DANGLING_BARE_REF_RE.sub("", cleaned)
+            cleaned = _EMPTY_PARENS.sub("", cleaned)
+            cleaned = _DOUBLE_COMMA.sub(",", cleaned)
+            cleaned = _SPACE_BEFORE_PUNCT.sub(r"\1", cleaned)
+            cleaned = _MULTI_SPACE.sub(" ", cleaned)
+            cleaned = re.sub(r"\(\s*,\s*", "(", cleaned)
+            cleaned = re.sub(r",\s*\)", ")", cleaned)
+            cleaned = re.sub(r"[ \t]*;[ \t]*$", "", cleaned).strip()
+        return _close_dialogue_tags(cleaned)
+
+    # 1. Sanitize subject_definitions[].sources and descriptions first
+    for item in working["subject_definitions"]:
+        item["description"] = _clean_text(item.get("description") or "")
+        clean_sources = []
+        for src in item.get("sources") or ():
+            raw_slot = str(src.get("slot") or "").lstrip("@").strip()
+            m = re.fullmatch(r"(image|video_audio|video|audio)([1-9]\d*)", raw_slot, re.I)
+            if not m:
+                continue
+            ok = _allow_slot(m.group(1).lower(), int(m.group(2)))
+            if ok is not None:
+                clean_sources.append({"slot": ok, "role": src.get("role") or ""})
+        item["sources"] = clean_sources
+
+    # 2. Sanitize top-level and retention strings
+    for key in ("summary", "style", "overall_soundscape", "non_diegetic_music"):
+        working[key] = _clean_text(working.get(key) or "")
+    working["alignment"] = [_clean_text(a) for a in working.get("alignment") or () if _clean_text(a)]
+    for ret in working["retention_analysis"]:
+        ret["detail"] = _clean_text(ret.get("detail") or "")
+        ret["scope"] = _clean_text(ret.get("scope") or "")
+
+    # 3. Sanitize every shot leaf string
+    for shot in working["shots"]:
+        shot["style"] = _clean_text(shot.get("style") or "")
+        shot["scene_sound"] = _clean_text(shot.get("scene_sound") or "")
+        for grp in ("composition", "subject_state", "camera_chain", "lighting", "continuity"):
+            obj = shot.get(grp) or {}
+            for k, v in list(obj.items()):
+                if k in ("framing_id", "movement_id", "variant_id"):
+                    continue
+                if isinstance(v, str):
+                    obj[k] = _clean_text(v)
+        act = shot.get("action_chain") or {}
+        for k in ("initial_state", "trigger", "primary_action", "displacement", "contact_or_reaction", "final_state"):
+            act[k] = _clean_text(act.get(k) or "")
+        act["additional_actions"] = [_clean_text(a) for a in act.get("additional_actions") or () if _clean_text(a)]
+        env = shot.get("environment_feedback") or {}
+        env["physical_response"] = _clean_text(env.get("physical_response") or "")
+        for eff in env.get("effects") or ():
+            for k in ("trigger", "effect", "motion", "response"):
+                eff[k] = _clean_text(eff.get(k) or "")
+        for dlg in shot.get("dialogue") or ():
+            for k in ("identity", "delivery", "text"):
+                dlg[k] = _clean_text(dlg.get(k) or "")
+
+    if stripped_unknown:
+        tags = ", ".join(f"@{s}" for s in stripped_unknown)
+        notes.append(f"Removed unknown reference(s) {tags} instead of failing the clip.")
+    if trimmed_over_limit:
+        tags = ", ".join(f"@{s}" for s in trimmed_over_limit)
+        notes.append(f"Trimmed over-limit reference(s) {tags} to stay within H3's per-clip slot limit.")
+    return prompt_spec.normalize_prompt_spec(working)
+
+
+def _ensure_spec_full_ref_sections(
+    spec: dict,
+    *,
+    beat: str = "",
+    has_keyframe_anchor: bool = False,
+) -> dict:
+    """When `spec.subject_definitions` is non-empty, ensure `task_types`, camera-free `summary`, and deduplicated
+    `retention_analysis` entries exist directly on `spec`."""
+    working = prompt_spec.normalize_prompt_spec(spec)
+    defs = [d for d in working["subject_definitions"] if d.get("target") and d.get("description")]
+    if not defs:
+        return working
+
+    # 1. Task types
+    if not working["task_types"]:
+        tasks = ["keyframe completion", "reference generation"] if has_keyframe_anchor else ["reference generation"]
+        if any(
+            d["target"].startswith("<Audio ")
+            or any(str(s.get("slot") or "").startswith(("audio", "video_audio")) for s in d.get("sources") or ())
+            for d in defs
+        ):
+            tasks.append("audio reference")
+        working["task_types"] = tasks
+
+    # 2. Camera-free summary backfill when empty
+    if not working["summary"]:
+        base = _clean_single_line(beat)
+        if not base:
+            first_shot = working["shots"][0] if working["shots"] else {}
+            base = _clean_single_line(
+                (first_shot.get("action_chain") or {}).get("primary_action")
+                or (first_shot.get("subject_state") or {}).get("summary")
+                or ""
+            )
+        if not base:
+            labels = [d["target"] for d in defs]
+            base = f"Scene featuring {', '.join(labels)}."
+        working["summary"] = prompt_spec.sentence(base)
+
+    # 3. Deduplicate & backfill retention_analysis directly on spec
+    deduped = []
+    covered: set[str] = set()
+    for item in working["retention_analysis"]:
+        target = _normalize_retention_target(item.get("target") or "")
+        rel = _clean_single_line(item.get("relationship") or "")
+        if not target or not rel or target in covered:
+            continue
+        covered.add(target)
+        deduped.append({
+            "target": target,
+            "shots": list(item.get("shots") or ()),
+            "scope": item.get("scope") or "",
+            "relationship": rel,
+            "detail": item.get("detail") or "",
+        })
+
+    all_shots = [s["number"] for s in working["shots"]] or [1]
+    shot_texts = {s["number"]: json.dumps(s, ensure_ascii=False) for s in working["shots"]}
+    for item in defs:
+        target = _normalize_retention_target(item["target"])
+        if not target or target in covered:
+            continue
+        covered.add(target)
+        mentioned_shots = [n for n, blob in shot_texts.items() if target in blob] or all_shots
+        if target.startswith("<Subject "):
+            deduped.append({
+                "target": target,
+                "shots": mentioned_shots,
+                "scope": "",
+                "relationship": "fully_preserved",
+                "detail": f"Retains the defined appearance and traits of {target}.",
+            })
+        elif target.startswith(("<Audio ", "@audio", "@video_audio")):
+            deduped.append({
+                "target": target,
+                "shots": [],
+                "scope": "",
+                "relationship": "reference",
+                "detail": "Guides the target audio according to its defined role.",
+            })
+        else:
+            deduped.append({
+                "target": target,
+                "shots": mentioned_shots,
+                "scope": "",
+                "relationship": "fully_preserved",
+                "detail": "Preserves the defined visual reference.",
+            })
+    working["retention_analysis"] = deduped
+    return prompt_spec.normalize_prompt_spec(working)
+
+
+def _apply_cast_bindings_to_spec(
+    timeline_dict: dict,
+    box: dict,
+    box_index: int,
+    spec: dict,
+    cast_names: list[str],
+    place_name: str,
+    allowed: dict[str, set[str]],
+    shared: dict[str, set[str]],
+    *,
+    explicit_links: dict[str, str] | None = None,
+    beat: str = "",
+    has_keyframe_anchor: bool = False,
+) -> tuple[dict, str, dict[str, str], dict | None]:
+    """Bind matched Cast entities directly onto `spec` (before compiling) and return `(spec, compiled, cast_map, schedule)`."""
+    working_spec = prompt_spec.normalize_prompt_spec(spec)
+    entities = _cast_entities(timeline_dict)
+    if not entities:
+        working_spec = _ensure_spec_full_ref_sections(working_spec, beat=beat, has_keyframe_anchor=has_keyframe_anchor)
+        return working_spec, prompt_spec.compile_prompt_spec(working_spec), {}, None
+
+    by_name = {str(e.get("name") or "").strip().casefold(): e for e in entities if e.get("name")}
+    by_id = {e["id"]: e for e in entities}
+    matched = []
+    seen_ids = set()
+
+    def _add_entity(raw):
+        key = str(raw or "").strip()
+        if not key:
+            return None
+        entity = by_id.get(key) or by_name.get(key.casefold())
+        if entity and entity["id"] not in seen_ids:
+            seen_ids.add(entity["id"])
+            matched.append(entity)
+        return entity
+
+    for name in cast_names or ():
+        _add_entity(name)
+
+    place_entity = _add_entity(place_name)
+    if place_entity and place_entity.get("kind") != "place":
+        place_entity = None
+
+    existing_schedule = box.get("schedule") if isinstance(box.get("schedule"), dict) else None
+    if not matched and existing_schedule:
+        for eid in existing_schedule.get("entities") or ():
+            _add_entity(eid)
+        if existing_schedule.get("place"):
+            pe = _add_entity(existing_schedule["place"])
+            if pe:
+                place_entity = pe
+
+    def _build_schedule() -> dict | None:
+        if not matched and not place_entity:
+            return None
+        return {
+            "entities": [e["id"] for e in matched if not place_entity or e["id"] != place_entity["id"]],
+            "place": place_entity["id"] if place_entity else None,
+        }
+
+    if working_spec["subject_definitions"]:
+        prior_cast = box.get("cast") if isinstance(box.get("cast"), dict) else {}
+        cast_map: dict[str, str] = {}
+        used_entity_ids: set[str] = set()
+        labels_and_descs = []
+        for item in working_spec["subject_definitions"]:
+            lbl = _normalize_retention_target(item.get("target") or "")
+            if not lbl:
+                continue
+            item["target"] = lbl
+            src_str = "".join(
+                f"; {s['role']} reference: @{s['slot']}" if s.get("role") else f"; reference: @{s['slot']}"
+                for s in (item.get("sources") or ())
+                if s.get("slot")
+            )
+            labels_and_descs.append((lbl, f"{item.get('description') or ''}{src_str}"))
+
+        for label, _ in labels_and_descs:
+            exp_eid = (explicit_links or {}).get(label)
+            if isinstance(exp_eid, str) and exp_eid in by_id:
+                cast_map[label] = exp_eid
+                used_entity_ids.add(exp_eid)
+        for label, desc_text in labels_and_descs:
+            if label in cast_map:
+                continue
+            ent = _match_entity_for_subject_line(
+                label, desc_text, entities, used_entity_ids, preferred_order=matched
+            )
+            if ent is not None:
+                cast_map[label] = ent["id"]
+                used_entity_ids.add(ent["id"])
+        for label, _ in labels_and_descs:
+            if label in cast_map:
+                continue
+            prev_eid = prior_cast.get(label)
+            if isinstance(prev_eid, str) and prev_eid in by_id and prev_eid not in used_entity_ids:
+                cast_map[label] = prev_eid
+                used_entity_ids.add(prev_eid)
+        for eid in cast_map.values():
+            ent = by_id.get(eid)
+            if ent is None:
+                continue
+            if ent.get("kind") == "place":
+                if place_entity is None:
+                    place_entity = ent
+                    _add_entity(eid)
+            else:
+                _add_entity(eid)
+        working_spec = _ensure_spec_full_ref_sections(working_spec, beat=beat, has_keyframe_anchor=has_keyframe_anchor)
+        return working_spec, prompt_spec.compile_prompt_spec(working_spec), cast_map, _build_schedule()
+
+    schedule = _build_schedule()
+    boxes = timeline_dict.get("boxes") or []
+    compiled_so_far = prompt_spec.compile_prompt_spec(working_spec)
+    used_images = set(shared.get("image") or ()) | {
+        slot for kind, slot in rules.mentions(compiled_so_far) if kind == "image"
+    }
+    uses_subject_tokens = bool(re.search(r"<Subject [1-9]\d*>", compiled_so_far))
+    subject_defs = []
+    cast_map = {}
+    subject_num = 1
+    for entity in matched:
+        desc, pics = _entity_look_for_box(entity, boxes, box_index)
+        usable_pics = [p for p in pics if p in allowed.get("image", set())]
+        selected_pics = []
+        for p in usable_pics:
+            if p in used_images or len(used_images) < rules.MAX_REF_IMAGES:
+                used_images.add(p)
+                selected_pics.append(p)
+        if not selected_pics and not uses_subject_tokens:
+            continue
+        label = f"<Subject {subject_num}>"
+        subject_num += 1
+        cast_map[label] = entity["id"]
+        role = "environment" if entity.get("kind") == "place" else "appearance"
+        base = f"{entity['name']}, {desc}" if desc else entity["name"]
+        subject_defs.append({
+            "target": label,
+            "description": base,
+            "sources": [{"slot": p, "role": role} for p in selected_pics],
+        })
+
+    if not subject_defs:
+        return working_spec, compiled_so_far, {}, schedule
+
+    working_spec["subject_definitions"] = subject_defs
+    if working_spec.get("mode") == "base":
+        working_spec["mode"] = "auto"
+    working_spec = _ensure_spec_full_ref_sections(working_spec, beat=beat, has_keyframe_anchor=has_keyframe_anchor)
+    return working_spec, prompt_spec.compile_prompt_spec(working_spec), cast_map, schedule
 
 
 def _segment_box_id(seg: dict) -> str | None:
@@ -2789,241 +3204,161 @@ def _format_dialogue_line(item: dict) -> str:
     return spoken
 
 
-def compile_structured_clip_prompt(data: dict, *, duration_s: float | None = None) -> str:
-    """Deterministically compile a structured clip JSON object into canonical MiniMax H3 prompt text."""
+def _adapt_story_reply_to_v1(data: dict) -> dict:
+    """Normalize both native `prompt_spec` v1 replies and legacy Story Writer JSON payloads into v1 input."""
     if not isinstance(data, dict):
-        return ""
+        return {}
+    out = copy.deepcopy(data)
 
-    # 1. subject_definitions
-    def_lines = []
-    raw_defs = data.get("subject_definitions")
+    # Repair unbalanced ')' before @slot inside subject_definitions entries (both legacy label and v1 target)
+    raw_defs = out.get("subject_definitions")
     if isinstance(raw_defs, list):
+        repaired_defs = []
         auto_num = 1
         for item in raw_defs:
             if isinstance(item, str):
                 line = _repair_subject_definition_line(_clean_single_line(item))
-                if line:
-                    def_lines.append(line)
+                m = re.match(r"((?:<(?:Subject|Picture|Video|Audio)\s+[1-9]\d*>|@(?:image|video_audio|video|audio)[1-9]\d*))\s+is\s+([\s\S]+)\Z", line, re.I)
+                if m:
+                    repaired_defs.append({"target": _normalize_retention_target(m.group(1)), "description": m.group(2).strip()})
                 continue
             if not isinstance(item, dict):
                 continue
             desc = _clean_single_line(item.get("description") or "")
             if not desc:
                 continue
-            label = _clean_single_line(item.get("label") or "")
-            if not label:
-                label = f"<Subject {auto_num}>"
+            target = _normalize_retention_target(item.get("target") or item.get("label") or "")
+            if not target or not target.startswith(("<", "@")):
+                target = f"<Subject {auto_num}>"
                 auto_num += 1
-            elif not (label.startswith("<") or label.startswith("@")):
-                label = f"<Subject {auto_num}>"
-                auto_num += 1
-            desc = re.sub(r"^is\s+", "", desc, flags=re.IGNORECASE)
-            def_lines.append(_repair_subject_definition_line(f"{label} is {desc}"))
+            desc = re.sub(r"^is\s+", "", desc, flags=re.I).strip()
+            fixed_line = _repair_subject_definition_line(f"{target} is {desc}")
+            fixed_desc = re.sub(rf"^{re.escape(target)}\s+is\s+", "", fixed_line, count=1, flags=re.I).strip()
+            entry = {"target": target, "description": fixed_desc}
+            if isinstance(item.get("sources"), list):
+                entry["sources"] = item["sources"]
+            repaired_defs.append(entry)
+        out["subject_definitions"] = repaired_defs
 
-    # 2. summary
-    summary_text = ""
-    raw_summary = data.get("summary")
-    if isinstance(raw_summary, str):
-        summary_text = _clean_single_line(raw_summary)
-    elif isinstance(raw_summary, dict):
-        stext = _clean_single_line(raw_summary.get("text") or "")
-        if stext:
-            raw_tasks = raw_summary.get("task_types")
-            tasks = [_clean_single_line(t) for t in (raw_tasks or []) if isinstance(t, str) and _clean_single_line(t)]
-            prefix = f"[{' + '.join(tasks)}] " if tasks else ""
-            summary_text = f"{prefix}{stext}"
+    # Normalize retention targets (bare `Subject 1` -> `<Subject 1>`)
+    if isinstance(out.get("retention_analysis"), list):
+        for ret in out["retention_analysis"]:
+            if isinstance(ret, dict) and ret.get("target"):
+                ret["target"] = _normalize_retention_target(ret["target"])
 
-    # 3. retention_analysis
-    ret_lines = []
-    raw_ret = data.get("retention_analysis")
-    if isinstance(raw_ret, list):
-        for item in raw_ret:
-            if not isinstance(item, dict):
+    # Adapt legacy shot keys (`action`, `camera`, `acting`, `effects`, `continuity.end_state`, `description`)
+    raw_shots = out.get("shots")
+    if isinstance(raw_shots, list):
+        adapted_shots = []
+        for idx, rs in enumerate(raw_shots, 1):
+            if not isinstance(rs, dict):
                 continue
-            target = _normalize_retention_target(item.get("target") or "")
-            rel = _clean_single_line(item.get("relationship") or "")
-            if not target or not rel:
+            has_v1_groups = any(k in rs for k in ("composition", "subject_state", "action_chain", "camera_chain", "environment_feedback"))
+            if has_v1_groups:
+                adapted_shots.append(rs)
                 continue
-            raw_shots = item.get("shots") if isinstance(item.get("shots"), list) else []
-            shot_nums = sorted({int(n) for n in raw_shots if isinstance(n, (int, float)) and int(n) >= 1})
-            scope = _clean_single_line(item.get("scope") or "")
-            detail = _clean_single_line(item.get("detail") or "")
-            shots_str = ", ".join(f"[Shot {n}]" for n in shot_nums)
-            if shots_str:
-                where = f"{'appears in ' if target.startswith('<Subject ') else ''}{shots_str}{' ' + scope if scope else ''}".strip()
-            else:
-                where = scope
-            where_part = f" ({where})" if where else ""
-            detail_part = f" - {detail}" if detail else ""
-            ret_lines.append(f"{target}{where_part}: {rel}{detail_part}")
+            legacy_action = rs.get("action") if isinstance(rs.get("action"), dict) else {}
+            legacy_cam = rs.get("camera") if isinstance(rs.get("camera"), dict) else {}
+            legacy_acting = rs.get("acting") if isinstance(rs.get("acting"), dict) else {}
+            legacy_light = rs.get("lighting") if isinstance(rs.get("lighting"), dict) else {}
+            legacy_cont = rs.get("continuity") if isinstance(rs.get("continuity"), dict) else {}
+            raw_actions = legacy_action.get("actions") if isinstance(legacy_action.get("actions"), list) else []
+            actions_clean = [_clean_single_line(a) for a in raw_actions if isinstance(a, str) and _clean_single_line(a)]
+            desc = _clean_single_line(rs.get("description") or rs.get("narrative") or "")
+            desc = re.sub(r"^\[Shot\s+\d+\]\s*", "", desc, flags=re.I)
+            desc = _SHOT_CLOCK_RE.sub("", desc).strip()
+            primary = actions_clean[0] if actions_clean else desc
+            additional = actions_clean[1:] if len(actions_clean) > 1 else []
+            contact_parts = [p for p in (_clean_single_line(legacy_action.get("contact") or ""), _clean_single_line(legacy_action.get("reaction") or "")) if p]
+            contact_or_reaction = ". ".join(prompt_spec.strip_end_punct(p) for p in contact_parts) if len(contact_parts) > 1 else (contact_parts[0] if contact_parts else "")
+            shot_v1 = {
+                "number": rs.get("number", idx),
+                "start_ms": rs.get("start_ms"),
+                "start_seconds": rs.get("start_seconds"),
+                "transition": rs.get("transition") or "",
+                "style": rs.get("style") or "",
+                "composition": {
+                    "framing_id": "",
+                    "shot_size": legacy_cam.get("shot_size") or "",
+                    "framing": legacy_cam.get("composition") or "",
+                },
+                "subject_state": {
+                    "summary": desc if (actions_clean and desc and desc != primary) else "",
+                    "gaze": legacy_acting.get("gaze") or "",
+                    "expression": legacy_acting.get("expression") or "",
+                    "breathing": legacy_acting.get("breathing") or "",
+                    "posture": legacy_acting.get("posture") or "",
+                    "hands": legacy_acting.get("hands") or "",
+                },
+                "action_chain": {
+                    "initial_state": legacy_action.get("initial_state") or "",
+                    "trigger": legacy_action.get("trigger") or "",
+                    "primary_action": primary,
+                    "additional_actions": additional,
+                    "displacement": "",
+                    "contact_or_reaction": contact_or_reaction,
+                    "final_state": legacy_cont.get("end_state") or "",
+                },
+                "camera_chain": {
+                    "movement_id": "",
+                    "variant_id": "",
+                    "position": legacy_cam.get("camera_position") or "",
+                    "movement": legacy_cam.get("camera_movement") or "",
+                    "direction": legacy_cam.get("camera_direction") or "",
+                    "speed": legacy_cam.get("camera_speed") or "",
+                    "amplitude": legacy_cam.get("camera_amplitude") or "",
+                    "subject_followed": legacy_cam.get("camera_subject") or "",
+                    "focus": legacy_cam.get("focus") or "",
+                    "depth_of_field": legacy_cam.get("depth_of_field") or "",
+                },
+                "environment_feedback": {
+                    "physical_response": legacy_action.get("physical_response") or "",
+                    "effects": rs.get("effects") if isinstance(rs.get("effects"), list) else [],
+                },
+                "lighting": {
+                    "lighting": legacy_light.get("lighting") or "",
+                    "light_direction": legacy_light.get("light_direction") or "",
+                    "colour_contrast": legacy_light.get("colour_contrast") or "",
+                    "reflections": legacy_light.get("reflections") or "",
+                    "atmosphere": legacy_light.get("atmosphere") or "",
+                    "materials": legacy_light.get("materials") or "",
+                },
+                "continuity": {
+                    "continuity": legacy_cont.get("continuity") or "",
+                    "recovery": legacy_cont.get("recovery") or "",
+                },
+                "dialogue": rs.get("dialogue") if isinstance(rs.get("dialogue"), list) else [],
+                "scene_sound": rs.get("scene_sound") or "",
+            }
+            if shot_v1["start_ms"] is None:
+                shot_v1.pop("start_ms", None)
+            adapted_shots.append(shot_v1)
+        out["shots"] = adapted_shots
+    return out
 
-    is_full_ref = bool(def_lines or summary_text or ret_lines)
-    visual_key = "detailed_description" if is_full_ref else "integrated_multimodal_description"
-    clip_style = _clean_single_line(data.get("style") or "")
 
-    # 4. shots (detailed_description / integrated_multimodal_description)
-    raw_shots = data.get("shots") if isinstance(data.get("shots"), list) else []
-    shot_blocks = []
-    prev_ms = 0
-    for idx, raw_shot in enumerate(raw_shots, 1):
-        if not isinstance(raw_shot, dict):
-            continue
-        desc = _clean_single_line(raw_shot.get("description") or raw_shot.get("narrative") or "")
-        desc = re.sub(r"^\[Shot\s+\d+\]\s*", "", desc, flags=re.IGNORECASE)
-        if idx == 1:
-            desc = _SHOT_CLOCK_RE.sub("", desc)
-            head = f"[Shot 1] {desc}".rstrip()
-        else:
-            start_val = raw_shot.get("start_seconds")
-            try:
-                sec = float(start_val) if start_val is not None else 0.0
-            except (TypeError, ValueError):
-                sec = 0.0
-            ms = round(sec * 1000)
-            if duration_s is not None and duration_s > 0:
-                max_ms = max(prev_ms + 100, round(duration_s * 1000) - 100)
-                if ms <= prev_ms:
-                    ms = min(prev_ms + 1000, max_ms)
-                elif ms >= round(duration_s * 1000):
-                    ms = max_ms
-            elif ms <= prev_ms:
-                ms = prev_ms + 1000
-            prev_ms = ms
-            body = _SHOT_CLOCK_RE.sub("", desc)
-            trans = _clean_single_line(raw_shot.get("transition") or "").lower()
-            if trans == "cut" and not _SHOT_TRANSITION_RE.match(body):
-                body = f"the camera cuts to a new shot. {body}".strip()
-            elif trans == "continue" and not _SHOT_TRANSITION_RE.match(body):
-                body = f"the view continues without a cut. {body}".strip()
-            head = f"[Shot {idx}] At {_format_clock_ms(ms)}, {body}".rstrip()
-
-        lines = [head]
-        action_obj = raw_shot.get("action") if isinstance(raw_shot.get("action"), dict) else {}
-        camera_obj = raw_shot.get("camera") if isinstance(raw_shot.get("camera"), dict) else {}
-        lighting_obj = raw_shot.get("lighting") if isinstance(raw_shot.get("lighting"), dict) else {}
-        acting_obj = raw_shot.get("acting") if isinstance(raw_shot.get("acting"), dict) else {}
-        continuity_obj = raw_shot.get("continuity") if isinstance(raw_shot.get("continuity"), dict) else {}
-
-        def _val(obj: dict, key: str) -> str:
-            raw = obj.get(key) if isinstance(obj, dict) else None
-            if raw is None:
-                raw = raw_shot.get(key)
-            return str(raw).strip() if isinstance(raw, str) else ""
-
-        def _emit(prefix: str, text: str) -> None:
-            indented = _cue_indent(text)
-            if indented:
-                lines.append(f"{prefix}: {indented}")
-
-        # Emit per-shot cues in exact SHOT_FIELDS canonical rank order.
-        shot_style = _val(raw_shot, "style")
-        if not shot_style and idx == 1 and clip_style and not is_full_ref:
-            shot_style = clip_style
-        _emit("Style", shot_style)
-        _emit("Composition", _val(camera_obj, "composition"))
-        _emit("Initial state", _val(action_obj, "initial_state"))
-        _emit("Trigger", _val(action_obj, "trigger"))
-
-        raw_actions = action_obj.get("actions") if isinstance(action_obj.get("actions"), list) else raw_shot.get("actions")
-        if isinstance(raw_actions, str) and raw_actions.strip():
-            raw_actions = [raw_actions.strip()]
-        actions_clean = [str(a).strip() for a in (raw_actions or []) if isinstance(a, str) and str(a).strip()]
-        if len(actions_clean) == 1:
-            _emit("Action", actions_clean[0])
-        elif len(actions_clean) > 1:
-            for a_idx, act in enumerate(actions_clean, 1):
-                _emit(f"Action {a_idx}", act)
-
-        _emit("Contact", _val(action_obj, "contact"))
-        _emit("Reaction", _val(action_obj, "reaction"))
-        _emit("Shot size", _val(camera_obj, "shot_size"))
-        _emit("Camera position", _val(camera_obj, "camera_position"))
-        _emit("Camera movement", _val(camera_obj, "camera_movement"))
-        _emit("Camera direction", _val(camera_obj, "camera_direction"))
-        _emit("Camera speed", _val(camera_obj, "camera_speed"))
-        _emit("Camera amplitude", _val(camera_obj, "camera_amplitude"))
-        _emit("Camera subject", _val(camera_obj, "camera_subject"))
-        _emit("Focus", _val(camera_obj, "focus"))
-
-        raw_effects = raw_shot.get("effects") if isinstance(raw_shot.get("effects"), list) else []
-        eff_num = 1
-        for eff in raw_effects:
-            if not isinstance(eff, dict):
-                continue
-            trig = str(eff.get("trigger") or "").strip()
-            name = str(eff.get("effect") or "").strip()
-            mot = str(eff.get("motion") or "").strip()
-            resp = str(eff.get("response") or "").strip()
-            if not (trig or name or mot or resp):
-                continue
-            _emit(f"Effect {eff_num} trigger", trig)
-            _emit(f"Effect {eff_num}", name)
-            _emit(f"Effect {eff_num} motion", mot)
-            _emit(f"Effect {eff_num} response", resp)
-            eff_num += 1
-
-        _emit("Physical response", _val(action_obj, "physical_response"))
-        _emit("Lighting", _val(lighting_obj, "lighting"))
-        _emit("Light direction", _val(lighting_obj, "light_direction"))
-        _emit("Colour and contrast", _val(lighting_obj, "colour_contrast"))
-        _emit("Reflections", _val(lighting_obj, "reflections"))
-        _emit("Atmosphere", _val(lighting_obj, "atmosphere"))
-        _emit("Materials", _val(lighting_obj, "materials"))
-        _emit("Depth of field", _val(camera_obj, "depth_of_field"))
-        _emit("Gaze", _val(acting_obj, "gaze"))
-        _emit("Expression", _val(acting_obj, "expression"))
-        _emit("Breathing", _val(acting_obj, "breathing"))
-        _emit("Posture", _val(acting_obj, "posture"))
-        _emit("Hands", _val(acting_obj, "hands"))
-        _emit("Continuity", _val(continuity_obj, "continuity"))
-        _emit("Recovery", _val(continuity_obj, "recovery"))
-        _emit("End state", _val(continuity_obj, "end_state"))
-
-        raw_dialogues = raw_shot.get("dialogue") if isinstance(raw_shot.get("dialogue"), list) else []
-        dlg_lines = [line for line in (_format_dialogue_line(d) for d in raw_dialogues) if line]
-        if len(dlg_lines) == 1:
-            _emit("Dialogue", dlg_lines[0])
-        elif len(dlg_lines) > 1:
-            for d_idx, dl in enumerate(dlg_lines, 1):
-                _emit(f"Dialogue {d_idx}", dl)
-
-        _emit("Scene sound", _val(raw_shot, "scene_sound"))
-        shot_blocks.append("\n".join(lines))
-
-    if not shot_blocks:
+def compile_structured_clip_prompt(
+    data: dict,
+    *,
+    duration_s: float | None = None,
+    advanced: bool = False,
+    beat: str = "",
+    has_keyframe_anchor: bool = False,
+) -> str:
+    """Deterministically compile a structured clip JSON object into clean label-free MiniMax H3 prose via `prompt_spec` v1."""
+    if not isinstance(data, dict):
         return ""
-
-    visual_body_parts = []
-    if is_full_ref and clip_style:
-        visual_body_parts.append(clip_style)
-    visual_body_parts.extend(shot_blocks)
-
-    visual_body = "\n".join(visual_body_parts)
-    if is_full_ref:
-        if not summary_text:
-            summary_text = _synthesize_full_ref_summary(def_lines, visual_body, beat=str(data.get("beat") or ""))
-        elif not summary_text.startswith("["):
-            summary_text = f"[reference generation] {summary_text}"
-        ret_lines = _synthesize_retention_lines(def_lines, ret_lines, visual_body)
-
-    sections = []
-    if def_lines:
-        sections.append("subject_definitions:\n" + "\n".join(def_lines))
-    if summary_text:
-        sections.append("summary:\n" + summary_text)
-    if ret_lines:
-        sections.append("retention_analysis:\n" + "\n".join(ret_lines))
-    sections.append(f"{visual_key}:\n" + visual_body)
-
-    soundscape = _clean_single_line(data.get("overall_soundscape") or "")
-    if not soundscape:
-        soundscape = _clean_single_line(data.get("sound_note") or "")
-    sections.append("overall_soundscape:\n" + (soundscape or "N/A"))
-
-    music = _clean_single_line(data.get("non_diegetic_music") or "")
-    sections.append("non_diegetic_music:\n" + (music or "N/A"))
-
-    return "\n\n".join(sections)
+    raw_shots = data.get("shots")
+    if not isinstance(raw_shots, list) or not any(isinstance(s, dict) for s in raw_shots):
+        return ""
+    adapted = _adapt_story_reply_to_v1(data)
+    spec = prompt_spec.from_story_reply(adapted, advanced=advanced, duration_s=duration_s)
+    spec = _ensure_spec_full_ref_sections(
+        spec,
+        beat=beat or str(data.get("beat") or ""),
+        has_keyframe_anchor=has_keyframe_anchor,
+    )
+    return prompt_spec.compile_prompt_spec(spec)
 
 
 def _ensure_canonical_h3_structure(
@@ -3177,15 +3512,34 @@ def _ensure_canonical_h3_structure(
     return "\n\n".join(out_sections)
 
 
-def _parse_clip_reply(reply: str, *, duration_s: float | None = None) -> dict | None:
+def _parse_clip_reply(
+    reply: str,
+    *,
+    duration_s: float | None = None,
+    advanced: bool = False,
+    beat: str = "",
+    has_keyframe_anchor: bool = False,
+) -> dict | None:
     data = _extract_json(reply)
     if not isinstance(data, dict):
         return None
     structured = False
+    spec = None
     prompt = ""
-    if isinstance(data.get("shots"), list) and data["shots"]:
-        compiled = compile_structured_clip_prompt(data, duration_s=duration_s)
-        if compiled:
+    if isinstance(data.get("shots"), list) and any(isinstance(s, dict) for s in data["shots"]):
+        adapted = _adapt_story_reply_to_v1(data)
+        try:
+            spec = prompt_spec.from_story_reply(adapted, advanced=advanced, duration_s=duration_s)
+            spec = _ensure_spec_full_ref_sections(
+                spec,
+                beat=beat or str(data.get("beat") or ""),
+                has_keyframe_anchor=has_keyframe_anchor,
+            )
+            compiled = prompt_spec.compile_prompt_spec(spec)
+        except ValueError:
+            spec = None
+            compiled = ""
+        if compiled and spec is not None:
             prompt = compiled
             structured = True
     if not prompt:
@@ -3193,11 +3547,12 @@ def _parse_clip_reply(reply: str, *, duration_s: float | None = None) -> dict | 
         if not isinstance(raw_prompt, str) or not raw_prompt.strip():
             return None
         prompt = raw_prompt.strip()
+        spec = None
     ending = data.get("ending_summary")
     cast = data.get("cast")
     place = data.get("place")
     sound = data.get("sound_note") or data.get("overall_soundscape")
-    beat = data.get("beat")
+    beat_val = data.get("beat")
     premise = data.get("premise")
     cast_updates = _normalize_cast_updates(
         data.get("cast_updates"),
@@ -3205,8 +3560,9 @@ def _parse_clip_reply(reply: str, *, duration_s: float | None = None) -> dict | 
     )
     return {
         "prompt": prompt,
+        "prompt_spec": spec,
         "structured": structured,
-        "beat": beat.strip() if isinstance(beat, str) else "",
+        "beat": beat_val.strip() if isinstance(beat_val, str) else "",
         "premise": premise.strip() if isinstance(premise, str) else "",
         "ending_summary": ending.strip() if isinstance(ending, str) else "",
         "cast": [str(c).strip() for c in cast if str(c).strip()] if isinstance(cast, list) else [],
@@ -3223,62 +3579,60 @@ def _clip_json_example(
     update_premise: bool,
     update_cast: bool = True,
 ) -> str:
+    subject_state = {"summary": "..."}
+    action_chain = {"primary_action": "...", "additional_actions": []}
+    lighting = {"lighting": "Natural daylight"}
+    if advanced:
+        subject_state.update({"gaze": "...", "expression": "...", "breathing": "", "posture": "...", "hands": "..."})
+        action_chain = {
+            "initial_state": "...",
+            "trigger": "...",
+            "primary_action": "...",
+            "additional_actions": [],
+            "displacement": "...",
+            "contact_or_reaction": "...",
+            "final_state": "...",
+        }
+        lighting.update({
+            "light_direction": "...",
+            "colour_contrast": "...",
+            "reflections": "",
+            "atmosphere": "...",
+            "materials": "...",
+        })
     shot_obj = {
         "number": 1,
-        "start_seconds": 0,
+        "start_ms": 0,
         "transition": "",
-        "description": "...",
         "style": "",
+        "composition": {"shot_size": "Medium shot", "framing": "..."},
+        "subject_state": subject_state,
+        "action_chain": action_chain,
+        "camera_chain": {
+            "position": "...",
+            "movement": "Static Shot",
+            "direction": "",
+            "secondary_movement": "",
+            "secondary_direction": "",
+            "speed": "",
+            "amplitude": "",
+            "subject_followed": "...",
+            "focus": "...",
+            "depth_of_field": "...",
+        },
+        "lighting": lighting,
         "dialogue": [],
         "scene_sound": "",
     }
     if advanced:
-        shot_obj.update({
-            "action": {
-                "initial_state": "...",
-                "trigger": "...",
-                "actions": ["..."],
-                "contact": "",
-                "reaction": "...",
-                "physical_response": "...",
-            },
-            "camera": {
-                "composition": "Medium shot",
-                "shot_size": "Medium",
-                "camera_position": "...",
-                "camera_movement": "Static Shot",
-                "camera_direction": "",
-                "camera_speed": "",
-                "camera_amplitude": "",
-                "camera_subject": "...",
-                "focus": "...",
-                "depth_of_field": "...",
-            },
-            "effects": [],
-            "lighting": {
-                "lighting": "Natural daylight",
-                "light_direction": "...",
-                "colour_contrast": "...",
-                "reflections": "",
-                "atmosphere": "...",
-                "materials": "...",
-            },
-            "acting": {
-                "gaze": "...",
-                "expression": "...",
-                "breathing": "",
-                "posture": "...",
-                "hands": "...",
-            },
-            "continuity": {
-                "continuity": "...",
-                "recovery": "",
-                "end_state": "...",
-            },
-        })
+        shot_obj["environment_feedback"] = {"physical_response": "...", "effects": []}
+        shot_obj["continuity"] = {"continuity": "...", "recovery": ""}
     obj = {
-        "subject_definitions": [{"label": "<Subject 1>", "description": "..."}],
-        "summary": {"task_types": ["reference generation"], "text": "..."},
+        "subject_definitions": [
+            {"target": "<Subject 1>", "description": "...", "sources": []}
+        ],
+        "task_types": ["reference generation"],
+        "summary": "...",
         "retention_analysis": [
             {"target": "<Subject 1>", "shots": [1], "scope": "", "relationship": "fully_preserved", "detail": "..."}
         ],
@@ -3303,12 +3657,60 @@ def _advanced_cue_count(prompt_text: str) -> int:
     return int(prompt_fields.inspect(prompt_text)["summary"]["advanced_cues"])
 
 
+def _advanced_spec_field_count(spec: dict | None) -> int:
+    if not isinstance(spec, dict):
+        return 0
+    count = 0
+    for shot in spec.get("shots") or ():
+        if not isinstance(shot, dict):
+            continue
+        comp = shot.get("composition") or {}
+        for k in ("shot_size", "framing"):
+            if str(comp.get(k) or "").strip():
+                count += 1
+        st = shot.get("subject_state") or {}
+        for k in ("gaze", "expression", "breathing", "posture", "hands"):
+            if str(st.get(k) or "").strip():
+                count += 1
+        act = shot.get("action_chain") or {}
+        for k in ("initial_state", "trigger", "displacement", "contact_or_reaction", "final_state"):
+            if str(act.get(k) or "").strip():
+                count += 1
+        cam = shot.get("camera_chain") or {}
+        for k in ("position", "movement", "direction", "secondary_movement", "secondary_direction", "speed", "amplitude", "subject_followed", "focus", "depth_of_field"):
+            if str(cam.get(k) or "").strip():
+                count += 1
+        env = shot.get("environment_feedback") or {}
+        if str(env.get("physical_response") or "").strip():
+            count += 1
+        for eff in env.get("effects") or ():
+            if isinstance(eff, dict) and any(str(eff.get(ek) or "").strip() for ek in ("trigger", "effect", "motion", "response")):
+                count += 1
+        lt = shot.get("lighting") or {}
+        for k in ("lighting", "light_direction", "colour_contrast", "reflections", "atmosphere", "materials"):
+            if str(lt.get(k) or "").strip():
+                count += 1
+        ct = shot.get("continuity") or {}
+        for k in ("continuity", "recovery"):
+            if str(ct.get(k) or "").strip():
+                count += 1
+    return count
+
+
+def _advanced_field_count(parsed_clip: dict | None) -> int:
+    if not isinstance(parsed_clip, dict):
+        return 0
+    if isinstance(parsed_clip.get("prompt_spec"), dict):
+        return _advanced_spec_field_count(parsed_clip["prompt_spec"])
+    return _advanced_cue_count(parsed_clip.get("prompt") or "")
+
+
 def _needs_clip_retry(parsed_clip: dict | None, *, advanced: bool) -> str | None:
     if parsed_clip is None:
         return "Your previous reply was not valid JSON."
     if not advanced:
         return None
-    cues = _advanced_cue_count(parsed_clip["prompt"])
+    cues = _advanced_field_count(parsed_clip)
     if not parsed_clip.get("structured") and cues < 3:
         return (
             "Your previous reply returned a flat 'prompt' string instead of the required structured JSON object with "
@@ -3317,7 +3719,7 @@ def _needs_clip_retry(parsed_clip: dict | None, *, advanced: bool) -> str | None
     if cues < 3:
         return (
             "Advanced mode is ON, but your previous reply left almost all per-shot advanced fields empty. Populate "
-            "meaningful fields across action, camera, lighting, acting, and continuity inside each shot."
+            "meaningful fields across composition, subject_state, action_chain, camera_chain, lighting, and continuity inside each shot."
         )
     return None
 
@@ -3611,7 +4013,14 @@ async def expand_clip(
         min_max_length=min_max_length,
         seed_offset=0,
     )
-    parsed_clip = _parse_clip_reply(first_reply, duration_s=dur_s)
+    has_keyframe_anchor = bool(box.get("first") or box.get("last"))
+    parsed_clip = _parse_clip_reply(
+        first_reply,
+        duration_s=dur_s,
+        advanced=advanced,
+        beat=beat_text,
+        has_keyframe_anchor=has_keyframe_anchor,
+    )
     used_prose_fallback = False
 
     retry_reason = _needs_clip_retry(parsed_clip, advanced=advanced)
@@ -3629,11 +4038,17 @@ async def expand_clip(
             min_max_length=min_max_length,
             seed_offset=1,
         )
-        second_clip = _parse_clip_reply(retry_reply, duration_s=dur_s)
+        second_clip = _parse_clip_reply(
+            retry_reply,
+            duration_s=dur_s,
+            advanced=advanced,
+            beat=beat_text,
+            has_keyframe_anchor=has_keyframe_anchor,
+        )
         if second_clip is not None and (
             parsed_clip is None
-            or (second_clip["structured"], _advanced_cue_count(second_clip["prompt"]))
-            >= (parsed_clip["structured"], _advanced_cue_count(parsed_clip["prompt"]))
+            or (second_clip["structured"], _advanced_field_count(second_clip))
+            >= (parsed_clip["structured"], _advanced_field_count(parsed_clip))
         ):
             parsed_clip = second_clip
         if parsed_clip is None:
@@ -3644,6 +4059,7 @@ async def expand_clip(
             notes.append("Model returned plain prose after retry; accepted directly as clip prompt.")
             parsed_clip = {
                 "prompt": prose,
+                "prompt_spec": None,
                 "structured": False,
                 "beat": "",
                 "premise": "",
@@ -3664,26 +4080,50 @@ async def expand_clip(
 
     allowed, shared = _allowed_slots(working, box, backend_ctx)
     sound_note = _sanitize_mentions(parsed_clip["sound_note"], allowed, shared, notes=[]) if parsed_clip["sound_note"] else ""
-    prompt_text = _sanitize_mentions(parsed_clip["prompt"], allowed, shared, notes=notes)
-
-    final_prompt, cast_map, schedule = _apply_cast_bindings(
-        working,
-        box,
-        idx,
-        prompt_text,
-        parsed_clip["cast"],
-        parsed_clip["place"],
-        allowed,
-        shared,
-    )
     effective_beat = parsed_clip.get("beat") or beat_text
-    final_prompt = _ensure_canonical_h3_structure(
-        final_prompt,
-        sound_note=sound_note,
-        advanced=advanced,
-        beat=effective_beat,
-        has_keyframe_anchor=bool(box.get("first") or box.get("last")),
-    )
+    final_spec = None
+
+    if isinstance(parsed_clip.get("prompt_spec"), dict) and not used_prose_fallback:
+        spec = _sanitize_prompt_spec_mentions(parsed_clip["prompt_spec"], allowed, shared, notes=notes)
+        if not spec.get("overall_soundscape") and sound_note:
+            spec["overall_soundscape"] = sound_note
+        spec, final_prompt, cast_map, schedule = _apply_cast_bindings_to_spec(
+            working,
+            box,
+            idx,
+            spec,
+            parsed_clip["cast"],
+            parsed_clip["place"],
+            allowed,
+            shared,
+            beat=effective_beat,
+            has_keyframe_anchor=has_keyframe_anchor,
+        )
+        final_spec = prompt_spec.validate_prompt_spec(spec)
+        final_prompt = prompt_spec.compile_prompt_spec(final_spec)
+        box["prompt_spec"] = final_spec
+    else:
+        prompt_text = _sanitize_mentions(parsed_clip["prompt"], allowed, shared, notes=notes)
+        final_prompt, cast_map, schedule = _apply_cast_bindings(
+            working,
+            box,
+            idx,
+            prompt_text,
+            parsed_clip["cast"],
+            parsed_clip["place"],
+            allowed,
+            shared,
+        )
+        final_prompt = _ensure_canonical_h3_structure(
+            final_prompt,
+            sound_note=sound_note,
+            advanced=advanced,
+            beat=effective_beat,
+            has_keyframe_anchor=has_keyframe_anchor,
+        )
+        box.pop("prompt_spec", None)
+
+    _sync_structured_requires(working)
 
     ending_summary = parsed_clip["ending_summary"]
     box["prompt"] = final_prompt
@@ -3703,7 +4143,7 @@ async def expand_clip(
         box["schedule"] = schedule
     _promote_box_memory_to_cast(working, box)
 
-    return {
+    result_payload = {
         "timeline": working,
         "box_id": box_id,
         "prompt": final_prompt,
@@ -3718,6 +4158,9 @@ async def expand_clip(
         "skipped": False,
         "notes": notes,
     }
+    if final_spec is not None:
+        result_payload["prompt_spec"] = final_spec
+    return result_payload
 
 
 async def ripple_downstream(
@@ -4155,8 +4598,20 @@ async def generate_cast(
             bid = str(box.get("id") or f"box{idx + 1}")
             before_box = copy.deepcopy(box)
 
+            has_spec = isinstance(box.get("prompt_spec"), dict)
             prompt_str = str(box.get("prompt") or "")
-            if prompt_str:
+            if has_spec:
+                allowed, shared = _allowed_slots(working, box, backend_ctx)
+                clean_spec = _sanitize_prompt_spec_mentions(box["prompt_spec"], allowed, shared, notes=notes)
+                clean_spec = _ensure_spec_full_ref_sections(
+                    clean_spec,
+                    beat=str(box.get("beat") or ""),
+                    has_keyframe_anchor=bool(box.get("first") or box.get("last")),
+                )
+                box["prompt_spec"] = prompt_spec.validate_prompt_spec(clean_spec)
+                prompt_str = prompt_spec.compile_prompt_spec(box["prompt_spec"])
+                box["prompt"] = prompt_str
+            elif prompt_str:
                 allowed, shared = _allowed_slots(working, box, backend_ctx)
                 sanitized = _sanitize_mentions(prompt_str, allowed, shared, notes=notes)
                 if "subject_definitions:" in sanitized:
@@ -4169,6 +4624,10 @@ async def generate_cast(
                 prompt_str = sanitized
 
             if not entities:
+                if has_spec:
+                    _sync_structured_requires(working)
+                if box != before_box and bid not in bound_box_ids:
+                    bound_box_ids.append(bid)
                 continue
 
             binding = bindings_by_id.get(bid)
@@ -4202,19 +4661,37 @@ async def generate_cast(
                             explicit_cast.append(ename)
 
             if found_lines or explicit_cast or explicit_place:
-                final_prompt, resolved_cast, resolved_sched = _apply_cast_bindings(
-                    working,
-                    box,
-                    idx,
-                    prompt_str,
-                    explicit_cast,
-                    explicit_place,
-                    allowed,
-                    shared,
-                    explicit_links=resolved_explicit_links,
-                )
-                if found_lines:
-                    box["prompt"] = final_prompt
+                if has_spec:
+                    updated_spec, final_prompt, resolved_cast, resolved_sched = _apply_cast_bindings_to_spec(
+                        working,
+                        box,
+                        idx,
+                        box["prompt_spec"],
+                        explicit_cast,
+                        explicit_place,
+                        allowed,
+                        shared,
+                        explicit_links=resolved_explicit_links,
+                        beat=str(box.get("beat") or ""),
+                        has_keyframe_anchor=bool(box.get("first") or box.get("last")),
+                    )
+                    box["prompt_spec"] = prompt_spec.validate_prompt_spec(updated_spec)
+                    box["prompt"] = prompt_spec.compile_prompt_spec(box["prompt_spec"])
+                    _sync_structured_requires(working)
+                else:
+                    final_prompt, resolved_cast, resolved_sched = _apply_cast_bindings(
+                        working,
+                        box,
+                        idx,
+                        prompt_str,
+                        explicit_cast,
+                        explicit_place,
+                        allowed,
+                        shared,
+                        explicit_links=resolved_explicit_links,
+                    )
+                    if found_lines:
+                        box["prompt"] = final_prompt
                 if resolved_cast:
                     box["cast"] = resolved_cast
                 if resolved_sched is not None:
@@ -4232,6 +4709,123 @@ async def generate_cast(
         "notes": notes,
         "cast_changes": cast_changes,
         "bound_box_ids": bound_box_ids,
+    }
+
+
+async def convert_prompt_with_ai(
+    raw_text: str,
+    *,
+    advanced: bool | None = None,
+    tags=(),
+    carry_ms: int = 0,
+    allowed_context: str = "",
+    shared_prompt: str = "",
+    backend_ctx=None,
+) -> dict:
+    """Decompose raw/pure-prose MiniMax H3 prompt text into validated `prompt_spec` v1 using the configured text LLM."""
+    raw = str(raw_text or "").strip()
+    if not raw:
+        raise ValueError("prompt text is required for AI conversion.")
+
+    baseline = prompt_spec.raw_to_prompt_spec(raw, advanced=advanced, tags=tags, carry_ms=carry_ms)
+    eff_advanced = True if advanced is None else bool(advanced)
+    schema = prompt_spec.prompt_spec_json_schema(advanced=eff_advanced, strict_llm=True)
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "h3_prompt_spec_convert",
+            "strict": True,
+            "schema": schema,
+        },
+    }
+
+    preserved_slots = sorted({f"@{slot}" for _, slot in rules.mentions(raw)})
+    preserved_subjects = sorted(set(re.findall(r"<Subject [1-9]\d*>", raw)))
+    preserved_dialogues = re.findall(r"<d>[\s\S]*?</d>", raw)
+
+    system_parts = [
+        "You convert an existing MiniMax H3 clip prompt into a structured `prompt_spec` v1 JSON object.",
+        "Return ONLY a single valid JSON object conforming strictly to the provided JSON schema.",
+        "Decomposition rules:\n"
+        "- Follow Shot = composition + subject_state + action_chain (initial_state -> trigger -> primary_action + additional_actions -> displacement -> contact_or_reaction -> final_state) + camera_chain (position -> movement + direction [+ secondary_movement + secondary_direction] -> speed -> amplitude -> subject_followed -> focus + depth_of_field) + environment_feedback + lighting + continuity + dialogue + scene_sound.\n"
+        "- Strip ALL `Key: Value` cue prefixes from every string value; write clean natural clauses.\n"
+        "- Strict camera isolation: strip ALL camera framing, shot size, angle, lens, camera movement, focus pull, bokeh, and depth-of-field phrasing out of `summary`, `style`, `subject_definitions`, `retention_analysis`, `shots[].style`, `subject_state`, `action_chain`, `lighting`, `environment_feedback`, `continuity`, `scene_sound`, and `overall_soundscape`, and relocate it cleanly into `shots[].composition` and `shots[].camera_chain` (so future visual-picker or MCP camera edits never contradict the rest of the prompt).\n"
+        "- Preserve ALL existing `@imageN`, `@videoN`, `@audioN`, `<Subject N>`, and spoken dialogue lines verbatim (place dialogue lines inside `shots[].dialogue[]` with exact speakers, identity, language, delivery, and text).\n"
+        "- Do NOT invent new subjects, events, or `@slot` mentions not present in the source prompt.\n"
+        "- Leave inapplicable fields as `\"\"` or `[]`. Use lowercase `speed` (`\"\"`|`\"slow\"`|`\"normal\"`|`\"fast\"`) and `amplitude` (`\"\"`|`\"small\"`|`\"normal\"`|`\"large\"`).",
+    ]
+    if carry_ms > 0:
+        system_parts.append(
+            f"Clip-local timing: this clip has carry_ms={int(carry_ms)}ms; store Shot 2+ `start_ms` as clip-local milliseconds "
+            f"(subtracting {int(carry_ms)}ms from any continuation `At MM:SS.mmm` clock; Shot 1 `start_ms` is always 0)."
+        )
+    system = "\n\n".join(system_parts)
+
+    user_parts = [f"Source prompt to decompose into `prompt_spec` v1:\n{raw}"]
+    preserve_lines = []
+    if preserved_slots:
+        preserve_lines.append("Reference slots to preserve verbatim: " + ", ".join(preserved_slots))
+    if preserved_subjects:
+        preserve_lines.append("Subject tags to preserve verbatim: " + ", ".join(preserved_subjects))
+    if preserved_dialogues:
+        preserve_lines.append("Dialogue tags to preserve verbatim in shots[].dialogue[]: " + " | ".join(preserved_dialogues))
+    if tags:
+        preserve_lines.append("Tag map: " + json.dumps(list(tags), ensure_ascii=False))
+    if preserve_lines:
+        user_parts.append("\n".join(preserve_lines))
+    user = "\n\n".join(user_parts)
+
+    min_max_length = ADVANCED_CLIP_MIN_MAX_LENGTH if eff_advanced else STRUCTURED_CLIP_MIN_MAX_LENGTH
+    reply = await _call_backend(
+        system,
+        user,
+        images=(),
+        ctx=backend_ctx,
+        response_format=response_format,
+        min_max_length=min_max_length,
+        seed_offset=0,
+    )
+    data = _extract_json(reply)
+    if not isinstance(data, dict) or not isinstance(data.get("shots"), list) or not data["shots"]:
+        retry_reply = await _call_backend(
+            system,
+            user + "\n\nYour previous reply was not valid `prompt_spec` v1 JSON with a non-empty `shots` list. Return ONLY the valid JSON object.",
+            images=(),
+            ctx=backend_ctx,
+            response_format=response_format,
+            min_max_length=min_max_length,
+            seed_offset=1,
+        )
+        data = _extract_json(retry_reply)
+        if not isinstance(data, dict) or not isinstance(data.get("shots"), list) or not data["shots"]:
+            raise ValueError("The model returned an unusable prompt conversion reply. Try again.")
+
+    adapted = _adapt_story_reply_to_v1(data)
+    spec = prompt_spec.from_story_reply(adapted, advanced=eff_advanced)
+    if not spec["alignment"] and baseline["prompt_spec"]["alignment"]:
+        spec["alignment"] = list(baseline["prompt_spec"]["alignment"])
+    if not spec["subject_definitions"] and baseline["prompt_spec"]["subject_definitions"]:
+        spec["subject_definitions"] = copy.deepcopy(baseline["prompt_spec"]["subject_definitions"])
+    spec = prompt_spec.validate_prompt_spec(spec)
+    compiled = prompt_spec.compile_prompt_spec(spec)
+    warnings = prompt_spec.lint_prompt_spec(
+        spec,
+        allowed_context=allowed_context,
+        shared_prompt=shared_prompt,
+    )
+    notes: list[str] = []
+    for tok in preserved_slots + preserved_subjects:
+        if tok not in compiled:
+            notes.append(f"AI decomposition omitted source token {tok}; review before saving.")
+    return {
+        "ok": True,
+        "mode": "ai",
+        "prompt_spec": spec,
+        "compiled_prompt": compiled,
+        "warnings": warnings,
+        "notes": notes,
+        "dropped_narratives": [],
+        "unparsed_prose_shots": [],
     }
 
 
@@ -4589,6 +5183,8 @@ def _extract_bridge_edge_keyframes(
     side: str,
     *,
     count: int = BRIDGE_EDGE_KEYFRAMES,
+    bridge_mode: str = "insert",
+    anchor_inset: int | None = None,
 ) -> tuple[list[dict], str]:
     """Extract closing (`side='before'`) or opening (`side='after'`) keyframes via pure PyAV,
     respecting `trim_in`, `trim_out`, `source_take`, `freeze`, and composited `stack@` videos."""
@@ -4663,7 +5259,29 @@ def _extract_bridge_edge_keyframes(
 
     span = range_end - range_start
     edge_window = min(span, FPS)
-    if side == "before":
+    if bridge_mode == "edit" and anchor_inset is not None:
+        inset = max(1, int(anchor_inset))
+        if side == "before":
+            anchor = max(range_start, range_end - inset - 1)
+            cands = [max(range_start, anchor - offset) for offset in range(max(0, count - 1), -1, -1)]
+        else:
+            anchor = min(range_end - 1, range_start + inset)
+            cands = [min(range_end - 1, anchor + offset) for offset in range(max(1, count))]
+        local_indices = sorted(set(cands))
+    elif bridge_mode == "flf2va":
+        if side == "before":
+            anchor = range_end - 1
+            win_start = max(range_start, range_end - edge_window)
+            local_indices = story_backend._keyframe_indices(win_start, range_end, count)
+            if anchor not in local_indices:
+                local_indices = sorted(set([*local_indices[: max(0, count - 1)], anchor]))
+        else:
+            anchor = range_start
+            win_end = min(range_end, range_start + edge_window)
+            local_indices = story_backend._keyframe_indices(range_start, win_end, count)
+            if anchor not in local_indices:
+                local_indices = sorted(set([anchor, *local_indices[1:count]]))
+    elif side == "before":
         win_start = max(range_start, range_end - edge_window)
         local_indices = story_backend._keyframe_indices(win_start, range_end, count)
     else:
@@ -5037,9 +5655,15 @@ async def draft_bridge_prompt(
     *,
     instruction: str = "",
     bridge_frames: int | None = None,
+    bridge_mode: str | None = None,
+    left_frames: int | None = None,
+    right_frames: int | None = None,
+    camera: dict | None = None,
+    seam_mode: str | None = None,
+    audio_mode: str | None = None,
     backend_ctx=None,
 ) -> dict:
-    """Draft a transition bridge prompt from closing keyframes of `before` and opening keyframes of `after` via PyAV."""
+    """Draft a transition bridge prompt (`insert`, `flf2va`, or zero-time `edit`) from boundary keyframes via PyAV."""
     if not isinstance(timeline_dict, dict):
         raise ValueError("timeline must be a JSON object.")
     working = copy.deepcopy(timeline_dict)
@@ -5070,38 +5694,105 @@ async def draft_bridge_prompt(
     if clean_before_id == clean_after_id:
         raise ValueError("before_box_id and after_box_id must be different clips.")
 
+    existing_bridge = next(
+        (br for br in (working.get("bridges") or [])
+         if isinstance(br, dict) and str(br.get("before") or "") == clean_after_id),
+        None,
+    )
+    eff_mode = bridge_mode if bridge_mode is not None else (
+        str(existing_bridge.get("mode") or "insert") if existing_bridge else "insert"
+    )
+    if eff_mode not in ("insert", "flf2va", "edit"):
+        raise ValueError(f"bridge_mode must be 'insert', 'flf2va', or 'edit', got {eff_mode!r}.")
+
+    eff_left = left_frames if left_frames is not None else (
+        existing_bridge.get("left") if (existing_bridge and type(existing_bridge.get("left")) is int) else None
+    )
+    eff_right = right_frames if right_frames is not None else (
+        existing_bridge.get("right") if (existing_bridge and type(existing_bridge.get("right")) is int) else None
+    )
+    if eff_mode == "edit":
+        if eff_left is None or eff_right is None:
+            eff_left = eff_left if eff_left is not None else 18
+            eff_right = eff_right if eff_right is not None else 19
+        if isinstance(eff_left, bool) or not isinstance(eff_left, int) or eff_left < 1:
+            raise ValueError("left_frames must be a positive integer.")
+        if isinstance(eff_right, bool) or not isinstance(eff_right, int) or eff_right < 1:
+            raise ValueError("right_frames must be a positive integer.")
+
+    eff_camera = camera if camera is not None else (
+        existing_bridge.get("camera") if (existing_bridge and isinstance(existing_bridge.get("camera"), dict)) else None
+    )
+    if eff_camera is not None and not isinstance(eff_camera, dict):
+        raise ValueError("camera must be a JSON object.")
+
+    eff_seam_mode = seam_mode if seam_mode is not None else (
+        str(existing_bridge.get("seam_mode") or "auto") if existing_bridge else "auto"
+    )
+    if eff_seam_mode not in rules.BRIDGE_SEAM_MODES:
+        raise ValueError(f"seam_mode must be one of {rules.BRIDGE_SEAM_MODES}, got {eff_seam_mode!r}.")
+
+    eff_audio_mode = audio_mode if audio_mode is not None else (
+        str(existing_bridge.get("audio_mode") or "keep_original") if existing_bridge else "keep_original"
+    )
+    if eff_audio_mode not in rules.BRIDGE_AUDIO_MODES:
+        raise ValueError(f"audio_mode must be one of {rules.BRIDGE_AUDIO_MODES}, got {eff_audio_mode!r}.")
+
     before_box = boxes[before_idx]
     after_box = boxes[after_idx]
 
     def _extract_edges_sync():
         with nodes.SEQUENCE_LOCK:
             _, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
-            b_imgs, b_src = _extract_bridge_edge_keyframes(seq_folder, manifest, parsed, working, before_idx, "before")
-            a_imgs, a_src = _extract_bridge_edge_keyframes(seq_folder, manifest, parsed, working, after_idx, "after")
+            b_imgs, b_src = _extract_bridge_edge_keyframes(
+                seq_folder, manifest, parsed, working, before_idx, "before",
+                bridge_mode=eff_mode, anchor_inset=eff_left if eff_mode == "edit" else None,
+            )
+            a_imgs, a_src = _extract_bridge_edge_keyframes(
+                seq_folder, manifest, parsed, working, after_idx, "after",
+                bridge_mode=eff_mode, anchor_inset=eff_right if eff_mode == "edit" else None,
+            )
         return b_imgs, b_src, a_imgs, a_src
 
     before_imgs, before_src, after_imgs, after_src = await asyncio.to_thread(_extract_edges_sync)
     edge_images = [*before_imgs, *after_imgs]
 
     eff_bridge_frames = bridge_frames
-    if eff_bridge_frames is None:
-        for br in working.get("bridges") or []:
-            if isinstance(br, dict) and str(br.get("before") or "") == clean_after_id and type(br.get("frames")) is int:
-                eff_bridge_frames = br["frames"]
-                break
+    if eff_mode == "edit":
+        eff_bridge_frames = int(eff_left) + int(eff_right)
+    elif eff_bridge_frames is None and existing_bridge and type(existing_bridge.get("frames")) is int:
+        eff_bridge_frames = existing_bridge["frames"]
 
     story = _story_meta(working)
     template_block = story_templates.load_prompt_block(story["template"])
     json_example = '{"prompt": "...", "note": "..."}'
-    system_parts = [
-        "You write one concise MiniMax H3 insertion-bridge prompt that connects the closing moments of the BEFORE clip "
-        "smoothly into the opening moments of the AFTER clip.",
-        "H3 insertion bridges render between the carried tail of BEFORE and the frozen opening of AFTER without external "
-        "reference slots: describe subjects, clothing, setting, camera movement, lighting change, and continuous soundscape "
-        "directly in natural visual prose. Do NOT include `@imageN`, `@videoN`, `@audioN`, or `@chunk` tags.",
-        f"Reply with a single flat JSON object: {json_example}.",
-        "Put the ready-to-render bridge transition prompt in `prompt`, and a concise 1-sentence director's note in `note`.",
-    ]
+    if eff_mode in ("flf2va", "edit"):
+        mode_desc = (
+            "zero-time in-place FL2VA replacement bridge sweeping smoothly from outgoing anchor Picture 1 "
+            "into incoming anchor Picture 2"
+            if eff_mode == "edit"
+            else "FL2VA insertion bridge connecting Picture 1 (final frame of BEFORE) into Picture 2 (first frame of AFTER)"
+        )
+        system_parts = [
+            f"You write one concise MiniMax H3 {mode_desc}.",
+            "Write natural visual transition prose describing the continuous camera move, lighting shift, and "
+            "subjects connecting Picture 1 into Picture 2. Honor any requested camera movement and seam_mode.",
+            "STRICT RULES: Do NOT include `@imageN`, `@videoN`, `@audioN`, `@chunk`, or `<Video 1>` tags. "
+            "Do NOT use screen-FX or film-artifact words (`lens flare`, `light leak`, `flicker`, `overlay`, "
+            "`vignette`, `grain`, `35mm`, `16mm`, `anamorphic`, `vintage`, `analog`, `scratches`, `letterbox`, `VHS`, `CRT`).",
+            f"Reply with a single flat JSON object: {json_example}.",
+            "Put the ready-to-render bridge transition prose in `prompt`, and a concise 1-sentence director's note in `note`.",
+        ]
+    else:
+        system_parts = [
+            "You write one concise MiniMax H3 insertion-bridge prompt that connects the closing moments of the BEFORE clip "
+            "smoothly into the opening moments of the AFTER clip.",
+            "H3 insertion bridges render between the carried tail of BEFORE and the frozen opening of AFTER without external "
+            "reference slots: describe subjects, clothing, setting, camera movement, lighting change, and continuous soundscape "
+            "directly in natural visual prose. Do NOT include `@imageN`, `@videoN`, `@audioN`, or `@chunk` tags.",
+            f"Reply with a single flat JSON object: {json_example}.",
+            "Put the ready-to-render bridge transition prompt in `prompt`, and a concise 1-sentence director's note in `note`.",
+        ]
     if story["format"].strip():
         system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
     if story["rules"].strip():
@@ -5124,12 +5815,46 @@ async def draft_bridge_prompt(
     if cast_block:
         user_parts.append(cast_block)
 
-    if eff_bridge_frames:
+    if eff_mode == "edit":
+        user_parts.append(
+            f"Bridge mode: edit (zero-time in-place FL2VA replace across {eff_left} frames before cut + "
+            f"{eff_right} frames after cut = {eff_bridge_frames} frames, {eff_bridge_frames / FPS:.2f}s)."
+        )
+        user_parts.append(
+            f"Audio mode: {eff_audio_mode} "
+            + ("(original untouched audio is kept and pinned during generation)."
+               if eff_audio_mode == "keep_original"
+               else "(fresh synchronized transition audio will be generated).")
+        )
+    elif eff_mode == "flf2va":
+        if eff_bridge_frames:
+            user_parts.append(f"Bridge mode: flf2va insert, {eff_bridge_frames} frames ({eff_bridge_frames / FPS:.2f}s).")
+        else:
+            user_parts.append("Bridge mode: flf2va insert.")
+    elif eff_bridge_frames:
         user_parts.append(f"Bridge length: {eff_bridge_frames} frames ({eff_bridge_frames / FPS:.2f}s).")
+
+    if eff_camera:
+        cam_bits = [
+            f"{k}={eff_camera[k]}"
+            for k in (
+                "movement", "direction",
+                "secondary_movement", "secondary_direction",
+                "speed", "amplitude",
+                "movement_id", "variant_id",
+                "secondary_movement_id", "secondary_variant_id",
+            )
+            if eff_camera.get(k)
+        ]
+        if cam_bits:
+            user_parts.append("Requested camera movement: " + ", ".join(cam_bits))
+    if eff_mode in ("flf2va", "edit"):
+        user_parts.append(f"Seam handling (seam_mode): {eff_seam_mode}")
 
     before_lines = [f"BEFORE clip: Clip {before_idx + 1} ({clean_before_id})"]
     if before_src:
-        before_lines.append(f"Visual source: {before_src} ({len(before_imgs)} closing keyframe(s) attached)")
+        anchor_lbl = "anchor keyframe(s) ending at outgoing Picture 1" if eff_mode in ("flf2va", "edit") else "closing keyframe(s)"
+        before_lines.append(f"Visual source: {before_src} ({len(before_imgs)} {anchor_lbl} attached)")
     if str(before_box.get("beat") or "").strip():
         before_lines.append(f"Beat: {str(before_box['beat']).strip()}")
     if str(before_box.get("prompt") or "").strip():
@@ -5140,7 +5865,8 @@ async def draft_bridge_prompt(
 
     after_lines = [f"AFTER clip: Clip {after_idx + 1} ({clean_after_id})"]
     if after_src:
-        after_lines.append(f"Visual source: {after_src} ({len(after_imgs)} opening keyframe(s) attached)")
+        anchor_lbl = "anchor keyframe(s) starting at incoming Picture 2" if eff_mode in ("flf2va", "edit") else "opening keyframe(s)"
+        after_lines.append(f"Visual source: {after_src} ({len(after_imgs)} {anchor_lbl} attached)")
     if str(after_box.get("beat") or "").strip():
         after_lines.append(f"Beat: {str(after_box['beat']).strip()}")
     if str(after_box.get("prompt") or "").strip():
@@ -5190,6 +5916,7 @@ async def draft_bridge_prompt(
             }
 
     stripped_bridge = rules._strip_chunk_mention(parsed_bridge["prompt"])
+    stripped_bridge = re.sub(r"<Video \d+>\s*", "", stripped_bridge, flags=re.IGNORECASE)
     no_refs = {"image": set(), "audio": set(), "video": set(), "video_audio": set()}
     no_shared = {"image": set(), "audio": set(), "video": set()}
     bridge_prompt = _sanitize_mentions(stripped_bridge, no_refs, no_shared, notes=[]).strip()

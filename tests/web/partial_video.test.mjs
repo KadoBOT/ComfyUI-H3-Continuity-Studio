@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {draftBadge, exportedVideo, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoButtonLabel, videoExport, videoSeconds}
+import {draftBadge, exportedVideo, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, timelineFrame, videoButtonLabel, videoExport, videoSeconds}
   from '../../web/h3c_partial_video.mjs';
 
 const view = (filename) => ({filename, subfolder: 'h3_sequences/seq', type: 'output', v: 'x'});
@@ -72,4 +72,35 @@ test('videoButtonLabel and draftBadge format unbuilt, building, so-far, partial,
   assert.equal(videoButtonLabel({ok: true, video_export: {mode: 'so_far', can_build: true, boxes: 2, total: 5, building: true}}), 'Video so far · building…');
   assert.equal(videoButtonLabel({ok: true, video_export: {mode: 'partial', can_build: true, boxes: 2, total: 5, building: false}}), 'Partial video · 2/5');
   assert.equal(draftBadge(), 'Draft preview · seams not blended');
+});
+
+test('instantPreviewBadge formats full and so_far playlists with overlap and pending bridge notes', () => {
+  assert.equal(instantPreviewBadge(null), '');
+  assert.equal(instantPreviewBadge({mode: 'none', renderedBoxes: 0, totalBoxes: 2}), '');
+  assert.equal(instantPreviewBadge({mode: 'full', renderedBoxes: 1, totalBoxes: 1}), 'Instant preview · 1 clip');
+  assert.equal(instantPreviewBadge({mode: 'full', renderedBoxes: 2, totalBoxes: 2}), 'Instant preview · 2 clips');
+  assert.equal(
+    instantPreviewBadge({mode: 'full', renderedBoxes: 3, totalBoxes: 3, hasOverlapApprox: true}),
+    'Instant preview · 3 clips · overlap cuts approximated',
+  );
+  assert.equal(
+    instantPreviewBadge({mode: 'full', renderedBoxes: 3, totalBoxes: 3, hasPendingBridge: true}),
+    'Instant preview · 3 clips · bridge pending',
+  );
+  assert.equal(
+    instantPreviewBadge({mode: 'full', renderedBoxes: 3, totalBoxes: 3, hasOverlapApprox: true, hasPendingBridge: true}),
+    'Instant preview · 3 clips · overlap cuts approximated · bridge pending',
+  );
+  assert.equal(
+    instantPreviewBadge({mode: 'so_far', renderedBoxes: 1, totalBoxes: 2}),
+    'Video so far · clip 1 of 2 · instant preview',
+  );
+  assert.equal(
+    instantPreviewBadge({mode: 'so_far', renderedBoxes: 3, totalBoxes: 5}),
+    'Video so far · clips 1–3 of 5 · instant preview',
+  );
+  assert.equal(
+    instantPreviewBadge({mode: 'so_far', renderedBoxes: 2, totalBoxes: 5, hasPendingBridge: true}),
+    'Video so far · clips 1–2 of 5 · instant preview · bridge pending',
+  );
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {coreOn, film, clip} from './film_core_helpers.mjs';
-import {TYPING_PAUSE} from '../../web/h3c_film_core.mjs?v=ff485234d9d4';
+import {TYPING_PAUSE} from '../../web/h3c_film_core.mjs?v=ac9a4bbf0bd9';
 
 test('commit writes once, tells views, then the host, then settles', () => {
   const {core, host, events} = coreOn(film([clip('a')]));

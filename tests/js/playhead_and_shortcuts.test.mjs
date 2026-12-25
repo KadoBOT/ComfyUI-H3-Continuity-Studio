@@ -1769,13 +1769,13 @@ test('Fix Round 1 (#7 & Minors): playActiveRangeLoop selects range clip, range c
   assert.equal(seeks.length, 0, 'Minor: Alt+click marker delete must emit zero h3c-seek');
   assert.equal(editor.state.markers, undefined, 'Minor: Alt+click deletes marker');
 
-  // Minor: insertBridgeAtSeam respects locked audio clips (uses 'replace' instead of hardcoded 'insert')
+  // Minor: insertBridgeAtSeam respects locked audio clips (uses zero-time 'edit' instead of time-inserting bridge)
   editor.state.audio_clips = [{ slot: 'audio1', file: 'voice.wav', enabled: true, locked: true, start: 0, source_start: 0, duration: 10 }];
   editor.state.boxes[1].cut = false;
   editor.insertBridgeAtSeam(1);
   const br = editor.state.bridges?.find((x) => x.before === 'b');
   assert.ok(br, 'insertBridgeAtSeam creates bridge');
-  assert.equal(br.mode, 'replace', 'Minor: locked audio clip defaults bridge to replace mode');
+  assert.equal(br.mode, 'edit', 'Minor: locked audio clip defaults bridge to zero-time edit mode');
 
   // Minor: transport stylesheet defines explicit [aria-pressed="true"] visual highlight
   const transportStyle = document.getElementById('h3c-transport-style');

@@ -2,7 +2,7 @@
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {canonicalJson} from './h3c_project_switch.mjs?v=3ee48ad4b7a8';
+import {canonicalJson} from './h3c_project_switch.mjs?v=74d9912f8ad7';
 
 export class ProjectStoreClient {
   constructor({

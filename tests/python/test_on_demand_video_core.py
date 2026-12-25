@@ -1,20 +1,24 @@
 """Tests for draft/master full-video tiers, zero-seam promotion, concurrency/stale safety, and no save auto-joins."""
 
+import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import av
 import torch
 
 from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import media, nodes, store  # noqa: E402
+from h3_continuity import media, nodes, stacks, store, timeline as timeline_model, timeline_node  # noqa: E402
+from tests.python.helpers import box, document  # noqa: E402
 from tests.python.test_seam_transitions import moving_bar_frames  # noqa: E402
 
 RATE = 8000
@@ -275,6 +279,192 @@ class OnDemandVideoCoreTest(unittest.TestCase):
                 mock.patch("h3_continuity.nodes.timing.frames_for_tokens", return_value=22):
             nodes.H3C_SaveSegment.execute(legacy_segment, latent, 24.0, True, 16, images=frames, audio=audio)
             spy_rebuild.assert_called_once()
+
+    def test_status_exposes_soundtrack_files_for_uploaded_and_wired_audio(self):
+        seq_folder = tempfile.mkdtemp(prefix="h3c-soundtrack-status-")
+        self.addCleanup(lambda: shutil.rmtree(seq_folder, ignore_errors=True))
+        seq_name = os.path.basename(seq_folder)
+        manifest = _write_continuing_pair(seq_folder, with_overlap=False, context=5)
+
+        orig_file = {
+            "filename": "orig_placeholder.wav",
+            "subfolder": "",
+            "type": "input",
+        }
+        wired_file = {
+            "filename": "reference_audio_wired.flac",
+            "subfolder": f"h3_sequences/{seq_name}",
+            "type": "output",
+        }
+        uploaded_file = {
+            "filename": "uploaded_score.wav",
+            "subfolder": "",
+            "type": "input",
+        }
+        non_full_file = {
+            "filename": "reference_only.wav",
+            "subfolder": "",
+            "type": "input",
+        }
+        manifest["reference_audio"] = {
+            "audio4": {
+                "replacement": {"source": "audio1"},
+                "digest": "abc123",
+                "file": wired_file,
+                "stamp": [1, 1],
+            }
+        }
+        store.write_manifest(seq_folder, manifest)
+
+        doc = document(
+            [box("a", 22), box("b", 17)],
+            audio_clips=[
+                {"slot": "audio4", "start": 0.0, "source_start": 0.0, "duration": 2.0, "in_full_video": True, "file": orig_file},
+                {"slot": "audio5", "start": 0.0, "source_start": 0.0, "duration": 2.0, "in_full_video": True, "file": uploaded_file},
+                {"slot": "audio6", "start": 0.0, "source_start": 0.0, "duration": 2.0, "in_full_video": False, "file": non_full_file},
+            ],
+            reference_replacements={"audio4": {"source": "audio1"}},
+        )
+        body = {
+            "name": seq_name,
+            "timeline": json.dumps(doc),
+            "settings": {"width": 32, "height": 32, "context_frames": 5, "carry_audio": True, "audio_context_frames": 0},
+        }
+        with mock.patch("h3_continuity.nodes.sequences_root", return_value=os.path.dirname(seq_folder)):
+            st = timeline_node.request_status(body, materialize=False, include_cached_videos=False)
+
+        self.assertTrue(st["ok"], st)
+        self.assertIn("soundtrack_files", st)
+        self.assertEqual(st["soundtrack_files"].get("audio4"), wired_file)
+        self.assertEqual(st["soundtrack_files"].get("audio5"), uploaded_file)
+        self.assertNotIn("audio6", st["soundtrack_files"])
+
+        # Without any in_full_video soundtrack, soundtrack_files stays absent (strictly additive).
+        plain_body = {
+            "name": seq_name,
+            "timeline": json.dumps(document([box("a", 22), box("b", 17)])),
+            "settings": {"width": 32, "height": 32, "context_frames": 5, "carry_audio": True, "audio_context_frames": 0},
+        }
+        with mock.patch("h3_continuity.nodes.sequences_root", return_value=os.path.dirname(seq_folder)):
+            plain_st = timeline_node.request_status(plain_body, materialize=False, include_cached_videos=False)
+        self.assertTrue(plain_st["ok"], plain_st)
+        self.assertNotIn("soundtrack_files", plain_st)
+
+    def test_dump_manifest_uses_unique_tmp_and_retries_windows_permission_error(self):
+        real_replace = os.replace
+        seen_srcs = []
+        attempts = {"n": 0}
+
+        def flaky_replace(src, dst):
+            seen_srcs.append(os.path.basename(src))
+            attempts["n"] += 1
+            if attempts["n"] <= 2:
+                raise PermissionError("manifest locked by reader")
+            return real_replace(src, dst)
+
+        manifest = {"version": 1, "name": "seq", "segments": [], "takes": []}
+        with mock.patch("h3_continuity.store.os.replace", side_effect=flaky_replace), \
+                mock.patch("h3_continuity.store.time.sleep", lambda _s: None):
+            store.write_manifest(self.folder, manifest)
+
+        self.assertEqual(attempts["n"], 3)
+        self.assertTrue(
+            seen_srcs[0].startswith(".manifest_") and seen_srcs[0].endswith(".tmp"),
+            f"expected unique .manifest_*.tmp filename, got {seen_srcs[0]!r}",
+        )
+        leftover_tmp = [name for name in os.listdir(self.folder) if name.endswith(".tmp")]
+        self.assertEqual(leftover_tmp, [], f"unexpected leftover temp files: {leftover_tmp}")
+        self.assertEqual(store.load_manifest(self.folder), manifest)
+
+        # Permanent failure cleans up its temp file in finally.
+        with mock.patch("h3_continuity.store.os.replace", side_effect=PermissionError("always locked")), \
+                mock.patch("h3_continuity.store.time.sleep", lambda _s: None):
+            with self.assertRaises(PermissionError):
+                store.write_manifest(self.folder, manifest)
+        leftover_after_err = [name for name in os.listdir(self.folder) if name.endswith(".tmp")]
+        self.assertEqual(leftover_after_err, [], f"temp file leaked on error: {leftover_after_err}")
+
+    def test_export_encoder_threads_bounded(self):
+        self.assertTrue(hasattr(media, "_export_encoder_threads"), "media._export_encoder_threads must exist")
+        threads = media._export_encoder_threads()
+        self.assertGreaterEqual(threads, 1)
+        self.assertLessEqual(threads, 4)
+
+        for cpu_count, expected in [(None, 2), (1, 1), (2, 1), (4, 2), (8, 4), (32, 4)]:
+            with mock.patch("h3_continuity.media.os.cpu_count", return_value=cpu_count):
+                self.assertEqual(media._export_encoder_threads(), expected)
+
+        out_h264 = os.path.join(self.folder, "threads_h264.mp4")
+        with av.open(out_h264, mode="w") as container:
+            stream = media._add_video_stream(container, 24, 32, 32, 16, codec="H.264", threads=2)
+            self.assertEqual(stream.options.get("threads"), "2")
+
+        out_hevc = os.path.join(self.folder, "threads_hevc.mp4")
+        with av.open(out_hevc, mode="w") as container:
+            stream = media._add_video_stream(container, 24, 32, 32, 16, codec="HEVC", threads=3)
+            self.assertEqual(stream.options.get("threads"), "3")
+            self.assertIn("pools=3", stream.options.get("x265-params", ""))
+
+    def test_request_video_build_does_not_call_stacks_make_under_sequence_lock(self):
+        _write_continuing_pair(self.folder, with_overlap=False, context=0)
+        seq_name = os.path.basename(self.folder)
+        doc = document([
+            {**box("a", 22, cut=True), "trim_in": 4, "trim_out": 18},
+            box("b", 22, cut=True),
+        ])
+        body = {
+            "name": seq_name,
+            "timeline": json.dumps(doc),
+            "settings": {"width": 32, "height": 32, "context_frames": 0, "carry_audio": True, "audio_context_frames": 0},
+            "quality": "draft",
+        }
+        orig_sub = stacks.substitute
+        calls = []
+
+        def spy_substitute(*args, **kwargs):
+            make = kwargs.get("make", args[6] if len(args) > 6 else True)
+            lock = nodes.sequence_lock(self.folder)
+            lock_held = (getattr(lock, "_writer", None) == threading.get_ident())
+            calls.append((bool(make), bool(lock_held)))
+            return orig_sub(*args, **kwargs)
+
+        with mock.patch("h3_continuity.nodes.sequences_root", return_value=os.path.dirname(self.folder)), \
+                mock.patch.object(stacks, "substitute", side_effect=spy_substitute):
+            res = timeline_node.request_video_build(body)
+            nodes.wait_full_video(self.folder, 30)
+
+        self.assertTrue(res["ok"], res)
+        make_under_lock = [c for c in calls if c == (True, True)]
+        self.assertEqual(
+            make_under_lock,
+            [],
+            f"stacks.substitute(make=True) must never be called under sequence_lock; observed calls: {calls}",
+        )
+        self.assertIn((False, True), calls, f"expected make=False validation under sequence_lock; calls: {calls}")
+        self.assertIn((True, False), calls, f"expected make=True build outside sequence_lock; calls: {calls}")
+
+    def test_stacks_build_passes_bounded_export_encoder_threads(self):
+        manifest = _write_continuing_pair(self.folder, with_overlap=False, context=0)
+        doc = document([
+            {**box("a", 22, cut=True), "trim_in": 4, "trim_out": 18},
+            box("b", 22, cut=True),
+        ])
+        parsed = timeline_model.parse(json.dumps(doc))
+        orig_add = media._add_video_stream
+        seen_threads = []
+
+        def spy_add_video_stream(*args, **kwargs):
+            seen_threads.append(kwargs.get("threads"))
+            return orig_add(*args, **kwargs)
+
+        expected = media._export_encoder_threads()
+        with mock.patch.object(media, "_add_video_stream", side_effect=spy_add_video_stream):
+            stacks.substitute(self.folder, parsed, manifest, len(parsed.boxes), 16, False, make=True)
+
+        self.assertEqual(len(seen_threads), 1, f"expected 1 stack encode call, observed: {seen_threads}")
+        self.assertEqual(seen_threads[0], expected)
+        self.assertGreaterEqual(seen_threads[0], 1)
+        self.assertLessEqual(seen_threads[0], 4)
 
 
 if __name__ == "__main__":

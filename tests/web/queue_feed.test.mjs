@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {DEFAULT_AHEAD, QueueFeed, feedNote, queueAhead} from '../../web/h3c_queue_feed.mjs';
+import {DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead} from '../../web/h3c_queue_feed.mjs';
 import {idleWatch, progressText, watchEvent} from '../../web/h3c_render_watch.mjs';
+import {Studio} from '../../web/h3c_studio.mjs';
 
 // A ComfyUI that records what the feed posts and cancels, and lets a test deliver events.
-function setup({total, ahead = 2, postFails = null, states = {}} = {}) {
+function setup({total, ahead = 2, postFails = null, states = {}, goneConfirmMs, retryDelays} = {}) {
   const handlers = new Map(), posted = [], cancelled = [], ends = [];
   let count = 0;
   const feed = new QueueFeed({
     total, ahead,
+    goneConfirmMs,
+    retryDelays,
     post: async () => {
       if (postFails === posted.length) throw new Error('HTTP 500');
       const id = `run${++count}`;
@@ -101,7 +104,7 @@ test('an interrupted run stops the feed', async () => {
 });
 
 test('a run that cannot be posted later ends the feed with the reason', async () => {
-  const t = setup({total: 6, ahead: 2, postFails: 2});
+  const t = setup({total: 6, ahead: 2, postFails: 2, retryDelays: []});
   await t.feed.start();
   t.send('execution_success', {prompt_id: 'run1'});
   await t.settle();
@@ -115,9 +118,9 @@ test('a run that cannot be posted at the start is the caller’s error', async (
   assert.equal(t.handlers.size, 0);
 });
 
-test('reconcile finds runs whose events were missed, and a cleared queue', async () => {
+test('reconcile finds runs whose events were missed, and a cleared queue after two confirmations', async () => {
   const states = {};
-  const t = setup({total: 4, ahead: 2, states});
+  const t = setup({total: 4, ahead: 2, states, goneConfirmMs: 5000});
   await t.feed.start();
   states.run1 = 'success';
   await t.feed.reconcile();
@@ -125,6 +128,9 @@ test('reconcile finds runs whose events were missed, and a cleared queue', async
   assert.deepEqual(t.posted, ['run1', 'run2', 'run3'], 'the missed success posts the next run');
   states.run2 = 'gone';
   states.run3 = 'gone';
+  await t.feed.reconcile();
+  await t.settle();
+  assert.equal(t.ends.length, 0, 'single gone lookup must not stop the feed');
   await t.feed.reconcile();
   await t.settle();
   assert.equal(t.ends[0].reason, 'cleared');
@@ -157,4 +163,348 @@ test('the progress text counts runs the feed has not queued', () => {
   const failed = watchEvent(idle, 'execution_error', {node_id: '9', node_type: 'Refine', exception_message: 'No memory'});
   assert.equal(progressText(failed, null, () => '', {held: 0, note: '69 runs left.'}),
     'Render failed: Refine: No memory 69 runs left.');
+});
+
+test('reconcile requires two consecutive gone strikes and recovers when follow-up returns queued or success', async context => {
+  context.mock.timers.enable({apis: ['setTimeout']});
+  const states = {run1: 'gone', run2: 'queued'};
+  const t = setup({total: 4, ahead: 2, states, goneConfirmMs: 2500});
+  await t.feed.start();
+
+  // Strike 1 for run1: must NOT stop the feed; schedules confirmation timer.
+  await t.feed.reconcile();
+  await t.settle();
+  assert.equal(t.ends.length, 0, 'first gone lookup must not stop the feed');
+  assert.equal(t.feed.active, true);
+
+  // Follow-up returns queued -> strike resets!
+  states.run1 = 'queued';
+  context.mock.timers.tick(2500);
+  await t.settle();
+  assert.equal(t.ends.length, 0);
+
+  // Another single gone followed by success -> advances and never stops as cleared!
+  states.run1 = 'gone';
+  await t.feed.reconcile();
+  assert.equal(t.ends.length, 0, 'strike count must have reset after queued');
+  states.run1 = 'success';
+  context.mock.timers.tick(2500);
+  await t.settle();
+  assert.equal(t.ends.length, 0);
+  assert.deepEqual(t.posted, ['run1', 'run2', 'run3']);
+
+  // Now run2 is genuinely cleared across 2 consecutive checks -> stops with cleared.
+  states.run2 = 'gone';
+  await t.feed.reconcile();
+  assert.equal(t.ends.length, 0);
+  context.mock.timers.tick(2500);
+  await t.settle();
+  assert.equal(t.ends.length, 1);
+  assert.equal(t.ends[0].reason, 'cleared');
+});
+
+test('overlapping reconcile calls run single-flight without parallel lookup loops', async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let lookupCalls = 0;
+  const gates = [];
+  const handlers = new Map();
+  let count = 0;
+  const feed = new QueueFeed({
+    total: 4,
+    ahead: 2,
+    post: async () => `run${++count}`,
+    cancel: async () => {},
+    lookup: async () => {
+      lookupCalls += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise(resolve => gates.push(resolve));
+      inFlight -= 1;
+      return 'queued';
+    },
+    listen: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); },
+    onEnd: () => {},
+  });
+  await feed.start();
+  const p1 = feed.reconcile();
+  const p2 = feed.reconcile();
+  const p3 = feed.reconcile();
+  // Drain every lookup one step at a time while checking concurrency.
+  while (gates.length || feed.reconciling) {
+    while (gates.length) gates.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await Promise.all([p1, p2, p3]);
+  assert.equal(maxInFlight, 1, 'reconcile must never invoke parallel lookup calls');
+  assert.equal(lookupCalls, 4, 'queued overlapping reconcile runs one follow-up pass across the 2 ids');
+  feed.close();
+});
+
+test('transient post error during top-up retries and succeeds; 4xx and start errors fail immediately', async () => {
+  // 1) Transient error during top-up retries and succeeds without stopping the feed.
+  const handlers = new Map(), posted = [], ends = [];
+  let postAttempts = 0;
+  let idCount = 0;
+  const feed = new QueueFeed({
+    total: 4,
+    ahead: 2,
+    retryDelays: [1, 1],
+    post: async () => {
+      postAttempts += 1;
+      if (postAttempts === 3) throw new Error('Failed to fetch');
+      const id = `run${++idCount}`;
+      posted.push(id);
+      return id;
+    },
+    cancel: async () => {},
+    lookup: async () => 'queued',
+    listen: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); },
+    onEnd: outcome => ends.push(outcome),
+  });
+  await feed.start();
+  assert.deepEqual(posted, ['run1', 'run2']);
+  handlers.get('execution_success')?.({detail: {prompt_id: 'run1'}});
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual(posted, ['run1', 'run2', 'run3'], 'transient error during top-up should retry and post run3');
+  assert.equal(ends.length, 0, 'feed must remain active after transient retry succeeds');
+  assert.equal(postAttempts, 4);
+  feed.close();
+
+  // 2) Non-transient 4xx error during top-up stops immediately without retrying.
+  const handlers4xx = new Map(), ends4xx = [];
+  let attempts4xx = 0;
+  const feed4xx = new QueueFeed({
+    total: 4,
+    ahead: 2,
+    retryDelays: [5000, 5000],
+    post: async () => {
+      attempts4xx += 1;
+      if (attempts4xx === 3) throw Object.assign(new Error('bad prompt'), {status: 400});
+      return `r${attempts4xx}`;
+    },
+    cancel: async () => {},
+    lookup: async () => 'queued',
+    listen: (type, handler) => { handlers4xx.set(type, handler); return () => handlers4xx.delete(type); },
+    onEnd: outcome => ends4xx.push(outcome),
+  });
+  await feed4xx.start();
+  handlers4xx.get('execution_success')?.({detail: {prompt_id: 'r1'}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts4xx, 3, '4xx error must not retry');
+  assert.equal(ends4xx.length, 1);
+  assert.equal(ends4xx[0].reason, 'post');
+  assert.match(ends4xx[0].message, /bad prompt/);
+
+  // 3) Initial start() error still rejects immediately even with retryDelays configured.
+  let startAttempts = 0;
+  const feedStart = new QueueFeed({
+    total: 4,
+    ahead: 2,
+    retryDelays: [5000, 5000],
+    post: async () => {
+      startAttempts += 1;
+      throw new Error('HTTP 503');
+    },
+    cancel: async () => {},
+    lookup: async () => 'queued',
+    listen: () => () => {},
+    onEnd: () => {},
+  });
+  await assert.rejects(feedStart.start(), /HTTP 503/);
+  assert.equal(startAttempts, 1, 'initial start() error must reject immediately without retrying');
+});
+
+test('progressText appends feed.note even while watch.running is true', () => {
+  const note = "Render stopped: ComfyUI's queue was cleared. 4 runs left; press Render to carry on.";
+  const text = progressText(
+    {running: true, remaining: 2, step: 5, total: 20},
+    1,
+    () => '',
+    {held: 0, note},
+  );
+  assert.equal(
+    text,
+    `Rendering box 1 · step 5 of 20 · 1 more queued · ${note}`,
+  );
+});
+
+test('lookupRunState fetches /queue before /history, throws on non-2xx, and short-circuits queued runs', async () => {
+  // 1) Present in /queue -> returns 'queued' without fetching /history.
+  const calls1 = [];
+  const state1 = await lookupRunState('prompt-1', async url => {
+    calls1.push(url);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({queue_running: [[0, 'prompt-1']], queue_pending: []}),
+    };
+  });
+  assert.equal(state1, 'queued');
+  assert.deepEqual(calls1, ['/queue']);
+
+  // 2) Not in /queue -> fetches /queue FIRST, then /history/<id> sequentially.
+  const calls2 = [];
+  let queueResolved = false;
+  const state2 = await lookupRunState('prompt/2', async url => {
+    calls2.push(url);
+    if (url === '/queue') {
+      queueResolved = true;
+      return {ok: true, status: 200, json: async () => ({queue_running: [], queue_pending: []})};
+    }
+    assert.equal(queueResolved, true, '/history must only be fetched after /queue');
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({'prompt/2': {status: {status_str: 'success'}}}),
+    };
+  });
+  assert.equal(state2, 'success');
+  assert.deepEqual(calls2, ['/queue', '/history/prompt%2F2']);
+
+  // 3) History error -> 'error', missing -> 'gone'.
+  const stateErr = await lookupRunState('p3', async url => ({
+    ok: true,
+    status: 200,
+    json: async () => (url === '/queue' ? {queue_running: [], queue_pending: []} : {p3: {status: {status_str: 'error'}}}),
+  }));
+  assert.equal(stateErr, 'error');
+
+  const stateGone = await lookupRunState('p4', async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({}),
+  }));
+  assert.equal(stateGone, 'gone');
+
+  // 4) Non-2xx on /queue or /history throws instead of returning 'gone'.
+  await assert.rejects(
+    lookupRunState('p5', async () => ({ok: false, status: 503, json: async () => ({})})),
+    /503/,
+  );
+  await assert.rejects(
+    lookupRunState('p6', async url => (
+      url === '/queue'
+        ? {ok: true, status: 200, json: async () => ({queue_running: [], queue_pending: []})}
+        : {ok: false, status: 502, json: async () => ({})}
+    )),
+    /502/,
+  );
+});
+
+test('close cancels pending retry timer cleanly without re-posting or throwing', async () => {
+  const handlers = new Map(), ends = [];
+  let postAttempts = 0;
+  const feed = new QueueFeed({
+    total: 4,
+    ahead: 2,
+    retryDelays: [5000, 5000],
+    post: async () => {
+      postAttempts += 1;
+      if (postAttempts === 3) throw new Error('Network down');
+      return `r${postAttempts}`;
+    },
+    cancel: async () => {},
+    lookup: async () => 'queued',
+    listen: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); },
+    onEnd: outcome => ends.push(outcome),
+  });
+  await feed.start();
+  handlers.get('execution_success')?.({detail: {prompt_id: 'r1'}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(postAttempts, 3, 'third post failed and entered retry delay');
+  assert.ok(feed.retryTimer != null, 'retry timer should be pending');
+  feed.close();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(feed.retryTimer, null, 'close must clear retry timer');
+  assert.equal(postAttempts, 3, 'close must prevent further post retries');
+  assert.equal(ends.length, 0, 'close without stop must not emit post error');
+});
+
+test('Studio.refresh toggles h3cx-progress-warn when host.feedNote is active', () => {
+  const classes = new Set();
+  const progressEl = {
+    textContent: '',
+    classList: {
+      toggle: (name, force) => { force ? classes.add(name) : classes.delete(name); return force; },
+      contains: name => classes.has(name),
+    },
+  };
+  const fakeStudio = {
+    root: {hidden: false},
+    inspectorTarget: {kind: 'story'},
+    progressEl,
+    stopButton: {hidden: false},
+    downloadVideo: {disabled: false, title: '', dataset: {}},
+    refreshHistory: () => {},
+    showStory: () => {},
+    syncSaveStatus: () => {},
+    refreshProjectTrigger: () => {},
+    _syncStillBatchActivity: () => {},
+    _syncActivityVisibility: () => {},
+    renderNavigation: () => {},
+    refreshPlayer: () => {},
+    host: {
+      feedNote: "Render stopped: ComfyUI's queue was cleared. 4 runs left; press Render to carry on.",
+      watch: () => ({...idleWatch(), running: true, remaining: 2}),
+      runningBox: () => 1,
+      titleOf: () => '',
+      progress: () => "Rendering box 1 · 1 more queued · Render stopped: ComfyUI's queue was cleared. 4 runs left; press Render to carry on.",
+      editor: {
+        host: {projectAttached: false},
+        box: () => null,
+        fullLink: {hidden: true, getAttribute: () => null},
+        fullDownloadLink: {download: ''},
+        partialVideo: null,
+        previewVideo: null,
+        status: null,
+      },
+    },
+  };
+  Studio.prototype.refresh.call(fakeStudio);
+  assert.equal(progressEl.classList.contains('h3cx-progress-warn'), true);
+  fakeStudio.host.feedNote = null;
+  Studio.prototype.refresh.call(fakeStudio);
+  assert.equal(progressEl.classList.contains('h3cx-progress-warn'), false);
+});
+
+test('post receives the 0-based step index and ahead: 1 never posts step 2 after step 1 fails', async () => {
+  const handlers = new Map();
+  const calls = [];
+  const ends = [];
+  const feed = new QueueFeed({
+    total: 3,
+    ahead: 1,
+    retryDelays: [],
+    post: async (index) => {
+      calls.push(index);
+      return `step-${index}`;
+    },
+    cancel: async () => {},
+    lookup: async () => 'queued',
+    listen: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); },
+    onEnd: (outcome) => ends.push(outcome),
+  });
+  const send = (type, detail) => handlers.get(type)?.({detail});
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  await feed.start();
+  assert.deepEqual(calls, [0]);
+
+  send('execution_success', {prompt_id: 'step-0'});
+  await settle();
+  assert.deepEqual(calls, [0, 1]);
+
+  send('execution_error', {
+    prompt_id: 'step-1',
+    node_id: '42',
+    node_type: 'H3TimelineNode',
+    exception_message: 'Boom',
+  });
+  await settle();
+  assert.deepEqual(calls, [0, 1], 'step 2 must never be posted after step 1 fails');
+  assert.equal(ends.length, 1);
+  assert.equal(ends[0].reason, 'failed');
+  assert.equal(ends[0].succeeded, 1);
+  assert.equal(ends[0].left, 2);
 });
