@@ -223,9 +223,9 @@ function makeHarness({ width = 1440, height = 900 } = {}) {
   };
 }
 
-test('Studio Live PiP pins via h3c-live-pip and persists across Story -> Cast -> References', () => {
+test('Studio Live PiP pins via h3c-live-pip, reports pipPinned to Expanded, and persists across Expanded -> Story -> Cast -> References', () => {
   const h = makeHarness();
-  const { studio } = h;
+  const { studio, expandedLiveCalls } = h;
 
   h.setRunning({ box: 13 });
   h.setWatch({
@@ -237,13 +237,16 @@ test('Studio Live PiP pins via h3c-live-pip and persists across Story -> Cast ->
     preview: { source: 'kj', mime: 'image/webp', data: 'Q0xJUDEz', step: 5, total: 8, msPerStep: 400 },
   });
 
-  studio.openFocus('story', { link: false, refreshCast: false });
+  studio.setTimelineExpanded(true);
+  studio.refresh();
   assert.equal(studio.livePip.hidden, true, 'PiP starts hidden until pinned');
+  assert.equal(expandedLiveCalls.at(-1).pipPinned, false);
 
-  // Pin via h3c-live-pip custom event
+  // Pin via h3c-live-pip custom event (contract with Expanded Timeline)
   studio.root.dispatchEvent(new CustomEvent('h3c-live-pip', { bubbles: true, cancelable: true, detail: { action: 'pin' } }));
   assert.equal(studio._livePipPinned, true);
-  assert.equal(studio.livePip.hidden, false, 'PiP is visible once pinned');
+  assert.equal(studio.livePip.hidden, false, 'PiP is visible in Expanded Timeline once pinned');
+  assert.equal(expandedLiveCalls.at(-1).pipPinned, true, 'Expanded Timeline receives pipPinned: true immediately');
   assert.match(studio.livePipLabel.textContent, /Live · box 13 · step 5 of 8/);
   const img = studio.livePipStage.querySelector('img');
   assert.ok(img);
@@ -258,10 +261,12 @@ test('Studio Live PiP pins via h3c-live-pip and persists across Story -> Cast ->
     assert.equal(studio._livePipPinned, true);
   }
 
-  // Toggle unpins cleanly
+  // Toggle unpins cleanly and notifies Expanded
+  studio.setTimelineExpanded(true);
   studio.root.dispatchEvent(new CustomEvent('h3c-live-pip', { bubbles: true, detail: { action: 'toggle' } }));
   assert.equal(studio._livePipPinned, false);
   assert.equal(studio.livePip.hidden, true);
+  assert.equal(expandedLiveCalls.at(-1).pipPinned, false);
 });
 
 test('Studio Live PiP auto-follows Clip 13 -> inter-step waiting -> Bridge 3 -> Clip 14 without reload flicker or unpinning', () => {

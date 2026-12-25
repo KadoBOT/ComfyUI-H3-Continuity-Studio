@@ -1,36 +1,37 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=020c6bbdc755';
-import {TrackEditor} from './h3c_track_editor.mjs?v=be84b02a43d5';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
+import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=dca7fb58d575';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=2727ec5a4b3b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b70a953494bf';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3b659e50a27a';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=1f6e39323018';
-import * as videoLayers from './h3c_layers.mjs?v=1f6e39323018';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=22779fc18a8a';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=1f6e39323018';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f2d0af7106af';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=2354e3ae8d54';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=48a99c301814';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=5bf38a523711';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=24bda9209dcb';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=54e74013640e';
-import { CastPage } from './h3c_cast.mjs?v=f2f23a6a00bc';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=e12e3a68afad';
+import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import * as videoLayers from './h3c_layers.mjs?v=417ffedd42c8';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=2a7f2803561a';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=417ffedd42c8';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f02019dbc8ca';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=5f14350da057';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=8494d0224ce5';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f0f1118c7aa6';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=7253042b17c9';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
+import { CastPage } from './h3c_cast.mjs?v=f7cfbe8b96ee';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b7297837b72d';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=5dbed5dcedbb';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=3bc5035244de';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=30bf32e720c2';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=d6bb5fe3717a';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=40bc6b00be9b';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=052ba0e82127';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4a2987e91ed2';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=f4dd6a3e961d';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5e7dd2d2defe';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c10cf309ca94';
 
 export { MAX_TAKES };
 
@@ -1445,6 +1446,7 @@ export class TimelineEditor {
     this.pictures = new PicturesPanel(this);
     this.cast = new CastPage(this);
     this.castEl = this.cast.root;
+    this.expandedTimeline = new ExpandedTimeline(this);
     this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
@@ -1513,6 +1515,36 @@ export class TimelineEditor {
     this.inspect({kind: 'clip', box: this.box()?.id ?? null});
   }
 
+  _runExpandedBatch(fn, renderOpts = undefined) {
+    if (!this.expandedTimeline?.active || this._batchExpandedRender) return fn();
+    this._batchExpandedRender = true;
+    try {
+      return fn();
+    } finally {
+      this._batchExpandedRender = false;
+      if (this.expandedTimeline?.active) this.expandedTimeline.render(renderOpts);
+    }
+  }
+
+  flushHiddenViews() {
+    const trackDirty = Boolean(this._compactTrackDirty);
+    const panelDirty = Boolean(this._panelDirty);
+    const castDirty = Boolean(this._castDirty);
+    const castChangedDirty = Boolean(this._castChangedDirty);
+    const refmodsDirty = Boolean(this._refmodsDirty);
+    this._compactTrackDirty = false;
+    this._panelDirty = false;
+    this._castDirty = false;
+    this._castChangedDirty = false;
+    this._refmodsDirty = false;
+    if (this.expandedTimeline?.active) return;
+    if (refmodsDirty) this.renderRefmods();
+    if (trackDirty) this.renderTrack();
+    if (panelDirty) this.renderPanel();
+    if (trackDirty || panelDirty) this.renderHead();
+    if (castChangedDirty) this.cast?.changed?.();
+    else if (castDirty) this.cast?.render?.();
+  }
   box() {
     return this.state.boxes[this.selected];
   }
@@ -1533,11 +1565,44 @@ export class TimelineEditor {
     return layer ? videoLayers.videosOf(this.state, this.selected).find((video) => video.id === layer.id).label : '';
   }
 
+  _runExpandedBatch(fn, renderOpts = undefined) {
+    if (!this.expandedTimeline?.active || this._batchExpandedRender) return fn();
+    this._batchExpandedRender = true;
+    try {
+      return fn();
+    } finally {
+      this._batchExpandedRender = false;
+      if (this.expandedTimeline?.active) this.expandedTimeline.render(renderOpts);
+    }
+  }
+
+  flushHiddenViews() {
+    const trackDirty = Boolean(this._compactTrackDirty);
+    const panelDirty = Boolean(this._panelDirty);
+    const castDirty = Boolean(this._castDirty);
+    const castChangedDirty = Boolean(this._castChangedDirty);
+    const refmodsDirty = Boolean(this._refmodsDirty);
+    this._compactTrackDirty = false;
+    this._panelDirty = false;
+    this._castDirty = false;
+    this._castChangedDirty = false;
+    this._refmodsDirty = false;
+    if (this.expandedTimeline?.active) return;
+    if (refmodsDirty) this.renderRefmods();
+    if (trackDirty) this.renderTrack();
+    if (panelDirty) this.renderPanel();
+    if (trackDirty || panelDirty) this.renderHead();
+    if (castChangedDirty) this.cast?.changed?.();
+    else if (castDirty) this.cast?.render?.();
+  }
+
   pick(id) {
     if(this.promptDraftsReady?.()===false)return;
     this.picked = id === this.box()?.id ? null : id;
-    this.renderTrack();
-    this.renderPanel();
+    this._runExpandedBatch(() => {
+      this.renderTrack();
+      this.renderPanel();
+    }, { selectionOnly: true });
     this.inspectClip();
   }
 
@@ -1592,6 +1657,7 @@ export class TimelineEditor {
     this.card.hide();
     this.cast.destroy();
     this.bridges?.destroy?.();
+    this.expandedTimeline?.destroy?.();
   }
 
   connectedSets(connected = typeof this.host.connected === 'function' ? this.host.connected() : {images: [], audios: []}) {
@@ -1711,11 +1777,15 @@ export class TimelineEditor {
     return index < 0 ? null : index + 1;
   }
 
+  activeLaneEl() {
+    return this.expandedTimeline?.active ? this.expandedTimeline.viewportEl : this.laneEl;
+  }
+
   // The parts the Studio places in its own layout.
   regions() {
     return {summary: this.summaryEl, add: this.addButton, next: this.renderNextButton, all: this.renderButton,
       open: this.fullLink, download: this.fullDownloadLink, feedback: this.feedbackEl, references: this.referencesEl,
-      pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
+      pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, expandedLane: this.expandedTimeline.root, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
       cast: this.castEl, sharedPrompt: this.sharedRoot, clipTakes: this.takes.root, videoPicker: this.videoPickerEl,
       bridgeTakes: this.takes.bridgeRoot, continuity: this.checks.root, bridgeSettings: this.bridges.root,
       overlapSettings:this.trackEditor.overlap.root, audioSettings: this.audioLanes.settings, dialogueSettings: this.dialogue.root, timedTextSettings: this.audioLanes.textSettings,
@@ -1878,9 +1948,12 @@ export class TimelineEditor {
       this.host.refresh?.();
       return;
     }
-    this.renderTrack();
-    this.renderHead();
-    this.renderPanelInfo();
+    this._runExpandedBatch(() => {
+      this.renderTrack();
+      this.renderHead();
+      if (!this.expandedTimeline?.active) this.renderPanelInfo();
+      else this._panelDirty = true;
+    }, { fromStatusPoll: true });
   }
 
   // The status no longer matches the Timeline. It stays drawn, marked stale, until the next one arrives: dropping it
@@ -1909,12 +1982,16 @@ export class TimelineEditor {
     if (!this.writeState()) return;
     this.stale = true;
     this.followNote = '';
-    this.renderTrack();
-    this.renderHead();
-    if (renderPanel) this.renderPanel();
-    else { this.syncStoryBeat(); this.renderReferenceOverview(); this.renderPanelInfo(); }
+    this._runExpandedBatch(() => {
+      this.renderTrack();
+      this.renderHead();
+      if (renderPanel) this.renderPanel();
+      else if (this.expandedTimeline?.active) { this._panelDirty = true; }
+      else { this.syncStoryBeat(); this.renderReferenceOverview(); this.renderPanelInfo(); }
+    }, renderPanel ? undefined : { fromTypingCommit: true });
     this.host.changed();
-    this.cast.changed();
+    if (this.expandedTimeline?.active) this._castChangedDirty = true;
+    else this.cast.changed();
   }
 
   promptCarryMs() {
@@ -2076,6 +2153,7 @@ export class TimelineEditor {
   // place in the undo history, waits for a pause.
   typed() {
     if (!this.writeState(true)) return;
+    if (this.expandedTimeline?.active) this.expandedTimeline.syncLiveFromEditor();
     clearTimeout(this.typingTimer);
     this.typingTimer = setTimeout(() => this.commit(false), TYPING_PAUSE);
   }
@@ -2253,10 +2331,13 @@ export class TimelineEditor {
     this.selectionAnchor = index;
     const box = this.state.boxes[index];
     this.selectedIds = box ? new Set([box.id]) : new Set();
-    this.renderTrack();
-    this.renderPanel();
-    this.renderHead();
-    this.cast.render();
+    this._runExpandedBatch(() => {
+      this.renderTrack();
+      this.renderPanel();
+      if (!this.expandedTimeline?.active) this.renderHead();
+      if (this.expandedTimeline?.active) this._castDirty = true;
+      else this.cast.render();
+    }, { selectionOnly: true });
     this.inspectClip();
   }
 
@@ -2305,10 +2386,13 @@ export class TimelineEditor {
         this.picked = null;
       }
     }
-    this.renderTrack();
-    this.renderPanel();
-    this.renderHead();
-    this.cast.render();
+    this._runExpandedBatch(() => {
+      this.renderTrack();
+      this.renderPanel();
+      if (!this.expandedTimeline?.active) this.renderHead();
+      if (this.expandedTimeline?.active) this._castDirty = true;
+      else this.cast.render();
+    }, { selectionOnly: true });
     this.inspectClip();
   }
 
@@ -2328,10 +2412,13 @@ export class TimelineEditor {
       this.selected = nextPrimary;
       this.selectionAnchor = nextPrimary;
     }
-    this.renderTrack();
-    this.renderPanel();
-    this.renderHead();
-    this.cast.render();
+    this._runExpandedBatch(() => {
+      this.renderTrack();
+      this.renderPanel();
+      if (!this.expandedTimeline?.active) this.renderHead();
+      if (this.expandedTimeline?.active) this._castDirty = true;
+      else this.cast.render();
+    }, { selectionOnly: true });
     this.inspectClip();
   }
 
@@ -3443,6 +3530,7 @@ export class TimelineEditor {
       ? document.activeElement
       : this.renderButton;
     this.batchBusy = true;
+    this.expandedTimeline?.syncQueuingState?.();
     this.renderHead();
     let result = null;
     let fallbackRemaining = 0;
@@ -3483,6 +3571,7 @@ export class TimelineEditor {
       return;
     } finally {
       this.batchBusy = false;
+      this.expandedTimeline?.syncQueuingState?.();
       this.renderHead();
     }
     if (fallbackRemaining > 0) {
@@ -3512,6 +3601,7 @@ export class TimelineEditor {
     const needsSeedCheck = steps.some((step) => step.kind !== 'bridge');
     if (needsSeedCheck && this.seedInput?.validity?.valid === false) return false;
     this.queuing = true;
+    this.expandedTimeline?.syncQueuingState?.();
     this.renderHead();
     this.renderPanelInfo();
     try {
@@ -3522,6 +3612,7 @@ export class TimelineEditor {
       return false;
     } finally {
       this.queuing = false;
+      this.expandedTimeline?.syncQueuingState?.();
       this.renderHead();
       this.renderPanelInfo();
     }
@@ -3691,6 +3782,7 @@ export class TimelineEditor {
     if (this.promptDraftsReady?.() === false) return false;
     if (this.readOnly?.length || this.queuing || (bridge == null && this.seedInput?.validity?.valid === false)) return false;
     this.queuing = true;
+    this.expandedTimeline?.syncQueuingState?.();
     this.renderHead();
     this.renderPanelInfo();
     try {
@@ -3737,6 +3829,7 @@ export class TimelineEditor {
       return false;
     } finally {
       this.queuing = false;
+      this.expandedTimeline?.syncQueuingState?.();
       this.renderHead();
       this.renderPanelInfo();
     }
@@ -4164,6 +4257,7 @@ export class TimelineEditor {
       if (line.hidden !== hidden) line.hidden = hidden;
       if (!hidden && line.style.left !== left) line.style.left = left;
     }
+    if (this.expandedTimeline?.active) this.expandedTimeline.placePlayhead(frame);
   }
 
   syncPlayheadOverlayBounds() {
@@ -4245,10 +4339,13 @@ export class TimelineEditor {
   // Rendering
 
   render() {
-    this.renderRefmods();
-    this.renderTrack();
-    this.renderPanel();
-    this.renderHead();
+    this._runExpandedBatch(() => {
+      if (this.expandedTimeline?.active) this._refmodsDirty = true;
+      else this.renderRefmods();
+      this.renderTrack();
+      this.renderPanel();
+      this.renderHead();
+    });
   }
 
   thumbnail(container, url, label) {
@@ -4456,7 +4553,7 @@ export class TimelineEditor {
     const rawUnavailable = this.status?.unavailable || '';
     const unavailable = rawUnavailable
       ? (/^Status unavailable:\s*/.test(rawUnavailable)
-        ? `Status is unavailable right now (${rawUnavailable.replace(/^Status unavailable: /, '')}); the clips shown are the last known ones and are still saved.`
+        ? `Status is unavailable right now (${rawUnavailable.replace(/^Status unavailable:\s*/, '')}); the clips shown are the last known ones and are still saved.`
         : rawUnavailable)
       : '';
     const error = this.importError || (this.status && !this.status.ok ? this.status.error
@@ -4467,7 +4564,12 @@ export class TimelineEditor {
       ? 'Swipe to pan · drag edges to trim · tap a clip to edit · use + Clip to add'
       : 'Drag a clip’s right edge to resize it · drag after the last clip to draw one · drop videos here to import');
     if (this.hintEl.textContent !== text) this.hintEl.textContent = text;
-    this.hintEl.classList.toggle('problem', !this.importNote && !!error);
+    const hasProblem = !this.importNote && !!error;
+    this.hintEl.classList.toggle('problem', hasProblem);
+    if (this.expandedTimeline?.active) {
+      const shouldHide = !hasProblem;
+      if (this.hintEl.hidden !== shouldHide) this.hintEl.hidden = shouldHide;
+    }
   }
 
   referenceOptions(refs = null) {
@@ -4615,6 +4717,12 @@ export class TimelineEditor {
 
   renderTrack() {
     this.syncSelectedIds();
+    if (this.expandedTimeline?.active) {
+      this._compactTrackDirty = true;
+      if (!this._batchExpandedRender) this.expandedTimeline.render();
+      return;
+    }
+    this._compactTrackDirty = false;
     const context = this.host.context();
     const renderIndex = model.buildAudioIndex(this.state);
     const trackIndex = renderIndex.trackIndex;
@@ -4874,6 +4982,7 @@ export class TimelineEditor {
     this.placePlayhead(span);
     this.dialogue.render();
     this.chain.render();
+    if (this.expandedTimeline?.active) this.expandedTimeline.render();
   }
 
   // A clip with several videos and/or non-destructive patches: count badge + colored stripes on both trackEl & TrackEditor.clip.
@@ -5579,6 +5688,12 @@ export class TimelineEditor {
     if (zoom === this.zoom) return;
     this.zoom = zoom;
     this.laneEl.style.setProperty('--h3ct-zoom', String(zoom));
+    if (this.expandedTimeline?.active) {
+      this._compactTrackDirty = true;
+      this.expandedTimeline.setZoom(zoom);
+      return;
+    }
+    this.expandedTimeline?.setZoom?.(zoom, {render: false});
     this.renderTrack();
   }
 
@@ -5656,6 +5771,27 @@ export class TimelineEditor {
 
   renderPanel() {
     const box = this.box();
+    if (this.expandedTimeline?.active) {
+      this._panelDirty = true;
+      if (this.promptEl && box) {
+        const video = this.video();
+        const nextPrompt = video?.prompt ?? '';
+        if (document.activeElement !== this.promptEl && this.promptEl.value !== nextPrompt) this.promptEl.value = nextPrompt;
+      }
+      if (this.beatInput && box && !this.pickedLayer() && document.activeElement !== this.beatInput) {
+        const beatVal = box.beat ?? '';
+        if (this.beatInput.value !== beatVal) this.beatInput.value = beatVal;
+      }
+      if (this.seedInput && box && document.activeElement !== this.seedInput) {
+        const video = this.video();
+        const seedVal = video?.seed == null ? '' : String(video.seed);
+        if (this.seedInput.value !== seedVal) this.seedInput.value = seedVal;
+        this.seedInput.setCustomValidity?.('');
+      }
+      if (!this._batchExpandedRender) this.expandedTimeline.render();
+      return;
+    }
+    this._panelDirty = false;
     this.card.hide();
     this.panelEl.hidden = !box;
     this.frameImages.renderRecovery();
@@ -5663,7 +5799,10 @@ export class TimelineEditor {
     if (this.sharedEl.value !== this.state.prompt) this.sharedEl.value = this.state.prompt;
     this.sharedMarks.render();
     this.renderVideoPicker();
-    if (!box) return;
+    if (!box) {
+      if (this.expandedTimeline?.active) this.expandedTimeline.render();
+      return;
+    }
     const video = this.video(), layer = this.pickedLayer();
     this.renderCastChips();
     const renderIndex = model.buildAudioIndex(this.state);
@@ -5768,6 +5907,7 @@ export class TimelineEditor {
     this.renderChips(connected);
     this.renderVideoSettings();
     this.renderPanelInfo(cache);
+    if (this.expandedTimeline?.active) this.expandedTimeline.render();
   }
 
   syncStoryBeat() {
