@@ -1433,10 +1433,10 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                     else raw_bridge.get('right', existing.get('right') if same_mode else None)
                 )
                 if left is None and right is None:
-                    left, right = 18, 19
+                    left, right = 14, 15
                 elif left is None or right is None:
                     raise StudioError(
-                        'edit bridge requires both left_frames and right_frames (or omit both to default to 18 and 19).',
+                        'edit bridge requires both left_frames and right_frames (or omit both to default to 14 and 15).',
                         code='invalid_arguments',
                     )
                 if type(left) is not int or type(right) is not int:

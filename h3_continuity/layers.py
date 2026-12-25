@@ -321,12 +321,15 @@ def reason(folder, timeline, index, layer, entry, known, context):
     try:
         if context is not None:
             rules.box_length(view(timeline, index, layer), index, context)
-        key = layer_key(timeline, index, layer, eff_context)
+        accepted_keys = tuple(
+            rules._digest({"layer": k})
+            for k in rules.layout_keys(view(timeline, index, layer), index, eff_context)
+        )
         wanted = settings(timeline, index, layer, known, context)
     except ValueError as error:
         text = str(error).removeprefix("H3 Timeline: ")
         return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
-    if (entry.get("timeline") or {}).get("layout") != key:
+    if (entry.get("timeline") or {}).get("layout") not in accepted_keys:
         return "Its prompt or settings changed since it was rendered."
     if not rules.settings_match((entry.get("timeline") or {}).get("settings") or {}, wanted):
         return "The node's width, height or reference size changed since it was rendered."

@@ -2,17 +2,17 @@
 // subscribes to it and draws what it reports. Nothing here, or in anything this imports, touches the page.
 // host: read() -> JSON text, write(text, typing), context() -> carried frames, connected() -> {images, audios},
 // queue(count, box?, bridge?), changed() after every edit.
-import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
-import * as videoLayers from './h3c_layers.mjs?v=35b0fd790585';
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=35b0fd790585';
+import * as model from './h3c_timeline_model.mjs?v=125a5ad4cf64';
+import * as videoLayers from './h3c_layers.mjs?v=125a5ad4cf64';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=125a5ad4cf64';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 import {MAX_TAKES, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
-import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=d4f4f4c39cd7';
+import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=977241fd9971';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {joinRegion} from './h3c_partial_video.mjs?v=dc0f68c1bdf9';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=5d9635833e2c';
+import {joinRegion} from './h3c_partial_video.mjs?v=54451c125ae3';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=a58e89c40905';
 
 // A clip Render skips: it has a saved take, current or outdated.
 export function hasTake(status) {

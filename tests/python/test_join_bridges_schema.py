@@ -123,7 +123,7 @@ class JoinBridgesSchemaTest(unittest.TestCase):
         )
         self.assertIn("join-bridges-1", rules.REQUIRES)
         self.assertEqual(rules.FLF2VA_BRIDGE_PRESETS, (20, 37, 54, 71, 88))
-        self.assertEqual(rules.EDIT_BRIDGE_PRESETS, (20, 37, 54, 71, 88, 105))
+        self.assertEqual(rules.EDIT_BRIDGE_PRESETS, (12, 29, 46, 63, 80, 97, 114))
         self.assertEqual([b["before"] for b in tl.bridges], ["b", "c"])
         self.assertEqual([b["before"] for b in tl.replacements], ["d"])
         # movement_id/variant_id hydrated movement & direction from camera_catalog
@@ -183,13 +183,24 @@ class JoinBridgesSchemaTest(unittest.TestCase):
                     bridge = tl.bridges[0]
                     self.assertEqual(bridges.problem(tl, bridge), "")
                     compiled = bridges.compile_bridge_prompt(tl, bridge)
-                    expected_header = (
-                        "How the reference pictures align with the target video — "
-                        "Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
-                        "Picture 2 (from Shot 1) aligns with the 1.62-second mark of the target video."
-                    )
-                    self.assertTrue(compiled.startswith(expected_header), compiled)
-                    self.assertNotIn("<Video 1>", compiled)
+                    if mode == "flf2va":
+                        expected_header = (
+                            "How the reference pictures align with the target video — "
+                            "Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
+                            "Picture 2 (from Shot 1) aligns with the 1.62-second mark of the target video."
+                        )
+                        self.assertTrue(compiled.startswith(expected_header), compiled)
+                        self.assertNotIn("<Video 1>", compiled)
+                    else:
+                        self.assertTrue(
+                            compiled.startswith(
+                                "subject_definitions:\n<Video 1> shows the outgoing shot leading directly into"
+                            ),
+                            compiled,
+                        )
+                        self.assertIn("<Video 2> shows the incoming shot immediately following", compiled)
+                        self.assertIn("with zero hard cuts or abrupt scene switches", compiled)
+                        self.assertNotIn("Picture 2", compiled)
                     self.assertNotIn("@image", compiled)
                     self.assertNotIn("@video", compiled)
                     self.assertEqual(h3_prompt_validate.lint_screen_fx(compiled), [])
@@ -489,11 +500,11 @@ class JoinBridgesSchemaTest(unittest.TestCase):
         caps = api.capabilities()["limits"]
         self.assertEqual(caps["bridge_modes"], ["insert", "flf2va", "edit"])
         self.assertEqual(caps["flf2va_bridge_presets"], [20, 37, 54, 71, 88])
-        self.assertEqual(caps["edit_bridge_presets"], [20, 37, 54, 71, 88, 105])
+        self.assertEqual(caps["edit_bridge_presets"], [12, 29, 46, 63, 80, 97, 114])
         prep_limits = timeline_prepare.instructions()["limits"]
         self.assertEqual(prep_limits["bridge_modes"], ["insert", "flf2va", "edit"])
         self.assertEqual(prep_limits["flf2va_bridge_presets"], [20, 37, 54, 71, 88])
-        self.assertEqual(prep_limits["edit_bridge_presets"], [20, 37, 54, 71, 88, 105])
+        self.assertEqual(prep_limits["edit_bridge_presets"], [12, 29, 46, 63, 80, 97, 114])
 
     def test_review_fixes_shared_prompt_pin_settings_forced_bypass_and_delta_frames(self):
         # Fix #6: non-empty shared timeline.prompt satisfies flf2va/edit prompt requirement even when
@@ -511,7 +522,11 @@ class JoinBridgesSchemaTest(unittest.TestCase):
             )
             self.assertEqual(bridges.problem(tl_shared, tl_shared.bridges[0]), "")
             compiled = bridges.compile_bridge_prompt(tl_shared, tl_shared.bridges[0])
-            self.assertIn("aligns with the 0.00-second mark", compiled)
+            if mode == "flf2va":
+                self.assertIn("aligns with the 0.00-second mark", compiled)
+            else:
+                self.assertIn("<Video 1> shows the outgoing shot leading directly into", compiled)
+                self.assertIn("<Video 2> shows the incoming shot immediately following", compiled)
             self.assertIn("Soft golden-hour dusk over wet cobblestones", compiled)
             self.assertNotIn("@image1", compiled)
 
@@ -841,6 +856,54 @@ class JoinBridgesSchemaTest(unittest.TestCase):
                         bridges=[{"before": "b", "mode": "flf2va", "frames": 37, "camera": cam_obj}],
                     )
                 self.assertIn(expected_substr, str(ctx.exception))
+
+    def test_edit_latent_carry_grid_and_layout_digest(self):
+        """17k+12 edit bridges with >=5f surviving per side enable 5f latent carry; off-grid or <5f fall back."""
+        for n in rules.EDIT_BRIDGE_PRESETS:
+            left = n // 2
+            right = n - left
+            self.assertTrue(bridges.can_use_edit_latent_carry(n, 5, 5))
+            self.assertFalse(bridges.can_use_edit_latent_carry(n, 4, 5))
+            self.assertFalse(bridges.can_use_edit_latent_carry(n, 5, 4))
+            tl = parse(
+                [box("a", left + 5, exact=True), box("b", right + 5, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[{"before": "b", "mode": "edit", "left": left, "right": right, "seed": 7, "prompt": "Whip pan."}],
+            )
+            br = tl.bridges[0]
+            self.assertTrue(bridges.edit_carry_enabled(tl, br))
+            self.assertEqual(bridges.edit_generated_frames(tl, br), (5, 5, n + 10))
+            pl = bridges.plan(tl, br, 22, True, 832, 480, {"frames": left + 5}, {"frames": right + 5})
+            self.assertEqual((pl.fresh, pl.frames, pl.carried, pl.generated), (False, n, 5, n + 10))
+            self.assertEqual(pl.slots.mode, "ref2va")
+            self.assertEqual(pl.slots.video_inputs, ["video1", "video2"])
+
+        # Off-grid (18+19=37) and tight (<5f surviving) fall back cleanly to 0 carry + flf2va_generated_frames
+        tl_off = parse(
+            [box("a", 56, exact=True), box("b", 56, cut=True, exact=True)],
+            requires=["join-bridges-1"],
+            bridges=[{"before": "b", "mode": "edit", "left": 18, "right": 19, "seed": 7, "prompt": "Whip pan."}],
+        )
+        self.assertFalse(bridges.edit_carry_enabled(tl_off, tl_off.bridges[0]))
+        self.assertEqual(bridges.edit_generated_frames(tl_off, tl_off.bridges[0]), (0, 0, 39))
+
+        tl_tight = parse(
+            [box("a", 18, exact=True), box("b", 56, cut=True, exact=True)],
+            requires=["join-bridges-1"],
+            bridges=[{"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 7, "prompt": "Whip pan."}],
+        )
+        tl_roomy = parse(
+            [box("a", 19, exact=True), box("b", 56, cut=True, exact=True)],
+            requires=["join-bridges-1"],
+            bridges=[{"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 7, "prompt": "Whip pan."}],
+        )
+        self.assertFalse(bridges.edit_carry_enabled(tl_tight, tl_tight.bridges[0]))
+        self.assertTrue(bridges.edit_carry_enabled(tl_roomy, tl_roomy.bridges[0]))
+        # Carry mode change alters layout() digest so an old AddGuide take is automatically invalidated
+        self.assertNotEqual(
+            bridges.layout(tl_tight, tl_tight.bridges[0]),
+            bridges.layout(tl_roomy, tl_roomy.bridges[0]),
+        )
 
 
 if __name__ == "__main__":

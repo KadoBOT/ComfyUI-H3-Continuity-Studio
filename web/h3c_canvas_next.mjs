@@ -1,9 +1,9 @@
 // What Canvas's one Next button says, what Export video says, and what the film bar plays. Nothing here touches
 // the page.
-import * as model from './h3c_timeline_model.mjs?v=35b0fd790585';
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import { clipState } from './h3c_canvas_board.mjs?v=e3d6f1fe29f6';
-import { exportedVideo, videoExport } from './h3c_partial_video.mjs?v=dc0f68c1bdf9';
+import * as model from './h3c_timeline_model.mjs?v=125a5ad4cf64';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import { clipState } from './h3c_canvas_board.mjs?v=ab981ebbe21f';
+import { exportedVideo, videoExport } from './h3c_partial_video.mjs?v=54451c125ae3';
 
 // The next useful step, first match wins: write the first clip, describe a clip with no prompt, generate a clip
 // with no take, update a clip that is out of date, else add what happens next. busy: {number} while a clip

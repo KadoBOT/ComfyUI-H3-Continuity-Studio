@@ -20,7 +20,7 @@ class TracksTest(unittest.TestCase):
    with self.assertRaises(ValueError):rules.parse(json.dumps(data))
  def test_same_track_collision_and_missing_feature_rejected(self):
   data=copy.deepcopy(FIXTURE);data['boxes'][2]['start']=20
-  with self.assertRaisesRegex(ValueError,'overlap'):rules.parse(json.dumps(data))
+  with self.assertRaisesRegex(ValueError,r'clips overlap on Video 1.*Clip 1 and Clip 3.*28 frames'):rules.parse(json.dumps(data))
   data=copy.deepcopy(FIXTURE);data['requires']=[]
   with self.assertRaisesRegex(ValueError,'timeline-tracks-1'):rules.parse(json.dumps(data))
 

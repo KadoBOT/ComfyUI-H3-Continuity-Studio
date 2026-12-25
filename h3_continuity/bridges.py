@@ -3,8 +3,12 @@
 Supports three unified modes stored in `manifest["bridges"]` keyed by `before` box id:
 - `insert`: T2VA latent-carry + freeze insertion bridge (`12`, `29`, or `46` frames).
 - `flf2va`: FLF2VA endpoint-driven insertion bridge (`10..120`, presets `20/37/54/71/88`) trimmed 1f per end.
-- `edit`: Zero-time in-place FLF2VA replace bridge (`left + right` in `10..120`, presets `20/37/54/71/88/105`)
-  anchoring on `A[V_A - left - 1]` -> `B[right]` with optional `keep_original` audio pinning and zero duration delta."""
+- `edit`: Zero-time in-place Ref2VA replace bridge (`left + right` in `10..120`, presets `12/29/46/63/80/97/114`
+  on `17k + 12`). On `17k + 12` spans with `>= 5` surviving frames per side, freezes `5f` (`2` tokens) of
+  surviving Clip A/B latents at each end (`noise_mask = 0.0`, zero `AddGuide`) plus `<Video 1>`/`<Video 2>`
+  `5f` references so H3 generates a sharp uninterrupted camera move without `minimax_keyframes` blur collapse
+  (`5 + N + 5 = 17k + 5`). Off-grid spans or `< 5f` surviving edges fall back cleanly to `2x5f` Ref2VA + outer
+  `AddGuide` anchors trimmed 1f/end."""
 
 import hashlib
 import math
@@ -16,6 +20,8 @@ from . import prompt_spec, store, timing
 from . import timeline as rules
 
 EDGE_WINDOW = int(timing.CONTEXT_OPTIONS[-1])
+EDIT_REF_FRAMES = 5    # minimal 2-token (17k+5) cut-free surviving clip per side for Ref2VA edit bridges
+EDIT_CARRY_FRAMES = 5  # 2-token zero-VAE prefix/suffix latent carry per side for 17k+12 edit bridges
 
 SEAM_MODE_CUES = {
     "auto": "",
@@ -33,7 +39,21 @@ SEAM_MODE_CUES = {
     ),
 }
 
+EDIT_SEAM_MODE_CUES = {
+    "auto": "",
+    "motion_blur": SEAM_MODE_CUES["motion_blur"],
+    "rack_focus": (
+        "Briefly rack focus into a soft optical defocus through the midpoint of the move, then sharpen cleanly onto "
+        "the incoming shot."
+    ),
+    "foreground_pass": (
+        "Pass briefly behind a natural foreground silhouette or architectural edge at the midpoint to motivate a "
+        "clean visual wipe into the incoming shot."
+    ),
+}
+
 _FL2VA_HEADER_MARKER = "aligns with the 0.00-second mark"
+_EDIT_VIDEO_HEADER_MARKER = "shows the outgoing shot leading directly into"
 _VIDEO_TAG_RE = re.compile(r"<Video \d+>\s*", re.IGNORECASE)
 
 
@@ -60,6 +80,39 @@ def flf2va_generated_frames(target_frames: int) -> int:
     return max(rules.MIN_FRESH_FRAMES, rules.GRID * math.ceil(max(0, needed - 5) / rules.GRID) + 5)
 
 
+def can_use_edit_latent_carry(target_frames: int, before_surviving: int, after_surviving: int) -> bool:
+    """True when an `edit` bridge sits natively on `5 + (17k + 12) + 5 = 17(k+1) + 5` with >=5f surviving per side."""
+    n = int(target_frames)
+    return (
+        n >= 12
+        and (n - 12) % rules.GRID == 0
+        and int(before_surviving) >= EDIT_CARRY_FRAMES
+        and int(after_surviving) >= EDIT_CARRY_FRAMES
+    )
+
+
+def edit_carry_enabled(timeline, bridge) -> bool:
+    """Whether `bridge` uses zero-VAE 5f prefix/suffix latent carry (no AddGuide) on `timeline`."""
+    if bridge_mode(bridge) != "edit":
+        return False
+    index = position(timeline, bridge)
+    prev_idx = rules.previous_index(timeline, index)
+    if prev_idx is None:
+        return False
+    left, right = int(bridge["left"]), int(bridge["right"])
+    before_surv = rules.visible_frames(timeline, prev_idx) - left
+    after_surv = rules.visible_frames(timeline, index) - right
+    return can_use_edit_latent_carry(left + right, before_surv, after_surv)
+
+
+def edit_generated_frames(timeline, bridge) -> tuple[int, int, int]:
+    """`(carried, frozen, generated)` for an `edit` bridge (`5, 5, N+10` with latent carry; `0, 0, flf2va_gen` fallback)."""
+    target = bridge_frames(bridge)
+    if edit_carry_enabled(timeline, bridge):
+        return EDIT_CARRY_FRAMES, EDIT_CARRY_FRAMES, target + 2 * EDIT_CARRY_FRAMES
+    return 0, 0, flf2va_generated_frames(target)
+
+
 def bridge_mode(bridge) -> str:
     return bridge.get("mode", "insert")
 
@@ -76,7 +129,7 @@ def edge_window(bridge, side: str) -> int:
         return 1
     if mode == "edit":
         span = int(bridge["left"]) if side == "before" else int(bridge["right"])
-        return max(EDGE_WINDOW, span + 1)
+        return max(EDGE_WINDOW, span + EDIT_REF_FRAMES)
     return EDGE_WINDOW
 
 
@@ -182,12 +235,13 @@ def compile_bridge_prompt(timeline, bridge) -> str:
         cam = _camera_clause(camera)
         return _join_many(shared, cam, user_text)
 
-    # FLF2VA & zero-time edit (Option 1 shared FLF2VA engine)
+    # FLF2VA insert & Ref2VA zero-time video edit
     shared = _strip_mentions(timeline.prompt, strip_video_tags=True)
     user_text = _strip_mentions(bridge.get("prompt") or "", strip_video_tags=True)
     cam = _camera_clause(camera)
     seam_mode = bridge.get("seam_mode", "auto")
-    seam_cue = SEAM_MODE_CUES.get(seam_mode, "")
+    seam_cues = EDIT_SEAM_MODE_CUES if mode == "edit" else SEAM_MODE_CUES
+    seam_cue = seam_cues.get(seam_mode, "")
     if seam_cue and user_text and seam_cue.lower() in user_text.lower():
         seam_cue = ""
 
@@ -195,16 +249,29 @@ def compile_bridge_prompt(timeline, bridge) -> str:
     if not shared and not user_text and not cam and not seam_cue:
         return ""
 
-    n_frames = bridge_frames(bridge)
-    duration = (n_frames + 2) / timing.FPS
-    header = (
-        f"How the reference pictures align with the target video — "
-        f"Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
-        f"Picture 2 (from Shot 1) aligns with the {duration:.2f}-second mark of the target video."
-    )
     parts = []
-    if _FL2VA_HEADER_MARKER not in user_text.lower():
-        parts.append(header)
+    if mode == "edit":
+        header = (
+            "subject_definitions:\n"
+            "<Video 1> shows the outgoing shot leading directly into the start of the camera transition.\n"
+            "<Video 2> shows the incoming shot immediately following the end of the camera transition.\n\n"
+            "Generate one continuous, unbroken single-take camera shot that begins directly from the exact "
+            "framing, lighting, character appearance, and visual style of <Video 1> and moves smoothly in one "
+            "uninterrupted physical camera motion directly into the exact framing, lighting, and visual style "
+            "of <Video 2>, with zero hard cuts or abrupt scene switches."
+        )
+        if _EDIT_VIDEO_HEADER_MARKER not in user_text.lower():
+            parts.append(header)
+    else:
+        n_frames = bridge_frames(bridge)
+        duration = (n_frames + 2) / timing.FPS
+        header = (
+            f"How the reference pictures align with the target video — "
+            f"Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
+            f"Picture 2 (from Shot 1) aligns with the {duration:.2f}-second mark of the target video."
+        )
+        if _FL2VA_HEADER_MARKER not in user_text.lower():
+            parts.append(header)
     for part in (shared, user_text, cam, seam_cue):
         if part:
             parts.append(part)
@@ -313,11 +380,12 @@ def pinned_audio_digest(timeline, bridge, manifest=None, *, pin_target_audio: bo
     index = position(timeline, bridge)
     cut_frame = round(rules.box_start(timeline, index) * timing.FPS)
     left, right = int(bridge["left"]), int(bridge["right"])
-    gen_frames = flf2va_generated_frames(left + right)
+    carried, _, gen_frames = edit_generated_frames(timeline, bridge)
+    lead = carried if carried > 0 else 1
     win_start = (cut_frame - left) / timing.FPS
     win_end = (cut_frame + right) / timing.FPS
-    run_start = (cut_frame - left - 1) / timing.FPS
-    run_end = (cut_frame - left - 1 + gen_frames) / timing.FPS
+    run_start = (cut_frame - left - lead) / timing.FPS
+    run_end = (cut_frame - left - lead + gen_frames) / timing.FPS
     spans = rules.audio_box_spans(timeline)
 
     def _clip_windows(clip_item):
@@ -467,6 +535,8 @@ def layout(timeline, bridge):
         payload["right"] = int(bridge["right"])
         payload["seam_mode"] = bridge.get("seam_mode", "auto")
         payload["audio_mode"] = bridge.get("audio_mode", "keep_original")
+        if edit_carry_enabled(timeline, bridge):
+            payload["carry"] = EDIT_CARRY_FRAMES
     elif mode == "flf2va":
         payload["frames"] = int(bridge["frames"])
         payload["seam_mode"] = bridge.get("seam_mode", "auto")
@@ -1010,12 +1080,31 @@ def states(folder, timeline, manifest, done, known, *, pin_target_audio=False):
 
 
 def plan(timeline, bridge, context, carry_audio, width, height, before, after, *, audio_context_frames=0):
-    """The run that renders the bridge: T2VA for `insert`, or FLF2VA (N + 2 -> trimmed 1f/end) for `flf2va` and `edit`."""
+    """The run that renders the bridge: T2VA for `insert`, FLF2VA (N + 2 -> trimmed 1f/end) for `flf2va`,
+    or Ref2VA two-clip transition (`<Video 1>` + `<Video 2>` + endpoint guides, N + 2 -> trimmed 1f/end) for `edit`."""
     index = position(timeline, bridge)
     prev_idx = rules.previous_index(timeline, index)
     mode = bridge_mode(bridge)
     compiled_prompt = compile_bridge_prompt(timeline, bridge)
-    if mode in ("flf2va", "edit"):
+    if mode == "edit":
+        target_frames = bridge_frames(bridge)
+        carried, _, gen = edit_generated_frames(timeline, bridge)
+        edit_settings = rules.box_settings(True, "ref2va", width, height, 0, carry_audio, None, audio_context_frames=0)
+        edit_settings.pop("ref_image_size", None)
+        if carried > 0:
+            stand_in = rules.Box(bridge["before"], target_frames, bridge.get("prompt") or "", bridge["seed"], True, "", "")
+            return rules.BoxPlan(
+                index, stand_in, False, target_frames, carried, gen,
+                rules.Slots("ref2va", ["video1", "video2"], [], "", "", {}),
+                compiled_prompt, layout(timeline, bridge), edit_settings, [],
+            )
+        stand_in = rules.Box(bridge["before"], target_frames + 2, bridge.get("prompt") or "", bridge["seed"], True, "", "")
+        return rules.BoxPlan(
+            index, stand_in, True, target_frames + 2, 0, gen,
+            rules.Slots("ref2va", ["video1", "video2"], [], "", "", {}),
+            compiled_prompt, layout(timeline, bridge), edit_settings, [],
+        )
+    if mode == "flf2va":
         target_frames = bridge_frames(bridge)
         gen = flf2va_generated_frames(target_frames)
         stand_in = rules.Box(bridge["before"], target_frames + 2, bridge.get("prompt") or "", bridge["seed"], True, "", "")

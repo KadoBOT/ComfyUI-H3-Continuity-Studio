@@ -1,5 +1,5 @@
-import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=35b0fd790585';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=125a5ad4cf64';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
@@ -72,26 +72,27 @@ export function joinRegion(state, status, index, { statusOf = null, bridgeStatus
     if (seam >= (shown.preview?.frames ?? totalFrames(state))) return null;
     return seam / FPS;
   };
+  const bridgeStatus = (id) => {
+    if (bridgeStatusOf) {
+      const found = bridgeStatusOf(id);
+      if (found) return found;
+    }
+    return Array.isArray(status?.bridges)
+      ? status.bridges.find((entry) => entry && entry.box === id) ?? null
+      : null;
+  };
+  const isCurrentBridge = (br, entry) => Boolean(
+    br && br.bypass !== true && (br.mode ?? 'insert') !== 'replace'
+    && entry?.status === 'done' && entry?.edge_stale !== true
+    && (entry?.video?.file || entry?.video?.filename),
+  );
   let at;
   if (hasCurrentMp4) {
     at = shownAt();
   } else if (adjacentRendered) {
     const total = tracks.enabled(state) ? tracks.durationFrames(state) : totalFrames(state);
     if (seam >= total) return null;
-    const bridgeStatus = (id) => {
-      if (bridgeStatusOf) {
-        const found = bridgeStatusOf(id);
-        if (found) return found;
-      }
-      return Array.isArray(status?.bridges)
-        ? status.bridges.find((entry) => entry && entry.box === id) ?? null
-        : null;
-    };
-    const renderedBridges = (state.bridges ?? []).filter((br) => {
-      if (!br || br.bypass === true || (br.mode ?? 'insert') === 'replace') return false;
-      const entry = bridgeStatus(br.before);
-      return Boolean(entry?.video?.file || entry?.video?.filename);
-    });
+    const renderedBridges = (state.bridges ?? []).filter((br) => isCurrentBridge(br, bridgeStatus(br?.before)));
     const effectiveState = renderedBridges.length === (state.bridges?.length ?? 0)
       ? state
       : {...state, bridges: renderedBridges};
@@ -106,7 +107,25 @@ export function joinRegion(state, status, index, { statusOf = null, bridgeStatus
     at = shownAt();
   }
   if (at == null) return null;
-  return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};
+  let startSec = Math.max(0, at - 1.75);
+  let endSec = at + 1.75;
+  const seamBridge = (state.bridges ?? []).find((br) => br?.before === box.id);
+  const seamBridgeStatus = seamBridge ? bridgeStatus(box.id) : null;
+  if (isCurrentBridge(seamBridge, seamBridgeStatus)) {
+    const bMode = seamBridge.mode ?? 'insert';
+    if (bMode === 'edit') {
+      const left = Math.max(0, Number(seamBridge.left ?? seamBridgeStatus?.left) || 0);
+      const right = Math.max(0, Number(seamBridge.right ?? seamBridgeStatus?.right) || 0);
+      startSec = Math.max(0, Math.min(startSec, at - left / FPS - 0.75));
+      endSec = Math.max(endSec, at + right / FPS + 0.75);
+    } else {
+      const frames = Math.max(0, Number(seamBridge.frames ?? seamBridgeStatus?.video?.frames) || 0);
+      if (frames > 0) {
+        startSec = Math.max(0, Math.min(startSec, at - frames / FPS - 0.75));
+      }
+    }
+  }
+  return {start: Number(startSec.toFixed(3)), end: Number(endSec.toFixed(3))};
 }
 
 const summary = (partial) => `${partial.rendered} of ${partial.boxes} clips repainted, the rest from the source`;

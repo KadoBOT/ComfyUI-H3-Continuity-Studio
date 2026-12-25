@@ -96,6 +96,8 @@ test('Render remaining counts videos', () => {
   editor.setStatus({ok: true, message: '', boxes: [{id: 'b2', status: 'done', videos: [{id: 'b2v1', status: 'done'}]}],
     layers_remaining: 0});
   assert.equal(editor.renderButton.textContent, 'All rendered');
+  assert.equal(editor.renderButton.disabled, true);
+  assert.equal(editor.renderNextButton.disabled, true);
   assert.equal(editor.nextBox(), null);
 });
 

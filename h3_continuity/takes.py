@@ -552,11 +552,22 @@ def _generation(entry):
     return {"generation": found} if found else {}
 
 
-def _in_use(entry, found):
+def _in_use(entry, found, *, sequence_name=None, folder=None):
     if entry is None:
         return None
-    item = {"created": entry.get("created"), "seed": (entry.get("timeline") or {}).get("seed"),
-            "carried_from": entry.get("carried_from"), **_marked(entry.get("created"), found), **_generation(entry)}
+    created = entry.get("created")
+    item = {"created": created, "seed": (entry.get("timeline") or {}).get("seed"),
+            "carried_from": entry.get("carried_from"), **_marked(created, found), **_generation(entry)}
+    if sequence_name:
+        subfolder = f"h3_sequences/{sequence_name}"
+        video = entry.get("video")
+        if isinstance(video, dict) and video.get("file"):
+            item["video"] = {"filename": video["file"], "type": "output", "v": created, "subfolder": subfolder}
+        stem = entry.get("stem")
+        if folder and stem:
+            thumb_file = f"{stem}_last.png"
+            if os.path.isfile(os.path.join(folder, thumb_file)):
+                item["thumb"] = {"filename": thumb_file, "type": "output", "v": created, "subfolder": subfolder}
     if entry.get("imported"):
         item["imported"] = True
         item["source_name"] = entry.get("source_name") or ""
@@ -566,11 +577,17 @@ def _in_use(entry, found):
 def _listed(sequence, take, why, found):
     entry = take["entry"]
     created, video = entry.get("created"), entry.get("video")
+    subfolder = f"h3_sequences/{sequence.name}/{take['folder']}"
     item = {"folder": take["folder"], "created": created, "seed": _seed(take), "usable": not why, "why": why,
             "bytes": take["bytes"], "carried_from": entry.get("carried_from"), **_marked(created, found),
             **_generation(entry),
             "video": None if not video else {"filename": video["file"], "type": "output", "v": created,
-                                             "subfolder": f"h3_sequences/{sequence.name}/{take['folder']}"}}
+                                             "subfolder": subfolder}}
+    stem = entry.get("stem")
+    if stem:
+        thumb_file = f"{stem}_last.png"
+        if os.path.isfile(os.path.join(sequence.folder, take["folder"], thumb_file)):
+            item["thumb"] = {"filename": thumb_file, "type": "output", "v": created, "subfolder": subfolder}
     if entry.get("imported"):
         item["imported"] = True
         item["source_name"] = entry.get("source_name") or ""
@@ -591,7 +608,8 @@ def listing_for_sequence(sequence, box_id, *, patch_id=None, cancelled=None):
             _check_cancelled(cancelled)
             box_takes.append(_listed(sequence, take, box_fit(sequence, index, take), noted))
         found["box"] = {
-            "in_use": _in_use(sequence.in_use("box", box_id), noted),
+            "in_use": _in_use(sequence.in_use("box", box_id), noted,
+                              sequence_name=sequence.name, folder=sequence.folder),
             "takes": box_takes,
             "warnings": warnings(sequence, index),
             "before": {"created": before.get("created")} if before else None,
@@ -602,7 +620,8 @@ def listing_for_sequence(sequence, box_id, *, patch_id=None, cancelled=None):
                 _check_cancelled(cancelled)
                 bridge_takes.append(_listed(sequence, take, bridge_fit(sequence, bridge, take), noted))
             found["bridge"] = {
-                "in_use": _in_use(sequence.in_use("bridge", box_id), noted),
+                "in_use": _in_use(sequence.in_use("bridge", box_id), noted,
+                                  sequence_name=sequence.name, folder=sequence.folder),
                 "takes": bridge_takes,
             }
     if patch_id:
@@ -611,7 +630,8 @@ def listing_for_sequence(sequence, box_id, *, patch_id=None, cancelled=None):
             _check_cancelled(cancelled)
             patch_takes.append(_listed(sequence, take, patch_fit(sequence, patch_id, take), noted))
         found["patch"] = {
-            "in_use": _in_use(sequence.in_use("patch", patch_id), noted),
+            "in_use": _in_use(sequence.in_use("patch", patch_id), noted,
+                              sequence_name=sequence.name, folder=sequence.folder),
             "takes": patch_takes,
         }
     elif box_id is None:
