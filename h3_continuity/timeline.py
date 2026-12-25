@@ -2346,16 +2346,20 @@ def layout_key(timeline, index, context=39):
     return result
 
 
-def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_size, *, audio_context_frames=0):
+def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_size, *,
+                 audio_context_frames=0, pin_target_audio=None):
     """The node settings that change what H3 renders for a box; unknown (None) values stay None."""
+    effective_carry = False if pin_target_audio else carry_audio
     result = {"width": width, "height": height, "context_frames": 0 if fresh else context,
-              "carry_audio": False if fresh else carry_audio,
+              "carry_audio": False if fresh else effective_carry,
               "ref_image_size": ref_image_size if mode == "ref2va" else None}
+    if pin_target_audio is not None:
+        result["pin_target_audio"] = bool(pin_target_audio)
     if audio_context_frames is None:
         if not fresh:
             result['audio_context_frames'] = None
-    elif context is not None and carry_audio is not None:
-        audio = effective_audio_context(context, carry_audio and not fresh, audio_context_frames)
+    elif context is not None and effective_carry is not None:
+        audio = effective_audio_context(context, effective_carry and not fresh, audio_context_frames)
         if audio not in (0, context):
             result['audio_context_frames'] = audio
     elif audio_context_frames:
@@ -2366,8 +2370,11 @@ def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_siz
 def settings_match(saved, wanted):
     """Compare known render settings, including an omitted legacy follow-video audio budget."""
     if not all(key in saved and saved[key] == value for key, value in wanted.items()
-               if key != 'audio_context_frames' and value is not None):
+               if key not in ('audio_context_frames', 'pin_target_audio') and value is not None):
         return False
+    if 'pin_target_audio' in wanted and wanted['pin_target_audio'] is not None:
+        if bool(saved.get('pin_target_audio', False)) != bool(wanted['pin_target_audio']):
+            return False
     context, carry = wanted.get('context_frames'), wanted.get('carry_audio')
     requested = wanted.get('audio_context_frames', 0)
     if context is None or carry is None or requested is None:

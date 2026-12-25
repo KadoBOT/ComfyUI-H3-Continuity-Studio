@@ -913,7 +913,8 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     settings = rules.box_settings(rules.is_fresh(parsed, index), slots.mode,
                                   known.get("width"), known.get("height"), context,
                                   known.get("carry_audio"), known.get("ref_image_size"),
-                                  audio_context_frames=known.get('audio_context_frames', 0))
+                                  audio_context_frames=known.get('audio_context_frames', 0),
+                                  pin_target_audio=known.get("pin_target_audio"))
     record = entry.get("timeline") or {}
     if context is None and (record.get("text_chain") or (parsed.timed_text and parsed.timed_text["enabled"])):
         return "context", "Current context_frames is unresolved; timed text continuity cannot be verified."
@@ -2774,7 +2775,8 @@ class H3C_Timeline(io.ComfyNode):
                 checked[index] = False
                 return False
             checked[index] = (store.has_segment_latents(folder, entry)
-                              and rules.segment_matches(entry, box.layout, box.settings, hashes[index].of(box.slots))
+                              and rules.segment_matches(entry, box.layout, {**box.settings, "pin_target_audio": pin_target_audio},
+                                                        hashes[index].of(box.slots))
                               and (entry.get("timeline") or {}).get("memories", []) == memories)
             if checked[index] and rules.is_loop_closing(parsed, index):
                 loop_info = _resolve_loop_source(folder, name, parsed, manifest, context=context)
@@ -4182,10 +4184,12 @@ class H3C_Timeline(io.ComfyNode):
             width,
             height,
             context,
-            carry_audio,
+            False if pin_target_audio else carry_audio,
             ref_image_size,
             audio_context_frames=audio_context_frames,
         )
+        if pin_target_audio:
+            flat_settings["pin_target_audio"] = True
         has_edits_after = any(stacks.has_clip_edits(parsed_after, i) for i in range(len(parsed_after.boxes)))
         restack_after = (
             stacks.restacker(parsed_after, len(parsed_after.boxes))
