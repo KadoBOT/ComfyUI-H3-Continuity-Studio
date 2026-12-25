@@ -5,6 +5,7 @@ import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {freeAudioSlot} from './h3c_voices.mjs?v=a72a8af58d82';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=82efd66ddc80';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -195,6 +196,7 @@ export class AudioLanes {
     this.beatButton.disabled = !!this.findingBeats;
     const found = this.beatMessages.get(clip?.slot);
     setText(this.beatMessage, found?.url === this.sourceUrl(clip) ? found?.text ?? '' : '');
+    (this.beatEdit ??= new BeatEditControls(this)).render(clip);
   }
 
   // Draws the waveforms decoded since the lanes were drawn (those of `url`, or every one), with their beats.
@@ -681,7 +683,7 @@ export class AudioLanes {
       `Played through its bridges, this recording ends ${(reads-sourceDuration).toFixed(2)} s before its last clip does; the rest is silent.`));
     const beats = node('div', 'h3ct-row');
     beats.append(this.beatButton, this.snapField, this.beatMessage);
-    this.settings.append(beats);
+    this.settings.append(beats, this.beatEdit.root);
     const timing = node('div', 'h3ct-row');
     for (const [key, label] of [['start', 'Video start (s)'], ['source_start', 'Source in (s)'], ['duration', 'Length (s)']]) {
       const field = node('label', 'h3ct-field', label);

@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=424523c61687';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
@@ -11,7 +11,7 @@ import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3b659e50
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import * as videoLayers from './h3c_layers.mjs?v=417ffedd42c8';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=2a7f2803561a';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=93481c5dee4f';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=417ffedd42c8';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f02019dbc8ca';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=5f14350da057';

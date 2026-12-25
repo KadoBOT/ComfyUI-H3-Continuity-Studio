@@ -1,3 +1,4 @@
+import {renderOverlapSplitPresets,clearSplitEditPatches} from './h3c_beat_edit.mjs?v=82efd66ddc80';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
@@ -21,7 +22,16 @@ export class OverlapInspector {
  render(){
   if(this.rendering)return;
   this.rendering=true;
-  try{this.draw();}finally{this.rendering=false;}
+  try{
+   this.draw();
+   if(this.target&&!this.root.children.some(c=>c.classList?.contains('h3cbe-split-bar'))){
+    try{
+     overlapDraft(this.editor.state,this.target.from,this.target.to);
+     const status=el('p','h3ct-hint');status.setAttribute('role','status');
+     this.root.append(renderOverlapSplitPresets({editor:this.editor,state:this.editor.state,from:this.target.from,to:this.target.to,readOnly:this.editor.readOnly.length>0,onApplied:()=>this.render(),onError:text=>{status.textContent=text;}}),status);
+    }catch{/* invalid overlap already reported by draw() */}
+   }
+  }finally{this.rendering=false;}
  }
  draw(){
   if(!this.target)return;
@@ -32,7 +42,7 @@ export class OverlapInspector {
   const title=el('h3','h3cx-title',`${label(from)} / ${label(to)}`),note=el('p','h3cx-note',`${(draft.start/24).toFixed(2)}–${(draft.end/24).toFixed(2)} s on the Timeline`);
   const message=el('p','h3ct-hint');message.setAttribute('role','status');
   const apply=value=>{
-   const ok=this.editor.trackEditor.mutate(next=>editOverlap(next,from,to,value));
+   const ok=this.editor.trackEditor.mutate(next=>{if(!value)clearSplitEditPatches(next,[from,to]);editOverlap(next,from,to,value);});
    if(ok)this.render();else message.textContent=this.editor.trackEditor.message.textContent;
   };
   const enabled=el('input');enabled.type='checkbox';enabled.checked=draft.existing;enabled.disabled=this.editor.readOnly.length>0;enabled.setAttribute('aria-label','Use overlap switch');
@@ -50,6 +60,7 @@ export class OverlapInspector {
   const sound=el('select','h3ct-select');sound.setAttribute('aria-label','Overlap sound');sound.disabled=this.editor.readOnly.length>0;
   for(const [value,text] of [['screen','The video on screen'],[from,label(from)],[to,label(to)]]){const option=el('option',null,text);option.value=value;sound.append(option);}sound.value=draft.value.sound;
   sound.addEventListener('change',()=>apply({...draft.value,sound:sound.value}));field('Sound',sound);
+  this.root.append(renderOverlapSplitPresets({editor:this.editor,state,from,to,readOnly:this.editor.readOnly.length>0,onApplied:()=>this.render(),onError:text=>{message.textContent=text;}}));
   this.root.append(el('p','h3cx-note','Fade is centered on the switch. Clips on higher lanes can cover this pair.'),message);
  }
 }
