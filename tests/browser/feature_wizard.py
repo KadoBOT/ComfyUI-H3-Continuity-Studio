@@ -1,0 +1,313 @@
+"""Headless Playwright E2E test for the GitHub Pages Feature Wizard (/ComfyUI-H3-Continuity-Studio/wizard/)."""
+
+from __future__ import annotations
+
+import functools
+import http.server
+import json
+import os
+import posixpath
+import socketserver
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import unquote, urljoin, urlparse
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+SITE_DIR = ROOT / ".tmp" / "site"
+CATALOG_PATH = ROOT / "guide" / "assets" / "wizard" / "catalog.json"
+SUBPATH = "/ComfyUI-H3-Continuity-Studio"
+
+
+class SubpathHandler(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".svg": "image/svg+xml",
+    }
+
+    def translate_path(self, path: str) -> str:
+        parsed = urlparse(path)
+        req_path = unquote(parsed.path)
+        if req_path == SUBPATH:
+            req_path = "/"
+        elif req_path.startswith(SUBPATH + "/"):
+            req_path = req_path[len(SUBPATH):]
+        else:
+            return str(SITE_DIR / "__not_under_subpath__")
+
+        parts = [p for p in posixpath.normpath(req_path).split("/") if p and p not in (".", "..")]
+        target = SITE_DIR.joinpath(*parts) if parts else SITE_DIR
+        return str(target)
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        pass
+
+
+class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def _assert_no_overflow(page, label: str) -> None:
+    dims = page.evaluate("() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth })")
+    assert dims["sw"] <= dims["cw"], f"Horizontal overflow at {label}: scrollWidth={dims['sw']} > clientWidth={dims['cw']}"
+
+
+def _verify_all_wizard_links(base_url: str, urls: set[str]) -> None:
+    wizard_base = f"{base_url}{SUBPATH}/wizard/"
+    checked = 0
+    for href in sorted(urls):
+        resolved = urljoin(wizard_base, href)
+        parsed = urlparse(resolved)
+        if parsed.netloc != urlparse(base_url).netloc:
+            continue
+        clean_url = parsed._replace(fragment="").geturl()
+        req = urllib.request.Request(clean_url, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                assert resp.status == 200, f"Expected 200 for {clean_url}, got {resp.status}"
+                html = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            raise AssertionError(f"Broken guide link {href!r} -> {clean_url} (HTTP {exc.code})") from exc
+        if parsed.fragment:
+            assert (
+                f'id="{parsed.fragment}"' in html or f"id='{parsed.fragment}'" in html
+            ), f"Missing anchor #{parsed.fragment} in {clean_url}"
+        checked += 1
+    assert checked >= 25, f"Expected at least 25 resolved guide links, checked {checked}"
+
+
+def _find_chromium_executable(p) -> str | None:
+    env_exec = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+    if env_exec and Path(env_exec).is_file():
+        return env_exec
+    default_exec = Path(p.chromium.executable_path)
+    if default_exec.is_file():
+        return None
+    chrome = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
+    if chrome.is_file():
+        return str(chrome)
+    ms_pw = Path.home() / "AppData" / "Local" / "ms-playwright"
+    if ms_pw.is_dir():
+        for pattern in ("chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe", "chromium-*/chrome-win64/chrome.exe"):
+            matches = sorted(ms_pw.glob(pattern), reverse=True)
+            if matches:
+                return str(matches[0])
+    return None
+
+
+def run_tests() -> None:
+    assert (SITE_DIR / "wizard" / "index.html").is_file(), (
+        "Built .tmp/site/wizard/index.html missing; run `mkdocs build --strict --site-dir .tmp/site` first."
+    )
+    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+
+    handler = functools.partial(SubpathHandler, directory=str(SITE_DIR))
+    server = ReusableTCPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    wizard_url = f"{base_url}{SUBPATH}/wizard/"
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    http_errors: list[str] = []
+    collected_links: set[str] = set()
+
+    try:
+        with sync_playwright() as p:
+            executable = _find_chromium_executable(p)
+            browser = p.chromium.launch(
+                **({"executable_path": executable} if executable else {}),
+                headless=True,
+                args=["--disable-gpu"],
+            )
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+
+            def on_console(msg):
+                if msg.type == "error":
+                    console_errors.append(msg.text)
+
+            def on_pageerror(err):
+                page_errors.append(str(err))
+
+            def on_response(resp):
+                parsed = urlparse(resp.url)
+                if parsed.netloc == f"127.0.0.1:{port}" and resp.status >= 400:
+                    http_errors.append(f"{resp.status} {resp.url}")
+
+            page.on("console", on_console)
+            page.on("pageerror", on_pageerror)
+            page.on("response", on_response)
+
+            # 1. Verify home CTA links to Feature Wizard
+            page.goto(f"{base_url}{SUBPATH}/", wait_until="networkidle")
+            cta = page.locator("a.md-button", has_text="Feature Wizard")
+            assert cta.count() >= 1, "Home page missing Feature Wizard CTA button"
+            cta.first.click()
+            page.wait_for_url(f"**{SUBPATH}/wizard/**")
+            page.locator("#h3w-tab-guided").wait_for(state="visible")
+            _assert_no_overflow(page, "home -> wizard desktop")
+
+            # 2. Tab 1 — Guided Path: complete every Goal path end-to-end
+            for goal in catalog["guided"]["goals"]:
+                page.locator('#h3-wizard-root button.h3w-step-btn:has-text("Project goal")').click()
+                page.locator(f'button.h3w-choice[data-goal-id="{goal["id"]}"]').click()
+                page.locator('button[data-wizard-next="true"]').click()
+                page.locator(f'button.h3w-choice[data-iface-id="{goal["recommended_view"]}"]').click()
+                page.locator('button[data-wizard-next="true"]').click()
+                # Toggle first addon on then verify recipe panel updates
+                first_addon = catalog["guided"]["addons"][0]["id"]
+                page.locator(f'button.h3w-choice[data-addon-id="{first_addon}"]').click()
+                recipe = page.locator('[data-recipe-panel="true"]')
+                assert goal["title"] in recipe.inner_text()
+                assert "examples/h3c_reference_all_nodes_studio.json" in recipe.inner_text()
+                for href in recipe.locator("a[href]").evaluate_all("els => els.map(e => e.getAttribute('href'))"):
+                    if href:
+                        assert "getting-started/canvas" not in href, f"Unexpected Canvas guide link: {href}"
+                        collected_links.add(href)
+                # Reset addon before next goal
+                page.locator(f'button.h3w-choice[data-addon-id="{first_addon}"]').click()
+
+            assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in guided tab"
+
+            # Verify cross-tab jump from Guided Recipe node pill -> Tab 2
+            page.locator('[data-recipe-panel="true"] button.h3w-pill-btn--accent', has_text="H3C_Timeline").first.click()
+            assert page.locator("#h3w-tab-nodes").get_attribute("aria-selected") == "true"
+            assert "H3C_Timeline" in page.locator('[data-node-detail="true"]').inner_text()
+
+            # 3. Tab 2 — All 25 Custom Nodes Explorer
+            node_rows = page.locator('[data-node-list="true"] button.h3w-item-row')
+            assert node_rows.count() == 25, f"Expected 25 node rows, got {node_rows.count()}"
+            for idx in range(25):
+                row = node_rows.nth(idx)
+                node_id = row.get_attribute("data-node-id")
+                row.click()
+                detail = page.locator('[data-node-detail="true"]')
+                assert node_id in detail.inner_text()
+                guide_href = detail.locator("a[href]").first.get_attribute("href")
+                if guide_href:
+                    collected_links.add(guide_href)
+
+            # Stage filter + search
+            page.locator('button.h3w-chip[data-stage="continuity"]').click()
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 6
+            page.locator('button.h3w-chip[data-stage="all"]').click()
+            search_nodes = page.locator('input[aria-label="Search custom nodes"]')
+            search_nodes.fill("ContinuityProtection")
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 1
+            search_nodes.fill("")
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 25
+            assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in nodes tab"
+            _assert_no_overflow(page, "nodes tab desktop")
+
+            # 4. Tab 3 — Views, Joins & Memory Matrix
+            page.locator("#h3w-tab-matrix").click()
+            assert page.locator("#h3w-tab-matrix").get_attribute("aria-selected") == "true"
+            assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in matrix tab"
+            for scen in catalog["matrix"]["scenarios"]:
+                page.locator(f'button.h3w-chip[data-scenario-id="{scen["id"]}"]').click()
+                assert page.locator("tr.is-highlighted").count() == 3
+            for href in page.locator('#h3w-panel-matrix a[href]').evaluate_all("els => els.map(e => e.getAttribute('href'))"):
+                if href:
+                    assert "getting-started/canvas" not in href, f"Unexpected Canvas guide link: {href}"
+                    collected_links.add(href)
+            _assert_no_overflow(page, "matrix tab desktop")
+
+            # 5. Tab 4 — MCP & Automation Builder (all 65 tools + client configurator)
+            page.locator("#h3w-tab-mcp").click()
+            assert page.locator("#h3w-tab-mcp").get_attribute("aria-selected") == "true"
+            assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in mcp tab"
+            for client in ("codex", "claude", "antigravity", "cli"):
+                page.locator(f'button.h3w-chip[data-client-id="{client}"]').click()
+                snippet_text = page.locator('[data-mcp-snippet="true"]').inner_text()
+                assert "h3c-mcp" in snippet_text
+            page.locator("#h3w-studio-url").fill("https://studio.example.com/comfy")
+            assert "https://studio.example.com/comfy" in page.locator('[data-mcp-snippet="true"]').inner_text()
+
+            tool_rows = page.locator('[data-tool-list="true"] button.h3w-item-row')
+            assert tool_rows.count() == 65, f"Expected 65 MCP tool rows, got {tool_rows.count()}"
+            page.locator('button.h3w-chip[data-cat="timeline"]').click()
+            assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == 7
+            page.locator('button.h3w-chip[data-cat="all"]').click()
+            tool_search = page.locator('input[aria-label="Filter MCP tools"]')
+            tool_search.fill("h3_timeline_edit")
+            assert page.locator('[data-tool-list="true"] button[data-tool-name="h3_timeline_edit"]').count() == 1
+            page.locator('[data-tool-list="true"] button[data-tool-name="h3_timeline_edit"]').click()
+            assert "h3_timeline_edit" in page.locator('[data-tool-detail="true"]').inner_text()
+            tool_search.fill("h3_abandon_job")
+            assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == 1
+            tool_search.fill("")
+            _assert_no_overflow(page, "mcp tab desktop")
+
+            # 6. Keyboard navigation on tablist
+            tab_guided = page.locator("#h3w-tab-guided")
+            tab_guided.click()
+            tab_guided.focus()
+            page.keyboard.press("ArrowRight")
+            assert page.locator("#h3w-tab-nodes").get_attribute("aria-selected") == "true"
+            page.keyboard.press("End")
+            assert page.locator("#h3w-tab-mcp").get_attribute("aria-selected") == "true"
+            page.keyboard.press("Home")
+            assert page.locator("#h3w-tab-guided").get_attribute("aria-selected") == "true"
+
+            # 7. Hash deep-linking
+            page.goto(f"{wizard_url}#tab=nodes&node=H3C_ContinuityProtection", wait_until="networkidle")
+            assert page.locator("#h3w-tab-nodes").get_attribute("aria-selected") == "true"
+            assert "H3C_ContinuityProtection" in page.locator('[data-node-detail="true"]').inner_text()
+
+            page.goto(f"{wizard_url}#tab=mcp&client=antigravity&tool=h3_timeline_edit", wait_until="networkidle")
+            assert page.locator("#h3w-tab-mcp").get_attribute("aria-selected") == "true"
+            assert page.locator('button.h3w-chip[data-client-id="antigravity"]').get_attribute("aria-pressed") == "true"
+            assert "h3_timeline_edit" in page.locator('[data-tool-detail="true"]').inner_text()
+
+            page.goto(f"{wizard_url}#tab=matrix&scenario=locked_music_cut", wait_until="networkidle")
+            assert page.locator("#h3w-tab-matrix").get_attribute("aria-selected") == "true"
+            assert page.locator('button.h3w-chip[data-scenario-id="locked_music_cut"]').get_attribute("aria-pressed") == "true"
+
+            # 7b. Theme compatibility (MkDocs Material default vs slate)
+            page.goto(f"{wizard_url}#tab=guided", wait_until="networkidle")
+            page.evaluate("document.body.setAttribute('data-md-color-scheme', 'default')")
+            bg_light = page.locator("#h3-wizard-root").evaluate("el => getComputedStyle(el).backgroundColor")
+            page.evaluate("document.body.setAttribute('data-md-color-scheme', 'slate')")
+            bg_dark = page.locator("#h3-wizard-root").evaluate("el => getComputedStyle(el).backgroundColor")
+            assert bg_light != bg_dark, f"Expected distinct light/dark wizard backgrounds, got {bg_light} == {bg_dark}"
+
+            # 8. Mobile responsiveness (390x844 and 360x740) across all 4 tabs
+            for vw, vh in ((390, 844), (360, 740)):
+                page.set_viewport_size({"width": vw, "height": vh})
+                for tab_id in ("guided", "nodes", "matrix", "mcp"):
+                    page.goto(f"{wizard_url}#tab={tab_id}", wait_until="networkidle")
+                    _assert_no_overflow(page, f"mobile {vw}x{vh} tab={tab_id}")
+
+            browser.close()
+
+        # 9. Verify all generated guide/ links resolve to 200 OK in .tmp/site
+        assert all("getting-started/canvas" not in link for link in collected_links), (
+            f"Unexpected Canvas link in collected_links: {collected_links}"
+        )
+        _verify_all_wizard_links(base_url, collected_links)
+
+        assert not console_errors, f"Console errors observed: {console_errors}"
+        assert not page_errors, f"Page errors observed: {page_errors}"
+        assert not http_errors, f"HTTP >=400 responses observed: {http_errors}"
+        print(
+            f"PASS: feature_wizard.py verified 25 nodes, 65 MCP tools, all 6 goals, "
+            f"hash deep links, desktop+mobile zero overflow, and {len(collected_links)} guide links."
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    run_tests()
