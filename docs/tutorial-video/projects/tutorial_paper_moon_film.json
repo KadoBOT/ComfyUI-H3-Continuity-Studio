@@ -1,0 +1,183 @@
+{
+  "name": "Paper Moon - H3 Continuity Studio tutorial",
+  "settings": {
+    "audio_context_frames": 0,
+    "carry_audio": true,
+    "context_frames": 39,
+    "height": 576,
+    "ref_image_size": "match",
+    "width": 1024
+  },
+  "timeline": {
+    "version": 1,
+    "boxes": [
+      {
+        "id": "studio",
+        "frames": 107,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, soft grey daylight. A wide static shot of a small attic studio with a sloped wooden ceiling: a deep-blue painted wall at the back; a square skylight window in the sloped ceiling at the right, propped open, with grey daylight; a green wooden stool at the left; an open can of red paint standing on the pale wooden floorboards in the middle of the room; a white door in the left wall. A small pure-white cat sleeps curled on the green stool. A young woman with a long black braid, round glasses, a white t-shirt and paint-stained blue denim overalls, barefoot, stands at the blue wall with a wide brush, painting a large bright-yellow full moon on it; she closes the circle with one last stroke.\n[Shot 2] At 00:02.500, the framing stays the same without a cut. She steps back to look at the finished yellow moon and wipes her left cheek with the back of her hand, leaving a yellow paint smear on her cheek. The camera holds still and nothing new enters the room.\n\noverall_soundscape: A brush dragging on plaster, soft rain on the skylight, the cat's faint purr.\n\nnon_diegetic_music: N/A",
+        "seed": 81101,
+        "memory": "off"
+      },
+      {
+        "id": "spill",
+        "frames": 85,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, soft grey daylight. The same wide static framing continues without a cut. The white cat wakes, jumps down from the green stool and knocks over the can of red paint. Red paint spreads in a puddle on the floorboards. The cat walks straight through the puddle and trots toward the skylight, its four paws now bright red, leaving a trail of red paw prints on the floor. The woman turns around with her mouth open.\n\noverall_soundscape: A metal can clanging on wood, a wet splash, soft quick paw steps, her gasp.\n\nnon_diegetic_music: N/A",
+        "seed": 81102,
+        "memory": "off"
+      },
+      {
+        "id": "top",
+        "frames": 107,
+        "prompt": "subject_definitions:\n<Subject 1> is the woman in <Video 1> and <Video 2>, with the yellow smear on her left cheek.\n<Subject 2> is the attic studio floor in <Video 1>: the tipped can, the red puddle and the red paw-print trail.\n<Subject 3> is the white cat with four red paws in <Video 1>.\n\nsummary:\n[reference generation] Seen from directly above, <Subject 1> kneels by the red puddle on <Subject 2> while <Subject 3> hops up toward the skylight.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - her braid, glasses, T-shirt, overalls and the yellow cheek smear are retained.\n<Subject 2> (appears in [Shot 1]): fully_preserved - the tipped can, the puddle and every paw print stay where they are; only the camera position is new.\n<Subject 3> (appears in [Shot 1]): fully_preserved - the white coat and the four red paws are retained.\n\ndetailed_description:\nThe target video is live-action and cinematic, with soft grey daylight.\n[Shot 1] A top-down shot from the ceiling, looking straight down at <Subject 2>. <Subject 1> kneels beside the red puddle and sets the tipped can upright. <Subject 3> walks along its own paw-print trail and jumps up out of frame toward the skylight. The camera holds still and nothing new appears.\n\noverall_soundscape:\nThe can scraping upright, paw steps, rain on glass.\n\nnon_diegetic_music:\nN/A",
+        "seed": 81103,
+        "cut": true,
+        "memory": "selected",
+        "memories": [
+          {
+            "box": "studio",
+            "frame": 85,
+            "label": "the woman with the yellow smear on her cheek, in front of the finished yellow moon"
+          }
+        ]
+      },
+      {
+        "id": "roof",
+        "frames": 107,
+        "prompt": "subject_definitions:\n<Subject 1> is the white cat with four red paws in <Video 1> and <Video 2>.\n<Subject 2> is a rooftop of terracotta tiles under a grey overcast sky: the open square skylight window at the left, a red brick chimney with a blue chimney pot at the right, and a clothesline with one yellow bedsheet behind it.\n\nsummary:\n[reference generation] On <Subject 2>, <Subject 1> climbs out of the skylight and walks across the tiles, leaving red paw prints.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - the white coat and the four red paws are retained.\n<Subject 2> (appears in [Shot 1]): weak_reference - a new place; only the grey rainy daylight is shared.\n\ndetailed_description:\nThe target video is live-action and cinematic, with grey overcast daylight.\n[Shot 1] A wide static shot of <Subject 2>. <Subject 1> climbs out of the open skylight at the left and walks across the terracotta tiles toward the chimney, leaving a line of red paw prints on the tiles behind it. The camera holds still.\n\noverall_soundscape:\nWind, light rain on tiles, distant pigeons, soft paw steps.\n\nnon_diegetic_music:\nN/A",
+        "seed": 81104,
+        "cut": true,
+        "new_scene": true,
+        "memory": "selected",
+        "memories": [
+          {
+            "box": "spill",
+            "frame": 68,
+            "label": "the white cat with four red paws leaving paw prints"
+          }
+        ]
+      },
+      {
+        "id": "perch",
+        "frames": 85,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, grey overcast daylight. The same wide static framing continues without a cut. The cat reaches the brick chimney, sits down beside it and licks one red paw, then looks down over the edge of the roof. The line of red paw prints stays on the tiles behind it and the yellow sheet sways on the line.\n\noverall_soundscape: Wind, the sheet flapping softly, distant street noise.\n\nnon_diegetic_music: N/A",
+        "seed": 81105,
+        "memory": "off"
+      },
+      {
+        "id": "street",
+        "frames": 107,
+        "prompt": "subject_definitions:\n<Subject 1> is the woman in <Video 2> and <Video 3>, with the yellow smear on her left cheek.\n<Subject 2> is a narrow cobbled street: a bakery with a green-and-white striped awning at the left, a blue front door beside it, and a black bicycle with a wicker basket leaning under the awning.\n\nsummary:\n[reference generation] On <Subject 2>, <Subject 1> bursts out of the blue door and looks up at the roof.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - her braid, glasses, white T-shirt, denim overalls, bare feet and the yellow cheek smear are retained.\n<Subject 2> (appears in [Shot 1]): weak_reference - a new place; only the grey rainy daylight is shared.\n\ndetailed_description:\nThe target video is live-action and cinematic, with grey overcast daylight on wet cobbles.\n[Shot 1] A low-angle wide shot on <Subject 2>. <Subject 1> bursts out of the blue door, runs barefoot onto the wet cobbles, stops and looks up toward the roof, shading her eyes with one hand and calling out. The camera holds still.\n\noverall_soundscape:\nA door banging open, bare feet on wet stone, her voice calling, rain.\n\nnon_diegetic_music:\nN/A",
+        "seed": 81106,
+        "cut": true,
+        "new_scene": true,
+        "memory": "selected",
+        "memories": [
+          {
+            "box": "studio",
+            "frame": 85,
+            "label": "the woman: braid, glasses, overalls, yellow smear on her left cheek"
+          },
+          {
+            "box": "top",
+            "frame": 34,
+            "label": "the woman kneeling, seen from above, same clothes"
+          }
+        ]
+      },
+      {
+        "id": "catch",
+        "frames": 85,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, grey overcast daylight. The same low-angle framing continues without a cut. The white cat with red paws drops from the striped awning into the wicker basket of the bicycle. The woman laughs, lifts the cat out and hugs it against her chest, and its paw leaves one red paw print on the front of her white T-shirt.\n\noverall_soundscape: A soft thud in the basket, the bicycle bell ringing once, her laugh, the cat's meow.\n\nnon_diegetic_music: N/A",
+        "seed": 81107,
+        "memory": "off"
+      },
+      {
+        "id": "back",
+        "frames": 107,
+        "prompt": "subject_definitions:\n<Subject 1> is the woman carrying the cat in <Video 1>, with the yellow cheek smear and the red paw print on her T-shirt.\n<Subject 2> is the attic studio in <Video 2> and <Video 3>, now at dusk with a warm lamp on.\n\nsummary:\n[reference generation] Back in <Subject 2> at dusk, seen from floor level: <Subject 1> comes in through the door carrying the cat.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - her look, the cheek smear, the paw print on the T-shirt and the red-pawed white cat are retained.\n<Subject 2> (appears in [Shot 1]): fully_preserved - the room is exactly as it was left: the yellow moon on the blue wall, the upright can, the red puddle and the paw-print trail; only the light and the camera position are new.\n\ndetailed_description:\nThe target video is live-action and cinematic, with warm lamplight and blue dusk in the skylight.\n[Shot 1] A low-angle shot from floor level in the right corner of <Subject 2>, looking across the floorboards toward the white door, with the red puddle and paw prints in the foreground and the blue wall with its yellow moon at the right of frame. <Subject 1> opens the door and walks in carrying the cat. The camera holds still and nothing new appears.\n\noverall_soundscape:\nA door creaking, bare footsteps on wood, a quiet room tone, the cat purring.\n\nnon_diegetic_music:\nN/A",
+        "seed": 81108,
+        "cut": true,
+        "new_scene": true,
+        "memory": "selected",
+        "memories": [
+          {
+            "box": "studio",
+            "frame": 85,
+            "label": "the studio wide: blue wall with the yellow moon, stool, skylight, door"
+          },
+          {
+            "box": "top",
+            "frame": 85,
+            "label": "the floor: upright can, red puddle and the red paw-print trail"
+          }
+        ]
+      },
+      {
+        "id": "paint1",
+        "frames": 85,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, warm lamplight. The same low-angle framing continues without a cut. She sets the cat down on the floor and dips her brush into the red puddle. Then she walks slowly across the room to the blue wall and stops beside the yellow moon with the brush raised. The wall holds only the yellow moon, with nothing painted under it yet.\n\noverall_soundscape: The brush dipping, slow bare footsteps, the cat purring.\n\nnon_diegetic_music: N/A",
+        "seed": 81112,
+        "memory": "off"
+      },
+      {
+        "id": "paint",
+        "frames": 85,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, warm lamplight. The same low-angle framing continues without a cut. At the start the blue wall holds only the yellow moon. She paints slowly: first one stroke for the cat's back, then the two pointed ears, then the tail, and only at the very end the filled red body of a small sitting cat under the moon. The white cat watches from the floor.\n\noverall_soundscape: Slow brush strokes on plaster, the cat purring.\n\nnon_diegetic_music: N/A",
+        "seed": 81109,
+        "memory": "off"
+      },
+      {
+        "id": "roofnight",
+        "frames": 107,
+        "prompt": "subject_definitions:\n<Subject 1> is the rooftop in <Video 2> and <Video 3>, now at night.\n<Subject 2> is the open skylight window in <Video 2>, now glowing warm from inside.\n\nsummary:\n[reference generation] <Subject 1> at night, seen from behind the chimney: the paw prints are still there under a real full moon.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - the terracotta tiles, the brick chimney with its blue pot, the yellow sheet on the line and the line of red paw prints are retained exactly; only the night, the moon and the camera position are new.\n<Subject 2> (appears in [Shot 1]): partially_preserved - the same open skylight, now lit warm from inside.\n\ndetailed_description:\nThe target video is live-action and cinematic, with cool moonlight and a warm glow from the skylight.\n[Shot 1] A wide shot from behind the chimney of <Subject 1>, the opposite side from before, looking back along the line of red paw prints toward <Subject 2>. A bright full moon hangs in a clear night sky. The camera pushes in with small amplitude at slow speed toward the glowing skylight. Nothing moves except the yellow sheet.\n\noverall_soundscape:\nNight wind, the sheet flapping softly, a distant train.\n\nnon_diegetic_music:\nN/A",
+        "seed": 81110,
+        "cut": true,
+        "new_scene": true,
+        "memory": "selected",
+        "memories": [
+          {
+            "box": "roof",
+            "frame": 85,
+            "label": "the roof wide: tiles, skylight, chimney with blue pot, yellow sheet"
+          },
+          {
+            "box": "perch",
+            "frame": 68,
+            "label": "the line of red paw prints on the tiles leading to the chimney"
+          }
+        ]
+      },
+      {
+        "id": "moons",
+        "frames": 60,
+        "exact": true,
+        "prompt": "subject_definitions:\n<Subject 1> is the blue wall with the yellow moon and the small red painted cat in <Video 2>.\n<Subject 2> is the woman and the white cat with red paws in <Video 2> and <Video 3>.\n\nsummary:\n[reference generation] Seen down through the skylight: <Subject 2> asleep on the floor beneath <Subject 1>.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - the yellow moon and the small red cat painted under it are retained.\n<Subject 2> (appears in [Shot 1]): fully_preserved - her braid, glasses, the yellow cheek smear, the paw print on her T-shirt and the cat's red paws are retained.\n\ndetailed_description:\nThe target video is live-action and cinematic, with warm lamplight framed by the dark skylight edge.\n[Shot 1] A high shot looking down through the open skylight into the studio. <Subject 2> lie asleep on the floorboards beneath <Subject 1>, the cat curled on her chest, beside the red puddle and paw prints. The camera holds still.\n\noverall_soundscape:\nQuiet breathing, a purr, night wind above.\n\nnon_diegetic_music:\nN/A",
+        "seed": 81111,
+        "cut": true,
+        "new_scene": true,
+        "memory": "selected",
+        "memories": [
+          {
+            "box": "paint",
+            "frame": 68,
+            "label": "the blue wall with the yellow moon and the small red painted cat"
+          },
+          {
+            "box": "catch",
+            "frame": 68,
+            "label": "the woman hugging the red-pawed cat, paw print on her T-shirt"
+          }
+        ]
+      }
+    ],
+    "bridges": [
+      {
+        "before": "roofnight",
+        "frames": 29,
+        "seed": 81210,
+        "prompt": "integrated_multimodal_description: [Shot 1] Live-action, cinematic. One continuous shot, no cut: the camera rises from a blue wall painted with a yellow moon, tilts up through an open skylight window in a sloped wooden ceiling, and comes out above a terracotta-tiled roof at night under a bright full moon.\noverall_soundscape: A warm room tone fades into night wind, with a soft whoosh of air through the window.\nnon_diegetic_music: N/A"
+      }
+    ]
+  },
+  "assets": []
+}
