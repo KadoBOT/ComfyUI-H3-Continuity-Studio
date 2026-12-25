@@ -16,6 +16,7 @@ test('Studio, editor, and prompt form modules carry ?v= tags on every local ./h3
   const checked = [
     'h3c_studio.mjs',
     'h3c_timeline_editor.mjs',
+    'h3c_film_core.mjs',
     'h3c_track_editor.mjs',
     'h3c_prompt_form.mjs',
     'h3c_field_assist.mjs',

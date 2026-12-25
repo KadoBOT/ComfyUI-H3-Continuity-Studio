@@ -9,17 +9,17 @@ import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=e5ca11129215';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=c76517d7dfc8';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=f3bd46c29885';
-import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=dfb35f9479e6';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e7303a1896f0';
+import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=48d0df06fbc7';
 import {historyShortcut} from './h3c_history.mjs?v=0cdba37a91bf';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=842f231dc176';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=ed194f037b53';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=f606d9838307';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=e6ca4917ba6f';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=58e8446fb9de';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {

@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=a621161a7cb9';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=ba1b684170af';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -25,18 +25,18 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=10cc81e97e6a';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=c66dda3c9820';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7066f5bdbe72';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=79d38e5ef331';
-import { pictureRefs } from './h3c_pictures.mjs?v=05439693a772';
-import { voiceRefs } from './h3c_voices.mjs?v=6a64c3a1eb64';
+import { studio } from './h3c_studio.mjs?v=49bc9e751862';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=996faae58085';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=2009529d56b8';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=2a3a877027c7';
+import { pictureRefs } from './h3c_pictures.mjs?v=ebda88e0e675';
+import { voiceRefs } from './h3c_voices.mjs?v=b59f85ec2ccf';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=a360ccf870b9';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=33947490c264';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=116a2fce07e2';
-import { TakesClient } from './h3c_takes.mjs?v=decab91f0065';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=c6422384995e';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=b26a4aeed39d';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=53b6ea8c1494';
+import { TakesClient } from './h3c_takes.mjs?v=d883be011940';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0cdba37a91bf';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -312,6 +312,7 @@ export class TimelineHost {
       if (response.status === 404) throw new Error('Restart ComfyUI, then refresh this page.');
       return response.json();
     }, {listKey: (body) => stringifyJSON([this.requestBody(), body])});
+    // The editor makes the film core on these services; the node's face and the Studio's editor both draw that core.
     const editor = new TimelineEditor({
       read: () => this.widget.value,
       write: (text, typing = false) => {
@@ -408,6 +409,7 @@ export class TimelineHost {
       createNewProject: (title) => this.createNewProject(title),
     });
     this.editor = editor;
+    this.core = editor.core;
     this.stillClient=new StillClient({context:()=>stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]),capture:request=>this.prepareStill(request),read:()=>this.readState(),
       write:(state,options)=>this.writeStillState(state,options),request:(url,body)=>this.stillRequest(url,body),
       owner:()=>this.projectStore?.clientId??''});
@@ -459,11 +461,11 @@ export class TimelineHost {
     });
     if (editor.state.refmods?.length) loadRefmods();
     const face = this.face = new TimelineFace({
-      editor,
+      core: this.core,
       open: () => this.openStudio(),
       openStory: () => this.openStudio('story'),
-      renderNext: () => editor.queueNext(),
-      renderAll: () => editor.queue(),
+      renderNext: () => this.core.queueNext(),
+      renderAll: () => this.core.queue(),
       pauseBatch: () => this.pauseBatch().catch(() => {}),
       resumeBatch: () => this.resumeBatch().catch(() => {}),
       stopBatch: (opts) => this.stop(opts).catch(() => {}),
@@ -2168,15 +2170,15 @@ export class TimelineHost {
     }
     syncImageOutputs(this.node, this.editor?.state, this.editor ? this.widget.value : undefined);
     if (!this.face) return;
-    const editor = this.editor;
+    const core = this.core;
     const scopedWatch = this.watch();
     this.face.update({
-      summary: editor.summaryEl.textContent,
+      summary: core.summary(),
       progress: this.progress(),
-      allLabel: editor.renderButton.textContent,
-      canRender: !editor.renderButton.disabled,
-      canRenderNext: !editor.renderNextButton.disabled,
-      canRenderAll: !editor.renderButton.disabled,
+      allLabel: core.renderAllLabel(),
+      canRender: core.canRenderRemaining(),
+      canRenderNext: core.canRenderNext(),
+      canRenderAll: core.canRenderRemaining(),
       batchState: this.serverBatch,
       directRunning: Boolean(scopedWatch.running && !scopedWatch.turn),
       warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch),

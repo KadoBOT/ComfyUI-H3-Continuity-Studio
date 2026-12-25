@@ -1,13 +1,14 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=1f0c3991f5e9';
+import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {decorateIcon} from './h3c_icons.mjs?v=020c6bbdc755';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=f606d9838307';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=58e8446fb9de';
+import {MAX_TAKES, takeWhen as when, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
 
-export const MAX_TAKES = 6;
+export {MAX_TAKES, followNote};
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
   delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
 const STYLE_ID = 'h3ctk-style';
@@ -134,8 +135,6 @@ function injectStyle() {
   document.head.append(style);
 }
 
-const when = (created) => (typeof created === 'string' && created.length >= 16
-  ? `${created.slice(5, 10)} ${created.slice(11, 16)}` : 'at an unknown time');
 const seedText = (seed) => (seedValue(seed) !== undefined ? `seed ${seed}` : 'seed not recorded');
 const importedLabel = (take) => (take?.source_name ? `Imported · ${take.source_name}` : 'Imported');
 
@@ -191,18 +190,6 @@ const counted = ({count, bytes}) => `${count} ${count === 1 ? 'take' : 'takes'} 
 
 export function renderLabel(number, count) {
   return count > 1 ? `Generate ${count} takes` : `Generate clip ${number}`;
-}
-
-// The hint after a status put back the takes `followed` names, in order; ids the Timeline no longer has are left out.
-export function followNote(state, followed) {
-  const parts = (followed ?? []).flatMap((item) => {
-    const number = state.boxes.findIndex((box) => box.id === (item.bridge ?? item.box)) + 1;
-    if (!number) return [];
-    return [item.bridge != null ? `the take of the bridge before box ${number} rendered ${when(item.created)}`
-      : `box ${number}’s take rendered ${when(item.created)}`];
-  });
-  if (!parts.length) return '';
-  return `Put back ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}.`;
 }
 
 // The host's side of the takes requests. post(url, body) answers the parsed JSON. A status sent while a Use or a

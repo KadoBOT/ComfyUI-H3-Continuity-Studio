@@ -202,7 +202,7 @@ test('contract-breaking AI-authored timelines load and render in TimelineEditor 
       });
       editor.load();
       editor.cast.render();
-      const face = new TimelineFace({editor, open() {}, renderNext() {}, renderAll() {}});
+      const face = new TimelineFace({core: editor.core, open() {}, renderNext() {}, renderAll() {}});
       face.update({
         summary: editor.summaryEl.textContent,
         progress: '',

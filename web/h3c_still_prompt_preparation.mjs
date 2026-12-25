@@ -1,55 +1,9 @@
 import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=020c6bbdc755';
 // One explicit batch owns the editable prompts; previews and render jobs do not invalidate its source.
 import {replaceChanged,setText} from './h3c_dom.mjs?v=584a9bf55653';
-const canonical = target => target?.kind==='shot'&&target.shot===1?{kind:'first'}:target;
-const sameTarget = (a,b) => {a=canonical(a);b=canonical(b);return a?.kind===b?.kind&&a?.shot===b?.shot;};
+import {canonicalTarget as canonical,sameStillPromptSource as equal,stillPromptSource,preparedStillPrompt,usePreparedStillPrompts,stillPromptsStale} from './h3c_still_prompts.mjs?v=71bab8316757';
+export {sameStillPromptSource,stillPromptSource,preparedStillPrompt,setPreparedStillPrompt,usePreparedStillPrompts,stillPromptsStale} from './h3c_still_prompts.mjs?v=71bab8316757';
 const copy = value => structuredClone(value);
-function equal(a,b) {
-  if(a===b)return true;
-  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
-  const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&equal(a[key],b[key]));
-}
-export const sameStillPromptSource=equal;
-
-export function stillPromptSource(state,instructions='',context=39,references=[]) {
-  return {version:1,instructions,context,prompt:state.prompt??'',bible:copy(state.bible??null),
-    reference_descriptions:copy(state.reference_descriptions??{}),reference_replacements:copy(state.reference_replacements??{}),
-    disabled_refs:copy(state.disabled_refs??[]),pictures:copy(state.pictures??[]),
-    refmods:copy(state.refmods??[]),approved_references:(Array.isArray(state.reference_preparation?.assets)?state.reference_preparation.assets:[]).filter(asset=>asset?.approved)
-      .map(asset=>({key:asset.key??'',slot:asset.slot??'',included:asset.included!==false,
-        candidate_id:asset.approved.candidate_id??'',revision:asset.approved.revision??0})).sort((a,b)=>a.key>b.key?1:a.key<b.key?-1:0),
-    boxes:(state.boxes??[]).map(box=>({id:box.id,prompt:box.prompt??'',frames:box.frames??null,exact:!!box.exact,cut:!!box.cut,
-      new_scene:!!box.new_scene,first:box.first??'',last:box.last??'',loop_to_start:!!box.loop_to_start,source:copy(box.source??null),
-      schedule:copy(box.schedule??null),cast:copy(box.cast??null),join:copy(box.join??null)})),
-    references:references.map(ref=>({name:ref.name,file:copy(ref.mediaFile??(ref.file&&typeof ref.file==='object'?ref.file:null)),description:ref.description??''}))};
-}
-export function preparedStillPrompt(state={},boxId,target) {
-  return state.still_prompt_preparation?.prompts?.find(record=>record.members.some(member=>member.box===boxId&&sameTarget(member.target,target)));
-}
-export function setPreparedStillPrompt(state,boxId,target,prompt) {
-  const record=preparedStillPrompt(state,boxId,target);if(!record)return false;
-  record.prompt=prompt;
-  for(const member of record.members)for(const item of state.boxes.find(box=>box.id===member.box)?.previews??[]) {
-    const target=item.target??{kind:'shot',shot:item.shot};
-    if(sameTarget(target,member.target)&&Object.hasOwn(item,'still_prompt')) {
-      item.previous_still_prompt=item.still_prompt;delete item.still_prompt;
-    }
-  }
-  return true;
-}
-export function usePreparedStillPrompts(state) {
-  let count=0;
-  for(const record of state.still_prompt_preparation?.prompts??[])for(const member of record.members)
-    for(const item of state.boxes.find(box=>box.id===member.box)?.previews??[]) {
-      if(Object.hasOwn(item,'still_prompt')&&sameTarget(item.target??{kind:'shot',shot:item.shot},member.target)) {
-        item.previous_still_prompt=item.still_prompt;delete item.still_prompt;count++;
-      }
-    }
-  return count;
-}
-export function stillPromptsStale(state,source) {
-  return !!state.still_prompt_preparation?.prompts?.length&&!equal(state.still_prompt_preparation.source,source);
-}
 const currentSource = (editor,instructions) => stillPromptSource(editor.state,instructions,editor.host.context(),editor.host.connected().images);
 const manualPrompts = state => state.boxes.map(box=>({box:box.id,prompts:(box.previews??[]).filter(item=>Object.hasOwn(item,'still_prompt'))
   .map(item=>({target:canonical(item.target??{kind:'shot',shot:item.shot}),prompt:item.still_prompt}))}));

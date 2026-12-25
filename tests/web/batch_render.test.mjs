@@ -689,7 +689,7 @@ test('test_render_head_and_face_states_across_all_four_combinations', () => {
     ],
   };
   const {editor} = makeEditor(doc);
-  const face = new TimelineFace({editor, open() {}, renderNext() {}, renderAll() {}});
+  const face = new TimelineFace({core: editor.core, open() {}, renderNext() {}, renderAll() {}});
   const syncFace = () => face.update({
     summary: editor.summaryEl.textContent,
     progress: '',
@@ -734,7 +734,7 @@ test('test_render_head_and_face_states_across_all_four_combinations', () => {
     ],
   };
   const {editor: ed3} = makeEditor(doc3);
-  const face3 = new TimelineFace({editor: ed3, open() {}, renderNext() {}, renderAll() {}});
+  const face3 = new TimelineFace({core: ed3.core, open() {}, renderNext() {}, renderAll() {}});
   const sync3 = () => face3.update({
     summary: ed3.summaryEl.textContent,
     progress: '',
@@ -778,7 +778,7 @@ test('test_render_head_and_face_states_across_all_four_combinations', () => {
     ],
   };
   const {editor: edMix} = makeEditor(docMixed);
-  const faceMix = new TimelineFace({editor: edMix, open() {}, renderNext() {}, renderAll() {}});
+  const faceMix = new TimelineFace({core: edMix.core, open() {}, renderNext() {}, renderAll() {}});
   edMix.setStatus({
     ok: true,
     message: '1/4 done',
@@ -1314,7 +1314,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   let resumed = 0;
   const stopCalls = [];
   const face = new TimelineFace({
-    editor,
+    core: editor.core,
     open() {},
     renderNext() {},
     renderAll() {},
@@ -1393,8 +1393,9 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   face.resumeButton.click();
   assert.equal(resumed, 1);
 
-  // Paused with ineligible clip (boxRenderButton.disabled === true) -> generateButton stays disabled.
-  editor.boxRenderButton.disabled = true;
+  // Paused with ineligible clip (core.generateCheck().ok === false) -> generateButton stays disabled.
+  const origHasVideo = editor.host.hasVideo;
+  editor.host.hasVideo = () => false;
   face.update({
     summary: '1 clip',
     progress: 'Batch paused (1/3 done). Resume or cancel.',
@@ -1404,7 +1405,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
     directRunning: false,
   });
   assert.equal(face.generateButton.disabled, true);
-  editor.boxRenderButton.disabled = false;
+  editor.host.hasVideo = origHasVideo;
 
   // Paused with an active direct single-clip run -> both Stop (directOnly: true) and Cancel batch (directOnly: false) shown.
   face.update({

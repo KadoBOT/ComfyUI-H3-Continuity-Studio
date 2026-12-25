@@ -2,6 +2,11 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **Film core.** The Timeline's state, saving, selection, clip operations and generating moved from the Studio editor into `web/h3c_film_core.mjs`, which has no interface code. The Studio and the node face now sit on it. No visible change; groundwork for the Canvas interface.
+
 ## [2.15.0] - 2026-12-23
 
 > Server-Side Studio Batch Runner & Cross-Workflow Isolation (`h3_continuity/studio_batches.py`, `studio.sqlite3`, `web/h3c_batch_client.mjs`): persistent multi-step Studio batch execution decoupled from browser tabs and WebSockets, safe ComfyUI restart recovery (`paused` with zero auto-GPU on boot), FIFO multi-workflow scheduling with ad-hoc prompt interleaving, scoped Stop / Pause / Resume controls, per-sequence render attribution, and full MCP / docs parity (`h3_batch_jobs`, `JobHandle(kind='batch')`, `server_batch=True`).
