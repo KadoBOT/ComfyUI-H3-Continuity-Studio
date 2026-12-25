@@ -1,9 +1,11 @@
 # v1.0.0 modular Timeline
 
-**Status:** Phase 34 (`LF1`–`VG1`, Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes) complete and verified on `feat/library-full-video-queue-mobile`.
-**Current Phase:** Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes
+**Status:** Phase 35 (`EX1`–`EX6`, Expanded Timeline View, Floating Composer & Performance Overhaul) complete and verified alongside Phases 34–35 (`#165`–`#169`).
+**Current Phase:** Phase 35: Expanded Timeline View & Unified Prompt Lane
 
 ## Phase Ledgers
+
+- [Expanded Timeline View & Unified Prompt Lane](phases/2026-12-23-expanded-timeline-view.md)
 
 - [Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes](phases/2026-12-23-library-full-video-queue-mobile.md)
 
@@ -77,33 +79,28 @@ Prior merged work: [P-H3 still prompt instructions](phases/2026-11-04-ph3-still-
 ```json
 {
   "version": 1,
-  "revision": 303,
-  "phase": "Phase 34: Fast Folder-First Library, Instant Sequential Full Video, Queue Hardening & Mobile Fixes",
+  "revision": 311,
+  "phase": "Phase 35: Expanded Timeline View & Unified Prompt Lane",
   "active_features": [],
   "focus_feature": "None",
-  "goal": "Ship fast folder-first Project Library with mandatory General folder, instant dual-video sequential Full Video playback, QueueFeed/export hardening, and Mobile More & Bridge fixes.",
-  "done_when": "LF1-VG1 pass all per-task reviews, whole-branch review, and full host/MCP/docs verification gates cleanly.",
-  "last_completed": "VG1 (Task 8) + whole-branch final review & fix wave passing and re-review clean at 2ae027b.",
+  "goal": "Ship full-view Expanded Timeline (single Expand/Minimize icon), organized backward Visual Memory buses with plain-language legend, Ref spotlight, and Unified Floating Composer synced 2-way with Right Sidebar (zero new schema fields).",
+  "done_when": "EX1-EX6 pass unit, UI, Playwright E2E, module_versions, host/MCP parity, and mkdocs --strict on main.",
+  "last_completed": "EX6 Unified Floating Composer + structured addable empty timeline lanes + sticky Add lane footer replayed onto main (after #165/#166/#167/#182/#183/#184).",
   "in_progress": "None",
   "next": {
-    "action": "Await user integration choice (merge locally to main, push/PR, or keep branch as-is).",
-    "reason": "All 8 tasks (LF1-VG1), whole-branch review, final fix wave, and full verification gates passed cleanly."
+    "action": "Continue non-Canvas PR replay on main.",
+    "reason": "Phase 35 EX1-EX6 merged cleanly onto TimelineEditor without Canvas/FilmCore."
   },
   "files": [
-    "h3_continuity/studio_db.py",
-    "h3_continuity/project_store.py",
-    "h3_continuity/library_service.py",
-    "h3_continuity/store.py",
-    "h3_continuity/timeline_node.py",
-    "h3_continuity/stacks.py",
-    "web/h3c_library_manager.mjs",
-    "web/h3c_sequence_player.mjs",
+    "web/h3c_expanded_timeline.mjs",
+    "web/h3c_visual_memory_diagrams.mjs",
     "web/h3c_studio.mjs",
-    "web/h3c_queue_feed.mjs"
+    "web/h3c_timeline_editor.mjs",
+    "web/h3c_icons.mjs"
   ],
   "repository": {
-    "branch": "feat/library-full-video-queue-mobile",
-    "head": "2ae027b",
+    "branch": "feat/expanded-timeline-view-v3",
+    "head": "main",
     "dirty": [],
     "dirty_hash": ""
   },

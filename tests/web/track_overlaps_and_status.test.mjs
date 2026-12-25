@@ -289,12 +289,10 @@ test('BridgePanel, TakesPanel, ExpandedTimeline, and syncTakesEmpty show the rea
     assert.equal(blocked, errMsg);
     assert.doesNotMatch(blocked, /catch up/i);
 
-    // ExpandedTimeline._bridgeModeFor must surface the real error too (verified once ExpandedTimeline is present)
-    if (ed.expandedTimeline) {
-      const expBridge = ed.expandedTimeline._bridgeModeFor(1);
-      assert.equal(expBridge.mode, null);
-      assert.equal(expBridge.reason, errMsg);
-    }
+    // ExpandedTimeline._bridgeModeFor must surface the real error too
+    const expBridge = ed.expandedTimeline._bridgeModeFor(1);
+    assert.equal(expBridge.mode, null);
+    assert.equal(expBridge.reason, errMsg);
 
     // Takes empty state shows the real error rather than "No takes yet"
     assert.match(ed.takesEmptyTitle.textContent, /status error/i);
@@ -355,6 +353,35 @@ test('clearFlattenedClipEdits resolves overlap if flattened frames exceed prior 
     assert.equal(ed.state.boxes[0].frames, 60);
     assert.equal(ed.state.boxes[1].start, 60);
     tracks.validate(ed.state, (_, i) => model.visibleFrames(ed.state, i));
+  } finally {
+    ed.destroy();
+  }
+});
+
+test('ExpandedTimeline end-cap + Cut applies join to the live tracks state without overlap, and errors stay visible in hintEl', () => {
+  const ed = makeEditor(tracksTimeline([
+    { id: 'b1', track: 'v1', start: 0, frames: 107, cut: true, prompt: 'One' },
+    { id: 'b2', track: 'v1', start: 107, frames: 102, cut: false, prompt: 'Two' },
+  ]));
+  try {
+    ed.playheadFrame = 209;
+    ed.expandedTimeline.setActive(true);
+    const anchor = document.createElement('button');
+    ed.expandedTimeline._openEndCapPopover(anchor);
+    const cutBtn = findAll(ed.expandedTimeline.root, (n) => n.dataset?.addJoin === 'cut')[0];
+    assert.ok(cutBtn, 'end-cap popover has + Cut button');
+    cutBtn.click();
+
+    assert.equal(ed.state.boxes.length, 3);
+    assert.equal(ed.state.boxes[2].cut, true, 'join kind applies to the live cloned tracks state, not stale closure');
+    assert.equal(ed.state.boxes[2].frames, 158);
+    tracks.validate(ed.state, (_, i) => model.visibleFrames(ed.state, i));
+
+    // When Expanded Timeline is active and an error arrives, hintEl must become visible to show it.
+    ed.hintEl.hidden = true;
+    ed.setStatus({ ok: false, error: 'Could not queue: H3 Timeline tracks: clips overlap on Video 1' });
+    assert.equal(ed.hintEl.hidden, false);
+    assert.match(ed.hintEl.textContent, /Could not queue/);
   } finally {
     ed.destroy();
   }
