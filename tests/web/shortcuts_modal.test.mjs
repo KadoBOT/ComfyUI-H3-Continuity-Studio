@@ -1,0 +1,914 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findAll, installDom } from './fake_dom.mjs';
+
+const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+
+function createCaptureEventTarget() {
+  const captureMap = new Map();
+  const bubbleMap = new Map();
+  return {
+    addEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const map = capture ? captureMap : bubbleMap;
+      if (!map.has(type)) map.set(type, []);
+      const list = map.get(type);
+      if (!list.includes(fn)) list.push(fn);
+    },
+    removeEventListener(type, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const map = capture ? captureMap : bubbleMap;
+      if (!map.has(type)) return;
+      map.set(type, map.get(type).filter((item) => item !== fn));
+    },
+    dispatchCapture(event) {
+      for (const fn of [...(captureMap.get(event.type) ?? [])]) {
+        if (event._immediateStopped) break;
+        fn(event);
+      }
+    },
+    dispatchBubble(event) {
+      for (const fn of [...(bubbleMap.get(event.type) ?? [])]) {
+        if (event._immediateStopped) break;
+        fn(event);
+      }
+    },
+  };
+}
+
+function setupStudioDom() {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  docEl.append(document.head, body);
+  document.body = body;
+  document.documentElement = docEl;
+
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head || cur === document.documentElement) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+  proto.getBoundingClientRect = function getBoundingClientRect() {
+    return this._rect ?? { left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100 };
+  };
+  proto.getClientRects = function getClientRects() {
+    return [this.getBoundingClientRect()];
+  };
+  proto.setCustomValidity = () => {};
+  proto.checkValidity = () => true;
+  if (!('validity' in proto)) {
+    Object.defineProperty(proto, 'validity', { configurable: true, get: () => ({ valid: true }) });
+  }
+  proto.focus = function focus() { document.activeElement = this; };
+  proto.blur = function blur() { if (document.activeElement === this) document.activeElement = document.body; };
+  proto.scrollIntoView = () => {};
+  proto.setPointerCapture = () => {};
+  if (!('nextSibling' in proto)) {
+    Object.defineProperty(proto, 'nextSibling', {
+      configurable: true,
+      get() {
+        if (!this.parentNode) return null;
+        const list = this.parentNode.childNodes;
+        const idx = list.indexOf(this);
+        return idx >= 0 ? (list[idx + 1] ?? null) : null;
+      },
+    });
+  }
+  proto.insertBefore = function insertBefore(node, ref) {
+    node.parentNode?.removeChild(node);
+    const idx = ref ? this.childNodes.indexOf(ref) : -1;
+    if (idx < 0) this.childNodes.push(node);
+    else this.childNodes.splice(idx, 0, node);
+    node.parentNode = this;
+    return node;
+  };
+  proto.dispatchEvent = function dispatchEvent(event) {
+    if (event && event.target === undefined) event.target = this;
+    for (let node = this; node && !event?._stopped; node = event?.bubbles ? node.parentNode : null) {
+      if (event) event.currentTarget = node;
+      for (const listener of [...(node.listeners.get(event.type) ?? [])]) {
+        if (event?._immediateStopped) break;
+        listener(event);
+      }
+    }
+    return !event?.defaultPrevented;
+  };
+  proto.pause = function pause() { this.paused = true; };
+  proto.load = () => {};
+  proto.play = function play() { this.paused = false; return Promise.resolve(); };
+  proto.showModal = function showModal() {
+    this.open = true;
+    this.setAttribute('open', '');
+  };
+  proto.close = function closeDialog() {
+    this.open = false;
+    this.removeAttribute('open');
+  };
+
+  proto.matches = function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return String(selector || '').split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      if (s === 'video:not(.h3cx-live)') return tag === 'video' && !this.classList?.contains('h3cx-live');
+      if (s === tag) return true;
+      if (s.startsWith('.') && this.classList?.contains(s.slice(1))) return true;
+      if (s === '[contenteditable]:not([contenteditable="false"])') {
+        const ce = this.getAttribute?.('contenteditable');
+        return this.isContentEditable === true || (ce != null && String(ce).toLowerCase() !== 'false');
+      }
+      const dialogOpen = /^dialog(?:\.([a-z0-9_-]+))?\[open\]$/i.exec(s);
+      if (dialogOpen) {
+        if (tag !== 'dialog') return false;
+        if (dialogOpen[1] && !this.classList?.contains(dialogOpen[1])) return false;
+        return Boolean(this.open || this.getAttribute?.('open') !== null);
+      }
+      return false;
+    });
+  };
+  proto.closest = function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.querySelectorAll = function querySelectorAll(selector) {
+    return findAll(this, (node) => node !== this && node.matches?.(selector));
+  };
+  proto.querySelector = function querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  };
+
+  const patchStyle = (node) => {
+    node.style.setProperty = function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty = function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  patchStyle(body);
+  patchStyle(docEl);
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = patchStyle(origCreate(tag));
+    if (String(tag).toLowerCase() === 'video' || String(tag).toLowerCase() === 'audio') {
+      node.paused = true;
+      node.currentTime = 0;
+      node.playbackRate = 1;
+      node.readyState = 4;
+    }
+    return node;
+  };
+
+  const winBus = createCaptureEventTarget();
+  const docBus = createCaptureEventTarget();
+  document.addEventListener = docBus.addEventListener;
+  document.removeEventListener = docBus.removeEventListener;
+  document.querySelectorAll = (sel) => docEl.querySelectorAll(sel);
+  document.querySelector = (sel) => docEl.querySelector(sel);
+
+  // Full capture -> target -> bubble event dispatcher across window -> document -> DOM ancestors.
+  document.dispatchEvent = (event) => {
+    event.target ??= document.activeElement ?? document.body;
+    const chain = [];
+    for (let cur = event.target; cur; cur = cur.parentNode) chain.push(cur);
+    winBus.dispatchCapture(event);
+    if (!event._stopped) docBus.dispatchCapture(event);
+    for (let i = chain.length - 1; i >= 0 && !event._stopped; i -= 1) {
+      for (const fn of [...(chain[i].listeners?.get(event.type) ?? [])]) {
+        if (chain[i] === event.target) break;
+        void fn;
+      }
+    }
+    if (!event._stopped && event.target?.listeners) {
+      for (const fn of [...(event.target.listeners.get(event.type) ?? [])]) {
+        if (event._immediateStopped) break;
+        fn(event);
+      }
+    }
+    if (event.bubbles) {
+      for (let i = 1; i < chain.length && !event._stopped; i += 1) {
+        for (const fn of [...(chain[i].listeners?.get(event.type) ?? [])]) {
+          if (event._immediateStopped) break;
+          fn(event);
+        }
+      }
+      if (!event._stopped) docBus.dispatchBubble(event);
+      if (!event._stopped) winBus.dispatchBubble(event);
+    }
+    return !event.defaultPrevented;
+  };
+
+  globalThis.window = globalThis;
+  globalThis.addEventListener = winBus.addEventListener;
+  globalThis.removeEventListener = winBus.removeEventListener;
+  globalThis.innerWidth = 1440;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.CustomEvent = class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.detail = init.detail;
+      this.defaultPrevented = false;
+    }
+    preventDefault() { this.defaultPrevented = true; }
+    stopPropagation() { this._stopped = true; }
+    stopImmediatePropagation() { this._immediateStopped = true; this._stopped = true; }
+  };
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '', paddingLeft: '0px', paddingRight: '0px', touchAction: '' });
+}
+
+function makeKeyEvent(key, target, opts = {}) {
+  return {
+    type: 'keydown',
+    bubbles: true,
+    key,
+    code: opts.code ?? '',
+    target,
+    ctrlKey: Boolean(opts.ctrlKey),
+    metaKey: Boolean(opts.metaKey),
+    altKey: Boolean(opts.altKey),
+    shiftKey: Boolean(opts.shiftKey),
+    repeat: Boolean(opts.repeat),
+    isComposing: Boolean(opts.isComposing),
+    defaultPrevented: false,
+    _stopped: false,
+    _immediateStopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this._stopped = true; },
+    stopImmediatePropagation() { this._immediateStopped = true; this._stopped = true; },
+  };
+}
+
+async function makeStudioHarness(doc, { status = null } = {}) {
+  setupStudioDom();
+  const [{ Studio }, { TimelineEditor }, shortcutsMod] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+    import('../../web/h3c_shortcuts_modal.mjs'),
+  ]);
+  const undoCalls = [];
+  const redoCalls = [];
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    undoStep() {},
+    undo() { undoCalls.push(1); },
+    redo() { redoCalls.push(1); },
+    history: { canUndo: true, canRedo: true, entries: [{ label: 'Initial', time: Date.now() }], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Test Project',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+    preflight: async () => ({ cancelled: false, receipt: null }),
+    queue: async () => {},
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  if (status) editor.setStatus(status);
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+  document.activeElement = studio.root;
+  return { studio, editor, host, shortcutsMod, undoCalls, redoCalls };
+}
+
+test('source guardrail: h3c_shortcuts_modal.mjs never uses unmerged Canvas names or unregistered /h3c/ routes', () => {
+  const src = readFileSync(path.join(repoRoot, 'web', 'h3c_shortcuts_modal.mjs'), 'utf8');
+  assert.doesNotMatch(src, /Canvas view/i);
+  assert.doesNotMatch(src, /H3 Canvas/i);
+  assert.doesNotMatch(src, /\/h3c\//);
+});
+
+test('NLE frame-step hotkeys (, / . for ±1f and < / > / Shift+, / Shift+. for ±17f H3 latent grid) step accurately and pause playback', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 120, exact: true, cut: true, prompt: 'Clip A.', seed: 1 }],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{ id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 120, fps: 24 } }],
+    },
+  });
+
+  studio.setView('full');
+  const player = studio.sequencePlayer;
+  assert.ok(player, 'SequencePlayer mounts for rendered clip sequence');
+  player.seek(2.0); // frame 48
+  await player.play();
+  assert.equal(player.paused, false);
+
+  // `.` steps +1 frame (48 -> 49) and pauses active playback
+  studio.key(makeKeyEvent('.', studio.root, { code: 'Period' }));
+  assert.equal(player.paused, true);
+  assert.equal(studio.currentPlayheadFrame(), 49);
+
+  // `,` steps -1 frame (49 -> 48)
+  studio.key(makeKeyEvent(',', studio.root, { code: 'Comma' }));
+  assert.equal(studio.currentPlayheadFrame(), 48);
+
+  // `>` (`Shift+.`) steps +17 frames on H3's 5-token latent grid (48 -> 65)
+  studio.key(makeKeyEvent('>', studio.root, { shiftKey: true, code: 'Period' }));
+  assert.equal(studio.currentPlayheadFrame(), 65);
+
+  // `<` (`Shift+,`) steps -17 frames (65 -> 48)
+  studio.key(makeKeyEvent('<', studio.root, { shiftKey: true, code: 'Comma' }));
+  assert.equal(studio.currentPlayheadFrame(), 48);
+
+  // Non-US keyboard layout where Shift+Comma reports key: ',' with shiftKey: true
+  studio.key(makeKeyEvent('.', studio.root, { shiftKey: true, code: 'Period' }));
+  assert.equal(studio.currentPlayheadFrame(), 65);
+  studio.key(makeKeyEvent(',', studio.root, { shiftKey: true, code: 'Comma' }));
+  assert.equal(studio.currentPlayheadFrame(), 48);
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Cut-jump ([ / ] and Alt+Arrows) and Home / End navigate clip cuts, active edit-bridge edges, multi-track cutaways, and exact sequence end', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 48, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 },
+      { id: 'b', frames: 68, exact: true, cut: true, prompt: 'Clip 2.', seed: 2 },
+      { id: 'c', frames: 56, exact: true, cut: false, prompt: 'Clip 3.', seed: 3 },
+    ],
+    bridges: [
+      { before: 'b', mode: 'edit', left: 12, right: 16, bypass: false, prompt: 'Smooth bridge' },
+      { before: 'c', mode: 'edit', left: 12, right: 12, bypass: true, prompt: 'Bypassed bridge ignored' },
+    ],
+  };
+  const { studio, editor, shortcutsMod } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 48, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 68, fps: 24 } },
+        { id: 'c', status: 'done', video: { file: { filename: 'c.mp4' }, frames: 56, fps: 24 } },
+      ],
+    },
+  });
+
+  // Verify stops include Clip 1 (0), active edit-bridge start (36), Clip 2 seam (48), bridge end (64),
+  // Clip 3 seam (116, bypassed bridge excluded!), and sequence end (172).
+  const stops = shortcutsMod.collectCutAndBridgeStops(editor.state);
+  assert.deepEqual(
+    stops.map((s) => [s.frame, s.boxIndex]),
+    [[0, 0], [36, 1], [48, 1], [64, 1], [116, 2], [172, 2]],
+  );
+
+  editor.setPlayhead(0);
+  editor.select(0);
+
+  // Forward `]` jumps cleanly across every cut & bridge boundary and updates selection
+  studio.key(makeKeyEvent(']', studio.root, { code: 'BracketRight' }));
+  assert.equal(studio.currentPlayheadFrame(), 36);
+  assert.equal(editor.selected, 1);
+
+  studio.key(makeKeyEvent(']', studio.root, { code: 'BracketRight' }));
+  assert.equal(studio.currentPlayheadFrame(), 48);
+  assert.equal(editor.selected, 1);
+
+  studio.key(makeKeyEvent(']', studio.root, { code: 'BracketRight' }));
+  assert.equal(studio.currentPlayheadFrame(), 64);
+  assert.equal(editor.selected, 1);
+
+  studio.key(makeKeyEvent(']', studio.root, { code: 'BracketRight' }));
+  assert.equal(studio.currentPlayheadFrame(), 116);
+  assert.equal(editor.selected, 2);
+
+  studio.key(makeKeyEvent(']', studio.root, { code: 'BracketRight' }));
+  assert.equal(studio.currentPlayheadFrame(), 172);
+  assert.equal(editor.selected, 2);
+
+  // Stepping `-1` frame with `,` right after landing on sequence end (172) lands on 171 (zero off-by-one!)
+  studio.key(makeKeyEvent(',', studio.root));
+  assert.equal(studio.currentPlayheadFrame(), 171);
+
+  // Backward `[` from mid-Clip 3 (171) jumps to Clip 3 start (116), then bridge end (64), seam (48), bridge start (36), start (0)
+  studio.key(makeKeyEvent('[', studio.root, { code: 'BracketLeft' }));
+  assert.equal(studio.currentPlayheadFrame(), 116);
+  assert.equal(editor.selected, 2);
+
+  studio.key(makeKeyEvent('ArrowLeft', studio.root, { altKey: true }));
+  assert.equal(studio.currentPlayheadFrame(), 64);
+  assert.equal(editor.selected, 1);
+
+  // `Home` jumps straight to frame 0; `End` jumps straight to exact sequence end (172)
+  studio.key(makeKeyEvent('Home', studio.root));
+  assert.equal(studio.currentPlayheadFrame(), 0);
+
+  studio.key(makeKeyEvent('End', studio.root));
+  assert.equal(studio.currentPlayheadFrame(), 172);
+
+  // Multi-track cutaway stops test
+  const tracks = await import('../../web/h3c_tracks.mjs');
+  const multiTrackState = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    boxes: [
+      { id: 'c1', track: 'v1', start: 0, frames: 96, exact: true, cut: true, prompt: 'Base' },
+      { id: 'c2', track: 'v2', start: 24, frames: 36, exact: true, cut: true, prompt: 'Cutaway [24, 60)' },
+      { id: 'c3', track: 'v1', start: 96, frames: 48, exact: true, cut: true, prompt: 'Outro' },
+    ],
+  };
+  const mtStops = shortcutsMod.collectCutAndBridgeStops(multiTrackState);
+  assert.deepEqual(
+    mtStops.map((s) => [s.frame, s.boxIndex]),
+    [
+      [0, 0],   // Base Clip 1 start
+      [24, 1],  // Cutaway Clip 2 start
+      [60, 0],  // Cutaway ends -> Base Clip 1 resumes underneath
+      [96, 2],  // Clip 3 start
+      [144, 2], // Sequence end
+    ],
+  );
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('P (Audition Incoming Seam Loop) loops [cut - 1.5s, cut + 1.5s] in SequencePlayer, clamps to bounds, and NEVER overwrites [In, Out] marks', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1 (3.0s).', seed: 1 },
+      { id: 'b', frames: 72, exact: true, cut: false, prompt: 'Clip 2 (3.0s, incoming seam at 3.0s).', seed: 2 },
+    ],
+  };
+  const { studio, editor, shortcutsMod } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 72, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 72, fps: 24 } },
+      ],
+    },
+  });
+
+  // 1) User marks surgical patch [In, Out] = [14, 38] on Clip 1
+  editor.setRange(14, 38);
+  studio.syncTransport();
+  assert.deepEqual(editor.activeRange(), { inFrame: 14, outFrame: 38 });
+  const rangeBadgeBefore = studio.transport.rangeTextEl.textContent;
+  assert.ok(rangeBadgeBefore.length > 0, 'Transport displays active [In, Out] range badge');
+
+  // 2) While Clip 1 (index 0) is selected, there is NO incoming seam: P is a clean no-op and transport action is disabled
+  editor.select(0);
+  studio.syncTransport();
+  const seamBtn = findAll(studio.transport.root, (n) => n.dataset?.actionId === 'audition-seam')[0];
+  assert.ok(seamBtn, 'StageTransport registers Seam loop (P) action button');
+  assert.equal(seamBtn.disabled, true, 'Seam loop button is disabled on Clip 1 (no incoming seam)');
+  studio.key(makeKeyEvent('p', studio.root, { code: 'KeyP' }));
+  assert.deepEqual(editor.activeRange(), { inFrame: 14, outFrame: 38 });
+
+  // 3) Select Clip 2 (index 1, incoming boundary at 72f = 3.0s) -> Seam loop becomes enabled
+  editor.select(1);
+  studio.syncTransport();
+  assert.equal(seamBtn.disabled, false, 'Seam loop button enables when active clip has a rendered incoming seam');
+
+  // 4) Press `P` -> mounts SequencePlayer in full view, loops [1.5s, 4.5s], and preserves [In, Out] = [14, 38]!
+  studio.key(makeKeyEvent('p', studio.root, { code: 'KeyP' }));
+  assert.equal(studio.view, 'full');
+  const player = studio.sequencePlayer;
+  assert.ok(player, 'P mounts SequencePlayer');
+  assert.equal(player.paused, false, 'SequencePlayer is actively playing');
+  assert.deepEqual(player._region, { start: 1.5, end: 4.5, loop: true });
+  assert.ok(Math.abs(player.currentTime - 1.5) < 1e-6, 'Playback starts at cut - 1.5s (1.5s)');
+
+  // Verify editor [In, Out] patch marks were NOT clobbered!
+  assert.equal(editor.rangeIn, 14);
+  assert.equal(editor.rangeOut, 38);
+  assert.deepEqual(editor.activeRange(), { inFrame: 14, outFrame: 38 });
+  assert.equal(studio.transport.rangeTextEl.textContent, rangeBadgeBefore);
+
+  // Simulate SequencePlayer advancing past 4.5s -> loops back to 1.5s without touching [In, Out]
+  const activeVideoSlot = player._activeSlot();
+  activeVideoSlot.currentTime = 3.0;
+  player._tick(); // Advances segment from Clip 1 into Clip 2 at 3.0s
+  const clip2Slot = player._activeSlot();
+  clip2Slot.currentTime = 1.52; // outputTime ~ 4.52s >= 4.5s region end
+  player._tick();
+  assert.equal(player.paused, false, 'Seam loop keeps playing continuously after region wrap');
+  assert.ok(Math.abs(player.currentTime - 1.5) < 1e-6, 'Seam loop wraps cleanly back to 1.5s');
+  assert.deepEqual(editor.activeRange(), { inFrame: 14, outFrame: 38 }, '[In, Out] remains intact across seam loop wraps');
+
+  // 5) Short clips (< 1.5s on either side) clamp cleanly to [0, totalDuration]
+  editor.state.boxes[0].frames = 24; // 1.0s
+  editor.state.boxes[1].frames = 18; // 0.75s -> totalDuration = 1.75s, cut at 1.0s
+  const clamped = shortcutsMod.computeIncomingSeamRegion(studio, 1);
+  assert.equal(clamped.start, 0);
+  assert.equal(clamped.end, 1.75);
+
+  // 6) Clicking StageTransport `Seam loop` button dispatches `h3c-audition-seam` and loops the clamped region
+  const seenEvents = [];
+  studio.transport.root.addEventListener('h3c-audition-seam', (e) => seenEvents.push(e.detail));
+  seamBtn.click();
+  assert.equal(seenEvents.length, 1);
+  assert.deepEqual(studio.sequencePlayer._region, { start: 0, end: 1.75, loop: true });
+  assert.deepEqual(editor.activeRange(), { inFrame: 14, outFrame: 38 });
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('All new NLE & palette hotkeys are strictly ignored inside editable fields, Focus pages (transport keys), and other open modal dialogs', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 },
+      { id: 'b', frames: 72, exact: true, cut: true, prompt: 'Clip 2.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 72, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 72, fps: 24 } },
+      ],
+    },
+  });
+
+  editor.select(1);
+  editor.setPlayhead(30);
+
+  const ceRoot = document.createElement('div');
+  ceRoot.setAttribute('contenteditable', 'true');
+  ceRoot.isContentEditable = true;
+  const ceChild = document.createElement('span');
+  ceRoot.append(ceChild);
+
+  const editableTargets = [
+    Object.assign(document.createElement('input'), { type: 'text' }),
+    document.createElement('textarea'),
+    document.createElement('select'),
+    ceRoot,
+    ceChild,
+  ];
+
+  const hotkeys = [
+    [',', { code: 'Comma' }],
+    ['.', { code: 'Period' }],
+    ['<', { shiftKey: true, code: 'Comma' }],
+    ['>', { shiftKey: true, code: 'Period' }],
+    ['[', { code: 'BracketLeft' }],
+    [']', { code: 'BracketRight' }],
+    ['Home', {}],
+    ['End', {}],
+    ['p', { code: 'KeyP' }],
+    ['?', { shiftKey: true, code: 'Slash' }],
+    ['/', { ctrlKey: true, code: 'Slash' }],
+  ];
+
+  // 1) Editable inputs/textareas/selects/contenteditable strictly ignore every hotkey
+  for (const node of editableTargets) {
+    document.activeElement = node;
+    for (const [key, opts] of hotkeys) {
+      const ev = makeKeyEvent(key, node, opts);
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `Editable ${node.tagName} must ignore '${key}'`);
+      assert.equal(studio.shortcutsModal.isOpen, false);
+      assert.equal(editor.playheadFrame, 30);
+      assert.equal(editor.selected, 1);
+    }
+  }
+
+  // 2) Another open modal dialog (e.g. historyDialog or any third-party <dialog open>) blocks all NLE & palette hotkeys
+  document.activeElement = studio.root;
+  const otherDialog = document.createElement('dialog');
+  otherDialog.showModal();
+  document.body.append(otherDialog);
+  try {
+    for (const [key, opts] of [...hotkeys, ['Escape', {}]]) {
+      const ev = makeKeyEvent(key, studio.root, opts);
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `Open modal dialog must block '${key}'`);
+      assert.equal(studio.shortcutsModal.isOpen, false);
+      assert.equal(studio.root.hidden, false, 'Escape while another modal is open must never close Studio');
+      assert.equal(editor.playheadFrame, 30);
+    }
+  } finally {
+    otherDialog.close();
+    otherDialog.remove();
+  }
+
+  // 3) On Focus pages (e.g. Story), transport hotkeys do not move hidden playhead, while `?` opens Command Palette
+  studio.openFocus('story');
+  for (const [key, opts] of hotkeys.slice(0, 9)) {
+    const ev = makeKeyEvent(key, studio.root, opts);
+    studio.key(ev);
+    assert.equal(ev.defaultPrevented, false, `Transport key '${key}' must not fire on Story focus page`);
+    assert.equal(editor.playheadFrame, 30);
+  }
+  const openPaletteOnStory = makeKeyEvent('?', studio.root, { shiftKey: true, code: 'Slash' });
+  studio.key(openPaletteOnStory);
+  assert.equal(openPaletteOnStory.defaultPrevented, true);
+  assert.equal(studio.shortcutsModal.isOpen, true);
+  studio.shortcutsModal.close();
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('ShortcutsModal (? / Ctrl+/ / Cmd+/ / header button): capture-phase Escape isolation, category grouping, fuzzy search, and click/Enter execution', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 },
+      { id: 'b', frames: 72, exact: true, cut: true, prompt: 'Clip 2.', seed: 2 },
+    ],
+  };
+  const { studio, editor, shortcutsMod, undoCalls } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 72, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 72, fps: 24 } },
+      ],
+    },
+  });
+
+  // 1) Header `?` trigger button is mounted in `studio.bar` outside `studio.projectActions`
+  assert.ok(studio.shortcutsButton, 'Studio header exposes `?` shortcuts button');
+  assert.equal(studio.shortcutsButton.parentNode, studio.bar);
+  assert.equal(studio.projectActions.contains(studio.shortcutsButton), false);
+  studio.shortcutsButton.click();
+  assert.equal(studio.shortcutsModal.isOpen, true);
+  assert.equal(document.activeElement, studio.shortcutsModal.searchInput);
+
+  // All 4 required NLE categories render in exact order
+  const headings = findAll(studio.shortcutsModal.bodyEl, (n) => n.classList?.contains('h3c-sc-group-title'));
+  assert.deepEqual(headings.map((h) => h.textContent), shortcutsMod.SHORTCUT_CATEGORIES);
+
+  // 2) Capture-phase `keydown` isolation: Escape closes ONLY the palette (never Studio or Focus page),
+  //    and zero keys leak to post-registered document capture listeners or Studio shortcuts underneath.
+  studio.shortcutsModal.close();
+  studio.openFocus('story');
+  assert.equal(studio.focusPage, 'story');
+
+  // Open via `Ctrl+/`
+  studio.key(makeKeyEvent('/', studio.root, { ctrlKey: true, code: 'Slash' }));
+  assert.equal(studio.shortcutsModal.isOpen, true);
+
+  const leakedToDocCapture = [];
+  const docSpy = (e) => leakedToDocCapture.push(e.key);
+  document.addEventListener('keydown', docSpy, true);
+  try {
+    // Dispatch non-modifier NLE keys while modal is open (even targeting document.body) -> zero leakage!
+    for (const k of [' ', 'Delete', 'j', 'k', 'l', 'p', '[', ']']) {
+      document.dispatchEvent(makeKeyEvent(k, document.body));
+    }
+    assert.deepEqual(leakedToDocCapture, [], 'Zero NLE keys leak to document capture listeners while palette is open');
+    assert.equal(editor.state.boxes.length, 2, 'Delete while palette is open never deletes clips');
+    assert.equal(studio.shortcutsModal.isOpen, true);
+
+    // Dispatch Escape on document.body -> closes ONLY palette, Studio & Story focus page remain open!
+    document.dispatchEvent(makeKeyEvent('Escape', document.body));
+    assert.equal(studio.shortcutsModal.isOpen, false, 'Escape closes ShortcutsModal');
+    assert.equal(studio.root.hidden, false, 'Escape NEVER closes Studio underneath');
+    assert.equal(studio.focusPage, 'story', 'Escape NEVER exits Focus page underneath');
+    assert.deepEqual(leakedToDocCapture, [], 'Escape is consumed in capture phase without leaking');
+  } finally {
+    document.removeEventListener('keydown', docSpy, true);
+  }
+
+  // 3) Open via `Cmd+/` (macOS metaKey), filter via substring & fuzzy queries, navigate with ArrowDown/ArrowUp, and execute with Enter
+  studio.backToViewer();
+  editor.select(1);
+  editor.setRange(10, 30);
+  studio.key(makeKeyEvent('/', studio.root, { metaKey: true, code: 'Slash' }));
+  assert.equal(studio.shortcutsModal.isOpen, true);
+
+  // Fuzzy query "audseam" matches "Audition incoming seam loop (±1.5s)"
+  studio.shortcutsModal.setQuery('audseam');
+  let items = findAll(studio.shortcutsModal.bodyEl, (n) => n.classList?.contains('h3c-sc-item'));
+  assert.ok(items.some((b) => b.dataset.commandId === 'audition-incoming-seam'));
+
+  // Exact query "seam loop" highlights `audition-incoming-seam`; pressing Enter closes modal & starts non-destructive seam loop!
+  studio.shortcutsModal.setQuery('seam loop');
+  assert.equal(studio.shortcutsModal.activeId, 'audition-incoming-seam');
+  document.dispatchEvent(makeKeyEvent('Enter', studio.shortcutsModal.searchInput));
+  assert.equal(studio.shortcutsModal.isOpen, false);
+  assert.deepEqual(studio.sequencePlayer?._region, { start: 1.5, end: 4.5, loop: true });
+  assert.deepEqual(editor.activeRange(), { inFrame: 10, outFrame: 30 }, 'Command palette seam loop preserves [In, Out]');
+
+  // 4) ArrowDown / ArrowUp selection + Click-to-execute + Empty-state rendering
+  studio.key(makeKeyEvent('?', studio.root, { shiftKey: true, code: 'Slash' }));
+  assert.equal(studio.shortcutsModal.isOpen, true);
+  const firstActive = studio.shortcutsModal.activeId;
+  document.dispatchEvent(makeKeyEvent('ArrowDown', studio.shortcutsModal.searchInput));
+  const secondActive = studio.shortcutsModal.activeId;
+  assert.notEqual(secondActive, firstActive, 'ArrowDown advances highlighted command');
+  document.dispatchEvent(makeKeyEvent('ArrowUp', studio.shortcutsModal.searchInput));
+  assert.equal(studio.shortcutsModal.activeId, firstActive, 'ArrowUp returns to previous command');
+
+  // Empty-state check
+  studio.shortcutsModal.setQuery('zzzz_nonexistent_command_99');
+  const emptyEl = findAll(studio.shortcutsModal.bodyEl, (n) => n.classList?.contains('h3c-sc-empty'))[0];
+  assert.ok(emptyEl, 'Unmatched query renders empty state message');
+
+  // Click-to-execute `Undo timeline edit` directly from the palette
+  studio.shortcutsModal.setQuery('undo timeline');
+  items = findAll(studio.shortcutsModal.bodyEl, (n) => n.dataset?.commandId === 'undo');
+  assert.equal(items.length, 1);
+  items[0].click();
+  assert.equal(studio.shortcutsModal.isOpen, false, 'Clicking a command closes the palette');
+  assert.equal(undoCalls.length, 1, 'Clicking Undo command invokes host.undo()');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('Pre-registered document capture listener receives zero leaked keys while ShortcutsModal is open, plus backdrop/Ctrl+/ close and Studio.close cleanup', async () => {
+  setupStudioDom();
+  const leakedToPreDocCapture = [];
+  const preDocCapture = (e) => leakedToPreDocCapture.push(e.key);
+  // Register BEFORE Studio or ShortcutsModal is even instantiated!
+  document.addEventListener('keydown', preDocCapture, true);
+
+  const [{ Studio }, { TimelineEditor }] = await Promise.all([
+    import('../../web/h3c_studio.mjs'),
+    import('../../web/h3c_timeline_editor.mjs'),
+  ]);
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 }],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+    history: { canUndo: false, canRedo: false, entries: [], index: 0, endGroup() {} },
+    watch: () => ({ running: false, preview: null }),
+    runningBox: () => null,
+    title: () => 'Capture Test',
+    titleOf: (id) => id,
+    savedBar: document.createElement('span'),
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+  studio.refresh();
+
+  try {
+    studio.openShortcuts();
+    assert.equal(studio.shortcutsModal.isOpen, true);
+
+    for (const k of ['1', '2', ' ', 'Delete', 'j', 'k', 'l', 's', 'p', '[', ']']) {
+      document.dispatchEvent(makeKeyEvent(k, document.body));
+    }
+    assert.deepEqual(leakedToPreDocCapture, [], 'Window capture listener blocks pre-registered document capture listeners');
+    assert.equal(studio.shortcutsModal.isOpen, true);
+
+    // Pressing Escape on document.body closes ONLY ShortcutsModal, zero leak to preDocCapture, Studio stays open
+    document.dispatchEvent(makeKeyEvent('Escape', document.body));
+    assert.equal(studio.shortcutsModal.isOpen, false);
+    assert.equal(studio.root.hidden, false);
+    assert.deepEqual(leakedToPreDocCapture, []);
+
+    // Re-open and toggle closed via Ctrl+/
+    studio.openShortcuts();
+    assert.equal(studio.shortcutsModal.isOpen, true);
+    document.dispatchEvent(makeKeyEvent('/', studio.shortcutsModal.searchInput, { ctrlKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsModal.isOpen, false);
+    assert.equal(studio.root.hidden, false);
+
+    // Re-open and close via backdrop click on dialog element itself
+    studio.openShortcuts();
+    assert.equal(studio.shortcutsModal.isOpen, true);
+    studio.shortcutsModal.dialog.dispatchEvent({
+      type: 'click',
+      bubbles: true,
+      target: studio.shortcutsModal.dialog,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(studio.shortcutsModal.isOpen, false);
+    assert.equal(studio.root.hidden, false);
+
+    // Re-open and verify disabled commands cannot execute and Studio.close() cleans up modal state
+    editor.clearRange();
+    studio.openShortcuts({ initialQuery: 'clear marked' });
+    const clearBtn = findAll(studio.shortcutsModal.bodyEl, (n) => n.dataset?.commandId === 'clear-range')[0];
+    assert.ok(clearBtn);
+    assert.equal(clearBtn.disabled, true);
+    assert.equal(studio.shortcutsModal.executeCommandById('clear-range'), false);
+    assert.equal(studio.shortcutsModal.isOpen, true);
+
+    studio.close();
+    assert.equal(studio.shortcutsModal.isOpen, false, 'Studio.close() cleanly closes ShortcutsModal');
+    assert.equal(studio.root.hidden, true);
+  } finally {
+    document.removeEventListener('keydown', preDocCapture, true);
+    editor.destroy();
+  }
+});
+
+test('Inserted bridge seam loop, exported full_video MP4 seam loop fallback, and Expanded Timeline shuttle/seam navigation', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1 (3.0s).', seed: 1 },
+      { id: 'b', frames: 72, exact: true, cut: true, prompt: 'Clip 2 (3.0s).', seed: 2 },
+    ],
+    bridges: [
+      { before: 'b', mode: 'insert', frames: 24, bypass: false, prompt: '1.0s bridge' },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 72, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 72, fps: 24 } },
+      ],
+      bridges: [
+        { box: 'b', status: 'done', edge_stale: false, video: { file: { filename: 'br_b.mp4' }, frames: 24, fps: 24 } },
+      ],
+    },
+  });
+
+  // 1) Rendered 1.0s insert bridge at [3.0s, 4.0s] -> P loops [1.5s, 5.5s] (1.5s lead-in + 1.0s bridge + 1.5s lead-out)
+  editor.setRange(8, 25);
+  editor.select(1);
+  studio.key(makeKeyEvent('p', studio.root, { code: 'KeyP' }));
+  assert.deepEqual(studio.sequencePlayer?._region, { start: 1.5, end: 5.5, loop: true });
+  assert.deepEqual(editor.activeRange(), { inFrame: 8, outFrame: 25 });
+
+  // 2) Expanded Timeline navigation: `,` / `.` / `<` / `>` / `[` / `]` / `Home` / `End` work in Expanded mode,
+  //    and pressing `P` exits Expanded mode to Viewer so the looping seam is visible!
+  studio.setTimelineExpanded(true);
+  assert.equal(studio.isTimelineExpanded(), true);
+  studio.key(makeKeyEvent('Home', studio.root));
+  assert.equal(studio.currentPlayheadFrame(), 0);
+  studio.key(makeKeyEvent('>', studio.root, { shiftKey: true, code: 'Period' }));
+  assert.equal(studio.currentPlayheadFrame(), 17);
+  studio.key(makeKeyEvent(']', studio.root, { code: 'BracketRight' }));
+  assert.equal(studio.currentPlayheadFrame(), 72);
+  assert.equal(editor.selected, 1);
+
+  studio.key(makeKeyEvent('p', studio.root, { code: 'KeyP' }));
+  assert.equal(studio.isTimelineExpanded(), false, 'P minimizes Expanded Timeline to show looping seam in Viewer');
+  assert.deepEqual(studio.sequencePlayer?._region, { start: 1.5, end: 5.5, loop: true });
+  assert.deepEqual(editor.activeRange(), { inFrame: 8, outFrame: 25 });
+
+  // 3) Exported full_video MP4 fallback when individual box video files are omitted
+  editor.state.bridges = [];
+  editor.setStatus({
+    ok: true,
+    full_video: { filename: 'master_full.mp4', subfolder: '', type: 'output' },
+    full_video_clock: [[0, 144, 0, 1]],
+    boxes: [{ id: 'a', status: 'done' }, { id: 'b', status: 'done' }],
+  });
+  editor.fullLink.setAttribute('href', '/view?filename=master_full.mp4');
+  studio.refresh();
+  editor.select(1);
+  studio.key(makeKeyEvent('p', studio.root, { code: 'KeyP' }));
+  const fullVid = studio.activeVideo();
+  assert.ok(fullVid, 'Exported full_video mounts <video data-view="full">');
+  assert.equal(fullVid.dataset.view, 'full');
+  assert.equal(fullVid.paused, false);
+  assert.ok(Math.abs(fullVid.currentTime - 1.5) < 1e-6);
+  assert.deepEqual(editor.activeRange(), { inFrame: 8, outFrame: 25 });
+
+  studio.giveBack();
+  editor.destroy();
+});

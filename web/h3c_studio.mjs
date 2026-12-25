@@ -17,9 +17,10 @@ import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs
 import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
+import {StageTransport} from './h3c_transport.mjs?v=7fc6f7f81f13';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=47070fc1095d';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=cd89cb8b7274';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -446,6 +447,8 @@ const CSS = `
 .h3cx-inspector .h3ct-panel { min-width:0; }
 .h3cx-inspector input, .h3cx-inspector select, .h3cx-inspector textarea { max-width:100%; }
 .h3cx-project-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.h3cx-studio .h3cx-shortcuts-trigger { min-width:28px; padding:3px 8px; font:600 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--h3b-muted); }
+.h3cx-studio .h3cx-shortcuts-trigger:hover:not(:disabled) { color:#eef3fb; }
 .h3cx-history { width:min(520px,calc(100vw - 24px)); max-height:80dvh; overflow:auto; padding:16px;
   background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:6px; font:14px/1.45 system-ui,sans-serif; }
 .h3cx-history::backdrop { background:#0009; }
@@ -694,10 +697,11 @@ export class Studio {
     root.setAttribute('aria-label', 'H3 Studio');
     rememberDisclosures(root);
     root.addEventListener('keydown', (event) => this.key(event));
+    this.shortcutsModal = new ShortcutsModal(this);
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
     document.addEventListener('keydown', (event) => {
-      if (root.hidden || this.libraryManager?.isOpen || document.querySelector?.('dialog.h3cr-lightbox[open]')
+      if (root.hidden || this.shortcutsModal?.isOpen || this.libraryManager?.isOpen || hasOpenOverlayModal(this, event)
         || (event.target !== document.body && event.target !== document.documentElement)) return;
       root.focus({preventScroll: true});
       this.key(event);
@@ -874,8 +878,12 @@ export class Studio {
     for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.libraryToggle,'refs','Show references'],[this.inspectorToggle,'settings','Show inspector']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo);
+    this.shortcutsButton = button('?', 'Keyboard shortcuts & command palette (? or Ctrl+/)',
+      () => this.openShortcuts(), 'h3cx-shortcuts-trigger');
+    this.shortcutsButton.setAttribute('aria-label', 'Keyboard shortcuts and command palette');
+    this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     bar.append(close, this.libraryToggle, this.inspectorToggle, this.nameEl, this.summarySlot, this.savedSlot,
-      el('span', 'h3cx-grow'), this.projectActions);
+      el('span', 'h3cx-grow'), this.projectActions, this.shortcutsButton);
     this.bar = bar;
     this.buildHistory();
     this.conflictBanner = el('div', 'h3cx-conflict-banner');
@@ -994,6 +1002,16 @@ export class Studio {
       event: 'h3c-create-keyframe-patch',
       onClick: (detail) => this.createKeyframePatchFromRange(detail),
       isEnabled: (snap) => this._canQuickCreateRangePatch(snap),
+    });
+    this.transport.registerAction({
+      id: 'audition-seam',
+      label: 'Seam loop',
+      icon: 'loop',
+      title: 'Audition incoming seam loop (±1.5s around cut without changing In/Out · P)',
+      className: 'h3c-tr-audition-seam',
+      event: 'h3c-audition-seam',
+      onClick: () => auditionIncomingSeam(this),
+      isEnabled: () => canAuditionIncomingSeam(this),
     });
     this.hint = el('p', 'h3cx-hint', CORE_HINT);
     this.pinNote = el('p', 'h3cx-hint h3cx-pin-note');
@@ -2341,9 +2359,14 @@ export class Studio {
     if (focused) this.historyList.querySelector('[aria-current="step"]')?.focus();
   }
 
+  openShortcuts(options = {}) {
+    this.shortcutsModal?.open?.(options);
+  }
+
   close() {
     if (this.root.hidden) return;
     const closingHost = this.host;
+    this.shortcutsModal?.close?.({restoreFocus: false});
     this.libraryManager?.close();
     this.historyDialog.close();
     this.host?.history.endGroup();
@@ -4389,6 +4412,10 @@ export class Studio {
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
+    if (this.shortcutsModal?.isOpen) {
+      event.stopPropagation();
+      return;
+    }
     if (this.libraryManager?.isOpen) {
       event.stopPropagation();
       return;
@@ -4400,7 +4427,12 @@ export class Studio {
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
-    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
+    const inModal = Boolean(
+      this.historyDialog?.open
+      || this.projectErrorDialog?.open
+      || this.host?.editor?.stillBatch?.dialog?.open
+      || hasOpenOverlayModal(this, event),
+    );
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
@@ -4411,7 +4443,7 @@ export class Studio {
       }
     }
     if (event.key === 'Escape') {
-      if (document.querySelector?.('dialog.h3cr-lightbox[open]')) return;
+      if (inModal || document.querySelector?.('dialog.h3cr-lightbox[open]')) return;
       event.preventDefault();
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
@@ -4448,6 +4480,7 @@ export class Studio {
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
+      if (handleExtraStudioKey(this, event, {editable, inModal})) return;
       if (!this.focusPage) {
         if (!event.ctrlKey && !event.metaKey && !event.altKey
           && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
