@@ -1,11 +1,12 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=c8ecf583320b';
+import { scheduleFor, scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=5e3915d97860';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
 import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
 import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
 import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=47840cdc8720';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
-import { decorateIcon } from './h3c_icons.mjs?v=2123dfc8c97d';
+import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
@@ -260,29 +261,7 @@ export function mergeLinks(view, from, into) {
   return links;
 }
 
-const labelNumber = (label) => Number(/\d+/.exec(label)?.[0] ?? 0);
-
-// The box's schedule, or for a box without one, its linked entities in label order with the first linked place as
-// its place.
-export function scheduleFor(box, bible) {
-  if (box.schedule) {
-    const copy = structuredClone(box.schedule);
-    copy.entities = Array.isArray(copy.entities) ? copy.entities : [];
-    return copy;
-  }
-  const known = new Map((Array.isArray(bible?.entities) ? bible.entities : []).map((entity) => [entity.id, entity]));
-  const linked = Object.entries(box.cast ?? {}).sort(([a], [b]) => labelNumber(a) - labelNumber(b))
-    .map(([, id]) => known.get(id)).filter(Boolean);
-  return {entities: [...new Set(linked.filter((entity) => entity.kind !== 'place').map((entity) => entity.id))],
-    place: linked.find((entity) => entity.kind === 'place')?.id ?? null};
-}
-
-// `schedule` without entity `id`, or with `into` in its place; no entity appears twice.
-export function scheduleWithout(schedule, id, into = null) {
-  const swap = (name) => (name === id ? into : name);
-  const entities = Array.isArray(schedule?.entities) ? schedule.entities : [];
-  return {entities: [...new Set(entities.map(swap).filter(Boolean))], place: swap(schedule?.place ?? null)};
-}
+export { scheduleFor, scheduleWithout };
 
 // `bible` with its style's look set to the trimmed `text`, or without `style` when `text` is empty.
 export function withStyle(bible, text) {
