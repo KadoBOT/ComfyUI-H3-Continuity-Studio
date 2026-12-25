@@ -2786,6 +2786,11 @@ class H3C_Timeline(io.ComfyNode):
         refmods.resolve(parsed)
         value = (store.manifest_fingerprint(folder), [ref.get("stamp") for ref in parsed.refmods])
         sources = {source + 1 for index in range(len(parsed.boxes)) for source, _, _ in rules.memory_sources(parsed, index)}
+        if any(box.memory == "framepack" for box in parsed.boxes):
+            from . import framepack_memory
+            for index, box in enumerate(parsed.boxes):
+                if box.memory == "framepack":
+                    sources.update(src + 1 for src in framepack_memory.potential_sources(parsed, index))
         if sources:
             entries = {entry["index"]: entry for entry in saved_manifest(folder, parsed)["segments"]}
             stamps = []

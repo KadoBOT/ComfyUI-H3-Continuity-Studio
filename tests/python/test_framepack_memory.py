@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 import jsonschema
@@ -359,6 +360,20 @@ class TestPhase0RootStabilization(unittest.TestCase):
             out_dt = fp.stabilize_phase0_to_root(drifted_lm.to(dt), root.to(dt), strength=1.0)
             self.assertEqual(out_dt.dtype, dt)
 
+    def test_extract_phase0_token_snaps_forward_past_carried_context(self):
+        # Token index equals its channel value so we can verify exact snapped token selection.
+        vid = torch.arange(20, dtype=torch.float32).view(1, 1, 20, 1, 1).expand(1, 24, 20, 4, 4).clone()
+        # token_offset=0 -> 0; token_offset=5 -> 5
+        self.assertEqual(float(fp.extract_phase0_token(vid, 0)[0, 0, 0, 0, 0].item()), 0.0)
+        self.assertEqual(float(fp.extract_phase0_token(vid, 5)[0, 0, 0, 0, 0].item()), 5.0)
+        # token_offset=12 (after 39f carry = tokens 0..11) MUST snap forward to 15, never backward to carried token 10!
+        self.assertEqual(float(fp.extract_phase0_token(vid, 12)[0, 0, 0, 0, 0].item()), 15.0)
+        # token_offset=7 (after 22f carry = tokens 0..6) MUST snap forward to 10, never backward to carried token 5!
+        self.assertEqual(float(fp.extract_phase0_token(vid, 7)[0, 0, 0, 0, 0].item()), 10.0)
+        # Fallback when clip ends before the next Phase-0 cycle (e.g. total_t=14, token_offset=12 -> last Phase-0=10).
+        short_vid = vid[:, :, :14].clone()
+        self.assertEqual(float(fp.extract_phase0_token(short_vid, 12)[0, 0, 0, 0, 0].item()), 10.0)
+
 
 class TestInvertedMilestonePlanner(unittest.TestCase):
     """Verify periodic 1, 1+K, 1+2K... milestone anchoring and bidirectional last_frame guides."""
@@ -588,12 +603,12 @@ class TestTimelineVisualMemoryAndConditioningIntegration(unittest.TestCase):
             self.assertEqual(tuple(windows[-1].shape), (1, 24, 2, 24, 40))  # Tier 2: 1x 5f tail
 
             pixels = visual_memory.load_pixels(tmp, entries, recs)
-            self.assertIsNotNone(pixels[0])
-            self.assertIsNotNone(pixels[1])
-            assert pixels[0] is not None and pixels[1] is not None
-            # Tier 0 keeps full 384x640; Tier 1 is area-downsampled 2x per axis to 192x320 (4x fewer Qwen pixels!)
+            self.assertTrue(all(p is not None for p in pixels), "Every Tier 0/1/2 cut record must hit _mem.zip without VAE decode")
+            assert pixels[0] is not None and pixels[1] is not None and pixels[-1] is not None
+            # Tier 0 & Tier 2 keep full 384x640 (1 keyframe each); Tier 1 is area-downsampled 2x per axis to 192x320!
             self.assertEqual(tuple(pixels[0][0].shape), (1, px_h, px_w, 3))
             self.assertEqual(tuple(pixels[1][0].shape), (1, px_h // 2, px_w // 2, 3))
+            self.assertEqual(tuple(pixels[-1][0].shape), (1, px_h, px_w, 3))
 
             dummy_clip = _DummyClip()
             dummy_vae = _DummyVae()
@@ -624,13 +639,76 @@ class TestTimelineVisualMemoryAndConditioningIntegration(unittest.TestCase):
 
             # 3) Continuation clip (`a3`, index 2, `cut=False`, predecessor `a2` has 56f > 39f context -> pre-carry Tier 2!)
             cont_recs = visual_memory.records(tl, 2, tmp, entries, lambda idx, e: True, width=px_w, height=px_h)
-            self.assertGreaterEqual(len(cont_recs), 1)
-            self.assertEqual(cont_recs[0]["framepack_tier"], 0)
+            self.assertEqual([r["framepack_tier"] for r in cont_recs], [0, 2])
+            self.assertNotIn("frames", cont_recs[-1])
+            cont_pixels = visual_memory.load_pixels(tmp, entries, cont_recs)
+            self.assertTrue(
+                all(p is not None for p in cont_pixels),
+                "Continuation pre-carry Tier-2 record must hit _mem.zip cache without VAE decode",
+            )
             plan3 = rules.plan_box(tl, 2, 39, True, px_w, px_h, "match", {}, {})
             cont_prompt = visual_memory.box_prompt(tl, 2, 39, plan3, cont_recs)
             self.assertIn("without re-introducing exited people or resetting the outgoing camera framing", cont_prompt)
 
-            # 4) Still continuity resolves cleanly for `memory="framepack"`
+            # 4) Selective / planned render resilience: unrendered or outdated non-dependency clips in `pool_specs`
+            # must NOT crash `build_records`, while missing required `plan_sources` dependencies still raise ValueError,
+            # and `potential_sources` covers the entire candidate pool for `H3C_Timeline.fingerprint_inputs`!
+            pot_10 = fp.potential_sources(tl, 10)
+            self.assertEqual(pot_10, list(range(10)))
+            req_10 = {src for src, _, _ in fp.plan_sources(tl, 10)}
+            non_req = sorted(set(range(10)) - req_10)
+            self.assertGreaterEqual(len(non_req), 2)
+
+            partial_entries = {k: v for k, v in entries.items() if (k - 1) not in non_req}
+            partial_recs = visual_memory.records(
+                tl, 10, tmp, partial_entries, lambda idx, e: idx not in non_req, width=px_w, height=px_h
+            )
+            self.assertGreaterEqual(len(partial_recs), 4)
+            self.assertTrue(all((r["index"] - 1) not in non_req for r in partial_recs))
+
+            # Missing required Tier-0 root still strictly raises ValueError!
+            missing_root_entries = {k: v for k, v in entries.items() if k != 1}
+            with self.assertRaises(ValueError):
+                visual_memory.records(tl, 10, tmp, missing_root_entries, lambda idx, e: True, width=px_w, height=px_h)
+
+            # 5) LRU Phase-0 token cache keeps multi-clip status checks O(N) and invalidates on stamp change
+            fp._PHASE0_TOKEN_CACHE.clear()
+            with mock.patch.object(store, "load_video_window", wraps=store.load_video_window) as spy_load:
+                for check_idx in range(1, 11):
+                    visual_memory.records(tl, check_idx, tmp, entries, lambda idx, e: True, width=px_w, height=px_h)
+                # Across 10 target clips inspecting up to 10 earlier segments each, each unique (segment, start_tok)
+                # is loaded from disk at most once (<= 3 Phase-0 offsets * N, far below O(N^2) uncached reads!).
+                self.assertLessEqual(spy_load.call_count, 24)
+                before_calls = spy_load.call_count
+                # Repeated status poll with unchanged files performs ZERO disk safetensors reads!
+                for check_idx in range(1, 11):
+                    visual_memory.records(tl, check_idx, tmp, entries, lambda idx, e: True, width=px_w, height=px_h)
+                self.assertEqual(spy_load.call_count, before_calls)
+
+            # 6) H3C_Timeline.fingerprint_inputs tracks all `potential_sources` (including opportunistic clips
+            # outside `plan_sources`) so rendering/re-rendering a non-required candidate invalidates node cache!
+            if _ensure_comfy_env():
+                from h3_continuity import nodes as continuity_nodes, timeline_node
+
+                seq_root = os.path.dirname(tmp)
+                seq_name = os.path.basename(tmp)
+                store.write_manifest(
+                    tmp,
+                    {"version": 1, "name": seq_name, "segments": list(entries.values()), "takes": []},
+                )
+                tl_json = json.dumps(document(boxes, bible=bible))
+                opp_clip_0based = non_req[0]  # Not in plan_sources(tl, 10), only in potential_sources!
+                with mock.patch.object(continuity_nodes, "sequences_root", return_value=seq_root):
+                    fp_before = timeline_node.H3C_Timeline.fingerprint_inputs(seq_name, timeline=tl_json)
+                    # Re-write opportunistic clip with a different latent size/mtime so its latent_stamp changes
+                    extra_lat = _structured_latent(22, lat_h, lat_w, angle="cutaway_corner", seed=999)
+                    entries[opp_clip_0based + 1] = self._write_segment(
+                        tmp, opp_clip_0based + 1, tl.boxes[opp_clip_0based].id, 73, extra_lat, px_w=px_w, px_h=px_h
+                    )
+                    fp_after = timeline_node.H3C_Timeline.fingerprint_inputs(seq_name, timeline=tl_json)
+                self.assertNotEqual(fp_before, fp_after)
+
+            # 7) Still continuity resolves cleanly for `memory="framepack"`
             still_plan = still_continuity.resolve(tl, 10, {"kind": "first"}, folder=tmp)
             self.assertEqual(still_plan["mode"], "framepack")
 

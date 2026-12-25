@@ -24,8 +24,11 @@ CAM/APM memory (CVPR 2025) to MiniMax H3's packed-sequence DiT (`PackedLayout`, 
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import math
+import os
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
@@ -169,11 +172,16 @@ def pool_latent_spatial(
 
 
 def extract_phase0_token(video: torch.Tensor, token_offset: int = 0) -> torch.Tensor:
-    """Extract a clean 1-frame Phase-0 (`t % 5 == 0`) `[1, 24, 1, H, W]` slice from `video`."""
+    """Extract a clean 1-frame Phase-0 (`t % 5 == 0`) `[1, 24, 1, H, W]` slice from `video`.
+
+    Snaps `token_offset` up to the first Phase-0 boundary at or after `token_offset` (matching
+    `visual_memory.window_frame`) so carried prior-shot context (e.g. `token_offset=12` after 39f
+    carry) is never sampled unless the clip ends before the next Phase-0 cycle.
+    """
     if not isinstance(video, torch.Tensor) or video.ndim != 5 or video.shape[2] < 1:
         raise ValueError(f"Expected non-empty 5D video latent, got {getattr(video, 'shape', None)}")
     total_t = int(video.shape[2])
-    snapped = max(0, (int(token_offset) // 5) * 5)
+    snapped = ((max(0, int(token_offset)) + 4) // 5) * 5
     if snapped >= total_t:
         snapped = ((total_t - 1) // 5) * 5
     return video[:1, :, snapped : snapped + 1].clone()
@@ -1015,6 +1023,23 @@ def plan_sources(
     return out
 
 
+def potential_sources(timeline, index: int) -> list[int]:
+    """All 0-based candidate source box indices `build_records` may inspect for box `index`.
+
+    Used by `H3C_Timeline.fingerprint_inputs` so ComfyUI's execution cache invalidates whenever any
+    eligible historical shot in the scene/location pool is rendered or re-rendered.
+    """
+    spec = _collect_plan_candidates(timeline, index)
+    found: set[int] = set()
+    if spec["tier0"] is not None:
+        found.add(int(spec["tier0"][0]))
+    if spec["tier2"] is not None:
+        found.add(int(spec["tier2"][0]))
+    for item in spec["pool"]:
+        found.add(int(item["source"]))
+    return sorted(found)
+
+
 def _resolve_source_entry(
     timeline,
     index: int,
@@ -1100,6 +1125,11 @@ def _resolve_source_entry(
     return entry_dir, entry, pinned_source, layer_id, raw_frame, is_imported
 
 
+_PHASE0_TOKEN_CACHE: OrderedDict[tuple[str, int, int, int], torch.Tensor] = OrderedDict()
+_PHASE0_CACHE_LOCK = threading.Lock()
+_PHASE0_CACHE_MAX = 512
+
+
 def _try_load_phase0_disk_token(entry_dir: str, entry: dict[str, Any], raw_frame: int, is_imported: bool) -> torch.Tensor | None:
     if is_imported or not entry_dir:
         return None
@@ -1107,9 +1137,28 @@ def _try_load_phase0_disk_token(entry_dir: str, entry: dict[str, Any], raw_frame
         if not store.has_segment_latents(entry_dir, entry):
             return None
         start_tok = (int(raw_frame) // timing.GRID_STEP) * 5
+        stem = entry.get("stem")
+        cache_key: tuple[str, int, int, int] | None = None
+        if isinstance(stem, str) and stem:
+            lat_path = os.path.normcase(os.path.abspath(os.path.join(entry_dir, stem + ".safetensors")))
+            if os.path.isfile(lat_path):
+                mtime_ns, size = store.latent_stamp(entry_dir, entry)
+                cache_key = (lat_path, int(mtime_ns), int(size), int(start_tok))
+                with _PHASE0_CACHE_LOCK:
+                    cached = _PHASE0_TOKEN_CACHE.get(cache_key)
+                    if cached is not None:
+                        _PHASE0_TOKEN_CACHE.move_to_end(cache_key)
+                        return cached
         tok = store.load_video_window(entry_dir, entry, start_tok, 1)
         if isinstance(tok, torch.Tensor) and tok.ndim == 5 and tok.shape[1] == 24 and tok.shape[2] == 1:
-            return tok
+            cpu_tok = tok.detach().cpu()
+            if cache_key is not None:
+                with _PHASE0_CACHE_LOCK:
+                    _PHASE0_TOKEN_CACHE[cache_key] = cpu_tok
+                    _PHASE0_TOKEN_CACHE.move_to_end(cache_key)
+                    while len(_PHASE0_TOKEN_CACHE) > _PHASE0_CACHE_MAX:
+                        _PHASE0_TOKEN_CACHE.popitem(last=False)
+            return cpu_tok
     except Exception:
         return None
     return None
@@ -1160,7 +1209,6 @@ def build_records(
             "index": source + 1,
             "frame": int(raw_frame),
             "tokens": int(tokens),
-            "frames": 1 if int(tokens) == 1 else timing.frames_for_tokens(int(tokens)),
             "label": label,
             "created": entry.get("created"),
             "layout": (entry.get("timeline") or {}).get("layout"),
@@ -1169,6 +1217,8 @@ def build_records(
             "spatial_scale": int(scale),
             "stabilize_to_root": bool(stabilize_to_root),
         }
+        if int(tokens) > 2:
+            rec["frames"] = timing.frames_for_tokens(int(tokens))
         if pinned_source is not None:
             rec["source_take"] = pinned_source
         if layer_id is not None:
@@ -1240,6 +1290,9 @@ def build_records(
         if tier2_disk_tok is not None:
             seed_sigs.append(rgb8_signature(tier2_disk_tok, root=root_disk_tok))
 
+    required_sources = {
+        src for src, _, _ in plan_sources(timeline, index, max_tier1_landmarks=max_tier1_landmarks)
+    }
     mid_candidates: list[FramePackCandidate] = []
     mid_meta_by_key: dict[tuple[int, int], tuple[str, dict[str, Any], str | None, str | None, int, str]] = {}
 
@@ -1247,9 +1300,18 @@ def build_records(
         src = item["source"]
         if not item["pinned"] and src in occupied_boxes:
             continue
-        ed, e, pin, lay, raw, imp = _resolve_source_entry(
-            timeline, index, src, item["frame"], folder, entries, is_done, width, height, layer_entries, manifest_box
-        )
+        is_required = bool(item["pinned"] or src in required_sources)
+        if is_required:
+            ed, e, pin, lay, raw, imp = _resolve_source_entry(
+                timeline, index, src, item["frame"], folder, entries, is_done, width, height, layer_entries, manifest_box
+            )
+        else:
+            try:
+                ed, e, pin, lay, raw, imp = _resolve_source_entry(
+                    timeline, index, src, item["frame"], folder, entries, is_done, width, height, layer_entries, manifest_box
+                )
+            except ValueError:
+                continue
         if (src, raw, lay) in occupied_keys:
             continue
         if (src, raw) in mid_meta_by_key and not item["pinned"]:
