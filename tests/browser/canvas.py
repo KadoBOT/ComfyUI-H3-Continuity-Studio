@@ -6,6 +6,7 @@ from urllib.parse import urlparse, unquote, parse_qs
 from playwright.sync_api import sync_playwright
 import json
 import os
+import re
 import struct
 import sys
 import zlib
@@ -59,6 +60,16 @@ const FILMS = {
       {id: 'c3', status: 'outdated', video: {file: file('c3.mp4'), frames: 96, fps: 24}, thumb: file('c3.png')},
       {id: 'd4', status: 'next'}, {id: 'e5', status: 'pending'}],
       video_export: {mode: 'preview', can_build: true, ready: false}}},
+  wave: {doc: {version: 1, prompt: '', boxes: [
+    {id: 'a1', frames: 96, prompt: 'Mara waits under the station clock.', seed: 21, memory: 'scene'},
+    {id: 'b2', frames: 96, prompt: 'She checks her watch and looks down the platform.', seed: 22, memory: 'scene'},
+    {id: 'c3', frames: 96, prompt: 'The train pulls in, windows lit.', seed: 23, cut: true, memory: 'scene'}],
+    bible: {entities: [{id: 'e1', kind: 'character', name: 'Mara', pictures: [], description: 'Late twenties, short dark hair.', looks: []}], next: 2}},
+    casts: {a1: {'1': 'e1'}, b2: {'1': 'e1'}},
+    status: {ok: true, message: '', full_video: file('wave.mp4'), boxes: [
+      {id: 'a1', status: 'done', video: {file: file('a1.mp4'), frames: 96, fps: 24}, thumb: file('a1.png')},
+      {id: 'b2', status: 'done', video: {file: file('b2.mp4'), frames: 96, fps: 24}, thumb: file('b2.png')},
+      {id: 'c3', status: 'done', video: {file: file('c3.mp4'), frames: 96, fps: 24}, thumb: file('c3.png')}]}},
 };
 window.showFilm = (name, {remember = null} = {}) => {
   localStorage.clear();
@@ -67,11 +78,14 @@ window.showFilm = (name, {remember = null} = {}) => {
   document.querySelector('.h3ct-root')?.remove();
   const film = FILMS[name], doc = structuredClone(film.doc);
   for (const [id, cast] of Object.entries(film.casts ?? {})) doc.boxes.find((box) => box.id === id).cast = cast;
-  let stored = JSON.stringify(doc), status = structuredClone(film.status), running = null;
+  let stored = JSON.stringify(doc), status = structuredClone(film.status), running = null, size = [512, 512];
   const queued = [], pictures = () => (parseJSON(stored).pictures ?? []);
   const shell = () => shownShell({canvas: canvasIfBuilt(), classic: studioIfBuilt()});
   const host = {read: () => stored, write: (text) => { stored = text; }, context: () => 39,
-    settings: () => ({width: 512, height: 512, context_frames: 39}),
+    settings: () => ({width: size[0], height: size[1], context_frames: 39}),
+    timelineSize: () => [...size], setSize: (width, height) => { size = [width, height]; },
+    setting: (key) => key === 'context_frames' ? {value: 39, values: [22, 39, 90, 141], locked: false} : key === 'carry_audio' ? {value: true, values: [true, false], locked: false} : null,
+    setSetting: () => true,
     connected: () => ({images: pictures().map(({slot, file: name}) => ({name: slot, title: name.replace(/\.\w+$/, ''), preview: `/view?filename=${name}`, studio: true})),
       audios: [], videos: [], video_audios: []}),
     viewUrl: (item) => `/view?filename=${item.filename ?? item.file?.filename}`,
@@ -84,8 +98,9 @@ window.showFilm = (name, {remember = null} = {}) => {
     uploadPicture: async (upload) => ({file: upload.name}),
     bible: async (body) => body.action === 'assign' ? {ok: false, error: 'The fixture has no Cast service.'} : {ok: true, bible: body.bible, prompts: {}, casts: {}},
     buildVideo: async () => ({ok: true}),
-    queue: async (count, box) => {
-      queued.push([count, box]);
+    queue: async (count, box, bridge, receipt, layer) => {
+      queued.push(bridge ? [count, null, 'bridge'] : layer ? [count, box, 'video'] : [count, box]);
+      if (bridge || layer) return;
       running = box;
       setTimeout(() => {
         running = null;
@@ -142,7 +157,14 @@ window.showFilm = (name, {remember = null} = {}) => {
   host.history.capture(true);
   host.openStudio();
   shell().refresh();
-  Object.assign(window, {host, editor, shell, stored: () => JSON.parse(stored), queued});
+  // The node asks for the status again after every edit; the fixture does it when a walk asks.
+  const restatus = () => {
+    const made = new Map(status.boxes.map((item) => [item.id, item]));
+    status = {...status, boxes: parseJSON(stored).boxes.map((item) => made.get(item.id) ?? {id: item.id, status: 'pending'})};
+    editor.setStatus(status);
+    shell().refresh();
+  };
+  Object.assign(window, {host, editor, shell, stored: () => JSON.parse(stored), queued, restatus});
   return shell().kind;
 };
 window.ready = true;
@@ -187,6 +209,7 @@ with sync_playwright() as p:
     def open_page(width, height):
         page = browser.new_page(viewport={'width': width, 'height': height}, device_scale_factor=1)
         page.on('pageerror', lambda error: errors.append(f'{width}px: {error}'))
+        page.on('dialog', lambda dialog: dialog.accept())
         page.on('console', lambda message: errors.append(f'{width}px console: {message.text}') if message.type == 'error' and 'Failed to load resource' not in message.text else None)
         page.route('**/*', route)
         page.goto('https://h3c.test/fixture')
@@ -196,6 +219,9 @@ with sync_playwright() as p:
     def settle(page, ms=120):
         page.evaluate('()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
         page.wait_for_timeout(ms)
+
+    def menu_item(page, word):
+        return page.locator('.h3cv-menu:visible button', has=page.locator('.h3cv-menu-word', has_text=re.compile(f'^{re.escape(word)}$')))
 
     def shot(page, name):
         settle(page)
@@ -231,7 +257,7 @@ with sync_playwright() as p:
     page.locator('.h3cv-next').click()
     settle(page)
     shot(page, 'desktop-5-next-menu')
-    page.locator('.h3cv-menu:visible button', has_text='Cut').click()
+    menu_item(page, 'Cut').click()
     settle(page)
     check('a second clip joined as a Cut', page.evaluate("stored().boxes.length === 2 && stored().boxes[1].cut === true && !stored().boxes[1].new_scene"))
     check('the new clip is selected, ready to describe', page.evaluate("editor.core.selected === 1 && document.activeElement === shell().panel.prompt"))
@@ -259,7 +285,7 @@ with sync_playwright() as p:
     page.locator('.h3cv-layer .h3cv-join').nth(0).click()
     settle(page)
     shot(page, 'desktop-10-join-menu')
-    page.locator('.h3cv-menu:visible button', has_text='New scene').click()
+    menu_item(page, 'New scene').click()
     settle(page)
     check('the join changed through the menu', page.evaluate("stored().boxes[1].cut === true && stored().boxes[1].new_scene === true"))
     check('Undo is offered after a change', page.locator('.h3cv-history').first.is_enabled())
@@ -363,6 +389,73 @@ with sync_playwright() as p:
     check('back in Canvas clip 4 is done', 'Done' in page.locator('.h3cv-clip').nth(3).inner_text())
     check('no Keep question for a take that landed elsewhere', page.locator('.h3cv-decide:visible').count() == 0)
 
+    # What Classic had and Canvas now has: film settings, Generate all, remembering, several takes, a bridge,
+    # another video of a clip, a join that plays, a voice, and the door to the picture generator
+    check('the parity film opens in Canvas', page.evaluate("showFilm('wave', {remember: 'canvas'})") == 'canvas')
+    settle(page, 300)
+    page.locator('.h3cv-settings-open').click()
+    settle(page)
+    check('Film settings opens with the picture size', page.evaluate("shell().settings.dialog.open && shell().settings.width.value === '512'"))
+    shot(page, 'desktop-19-film-settings')
+    page.evaluate("shell().settings.dialog.close()")
+    page.locator('.h3cv-clip').nth(1).click()
+    settle(page)
+    check('the clip panel offers several takes at once', page.locator('.h3cv-take-count:visible option').count() >= 2)
+    page.locator('.h3cv-panel select[aria-label="Remembering"]').select_option('selected')
+    settle(page)
+    check('Remembering is set and shows its moments', page.evaluate("stored().boxes[1].memory") == 'selected' and page.locator('.h3cv-moments:visible').count() == 1)
+    page.evaluate("document.querySelector('.h3cv-moments').scrollIntoView({block: 'center'})")
+    shot(page, 'desktop-20-remembering')
+    page.locator('.h3cv-panel select[aria-label="Remembering"]').select_option('scene')
+    settle(page)
+    page.evaluate('restatus()')
+    settle(page)
+    page.locator('.h3cv-layer .h3cv-join').nth(1).click()
+    settle(page)
+    shot(page, 'desktop-21-join-menu-bridge')
+    check('the join menu offers a bridge and to play the join', menu_item(page, 'Add a bridge').is_enabled() and menu_item(page, 'Play this join').is_enabled())
+    menu_item(page, 'Add a bridge').click()
+    settle(page)
+    check('a bridge is added into clip 3', page.evaluate("stored().bridges?.length === 1 && stored().bridges[0].before === 'c3'"))
+    check('the join shows its bridge', page.locator('.h3cv-layer .h3cv-join.h3cv-bridged').count() == 1)
+    page.evaluate('restatus()')
+    settle(page)
+    check('the bridge can be generated once the film is checked', page.locator('.h3cv-panel button.h3cv-primary:visible', has_text='Generate the bridge').is_enabled())
+    shot(page, 'desktop-22-bridge-panel')
+    page.locator('.h3cv-panel button.h3cv-primary:visible', has_text='Generate the bridge').click()
+    settle(page)
+    check('Generate on the bridge queues only the bridge', page.evaluate('queued') == [[1, None, 'bridge']])
+    page.locator('.h3cv-layer .h3cv-join').nth(0).click()
+    settle(page)
+    menu_item(page, 'Play this join').click()
+    settle(page)
+    check('a join plays on the film', page.evaluate("shell().filmPlayer.open && shell().filmNote.textContent") == 'The end of clip 1 into clip 2.')
+    shot(page, 'desktop-23-play-join')
+    page.evaluate("shell().filmPlayer.close()")
+    page.locator('.h3cv-clip').nth(0).click()
+    settle(page)
+    page.locator('.h3cv-panel button', has_text='+ Video').click()
+    settle(page)
+    check('another video of clip 1 is added and picked', page.evaluate("stored().boxes[0].layers?.length === 1 && editor.core.pickedLayer()?.id === stored().boxes[0].layers[0].id"))
+    check('the clip says it has two videos', page.locator('.h3cv-clip').nth(0).locator('.h3cv-tag').inner_text() == '2 videos')
+    page.evaluate("document.querySelector('.h3cv-video-pick').scrollIntoView({block: 'center'})")
+    shot(page, 'desktop-24-videos-in-a-clip')
+    page.locator('.h3cv-card', has_text='Mara').first.click()
+    settle(page)
+    page.locator('.h3cv-voice input.h3cv-input').fill('Low and dry, unhurried.')
+    page.locator('.h3cv-voice input.h3cv-input').blur()
+    settle(page, 300)
+    check('a character has a voice', page.evaluate("stored().bible.entities[0].voice") == 'Low and dry, unhurried.')
+    shot(page, 'desktop-25-voice')
+    page.locator('.h3cv-clip').nth(2).click()
+    settle(page)
+    page.locator('.h3cv-panel .h3cv-link:visible', has_text='Generate one in Classic').last.click()
+    settle(page, 500)
+    check('the picture generator opens in Classic on that clip and picture', page.evaluate("shell().kind === 'classic' && editor.core.selected === 2 && editor.activeTab === 'still' && editor.frameImages.target.kind === 'last'"))
+    shot(page, 'desktop-26-picture-generator')
+    check('the rich film opens in Canvas again', page.evaluate("showFilm('rich', {remember: 'canvas'})") == 'canvas')
+    settle(page, 300)
+
     # Keyboard: arrows between clips, the card has a focus ring, Escape leaves
     page.locator('.h3cv-clip').nth(0).focus()
     page.keyboard.press('ArrowRight')
@@ -398,7 +491,7 @@ with sync_playwright() as p:
     page.locator('.h3cv-list .h3cv-join').nth(1).click()
     settle(page)
     shot(page, 'phone-5-join-menu')
-    page.locator('.h3cv-menu:visible button', has_text='Extend').click()
+    menu_item(page, 'Extend').click()
     settle(page)
     check('phone: a pill changes the join', page.evaluate("!stored().boxes[2].cut"))
     page.locator('.h3cv-list .h3cv-rowcard').nth(1).click()
@@ -406,6 +499,25 @@ with sync_playwright() as p:
     shot(page, 'phone-6-clip-panel')
     overflow = page.evaluate("document.documentElement.scrollWidth > innerWidth || [...document.querySelectorAll('.h3cv *')].some(n => n.getClientRects().length && n.getBoundingClientRect().right > innerWidth + 1 && !n.closest('.h3cv-takes, .h3cv-list'))")
     check('phone: nothing runs off the side', not overflow)
+    check('phone: the parity film is a list', page.evaluate("showFilm('wave', {remember: 'canvas'})") == 'canvas')
+    settle(page, 300)
+    page.locator('.h3cv-list .h3cv-join').nth(1).click()
+    settle(page)
+    shot(page, 'phone-8-join-menu-bridge')
+    menu_item(page, 'Add a bridge').click()
+    settle(page)
+    check('phone: a bridge opens in the full-screen panel', page.evaluate("stored().bridges?.length === 1") and page.locator('.h3cv-panel.h3cv-panel-open .h3cv-back:visible').count() == 1)
+    shot(page, 'phone-9-bridge-panel')
+    page.locator('.h3cv-back').click()
+    settle(page)
+    page.locator('.h3cv-list .h3cv-rowcard').nth(0).click()
+    settle(page)
+    page.locator('.h3cv-panel button', has_text='+ Video').click()
+    settle(page)
+    page.evaluate("document.querySelector('.h3cv-video-pick').scrollIntoView({block: 'start'})")
+    shot(page, 'phone-10-videos')
+    overflow = page.evaluate("document.documentElement.scrollWidth > innerWidth || [...document.querySelectorAll('.h3cv *')].some(n => n.getClientRects().length && n.getBoundingClientRect().right > innerWidth + 1 && !n.closest('.h3cv-takes, .h3cv-list'))")
+    check('phone: the new parts stay on the screen', not overflow)
     page.locator('.h3cv-bar .h3cs-switch button', has_text='Classic').click()
     settle(page, 400)
     check('phone: the switch opens Classic', page.evaluate("shell().kind") == 'classic')

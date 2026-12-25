@@ -2,12 +2,13 @@
 // core, so either can be open on a film and a switch between them loses nothing. This shell is the top bar, the
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
-import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
-import { boardOf } from './h3c_canvas_board.mjs?v=59397502c1e4';
-import { exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=4ed1ecdfcbe2';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=f2c8df5c1f5d';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=4134ddc97b68';
-import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=ad15fd6cc2ac';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import { boardOf, bridgeBlockText } from './h3c_canvas_board.mjs?v=80d32c5e840b';
+import { allStep, exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=7c0322ad6baa';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=14b2b2c9b233';
+import { FilmSettings } from './h3c_canvas_settings.mjs?v=9394397b25f0';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=fb1bb1b0a091';
+import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=a956d18c0331';
 import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=1a7c925420b5';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
 import { historyShortcut } from './h3c_history.mjs?v=ed83a634a9e8';
@@ -38,6 +39,9 @@ export class Canvas {
     this.awaiting = null;
     this.wantDownload = false;
     this.wantPlay = false;
+    this.wantJoin = null;
+    this.stopRegion = null;
+    this.allCount = 0;
     this.activity = null;
     this.unsubscribe = null;
     this.frame = null;
@@ -73,6 +77,8 @@ export class Canvas {
       onOpen: (index) => this.selectClip(index, {open: true}),
       onAct: (index, kind) => (kind === 'describe' ? this.describe(index) : this.generate(index)),
       onJoin: (index, kind) => this.change(() => this.core.setJoinOf(index, kind)),
+      onBridge: (index, what) => this.bridge(index, what),
+      onPlayJoin: (index) => this.playFilm(index),
       onAdd: (kind) => this.addClip(kind),
       onMove: (index, target) => this.change(() => this.core.moveTo(index, target)),
       onDelete: (index) => this.change(() => this.core.deleteClip(index)),
@@ -88,7 +94,10 @@ export class Canvas {
     this.panel = new CanvasPanel({
       onBack: () => this.closePanel(),
       onOpenClassic: (page, index) => this.openClassic(page, index),
+      onStill: (index, end) => this.openStill(index, end),
       onGenerate: (index, options) => this.generate(index, options),
+      onGenerateBridge: (index, options) => this.generateBridge(index, options),
+      onBridge: (index, what) => this.bridge(index, what),
       onClip: (index) => this.selectClip(index),
       onCard: (key) => this.selectCard(key),
       onMenu: (anchor, spec) => this.view.menu.open(anchor, spec),
@@ -111,7 +120,7 @@ export class Canvas {
     const main = el('div', 'h3cv-main');
     main.append(this.buildRail(), this.view.root, this.panel.root);
     root.append(this.buildBar(), this.conflictBanner, this.syncNoticeBanner, this.readOnlyNotice, this.activityNotice, main,
-      this.buildFilmBar(), this.view.menu.root, this.buildFilmPlayer());
+      this.buildFilmBar(), this.view.menu.root, this.buildFilmPlayer(), this.settings.dialog);
 
     this.phone = globalThis.matchMedia?.(PHONE_QUERY) ?? null;
     this.phone?.addEventListener?.('change', () => this.refresh());
@@ -133,6 +142,13 @@ export class Canvas {
       if (!this.nameEl.disabled) this.openLibrary();
     });
 
+    this.settings = new FilmSettings();
+    this.settingsButton = button('', 'h3cv-btn h3cv-quiet h3cv-settings-open', () => {
+      if (this.host) this.settings.open(this.host);
+    });
+    decorateIcon(this.settingsButton, 'settings', 'Film settings');
+    this.settingsButton.title = 'Film settings: the size, what each clip carries over, and what is said before every clip';
+
     this.switchEl = interfaceSwitch('canvas', (which) => this.host?.switchInterface?.(which));
     this.counts = el('span', 'h3cv-counts');
     this.savedSlot = el('span', 'h3cv-saved');
@@ -148,9 +164,11 @@ export class Canvas {
     decorateIcon(this.redoButton, 'redo', 'Redo');
     this.redoButton.title = 'Redo the change you undid (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)';
     this.exportButton = button('Export video', 'h3cv-btn h3cv-export', () => this.exportVideo());
+    this.allButton = button('', 'h3cv-btn h3cv-all', () => this.generateAll());
+    this.allButton.hidden = true;
     this.nextButton = button('', 'h3cv-btn h3cv-primary h3cv-next', () => this.next());
-    bar.append(leave, this.nameEl, this.switchEl, this.counts, this.savedSlot, grow, this.progress, this.stopButton,
-      this.undoButton, this.redoButton, this.exportButton, this.nextButton);
+    bar.append(leave, this.nameEl, this.settingsButton, this.switchEl, this.counts, this.savedSlot, grow, this.progress, this.stopButton,
+      this.undoButton, this.redoButton, this.exportButton, this.allButton, this.nextButton);
     return bar;
   }
 
@@ -165,7 +183,14 @@ export class Canvas {
     };
     this.clipTool = tool('video', 'Clip', 'Add a clip after the last one', () => this.view.openAdd(this.clipTool));
     this.clipTool.setAttribute('aria-haspopup', 'menu');
-    this.characterTool = tool('face', 'Character', 'Add a character to plug into clips', () => this.addCharacter());
+    this.castTool = tool('face', 'Cast', 'Add a character, a place or a prop to plug into clips', () => this.view.menu.open(this.castTool, {
+      title: 'Add to the Cast',
+      items: [
+        {label: 'Character', help: 'A person or creature whose face and outfit should stay the same.', action: () => this.addEntity('character')},
+        {label: 'Place', help: 'A room or location the film comes back to.', action: () => this.addEntity('place')},
+        {label: 'Prop', help: 'An object that should look the same every time.', action: () => this.addEntity('prop')},
+      ]}));
+    this.castTool.setAttribute('aria-haspopup', 'menu');
     this.pictureTool = tool('image', 'Picture', 'Add a picture from your computer', () => this.pictureInput.click());
     this.pictureInput = el('input');
     this.pictureInput.type = 'file';
@@ -177,7 +202,7 @@ export class Canvas {
       this.pictureInput.value = '';
       this.addPictures(files);
     });
-    rail.append(this.clipTool, this.characterTool, this.pictureTool, this.pictureInput);
+    rail.append(this.clipTool, this.castTool, this.pictureTool, this.pictureInput);
     return rail;
   }
 
@@ -211,6 +236,7 @@ export class Canvas {
     foot.append(this.filmNote, close);
     dialog.append(this.filmVideo, foot);
     dialog.addEventListener('close', () => {
+      this.stopRegion?.();
       this.filmVideo.pause?.();
       this.filmVideo.removeAttribute('src');
       this.filmVideo.load?.();
@@ -239,6 +265,8 @@ export class Canvas {
       this.panelOpen = false;
       this.awaiting = null;
       this.wantDownload = this.wantPlay = false;
+      this.wantJoin = null;
+      this.allCount = 0;
       this.hideConflictBanner();
       this.hideSyncNotice();
       this.hideActivity();
@@ -263,6 +291,7 @@ export class Canvas {
     this.libraryManager?.close();
     this.view.menu.close({focus: false});
     this.filmPlayer.close?.();
+    this.settings.close();
     host?.core?.flushTyping?.();
     host?.history?.endGroup?.();
     this.hideConflictBanner();
@@ -433,9 +462,13 @@ export class Canvas {
     const state = core.state, statusOf = (box) => core.statusOf(box), readOnly = core.readOnly.length > 0;
     const busy = this.busy(), positions = this.positions();
     const board = this.board = boardOf({state, statusOf, connected: host.connected?.() ?? null, positions,
-      generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly});
+      generating: busy?.number ?? null, viewUrl: (file) => host.viewUrl(file), readOnly,
+      bridgeOf: (id) => (core.stale ? undefined : core.bridgeStatusOf(id)),
+      bridgeBlock: (index) => bridgeBlockText(core.bridgeCheck(index)),
+      playBlock: (index) => this.joinPlayBlock(index)});
     const blank = !board.notice && !this.started && (state.boxes.length === 0 || model.isStarterBlankTimeline(state, statusOf));
-    if (this.card && !board.cards.some((card) => card.key === this.card)) this.card = null;
+    const bridged = this.card?.startsWith('bridge:') ? this.card.slice(7) : null;
+    if (this.card && !(bridged ? board.joins.some((join) => join.bridge?.key === this.card) : board.cards.some((card) => card.key === this.card))) this.card = null;
     const selected = core.box()?.id ?? null, phone = this.isPhone();
     this.view.draw(board, {selected, card: this.card, readOnly, phone, blank, busy: !!busy,
       placed: !!positions && Object.keys(positions).length > 0});
@@ -444,7 +477,7 @@ export class Canvas {
     const showPanel = !board.notice && !blank;
     this.panel.root.hidden = !showPanel;
     this.panel.root.classList.toggle('h3cv-panel-open', showPanel && this.panelOpen);
-    this.panel.show(!showPanel ? null : this.card ? {kind: 'card', key: this.card} : {kind: 'clip'});
+    this.panel.show(!showPanel ? null : !this.card ? {kind: 'clip'} : bridged ? {kind: 'bridge', box: bridged} : {kind: 'card', key: this.card});
     this.panel.refresh(board, {busy: !!busy});
 
     // Top bar
@@ -459,6 +492,12 @@ export class Canvas {
     const step = this.step = nextStep({state, statusOf, busy, readOnly});
     this.nextButton.textContent = step.label;
     this.nextButton.disabled = step.disabled;
+    // An edit leaves the count unknown until the film is checked again; the button keeps what it said meanwhile.
+    if (!core.stale && core.status?.ok) this.allCount = core.remaining();
+    const all = allStep({state, remaining: board.notice ? 0 : this.allCount, busy, readOnly});
+    this.allButton.hidden = !all.show;
+    this.allButton.textContent = all.label;
+    this.allButton.title = all.title;
     const out = this.out = exportStep(core.status, {attached});
     this.exportButton.textContent = out.label;
     this.exportButton.title = out.title;
@@ -469,7 +508,7 @@ export class Canvas {
     } else if (this.wantDownload && out.kind === 'none') this.wantDownload = false;
     this.readOnlyNotice.hidden = !readOnly;
     if (readOnly) this.readOnlyNotice.textContent = model.readOnlyNote(core.readOnly);
-    for (const tool of [this.clipTool, this.characterTool, this.pictureTool]) tool.disabled = readOnly || !!board.notice;
+    for (const tool of [this.clipTool, this.castTool, this.pictureTool]) tool.disabled = readOnly || !!board.notice;
 
     // Film bar
     this.filmBar.hidden = !!board.notice || blank;
@@ -478,8 +517,10 @@ export class Canvas {
     this.playButton.title = play.title;
     this.playButton.disabled = !play.file && !(play.canBuild && !attached);
     if (this.wantPlay && play.file) {
+      const join = this.wantJoin;
       this.wantPlay = false;
-      this.showFilm(play);
+      this.wantJoin = null;
+      this.showFilm(play, join);
     }
     const signature = JSON.stringify([board.segments, selected, this.card]);
     if (this.segments.dataset.signature !== signature) {
@@ -579,21 +620,51 @@ export class Canvas {
     this.selectClip(made, {open: true});
   }
 
-  async generate(index, {again = false} = {}) {
+  async generate(index, {again = false, count = 1, video = null} = {}) {
     const core = this.core;
     if (!core || this.busy()) return null;
     core.flushTyping();
-    if (!core.focus(index)) return this.refresh();
+    if (!(video ? core.pickVideo(index, video) : core.focus(index))) return this.refresh();
     const box = core.box();
     this.card = null;
     this.started = true;
     const before = JSON.stringify(core.statusOf(box)?.video ?? null);
-    const running = core.generate(index, {again});
+    const running = core.generate(index, {again, count, video});
     this.refresh();
     const outcome = await running;
-    if (outcome?.queued > 0) this.awaiting = {box: box.id, video: before};
+    if (outcome?.queued > 0 && !video) this.awaiting = {box: box.id, video: before};
     if (this.host) this.refresh();
     return outcome;
+  }
+
+  // The bridge across the join into clip `index`: 'add' one and open it, 'open' it in the panel, or 'remove' it.
+  bridge(index, what) {
+    const core = this.core, id = core?.state.boxes[index]?.id;
+    if (!id || core.readOnly.length) return;
+    core.flushTyping();
+    const key = `bridge:${id}`;
+    if (what === 'remove') {
+      core.removeBridgeOf(index);
+      if (this.card === key) this.card = null;
+      return this.refresh();
+    }
+    if (what === 'add') {
+      if (!core.addBridge(index)) return this.refresh();
+      this.started = true;
+    } else core.focus(index);
+    this.selectCard(key, {open: true});
+  }
+
+  async generateBridge(index, {again = false} = {}) {
+    const core = this.core;
+    if (!core || this.busy()) return false;
+    core.flushTyping();
+    this.started = true;
+    const running = core.generateBridge(index, {again});
+    this.refresh();
+    const queued = await running;
+    if (this.host) this.refresh();
+    return queued;
   }
 
   next() {
@@ -606,6 +677,15 @@ export class Canvas {
     else if (step.kind === 'classic') this.openClassic(null, null);
   }
 
+  // Queues every run the film still needs, in film order, as Classic's Render remaining does.
+  async generateAll() {
+    const core = this.core;
+    if (!core || core.readOnly.length || core.isBusy()) return;
+    core.flushTyping();
+    await core.queue();
+    if (this.host) this.refresh();
+  }
+
   // Opens the Classic Studio on this film: on `page` when it names one, on clip `index` when that is given.
   openClassic(page, index) {
     const host = this.host, core = this.core;
@@ -615,18 +695,27 @@ export class Canvas {
     host.switchInterface?.('classic', {page: page ?? undefined});
   }
 
-  async addCharacter() {
+  // Opens Classic on clip `index`'s picture generator, for its first or its last picture.
+  openStill(index, end) {
+    const host = this.host, box = this.core?.state.boxes[index];
+    if (!host || !box) return;
+    this.openClassic('box', index);
+    host.editor?.openStillTarget?.(box.id, {kind: end});
+  }
+
+  // Adds a character, place or prop to the Cast, as Classic's Cast page does, and opens its card.
+  async addEntity(kind) {
     const cast = this.host?.editor?.cast, core = this.core;
     if (!cast || !core || core.readOnly.length) return;
     core.flushTyping();
     const before = new Set((core.state.bible?.entities ?? []).map((entity) => entity.id));
-    const done = await cast.addEntity('character');
+    const done = await cast.addEntity(kind);
     if (!this.host) return;
     const made = done && (core.state.bible?.entities ?? []).find((entity) => !before.has(entity.id));
     this.started = true;
     if (made) this.selectCard(`entity:${made.id}`, {open: true});
     else {
-      this.panel.note = cast.note ?? 'The character could not be added.';
+      this.panel.note = cast.note || 'That could not be added to the Cast.';
       this.refresh();
     }
   }
@@ -673,12 +762,15 @@ export class Canvas {
     link.remove();
   }
 
-  playFilm() {
+  // Plays the film, or with `join` the few seconds around the join into that clip. A film that is not put together yet
+  // is asked for first and plays when it arrives.
+  playFilm(join = null) {
     const play = this.play;
     if (!play) return;
-    if (play.file) return this.showFilm(play);
+    if (play.file) return this.showFilm(play, join);
     if (!play.canBuild) return;
     this.wantPlay = true;
+    this.wantJoin = join;
     Promise.resolve(this.host.buildVideo?.('draft')).then((status) => {
       if (status?.ok === false) this.wantPlay = false;
       if (this.host) this.refresh();
@@ -687,11 +779,46 @@ export class Canvas {
     this.playButton.disabled = true;
   }
 
-  showFilm(play) {
+  // Why the join into clip `index` cannot play yet, or '' when it can.
+  joinPlayBlock(index) {
+    const play = filmPlay(this.core.status);
+    const attached = !!this.host?.project || this.core.host.projectAttached === true;
+    const can = play.file || (play.canBuild && !attached);
+    if (can && this.core.joinRegion(index)) return '';
+    return `Generate clip ${index} and clip ${index + 1} first. Then the join can play.`;
+  }
+
+  showFilm(play, join = null) {
+    const region = join == null ? null : this.core.joinRegion(join);
+    this.stopRegion?.();
     this.filmVideo.src = this.host.viewUrl(play.file);
-    this.filmNote.textContent = play.title;
+    this.filmNote.textContent = region ? `The end of clip ${join} into clip ${join + 1}.` : play.title;
     if (!this.filmPlayer.open) this.filmPlayer.showModal?.();
-    this.filmVideo.play?.()?.catch?.(() => {});
+    if (region) this.playRegion(region);
+    else this.filmVideo.play?.()?.catch?.(() => {});
+  }
+
+  // Plays the film from `start` and pauses it at `end`; after that the player is the viewer's again.
+  playRegion({start, end}) {
+    const video = this.filmVideo;
+    const begin = () => {
+      video.removeEventListener('loadedmetadata', begin);
+      video.currentTime = start;
+      video.play?.()?.catch?.(() => {});
+    };
+    const onTime = () => {
+      if (video.currentTime < end) return;
+      video.pause?.();
+      stop();
+    };
+    const stop = () => {
+      video.removeEventListener('timeupdate', onTime);
+      video.removeEventListener('loadedmetadata', begin);
+      if (this.stopRegion === stop) this.stopRegion = null;
+    };
+    this.stopRegion = stop;
+    video.addEventListener('timeupdate', onTime);
+    video.addEventListener('loadedmetadata', begin);
   }
 
   key(event) {
@@ -699,7 +826,7 @@ export class Canvas {
       event.stopPropagation();
       return;
     }
-    if (this.newProjectDialog?.open || this.projectErrorDialog?.open || this.filmPlayer.open) {
+    if (this.newProjectDialog?.open || this.projectErrorDialog?.open || this.filmPlayer.open || this.settings.dialog.open) {
       event.stopPropagation();
       if (event.key === 'Escape' && this.newProjectDialog?.open) {
         event.preventDefault();

@@ -1,6 +1,6 @@
 // Studio pictures as the film holds them: which slots are free, what a picture is to a picture list, and adding or
 // removing one. No page code, so the film core and the Canvas board function can use it.
-import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
 
 const FIRST_SLOT = 17;
 

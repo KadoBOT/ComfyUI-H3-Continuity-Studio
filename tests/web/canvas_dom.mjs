@@ -57,6 +57,24 @@ export function shellHost(core, extra = {}) {
     switchInterface(which, options) { calls.push(['switch', which, options?.page ?? null]); },
     openStudio(page) { calls.push(['open', page ?? null]); },
     async buildVideo(quality) { calls.push(['build', quality]); return {ok: true}; },
+    settings: {width: 768, height: 448, context_frames: '39', carry_audio: true}, locked: new Set(),
+    timelineSize() { return this.locked.has('width') ? null : [this.settings.width, this.settings.height]; },
+    setSize(width, height) {
+      calls.push(['size', width, height]);
+      if (this.locked.has('width')) return false;
+      Object.assign(this.settings, {width: Math.round(width / 32) * 32, height: Math.round(height / 32) * 32});
+      return true;
+    },
+    setting(name) {
+      return name in this.settings ? {value: this.settings[name], locked: this.locked.has(name),
+        values: name === 'context_frames' ? ['22', '39', '90', '141'] : null} : null;
+    },
+    setSetting(name, value) {
+      calls.push(['setting', name, value]);
+      if (this.locked.has(name)) return false;
+      this.settings[name] = value;
+      return true;
+    },
     ...extra};
   return host;
 }

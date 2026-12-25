@@ -2,15 +2,26 @@
 // happens in it, how long it is, how it starts, what is plugged in, what it remembers. For a character, picture or
 // sound: its few fields and the clips it is plugged into. Every change goes through the film core, or through the
 // Cast functions Classic's Cast page calls.
-import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
-import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=59397502c1e4';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import { JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=80d32c5e840b';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
+import { MAX_TAKES } from './h3c_take_rules.mjs?v=395cc85b2f3d';
+import { MAX_MOMENTS } from './h3c_film_core.mjs?v=6c9c25344f93';
+import { VideosPart, videoName } from './h3c_canvas_videos.mjs?v=61d641408da7';
+import { VoicePart } from './h3c_canvas_voice.mjs?v=0d23fd420f80';
+import { BridgePart } from './h3c_canvas_bridge.mjs?v=81d4bf78efd2';
 import { decorateIcon } from './h3c_icons.mjs?v=fcff206d77b5';
-import { button, el } from './h3c_canvas_view.mjs?v=f2c8df5c1f5d';
+import { button, el } from './h3c_canvas_view.mjs?v=14b2b2c9b233';
 
-const ROLE_WORDS = {picture: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
+const ROLE_WORDS = {picture: 'Reference', video: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};
-const MEMORY_WORDS = {scene_tail: 'End of the scene', selected: 'Chosen clips', cast: 'Cast'};
+const MEMORY_WORDS = {off: 'Nothing', scene: 'Same scene', scene_tail: 'End of the clip before', selected: 'Moments I choose', cast: 'Cast'};
+const MEMORY_HELP = {
+  off: 'This clip is made without looking back at earlier clips.',
+  scene_tail: 'Looks only at the end of the clip before it in this scene. Use it when people have moved or changed pose since the scene began.',
+  selected: 'Looks at up to three moments you pick from earlier clips, each with a few words about what to keep.',
+  cast: 'Looks at the clips that show this clip’s characters, places and props, so each keeps its look.',
+};
 const WHY = {
   read_only: 'This film is read-only here.',
   no_video_output: 'Connect this node’s video output in the workflow, then generate.',
@@ -18,6 +29,13 @@ const WHY = {
   bad_seed: 'The seed is not a number the model accepts.',
   too_long: 'This imported clip is too long to generate again. Trim it in Classic.',
 };
+
+function megabytes(bytes) {
+  const size = Number(bytes) || 0;
+  if (size < 1024 ** 2) return `${Math.round(size / 1024)} KB`;
+  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(1)} MB`;
+  return `${(size / 1024 ** 3).toFixed(1)} GB`;
+}
 
 function option(value, label) {
   const node = el('option', '', label);
@@ -53,7 +71,7 @@ function fill(input, value) {
 
 export class CanvasPanel {
   // on: onBack(), onOpenClassic(page, index), onGenerate(index, {again}), onClip(index), onCard(key),
-  // onMenu(anchor, {title, items}), onChanged().
+  // onMenu(anchor, {title, items}), onChanged(), onGenerateBridge(index, {again}), onBridge(index, 'remove').
   constructor(on = {}) {
     this.on = on;
     this.host = null;
@@ -77,8 +95,10 @@ export class CanvasPanel {
     this.idle = el('p', 'h3cv-panel-idle', 'Select a clip or a card to see and change it here.');
     this.clipBody = this.buildClip();
     this.cardBody = this.buildCard();
+    this.bridge = new BridgePart({onGenerate: (index, options) => this.on.onGenerateBridge?.(index, options),
+      onRemove: (index) => this.on.onBridge?.(index, 'remove'), onChanged: () => this.on.onChanged?.()});
     this.body = el('div', 'h3cv-panel-body');
-    this.body.append(this.idle, this.clipBody, this.cardBody);
+    this.body.append(this.idle, this.clipBody, this.cardBody, this.bridge.root);
     this.root.append(head, this.body);
   }
 
@@ -95,7 +115,8 @@ export class CanvasPanel {
     this.note = '';
   }
 
-  // target: {kind: 'clip'} for the core's selected clip, {kind: 'card', key}, or null.
+  // target: {kind: 'clip'} for the core's selected clip, {kind: 'card', key}, {kind: 'bridge', box: the id of the
+  // clip the bridge leads into}, or null.
   show(target) {
     const same = JSON.stringify(target) === JSON.stringify(this.target);
     this.target = target;
@@ -106,13 +127,19 @@ export class CanvasPanel {
   }
 
   openClassic() {
-    const card = this.currentCard();
-    if (card) this.on.onOpenClassic?.(card.kind === 'picture' ? 'pictures' : card.kind === 'sound' ? 'box' : 'cast', null);
+    const card = this.currentCard(), bridge = this.currentBridge();
+    if (bridge) this.on.onOpenClassic?.('box', bridge.index);
+    else if (card) this.on.onOpenClassic?.(card.kind === 'picture' ? 'pictures' : card.kind === 'sound' || card.kind === 'video' ? 'box' : 'cast', null);
     else this.on.onOpenClassic?.('box', this.core?.selected ?? null);
   }
 
   currentCard() {
     return this.target?.kind === 'card' ? this.board?.cards.find((card) => card.key === this.target.key) ?? null : null;
+  }
+
+  // The join whose bridge the panel shows.
+  currentBridge() {
+    return this.target?.kind === 'bridge' ? this.board?.joins.find((join) => join.bridge && join.id === this.target.box) ?? null : null;
   }
 
   currentClip() {
@@ -143,8 +170,15 @@ export class CanvasPanel {
 
     this.generate = button('Generate', 'h3cv-btn h3cv-primary', () => this.runGenerate());
     this.generateHelp = el('p', 'h3cv-help');
+    this.takeCount = el('select', 'h3cv-take-count');
+    this.takeCount.setAttribute('aria-label', 'How many takes to make');
+    this.takeCount.title = 'Make several takes at once, each with its own seed, and keep the one you like.';
+    for (let count = 1; count <= MAX_TAKES; count += 1) this.takeCount.append(option(String(count), count === 1 ? '1 take' : `${count} takes`));
+    this.takeCount.addEventListener('change', () => this.refresh());
+    const makeRow = el('div', 'h3cv-row h3cv-make');
+    makeRow.append(this.generate, this.takeCount);
     const make = el('div', 'h3cv-field');
-    make.append(this.generate, this.generateHelp);
+    make.append(makeRow, this.generateHelp);
 
     this.prompt = el('textarea');
     this.prompt.placeholder = 'Describe what happens in this clip: who, where, what they do, how the camera moves.';
@@ -189,7 +223,7 @@ export class CanvasPanel {
     this.plugButton = button('Plug in…', 'h3cv-btn', () => this.openPlugMenu());
     this.plugButton.setAttribute('aria-haspopup', 'menu');
     this.plugNone = el('p', 'h3cv-help', 'Nothing is plugged into this clip. A character or a picture keeps a face, an outfit or a place the same.');
-    const plugged = el('div', 'h3cv-field');
+    const plugged = this.pluggedField = el('div', 'h3cv-field');
     plugged.append(el('span', 'h3cv-label', 'Plugged in'), this.plugNone, this.plugs, this.plugButton);
 
     this.first = el('select');
@@ -198,22 +232,23 @@ export class CanvasPanel {
     this.last.addEventListener('change', () => this.edit((core) => core.setGuide(core.selected, 'last', this.last.value)));
     this.firstNote = el('p', 'h3cv-help');
     this.lastNote = el('p', 'h3cv-help');
-    const frames = el('div', 'h3cv-pair');
+    const frames = this.framesField = el('div', 'h3cv-pair');
     const firstField = field('Starts on picture', this.first), lastField = field('Ends on picture', this.last);
-    firstField.append(this.firstNote);
-    lastField.append(this.lastNote);
+    const still = (end) => button('Generate one in Classic', 'h3cv-link', () => this.on.onStill?.(this.core.selected, end),
+      'Opens Classic on this clip’s picture generator. It makes a few candidates and you choose one.');
+    this.firstMake = still('first');
+    this.lastMake = still('last');
+    firstField.append(this.firstNote, this.firstMake);
+    lastField.append(this.lastNote, this.lastMake);
     frames.append(firstField, lastField);
 
-    this.memoryOff = button('Off', '', () => this.edit((core) => core.setMemoryOf(core.selected, 'off')));
-    this.memoryScene = button('Same scene', '', () => this.edit((core) => core.setMemoryOf(core.selected, 'scene')));
-    this.memorySeg = el('div', 'h3cv-seg');
-    this.memorySeg.setAttribute('role', 'group');
-    this.memorySeg.setAttribute('aria-label', 'Remembering');
-    this.memorySeg.append(this.memoryOff, this.memoryScene);
+    this.memoryMode = el('select');
+    this.memoryMode.addEventListener('change', () => this.edit((core) => core.setMemoryOf(core.selected, this.memoryMode.value)));
     this.memoryNote = el('p', 'h3cv-help');
-    this.memoryLink = button('Change in Classic', 'h3cv-link', () => this.on.onOpenClassic?.('box', this.core?.selected ?? null));
-    const memory = el('div', 'h3cv-field');
-    memory.append(el('span', 'h3cv-label', 'Remembering'), this.memorySeg, this.memoryNote, this.memoryLink);
+    this.memoryTail = button('Use the end of the clip before instead', 'h3cv-link',
+      () => this.edit((core) => core.setMemoryOf(core.selected, 'scene_tail')));
+    const memory = field('Remembering', this.memoryMode);
+    memory.append(this.memoryNote, this.memoryTail, this.buildMoments());
 
     this.fixMemory = button('', '', () => this.edit((core) => core.setMemoryOf(core.selected, 'scene')));
     this.fixMemory.append(el('strong', '', 'A person, their clothes or the room changed'),
@@ -235,13 +270,14 @@ export class CanvasPanel {
       this.core?.deleteClip(this.core.selected);
       this.on.onChanged?.();
     });
-    const foot = el('div', 'h3cv-panel-foot');
+    const foot = this.clipFoot = el('div', 'h3cv-panel-foot');
     foot.append(this.duplicate, this.remove);
+    this.videos = new VideosPart({onChanged: () => this.on.onChanged?.()});
 
     this.clipNote = el('p', 'h3cv-help h3cv-bad');
     this.clipNote.setAttribute('role', 'status');
     body.append(this.player, this.decideBox, this.takesStrip, make, this.promptField, pair, this.lengthNote, this.seedNote,
-      this.joinField, plugged, frames, memory, this.fix, this.clipNote, foot);
+      this.joinField, plugged, frames, memory, this.videos.root, this.fix, this.clipNote, foot);
     return body;
   }
 
@@ -266,6 +302,9 @@ export class CanvasPanel {
     this.faceField = field('Picture', this.face);
     this.faceField.append(el('p', 'h3cv-help', 'A picture of the character keeps the face the same from clip to clip. Add one with the Picture tool.'));
 
+    this.voice = new VoicePart({apply: (change) => this.applyEntity(change), cast: () => this.cast,
+      note: (text) => { this.note = text; }, changed: () => this.on.onChanged?.()});
+
     this.cardClips = el('ul', 'h3cv-plugs');
     const clips = el('div', 'h3cv-field');
     clips.append(el('span', 'h3cv-label', 'Clips'), this.cardClips);
@@ -281,7 +320,7 @@ export class CanvasPanel {
     this.cardNote.setAttribute('role', 'status');
     const foot = el('div', 'h3cv-panel-foot');
     foot.append(this.removeCard);
-    body.append(this.cardPicture, this.cardKind, this.cardProblem, this.nameField, this.looksField, this.faceField, clips,
+    body.append(this.cardPicture, this.cardKind, this.cardProblem, this.nameField, this.looksField, this.faceField, this.voice.root, clips,
       this.cardNote, this.removeNote, foot, this.cardMore);
     return body;
   }
@@ -289,6 +328,138 @@ export class CanvasPanel {
   // Changing the film
 
   // Runs `change(core)` on the selected clip and tells the shell. A refused change redraws the fields as the film has them.
+  // The moments a clip remembers: an earlier clip to watch, the time to keep, a few words, and the list so far.
+  buildMoments() {
+    this.moments = el('div', 'h3cv-moments');
+    this.momentSource = el('select');
+    this.momentSource.addEventListener('change', () => {
+      Object.assign(this.draft ?? {}, {source: this.momentSource.value, frame: 0});
+      this.refresh();
+    });
+    this.momentVideo = el('video', 'h3cv-moment-video');
+    Object.assign(this.momentVideo, {controls: true, muted: true, preload: 'metadata', playsInline: true});
+    const follow = () => {
+      const draft = this.draft;
+      if (!draft || !this.momentVideo.dataset.src) return;
+      draft.frame = Math.min(draft.last, Math.max(0, Math.round(this.momentVideo.currentTime * model.FPS)));
+      fill(this.momentTime, (draft.frame / model.FPS).toFixed(2));
+    };
+    for (const event of ['timeupdate', 'seeked']) this.momentVideo.addEventListener(event, follow);
+    this.momentVideoNote = el('p', 'h3cv-help');
+    this.momentTime = el('input', 'h3cv-input');
+    Object.assign(this.momentTime, {type: 'number', min: '0', step: String(1 / model.FPS)});
+    this.momentTime.addEventListener('change', () => {
+      const draft = this.draft, frame = Math.round(Number(this.momentTime.value) * model.FPS);
+      if (!draft || !Number.isFinite(frame)) return;
+      draft.frame = Math.min(draft.last, Math.max(0, frame));
+      this.momentTime.value = (draft.frame / model.FPS).toFixed(2);
+      if (this.momentVideo.dataset.src) this.momentVideo.currentTime = draft.frame / model.FPS;
+    });
+    this.momentText = el('input', 'h3cv-input');
+    this.momentText.type = 'text';
+    this.momentText.placeholder = 'For example: red brick house, blue door';
+    this.momentText.addEventListener('input', () => {
+      if (this.draft) this.draft.label = this.momentText.value;
+      this.readyMoment();
+    });
+    this.momentText.addEventListener('keydown', (event) => { if (event.key === 'Enter') this.momentAdd.click(); });
+    this.momentAdd = button('Remember', 'h3cv-btn', () => {
+      const draft = this.draft;
+      if (!draft) return;
+      const moment = {box: draft.source, frame: draft.frame, label: draft.label};
+      if (!this.edit((core) => core.addMoment(core.selected, moment), {redraw: false})) return;
+      draft.label = '';
+      this.momentText.value = '';
+      this.on.onChanged?.();
+    });
+    const pair = el('div', 'h3cv-pair');
+    pair.append(field('Earlier clip', this.momentSource), field('At (seconds)', this.momentTime));
+    const keep = field('What to keep from it', this.momentText);
+    this.momentCount = el('span', 'h3cv-label');
+    this.momentList = el('ul', 'h3cv-plugs h3cv-moment-list');
+    this.momentNone = el('p', 'h3cv-help', 'Nothing yet. Play the earlier clip, stop where it shows what to keep, say what it is and press Remember.');
+    this.moments.append(pair, this.momentVideo, this.momentVideoNote, keep, this.momentAdd, this.momentCount, this.momentNone, this.momentList);
+    return this.moments;
+  }
+
+  readyMoment() {
+    const box = this.core?.box(), full = (box?.memories?.length ?? 0) >= MAX_MOMENTS;
+    const locked = !!this.core?.readOnly.length;
+    this.momentAdd.disabled = locked || full || !this.draft?.label.trim();
+    this.momentAdd.title = full ? `Remove a moment to remember another (${MAX_MOMENTS} at most)`
+      : this.draft?.label.trim() ? '' : 'Say what to keep first';
+  }
+
+  refreshMoments(box, index, locked) {
+    const state = this.core.state, earlier = state.boxes.slice(0, index), memories = box.memories ?? [];
+    const shown = box.memory === 'selected';
+    this.moments.hidden = !shown;
+    if (!shown) {
+      this.draft = null;
+      return;
+    }
+    const numberOf = (id) => state.boxes.findIndex((item) => item.id === id) + 1;
+    const at = (frame) => `${(frame / model.FPS).toFixed(2)} s`;
+    let seek = false;
+    if (earlier.length && (this.draft?.clip !== box.id || !earlier.some((item) => item.id === this.draft.source))) {
+      this.draft = {clip: box.id, source: earlier.at(-1).id, frame: 0, label: ''};
+      this.momentText.value = '';
+      seek = true;
+    } else if (!earlier.length) this.draft = null;
+    const draft = this.draft, source = draft && earlier.find((item) => item.id === draft.source);
+    for (const node of [this.momentSource, this.momentTime, this.momentText]) node.disabled = locked || !draft;
+    this.momentVideoNote.hidden = false;
+    if (!draft) {
+      this.momentVideo.hidden = true;
+      this.momentVideoNote.textContent = 'The first clip has no earlier clip to remember.';
+    } else {
+      draft.last = Math.max(0, source.frames - 1);
+      draft.frame = Math.min(draft.frame, draft.last);
+      setOptions(this.momentSource, earlier.map((item, i) => [item.id, `Clip ${i + 1}`]), draft.source);
+      const file = takeFile(this.core.statusOf(source)), url = file ? this.core.host.viewUrl(file) : '';
+      if ((this.momentVideo.dataset.src ?? '') !== url) {
+        this.momentVideo.dataset.src = url;
+        if (url) this.momentVideo.src = url;
+        else {
+          this.momentVideo.removeAttribute('src');
+          this.momentVideo.load?.();
+        }
+        seek = true;
+      }
+      if (seek && url) this.momentVideo.currentTime = draft.frame / model.FPS;
+      this.momentVideo.hidden = !url;
+      this.momentVideoNote.hidden = !!url;
+      this.momentVideoNote.textContent = url ? '' : `Generate clip ${numberOf(draft.source)} to watch it here. Until then, type the time.`;
+      this.momentTime.max = String(draft.last / model.FPS);
+      fill(this.momentTime, (draft.frame / model.FPS).toFixed(2));
+    }
+    this.readyMoment();
+    this.momentCount.textContent = `Remembered (${memories.length} of ${MAX_MOMENTS})`;
+    this.momentNone.hidden = !!memories.length || !draft;
+    const signature = JSON.stringify([box.id, memories, locked]);
+    this.momentList.hidden = !memories.length;
+    if (this.momentList.dataset.signature === signature) return;
+    this.momentList.dataset.signature = signature;
+    this.momentList.replaceChildren(...memories.map((memory, order) => {
+      const row = el('li', 'h3cv-moment'), label = el('input', 'h3cv-input h3cv-moment-text');
+      label.type = 'text';
+      label.value = memory.label ?? '';
+      label.disabled = locked;
+      label.setAttribute('aria-label', `What moment ${order + 1} keeps`);
+      label.addEventListener('change', () => this.edit((core) => core.setMomentLabel(core.selected, order, label.value)));
+      const show = button('Show', 'h3cv-btn', () => {
+        if (!this.draft) return;
+        Object.assign(this.draft, {source: memory.box, frame: memory.frame});
+        this.refresh();
+        if (this.momentVideo.dataset.src) this.momentVideo.currentTime = memory.frame / model.FPS;
+      });
+      const out = button('Remove', 'h3cv-btn', () => this.edit((core) => core.removeMoment(core.selected, order)));
+      out.disabled = locked;
+      row.append(el('span', 'h3cv-plug-role', `Clip ${numberOf(memory.box) || '?'} · ${at(memory.frame)}`), label, show, out);
+      return row;
+    }));
+  }
+
   edit(change, {redraw = true} = {}) {
     const core = this.core;
     if (!core || !core.box() || core.readOnly.length) return this.refresh();
@@ -311,7 +482,7 @@ export class CanvasPanel {
     const core = this.core, box = core?.state.boxes[index];
     if (!box || core.readOnly.length) return false;
     let done;
-    if (card.kind === 'picture' || card.kind === 'sound') done = core.plug(index, card.name);
+    if (card.kind === 'picture' || card.kind === 'sound' || card.kind === 'video') done = core.plug(index, card.name);
     else {
       if (!core.focus(index)) return false;
       done = await this.cast?.addToClip(box.id, card.name);
@@ -327,7 +498,7 @@ export class CanvasPanel {
     if (!box || core.readOnly.length) return false;
     let done = false;
     if (role === 'first' || role === 'last') done = core.setGuide(index, role, '');
-    else if (role === 'picture' || role === 'sound') done = core.unplug(index, card.name);
+    else if (role === 'picture' || role === 'sound' || role === 'video') done = core.unplug(index, card.name);
     else if (box.schedule && this.cast && core.focus(index)) {
       this.cast.saveSchedule(box.id, role === 'place' ? {...box.schedule, place: null} : scheduleWithout(box.schedule, card.name));
       done = true;
@@ -349,7 +520,37 @@ export class CanvasPanel {
 
   runGenerate() {
     const clip = this.currentClip();
-    if (clip) this.on.onGenerate?.(clip.index, {again: clip.state === 'done'});
+    if (!clip) return;
+    const layer = this.core.pickedLayer();
+    const made = layer ? this.core.videosOf(clip.index).find((video) => video.id === layer.id)?.state : clip.state;
+    this.on.onGenerate?.(clip.index, {again: made === 'done', count: Number(this.takeCount.value) || 1, video: layer?.id ?? null});
+  }
+
+  // Deleting a saved take: the server counts what would go, the panel asks, then the files are removed.
+  async askDelete(take) {
+    const found = await this.core.deleteTake(take.folder);
+    const kept = Number(found?.protected_by_checkpoints) > 0;
+    if (!found?.ok || !found.count) {
+      this.note = !found?.ok ? found?.error ?? 'Takes unavailable.'
+        : kept ? `Take ${take.number} is kept: a checkpoint or another clip still uses it.` : 'There is nothing to delete.';
+      return this.refresh();
+    }
+    this.note = '';
+    this.deleting = {folder: take.folder, number: take.number, text: `Delete take ${take.number} (${megabytes(found.bytes)})? This can’t be undone.`};
+    this.refresh();
+  }
+
+  async deleteNow() {
+    const asked = this.deleting;
+    if (!asked) return;
+    this.deleting = null;
+    // The player lets go of the file before it is removed.
+    this.viewing = null;
+    this.refresh();
+    const found = await this.core.deleteTake(asked.folder, {apply: true});
+    this.note = found?.ok ? '' : found?.error ?? 'That take could not be deleted.';
+    this.takes.signature = '';
+    this.on.onChanged?.();
   }
 
   // The sectioned prompt form is the editor's own; the panel borrows it and gives it back.
@@ -428,31 +629,40 @@ export class CanvasPanel {
   refresh(board = this.board, flags = this.flags ?? {}) {
     this.board = board;
     this.flags = flags;
-    const core = this.core, card = this.currentCard(), clip = card ? null : this.currentClip();
-    this.idle.hidden = !!(card || clip);
+    const core = this.core, card = this.currentCard(), bridge = this.currentBridge(), clip = card || bridge ? null : this.currentClip();
+    this.idle.hidden = !!(card || clip || bridge);
     this.clipBody.hidden = !clip;
     this.cardBody.hidden = !card;
-    this.classic.hidden = !(card || clip);
-    if (!core || (!card && !clip)) {
+    this.bridge.root.hidden = !bridge;
+    this.classic.hidden = !(card || clip || bridge);
+    if (!core || (!card && !clip && !bridge)) {
       this.title.textContent = 'Details';
       return;
     }
-    if (clip) this.drawClip(clip, flags);
+    if (bridge) {
+      this.title.textContent = `Bridge into clip ${bridge.index + 1}`;
+      this.bridge.draw(this.host, bridge, flags);
+    } else if (clip) this.drawClip(clip, flags);
     else this.drawCard(card);
   }
 
   drawClip(clip, {busy = false} = {}) {
     const core = this.core, state = core.state, index = clip.index, box = state.boxes[index];
     const locked = core.readOnly.length > 0, imported = model.isImported(state, index);
-    this.title.textContent = `Clip ${clip.number}`;
+    // One of the clip's other videos, when that is the one picked: its own take, words, seed and memory.
+    const layer = core.pickedLayer(), video = layer ?? box;
+    const shown = layer ? core.videosOf(index).find((one) => one.id === layer.id) : null;
+    this.title.textContent = layer ? `Clip ${clip.number} · ${videoName(shown).toLowerCase()}` : `Clip ${clip.number}`;
+    const made = !layer ? clip.state : clip.state === 'generating' ? 'generating' : !String(layer.prompt ?? '').trim() ? 'empty' : shown.state;
+    const what = layer ? videoName(shown).toLowerCase() : `clip ${clip.number}`;
 
     // Player and takes
     const item = core.statusOf(box) ?? null;
     const signature = JSON.stringify([item?.video ?? null, item?.status ?? null]);
     this.loadTakes(box.id, signature);
-    const takes = this.takeList(), inUse = takes.find((take) => take.inUse) ?? null;
+    const takes = layer ? [] : this.takeList(), inUse = takes.find((take) => take.inUse) ?? null;
     const viewing = this.viewing && takes.find((take) => take.folder === this.viewing) || null;
-    const file = viewing?.video ?? takeFile(item);
+    const file = layer ? core.videoStatusOf(box, layer.id)?.video?.file ?? null : viewing?.video ?? takeFile(item);
     const url = file ? this.core.host.viewUrl(file) : '';
     if ((this.video.dataset.src ?? '') !== url) {
       this.video.dataset.src = url;
@@ -464,8 +674,8 @@ export class CanvasPanel {
     }
     this.video.hidden = !url;
     this.playerNote.hidden = !!url;
-    this.playerNote.textContent = clip.state === 'generating' ? 'Generating this clip…'
-      : clip.state === 'empty' ? 'Write what happens, then generate the clip to see it here.' : 'Generate this clip to see it here.';
+    this.playerNote.textContent = made === 'generating' ? 'Generating this clip…'
+      : made === 'empty' ? 'Write what happens, then generate it to see it here.' : `Generate ${layer ? 'this video' : 'this clip'} to see it here.`;
 
     const strip = takes.length > 1 ? takes : [];
     const stripSignature = JSON.stringify([strip.map((take) => [take.number, take.folder, take.inUse, take.usable]), this.viewing]);
@@ -487,20 +697,31 @@ export class CanvasPanel {
 
     if (this.decide && this.decide.box !== box.id) this.decide = null;
     // The question does not wait for the takes list: without it the take is kept by what it is, not by number.
-    const asking = viewing ? 'use' : this.decide?.box === box.id && item?.video ? 'keep' : '';
+    if (this.deleting && this.deleting.folder !== viewing?.folder) this.deleting = null;
+    const asking = layer ? '' : this.deleting ? 'delete' : viewing ? 'use' : this.decide?.box === box.id && item?.video ? 'keep' : '';
     const ready = inUse ? `take ${inUse.number}` : 'this take';
     this.decideBox.hidden = !asking;
-    const decideSignature = JSON.stringify([asking, viewing?.folder ?? null, inUse?.number ?? null, viewing?.usable ?? null, locked, busy]);
+    const decideSignature = JSON.stringify([asking, this.deleting?.text ?? null, viewing?.folder ?? null, inUse?.number ?? null, viewing?.usable ?? null, locked, busy]);
     if (this.decideBox.dataset.signature !== decideSignature) {
       this.decideBox.dataset.signature = decideSignature;
       const row = el('div', 'h3cv-row');
-      if (asking === 'use') {
+      if (asking === 'delete') {
+        const go = button('Delete', 'h3cv-btn h3cv-danger', () => this.deleteNow());
+        row.append(go, button('Cancel', 'h3cv-btn', () => {
+          this.deleting = null;
+          this.refresh();
+        }));
+        this.decideBox.replaceChildren(el('strong', '', this.deleting.text), row);
+      } else if (asking === 'use') {
         const use = button(`Use take ${viewing.number}`, 'h3cv-btn h3cv-primary', () => this.useTake(viewing));
         use.disabled = locked || !viewing.usable;
         row.append(use, button(`Back to take ${inUse?.number ?? ''}`.trim(), 'h3cv-btn', () => {
           this.viewing = null;
           this.refresh();
         }));
+        const remove = button(`Delete take ${viewing.number}`, 'h3cv-btn', () => this.askDelete(viewing), 'Delete this take’s files. The take in use is not touched.');
+        remove.disabled = locked;
+        row.append(remove);
         this.decideBox.replaceChildren(el('strong', '', `Watching take ${viewing.number}`),
           el('span', '', viewing.usable ? 'The clip uses another take. You can put this one in its place.'
             : `This take can’t be used: ${viewing.why ?? 'the film has changed since it was made'}.`), row);
@@ -521,16 +742,22 @@ export class CanvasPanel {
 
     // Generate
     const check = core.generateCheck();
-    const label = clip.state === 'generating' ? 'Generating…' : clip.state === 'done' ? 'Try again'
-      : clip.state === 'outdated' ? `Update clip ${clip.number}` : `Generate clip ${clip.number}`;
-    this.generate.textContent = label;
-    this.generate.className = `h3cv-btn${clip.state === 'done' ? '' : ' h3cv-primary'}`;
-    this.generate.disabled = locked || busy || clip.state === 'generating' || clip.state === 'empty' || !check?.ok && check?.why !== 'busy';
-    this.generate.title = clip.state === 'done' ? 'Make another take with a new seed. The take in use is kept.' : '';
-    const why = clip.state === 'empty' ? 'Write what happens first.'
+    if (this.countFor !== box.id) {
+      this.countFor = box.id;
+      this.takeCount.value = '1';
+    }
+    const count = Number(this.takeCount.value) || 1;
+    const label = made === 'generating' ? 'Generating…' : made === 'done' ? 'Try again'
+      : made === 'outdated' ? `Update ${what}` : `Generate ${what}`;
+    this.generate.textContent = count > 1 && made !== 'generating' ? `${label}, ${count} takes` : label;
+    this.takeCount.disabled = locked || busy || made === 'generating' || made === 'empty';
+    this.generate.className = `h3cv-btn${made === 'done' ? '' : ' h3cv-primary'}`;
+    this.generate.disabled = locked || busy || made === 'generating' || made === 'empty' || !check?.ok && check?.why !== 'busy';
+    this.generate.title = made === 'done' ? 'Make another take with a new seed. The take in use is kept.' : '';
+    const why = made === 'empty' ? 'Write what happens first.'
       : check && !check.ok ? (check.why === 'problems' ? check.problems.join(' ') : WHY[check.why] ?? '') : '';
-    this.generateHelp.textContent = why || (clip.state === 'outdated' ? 'The film changed since this take was made.' : '');
-    this.generateHelp.className = `h3cv-help${check && !check.ok && clip.state !== 'empty' && check.why !== 'busy' ? ' h3cv-bad' : ''}`;
+    this.generateHelp.textContent = why || (made === 'outdated' ? !layer && clip.reason || 'The film changed since this take was made.' : '');
+    this.generateHelp.className = `h3cv-help${check && !check.ok && made !== 'empty' && check.why !== 'busy' ? ' h3cv-bad' : ''}`;
     this.generateHelp.hidden = !this.generateHelp.textContent;
 
     // What happens
@@ -547,7 +774,6 @@ export class CanvasPanel {
     this.length.max = model.seconds(core.frameLimit(index));
     this.length.disabled = locked || imported;
     this.lengthNote.textContent = imported ? 'An imported clip keeps the length of its file.' : `Up to ${model.seconds(core.frameLimit(index))} seconds. The length snaps to what the model can make.`;
-    const video = core.video();
     fill(this.seed, video?.seed == null ? '' : String(video.seed));
     this.seed.disabled = locked;
     this.seed.setAttribute('aria-invalid', String(!!core.seedError));
@@ -556,7 +782,8 @@ export class CanvasPanel {
 
     // How it starts
     const join = clip.join;
-    this.joinField.hidden = false;
+    this.joinField.hidden = !!layer;
+    this.pluggedField.hidden = this.framesField.hidden = this.fix.hidden = this.clipFoot.hidden = !!layer;
     if (!join) {
       this.join.hidden = true;
       this.joinNote.textContent = 'The film starts with this clip.';
@@ -565,9 +792,9 @@ export class CanvasPanel {
       this.joinNote.textContent = `${join.label}. ${join.help}`;
     } else {
       this.join.hidden = false;
-      setOptions(this.join, BOARD_JOINS.map((kind) => [kind, JOIN_WORDS[kind]]), join.kind);
+      setOptions(this.join, join.choices.map((kind) => [kind, JOIN_WORDS[kind]]), join.kind);
       this.join.disabled = locked;
-      this.joinNote.textContent = JOIN_HELP[join.kind];
+      this.joinNote.textContent = `${JOIN_HELP[join.kind]}${join.bridge ? ` A bridge leads into this clip: ${join.bridge.text}` : ''}`;
     }
 
     // Plugged in
@@ -600,27 +827,29 @@ export class CanvasPanel {
     setOptions(this.last, [['', 'None'], ...pictures, ...known(box.last)], box.last ?? '');
     this.first.disabled = locked || !fresh;
     this.last.disabled = locked || lastOff;
+    this.firstMake.hidden = this.first.disabled;
+    this.lastMake.hidden = this.last.disabled;
     this.firstNote.textContent = fresh ? '' : 'It carries on from the clip before, so it starts where that one ends.';
     this.lastNote.textContent = lastOff ? 'The next clip carries on from this one, so its ending is not fixed.' : '';
     this.firstNote.hidden = fresh;
     this.lastNote.hidden = !lastOff;
 
     // Remembering
-    const memory = box.memory && box.memory !== 'off' ? box.memory : 'off', other = MEMORY_WORDS[memory];
-    this.memorySeg.hidden = !!other;
-    this.memoryLink.hidden = !other;
-    this.memoryOff.setAttribute('aria-pressed', String(memory === 'off'));
-    this.memoryScene.setAttribute('aria-pressed', String(memory === 'scene'));
-    this.memoryOff.disabled = this.memoryScene.disabled = locked;
+    const memory = video.memory && video.memory !== 'off' ? video.memory : 'off';
+    setOptions(this.memoryMode, this.core.memoryModes(index).map((mode) => [mode, MEMORY_WORDS[mode]]), memory);
+    this.memoryMode.disabled = locked;
     const sources = this.board.memory.filter((wire) => wire.to === box.id).length;
-    this.memoryNote.textContent = other ? `Set to “${other}” in Classic.`
-      : memory === 'scene' ? (sources ? `Looks back at ${sources} earlier ${sources === 1 ? 'clip' : 'clips'} in this scene, so people and places stay the same.`
+    this.memoryNote.textContent = memory === 'scene'
+      ? (layer ? 'Remembers the clips before it in this scene, so people and places stay the same.' : sources ? `Looks back at ${sources} earlier ${sources === 1 ? 'clip' : 'clips'} in this scene, so people and places stay the same.`
         : 'Remembers the clips before it in this scene. There are none yet.')
-        : 'This clip is made without looking back at earlier clips.';
+      : MEMORY_HELP[memory];
+    this.memoryTail.hidden = locked || memory !== 'scene' || !model.sceneHasPriorContinuation(state, index);
+    this.refreshMoments(video, index, locked);
+    this.videos.draw(core, index);
 
     // Remedies
     this.fixMemory.disabled = locked || memory !== 'off';
-    this.fixAgain.disabled = locked || busy || clip.state === 'empty' || clip.state === 'generating';
+    this.fixAgain.disabled = locked || busy || made === 'empty' || made === 'generating';
     this.duplicate.disabled = this.remove.disabled = locked;
     this.clipNote.textContent = this.note;
     this.clipNote.hidden = !this.note;
@@ -628,7 +857,7 @@ export class CanvasPanel {
 
   drawCard(card) {
     const core = this.core, locked = core.readOnly.length > 0;
-    const entity = card.kind === 'picture' || card.kind === 'sound' ? null
+    const entity = card.kind === 'picture' || card.kind === 'sound' || card.kind === 'video' ? null
       : core.state.bible?.entities?.find((item) => item.id === card.name) ?? null;
     this.title.textContent = card.title;
     this.cardKind.textContent = entity ? card.subtitle : `${card.subtitle} · written @${card.name} in a clip’s words`;
@@ -656,7 +885,9 @@ export class CanvasPanel {
       this.name.disabled = this.looks.disabled = this.face.disabled = locked || !!this.cast?.busy;
     }
 
-    const role = card.kind === 'sound' ? 'sound' : card.kind === 'picture' ? 'picture' : card.kind === 'place' ? 'place' : 'character';
+    this.voice.draw(core, entity, {locked});
+
+    const role = card.kind === 'sound' ? 'sound' : card.kind === 'video' ? 'video' : card.kind === 'picture' ? 'picture' : card.kind === 'place' ? 'place' : 'character';
     const signature = JSON.stringify([card.key, card.links, this.board.clips.map((clip) => clip.id), locked]);
     if (this.cardClips.dataset.signature !== signature) {
       this.cardClips.dataset.signature = signature;
@@ -679,7 +910,7 @@ export class CanvasPanel {
     this.removeCard.disabled = locked || card.links.length > 0;
     this.removeNote.hidden = this.removeCard.hidden || !card.links.length;
     this.removeNote.textContent = 'Unplug this picture from every clip before removing it.';
-    this.cardMore.textContent = entity ? 'Looks, voice and more in Classic' : card.kind === 'picture' ? 'Crop, replace or generate pictures in Classic' : 'Sound settings in Classic';
+    this.cardMore.textContent = entity ? 'Looks over time and more in Classic' : card.kind === 'picture' ? 'Crop, replace or generate pictures in Classic' : card.kind === 'video' ? 'This video is wired to the node in ComfyUI' : 'Sound settings in Classic';
     this.cardNote.textContent = this.note;
     this.cardNote.hidden = !this.note;
   }

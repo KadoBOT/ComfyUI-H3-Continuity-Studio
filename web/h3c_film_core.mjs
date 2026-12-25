@@ -2,16 +2,17 @@
 // subscribes to it and draws what it reports. Nothing here, or in anything this imports, touches the page.
 // host: read() -> JSON text, write(text, typing), context() -> carried frames, connected() -> {images, audios},
 // queue(count, box?, bridge?), changed() after every edit.
-import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
-import * as videoLayers from './h3c_layers.mjs?v=c76517d7dfc8';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import * as videoLayers from './h3c_layers.mjs?v=d95892ef8ca1';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=c76517d7dfc8';
+import {syncTargets, adoptEndpointGuides} from './h3c_shot_preview.mjs?v=d95892ef8ca1';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 import {MAX_TAKES, followNote} from './h3c_take_rules.mjs?v=395cc85b2f3d';
-import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=29d05f8ef31c';
+import {addPictures, removePicture, usedBy} from './h3c_picture_slots.mjs?v=3383d41b5b40';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=58e8446fb9de';
+import {joinRegion} from './h3c_partial_video.mjs?v=3fc41695afc5';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=baa05531a4b5';
 
 // A clip Render skips: it has a saved take, current or outdated.
 export function hasTake(status) {
@@ -49,6 +50,9 @@ export function allocateBatchSeeds(count, savedSeed, seedMode = 'fixed', nextSee
 }
 
 // Whether Render next / Render remaining should auto-queue `box`: imported clips and missing imported media are skipped.
+// The most moments of earlier clips one clip remembers.
+export const MAX_MOMENTS = 3;
+
 export function needsAutoRender(box, status) {
   if (box?.imported === true) return false;
   if (status?.status === 'missing') return false;
@@ -581,6 +585,12 @@ export class FilmCore {
     return this.typed();
   }
 
+  // What is said before every clip's own prompt.
+  setSharedPrompt(text) {
+    this.state.prompt = text;
+    return this.typed();
+  }
+
   applyPromptSpec(nextSpec, { structural = false } = {}) {
     const video = this.video();
     if (this.readOnly.length || !video) return false;
@@ -676,14 +686,89 @@ export class FilmCore {
     return this.focus(index) ? this.duplicate() : null;
   }
 
-  // How clip `index` joins the one before. A Transition, and a join a bridge leads into, are made and changed by
-  // the view that edits bridges, so they are refused here, as is the first clip.
+  // The joins clip `index` can take: none for the first clip; with a bridge leading in, the two that keep the cut
+  // the bridge crosses; a Transition in a film with a Cast, or where the join already is one.
+  joinChoices(index) {
+    const box = this.state.boxes[index];
+    if (!box || index === 0) return [];
+    if (model.bridgeOf(this.state, index)) return ['cut', 'new_scene'];
+    return ['continue', 'cut', 'new_scene', ...(this.state.bible || model.joinKind(box) === 'transition' ? ['transition'] : [])];
+  }
+
+  // How clip `index` joins the one before.
   setJoinOf(index, kind) {
     const box = this.state.boxes[index];
-    if (!box || index === 0 || !['continue', 'cut', 'new_scene'].includes(kind)) return false;
-    const now = model.joinKind(box);
-    if (now === kind || now === 'transition' || model.keptBridges(this.state).some((bridge) => bridge.before === box.id)) return false;
+    if (!box || !this.joinChoices(index).includes(kind) || model.joinKind(box) === kind) return false;
     return this.focus(index) && this.setJoin(kind);
+  }
+
+  // Bridges: a short generated shot that adds time between two clips at a cut.
+
+  // The few seconds of the film around the join into clip `index`, or null while no video covers it.
+  joinRegion(index) {
+    return joinRegion(this.state, this.status, index, {
+      statusOf: (item) => this.statusOf(item),
+      bridgeStatusOf: (id) => this.bridgeStatusOf(id),
+    });
+  }
+
+  // What stands in the way of a bridge that adds time into clip `index`, as model.bridgeCheck says it.
+  bridgeCheck(index) {
+    return model.bridgeCheck(this.state, index, {ready: !this.stale && !!this.status?.ok, statusOf: (box) => this.statusOf(box)});
+  }
+
+  // Adds a bridge into clip `index`: one that adds time ('insert', only where bridgeCheck finds nothing in the way),
+  // or one that replaces footage around the cut ('replace').
+  addBridge(index, mode = 'insert') {
+    const box = this.state.boxes[index];
+    if (!box || this.readOnly.length || model.bridgeOf(this.state, index)) return false;
+    if (mode === 'insert' && this.bridgeCheck(index).why) return false;
+    if (this.selected !== index && !this.focus(index)) return false;
+    model.insertBridge(this.state, index, mode);
+    return this.commit();
+  }
+
+  removeBridgeOf(index) {
+    if (this.readOnly.length || !model.bridgeOf(this.state, index)) return false;
+    model.removeBridge(this.state, index);
+    return this.commit();
+  }
+
+  // One of model.BRIDGE_FRAMES. A replacement keeps its share before the cut.
+  setBridgeFrames(index, frames) {
+    const bridge = model.bridgeOf(this.state, index), length = Number(frames);
+    if (!bridge || this.readOnly.length || !model.BRIDGE_FRAMES.includes(length)) return false;
+    if (model.isReplacement(bridge)) {
+      if (bridge.left + bridge.right === length) return false;
+      model.setCoverage(bridge, length, Math.round(bridge.left * length / (bridge.left + bridge.right)));
+    } else if (bridge.frames === length) return false;
+    else bridge.frames = length;
+    return this.commit();
+  }
+
+  setBridgePrompt(index, text) {
+    const bridge = model.bridgeOf(this.state, index);
+    if (!bridge || this.readOnly.length) return false;
+    bridge.prompt = text;
+    return this.typed();
+  }
+
+  // A whole number from 0, or null for a new one.
+  setBridgeSeed(index, seed) {
+    const bridge = model.bridgeOf(this.state, index);
+    if (!bridge || this.readOnly.length) return false;
+    if (seed == null) bridge.seed = model.newSeed();
+    else if (Number.isSafeInteger(seed) && seed >= 0) bridge.seed = seed;
+    else return false;
+    return this.commit();
+  }
+
+  // Generates only the bridge into clip `index`, with its saved seed, or a new one for another go. Whether it queued.
+  async generateBridge(index, {again = false} = {}) {
+    const bridge = model.bridgeOf(this.state, index);
+    if (!bridge || this.queuing || this.host.batchActive?.()) return false;
+    if (again && !this.setBridgeSeed(index, null)) return false;
+    return this.submit(1, null, bridge.before);
   }
 
   // Mentions @name at the end of clip `index`'s prompt, unless the prompt already mentions it.
@@ -727,11 +812,54 @@ export class FilmCore {
     return this.commit();
   }
 
-  // 'off', or 'scene' for Same scene. The other modes are set where their settings are.
+  // Remembering. Each of these edits the video of clip `index` a view edits: the clip, or the one of its other videos
+  // that is picked when the clip is already the selected one.
+
+  // The ways clip `index` can remember. Cast is offered in a film with a Cast, or to a clip already set to it.
+  memoryModes(index) {
+    const video = this.state.boxes[index] === this.box() ? this.video() : this.state.boxes[index];
+    if (!video) return [];
+    return ['off', 'scene', 'scene_tail', 'selected', ...(this.state.bible || video.memory === 'cast' ? ['cast'] : [])];
+  }
+
+  memoryTarget(index) {
+    if (!this.state.boxes[index] || this.readOnly.length) return null;
+    if (this.selected !== index && !this.focus(index)) return null;
+    return this.video() ?? null;
+  }
+
   setMemoryOf(index, mode) {
-    const box = this.state.boxes[index];
-    if (!box || !['off', 'scene'].includes(mode) || (box.memory ?? 'off') === mode) return false;
-    return this.focus(index) && this.setMemory(mode);
+    if (!this.memoryModes(index).includes(mode)) return false;
+    const video = this.memoryTarget(index);
+    if (!video || (video.memory ?? 'off') === mode) return false;
+    video.memory = mode;
+    return this.commit();
+  }
+
+  // Remembers a moment of an earlier clip: {box: its id, frame, label: what to keep there}. At most MAX_MOMENTS.
+  addMoment(index, {box: source, frame = 0, label = ''} = {}) {
+    const at = this.state.boxes.findIndex((item) => item.id === source), text = String(label ?? '').trim();
+    if (at < 0 || at >= index || !text) return false;
+    const video = this.memoryTarget(index);
+    if (!video || (video.memories?.length ?? 0) >= MAX_MOMENTS) return false;
+    const last = Math.max(0, this.state.boxes[at].frames - 1), wanted = Math.round(Number(frame));
+    video.memories ??= [];
+    video.memories.push({box: source, frame: Math.min(last, Math.max(0, Number.isFinite(wanted) ? wanted : 0)), label: text});
+    return this.commit();
+  }
+
+  removeMoment(index, at) {
+    const video = this.memoryTarget(index);
+    if (!video?.memories?.[at]) return false;
+    video.memories.splice(at, 1);
+    return this.commit();
+  }
+
+  setMomentLabel(index, at, label) {
+    const video = this.memoryTarget(index), moment = video?.memories?.[at];
+    if (!moment || (moment.label ?? '') === label) return false;
+    moment.label = label;
+    return this.commit();
   }
 
   // Adds uploaded pictures ({file} each) to the film as one edit. Their slots, or none when the film was not written.
@@ -752,10 +880,101 @@ export class FilmCore {
   }
 
   // Queues one take of clip `index`. again: with a new seed, so the take differs from the last one.
-  async generate(index, {again = false} = {}) {
-    if (!this.focus(index) || this.isBusy()) return null;
+  // video: the id of one of the clip's other videos, to generate that one.
+  async generate(index, {again = false, count = 1, video = null} = {}) {
+    if (this.isBusy() || !(video ? this.pickVideo(index, video) : this.focus(index))) return null;
     if (again && this.box().seed_mode !== 'randomize' && !this.newSeed()) return null;
-    return this.queueBox(1);
+    return this.queueBox(count);
+  }
+
+  // Videos in one clip: up to videoLayers.MAX_VIDEOS that share the clip's time, and the switch between them.
+
+  // The videos of clip `index`, the main one first: {id, label, main, state: 'done' | 'outdated' | 'ready'}.
+  videosOf(index) {
+    const box = this.state.boxes[index];
+    if (!box) return [];
+    return videoLayers.videosOf(this.state, index).map((video) => {
+      const status = this.videoStatusOf(box, video.id)?.status;
+      return {...video, state: status === 'done' || status === 'outdated' ? status : 'ready'};
+    });
+  }
+
+  // Why clip `index` can't take another video, or ''.
+  addVideoBlock(index) {
+    const box = this.state.boxes[index];
+    if (!box) return 'Select a clip first.';
+    if ((box.layers?.length ?? 0) >= videoLayers.MAX_VIDEOS - 1) return `A clip holds at most ${videoLayers.MAX_VIDEOS} videos.`;
+    const trial = model.parseState(model.serialize(this.state));
+    videoLayers.addVideo(trial, index);
+    return videoLayers.clampSwitch(trial, index) ? '' : 'This clip is too short for another swap with this fade.';
+  }
+
+  // Adds a video to clip `index` and picks it. A clip that continues it must become a Cut first, so that is asked.
+  // The new video's id, or null.
+  addVideoOf(index) {
+    if (this.readOnly.length || this.addVideoBlock(index)) return null;
+    if (this.selected !== index && !this.focus(index)) return null;
+    const question = videoLayers.continueAfterStack(this.state, index, true);
+    if (question) {
+      if (!this.ask(question)) return null;
+      this.state.boxes[index + 1].cut = true;
+    }
+    delete this.state.boxes[index].loop_to_start;
+    this.picked = videoLayers.addVideo(this.state, index);
+    return this.commit() ? this.picked : null;
+  }
+
+  removeVideoOf(index, id) {
+    const box = this.state.boxes[index];
+    if (this.readOnly.length || !box?.layers?.some((layer) => layer.id === id)) return false;
+    videoLayers.removeVideo(this.state, index, id);
+    if (this.picked === id) this.picked = null;
+    return this.commit();
+  }
+
+  // Picks which video of clip `index` a view edits: one of its other videos by id, or null for the main one.
+  pickVideo(index, id) {
+    const box = this.state.boxes[index];
+    if (!box || (id != null && id !== box.id && !box.layers?.some((layer) => layer.id === id))) return false;
+    if (this.selected !== index || this.selectedIds.size !== 1) this.select(index);
+    if (this.selected !== index) return false;
+    this.pick(id ?? box.id);
+    return true;
+  }
+
+  // The frame where swap `cut` of clip `index` brings the next video on screen.
+  setSwapOf(index, cut, at) {
+    const box = this.state.boxes[index];
+    if (this.readOnly.length || !box?.switch?.cuts?.[cut]) return false;
+    videoLayers.setSwap(this.state, index, cut, at);
+    return this.commit();
+  }
+
+  // Frames of fade, centred on each swap; 0 is a hard cut.
+  setFadeOf(index, fade) {
+    if (this.readOnly.length || !this.state.boxes[index]?.switch) return false;
+    videoLayers.setFade(this.state, index, fade);
+    return this.commit();
+  }
+
+  // Whose sound plays: 'screen' for the video on screen, or one video's id for the whole clip.
+  setSoundOf(index, sound) {
+    const box = this.state.boxes[index];
+    if (this.readOnly.length || !box?.switch) return false;
+    if (sound !== 'screen' && sound !== box.id && !box.layers?.some((layer) => layer.id === sound)) return false;
+    videoLayers.setSound(this.state, index, sound);
+    return this.commit();
+  }
+
+  // Deletes the files of one saved take by its folder. Without `apply` nothing is removed: the answer says what
+  // would go ({ok, count, bytes, protected_by_checkpoints}). The server's answer, or {ok: false, error}.
+  async deleteTake(folder, {apply = false} = {}) {
+    if (!folder || !this.host.takes) return {ok: false, error: 'This take cannot be deleted here.'};
+    try {
+      return await this.host.takes('delete', {scope: 'take', take: folder, apply}) ?? {ok: false, error: 'Takes unavailable.'};
+    } catch (error) {
+      return {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
+    }
   }
 
   // Puts a saved take of clip `index` in use: {folder, created, seed}. The posted film gives the take its seed; the

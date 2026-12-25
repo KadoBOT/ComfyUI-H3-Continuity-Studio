@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c76517d7dfc8';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d95892ef8ca1';
 import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54feb4d97176';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c76517d7dfc8';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=d95892ef8ca1';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -1475,6 +1475,22 @@ export function bridgeProblem(state, index, candidateMode = null) {
     }
   }
   return '';
+}
+
+// What stands in the way of a bridge that adds time into box `index`: {why: ''} when nothing does, else 'join' (the
+// box does not start on a cut), 'wait' (`ready` is false: no status for the Timeline as it is now), 'locked' (a
+// locked recording keeps its place), 'problem' (with `problem`), or 'clips' (with the numbers of the `clips` that
+// need a take; an outdated take counts).
+export function bridgeCheck(state, index, {ready = true, statusOf = () => null} = {}) {
+  const box = state.boxes[index];
+  const before = !box ? null : tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+  if (!box?.cut || before === null) return {why: 'join'};
+  if (!ready) return {why: 'wait'};
+  if (lockedClips(state).length) return {why: 'locked'};
+  const problem = bridgeProblem(state, index);
+  if (problem) return {why: 'problem', problem};
+  const clips = [before, index].filter((at) => !['done', 'outdated'].includes(statusOf(state.boxes[at])?.status)).map((at) => at + 1);
+  return clips.length ? {why: 'clips', clips} : {why: ''};
 }
 
 export function totalFrames(state, trackIndex = null) {

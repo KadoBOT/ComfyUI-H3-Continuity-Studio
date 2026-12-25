@@ -1,7 +1,8 @@
 // What Canvas draws for a film: clip cards on a line, the joins between them, the cards plugged into them, the
 // wires, and the same film as rows for a phone. Nothing here touches the page, and nothing here is saved: a wire is
 // read from what the film already says.
-import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
+import { promptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 import { scheduleFor } from './h3c_cast_links.mjs?v=b16c22762122';
 
@@ -11,10 +12,37 @@ export const JOIN_HELP = {
   continue: 'Carries straight on from the clip before, as one unbroken shot.',
   cut: 'The same moment and place, seen from a new camera position.',
   new_scene: 'A different time or place. Nothing carries over.',
-  transition: 'A generated bridge between two shots. Edited in Classic.',
+  transition: 'Carries on like Extend, and asks the story writer to stage a move into a new shot.',
 };
-// The joins the board can set. A Transition is made and edited in Classic.
+// The joins a new clip can start with.
 export const BOARD_JOINS = ['continue', 'cut', 'new_scene'];
+
+// A note written in Classic's words, in Canvas's: clips are generated, not boxes rendered.
+export function canvasWords(note) {
+  const text = String(note ?? '').trim()
+    .replace(/\bbox(es)?\b/gi, (word, many) => `${word[0] === 'B' ? 'Clip' : 'clip'}${many ? 's' : ''}`)
+    .replace(/\brender(s|ed|ing)?\b/gi, (word, end) => `${word[0] === 'R' ? 'G' : 'g'}enerat${end === 'ing' ? 'ing' : end === 'ed' ? 'ed' : end === 's' ? 'es' : 'e'}`);
+  if (!text) return '';
+  return `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
+}
+
+// Why a bridge cannot be added into a clip, from the film core's bridgeCheck, or ''.
+export function bridgeBlockText(check) {
+  if (!check?.why) return '';
+  if (check.why === 'join') return 'A bridge goes into a Cut or a New scene.';
+  if (check.why === 'wait') return 'Give it a moment: the film is still being checked.';
+  if (check.why === 'locked') return 'A locked recording keeps its place, so a bridge here replaces footage instead of adding time. That is set up in Classic.';
+  if (check.why === 'clips') return `Generate ${check.clips.map((number) => `clip ${number}`).join(' and ')} first.`;
+  return canvasWords(check.problem);
+}
+
+// What the bridge into a clip is doing, from its status item: {state: 'ready' | 'waiting' | 'problem' | 'done', text}.
+function bridgeState(item) {
+  if (item?.status === 'done') return {state: 'done', text: `Generated, ${item.video?.frames ?? '?'} frames.`};
+  if (item?.status === 'problem') return {state: 'problem', text: canvasWords(item.note)};
+  if (item?.status === 'waiting') return {state: 'waiting', text: canvasWords(item.note)};
+  return {state: 'ready', text: item?.note ? `Needs generating: ${canvasWords(item.note)}` : 'Not generated yet. Until then the join plays as a cut.'};
+}
 
 export const CLIP = {w: 208, h: 236, gap: 104};
 export const CARD = {w: 176, h: 56, gap: 16};
@@ -55,7 +83,6 @@ export function clipTags(state, index) {
   const box = state.boxes[index];
   if (!box) return [];
   const what = [];
-  if (box.layers?.length) what.push('several videos');
   if (box.patches?.length) what.push('a fix to part of it');
   if ((Number.isInteger(box.trim_in) && box.trim_in > 0) || box.trim_out != null) what.push('a trim');
   if (typeof box.source_take === 'string' && box.source_take.trim()) what.push('a split');
@@ -63,7 +90,23 @@ export function clipTags(state, index) {
   if (box.scene_map?.on) what.push('a scene map');
   if (box.imported === true) what.push('an imported video');
   if (box.flf_refmods) what.push('converted first and last frames');
-  return what.length ? [{text: 'Edited in Classic', what: what.join(', ')}] : [];
+  const videos = 1 + (box.layers?.length ?? 0);
+  return [...(what.length ? [{text: 'Edited in Classic', what: what.join(', ')}] : []),
+    ...(videos > 1 ? [{text: `${videos} videos`, what: 'switches between several videos of the same moment', classic: false}] : [])];
+}
+
+// What a clip's card says happens in it: the story beat; else, for a prompt written in sections, its summary with
+// the subjects called by their Cast names and the leading [mode] note dropped; else the prompt as typed.
+export function cardText(state, box) {
+  const beat = String(box?.beat ?? '').trim();
+  if (beat) return beat;
+  const prompt = String(box?.prompt ?? '');
+  const summary = promptSections(prompt)?.find((section) => section.key === 'summary')?.fields?.[0]?.value ?? '';
+  if (!summary.trim()) return prompt;
+  const names = new Map((Array.isArray(state?.bible?.entities) ? state.bible.entities : []).map((entity) => [entity?.id, entity?.name]));
+  const cast = box.cast && typeof box.cast === 'object' ? box.cast : {};
+  return summary.replace(/^\s*\[[^\]\n]*\]\s*/, '')
+    .replace(/<(?:Subject|Picture|Audio|Video) [1-9]\d*>/g, (label) => names.get(cast[label]) || label);
 }
 
 function preview(text) {
@@ -77,11 +120,18 @@ export function hasSoundtrack(state) {
     || (state.dialogue?.cues?.length ?? 0) > 0;
 }
 
-function joinOf(state, index, bridged, readOnly) {
+function joinOf(state, index, {readOnly, bridgeOf, bridgeBlock, playBlock}) {
   if (index === 0) return null;
-  const box = state.boxes[index], kind = model.joinKind(box), bridge = bridged.has(box.id);
-  return {id: box.id, index, kind, bridge, label: `${JOIN_WORDS[kind] ?? kind}${bridge && kind !== 'transition' ? ' + bridge' : ''}`,
-    help: JOIN_HELP[kind] ?? '', editable: !readOnly && kind !== 'transition' && !bridge};
+  const box = state.boxes[index], kind = model.joinKind(box), kept = model.bridgeOf(state, index);
+  const item = kept ? bridgeOf(box.id) : null;
+  const bridge = kept ? {key: `bridge:${box.id}`, mode: model.isReplacement(kept) ? 'replace' : 'insert',
+    frames: model.isReplacement(kept) ? kept.left + kept.right : kept.frames, ...bridgeState(item), file: item?.video?.file ?? null} : null;
+  const choices = readOnly ? [] : bridge ? ['cut', 'new_scene']
+    : ['continue', 'cut', 'new_scene', ...(state.bible || kind === 'transition' ? ['transition'] : [])];
+  return {id: box.id, index, kind, bridge, choices, label: `${JOIN_WORDS[kind] ?? kind}${bridge ? ' + bridge' : ''}`,
+    help: JOIN_HELP[kind] ?? '', editable: choices.length > 0,
+    playBlock: playBlock(index),
+    bridgeBlock: bridge || readOnly ? '' : box.cut ? bridgeBlock(index) : bridgeBlockText({why: 'join'})};
 }
 
 // The pictures a character, place or prop holds, which show on its card and not as cards of their own.
@@ -135,10 +185,18 @@ function pluggable(state, connected) {
     found.push({key: cardKey('sound', ref.name), kind: 'sound', name: ref.name, title: ref.title || `@${ref.name}`,
       subtitle: 'Sound', preview: null, removable: false, problem: typeof ref.problem === 'string' ? ref.problem : '', links});
   }
+  for (const [refs, subtitle] of [[connected?.videos, 'Video'], [connected?.video_audios, 'Video with sound']]) {
+    for (const ref of refs ?? []) {
+      if (!ref?.name || ref.refmod) continue;
+      const links = boxes.flatMap((box, index) => mentioned[index].has(ref.name) ? [{box: box.id, index, role: 'video'}] : []);
+      found.push({key: cardKey('video', ref.name), kind: 'video', name: ref.name, title: ref.title || `@${ref.name}`,
+        subtitle, preview: null, removable: false, problem: typeof ref.problem === 'string' ? ref.problem : '', links});
+    }
+  }
   return found;
 }
 
-const KIND_ORDER = ['character', 'prop', 'place', 'picture', 'sound'];
+const KIND_ORDER = ['character', 'prop', 'place', 'picture', 'video', 'sound'];
 const order = (kind) => { const at = KIND_ORDER.indexOf(kind); return at < 0 ? KIND_ORDER.length : at; };
 
 // A card the user placed keeps its place. Otherwise a plugged card sits above the line at its first clip, pushed
@@ -165,7 +223,7 @@ function place(found, clipX, positions) {
 // state: the film. statusOf(box): its status item, or nothing. connected: the host's connected(). positions: where
 // the user dragged cards, by card key. generating: the number of the clip being generated. viewUrl(file): its address.
 export function boardOf({state, statusOf = () => null, connected = null, positions = null, generating = null,
-  viewUrl = () => '', readOnly = false} = {}) {
+  viewUrl = () => '', readOnly = false, bridgeOf = () => null, bridgeBlock = () => '', playBlock = () => ''} = {}) {
   const boxes = state?.boxes ?? [];
   const total = {frames: boxes.length ? model.totalFrames(state) : 0};
   total.seconds = model.seconds(total.frames);
@@ -177,17 +235,16 @@ export function boardOf({state, statusOf = () => null, connected = null, positio
     return {...nothing, notice: {kind: 'lanes',
       text: 'This film has extra video lanes. Canvas cannot show lanes yet, so it is not drawn here. Open it in Classic to keep working on it.'}};
   }
-  const bridged = new Set(model.keptBridges(state).map((bridge) => bridge.before));
   const clipX = (index) => PAD + index * (CLIP.w + CLIP.gap);
   let start = 0;
   const clips = boxes.map((box, index) => {
     const status = statusOf(box) ?? null, frames = model.visibleFrames(state, index);
     const made = clipState(box, status, {generating: generating === index + 1});
     const clip = {id: box.id, index, number: index + 1, x: clipX(index), y: LINE_Y, w: CLIP.w, h: CLIP.h,
-      prompt: preview(box.prompt), frames, seconds: model.seconds(frames), start, state: made,
+      prompt: preview(cardText(state, box)), reason: made === 'outdated' ? String(status?.reason ?? '') : '', frames, seconds: model.seconds(frames), start, state: made,
       stateLabel: box.imported === true && made === 'done' ? 'Imported video' : STATE_LABELS[made],
       thumb: status?.thumb ? viewUrl(status.thumb) : null, tags: clipTags(state, index),
-      join: joinOf(state, index, bridged, readOnly)};
+      join: joinOf(state, index, {readOnly, bridgeOf, bridgeBlock, playBlock})};
     start += frames;
     return clip;
   });

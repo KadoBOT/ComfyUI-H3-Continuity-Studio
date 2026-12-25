@@ -2,9 +2,9 @@ import { scheduleFor, scheduleWithout } from './h3c_cast_links.mjs?v=b16c2276212
 import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=45d5a6ce0be3';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import * as model from './h3c_timeline_model.mjs?v=d95892ef8ca1';
 import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=2e48aec35ad1';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=b59f85ec2ccf';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf, withVoice } from './h3c_voices.mjs?v=c223abf7c306';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -459,12 +459,7 @@ export function withStyle(bible, text) {
   return look ? {...rest, style: {look}} : rest;
 }
 
-// `entity` with its voice set to the trimmed `text`, or without `voice` when `text` is empty.
-export function withVoice(entity, text) {
-  const {voice, ...rest} = structuredClone(entity);
-  const value = text.trim();
-  return value ? {...rest, voice: value} : rest;
-}
+export { withVoice };
 
 function nextEntityNumber(bible) {
   const highest = Math.max(0, ...(bible?.entities ?? []).map((item) => Number(item.id?.slice(1)) || 0));

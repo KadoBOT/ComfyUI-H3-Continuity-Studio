@@ -1,5 +1,5 @@
 import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
-import { isLoopTrimActive } from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=d95892ef8ca1';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
@@ -10,6 +10,103 @@ export function exportedVideo(status) {
   if (status?.preview_video?.file) return {file: status.preview_video.file, partial: null, preview: status.preview_video,
     clock: status.preview_video.clock ?? null};
   return null;
+}
+
+// About 3.5 s of the movie around the start of clip `index`, on the video that exists, adjacent rendered takes,
+// or the video that can be built; null while no video covers that join.
+export function joinRegion(state, status, index, { statusOf = null, bridgeStatusOf = null } = {}) {
+  const box = state?.boxes?.[index];
+  if (!box || status?.ok !== true) return null;
+  const prevIndex = tracks.enabled(state) ? tracks.previousIndex(state, index, false) : index - 1;
+  if (prevIndex === null || prevIndex < 0) return null;
+  const boxStatus = (item, idx) => {
+    if (!item) return null;
+    if (statusOf) {
+      const found = statusOf(item);
+      if (found) return found;
+    }
+    const list = status?.boxes;
+    if (!Array.isArray(list)) return null;
+    const byId = list.find((entry) => entry && entry.id === item.id);
+    if (byId) return byId;
+    const pos = list[idx];
+    return pos && (!pos.id || pos.id === item.id) ? pos : null;
+  };
+  const hasMedia = (entry) => Boolean(
+    entry && entry.status !== 'missing'
+    && (entry.stack?.file || entry.stack?.filename || entry.video?.file || entry.video?.filename),
+  );
+  const prevBox = state.boxes[prevIndex];
+  let adjacentRendered = hasMedia(boxStatus(box, index)) && hasMedia(boxStatus(prevBox, prevIndex));
+  const seam = tracks.startFrame(state, box.id);
+  if (adjacentRendered) {
+    if (tracks.enabled(state)) {
+      for (const span of tracks.visibleSpans(state)) {
+        if (span.start >= seam) break;
+        if (span.id == null) continue;
+        const spanIdx = state.boxes.findIndex((b) => b.id === span.id);
+        if (spanIdx < 0 || !hasMedia(boxStatus(state.boxes[spanIdx], spanIdx))) {
+          adjacentRendered = false;
+          break;
+        }
+      }
+    } else {
+      for (let i = 0; i < prevIndex; i++) {
+        if (!hasMedia(boxStatus(state.boxes[i], i))) {
+          adjacentRendered = false;
+          break;
+        }
+      }
+    }
+  }
+  const shown = exportedVideo(status), info = status.video_export;
+  const hasCurrentMp4 = Boolean(shown?.file && info?.ready !== false);
+  if (!shown?.file && !info?.can_build && !adjacentRendered) return null;
+  if (!(seam > 0)) return null;
+  const shownAt = () => {
+    if (shown.clock?.length) {
+      const covered = shown.clock.reduce((most, [, count, start, moves]) => Math.max(most, moves ? start + count : start), 0);
+      if (seam >= covered) return null;
+      return videoSeconds(shown.clock, seam);
+    }
+    if (seam >= (shown.preview?.frames ?? totalFrames(state))) return null;
+    return seam / FPS;
+  };
+  let at;
+  if (hasCurrentMp4) {
+    at = shownAt();
+  } else if (adjacentRendered) {
+    const total = tracks.enabled(state) ? tracks.durationFrames(state) : totalFrames(state);
+    if (seam >= total) return null;
+    const bridgeStatus = (id) => {
+      if (bridgeStatusOf) {
+        const found = bridgeStatusOf(id);
+        if (found) return found;
+      }
+      return Array.isArray(status?.bridges)
+        ? status.bridges.find((entry) => entry && entry.box === id) ?? null
+        : null;
+    };
+    const renderedBridges = (state.bridges ?? []).filter((br) => {
+      if (!br || br.bypass === true || (br.mode ?? 'insert') === 'replace') return false;
+      const entry = bridgeStatus(br.before);
+      return Boolean(entry?.video?.file || entry?.video?.filename);
+    });
+    const effectiveState = renderedBridges.length === (state.bridges?.length ?? 0)
+      ? state
+      : {...state, bridges: renderedBridges};
+    const clock = videoClock(effectiveState);
+    at = videoSeconds(clock, seam) ?? (seam / FPS);
+  } else if (info?.can_build) {
+    if (info.mode === 'so_far' && !(index < info.boxes)) return null;
+    if (info.mode === 'partial' && status.boxes?.[index]?.status !== 'done' && status.boxes?.[index - 1]?.status !== 'done') return null;
+    if (seam >= totalFrames(state)) return null;
+    at = seam / FPS;
+  } else if (shown?.file) {
+    at = shownAt();
+  }
+  if (at == null) return null;
+  return {start: Math.max(0, Number((at - 1.75).toFixed(3))), end: Number((at + 1.75).toFixed(3))};
 }
 
 const summary = (partial) => `${partial.rendered} of ${partial.boxes} clips repainted, the rest from the source`;
