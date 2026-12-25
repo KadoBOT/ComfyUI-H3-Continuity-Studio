@@ -17,7 +17,8 @@ H3 Continuity is a ComfyUI custom node pack. You lay a film out as **clips** on 
 
 [Get started](getting-started/index.md){ .md-button .md-button--primary }
 [Feature Wizard](wizard.md){ .md-button .md-button--primary }
-[Watch the demo](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/releases/tag/v0.1.0){ .md-button }
+[Watch the v3 tutorial](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/releases/download/v3/H3-Continuity-Studio-v3-Tutorial.mp4){ .md-button }
+[All-nodes workflow](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json){ .md-button }
 [Reproduce the example](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MEMORY-DEMO.md){ .md-button }
 
 ## What you can do
