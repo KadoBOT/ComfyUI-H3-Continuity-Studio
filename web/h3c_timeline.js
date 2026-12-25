@@ -25,9 +25,9 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=e8a7abdddcfe';
+import { studio } from './h3c_studio.mjs?v=972302fbf7b7';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a07d0d204ebf';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=bca45e04da27';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=393dd578b4ae';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=12ce49fad0c4';
 import { pictureRefs } from './h3c_pictures.mjs?v=b7297837b72d';
@@ -36,7 +36,7 @@ import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recip
 import {StillBatchClient} from './h3c_still_batch.mjs?v=5f14350da057';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=f02019dbc8ca';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7aa131cf1bb7';
-import { TakesClient } from './h3c_takes.mjs?v=4a2987e91ed2';
+import { TakesClient } from './h3c_takes.mjs?v=52b428d22acb';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1538fcf50250';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
