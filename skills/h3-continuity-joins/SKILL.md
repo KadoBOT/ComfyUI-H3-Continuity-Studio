@@ -47,6 +47,7 @@ Each remembered moment is a 5-frame native latent (`<Video N>`) on a 17-frame bo
 | `cast` | Scheduled entities' current looks + place (up to 3 slots via `bible`; see `h3-continuity-story`) | **Default whenever a `bible` exists** |
 | `scene` | Scene root frame 0 + mid/end of previous clip (default without `bible`) | In-scene shots with stable blocking |
 | `scene_tail` | 5 frames near previous clip's end (skips frame 0) | **In-scene cuts after posture/blocking shifted** |
+| `framepack` | O(1) 3-tier pyramid: `1x` Phase-0 scene root + top-K `H/2 x W/2` Phase-0 stabilized landmarks + `1x` tail horizon | **10–50+ clip multi-angle scenes without token blowup or drift** |
 | `selected` | Up to 3 explicit `memories: [{box, frame, label}]` | Callbacks to an earlier prop/place |
 | `off` | Nothing (raw JSON default when omitted) | Unrelated new scenes or no-recall continuations |
 

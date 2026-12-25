@@ -3230,7 +3230,12 @@ class H3C_Timeline(io.ComfyNode):
             memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories)
             box.prompt = visual_memory.box_prompt(parsed, next_index, context, box, memories)
             sources = list(dict.fromkeys(str(item["index"]) for item in memories))
-            views = "video references (preceding clip tail included)" if any(item.get("whole") for item in memories) else "earlier 5-frame views"
+            if any("framepack_tier" in item for item in memories):
+                views = "FramePack pyramid views"
+            elif any(item.get("whole") for item in memories):
+                views = "video references (preceding clip tail included)"
+            else:
+                views = "earlier 5-frame views"
             box.notes.append(f"Visual memory: {len(memories)} {views} from box{'es' if len(sources) > 1 else ''} "
                              f"{', '.join(sources)}.")
         guides = rules.frame_guides(parsed, next_index, context)
