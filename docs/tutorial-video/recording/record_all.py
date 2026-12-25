@@ -6,6 +6,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import functools
 import http.server
 import json
@@ -310,7 +311,7 @@ def record_sec_02_studio_start() -> Path:
                     r.pause(0.8)
                     print("[sec_02] Mira reference auto-approved!", flush=True)
                     break
-                time.sleep(0.5)
+                r.pause(0.5)
         else:
             print("[sec_02] Note: Generate reference not ready; disabled=", gen_ref.is_disabled() if gen_ref.count() else "missing", flush=True)
 
@@ -352,6 +353,7 @@ def record_sec_03_clips_and_live_render() -> Path:
     with Recorder("sec_03_clips_and_live_render") as r:
         r.load_comfy_workflow(wf)
         st = r.open_studio()
+        r.click(st.locator("#h3cx-tab-viewer"), 0.5)
         r.mark_ready()
         r.pause(0.8)
 
@@ -463,12 +465,27 @@ def record_sec_03_clips_and_live_render() -> Path:
 
         t0 = time.monotonic()
         pip_pinned = False
+        saw_tinyvae_frame = False
         while time.monotonic() - t0 < 420:
             pip_btn = st.locator('button:has-text("Pin PiP"), button:has-text("PiP pinned")').first
             if not pip_pinned and pip_btn.count() and pip_btn.is_visible():
                 r.safe_click(pip_btn, 0.4)
                 pip_pinned = True
                 print(f"[sec_03] Pinned Live PiP preview at {time.monotonic() - t0:.1f}s", flush=True)
+            if pip_pinned and not saw_tinyvae_frame:
+                has_frame = r.page.evaluate("""() => {
+                  const pip = document.querySelector('.h3cx-live-pip');
+                  if (!pip || pip.hidden) return false;
+                  const img = pip.querySelector('img');
+                  const vid = pip.querySelector('video');
+                  const empty = pip.querySelector('.h3cx-live-pip-empty');
+                  const imgOk = img && !img.hidden && img.complete && img.naturalWidth > 0;
+                  const vidOk = vid && !vid.hidden && vid.videoWidth > 0;
+                  return Boolean((imgOk || vidOk) && (!empty || empty.hidden));
+                }""")
+                if has_frame:
+                    saw_tinyvae_frame = True
+                    print(f"[sec_03] Live TinyVAE preview frame visible in PiP at {time.monotonic() - t0:.1f}s!", flush=True)
             cur = api_json(f"/h3c/projects/{demo['project_id']}")["project"]
             st_res = api_json(
                 "/h3c/timeline/status",
@@ -488,26 +505,43 @@ def record_sec_03_clips_and_live_render() -> Path:
             ]
             latest_batch = new_batches[0] if new_batches else None
             if done_cnt >= 3 and (not latest_batch or latest_batch.get("state") == "succeeded"):
-                print(f"[sec_03] All 3 clips rendered live in {time.monotonic() - t0:.1f}s!", flush=True)
+                print(f"[sec_03] All 3 clips rendered live in {time.monotonic() - t0:.1f}s (saw_tinyvae={saw_tinyvae_frame})!", flush=True)
                 break
             if latest_batch and latest_batch.get("state") == "failed":
                 raise RuntimeError(f"Batch failed: {latest_batch.get('error')}")
-            time.sleep(0.8)
+            r.pause(0.6)
         else:
             raise RuntimeError("Timed out waiting for live 3-clip GPU render in sec_03!")
 
-        r.pause(2.5)
-        # Play the freshly rendered Full video right inside Studio Viewer
+        r.pause(2.0)
+        # Ensure master Full video is built and play it right inside Studio Viewer
+        cur = api_json(f"/h3c/projects/{demo['project_id']}")["project"]
+        api_json("/h3c/timeline/video/build", {
+            "name": demo["sequence"],
+            "timeline": json.dumps(cur["timeline"]),
+            "width": demo["width"],
+            "height": demo["height"],
+            "context_frames": str(demo["context_frames"]),
+            "quality": "master",
+        })
+        for _ in range(40):
+            mp4 = _find_full_video(demo["sequence"])
+            if mp4 and (mp4.name.endswith("_full.mp4") or mp4.name.startswith("tracks@")):
+                break
+            r.pause(0.5)
         r.click(st.locator("#h3cx-tab-viewer"), 0.6)
-        r.safe_click(st.get_by_role("button", name="Full video", exact=True), 3.0)
+        r.safe_click(st.get_by_role("button", name="Full video", exact=True), 2.5)
         play_btn = st.get_by_role("button", name="Play", exact=True).first
-        if r.safe_click(play_btn, 6.5):
+        if r.safe_click(play_btn, 6.8):
             r.safe_click(st.get_by_role("button", name="Pause", exact=True).first, 0.6)
 
         full_mp4 = _find_full_video(demo["sequence"])
         demo["full_video_path"] = str(full_mp4) if full_mp4 else ""
         save_demo_project_state(demo)
         print("[sec_03] Saved demo_project.json:", demo, flush=True)
+        for leftover in (RAW_OUT / "sec_03_playback.webm", RAW_OUT / "sec_03_playback.meta.json"):
+            if leftover.is_file():
+                leftover.unlink()
     return r.video_path
 
 
@@ -515,6 +549,7 @@ def record_sec_04_continuity_bridges() -> Path:
     """Section 4: Continue/Cut/New scene, Visual Memory modes + SVG rails, Unified Join Bridges & Continuity Check."""
     demo = load_demo_project_state()
     proj = api_json(f"/h3c/projects/{demo['project_id']}")["project"]
+    clean_timeline = copy.deepcopy(proj["timeline"])
     wf = load_reference_workflow(
         project_id=demo["project_id"],
         sequence_name=demo["sequence"],
@@ -524,72 +559,80 @@ def record_sec_04_continuity_bridges() -> Path:
         context_frames=demo["context_frames"],
         graph_seed="lantern-pier",
     )
-    with Recorder("sec_04_continuity_bridges") as r:
-        r.load_comfy_workflow(wf)
-        st = r.open_studio()
-        r.mark_ready()
-        r.pause(1.0)
+    try:
+        with Recorder("sec_04_continuity_bridges") as r:
+            r.load_comfy_workflow(wf)
+            st = r.open_studio()
+            r.click(st.locator("#h3cx-tab-viewer"), 0.4)
+            r.mark_ready()
+            r.pause(1.0)
 
-        # Clip 2 (Continue) + Clip 3 (Cut + Visual Memory modes)
-        r.select_clip(2, 0.9)
-        r.click(st.get_by_role("tab", name="Settings", exact=True), 1.0)
-        r.select_clip(3, 0.9)
-        mem_sel = st.locator('select[aria-label*="Visual memory"], .h3sw-head:has-text("Visual memory")').first
-        r.hover(mem_sel, 1.2)
-        mem_dropdown = st.locator('label.h3ct-field:has-text("Memory") select, select[aria-label="Visual memory"]').first
-        if mem_dropdown.count():
-            for val in ("scene_tail", "cast", "selected", "off", "scene"):
-                try:
-                    mem_dropdown.select_option(val)
-                    r.pause(0.8)
-                except Exception:
-                    pass
-
-        # Expanded Timeline briefly to show SVG Visual Memory rails & dependency pills across Clips 1-3
-        exp_btn = st.locator("button.h3cx-expand-track").first
-        if r.safe_click(exp_btn, 1.5):
-            for n in (1, 2, 3):
-                card = st.locator(f'.h3cet-clip-card').nth(n - 1)
-                r.safe_click(card, 1.4)
-            r.safe_click(exp_btn, 1.0)
-
-        # Unified Join Bridge on Clip 3: toggle Bridge ON and demonstrate Insert / FLF2VA / Edit + AI Draft Bridge
-        r.select_clip(3, 0.8)
-        r.click(st.get_by_role("tab", name="Settings", exact=True), 0.7)
-        br_sw = st.locator('.h3sw-head', has_text='Bridge').first
-        if r.safe_click(br_sw, 1.0):
-            mode_sel = st.locator('select[aria-label="Bridge mode"]').first
-            if mode_sel.count():
-                for m in ("insert", "flf2va", "edit"):
+            # Clip 2 (Continue) + Clip 3 (Cut + Visual Memory modes)
+            r.select_clip(2, 0.9)
+            r.click(st.get_by_role("tab", name="Settings", exact=True), 1.0)
+            r.select_clip(3, 0.9)
+            mem_sel = st.locator('select[aria-label*="Visual memory"], .h3sw-head:has-text("Visual memory")').first
+            r.hover(mem_sel, 1.2)
+            mem_dropdown = st.locator('label.h3ct-field:has-text("Memory") select, select[aria-label="Visual memory"]').first
+            if mem_dropdown.count():
+                for val in ("scene_tail", "cast", "selected", "off", "scene"):
                     try:
-                        mode_sel.select_option(m)
-                        r.pause(1.1)
+                        mem_dropdown.select_option(val)
+                        r.pause(0.8)
                     except Exception:
                         pass
-            draft_btn = st.get_by_role("button", name="AI Draft Bridge", exact=True).first
-            r.hover(draft_btn, 1.2)
-            # Cleanly turn bridge back off so our 3-shot demo film stays intact for sec_05/06
-            r.safe_click(br_sw, 0.8)
 
-        # Continuity Check (CIELAB drift & seam diagnostics)
-        cont_btn = st.get_by_role("button", name="Continuity", exact=True).first
-        if cont_btn.count() and cont_btn.is_visible():
-            r.safe_click(cont_btn, 2.2)
-            if r.page.locator('dialog[open]').count():
-                r.page.keyboard.press("Escape")
-                r.pause(0.8)
-        else:
-            r.safe_click(st.get_by_role("tab", name="Takes", exact=True), 1.0)
-            cc = st.locator('.h3sw-head', has_text='Continuity check').first
-            if cc.count() and cc.is_visible():
-                r.hover(cc, 1.8)
-    return r.video_path
+            # Expanded Timeline briefly to show SVG Visual Memory rails & dependency pills across Clips 1-3
+            exp_btn = st.locator("button.h3cx-expand-track").first
+            if r.safe_click(exp_btn, 1.5):
+                for n in (1, 2, 3):
+                    card = st.locator('.h3cet-clip-card').nth(n - 1)
+                    r.safe_click(card, 1.4)
+                r.safe_click(exp_btn, 1.0)
+
+            # Unified Join Bridge on Clip 3: toggle Bridge ON and demonstrate Insert / FLF2VA / Edit + AI Draft Bridge
+            r.select_clip(3, 0.8)
+            r.click(st.get_by_role("tab", name="Settings", exact=True), 0.7)
+            br_sw = st.locator('.h3sw-head', has_text='Bridge').first
+            if r.safe_click(br_sw, 1.0):
+                mode_sel = st.locator('select[aria-label="Bridge mode"]').first
+                if mode_sel.count():
+                    for m in ("insert", "flf2va", "edit"):
+                        try:
+                            mode_sel.select_option(m)
+                            r.pause(1.1)
+                        except Exception:
+                            pass
+                draft_btn = st.get_by_role("button", name="AI Draft Bridge", exact=True).first
+                r.hover(draft_btn, 1.2)
+                r.safe_click(br_sw, 0.8)
+
+            # Continuity Check (CIELAB drift & seam diagnostics)
+            cont_btn = st.get_by_role("button", name="Continuity", exact=True).first
+            if cont_btn.count() and cont_btn.is_visible():
+                r.safe_click(cont_btn, 2.2)
+                if r.page.locator('dialog[open]').count():
+                    r.page.keyboard.press("Escape")
+                    r.pause(0.8)
+            else:
+                r.safe_click(st.get_by_role("tab", name="Takes", exact=True), 1.0)
+                cc = st.locator('.h3sw-head', has_text='Continuity check').first
+                if cc.count() and cc.is_visible():
+                    r.hover(cc, 1.8)
+        return r.video_path
+    finally:
+        cur = api_json(f"/h3c/projects/{demo['project_id']}")["project"]
+        api_json(
+            f"/h3c/projects/{demo['project_id']}/save",
+            {"timeline": clean_timeline, "expected_revision": cur["revision"]},
+        )
 
 
 def record_sec_05_expanded_audio_text() -> Path:
     """Section 5: Full-screen Expanded Timeline, Floating Composer, Video 2 cutaway, Audio & Timed Text."""
     demo = load_demo_project_state()
     proj = api_json(f"/h3c/projects/{demo['project_id']}")["project"]
+    clean_timeline = copy.deepcopy(proj["timeline"])
     wf = load_reference_workflow(
         project_id=demo["project_id"],
         sequence_name=demo["sequence"],
@@ -599,52 +642,62 @@ def record_sec_05_expanded_audio_text() -> Path:
         context_frames=demo["context_frames"],
         graph_seed="lantern-pier",
     )
-    with Recorder("sec_05_expanded_audio_text") as r:
-        r.load_comfy_workflow(wf)
-        st = r.open_studio()
-        r.mark_ready()
-        r.pause(0.8)
+    try:
+        with Recorder("sec_05_expanded_audio_text") as r:
+            r.load_comfy_workflow(wf)
+            st = r.open_studio()
+            r.click(st.locator("#h3cx-tab-viewer"), 0.4)
+            r.mark_ready()
+            r.pause(0.8)
 
-        # Enter Full-Screen Expanded Timeline
-        exp_btn = st.locator("button.h3cx-expand-track").first
-        if r.safe_click(exp_btn, 1.5):
-            # Open Floating Composer -> toggle One box / Sections / More (<d> dialogue cues)
-            pcell = st.locator(".h3cet-prompt-cell").first
-            if r.safe_click(pcell, 1.4):
-                r.safe_click(st.locator('.h3cet-composer [data-action="toggle-sections"]').first, 1.4)
-                r.safe_click(st.locator('.h3cet-composer [data-action="toggle-more"]').first, 1.4)
-                if r.page.locator('.h3cet-composer:visible').count():
-                    r.page.keyboard.press("Escape")
-                    r.pause(0.8)
+            # Enter Full-Screen Expanded Timeline
+            exp_btn = st.locator("button.h3cx-expand-track").first
+            if r.safe_click(exp_btn, 1.5):
+                # Open Floating Composer -> toggle One box / Sections / More (<d> dialogue cues)
+                pcell = st.locator(".h3cet-prompt-cell").first
+                if r.safe_click(pcell, 1.4):
+                    r.safe_click(st.locator('.h3cet-composer [data-action="toggle-sections"]').first, 1.4)
+                    r.safe_click(st.locator('.h3cet-composer [data-action="toggle-more"]').first, 1.4)
+                    if r.page.locator('.h3cet-composer:visible').count():
+                        r.page.keyboard.press("Escape")
+                        r.pause(0.8)
 
-            # Add Video 2 lane (multi-video cutaway / overlap switch)
-            r.safe_click(st.locator('button[data-add-lane-btn="video"]').first, 1.5)
-            vrows = st.locator('.h3cet-vtrack-row')
-            if vrows.count() > 1:
-                r.hover(vrows.nth(1), 1.2)
-            else:
-                r.hover(st.locator('.h3cet-video-row').first, 1.2)
+                # Add Video 2 lane (multi-video cutaway / overlap switch)
+                r.safe_click(st.locator('button[data-add-lane-btn="video"]').first, 1.5)
+                vrows = st.locator('.h3cet-vtrack-row')
+                if vrows.count() > 1:
+                    r.hover(vrows.nth(1), 1.2)
+                else:
+                    r.hover(st.locator('.h3cet-video-row').first, 1.2)
 
-            # Add Audio lane (in_full_video, through_bridges, beats, pin_target_audio)
-            r.safe_click(st.locator('button[data-add-lane-btn="audio"]').first, 1.5)
-            r.page.evaluate("""() => {
-              const vp = document.querySelector('.h3cet-viewport');
-              if (vp) vp.scrollTop = vp.scrollHeight;
-            }""")
-            r.pause(1.2)
+                # Add Audio lane (in_full_video, through_bridges, beats, pin_target_audio)
+                r.safe_click(st.locator('button[data-add-lane-btn="audio"]').first, 1.5)
+                r.page.evaluate("""() => {
+                  const vp = document.querySelector('.h3cet-viewport');
+                  if (vp) vp.scrollTop = vp.scrollHeight;
+                }""")
+                r.pause(1.2)
 
-            # Add Text lane (Whisper Timed Text)
-            r.safe_click(st.locator('button[data-add-lane-btn="text"]').first, 1.5)
-            r.pause(1.4)
-            r.safe_click(exp_btn, 1.0)
+                # Add Text lane (Whisper Timed Text)
+                r.safe_click(st.locator('button[data-add-lane-btn="text"]').first, 1.5)
+                r.pause(1.4)
+                r.safe_click(exp_btn, 1.0)
 
-        # Show compact multi-lane view & dialogue/audio settings in Inspector
-        expand_lanes = st.get_by_role("button", name="Expand video lanes", exact=True).first
-        r.safe_click(expand_lanes, 1.5)
-        r.select_clip(2, 0.8)
-        r.click(st.get_by_role("tab", name="Settings", exact=True), 0.7)
-        r.safe_click(st.locator('.h3sw-head', has_text='Multiple videos').first, 1.2)
-    return r.video_path
+            # Show compact multi-lane view & dialogue/audio settings in Inspector
+            expand_lanes = st.get_by_role("button", name="Expand video lanes", exact=True).first
+            r.safe_click(expand_lanes, 1.5)
+            r.select_clip(2, 0.8)
+            r.click(st.get_by_role("tab", name="Settings", exact=True), 0.7)
+            r.safe_click(st.locator('.h3sw-head', has_text='Multiple videos').first, 1.2)
+        return r.video_path
+    finally:
+        # Restore clean 3/3 rendered project without leaving an unrendered temporary video 2b slot for sec_06
+        cur = api_json(f"/h3c/projects/{demo['project_id']}")["project"]
+        api_json(
+            f"/h3c/projects/{demo['project_id']}/save",
+            {"timeline": clean_timeline, "expected_revision": cur["revision"]},
+        )
+        print("[sec_05] Restored clean 3-clip project timeline (no stray video 2b).", flush=True)
 
 
 def record_sec_06_surgical_takes_cache() -> Path:
@@ -663,6 +716,7 @@ def record_sec_06_surgical_takes_cache() -> Path:
     with Recorder("sec_06_surgical_takes_cache") as r:
         r.load_comfy_workflow(wf)
         st = r.open_studio()
+        r.click(st.locator("#h3cx-tab-viewer"), 0.4)
         r.mark_ready()
         r.pause(0.9)
 
@@ -686,13 +740,15 @@ def record_sec_06_surgical_takes_cache() -> Path:
                 r.hover(btn, 0.9)
 
         # Batch Re-Render modal highlighting Keep current seeds (H3C_DiskCache + FaceRefiner)
-        batch_btn = st.locator('footer.h3cx-track button:has-text("Re-render"), footer.h3cx-track button:has-text("Render")').last
+        batch_btn = st.locator('footer.h3cx-track button:has-text("Re-render all"):visible, footer.h3cx-track button:has-text("Re-render"):visible').first
+        print("[sec_06] Batch button text:", repr(batch_btn.inner_text()) if batch_btn.count() else "MISSING", flush=True)
         if r.safe_click(batch_btn, 2.0):
             dlg = r.page.locator("dialog.h3cb-batch-dialog[open]").first
             if dlg.count():
                 keep = dlg.locator('input[data-option="keep-seeds"]').first
+                print("[sec_06] Batch modal title:", repr(dlg.locator('.h3cb-title').inner_text()), "keep_seeds_visible=", keep.is_visible() if keep.count() else False, flush=True)
                 if keep.count():
-                    r.hover(keep, 1.5)
+                    r.hover(keep, 1.8)
                 r.safe_click(dlg.locator("button.h3cb-close, button:has-text('Cancel')").first, 0.8)
 
         # Project settings -> Long continuing chains & Export / Checkpoints

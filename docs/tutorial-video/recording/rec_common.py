@@ -119,6 +119,12 @@ def cleanup_demo_projects(title_or_seq_prefixes: tuple[str, ...] = ("lantern_pie
                 removed.append(pid)
             except Exception:
                 pass
+    seq_root = Path("D:/Projects/ComfyUI_windows_portable/ComfyUI/output/h3_sequences")
+    if seq_root.is_dir():
+        import shutil
+        for d in seq_root.iterdir():
+            if d.is_dir() and any(d.name.lower().startswith(p) for p in title_or_seq_prefixes):
+                shutil.rmtree(d, ignore_errors=True)
     return removed
 
 
@@ -391,7 +397,7 @@ class Recorder:
         print(f"[rec] saved {target} (ready_at={self.ready_at:.2f}s, page_errors={len(self.page_errors)})", flush=True)
 
     def pause(self, seconds: float = 0.8):
-        time.sleep(seconds)
+        self.page.wait_for_timeout(max(1, int(seconds * 1000)))
 
     def move_to(self, loc, steps: int = 18):
         box = loc.bounding_box()
@@ -402,14 +408,14 @@ class Recorder:
     def click(self, loc, wait: float = 0.7):
         loc.scroll_into_view_if_needed()
         self.move_to(loc)
-        time.sleep(0.15)
+        self.page.wait_for_timeout(150)
         loc.click()
-        time.sleep(wait)
+        self.pause(wait)
 
     def hover(self, loc, wait: float = 0.9):
         loc.scroll_into_view_if_needed()
         self.move_to(loc)
-        time.sleep(wait)
+        self.pause(wait)
 
     def safe_click(self, loc, wait: float = 0.7) -> bool:
         try:
