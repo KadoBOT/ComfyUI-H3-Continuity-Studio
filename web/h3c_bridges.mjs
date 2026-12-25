@@ -5,6 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=191d7899d135';
+import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=04cc1246ff83';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -285,6 +286,7 @@ export class BridgePanel {
     this.drafting = false;
     this.draftNoteBoxId = null;
     this.cameraPicker = null;
+    this.seamInspector = null;
     this._customLengthOpen = false;
     this._lengthMode = null;
 
@@ -293,6 +295,7 @@ export class BridgePanel {
     this.flf2vaButton = button('FLF2VA Insert', '', () => this.add('flf2va'));
     this.insertButton = button('Latent Insert', '', () => this.add('insert'));
     this.replaceButton = button('Replace around the cut', '', () => this.add('replace'));
+    this.fieldInspectSeamButton = button('Inspect A/B seam', '', () => this.openSeamInspector());
     this.field = el('div', 'h3ct-field');
     this.field.append(
       el('span', 'h3ct-label', 'Bridge'),
@@ -300,6 +303,7 @@ export class BridgePanel {
       this.flf2vaButton,
       this.insertButton,
       this.replaceButton,
+      this.fieldInspectSeamButton,
     );
     this.hint = el('p', 'h3ct-hint');
 
@@ -334,12 +338,14 @@ export class BridgePanel {
       const region = editor.joinPreviewRegion?.();
       if (region) this.root.dispatchEvent(new CustomEvent('h3c-play-region', {bubbles: true, detail: region}));
     });
+    this.inspectSeamButton = button('Inspect A/B seam', 'Open Seam A/B Split-Wipe, Onion-Skin & ΔLuma Frame Inspector',
+      () => this.openSeamInspector());
     this.removeButton = button('Remove bridge', 'Take the bridge out, so the join plays as a cut', () => {
       model.removeBridge(editor.state, editor.selected);
       editor.commit();
     });
     const head = el('div', 'h3cb-head');
-    head.append(this.titleEl, this.modeSelect, this.bypassButton, this.renderButton, this.playButton, this.playJoinButton, this.removeButton);
+    head.append(this.titleEl, this.modeSelect, this.bypassButton, this.renderButton, this.playButton, this.playJoinButton, this.inspectSeamButton, this.removeButton);
 
     // Legacy `replace` migration notice
     this.migrationEl = el('div', 'h3cb-migration');
@@ -564,6 +570,15 @@ export class BridgePanel {
   destroy() {
     this.cameraPicker?.destroy?.();
     this.cameraPicker = null;
+    this.seamInspector?.destroy?.();
+    this.seamInspector = null;
+  }
+
+  openSeamInspector() {
+    const target = this.editor?.clipActions?.isConnected ? this.editor.clipActions : (this.editor?.root ?? this.root);
+    this.seamInspector ??= new SeamInspectorModal(this.editor, {eventTarget: target});
+    this.seamInspector.eventTarget = target;
+    return this.seamInspector.open({index: this.editor.selected});
   }
 
   buildProtectForm() {
@@ -871,6 +886,11 @@ export class BridgePanel {
     this.replaceButton.hidden = !!this.unavailable();
     this.replaceButton.disabled = !!replaceBlocked;
     this.replaceButton.title = replaceBlocked || `Regenerate a reviewed region around this cut with exactly as many frames. Experimental`;
+    const seamCheck = canInspectSeam(this.editor, index);
+    this.fieldInspectSeamButton.disabled = !seamCheck.ok;
+    this.fieldInspectSeamButton.title = seamCheck.ok
+      ? 'Open Seam A/B Split-Wipe, Onion-Skin & ΔLuma Frame Inspector'
+      : seamCheck.reason;
 
     let hint = '';
     if (editBlocked && flfBlocked && insertBlocked) {
@@ -1113,5 +1133,12 @@ export class BridgePanel {
     const joinRegion = !replacing && typeof editor.joinPreviewRegion === 'function' ? editor.joinPreviewRegion() : null;
     this.playJoinButton.hidden = replacing || !joinRegion;
     this.playJoinButton.disabled = !joinRegion;
+
+    const seamCheck = canInspectSeam(editor, index);
+    this.inspectSeamButton.hidden = replacing;
+    this.inspectSeamButton.disabled = !seamCheck.ok;
+    this.inspectSeamButton.title = seamCheck.ok
+      ? 'Open Seam A/B Split-Wipe, Onion-Skin & ΔLuma Frame Inspector'
+      : seamCheck.reason;
   }
 }
