@@ -1,0 +1,402 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Video layers: Timeline mockups</title>
+<style>
+body { margin:0; background:#0b0d12; color:#e6e8ee; font:12px/1.35 "Segoe UI", system-ui, sans-serif; }
+.fig { padding:14px 18px 16px; width:1104px; }
+h1 { font-size:14px; margin:0 0 3px; font-weight:600; }
+.sub { color:#aab1bd; margin:0 0 10px; }
+.toolbar { display:flex; gap:6px; align-items:center; margin-bottom:6px; width:1100px; }
+.btn { border:1px solid #465066; background:#1d222c; color:#e6e8ee; border-radius:4px; padding:3px 8px; font-size:12px; white-space:nowrap; }
+.btn.primary { border-color:#5b8fe8; }
+.status { margin-left:auto; color:#cfd5df; }
+.status b { color:#ffd479; font-weight:600; }
+.lane { position:relative; width:1100px; background:#101218; border:1px solid #333; border-radius:6px; overflow:hidden; }
+.band { position:relative; width:1100px; }
+.stills { height:74px; }
+.ruler { height:16px; background:#171a21; border-bottom:1px solid #262a33; }
+.tick { position:absolute; top:0; height:16px; padding-left:3px; border-left:1px solid #3a414d; font-size:11px; line-height:16px; color:#aab1bd; }
+.track { height:54px; }
+.box { position:absolute; top:6px; bottom:6px; overflow:hidden; border-radius:4px; border:1px solid #4a5877; background:#34405a; }
+.box.done { background:#25473a; border-color:#3f7a5d; }
+.box.pending { background:#2c3342; border-color:#465066; }
+.box.sel { box-shadow:0 0 0 2px #7aa2f7; }
+.box .lbl { position:absolute; left:6px; top:3px; font-size:11px; white-space:nowrap; z-index:2; text-shadow:0 1px 2px #000; }
+.box .thumb { position:absolute; right:0; top:0; bottom:0; width:58px; background-color:#181c25; }
+.badge { display:inline-block; margin-left:5px; padding:0 4px; border-radius:3px; background:#0009; border:1px solid #8fbcff; font-size:10px; line-height:13px; }
+.stripes { position:absolute; left:0; right:0; bottom:1px; z-index:3; }
+.stripe { height:5px; margin-top:1px; }
+.still { position:absolute; top:4px; height:66px; border:1px solid #465066; background:#1d222c; border-radius:4px; overflow:hidden; box-sizing:border-box; }
+.still.acc { border-color:#66bc90; }
+.still .img { height:42px; background:#181c25; display:flex; align-items:center; justify-content:center; color:#aab1bd; font-size:20px; overflow:hidden; }
+.cap { display:flex; justify-content:space-between; gap:3px; font-size:11px; padding:1px 4px; white-space:nowrap; overflow:hidden; }
+.cap b { font-weight:normal; overflow:hidden; text-overflow:ellipsis; }
+.cap small { color:#aab1bd; font-size:11px; overflow:hidden; text-overflow:ellipsis; }
+.cap small.under { color:#f0b45a; }
+.audio { height:40px; background:#171e21; border-bottom:1px solid #344548; }
+.aclip { position:absolute; top:2px; height:36px; border:1px solid #72b8ad; background:#205d54; border-radius:3px; overflow:hidden; box-sizing:border-box; }
+.aclip .wave { position:absolute; inset:14px 4px 3px; background:repeating-linear-gradient(90deg,#80d3c2a6 0 2px,transparent 2px 5px); }
+.aclip span { position:absolute; left:8px; top:1px; font-size:11px; text-shadow:0 1px 3px #000; }
+.rowlabel { height:28px; display:flex; align-items:center; gap:6px; padding-left:6px; color:#aab1bd; font-size:11px; border-bottom:1px solid #262a33; }
+.rowlabel .btn { font-size:11px; padding:1px 6px; color:#e6e8ee; }
+.hint { color:#aab1bd; font-size:11px; margin-top:5px; }
+.playhead { position:absolute; top:74px; bottom:0; width:2px; margin-left:-1px; background:#ff6b6b; box-shadow:0 0 3px #000a; z-index:8; }
+.stack { position:relative; width:1100px; background:#13161d; border-top:1px solid #2b3140; border-bottom:1px solid #2b3140; }
+.stack .title { position:absolute; left:6px; top:5px; font-size:10px; letter-spacing:.06em; color:#aab1bd; text-transform:uppercase; line-height:14px; }
+.stack .title small { display:block; text-transform:none; letter-spacing:0; color:#7f8796; }
+.vrow { position:absolute; box-sizing:border-box; border:1px solid #3a4253; border-radius:4px; background:#1a1f29; }
+.vrow.main { background:#161a22; border-style:dashed; }
+.vrow.pending { background:#191c23; }
+.vrow .name { position:absolute; font-size:11px; white-space:nowrap; }
+.vrow .name small { color:#aab1bd; font-size:11px; }
+.bar { position:absolute; left:0; right:0; bottom:0; height:6px; border-radius:0 0 3px 3px; background:#0c0e13; }
+.tile { position:absolute; top:3px; height:40px; border:1px solid #465066; background:#1d222c; border-radius:3px; overflow:hidden; box-sizing:border-box; }
+.tile.acc { border-color:#66bc90; }
+.tile .img { height:26px; background:#181c25; display:flex; align-items:center; justify-content:center; color:#aab1bd; font-size:14px; overflow:hidden; }
+.tile .cap { font-size:10px; padding:0 3px; }
+.tile .cap small { font-size:10px; }
+.handle { position:absolute; width:2px; margin-left:-1px; background:#e6e8ee; z-index:6; }
+.knob { position:absolute; width:9px; height:9px; margin:-5px 0 0 -5px; background:#e6e8ee; transform:rotate(45deg); z-index:7; box-shadow:0 0 0 2px #13161d; }
+.chip { position:absolute; font-size:10px; line-height:14px; padding:0 4px; border-radius:3px; background:#2a303c; border:1px solid #6d7790; white-space:nowrap; z-index:7; }
+.gtick { position:absolute; bottom:0; width:2px; height:10px; background:#66bc90; z-index:5; }
+.addv { position:absolute; font-size:11px; padding:1px 6px; }
+.num { position:absolute; z-index:20; width:17px; height:17px; border-radius:50%; background:#ffd479; color:#111; font-weight:700; font-size:11px; display:grid; place-items:center; box-shadow:0 0 0 2px #0b0d12; }
+.legend { margin-top:10px; display:grid; grid-template-columns:22px 1fr; gap:4px 6px; width:1100px; color:#d6dae2; }
+.legend .n { width:17px; height:17px; border-radius:50%; background:#ffd479; color:#111; font-weight:700; font-size:11px; display:grid; place-items:center; }
+.bracket { position:absolute; z-index:9; border:1px dashed #ffd479; border-top:none; height:6px; }
+.bracket span { position:absolute; top:7px; left:0; right:0; text-align:center; font-size:10px; color:#ffd479; white-space:nowrap; }
+.empty { position:absolute; inset:0; background:repeating-linear-gradient(135deg,#141821 0 6px,#11141b 6px 12px); }
+.lanehead { height:15px; font-size:10px; line-height:15px; padding-left:6px; letter-spacing:.05em; text-transform:uppercase; color:#aab1bd; background:#171a21; border-top:1px solid #2b3140; }
+.panel { width:600px; background:#1b1f27; border:1px solid #333; border-radius:6px; padding:10px 12px; box-sizing:border-box; }
+.panel h2 { font-size:13px; margin:0 0 6px; font-weight:600; }
+.seg { display:flex; gap:0; margin:4px 0 8px; }
+.seg .btn { border-radius:0; } .seg .btn:first-child { border-radius:4px 0 0 4px; } .seg .btn:last-child { border-radius:0 4px 4px 0; }
+.seg .btn.on { background:#2d3a55; border-color:#7aa2f7; }
+.tabs { display:flex; gap:14px; border-bottom:1px solid #333; margin-bottom:8px; padding-bottom:4px; color:#aab1bd; }
+.tabs .on { color:#e6e8ee; border-bottom:2px solid #7aa2f7; padding-bottom:2px; }
+fieldset { border:1px solid #465066; border-radius:4px; margin:0 0 8px; padding:6px 8px; }
+legend { color:#aab1bd; font-size:11px; padding:0 4px; }
+.vlist { display:grid; grid-template-columns:70px 1fr 80px 92px 60px; gap:4px 8px; align-items:center; }
+.vlist .h { color:#7f8796; font-size:11px; }
+.mini { display:inline-block; vertical-align:middle; width:36px; height:20px; border-radius:2px; margin-right:5px; background-color:#181c25; }
+.field { display:flex; gap:8px; align-items:center; margin:4px 0; flex-wrap:wrap; }
+.in { border:1px solid #465066; background:#11141a; border-radius:3px; padding:1px 6px; min-width:26px; text-align:right; }
+.dd { border:1px solid #465066; background:#11141a; border-radius:3px; padding:1px 6px; }
+.note { color:#aab1bd; font-size:11px; }
+.warn { color:#f0b45a; font-size:11px; }
+</style></head>
+<body>
+<div id="root"></div>
+<script>
+const FPS = 24, W = 1100;
+const BASE = 'file:///D:/development/rambrogi/work/orrery-productions/unguarded-lamplighter-20261112/composite/v3/02-first-lamp/';
+const SEQ = BASE + 'strip-in-sequence.jpg', SWAP = BASE + 'strip-swap27.jpg';
+const COLORS = ['143,188,255', '240,180,90', '199,146,234', '127,209,199'];
+const PICS = {
+  A0: {src: SEQ, cols: 4, rows: 1, col: 0, row: 0},
+  B0: {src: SEQ, cols: 4, rows: 1, col: 3, row: 0},
+  C0: {src: SEQ, cols: 4, rows: 1, col: 1, row: 0, filter: 'hue-rotate(150deg) saturate(1.2)'},
+  D0: {src: SEQ, cols: 4, rows: 1, col: 3, row: 0, filter: 'hue-rotate(250deg)'},
+  S89: {src: SWAP, cols: 4, rows: 2, col: 3, row: 1},
+  S89d: {src: SWAP, cols: 4, rows: 2, col: 3, row: 1, filter: 'hue-rotate(250deg)'},
+  harbor: {grad: 'linear-gradient(160deg,#1d3557,#457b9d 60%,#a8dadc)'},
+  stair: {grad: 'linear-gradient(160deg,#2a2d4a,#6b4f8a 55%,#d9a05b)'},
+};
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const px = (v) => `${v}px`;
+function pic(name, w, h) {
+  const p = PICS[name], d = el('div');
+  const ratio = 1152 / 640, width = Math.min(w, h * ratio), height = width / ratio;
+  d.style.cssText = `width:${px(width)};height:${px(height)};flex:none;`;
+  if (p.grad) d.style.background = p.grad;
+  else {
+    d.style.backgroundImage = `url("${p.src}")`;
+    d.style.backgroundSize = `${p.cols * 100}% ${p.rows * 100}%`;
+    d.style.backgroundPosition = `${p.cols > 1 ? p.col / (p.cols - 1) * 100 : 0}% ${p.rows > 1 ? p.row / (p.rows - 1) * 100 : 0}%`;
+    if (p.filter) d.style.filter = p.filter;
+  }
+  return d;
+}
+function weights(frames, videos, cuts, fade) {
+  const w = Object.fromEntries(videos.map((v, i) => [v, Array.from({length: frames}, () => i === 0 ? 1 : 0)]));
+  for (const {at, to} of cuts) {
+    const start = at - Math.floor(fade / 2);
+    for (let f = 0; f < frames; f++) {
+      const a = fade ? Math.min(1, Math.max(0, (f - start) / fade)) : (f >= at ? 1 : 0);
+      for (const v of videos) w[v][f] *= (1 - a);
+      w[to][f] += a;
+    }
+  }
+  return w;
+}
+function gradient(ws, color) {
+  const stops = ws.map((a, f) => `rgba(${color},${(0.12 + 0.88 * a).toFixed(3)}) ${((f + .5) / ws.length * 100).toFixed(2)}%`);
+  return `linear-gradient(90deg, ${stops.join(', ')})`;
+}
+
+function figure({id, title, sub, clips, selected = null, playheadFrame = null, status, render, legend = [], nums = [], bracket = null}) {
+  const total = clips.reduce((s, c) => s + c.frames, 0);
+  const x = (f) => f / total * W;
+  const fig = el('div', 'fig'); fig.id = id;
+  fig.append(el('h1', null, title), el('p', 'sub', sub));
+  const bar = el('div', 'toolbar');
+  for (const [t, cls] of [['+ Clip', ''], ['▶ Render next', ''], [render, 'primary'], ['Prepare all still prompts', '']]) bar.append(el('span', 'btn ' + cls, t));
+  const st = el('span', 'status'); st.innerHTML = status; bar.append(st);
+  fig.append(bar);
+  const lane = el('div', 'lane');
+  // marker row
+  const stills = el('div', 'band stills');
+  let start = 0;
+  for (const c of clips) {
+    for (const kind of ['First', 'Last']) {
+      const left = x(start + (kind === 'Last' ? c.frames / 2 : 0)) + 2, width = x(c.frames / 2) - 4;
+      const t = el('div', 'still'); t.style.left = px(left); t.style.width = px(width);
+      const key = kind === 'First' ? c.first : c.last;
+      const img = el('div', 'img'); if (key) img.append(pic(key, width - 2, 42)); else img.textContent = '+';
+      const cap = el('div', 'cap'); cap.append(el('b', null, `${c.n} · ${kind}`));
+      const under = kind === 'Last' && c.closing && c.closing !== 'main';
+      const s = el('small', under ? 'under' : null, under ? `under ${c.closing}` : key ? 'Guide' : 'Add'); cap.append(s);
+      t.append(img, cap); if (key) t.classList.add('acc');
+      stills.append(t);
+    }
+    c.start = start; start += c.frames;
+  }
+  lane.append(stills);
+  // ruler
+  const ruler = el('div', 'band ruler');
+  for (let s = 0; s < total / FPS; s += 2) { const tk = el('span', 'tick', `${s}s`); tk.style.left = px(x(s * FPS)); ruler.append(tk); }
+  lane.append(ruler);
+  // track
+  const track = el('div', 'band track');
+  for (const c of clips) {
+    const b = el('div', 'box ' + c.status + (selected === c.n ? ' sel' : ''));
+    b.style.left = px(x(c.start) + 1); b.style.width = px(x(c.frames) - 2);
+    const lbl = el('div', 'lbl', `${c.n > 1 && c.cut ? '✂ ' : ''}#${c.n} · ${(c.frames / FPS).toFixed(1)} s${c.status === 'done' ? ' ✓' : ''}`);
+    if (c.videos) lbl.append(el('span', 'badge', `▤ ${c.videos.length}`));
+    b.append(lbl);
+    if (c.thumb) { const th = el('div', 'thumb'); th.style.display = 'flex'; th.style.alignItems = 'center'; th.append(pic(c.thumb, 58, 42)); b.append(th); }
+    if (c.videos) {
+      const w = weights(c.frames, c.videos.map(v => v.id), c.cuts, c.fade);
+      const stripes = el('div', 'stripes');
+      c.videos.forEach((v, i) => { const s = el('div', 'stripe'); s.style.background = gradient(w[v.id], COLORS[i]); stripes.append(s); });
+      b.append(stripes);
+    }
+    track.append(b);
+  }
+  lane.append(track);
+  // stack expansion
+  const open = clips.find(c => c.n === selected && c.videos);
+  let stackHeight = 0;
+  if (open) {
+    const c = open, x0 = x(c.start) + 2, x1 = x(c.start + c.frames) - 2, width = x1 - x0;
+    const w = weights(c.frames, c.videos.map(v => v.id), c.cuts, c.fade);
+    const stack = el('div', 'stack');
+    const title = el('div', 'title'); title.innerHTML = `Clip ${c.n} videos<small>▾ shown while clip ${c.n} is selected</small>`; stack.append(title);
+    let y = 6; const tops = {};
+    const tileW = 58;
+    c.videos.forEach((v, i) => {
+      const main = i === 0, h = main ? 24 : 58;
+      const row = el('div', 'vrow' + (main ? ' main' : '') + (v.status === 'pending' ? ' pending' : ''));
+      row.style.left = px(x0); row.style.width = px(width); row.style.top = px(y); row.style.height = px(h);
+      const barEl = el('div', 'bar'); barEl.style.background = gradient(w[v.id], COLORS[i]); row.append(barEl);
+      if (main) {
+        const name = el('div', 'name'); name.style.left = '6px'; name.style.top = '2px';
+        name.innerHTML = `<b>${c.n} · main</b> <small>First and Last: marker row ↑</small>`; row.append(name);
+      } else {
+        for (const kind of ['First', 'Last']) {
+          const t = el('div', 'tile'); t.style.width = px(tileW); t.style[kind === 'First' ? 'left' : 'right'] = '2px';
+          const key = kind === 'First' ? v.first : v.last;
+          const img = el('div', 'img'); if (key) img.append(pic(key, tileW - 2, 26)); else img.textContent = '+';
+          const cap = el('div', 'cap'); cap.append(el('b', null, `${v.label} · ${kind}`)); t.append(img, cap);
+          if (key) t.classList.add('acc');
+          row.append(t);
+        }
+        const name = el('div', 'name'); name.style.left = px(tileW + 8); name.style.top = '3px';
+        name.innerHTML = `<b>${v.label}${v.status === 'done' ? ' ✓' : ''}</b> <small>${v.status === 'done' ? `seed ${v.seed}` : 'not rendered'}</small>`; row.append(name);
+        for (const g of v.guides ?? []) { const tk = el('div', 'gtick'); tk.style.left = px(g / c.frames * width); row.append(tk); }
+      }
+      tops[v.id] = {y, h};
+      stack.append(row); y += h + 4;
+    });
+    // swap handles
+    let current = c.videos[0].id;
+    for (const cut of c.cuts) {
+      const hx = x0 + (cut.at + .5) / c.frames * width;
+      const from = tops[current], to = tops[cut.to];
+      const top = from.y + from.h - 6, bottom = to.y + to.h;
+      const line = el('div', 'handle'); line.style.left = px(hx); line.style.top = px(top); line.style.height = px(bottom - top); stack.append(line);
+      const knob = el('div', 'knob'); knob.style.left = px(hx); knob.style.top = px(to.y + to.h - 3); stack.append(knob);
+      const chip = el('div', 'chip', `${cut.at} · fade ${c.fade}`);
+      const chipW = 66, right = x1 - tileW - 6;
+      chip.style.left = px(hx + 6 + chipW > right ? hx - 6 - chipW : hx + 6); chip.style.top = px(to.y + 26);
+      stack.append(chip);
+      current = cut.to;
+    }
+    if (c.videos.length < 4) {
+      const add = el('span', 'btn addv', '+ Video'); add.style.left = px(x0); add.style.top = px(y); stack.append(add);
+      const hint = el('span', 'note'); hint.textContent = `copies clip ${c.n}'s prompt and seed`;
+      hint.style.cssText = `position:absolute;left:${px(x0 + 62)};top:${px(y + 3)};`; stack.append(hint);
+      y += 24;
+    }
+    stack.style.height = px(y + 4); stackHeight = y + 5;
+    lane.append(stack);
+  }
+  // audio
+  const audio = el('div', 'band audio');
+  const song = el('div', 'aclip'); song.style.left = px(x(0) + 1); song.style.width = px(x(8.4 * FPS));
+  song.append(el('div', 'wave'), el('span', null, '@audio1 · song.wav · 8.4 s')); audio.append(song);
+  lane.append(audio);
+  const ar = el('div', 'rowlabel'); ar.append('AUDIO', el('span', 'btn', '+ Audio')); lane.append(ar);
+  const tr = el('div', 'rowlabel'); tr.append('TEXT', el('span', 'btn', '+ Text')); lane.append(tr);
+  if (playheadFrame != null) { const ph = el('div', 'playhead'); ph.style.left = px(x(playheadFrame)); lane.append(ph); }
+  if (bracket) {
+    const c = clips.find(k => k.n === bracket.clip);
+    const b = el('div', 'bracket'); b.style.left = px(x(c.start) + 2); b.style.width = px(x(c.frames) - 4);
+    b.style.top = px(74 + 16 + 54 + stackHeight + 40 - 2);
+    b.append(el('span', null, bracket.text)); lane.append(b);
+  }
+  for (const n of nums) {
+    const d = el('div', 'num', String(n.n)); d.style.left = px(n.x); d.style.top = px(n.stack != null ? 74 + 16 + 54 + n.stack : n.y); lane.append(d);
+  }
+  fig.append(lane, el('div', 'hint', "Drag a clip's right edge to resize it · drag after the last clip to draw one · click a clip to edit it"));
+  if (legend.length) {
+    const lg = el('div', 'legend');
+    legend.forEach((t, i) => { lg.append(el('span', 'n', String(i + 1))); const s = el('span'); s.innerHTML = t; lg.append(s); });
+    fig.append(lg);
+  }
+  return fig;
+}
+
+const base = () => [
+  {n: 1, frames: 96, status: 'done', cut: false, first: 'harbor', last: '', thumb: 'harbor'},
+  {n: 2, frames: 90, status: 'done', cut: true, first: 'A0', last: '', thumb: 'S89'},
+  {n: 3, frames: 107, status: 'done', cut: true, first: 'stair', last: '', thumb: 'stair'},
+  {n: 4, frames: 73, status: 'pending', cut: true, first: '', last: ''},
+];
+const two = () => { const c = base(); Object.assign(c[1], {
+  videos: [{id: 'm', label: '2'}, {id: 'b', label: '2b', first: 'B0', last: '', seed: 5101, status: 'done'}],
+  cuts: [{at: 27, to: 'b'}], fade: 6, closing: '2b'}); return c; };
+const four = () => { const c = base(); Object.assign(c[1], {
+  thumb: 'S89d',
+  videos: [{id: 'm', label: '2'}, {id: 'b', label: '2b', first: 'B0', seed: 5101, status: 'done'},
+    {id: 'c', label: '2c', first: 'C0', seed: 5101, status: 'done', guides: [50]},
+    {id: 'd', label: '2d', first: 'D0', seed: 5101, status: 'pending'}],
+  cuts: [{at: 22, to: 'b'}, {at: 45, to: 'c'}, {at: 68, to: 'd'}], fade: 6, closing: '2d'}); return c; };
+
+const figs = {
+  one: () => figure({id: 'one', title: 'Figure 1. One video in a shot: the Timeline as it is today',
+    sub: 'Nothing changes for a clip without layers: one First and one Last tile per clip in the marker row, one block per clip on the track.',
+    clips: base(), selected: 2, playheadFrame: 230, status: '4 clips · 15.3 s', render: '▶ Render 1 remaining'}),
+  twoCollapsed: () => figure({id: 'twoCollapsed', title: 'Figure 2. Two videos in clip 2, clip not selected',
+    sub: 'The clip keeps its place and length. A badge and one stripe per video show which video is on screen when; the marker row is unchanged.',
+    clips: two(), selected: null, playheadFrame: 230, status: '4 clips · <b>on screen 15.3 s · renders 19.0 s</b>', render: '▶ Render 1 remaining',
+    nums: [{n: 1, x: 537, y: 98}, {n: 2, x: 536, y: 6}],
+    legend: ['Clip 2 holds 2 videos (▤ 2). Its stripes: blue is the main video, amber is 2b; amber takes over at frame 27 with a 6-frame fade. Other clips draw exactly as today.',
+      '“2 · Last” is the main video’s Last frame. It still guides that generation, but 2b is on screen at the end of the shot, so the caption says <i>under 2b</i>.']}),
+  two: () => figure({id: 'two', title: 'Figure 3. Two videos in clip 2, clip selected (the stack is expanded)',
+    sub: 'Selecting the clip opens one row per video under the track, inside the clip’s own time. Each layer row holds that video’s First and Last tiles at its edges.',
+    clips: two(), selected: 2, playheadFrame: 230, status: '4 clips · <b>on screen 15.3 s · renders 19.0 s</b>', render: '▶ Render 1 remaining',
+    bracket: {clip: 2, text: '2 and 2b both hear 4.00–7.75 s of @audio1'},
+    nums: [{n: 1, x: 296, y: 12}, {n: 2, x: 266, stack: 10}, {n: 3, x: 266, stack: 48}, {n: 4, x: 446, stack: 62}, {n: 5, x: 266, stack: 100}],
+    legend: ['The main video’s First and Last stay in the marker row, exactly where they are today.',
+      'The main video’s row shows only when it is on screen (blue bar). Its tiles are not repeated here.',
+      'Layer 2b’s own First and Last tiles sit at the edges of its row. Click one to open it in the Shots tab; drop an image on it to use it as a guide.',
+      'The swap handle: drag it to move the swap frame (snaps to beats like clip edges). The chip shows the frame and fade; the bars ramp over the 6 fade frames, centred on frame 27.',
+      '+ Video adds a layer that copies the clip’s prompt and seed, so the camera sentence and the seed match from the start. Up to 4 videos per clip.']}),
+  four: () => figure({id: 'four', title: 'Figure 4. Four videos in clip 2, clip selected',
+    sub: 'The same rows, one per video: the on-screen bars form a staircase. Only this clip grows taller; every other clip and the marker row stay the same.',
+    clips: four(), selected: 2, playheadFrame: 230, status: '4 clips · <b>on screen 15.3 s · renders 26.5 s</b>', render: '▶ Render 2 remaining',
+    nums: [{n: 1, x: 536, y: 6}, {n: 2, x: 266, stack: 110}, {n: 3, x: 266, stack: 172}],
+    legend: ['The main video’s Last is under 2d, the video on screen at the end of the shot (the <i>closing video</i>). A clip after this one remembers 2d.',
+      'A Shot guide on a layer shows as a green tick on that layer’s bar at its frame (here 2c, frame 50). Its full tile is in the Shots tab, under the video picker.',
+      '2d is not rendered yet. Render 2 remaining queues it right after the main video’s clip, then clip 4. Until 2d renders, the stack plays the main video, 2b and 2c and says so.']}),
+};
+
+function modelA() {
+  const total = 366, x = (f) => f / total * W;
+  const fig = el('div', 'fig'); fig.id = 'modelA';
+  fig.append(el('h1', null, 'Figure 5. For comparison, Model A: four full-width video lanes'),
+    el('p', 'sub', 'The same four-video shot laid out as editing-program lanes. Each lane needs its own marker band, so three bands and three tracks are added for one shot.'));
+  const lane = el('div', 'lane');
+  const ruler = el('div', 'band ruler');
+  for (let s = 0; s < total / FPS; s += 2) { const tk = el('span', 'tick', `${s}s`); tk.style.left = px(x(s * FPS)); ruler.append(tk); }
+  lane.append(ruler);
+  const clips = base(); let start = 0; for (const c of clips) { c.start = start; start += c.frames; }
+  const c2 = clips[1];
+  const lanes = [
+    {name: 'V1 · owns the clock', clips: clips.map(c => ({...c, label: `#${c.n}`, first: c.first}))},
+    {name: 'V2', clips: [{...c2, n: '2b', label: '2b', first: 'B0', thumb: null}]},
+    {name: 'V3', clips: [{...c2, n: '2c', label: '2c', first: 'C0', thumb: null}]},
+    {name: 'V4', clips: [{...c2, n: '2d', label: '2d', first: 'D0', thumb: null, status: 'pending'}]},
+  ];
+  for (const ln of lanes) {
+    lane.append(el('div', 'lanehead', ln.name));
+    const stills = el('div', 'band stills'), track = el('div', 'band track');
+    if (ln.clips.length === 1) { stills.append(el('div', 'empty')); track.append(el('div', 'empty')); }
+    for (const c of ln.clips) {
+      for (const kind of ['First', 'Last']) {
+        const left = x(c.start + (kind === 'Last' ? c.frames / 2 : 0)) + 2, width = x(c.frames / 2) - 4;
+        const t = el('div', 'still'); t.style.left = px(left); t.style.width = px(width);
+        const key = kind === 'First' ? c.first : '';
+        const img = el('div', 'img'); if (key) img.append(pic(key, width - 2, 42)); else img.textContent = '+';
+        const cap = el('div', 'cap'); cap.append(el('b', null, `${c.n} · ${kind}`), el('small', null, key ? 'Guide' : 'Add'));
+        t.append(img, cap); if (key) t.classList.add('acc'); stills.append(t);
+      }
+      const b = el('div', 'box ' + c.status); b.style.left = px(x(c.start) + 1); b.style.width = px(x(c.frames) - 2);
+      b.append(el('div', 'lbl', `${c.label} · ${(c.frames / FPS).toFixed(1)} s${c.status === 'done' ? ' ✓' : ''}`));
+      if (c.thumb) { const th = el('div', 'thumb'); th.style.display = 'flex'; th.style.alignItems = 'center'; th.append(pic(c.thumb, 58, 42)); b.append(th); }
+      track.append(b);
+    }
+    lane.append(stills, track);
+  }
+  const audio = el('div', 'band audio');
+  const song = el('div', 'aclip'); song.style.left = px(1); song.style.width = px(x(8.4 * FPS));
+  song.append(el('div', 'wave'), el('span', null, '@audio1 · song.wav · 8.4 s')); audio.append(song);
+  lane.append(audio);
+  const ar = el('div', 'rowlabel'); ar.append('AUDIO', el('span', 'btn', '+ Audio')); lane.append(ar);
+  for (const n of [{n: 1, x: 700, y: 180}, {n: 2, x: 296, y: 330}, {n: 3, x: 120, y: 17}]) { const d = el('div', 'num', String(n.n)); d.style.left = px(n.x); d.style.top = px(n.y); lane.append(d); }
+  fig.append(lane);
+  const lg = el('div', 'legend');
+  ['Three extra marker bands (3 × 74 px, 146 px each once any clip on that lane has a Shot marker) and three tracks, almost all empty, for one 3.75 s shot.',
+    'Which clip comes “before” 2c? Continue, visual memory, bridges, guides that meet a neighbour and carried audio all need a per-lane answer (about 205 Python and 83 JS lines assume position − 1 today).',
+    'V1 still owns the clock: a gap on V1 would leave film time undefined, so a main lane exists anyway.'].forEach((t, i) => {
+    lg.append(el('span', 'n', String(i + 1))); lg.append(el('span', null, t)); });
+  fig.append(lg);
+  return fig;
+}
+
+function panel() {
+  const fig = el('div', 'fig'); fig.id = 'panel'; fig.style.width = '620px';
+  fig.append(el('h1', null, 'Figure 6. The selected clip’s panel with two videos'),
+    el('p', 'sub', 'A video picker above the tabs: Prompt, Shots and Takes edit the picked video. The switch plan lives in Settings.'));
+  const p = el('div', 'panel');
+  p.innerHTML = `
+  <h2>Clip 2 · 3.8 s · 2 videos</h2>
+  <div class="seg"><span class="btn">2 · main</span><span class="btn on">2b</span><span class="btn">+ Video</span></div>
+  <div class="tabs"><span>Prompt</span><span>Shots</span><span class="on">Settings</span><span>Takes</span></div>
+  <fieldset><legend>Videos in this clip</legend>
+    <div class="vlist">
+      <span class="h">Video</span><span class="h">First frame</span><span class="h">Seed</span><span class="h">Render</span><span></span>
+      <b>2 · main</b><span><span class="mini" id="pa"></span>@image3 · painting A</span><span>5101</span><span>✓ rendered</span><span></span>
+      <b>2b</b><span><span class="mini" id="pb"></span>@image4 · painting B</span><span>5101</span><span>✓ rendered</span><span class="btn" style="font-size:11px;padding:0 5px">Remove</span>
+    </div>
+  </fieldset>
+  <fieldset><legend>Switch</legend>
+    <div class="field">2 → 2b at frame <span class="in">27</span> <span class="note">(1.13 s; or drag the handle on the Timeline)</span></div>
+    <div class="field">Fade <span class="in">6</span> frames <span class="note">(0.25 s, centred on the swap; 0 is a hard cut)</span></div>
+    <div class="field">Sound in the full video <span class="dd">The video on screen ▾</span> <span class="note">or 2 · main / 2b for the whole shot</span></div>
+    <div class="note">A recording marked <i>In the full video</i> replaces H3’s sound here, as it does for every clip.</div>
+  </fieldset>
+  <fieldset><legend>Dialogue and joins</legend>
+    <div class="note">Dialogue cues reach every video of this clip, so mouths agree at the swap. Set a video to <i>Manual dialogue</i> (its Prompt tab) to keep it silent or voice-over only.</div>
+    <div class="warn" style="margin-top:4px">Clip 3 starts with a Cut: the clip after several videos can’t continue yet.</div>
+  </fieldset>`;
+  fig.append(p);
+  setTimeout(() => { fig.querySelector('#pa').append(pic('A0', 36, 20)); fig.querySelector('#pb').append(pic('B0', 36, 20)); });
+  return fig;
+}
+
+const which = location.hash.slice(1) || 'one';
+const root = document.getElementById('root');
+root.append(which === 'modelA' ? modelA() : which === 'panel' ? panel() : figs[which]());
+</script>
+</body></html>
