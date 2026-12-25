@@ -620,11 +620,7 @@ def _build_stratified_probes(
     else:
         win_h, win_w = h_total, w_total
 
-    t_candidates = list(range(0, max(1, t_total - win_t + 1), 5))
-    if (t_total - win_t) not in t_candidates and t_total >= win_t:
-        t_candidates.append(t_total - win_t)
-    if not t_candidates:
-        t_candidates = [0]
+    t_candidates = list(range(0, max(1, t_total - win_t + 1), 5)) or [0]
 
     max_h0 = max(0, ((h_total - win_h) // ph) * ph)
     max_w0 = max(0, ((w_total - win_w) // pw) * pw)
@@ -955,15 +951,26 @@ def _place_look_start(parsed, place_id: str, index: int) -> int:
     return pos.get(from_id, 0)
 
 
+def _before_look_start(parsed, cand: int, look_start: int) -> bool:
+    if look_start <= 0:
+        return False
+    if parsed.tracks is None:
+        return cand < look_start
+    return timeline.box_start(parsed, cand) < timeline.box_start(parsed, look_start)
+
+
 def resolve_scene_root(parsed, index: int, seen: set[int] | None = None) -> int | None:
     """Resolve the canonical scene-root box index `< index` owning box `index`, or `None` when `index` establishes a scene.
 
-    Supports:
-    1. Multi-scene `Scene A -> Scene B -> Scene A` returns across `new_scene=True` cuts via `schedule.place`
-       (honoring Story Bible place look transitions!).
-    2. Explicit `memory == 'selected'` callbacks across `new_scene=True` cuts pointing back to an earlier scene box.
-    3. Continuing chains (`cut=False`) and same-scene cuts (`cut=True, new_scene=False`), even when `memory == 'off'`,
-       so parametric scene memory stays active with zero extra reference tokens.
+    Resolution order:
+    1. Explicit appearance resets (`plate_changes`, `new_scene` without `cut`, or the starting box of a Story Bible
+       place `looks` transition) return `None` so subsequent clips anchor to the new appearance.
+    2. Local same-scene structure first: continuing chains (`cut=False`) and same-scene cuts (`cut=True, new_scene=False`)
+       respect in-chain `_is_appearance_reset` and `look_start` boundaries, then delegate recursively from the local
+       scene/chain start so mid-chain `schedule.place` tags never override an earlier canonical root or skip `plate_changes`.
+    3. Cross-scene returns (`cut=True, new_scene=True`): match Story Bible `schedule.place` (within active `look_at`)
+       or explicit `memory == 'selected'` callbacks across earlier scenes, following `resolve_scene_root` to the
+       matched scene's canonical Phase-0 root.
     """
     seen_set = set() if seen is None else set(seen)
     if index in seen_set or not (0 <= index < len(parsed.boxes)):
@@ -973,39 +980,91 @@ def resolve_scene_root(parsed, index: int, seen: set[int] | None = None) -> int 
     if _is_appearance_reset(box):
         return None
 
-    # 1. Story Bible / Cast place schedule (`Scene A -> Scene B -> Scene A` automatic bank switching)
     sched = _saved_schedule(parsed, index)
     place_id = sched.get("place") if isinstance(sched, dict) else None
-    if isinstance(place_id, str) and place_id:
-        look_start = _place_look_start(parsed, place_id, index)
+    has_place = isinstance(place_id, str) and bool(place_id)
+    look_start = _place_look_start(parsed, place_id, index) if has_place else 0
+    if has_place and look_start == index:
+        return None
+
+    # 1. Local same-scene continuation chain (`cut=False`)
+    chain = timeline.continuation_chain(parsed, index)
+    if len(chain) >= 2:
+        valid_chain = [i for i in chain if not _before_look_start(parsed, i, look_start)]
+        if not valid_chain or valid_chain[0] == index:
+            return None
+        resets = [
+            i for i in valid_chain
+            if _is_appearance_reset(parsed.boxes[i]) or (has_place and look_start > 0 and i == look_start)
+        ]
+        if resets:
+            latest = resets[-1]
+            return None if latest == index else latest
+        chain_head = valid_chain[0]
+        root = resolve_scene_root(parsed, chain_head, seen_set)
+        return chain_head if root is None else root
+
+    # 2. Local same-scene cut (`cut=True, new_scene=False`) on the active track
+    if box.cut and not box.new_scene:
+        indices = timeline.track_indices(parsed, index)
+        if index not in indices:
+            return None
+        pos = indices.index(index)
+        start_pos = max(
+            p
+            for p, i in enumerate(indices[: pos + 1])
+            if p == 0
+            or (parsed.boxes[i].cut and parsed.boxes[i].new_scene)
+            or _is_appearance_reset(parsed.boxes[i])
+            or (has_place and look_start > 0 and i == look_start)
+        )
+        start = indices[start_pos]
+        if start == index or _before_look_start(parsed, start, look_start):
+            return None
+        if _is_appearance_reset(parsed.boxes[start]) or (has_place and look_start > 0 and start == look_start):
+            return start
+        root = resolve_scene_root(parsed, start, seen_set)
+        return start if root is None else root
+
+    # 3. Cross-scene return across `cut=True, new_scene=True` via Story Bible `schedule.place`
+    if box.cut and box.new_scene and has_place:
         cur_start = timeline.box_start(parsed, index)
         earlier_at_place: list[int] = []
         for cand in range(len(parsed.boxes)):
             if cand == index:
                 continue
             cand_start = timeline.box_start(parsed, cand)
-            if cand_start >= cur_start:
-                continue
-            if parsed.tracks is None:
-                if cand < look_start:
-                    continue
-            elif cand_start < timeline.box_start(parsed, look_start):
+            if cand_start >= cur_start or _before_look_start(parsed, cand, look_start):
                 continue
             cand_sched = _saved_schedule(parsed, cand)
             if isinstance(cand_sched, dict) and cand_sched.get("place") == place_id:
                 earlier_at_place.append(cand)
         if not earlier_at_place:
-            # First clip set at `place_id` (within its current look): establishes this location's fresh root!
-            if box.cut and box.new_scene:
-                return None
-            if index == 0:
-                return None
+            return None
+        earlier_at_place.sort(key=lambda i: (timeline.box_start(parsed, i), i))
+        # Include any in-chain appearance reset (`plate_changes`) continuing directly from an `earlier_at_place` box
+        place_set = set(earlier_at_place)
+        chain_resets: list[int] = []
+        for cand in range(len(parsed.boxes)):
+            if cand == index:
+                continue
+            cand_start = timeline.box_start(parsed, cand)
+            if cand_start >= cur_start or _before_look_start(parsed, cand, look_start):
+                continue
+            if not _is_appearance_reset(parsed.boxes[cand]):
+                continue
+            c_chain = timeline.continuation_chain(parsed, cand)
+            if any(m in place_set for m in c_chain):
+                chain_resets.append(cand)
+        if chain_resets:
+            chain_resets.sort(key=lambda i: (timeline.box_start(parsed, i), i))
+            chosen = chain_resets[-1]
         else:
-            earlier_at_place.sort(key=lambda i: (timeline.box_start(parsed, i), i))
-            resets = [i for i in earlier_at_place if _is_appearance_reset(parsed.boxes[i])]
-            return resets[-1] if resets else earlier_at_place[0]
+            chosen = earlier_at_place[0]
+        nested = resolve_scene_root(parsed, chosen, seen_set)
+        return chosen if nested is None else nested
 
-    # 2. Explicit `selected` visual memory callback across `new_scene=True` cuts
+    # 4. Explicit `selected` visual memory callback across `cut=True, new_scene=True`
     if box.cut and box.new_scene and box.memory == "selected" and box.memories:
         pos_by_id = {b.id: i for i, b in enumerate(parsed.boxes)}
         cur_start = timeline.box_start(parsed, index)
@@ -1015,37 +1074,7 @@ def resolve_scene_root(parsed, index: int, seen: set[int] | None = None) -> int 
                 nested = resolve_scene_root(parsed, src_idx, seen_set)
                 return src_idx if nested is None else nested
 
-    # 3. Same-scene continuation chain (`cut=False`)
-    chain = timeline.continuation_chain(parsed, index)
-    if len(chain) >= 2:
-        resets = [i for i in chain if _is_appearance_reset(parsed.boxes[i])]
-        if resets:
-            latest = resets[-1]
-            return None if latest == index else latest
-        root = resolve_scene_root(parsed, chain[0], seen_set)
-        return chain[0] if root is None else root
-
-    # 4. Brand-new scene cut (`cut=True, new_scene=True`) with no matching earlier place/callback
-    if not box.cut or box.new_scene:
-        return None
-
-    # 5. Same-scene cut (`cut=True, new_scene=False`) on the active track
-    indices = timeline.track_indices(parsed, index)
-    if index not in indices:
-        return None
-    pos = indices.index(index)
-    start_pos = max(
-        p
-        for p, i in enumerate(indices[: pos + 1])
-        if p == 0 or (parsed.boxes[i].cut and parsed.boxes[i].new_scene) or _is_appearance_reset(parsed.boxes[i])
-    )
-    start = indices[start_pos]
-    if start == index:
-        return None
-    if _is_appearance_reset(parsed.boxes[start]):
-        return start
-    root = resolve_scene_root(parsed, start, seen_set)
-    return start if root is None else root
+    return None
 
 
 def source_info(parsed, index: int, entries: Mapping[int, dict], is_done=None, *, folder: str | None = None) -> dict:
@@ -1200,7 +1229,7 @@ def _resolve_root_entry(segment) -> tuple[dict, list[int], str, str]:
 
 
 def _load_clean_root_video(src_dir: str, root_entry: dict) -> torch.Tensor:
-    """Load the scene root's own played video latent tokens `[1, 24, T_played, H, W]` (excluding pre-root carried context)."""
+    """Load the scene root's own played video latent tokens `[1, 24, T_played, H, W]` aligned to H3 Phase 0 (`t % 5 == 0`)."""
     src_ctx = int(root_entry.get("context_frames") or 0)
     anc_start = timing.tokens_for_frames(src_ctx) if src_ctx > 0 else 0
     delivered = src_ctx + store.played_frames(root_entry)
@@ -1210,6 +1239,10 @@ def _load_clean_root_video(src_dir: str, root_entry: dict) -> torch.Tensor:
         total_tok,
     )
     end_tok = max(anc_start + 1, min(total_tok, delivered_tok))
+    if anc_start % 5 != 0:
+        phase0_start = ((anc_start + 4) // 5) * 5
+        if phase0_start < end_tok:
+            anc_start = phase0_start
     return store.load_video_window(src_dir, root_entry, anc_start, end_tok - anc_start)
 
 

@@ -709,6 +709,113 @@ class SceneMemoryLoRATests(unittest.TestCase):
         self.assertNotEqual(k_active_85, k_fresh)
         self.assertNotEqual(k_active_85, k_active_50)
 
+    def test_phase0_probe_alignment_on_5k_plus_2_roots_and_in_chain_context_resets(self):
+        """Verify every probe starts strictly on H3 Phase 0 (`t0 % 5 == 0`) on 7-token/12-token roots and `src_ctx=39` resets."""
+        # Label each temporal token `t` with value `float(t)` so we can recover exact sliced token offsets!
+        for t_total in (7, 12, 17):
+            x_labeled = torch.arange(t_total, dtype=torch.float32).view(1, 1, t_total, 1, 1).expand(1, 24, t_total, 4, 4).clone()
+            probes = scene_lora._build_stratified_probes(
+                x_labeled,
+                patch_size=(1, 2, 2),
+                sigma_range=(0.25, 0.75),
+                num_strata=4,
+                max_tokens=5,
+                spatial_crop=4,
+                seed=7,
+                device=torch.device("cpu"),
+            )
+            for sigma_m, x_t_m, target_v_m in probes:
+                # x_t = (1 - sigma)*x_crop + sigma*eps, target_v = eps - x_crop => x_crop = x_t - sigma * target_v
+                recovered_crop = x_t_m - sigma_m * target_v_m
+                t0 = int(round(float(recovered_crop[0, 0, 0, 0, 0].item())))
+                self.assertEqual(
+                    t0 % 5,
+                    0,
+                    f"Off-phase probe slice t0={t0} on {t_total}-token root breaks H3 (1,4,4,4,4) temporal RoPE!",
+                )
+
+        # In-chain appearance reset (`src_ctx=39` -> `anc_start=12`, `12 % 5 == 2`) on a 90f (27-token) saved segment:
+        seq_dir = os.path.join(self.tmpdir, "phase0_reset_seq")
+        t_seg = 27  # 90f = 39f context (12 tokens) + 51f played -> 27 tokens total
+        seg_video = torch.arange(t_seg, dtype=torch.float32).view(1, 1, t_seg, 1, 1).expand(1, 24, t_seg, 4, 4).clone()
+        reset_entry = write_saved_segment(seq_dir, index=2, box_id="b2", video=seg_video, frames=90, context_frames=39)
+        loaded_clean = scene_lora._load_clean_root_video(seq_dir, reset_entry)
+        first_token_idx = int(round(float(loaded_clean[0, 0, 0, 0, 0].item())))
+        self.assertGreaterEqual(first_token_idx, 12, "Must exclude pre-reset carried context tokens (< 12)!")
+        self.assertEqual(first_token_idx, 15, "Must snap anc_start=12 up to Phase-0 boundary 15 (15 % 5 == 0)!")
+        self.assertEqual(first_token_idx % 5, 0)
+
+    def test_in_chain_plate_changes_and_mid_chain_place_tags_preserve_canonical_root(self):
+        # Case A: `b1 (new_scene, place=e1) -> b2 (cut=False, plate_changes=[...], schedule=None) -> b3 (cut=False, place=e1)`
+        tl_plate_reset = timeline.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "bible": {
+                        "next": 2,
+                        "entities": [{"id": "e1", "kind": "place", "name": "Stage", "description": "Stage", "pictures": [], "looks": []}],
+                    },
+                    "boxes": [
+                        {"id": "b1", "frames": 22, "prompt": "Stage act 1 @image1", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b2", "frames": 39, "prompt": "Stage blackout change @image1", "seed": 2, "cut": False, "new_scene": False, "plate_changes": [{"frame": 0, "slot": "image1", "revision": ""}], "first": "", "last": ""},
+                        {"id": "b3", "frames": 22, "prompt": "Stage act 2 @image1", "seed": 3, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b4", "frames": 22, "prompt": "Cutaway", "seed": 4, "cut": True, "new_scene": True, "first": "", "last": ""},
+                        {"id": "b5", "frames": 22, "prompt": "Return to Stage @image1", "seed": 5, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                    ],
+                }
+            )
+        )
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_plate_reset, 0))
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_plate_reset, 1))  # b2 resets appearance
+        self.assertEqual(
+            scene_lora.resolve_scene_root(tl_plate_reset, 2),
+            1,
+            "b3 must anchor to in-chain plate_changes reset b2 (1), NOT bypass it back to b1 (0)!",
+        )
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_plate_reset, 3))
+        self.assertEqual(
+            scene_lora.resolve_scene_root(tl_plate_reset, 4),
+            1,
+            "Cross-scene return b5 after in-chain plate_changes at b2 must anchor to b2 (1)!",
+        )
+
+        # Case B: `b1 (new_scene, schedule=None) -> b2 (cut=False, place=e1) -> b3 (cut=False, place=e1)`
+        # plus cross-scene `b4 (new_scene, place=e2) -> b5 (new_scene, place=e1)`
+        tl_mid_place = timeline.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "bible": {
+                        "next": 3,
+                        "entities": [
+                            {"id": "e1", "kind": "place", "name": "Hall", "description": "Hall", "pictures": [], "looks": []},
+                            {"id": "e2", "kind": "place", "name": "Roof", "description": "Roof", "pictures": [], "looks": []},
+                        ],
+                    },
+                    "boxes": [
+                        {"id": "b1", "frames": 22, "prompt": "Hall establish", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": ""},
+                        {"id": "b2", "frames": 22, "prompt": "Hall pan", "seed": 2, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b3", "frames": 22, "prompt": "Hall close", "seed": 3, "cut": False, "new_scene": False, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                        {"id": "b4", "frames": 22, "prompt": "Roof cutaway", "seed": 4, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e2"}},
+                        {"id": "b5", "frames": 22, "prompt": "Return to Hall", "seed": 5, "cut": True, "new_scene": True, "first": "", "last": "", "schedule": {"entities": [], "place": "e1"}},
+                    ],
+                }
+            )
+        )
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_mid_place, 0))
+        self.assertEqual(scene_lora.resolve_scene_root(tl_mid_place, 1), 0)
+        self.assertEqual(
+            scene_lora.resolve_scene_root(tl_mid_place, 2),
+            0,
+            "b3 must resolve to canonical scene root b1 (0), NOT mid-chain continuation b2 (1)!",
+        )
+        self.assertIsNone(scene_lora.resolve_scene_root(tl_mid_place, 3))
+        self.assertEqual(
+            scene_lora.resolve_scene_root(tl_mid_place, 4),
+            0,
+            "Cross-scene return b5 must follow b2's continuation chain back to canonical Phase-0 root b1 (0)!",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
