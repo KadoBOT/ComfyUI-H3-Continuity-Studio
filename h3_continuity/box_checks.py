@@ -253,8 +253,16 @@ def _protection_subchain_root(parsed, index):
     return root
 
 
-def seam_warnings(folder, parsed, placed_by_index, *, stale_cache=None):
+def entity_continuity_warnings(parsed):
+    """Lightweight symbolic entity/spatial continuity warnings grouped by 0-based box index."""
+    from . import entity_continuity
+
+    return entity_continuity.audit_timeline_continuity_by_box(parsed)
+
+
+def seam_warnings(folder, parsed, placed_by_index, *, stale_cache=None, include_entity_continuity=False):
     """Inspect placed segments for stale continuations, mixed continuity protection, and missing guide_frames.
+    When `include_entity_continuity=True`, also includes symbolic entity/spatial continuity diagnostics.
     Returns {box_index (0-based): [warning_dict, ...]} containing only boxes with warnings."""
     from . import store, timeline as rules
 
@@ -313,6 +321,11 @@ def seam_warnings(folder, parsed, placed_by_index, *, stale_cache=None):
                                 f"connect the 24 fps first-pass decode to guide_frames so box {index + 1} does not "
                                 "guide from finished frames."),
                 })
+
+    if include_entity_continuity:
+        for idx, items in entity_continuity_warnings(parsed).items():
+            for warning in items:
+                add(idx, warning)
 
     return warnings_by_box
 

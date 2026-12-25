@@ -2,8 +2,8 @@
 
 import re
 
-from .h3_prompt_validate import (NAME, NOT_NAMES, PLACED, SETTING, appearances, spare, subject_name, subject_words,
-                                 validate_analysis, validate_prompt)
+from .h3_prompt_validate import (NAME, NOT_NAMES, PLACED, SETTING, appearances, places, spare, subject_name,
+                                 subject_words, validate_analysis, validate_prompt)
 from .h3_prompt_ir import PROSE_FIELDS, SUBJECT_ID, subjects, targets
 
 CONTINUATION = (
@@ -212,8 +212,24 @@ def _labelled(value, labels, field=""):
     return value
 
 
-def compile_prompt(data, context, analysis=None):
-    """Validate then return Timeline text with logical mentions. Never calls a model."""
+def positive_occupancy_clause(active_subjects, *, empty_room=False, prompt_context="", smart=True):
+    """CFG=1 positive literal occupancy lock clause preventing random background bystander hallucinations."""
+    from .entity_continuity import build_positive_occupancy_clause
+
+    return build_positive_occupancy_clause(
+        active_subjects,
+        empty_room=empty_room,
+        prompt_context=prompt_context,
+        smart=smart,
+    )
+
+
+def compile_prompt(data, context, analysis=None, *, occupancy_lock=False):
+    """Validate then return Timeline text with logical mentions. Never calls a model.
+
+    When `occupancy_lock` is True, `"auto"`, or an explicit list/tuple of subject labels, appends a smart
+    CFG=1 positive occupancy clause to `[Shot 1]` whenever the scene has a closed non-crowd roster.
+    """
     data = validate_prompt(data, context, analysis)
     labels = {name: f"@{name}" for name in context.references}
     used, phrases, kinds, names, worded = {}, {}, {}, set(), {}
@@ -345,6 +361,28 @@ def compile_prompt(data, context, analysis=None):
                            else " The audio continues seamlessly.")
             parts.append(spoken)
         parts.extend(sentence(sound) for sound in shot["diegetic_audio"])
+        if i == 0 and occupancy_lock:
+            from .entity_continuity import active_character_labels_for_analysis, build_positive_occupancy_clause
+
+            if isinstance(occupancy_lock, (list, tuple)):
+                occ_subjects = list(occupancy_lock)
+                occ_empty = len(occ_subjects) == 0
+            elif analysis:
+                occ_subjects = active_character_labels_for_analysis(analysis, labels, used)
+                occ_empty = len(occ_subjects) == 0 and bool(places(analysis))
+            else:
+                occ_subjects = []
+                occ_empty = False
+            occ_context = " ".join([data.get("style", ""), data.get("summary", ""), told])
+            occ_smart = occupancy_lock == "auto" or occupancy_lock is True
+            occ_clause = build_positive_occupancy_clause(
+                occ_subjects,
+                empty_room=occ_empty,
+                prompt_context=occ_context,
+                smart=occ_smart,
+            )
+            if occ_clause:
+                parts.append(occ_clause)
         parts += closing
         if i == len(data["shots"]) - 1 and context.slots.last and not analysis:
             parts.append(f"By the end, the composition and visible state converge on {labels[context.slots.last]}.")
