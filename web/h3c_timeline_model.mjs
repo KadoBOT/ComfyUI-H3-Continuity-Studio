@@ -1,13 +1,14 @@
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=be453683cbc2';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=53fe3e600f59';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c5490aeac5c2';
-import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=4d2abe5f802e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c5490aeac5c2';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c76517d7dfc8';
+import {AUDIO_WINDOWS_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54feb4d97176';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c76517d7dfc8';
+import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -19,6 +20,13 @@ export const DEFAULT_GENERATED = 192;
 export const MAX_REF_IMAGES = 9;
 export const MAX_REF_AUDIOS = 3;
 export const BRIDGE_FRAMES = [12, 29, 46];
+export const FLF2VA_BRIDGE_PRESETS = [20, 37, 54, 71, 88];
+export const EDIT_BRIDGE_PRESETS = [20, 37, 54, 71, 88, 105];
+export const BRIDGE_MIN_FRAMES = 10;
+export const BRIDGE_MAX_FRAMES = 120;
+export const BRIDGE_MODES = ['insert', 'flf2va', 'edit', 'replace'];
+export const BRIDGE_SEAM_MODES = ['auto', 'motion_blur', 'rack_focus', 'foreground_pass'];
+export const BRIDGE_AUDIO_MODES = ['keep_original', 'regenerate'];
 export const PATCH_KINDS = ['ai_chunk', 'take', 'audio_patch', 'keyframe_chunk'];
 export const EXIT_MODES = ['keep_ending', 'continue_to_end'];
 export const VISUAL_AUDIO_MODES = ['keep_original', 'regenerate'];
@@ -533,11 +541,19 @@ function parseLayers(box) {
   if (!items.length) return {};
   const sw = record(box.switch) ? box.switch : {};
   return {
-    layers: items.map((item) => Object.fromEntries(LAYER_FIELDS.filter((key) => Object.hasOwn(item, key)).map((key) => [
-      key, key === 'first' || key === 'last' ? slotName(item[key]) : key === 'id' ? String(item.id)
-        : key === 'previews' && Array.isArray(item.previews)
-          ? item.previews.filter(record).map((p) => cleanPreview(p, true))
-          : structuredClone(item[key])]))),
+    layers: items.map((item) => {
+      const layer = Object.fromEntries(LAYER_FIELDS.filter((key) => Object.hasOwn(item, key) && key !== 'prompt_spec').map((key) => [
+        key, key === 'first' || key === 'last' ? slotName(item[key]) : key === 'id' ? String(item.id)
+          : key === 'previews' && Array.isArray(item.previews)
+            ? item.previews.filter(record).map((p) => cleanPreview(p, true))
+            : structuredClone(item[key])]));
+      if (record(item.prompt_spec)) {
+        const spec = normalizePromptSpec(item.prompt_spec);
+        layer.prompt_spec = spec;
+        layer.prompt = compilePromptSpec(spec);
+      }
+      return layer;
+    }),
     switch: {
       cuts: Array.isArray(sw.cuts) ? structuredClone(sw.cuts).filter(record) : [],
       fade: Number.isInteger(sw.fade) ? sw.fade : 6,
@@ -858,6 +874,7 @@ export function parseState(text) {
     ...(data.context_noise === true ? {context_noise: true} : {}),
     ...(data.continuation_guide === false || data.continuation_guide === 'auto' ? {continuation_guide: data.continuation_guide} : {}),
     ...(Number.isInteger(data.audio_feather) && data.audio_feather > 0 ? {audio_feather: data.audio_feather} : {}),
+    ...(data.audio_continuation === 'guide' ? {audio_continuation: 'guide'} : {}),
     ...(videoSlices.length ? {video_slices: videoSlices} : {}),
     ...(Array.isArray(data.disabled_refs) ? { disabled_refs: data.disabled_refs.filter((item) => typeof item === 'string') } : {}),
     ...(Array.isArray(data.refmods) ? { refmods: structuredClone(data.refmods).filter(record) } : {}),
@@ -873,12 +890,15 @@ export function parseState(text) {
     ...(Array.isArray(data.requires) ? { requires: data.requires.filter((item) => typeof item === 'string') } : {}),
     ...(Number.isInteger(data.max_frames) ? { max_frames: data.max_frames } : {}),
     ...(markers.length ? { markers } : {}),
-    boxes: boxes.map((box, index) => ({
+    boxes: boxes.map((box, index) => {
+      const promptSpec = record(box.prompt_spec) ? normalizePromptSpec(box.prompt_spec) : null;
+      return {
       ...(Object.hasOwn(box,'track') ? {track:box.track,start:box.start} : {}),
       id: String(box.id || `box${index + 1}`),
       frames: Number.isFinite(box.frames) ? Math.round(box.frames)
         : Number.isFinite(box.seconds) ? Math.round(box.seconds * FPS) : null,
-      prompt: typeof box.prompt === 'string' ? box.prompt : '',
+      prompt: promptSpec ? compilePromptSpec(promptSpec) : (typeof box.prompt === 'string' ? box.prompt : ''),
+      ...(promptSpec ? { prompt_spec: promptSpec } : {}),
       seed: seedValue(box.seed),
       ...(box.seed_mode === 'randomize' ? {seed_mode:'randomize'} : {}),
       cut: !!box.cut,
@@ -909,7 +929,7 @@ export function parseState(text) {
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
       ...parseClipEdits(box),
       ...parseLayers(box),
-    })),
+    };}),
   };
 }
 
@@ -933,6 +953,7 @@ export function serialize(state) {
     ...(state.context_noise === true ? {context_noise: true} : {}),
     ...(state.continuation_guide === false || state.continuation_guide === 'auto' ? {continuation_guide: state.continuation_guide} : {}),
     ...(state.audio_feather > 0 ? {audio_feather: state.audio_feather} : {}),
+    ...(state.audio_continuation === 'guide' ? {audio_continuation: 'guide'} : {}),
     ...(state.video_slices?.length ? {video_slices: state.video_slices} : {}),
     ...(state.disabled_refs ? { disabled_refs: state.disabled_refs } : {}),
     ...(state.refmods ? { refmods: state.refmods } : {}),
@@ -947,9 +968,14 @@ export function serialize(state) {
     ...(state.dialogue ? { dialogue: state.dialogue } : {}),
     ...(Number.isInteger(state.max_frames) ? { max_frames: state.max_frames } : {}),
     ...(markers.length ? { markers } : {}),
-    boxes: state.boxes.map((box) => ({
+    boxes: state.boxes.map((box) => {
+      const boxSpec = record(box.prompt_spec) ? normalizePromptSpec(box.prompt_spec) : null;
+      return {
       ...(tracks.enabled(state) ? {track:box.track,start:box.start} : {}),
-      id: box.id, frames: box.frames, prompt: box.prompt, seed: box.seed, cut: !!box.cut,
+      id: box.id, frames: box.frames,
+      prompt: boxSpec ? compilePromptSpec(boxSpec) : box.prompt,
+      ...(boxSpec ? { prompt_spec: boxSpec } : {}),
+      seed: box.seed, cut: !!box.cut,
       ...(box.seed_mode === 'randomize' ? {seed_mode:'randomize'} : {}),
       first: box.first || '', last: box.last || '',
       ...(box.exact ? { exact: true } : {}),
@@ -975,19 +1001,37 @@ export function serialize(state) {
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
       ...serializeClipEdits(box),
       ...(box.layers?.length ? {
-        layers: box.layers.map((layer) => (layer.previews?.length ? { ...layer, previews: layer.previews.map((p) => cleanPreview(p)) } : layer)),
+        layers: box.layers.map((layer) => {
+          const lSpec = record(layer.prompt_spec) ? normalizePromptSpec(layer.prompt_spec) : null;
+          const outLayer = layer.previews?.length
+            ? { ...layer, previews: layer.previews.map((p) => cleanPreview(p)) }
+            : { ...layer };
+          if (lSpec) {
+            outLayer.prompt_spec = lSpec;
+            outLayer.prompt = compilePromptSpec(lSpec);
+          } else {
+            delete outLayer.prompt_spec;
+          }
+          return outLayer;
+        }),
         switch: box.switch,
       } : {}),
-    })),
+    };}),
   });
 }
 
 export const LAYERS_FEATURE = 'video-layers-1';
 export const CLIP_EDITS_FEATURE = 'clip-edits-1';
 export const IMPORTED_VIDEOS_FEATURE = 'imported-videos-1';
+export const JOIN_BRIDGES_FEATURE = 'join-bridges-1';
+export const STRUCTURED_PROMPTS_FEATURE = STRUCTURED_PROMPTS_TOKEN;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
-export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', AUDIO_WINDOWS_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
-  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE];
+export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
+  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE];
+
+export function hasStructuredPrompts(state) {
+  return (state?.boxes ?? []).some((box) => record(box?.prompt_spec) || (box?.layers ?? []).some((layer) => record(layer?.prompt_spec)));
+}
 
 export function hasClipEdits(state) {
   if ((state?.markers?.length ?? 0) > 0) return true;
@@ -1007,10 +1051,12 @@ export function requiredFeatures(state) {
   if (state.dialogue?.cues?.length || state.dialogue?.observed?.length
     || (state.audio_clips ?? []).some((clip) => clip.locked === true)) own.push('dialogue-cues-1');
   if (keptBridges(state).some(isReplacement)) own.push('replacement-bridges-1');
+  if (keptBridges(state).some(bridgeNeedsJoinFeature)) own.push(JOIN_BRIDGES_FEATURE);
   if (hasLayers(state)) own.push(LAYERS_FEATURE);
   if (state.boxes.some(box => box.scene_map?.on)) own.push(SCENE_MAP_FEATURE);
   if (hasClipEdits(state)) own.push(CLIP_EDITS_FEATURE);
   if (state.boxes.some(box => box.imported === true)) own.push(IMPORTED_VIDEOS_FEATURE);
+  if (hasStructuredPrompts(state)) own.push(STRUCTURED_PROMPTS_FEATURE);
   return [...new Set([...(state.requires ?? []).filter((item) => !OWN_FEATURES.includes(item)), ...own])].sort();
 }
 
@@ -1091,8 +1137,46 @@ export function bridgeOf(state, index) {
   return keptBridges(state).find((bridge) => bridge.before === state.boxes[index]?.id);
 }
 
+export function bridgeMode(bridge) {
+  return bridge?.mode || 'insert';
+}
+
 export function isReplacement(bridge) {
   return bridge?.mode === 'replace';
+}
+
+export function isEditBridge(bridge) {
+  return bridge?.mode === 'edit';
+}
+
+export function isFlf2vaBridge(bridge) {
+  return bridge?.mode === 'flf2va';
+}
+
+export function isZeroTimeBridge(bridge) {
+  return isEditBridge(bridge) || isReplacement(bridge);
+}
+
+export function isBypassedBridge(bridge) {
+  return bridge?.bypass === true;
+}
+
+export function bridgeNeedsJoinFeature(bridge) {
+  if (!bridge || isReplacement(bridge)) return false;
+  return isFlf2vaBridge(bridge) || isEditBridge(bridge)
+    || Boolean(bridge.camera)
+    || bridge.seam_mode != null
+    || bridge.audio_mode != null
+    || bridge.bypass === true;
+}
+
+function snapLegacyBridgeFrames(frames) {
+  return BRIDGE_FRAMES.reduce((best, item) => Math.abs(item - frames) < Math.abs(best - frames) ? item : best);
+}
+
+function clampJoinBridgeFrames(frames, fallback = 37) {
+  const n = Math.round(Number(frames));
+  return Number.isFinite(n) ? Math.min(BRIDGE_MAX_FRAMES, Math.max(BRIDGE_MIN_FRAMES, n)) : fallback;
 }
 
 // The uploaded, enabled clips locked to the sequence clock, as dialogue.locked_clips reads them.
@@ -1100,12 +1184,65 @@ export function lockedClips(state) {
   return (state.audio_clips ?? []).filter((clip) => clip.locked === true && clip.file && referenceEnabled(state, clip.slot));
 }
 
-// A new bridge into box `index` lasts 29 frames from the box's prompt, kept in the order of the boxes. It inserts
-// time, or with a locked recording replaces 14 frames before the cut and 15 after.
-export function insertBridge(state, index, mode = lockedClips(state).length ? 'replace' : 'insert') {
-  const before = state.boxes[index].id, seed = newSeed(), prompt = state.boxes[index].prompt;
-  const bridge = mode === 'replace' ? { before, mode: 'replace', left: 14, right: 15, seed, prompt }
-    : { before, frames: 29, seed, prompt };
+// `totalFrames` (clamped 10..120) replaced in-place across the cut, `leftFrames` in [1..total-1] before the cut.
+export function setEditCoverage(bridge, totalFrames, leftFrames) {
+  const total = clampJoinBridgeFrames(totalFrames, 37);
+  const rawLeft = Math.round(Number(leftFrames));
+  const left = Number.isFinite(rawLeft) ? Math.min(total - 1, Math.max(1, rawLeft)) : Math.floor(total / 2);
+  bridge.left = left;
+  bridge.right = total - left;
+  return bridge;
+}
+
+// A new bridge into box `index`: 'insert' (29f legacy T2VA), 'flf2va' (37f FLF2VA insert), 'edit' (37f 18/19 zero-time
+// FLF2VA replace), or legacy 'replace' (14/15). Kept in box order.
+export function insertBridge(state, index, mode = lockedClips(state).length ? 'replace' : 'insert', opts = {}) {
+  const before = state.boxes[index].id;
+  const seed = opts.seed ?? newSeed();
+  const boxPrompt = state.boxes[index].prompt;
+  let bridge;
+  if (mode === 'replace') {
+    bridge = { before, mode: 'replace', left: 14, right: 15, seed, prompt: opts.prompt ?? boxPrompt };
+  } else if (mode === 'edit') {
+    const hasSplit = opts.left != null || opts.right != null;
+    const total = hasSplit
+      ? clampJoinBridgeFrames((Number(opts.left) || 1) + (Number(opts.right) || 1), 37)
+      : clampJoinBridgeFrames(opts.frames ?? 37, 37);
+    const left = opts.left != null ? Number(opts.left) : Math.floor(total / 2);
+    bridge = {
+      before,
+      mode: 'edit',
+      left: 18,
+      right: 19,
+      seed,
+      prompt: opts.prompt ?? '',
+      seam_mode: BRIDGE_SEAM_MODES.includes(opts.seam_mode) ? opts.seam_mode : 'auto',
+      audio_mode: BRIDGE_AUDIO_MODES.includes(opts.audio_mode) ? opts.audio_mode : 'keep_original',
+    };
+    setEditCoverage(bridge, total, left);
+    if (opts.camera) bridge.camera = structuredClone(opts.camera);
+    if (opts.bypass === true) bridge.bypass = true;
+  } else if (mode === 'flf2va') {
+    bridge = {
+      before,
+      mode: 'flf2va',
+      frames: clampJoinBridgeFrames(opts.frames ?? 37, 37),
+      seed,
+      prompt: opts.prompt ?? '',
+      seam_mode: BRIDGE_SEAM_MODES.includes(opts.seam_mode) ? opts.seam_mode : 'auto',
+    };
+    if (opts.camera) bridge.camera = structuredClone(opts.camera);
+    if (opts.bypass === true) bridge.bypass = true;
+  } else {
+    bridge = {
+      before,
+      frames: opts.frames != null ? snapLegacyBridgeFrames(opts.frames) : 29,
+      seed,
+      prompt: opts.prompt ?? boxPrompt,
+    };
+    if (opts.camera) bridge.camera = structuredClone(opts.camera);
+    if (opts.bypass === true) bridge.bypass = true;
+  }
   const position = (item) => state.boxes.findIndex((box) => box.id === item.before);
   state.bridges = [...keptBridges(state).filter((item) => item.before !== bridge.before), bridge]
     .sort((one, other) => position(one) - position(other));
@@ -1116,17 +1253,39 @@ export function removeBridge(state, index) {
   state.bridges = keptBridges(state).filter((bridge) => bridge.before !== state.boxes[index].id);
 }
 
-// The bridge into box `index` in `mode`, keeping its length; an insertion has no region to review or select.
+// Switch the bridge into box `index` to `mode`, preserving compatible length/camera/bypass and stripping fields
+// that the target mode does not accept.
 export function setBridgeMode(state, index, mode) {
   const bridge = bridgeOf(state, index);
   if (!bridge) return undefined;
-  if (mode === 'replace' && !isReplacement(bridge)) {
-    const frames = bridge.frames;
-    delete bridge.frames;
+  const currentMode = bridgeMode(bridge);
+  if (mode === currentMode) return bridge;
+  const currentLen = isZeroTimeBridge(bridge)
+    ? ((Number(bridge.left) || 0) + (Number(bridge.right) || 0))
+    : (Number(bridge.frames) || 29);
+
+  if (mode === 'replace') {
+    const frames = snapLegacyBridgeFrames(currentLen || 29);
+    for (const key of ['frames', 'camera', 'seam_mode', 'audio_mode', 'bypass']) delete bridge[key];
     Object.assign(bridge, { mode: 'replace', left: Math.floor(frames / 2), right: frames - Math.floor(frames / 2) });
-  } else if (mode === 'insert' && isReplacement(bridge)) {
-    bridge.frames = bridge.left + bridge.right;
-    for (const key of ['mode', 'left', 'right', 'review', 'selected']) delete bridge[key];
+  } else if (mode === 'insert') {
+    bridge.frames = snapLegacyBridgeFrames(currentLen || 29);
+    for (const key of ['mode', 'left', 'right', 'review', 'selected', 'seam_mode', 'audio_mode']) delete bridge[key];
+  } else if (mode === 'flf2va') {
+    const frames = clampJoinBridgeFrames(currentLen || 37, 37);
+    for (const key of ['left', 'right', 'review', 'selected', 'audio_mode']) delete bridge[key];
+    bridge.mode = 'flf2va';
+    bridge.frames = frames;
+    if (!BRIDGE_SEAM_MODES.includes(bridge.seam_mode)) bridge.seam_mode = 'auto';
+  } else if (mode === 'edit') {
+    const total = clampJoinBridgeFrames(currentLen || 37, 37);
+    const prevLeft = Number.isInteger(bridge.left) && bridge.left >= 1 && bridge.left < total
+      ? bridge.left : Math.floor(total / 2);
+    for (const key of ['frames', 'review', 'selected']) delete bridge[key];
+    bridge.mode = 'edit';
+    setEditCoverage(bridge, total, prevLeft);
+    if (!BRIDGE_SEAM_MODES.includes(bridge.seam_mode)) bridge.seam_mode = 'auto';
+    if (!BRIDGE_AUDIO_MODES.includes(bridge.audio_mode)) bridge.audio_mode = 'keep_original';
   }
   return bridge;
 }
@@ -1151,9 +1310,11 @@ export function useOriginalCut(bridge) {
   delete bridge.selected;
 }
 
-// The frames bridges add to the full video: replacements add none.
+// The frames active inserting bridges add to the full video: edit, legacy replace, and bypassed bridges add none.
 export function insertedFrames(state) {
-  return keptBridges(state).filter((bridge) => !isReplacement(bridge)).reduce((sum, bridge) => sum + bridge.frames, 0);
+  return keptBridges(state)
+    .filter((bridge) => !isZeroTimeBridge(bridge) && bridge.bypass !== true)
+    .reduce((sum, bridge) => sum + (Number(bridge.frames) || 0), 0);
 }
 
 export function setBoxDialogue(state, index, mode) {
@@ -1161,26 +1322,157 @@ export function setBoxDialogue(state, index, mode) {
   else delete state.boxes[index].dialogue;
 }
 
-// Why the bridge into box `index` can't render, as bridges.problem words it: insertion bridges only require
-// at least 5 visible frames on both sides and a non-empty prompt (dropped frames, trims, patches, and layers are allowed).
-export function bridgeProblem(state, index) {
-  const existing = bridgeOf(state, index);
-  const replacing = existing ? isReplacement(existing) : lockedClips(state).length > 0;
-  const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
-  if (!replacing && before !== null) {
-    const beforeVis = visibleFrames(state, before);
-    if (beforeVis < 5) {
-      return `Box ${before + 1} plays only ${beforeVis} visible ${beforeVis === 1 ? 'frame' : 'frames'}; `
-        + `the bridge before box ${index + 1} needs at least 5 frames before the cut.`;
-    }
-    const afterVis = visibleFrames(state, index);
-    if (afterVis < 5) {
-      return `Box ${index + 1} plays only ${afterVis} visible ${afterVis === 1 ? 'frame' : 'frames'}; `
-        + `the bridge before box ${index + 1} needs at least 5 frames after the cut.`;
+// Frames of clip `clipIndex` consumed on its left/right edges by active (non-bypassed) adjacent `edit` bridges.
+export function adjacentEditMargins(state, clipIndex, excludeBeforeId = null) {
+  let leftTaken = 0;
+  let rightTaken = 0;
+  const selfBridge = bridgeOf(state, clipIndex);
+  if (selfBridge && isEditBridge(selfBridge) && selfBridge.bypass !== true && selfBridge.before !== excludeBeforeId) {
+    leftTaken = Number(selfBridge.right) || 0;
+  }
+  const following = tracks.followingIndex(state, clipIndex);
+  if (following !== null) {
+    const nextBridge = bridgeOf(state, following);
+    if (nextBridge && isEditBridge(nextBridge) && nextBridge.bypass !== true && nextBridge.before !== excludeBeforeId) {
+      rightTaken = Number(nextBridge.left) || 0;
     }
   }
-  if (existing && !state.prompt.trim() && !String(existing.prompt ?? '').trim()) {
-    return `The bridge before box ${index + 1} has no prompt.`;
+  return { leftTaken, rightTaken };
+}
+
+// Why the bridge into box `index` can't render, mirroring bridges.problem() across insert, flf2va, edit, and replace.
+export function bridgeProblem(state, index, candidateMode = null) {
+  const existing = bridgeOf(state, index);
+  const mode = candidateMode ?? (existing ? bridgeMode(existing) : (lockedClips(state).length > 0 ? 'replace' : 'insert'));
+  const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+  const selfId = state.boxes[index]?.id ?? null;
+
+  if (before !== null && mode !== 'replace') {
+    const beforeVis = visibleFrames(state, before);
+    const afterVis = visibleFrames(state, index);
+    const prevBridge = bridgeOf(state, before);
+    const prevActive = prevBridge && prevBridge.bypass !== true && prevBridge.before !== selfId ? prevBridge : null;
+    const prevEditRight = prevActive && isEditBridge(prevActive) ? (Number(prevActive.right) || 0) : 0;
+    const following = tracks.followingIndex(state, index);
+    const nextBridge = following !== null ? bridgeOf(state, following) : null;
+    const nextActive = nextBridge && nextBridge.bypass !== true && nextBridge.before !== selfId ? nextBridge : null;
+    const nextEditLeft = nextActive && isEditBridge(nextActive) ? (Number(nextActive.left) || 0) : 0;
+    const loopClosing = isLoopClosing(state, index);
+    const minAfterSurvive = loopClosing ? 2 : 1;
+
+    if (mode === 'insert') {
+      if (beforeVis < 5) {
+        return `Box ${before + 1} plays only ${beforeVis} visible ${beforeVis === 1 ? 'frame' : 'frames'}; `
+          + `the bridge before box ${index + 1} needs at least 5 frames before the cut.`;
+      }
+      if (afterVis < 5) {
+        return `Box ${index + 1} plays only ${afterVis} visible ${afterVis === 1 ? 'frame' : 'frames'}; `
+          + `the bridge before box ${index + 1} needs at least 5 frames after the cut.`;
+      }
+      if (prevEditRight > 0 && beforeVis - prevEditRight < 5) {
+        return `Box ${before + 1} has only ${Math.max(0, beforeVis - prevEditRight)} unreplaced frames after its preceding edit bridge; `
+          + `the insert bridge before box ${index + 1} needs at least 5 surviving frames.`;
+      }
+      if (nextEditLeft > 0 && afterVis - nextEditLeft < 5) {
+        return `Box ${index + 1} has only ${Math.max(0, afterVis - nextEditLeft)} unreplaced frames before its following edit bridge; `
+          + `the insert bridge before box ${index + 1} needs at least 5 surviving frames.`;
+      }
+    } else if (mode === 'flf2va') {
+      if (beforeVis < 1) {
+        return `Box ${before + 1} has no visible frames before the cut.`;
+      }
+      if (afterVis < 1) {
+        return `Box ${index + 1} has no visible frames after the cut.`;
+      }
+      if (prevEditRight > 0 && beforeVis - prevEditRight < 1) {
+        return `Box ${before + 1} has no unreplaced surviving frame left after its preceding edit bridge.`;
+      }
+      if (nextEditLeft > 0 && afterVis - nextEditLeft < 1) {
+        return `Box ${index + 1} has no unreplaced surviving frame left before its following edit bridge.`;
+      }
+      if (existing && isFlf2vaBridge(existing)) {
+        const frames = Number(existing.frames);
+        if (!Number.isInteger(frames) || frames < BRIDGE_MIN_FRAMES || frames > BRIDGE_MAX_FRAMES) {
+          return `FLF2VA bridge length must be between ${BRIDGE_MIN_FRAMES} and ${BRIDGE_MAX_FRAMES} frames.`;
+        }
+      }
+    } else if (mode === 'edit') {
+      if (existing && isEditBridge(existing)) {
+        const left = Number(existing.left);
+        const right = Number(existing.right);
+        const total = left + right;
+        if (!Number.isInteger(left) || left < 1 || !Number.isInteger(right) || right < 1) {
+          return `In-place bridge before box ${index + 1} needs at least 1 frame on each side of the cut.`;
+        }
+        if (total < BRIDGE_MIN_FRAMES || total > BRIDGE_MAX_FRAMES) {
+          return `In-place bridge length must be between ${BRIDGE_MIN_FRAMES} and ${BRIDGE_MAX_FRAMES} frames.`;
+        }
+        if (beforeVis - left < 1) {
+          return `Box ${before + 1} plays only ${beforeVis} visible frames; replacing ${left} before the cut leaves no surviving frame.`;
+        }
+        if (afterVis - right < minAfterSurvive) {
+          return loopClosing
+            ? `Box ${index + 1} has Loop to start enabled and needs at least ${right + 2} visible frames (2 surviving frames after the edit).`
+            : `Box ${index + 1} plays only ${afterVis} visible frames; replacing ${right} after the cut leaves no surviving frame.`;
+        }
+        if (prevEditRight > 0 && beforeVis - prevEditRight - left < 1) {
+          return `In-place bridge before box ${index + 1} overlaps the preceding edit bridge on box ${before + 1} (needs at least 1 surviving frame between them).`;
+        }
+        if (prevActive && bridgeMode(prevActive) === 'insert' && beforeVis - left < 5) {
+          return `Box ${before + 1} needs at least 5 surviving frames for its preceding insert bridge.`;
+        }
+        if (nextEditLeft > 0 && afterVis - right - nextEditLeft < minAfterSurvive) {
+          return `In-place bridge before box ${index + 1} overlaps the following edit bridge on box ${index + 1} (needs at least ${minAfterSurvive} surviving ${minAfterSurvive === 1 ? 'frame' : 'frames'} between them).`;
+        }
+        if (nextActive && bridgeMode(nextActive) === 'insert' && afterVis - right < 5) {
+          return `Box ${index + 1} needs at least 5 surviving frames for its following insert bridge.`;
+        }
+      } else {
+        const maxLeft = beforeVis - 1 - prevEditRight;
+        const maxRight = afterVis - minAfterSurvive - nextEditLeft;
+        if (maxLeft < 1 || maxRight < 1 || maxLeft + maxRight < BRIDGE_MIN_FRAMES) {
+          return `Boxes ${before + 1} and ${index + 1} need at least ${BRIDGE_MIN_FRAMES} replaceable frames across the cut while keeping surviving boundary frames.`;
+        }
+      }
+    }
+  }
+
+  if (existing && (!candidateMode || candidateMode === bridgeMode(existing))) {
+    const cam = existing.camera;
+    if (mode !== 'replace' && cam && typeof cam === 'object') {
+      const primary = String(cam.movement_id ?? '').trim() || String(cam.movement ?? '').trim();
+      const secondary = String(cam.secondary_movement_id ?? '').trim() || String(cam.secondary_movement ?? '').trim();
+      const secDir = String(cam.secondary_direction ?? '').trim();
+      const secVar = String(cam.secondary_variant_id ?? '').trim();
+      if (secVar && !String(cam.secondary_movement_id ?? '').trim()) {
+        return `The bridge before box ${index + 1} camera secondary variant requires a secondary movement.`;
+      }
+      if (secDir && !secondary) {
+        return `The bridge before box ${index + 1} camera secondary direction requires a secondary movement.`;
+      }
+      if ((secondary || secDir) && !primary) {
+        return `The bridge before box ${index + 1} camera secondary movement requires a primary movement.`;
+      }
+      if (primary && secondary) {
+        const compat = canCombineMovements(
+          { movement_id: cam.movement_id ?? '', movement: cam.movement ?? '' },
+          { movement_id: cam.secondary_movement_id ?? '', movement: cam.secondary_movement ?? '' },
+        );
+        if (!compat.ok) {
+          return `The bridge before box ${index + 1} camera secondary movement conflicts with primary: ${compat.reason}.`;
+        }
+      }
+    }
+    const hasPrompt = Boolean(String(existing.prompt ?? '').trim());
+    const hasCamera = Boolean(String(existing.camera?.movement ?? '').trim() || String(existing.camera?.movement_id ?? '').trim());
+    const hasSeamCue = (mode === 'flf2va' || mode === 'edit') && Boolean(existing.seam_mode && existing.seam_mode !== 'auto');
+    if (mode === 'flf2va' || mode === 'edit') {
+      if (!state.prompt.trim() && !hasPrompt && !hasCamera && !hasSeamCue) {
+        return `The bridge before box ${index + 1} needs a prompt, camera movement, or seam cue.`;
+      }
+    } else if (!state.prompt.trim() && !hasPrompt && !hasCamera) {
+      return `The bridge before box ${index + 1} has no prompt.`;
+    }
   }
   return '';
 }
@@ -1796,7 +2088,7 @@ export function mentions(text) {
   return found;
 }
 
-export function assemblePrompt(state, index, renderIndex = null, precomputedActive = null) {
+export function assemblePrompt(state, index, renderIndex = null, precomputedActive = null, context = 0) {
   const audioClips = state.audio_clips ?? [];
   let view = state;
   if (audioClips.length) {
@@ -1804,8 +2096,13 @@ export function assemblePrompt(state, index, renderIndex = null, precomputedActi
     const inactive = audioClips.filter(clip => !active.includes(clip)).map(clip => clip.slot);
     if (inactive.length) view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
   }
-  const [shared, prompt] = [state.prompt, state.boxes[index].prompt].map((part) => withoutDisabledRefs((part ?? '').trim(), view));
-  if (shared && /^(integrated_multimodal_description:|subject_definitions:|For the target video,|How the reference pictures align)/.test(prompt)
+  const box = state.boxes[index];
+  const carryMs = record(box?.prompt_spec) && context && !isFresh(state, index, renderIndex?.trackIndex ?? null)
+    ? Math.round(context * 1000 / FPS)
+    : 0;
+  const rawBoxPrompt = record(box?.prompt_spec) ? compilePromptSpec(box.prompt_spec, { carryMs }) : box?.prompt;
+  const [shared, prompt] = [state.prompt, rawBoxPrompt].map((part) => withoutDisabledRefs((part ?? '').trim(), view));
+  if (shared && /^(integrated_multimodal_description:|detailed_description:|subject_definitions:|summary:|retention_analysis:|For the target video,|How the reference pictures align)/.test(prompt)
       && prompt.includes('\noverall_soundscape:') && prompt.includes('\nnon_diegetic_music:')
       && prompt.includes('[Shot 1] ')) {
     return prompt.replace('[Shot 1] ', () => `[Shot 1] ${shared} `);
@@ -1927,9 +2224,28 @@ export function applyImageDescription(state, slot, description) {
       if (pictures.includes(slot)) look.description = wording(pictures);
     }
   }
+  const updateSpecDesc = (video) => {
+    if (!record(video.prompt_spec)) {
+      video.prompt = imageDescriptionPrompt(video.prompt, slot, text);
+      return;
+    }
+    const cleanText = String(text ?? '').trim().replace(/[.\s]+$/, '');
+    let touched = false;
+    for (const def of video.prompt_spec.subject_definitions ?? []) {
+      const srcSlots = (def.sources ?? []).map((s) => s.slot).filter(Boolean);
+      if (srcSlots.includes(slot)) {
+        if (srcSlots.length === 1 && cleanText) {
+          def.description = cleanText;
+          touched = true;
+        }
+      }
+    }
+    if (touched) video.prompt = compilePromptSpec(video.prompt_spec);
+  };
   state.prompt = imageDescriptionPrompt(state.prompt, slot, text);
   for (const box of [...state.boxes, ...state.bridges ?? []]) {
-    box.prompt = imageDescriptionPrompt(box.prompt, slot, text);
+    updateSpecDesc(box);
+    for (const layer of box.layers ?? []) updateSpecDesc(layer);
     const entities = (state.bible?.entities ?? []).filter(entity => {
       let pictures = entity.pictures ?? [];
       for (const look of [...entity.looks ?? []].sort((a,b)=>(positions.get(a.from)??-1)-(positions.get(b.from)??-1)))
@@ -2031,7 +2347,7 @@ export function switchReference(state, from, to, pools) {
   // Only authored content is rewritten. Library definitions and generated media retain their original slots.
   const rewrite=(value,key='')=> {
     if(key==='voice_clip'&&swaps[value])return (state.voice_clips??[]).some(clip=>clip.slot===swaps[value]) ? swaps[value] : undefined;
-    if(typeof value==='string')return ['first','last','pictures','references','sources','source','audio_slot'].includes(key)
+    if(typeof value==='string')return ['first','last','pictures','references','sources','source','audio_slot','slot'].includes(key)
       ? swaps[value] ?? text(value) : text(value);
     if(Array.isArray(value)) {
       const values=value.map(item=>rewrite(item,key));
@@ -2045,6 +2361,8 @@ export function switchReference(state, from, to, pools) {
   state.boxes=state.boxes.map(box=> {
     const next=rewrite(box);
     for(const key of ['plate_changes','plate_edits'])if(box[key])next[key]=box[key].filter(item=>!swaps[item.slot]);
+    if(record(next.prompt_spec))next.prompt=compilePromptSpec(next.prompt_spec);
+    for(const layer of next.layers ?? [])if(record(layer.prompt_spec))layer.prompt=compilePromptSpec(layer.prompt_spec);
     return next;
   });
   if(state.bible)state.bible=rewrite(state.bible);
@@ -2112,8 +2430,8 @@ const VISUAL_CUTOFF = /^[ \t]*(?:overall_soundscape|non_diegetic_music)\s*:/im;
 const SCENE_SECTION = /^[ \t]*(?:detailed_description|integrated_multimodal_description)\s*:\s*([\s\S]*?)(?=^[ \t]*(?:overall_soundscape|non_diegetic_music|subject_definitions|summary|retention_analysis)\s*:|(?![\s\S]))/im;
 const SHOT_MARKER = /^[ \t]*\[Shot [1-9]\d*\](?=\s|$)/gm;
 const FRAMING_OPEN_TIERS = [
-  [0, /\b(?:extreme\s+wide|wide\s+(?:shot|view|frame|framing|angle|establishing)|establishing\s+shot|long\s+shot|full\s+wide)\b/gi],
-  [1, /\b(?:medium\s+(?:shot|wide|close-?up)|two-?shot|waist-?up|chest-?up)\b/gi],
+  [0, /\b(?:extreme\s+wide|(?<!medium\s)wide\s+(?:shot|view|frame|framing|angle|establishing|environment\s+plate)|establishing\s+shot|long\s+shot|full\s+wide)\b/gi],
+  [1, /\b(?:medium\s+(?:shot|wide|close-?up)|full\s+shot|two-?shot|waist-?up|chest-?up)\b/gi],
   [2, /(?<!medium\s)\b(?:extreme\s+close-?up|tight\s+close-?up|close-?up|macro\s+shot|tight\s+(?:[\w-]+\s+){0,2}fram(?:e|ing)|tight\s+on)\b/gi],
 ];
 const FRAMING_EXIT_WIDE = /\b(?:pulls?\s+out|pulling\s+out|zooms?\s+out)\b/gi;
@@ -2685,6 +3003,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
 function cloneClipMeta(box) {
   return {
     prompt: typeof box.prompt === 'string' ? box.prompt : '',
+    ...(record(box.prompt_spec) ? { prompt_spec: structuredClone(box.prompt_spec) } : {}),
     seed: box.seed,
     ...(box.seed_mode === 'randomize' ? { seed_mode: 'randomize' } : {}),
     first: '',
@@ -3295,6 +3614,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   if (!hasBefore && !hasAfter) {
     box.source_take = middleTake;
     if (patch.prompt) box.prompt = patch.prompt;
+    delete box.prompt_spec;
     if (others.length) box.patches = others;
     else delete box.patches;
     return { promotedIndex: boxIndex, promotedId: box.id, indices: [boxIndex] };
@@ -3319,6 +3639,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
       source_take: middleTake,
       source_box: rootSourceBox,
     };
+    delete mid.prompt_spec;
     setTrimFields(mid, sIn, sOut, rendered);
     return mid;
   };

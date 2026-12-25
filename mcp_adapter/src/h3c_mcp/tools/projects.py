@@ -101,20 +101,25 @@ class ProjectTools(ToolGroup):
         target: Target,
         expected_revision: dict[str, StrictInt],
         document_json: str,
+        folder: str | None = None,
     ) -> dict[str, Any]:
-        """Replace saved authored data under its current revision. Conflicts require rereading; no automatic merge."""
+        """Replace saved authored data under its current revision (native targets accept optional non-empty folder). Conflicts require rereading; no automatic merge."""
         document = parse_json_object(document_json)
         if target.kind == 'managed':
+            if folder is not None:
+                raise StudioError('Library folders are supported for native projects only.', code='unsupported_target_operation')
             project = self.client.json(
                 managed_project_path(target),
                 method='PUT',
                 body={**document, 'expected_revision': managed_revision(expected_revision)},
             )
             return managed_view(project)
-        return self.post(
-            '/h3c/agent/projects/save',
-            dict(target=target.wire(), expected_revision=expected_revision, document=document),
-        )
+        body: dict[str, Any] = dict(target=target.wire(), expected_revision=expected_revision, document=document)
+        if folder is not None:
+            if not folder.strip():
+                raise StudioError('Folder name must be non-empty when specified.', code='invalid_arguments')
+            body['folder'] = folder
+        return self.post('/h3c/agent/projects/save', body)
 
     @studio_tool(
         'h3_register_workflow',
@@ -180,11 +185,20 @@ class ProjectTools(ToolGroup):
         open_world=False,
         routes=('POST /h3c/projects/import',),
     )
-    def h3_project_import_json(self, archive_json: str, timeline_node: str = '1') -> dict[str, Any]:
-        """Import a lightweight `h3c-project-json` archive into a new independent native project."""
+    def h3_project_import_json(
+        self,
+        archive_json: str,
+        timeline_node: str = '1',
+        folder: str | None = None,
+    ) -> dict[str, Any]:
+        """Import a lightweight `h3c-project-json` archive into a new independent native project (defaults to folder 'General')."""
         payload = parse_json_object(archive_json)
         if isinstance(payload.get('archive'), dict):
             payload = payload['archive']
+        if folder is not None:
+            if not folder.strip():
+                raise StudioError('Folder name must be non-empty when specified.', code='invalid_arguments')
+            payload = {**payload, 'folder': folder}
         data = self.post('/h3c/projects/import', payload)
         new_id = (data.get('project') or {}).get('id')
         result = dict(data)

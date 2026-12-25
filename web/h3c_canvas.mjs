@@ -2,15 +2,15 @@
 // core, so either can be open on a film and a switch between them loses nothing. This shell is the top bar, the
 // tool rail, the board, the side panel and the film bar; the host talks to it by the same names it uses for the
 // Classic Studio. Nothing here knows the Classic Studio's code.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { boardOf } from './h3c_canvas_board.mjs?v=8fd4a6ea0985';
-import { exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=c3a39313e387';
-import { BoardView, button, el } from './h3c_canvas_view.mjs?v=18bdd0565c10';
-import { CanvasPanel } from './h3c_canvas_panel.mjs?v=9da236cc0091';
+import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import { boardOf } from './h3c_canvas_board.mjs?v=59397502c1e4';
+import { exportStep, filmPlay, nextStep } from './h3c_canvas_next.mjs?v=4ed1ecdfcbe2';
+import { BoardView, button, el } from './h3c_canvas_view.mjs?v=f2c8df5c1f5d';
+import { CanvasPanel } from './h3c_canvas_panel.mjs?v=4134ddc97b68';
 import { ensureCanvasStyle, PHONE_QUERY } from './h3c_canvas_style.mjs?v=ad15fd6cc2ac';
-import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=cc3431013e08';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { historyShortcut } from './h3c_history.mjs?v=5fb5b1c1368e';
+import { ShellNotices, interfaceSwitch, openNewProjectDialog, openProjectLibrary, showProjectErrorDialog, syncProjectName } from './h3c_shell_chrome.mjs?v=1a7c925420b5';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
+import { historyShortcut } from './h3c_history.mjs?v=ed83a634a9e8';
 
 const POSITIONS_KEY = 'h3c.canvas.cards';
 const EDITABLE = ['INPUT', 'TEXTAREA', 'SELECT'];

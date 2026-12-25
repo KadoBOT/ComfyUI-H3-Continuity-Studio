@@ -187,7 +187,11 @@ class Artifacts:
                         for binding in asset["bindings"]))
                     rate = self.records.get_blob_record("asset",asset["asset_id"])["media"]["sample_rate"]
             fps = project.get("profile_snapshot", {}).get("output_fps", 24)
-            unit_counts = [unit["frames"] for unit in media_units(job["plan"]["units"])]
+            unit_counts = [
+                unit["frames"]
+                for unit in media_units(job["plan"]["units"])
+                if unit.get("delta_frames", unit["frames"]) > 0
+            ]
             parsed_tl = rules.parse(json.dumps(project["prepared"]["timeline"]))
             if rules.is_loop_trim_active(parsed_tl) and unit_counts:
                 if unit_counts[-1] > 1:

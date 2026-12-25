@@ -56,6 +56,9 @@ def instructions():
                                               note="Timeline field max_frames (17k+5) raises the box limit; boxes "
                                                    "past the default need H3 Context Windows when sampled."),
                               bridge_frames=list(rules.BRIDGE_FRAMES),
+                              bridge_modes=["insert", "flf2va", "edit"],
+                              flf2va_bridge_presets=list(rules.FLF2VA_BRIDGE_PRESETS),
+                              edit_bridge_presets=list(rules.EDIT_BRIDGE_PRESETS),
                               reference_images_per_box=rules.MAX_REF_IMAGES,
                               reference_audios_per_box=rules.MAX_REF_AUDIOS,
                               reference_videos_per_box=rules.MAX_REF_VIDEOS,
@@ -517,6 +520,8 @@ def semantic_for(entries, line, parsed, settings, images, audios):
     for box_id, entry in entries.items():
         path = "semantic_boxes." + box_id
         box = unique(line["boxes"], "id", box_id, path)
+        if box.get("prompt_spec") is not None:
+            fail(path, "box.prompt_spec and semantic_boxes are mutually exclusive")
         if box["prompt"].strip():
             fail(path, "native box prompt and semantic authoring are mutually exclusive")
         object_at(entry, path)

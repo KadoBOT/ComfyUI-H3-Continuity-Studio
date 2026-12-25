@@ -6,7 +6,7 @@ import logging
 import os
 import posixpath
 
-from .. import nodes, project_store, store, takes, timeline
+from .. import nodes, project_store, prompt_spec, store, studio_db, takes, timeline
 from ..timeline_api.contracts import APIError
 
 SETTINGS = ('width', 'height', 'context_frames', 'carry_audio', 'ref_image_size', 'audio_context_frames', 'pin_target_audio')
@@ -393,7 +393,60 @@ def _sync_controls(snapshot, ui, api):
             node['widgets_values_named'][port] = value
 
 
-def save(target, expected_revision, document):
+def _lint_timeline_prompt_specs(line):
+    if not isinstance(line, dict):
+        return []
+    shared_prompt = line.get('prompt') if isinstance(line.get('prompt'), str) else ''
+    bible = line.get('bible') if isinstance(line.get('bible'), dict) else {}
+    bible_style = bible.get('style')
+    if isinstance(bible_style, dict):
+        look = bible_style.get('look') if isinstance(bible_style.get('look'), str) else ''
+    elif isinstance(bible_style, str):
+        look = bible_style
+    else:
+        look = ''
+    allowed_context = '\n'.join(part for part in (shared_prompt, look) if part)
+    warnings = []
+    for box in line.get('boxes') or ():
+        if not isinstance(box, dict):
+            continue
+        box_id = box.get('id')
+        if box.get('prompt_spec') is not None:
+            for item in prompt_spec.lint_prompt_spec(
+                box['prompt_spec'],
+                allowed_context=allowed_context,
+                shared_prompt=shared_prompt,
+            ):
+                warnings.append({
+                    'box_id': box_id,
+                    'code': item['code'],
+                    'severity': item['severity'],
+                    'shot': item['shot'],
+                    'path': item['path'],
+                    'message': item['message'],
+                })
+        for layer in box.get('layers') or ():
+            if not isinstance(layer, dict) or layer.get('prompt_spec') is None:
+                continue
+            layer_id = layer.get('id')
+            for item in prompt_spec.lint_prompt_spec(
+                layer['prompt_spec'],
+                allowed_context=allowed_context,
+                shared_prompt=shared_prompt,
+            ):
+                warnings.append({
+                    'box_id': box_id,
+                    'layer_id': layer_id,
+                    'code': item['code'],
+                    'severity': item['severity'],
+                    'shot': item['shot'],
+                    'path': item['path'],
+                    'message': item['message'],
+                })
+    return warnings
+
+
+def save(target, expected_revision, document, folder=None):
     with nodes.SEQUENCE_LOCK, project_store.LOCK:
         target, current, snapshot, ui, revision = _current(target)
         _check_revision(expected_revision, revision)
@@ -405,7 +458,17 @@ def save(target, expected_revision, document):
         _json(document)
         if not isinstance(document, dict) or not isinstance(document.get('timeline'), dict):
             raise APIError('invalid_document', 'Provide the complete authored native document.')
+        if folder is not None:
+            try:
+                folder = studio_db._validate_mandatory_folder(folder)
+            except ValueError as error:
+                raise APIError('invalid_arguments', str(error), status=400) from error
+        try:
+            prompt_spec.sync_timeline_prompts(document['timeline'])
+        except ValueError as error:
+            raise APIError('invalid_document', str(error), status=400) from error
         timeline.parse(_json(document['timeline']))
+        prompt_warnings = _lint_timeline_prompt_specs(document['timeline'])
         title = document.get('title') if isinstance(document.get('title'), str) else ((current or {}).get('title') or 'Untitled project')
         sequence = document.get('sequence') if isinstance(document.get('sequence'), str) and document['sequence'].strip() else (existing_seq or 'timeline')
         sequence = _guard_sequence(sequence) or 'timeline'
@@ -433,14 +496,17 @@ def save(target, expected_revision, document):
             api, reason = _execution(snapshot, updated_ui)
             if api is not None:
                 _sync_controls(snapshot, updated_ui, api)
-            project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings)
+            project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings, folder=folder)
             extra = {'timeline_node': tid, 'document_extra': doc_extra}
             if reason:
                 extra['execution_error'] = reason
             project_store.save_workflow_snapshot(pid, updated_ui, api, extra=extra)
         else:
-            project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings)
-        return read(target)
+            project_store.save_current(pid, title=title, sequence=sequence, timeline=document['timeline'], story_settings=story_settings, folder=folder)
+        result = read(target)
+        if prompt_warnings:
+            result['prompt_warnings'] = prompt_warnings
+        return result
 
 
 def context(target, expected_revision, operation):

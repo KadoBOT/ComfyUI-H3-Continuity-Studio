@@ -1,12 +1,12 @@
 import { scheduleFor, scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=5e3915d97860';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=45d5a6ce0be3';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { fillPicturePicker, referenceChip } from './h3c_reference_pictures.mjs?v=e21723ce7b06';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=47840cdc8720';
+import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=2e48aec35ad1';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=b59f85ec2ccf';
 import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
-import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=fcff206d77b5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
@@ -37,22 +37,203 @@ const CSS = `
 .h3cc-fields, .h3cc-pictures, .h3cc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .h3cc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .h3cc-fields .h3cc-field:first-child { flex: 1 1 180px; }
-.h3cc-picture { display: inline-flex; align-items: center; gap: 4px; }
+.h3cc-picture { position: relative; display: inline-flex; width: 64px; height: 64px; flex: 0 0 64px; border-radius: 6px; }
+.h3cc-pic-open,
+.h3cx-studio .h3cc-pic-open { position: relative; display: block; width: 64px; height: 64px; min-width: 64px; min-height: 64px; padding: 0 !important;
+  border: 1px solid #343a46; border-radius: 6px; background: #181c25; color: #dfe3ea; overflow: hidden; cursor: zoom-in;
+  transition: border-color 120ms ease; }
+.h3cc-picture.no-image .h3cc-pic-open,
+.h3cx-studio .h3cc-picture.no-image .h3cc-pic-open { cursor: pointer; }
+.h3cc-picture.missing .h3cc-pic-open { border-color: #6b3940; }
+.h3cc-picture:hover .h3cc-pic-open, .h3cc-picture:focus-within .h3cc-pic-open { border-color: #5b84c9; }
+.h3cc-pic-open:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cc-pic-img { display: block; width: 100%; height: 100%; object-fit: cover; background: #15171c; }
+.h3cc-pic-fallback { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%;
+  background: #1a1c22; color: #7e8796; padding-bottom: 12px; box-sizing: border-box; }
+.h3cc-pic-fallback svg { width: 18px; height: 18px; }
+.h3cc-pic-scrim { position: absolute; inset: auto 0 0 0; padding: 10px 4px 3px;
+  background: linear-gradient(to top, rgba(10, 12, 17, .92) 0%, rgba(10, 12, 17, .55) 60%, transparent 100%); pointer-events: none; }
+.h3cc-pic-label { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; line-height: 1.15;
+  color: #dfe6f2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.h3cc-picture.missing .h3cc-pic-label { color: #ff9c94; }
+.h3cc-pic-actions { position: absolute; top: 3px; right: 3px; z-index: 2; display: inline-flex; gap: 3px;
+  opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
+.h3cc-picture:hover .h3cc-pic-actions, .h3cc-picture:focus-within .h3cc-pic-actions { opacity: 1; pointer-events: auto; }
+.h3cc-pic-act,
+.h3cx-studio .h3cc-pic-actions .h3cc-pic-act.h3ci-button:not([role=tab]):has(>.h3ci-sr) {
+  width: 20px; height: 20px; min-width: 20px; min-height: 20px; padding: 0 !important; margin: 0;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .2); background: rgba(13, 15, 20, .86); color: #dfe3ea; cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.h3cc-pic-act svg,
+.h3cx-studio .h3cc-pic-actions .h3cc-pic-act.h3ci-button svg { width: 11px; height: 11px; flex: 0 0 11px; }
+.h3cc-pic-act:hover:not(:disabled),
+.h3cx-studio .h3cc-pic-actions .h3cc-pic-act.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) { background: #3d6bb8; border-color: #6b97e0; color: #fff; }
+.h3cc-pic-act.is-danger:hover:not(:disabled),
+.h3cx-studio .h3cc-pic-actions .h3cc-pic-act.is-danger.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) { background: #b93c3c; border-color: #e06c6c; color: #fff; }
+.h3cc-pic-add,
+.h3cx-studio .h3cc-pictures .h3cc-pic-add.h3ci-button:not([role=tab]):has(>.h3ci-sr) {
+  width: 64px; height: 64px; min-width: 64px; min-height: 64px; padding: 0 !important; flex: 0 0 64px;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 6px;
+  border: 1px dashed #3a414d; background: #1a1c22; color: #8c95a4; cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.h3cc-pic-add:hover:not(:disabled),
+.h3cx-studio .h3cc-pictures .h3cc-pic-add.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) { border-style: solid; border-color: #5b84c9; background: #222630; color: #dfe3ea; }
+.h3cc-pic-add svg,
+.h3cx-studio .h3cc-pictures .h3cc-pic-add.h3ci-button svg { width: 18px; height: 18px; flex: 0 0 18px; }
 .h3cc-strip { display: flex; flex-wrap: wrap; gap: 3px; }
 .h3ct-button.h3cc-cell { flex: 1 0 26px; max-width: 64px; height: 26px; padding: 0 2px; font-size: 11px; text-align: center; }
 .h3ct-button.h3cc-cell.empty { background: transparent; border-style: dashed; color: #aab1bd; }
 .h3cc-cell.selected { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3cc-look { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid #343a46; border-radius: 4px; }
-.h3cc-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; margin-bottom: 6px; }
+.h3cc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin-bottom: 6px; }
 .h3cc-chips:empty { display: none; }
-.h3ct-button.h3cc-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cc-chip.unlinked { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 3px 2px 8px;
-  border: 1px dashed #5b6270; border-radius: 4px; background: #23272f; color: #c3c8d1; }
-.h3cc-chip.scheduled { display: inline-flex; align-items: center; max-width: 100%; }
-.h3cc-chip.scheduled .h3ct-button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.h3cc-chip.scheduled .h3cc-chip-open { border-radius: 4px 0 0 4px; }
-.h3cc-chip.scheduled .h3cc-chip-remove { flex: none; padding: 0 6px; border-left: 0; border-radius: 0 4px 4px 0; }
-.h3cc-chip-field { display: inline-flex; align-items: center; gap: 4px; }
+  border: 1px dashed #5b6270; border-radius: 6px; background: #1a1c22; color: #c3c8d1; font-size: 12px; }
+.h3cc-chip.scheduled, .h3cc-chip.linked { position: relative; display: inline-flex; width: 56px; height: 56px; flex: 0 0 56px; border-radius: 6px; }
+.h3cc-tile-open,
+.h3cx-studio .h3cc-tile-open {
+  position: relative; display: block; width: 56px; height: 56px; min-width: 56px; min-height: 56px; padding: 0 !important; margin: 0;
+  border: 1px solid #343a46; border-radius: 6px; background: #181c25; color: #dfe3ea; overflow: hidden; cursor: zoom-in;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.h3cc-chip.no-image .h3cc-tile-open,
+.h3cx-studio .h3cc-chip.no-image .h3cc-tile-open { cursor: pointer; }
+.h3cc-chip.is-place .h3cc-tile-open { border-color: #3d6bb8; box-shadow: inset 0 0 0 1px rgba(61, 107, 184, .65); }
+.h3cc-chip:hover .h3cc-tile-open,
+.h3cc-chip:focus-within .h3cc-tile-open,
+.h3cc-chip.is-place:hover .h3cc-tile-open,
+.h3cc-chip.is-place:focus-within .h3cc-tile-open { border-color: #6b97e0; }
+.h3cc-tile-open:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cc-tile-img { display: block; width: 100%; height: 100%; object-fit: cover; background: #15171c; }
+.h3cc-tile-fallback { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  width: 100%; height: 100%; padding-bottom: 12px; box-sizing: border-box; background: #1a1d24; color: #9ea7b8; }
+.h3cc-tile-fallback svg { width: 13px; height: 13px; opacity: .65; }
+.h3cc-tile-monogram { font-size: 12px; font-weight: 700; letter-spacing: .04em; color: #cdd4e0; line-height: 1; }
+.h3cc-tile-scrim { position: absolute; inset: auto 0 0 0; padding: 10px 4px 3px;
+  background: linear-gradient(to top, rgba(10, 12, 17, .92) 0%, rgba(10, 12, 17, .55) 60%, transparent 100%); pointer-events: none; }
+.h3cc-tile-scrim .h3cc-chip-text { display: block; font-size: 10px; font-weight: 500; line-height: 1.15; color: #eef2f8;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.h3cc-tile-place-badge { position: absolute; left: 3px; bottom: 16px; z-index: 1; width: 15px; height: 15px; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center; background: #3d6bb8; color: #fff;
+  border: 1px solid rgba(255, 255, 255, .24); pointer-events: none; }
+.h3cc-tile-place-badge svg { width: 10px; height: 10px; stroke-width: 2; }
+.h3cc-chip.scheduled .h3cc-tile-remove,
+.h3cx-studio .h3cc-chip.scheduled .h3cc-tile-remove.h3ci-button:not([role=tab]):has(>.h3ci-sr) {
+  position: absolute; top: 3px; right: 3px; z-index: 2;
+  width: 18px; height: 18px; min-width: 18px; min-height: 18px; padding: 0 !important; margin: 0;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .22); background: rgba(13, 15, 20, .86); color: #dfe3ea;
+  opacity: 0; pointer-events: none; cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.h3cc-chip.scheduled .h3cc-tile-remove svg,
+.h3cx-studio .h3cc-chip.scheduled .h3cc-tile-remove.h3ci-button svg { width: 10px; height: 10px; flex: 0 0 10px; stroke-width: 2.2; }
+.h3cc-chip.scheduled:hover .h3cc-tile-remove,
+.h3cc-chip.scheduled:focus-within .h3cc-tile-remove,
+.h3cx-studio .h3cc-chip.scheduled:hover .h3cc-tile-remove.h3ci-button:not([role=tab]):has(>.h3ci-sr),
+.h3cx-studio .h3cc-chip.scheduled:focus-within .h3cc-tile-remove.h3ci-button:not([role=tab]):has(>.h3ci-sr) { opacity: 1; pointer-events: auto; }
+.h3cc-chip.scheduled .h3cc-tile-remove:hover:not(:disabled),
+.h3cx-studio .h3cc-chip.scheduled .h3cc-tile-remove.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) {
+  background: #b93c3c; border-color: #e06c6c; color: #fff;
+}
+.h3cc-chip.scheduled .h3cc-tile-remove:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cc-tile-add,
+.h3cx-studio .h3cc-chips .h3cc-tile-add.h3ci-button:not([role=tab]):has(>.h3ci-sr) {
+  width: 56px; height: 56px; min-width: 56px; min-height: 56px; flex: 0 0 56px; padding: 0 !important; margin: 0;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 6px;
+  border: 1px dashed #3a414d; background: #1a1c22; color: #9aa3b2; cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.h3cc-tile-add:hover:not(:disabled),
+.h3cc-tile-add[aria-expanded="true"],
+.h3cx-studio .h3cc-chips .h3cc-tile-add.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled),
+.h3cx-studio .h3cc-chips .h3cc-tile-add.h3ci-button:not([role=tab]):has(>.h3ci-sr)[aria-expanded="true"] {
+  border-style: solid; border-color: #5b84c9; background: #222630; color: #e8ecf2;
+}
+.h3cc-tile-add:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cc-tile-add svg,
+.h3cx-studio .h3cc-chips .h3cc-tile-add.h3ci-button svg { width: 18px; height: 18px; flex: 0 0 18px; }
+.h3cc-chip-field { display: flex; align-items: center; gap: 6px; flex-basis: 100%; min-width: 0; margin-top: 2px; }
+.h3cc-place-wrap { position: relative; display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
+.h3cc-place-btn,
+.h3cx-studio .h3cc-place-btn {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; height: 28px; min-height: 28px;
+  padding: 2px 8px 2px 3px !important; border: 1px solid #343a46; border-radius: 6px; background: #1a1c22; color: #dfe3ea;
+  font: 500 12px/1.2 system-ui, sans-serif; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease;
+}
+.h3cc-place-wrap.has-place .h3cc-place-btn,
+.h3cx-studio .h3cc-place-wrap.has-place .h3cc-place-btn { padding-right: 24px !important; border-color: #3a4a66; background: #1c222e; }
+.h3cc-place-btn:hover:not(:disabled),
+.h3cc-place-btn[aria-expanded="true"],
+.h3cx-studio .h3cc-place-wrap .h3cc-place-btn:hover:not(:disabled),
+.h3cx-studio .h3cc-place-wrap .h3cc-place-btn[aria-expanded="true"],
+.h3cx-studio .h3cc-place-wrap.has-place .h3cc-place-btn:hover:not(:disabled),
+.h3cx-studio .h3cc-place-wrap.has-place .h3cc-place-btn[aria-expanded="true"] { border-color: #5b84c9; background: #252a33; }
+.h3cc-place-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cc-place-thumb { flex: none; width: 20px; height: 20px; border-radius: 4px; overflow: hidden; display: inline-flex;
+  align-items: center; justify-content: center; background: #252a33; color: #9aa3b2; border: 1px solid #343a46; }
+.h3cc-place-wrap.has-place .h3cc-place-thumb { border-color: #3d6bb8; color: #9dbef1; }
+.h3cc-place-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.h3cc-place-thumb svg { width: 12px; height: 12px; }
+.h3cc-place-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cc-place-wrap:not(.has-place) .h3cc-place-name { color: #9aa3b2; font-weight: 400; }
+.h3cc-place-chevron { flex: none; display: inline-flex; color: #8c95a4; }
+.h3cc-place-chevron svg { width: 12px; height: 12px; }
+.h3cc-place-clear,
+.h3cx-studio .h3cc-place-wrap .h3cc-place-clear.h3ci-button:not([role=tab]):has(>.h3ci-sr) {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%); z-index: 2;
+  width: 18px; height: 18px; min-width: 18px; min-height: 18px; padding: 0 !important; margin: 0;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 50%;
+  border: 1px solid transparent; background: rgba(13, 15, 20, .75); color: #aab1bd;
+  opacity: 0; pointer-events: none; cursor: pointer; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.h3cc-place-clear svg,
+.h3cx-studio .h3cc-place-wrap .h3cc-place-clear.h3ci-button svg { width: 10px; height: 10px; flex: 0 0 10px; stroke-width: 2.2; }
+.h3cc-place-wrap:hover .h3cc-place-clear,
+.h3cc-place-wrap:focus-within .h3cc-place-clear,
+.h3cx-studio .h3cc-place-wrap:hover .h3cc-place-clear.h3ci-button:not([role=tab]):has(>.h3ci-sr),
+.h3cx-studio .h3cc-place-wrap:focus-within .h3cc-place-clear.h3ci-button:not([role=tab]):has(>.h3ci-sr) { opacity: 1; pointer-events: auto; }
+.h3cc-place-clear:hover:not(:disabled),
+.h3cx-studio .h3cc-place-wrap .h3cc-place-clear.h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled) { background: #b93c3c; border-color: #e06c6c; color: #fff; }
+.h3cc-popover { position: fixed; z-index: 10050; width: 256px; max-width: calc(100vw - 16px); max-height: min(340px, calc(100dvh - 16px));
+  display: flex; flex-direction: column; gap: 6px; padding: 8px; box-sizing: border-box; overflow: hidden;
+  background: #1a1c22; color: #dfe3ea; border: 1px solid #3a414d; border-radius: 8px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .58); font: 12px/1.35 system-ui, sans-serif; }
+.h3cc-popover-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.h3cc-popover-title { font-size: 11px; font-weight: 600; color: #aab1bd; text-transform: uppercase; letter-spacing: .04em; }
+.h3cc-popover-clear { padding: 2px 7px; border: 1px solid #3a414d; border-radius: 4px; background: #252a33; color: #cdd4e0;
+  font: 500 11px/1.2 system-ui, sans-serif; cursor: pointer; }
+.h3cc-popover-clear:hover { background: #2e343f; border-color: #5b84c9; color: #fff; }
+.h3cc-popover-clear[aria-pressed="true"] { background: #2a3a55; border-color: #5b84c9; color: #e3edff; }
+.h3cc-popover-search { width: 100%; box-sizing: border-box; padding: 4px 8px; border: 1px solid #343a46; border-radius: 5px;
+  background: #15171c; color: #dfe3ea; font: inherit; font-size: 12px; }
+.h3cc-popover-search:focus { outline: none; border-color: #5b84c9; }
+.h3cc-popover-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; overflow-y: auto; max-height: 240px; padding: 1px; }
+.h3cc-popover-item { position: relative; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 3px;
+  border: 1px solid #2c313c; border-radius: 6px; background: #15171c; color: #dfe3ea; font: inherit; cursor: pointer; text-align: left;
+  transition: border-color 120ms ease, background-color 120ms ease; }
+.h3cc-popover-item:hover { border-color: #5b84c9; background: #222630; }
+.h3cc-popover-item.is-attached { border-color: #3d6bb8; background: #1d283b; }
+.h3cc-popover-item:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cc-popover-thumb { position: relative; width: 100%; aspect-ratio: 1 / 1; border-radius: 4px; overflow: hidden; background: #181c25; }
+.h3cc-popover-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.h3cc-popover-check { position: absolute; top: 3px; right: 3px; width: 16px; height: 16px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center; background: #3d6bb8; color: #fff;
+  border: 1px solid rgba(255, 255, 255, .28); pointer-events: none; }
+.h3cc-popover-check svg { width: 10px; height: 10px; stroke-width: 2.4; }
+.h3cc-popover-name { font-size: 10px; line-height: 1.2; color: #dfe3ea; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cc-popover-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px 4px; color: #aab1bd; font-size: 12px; }
+@media (pointer: coarse) {
+  .h3cc-chip.scheduled .h3cc-tile-remove,
+  .h3cx-studio .h3cc-chip.scheduled .h3cc-tile-remove.h3ci-button:not([role=tab]):has(>.h3ci-sr),
+  .h3cc-picture .h3cc-pic-actions,
+  .h3cc-place-wrap.has-place .h3cc-place-clear,
+  .h3cx-studio .h3cc-place-wrap.has-place .h3cc-place-clear.h3ci-button:not([role=tab]):has(>.h3ci-sr) { opacity: 1; pointer-events: auto; }
+  .h3cc-chip.scheduled .h3cc-tile-remove::after { content: ''; position: absolute; inset: -6px; }
+}
 .h3cc-hint { align-self: center; font-size: 12px; color: #aab1bd; }
 .h3cc-clip { min-width: 0; overflow-wrap: anywhere; }
 .h3cc-voice-clip .h3cc-hint { align-self: flex-start; }
@@ -119,6 +300,14 @@ function field(label, control) {
 
 const numberOf = (boxes, id) => boxes.findIndex((box) => box.id === id) + 1;
 const fileKey = (file) => JSON.stringify([file.type, file.subfolder ?? '', file.filename]);
+const kindIcon = (kind) => (kind === 'place' ? 'marker' : kind === 'prop' ? 'image' : 'cast');
+const kindLabel = (kind) => (kind === 'place' ? 'Place' : kind === 'prop' ? 'Prop' : 'Character');
+function monogramFor(name) {
+  const words = String(name ?? '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '?';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[1][0]}`.toUpperCase();
+}
 
 export function boxRanges(numbers) {
   const sorted = [...new Set(numbers)].sort((a, b) => a - b);
@@ -791,6 +980,7 @@ export class CastPage {
     this.refreshing = false;
     this.timer = null;
     this.asked = 0;
+    this.activePopover = null;
     this.castAssist = new CastFieldAssist(this);
     this.root = el('div', 'h3cc-cast');
     this.aiBar = this._createAiBar();
@@ -912,6 +1102,7 @@ export class CastPage {
   }
 
   destroy() {
+    this.closePopover();
     this.castAssist?.dispose();
     this.preparation?.destroy();
     this.refreshAbort?.abort();
@@ -1015,6 +1206,7 @@ export class CastPage {
     this.inFlight = null;
     const state = this.editor.state;
     const sentPrompts = new Map(state.boxes.map((box) => [box.id, box.prompt]));
+    const sentPromptSpecs = new Map(state.boxes.map((box) => [box.id, JSON.stringify(box.prompt_spec ?? null)]));
     const sentBible = JSON.stringify(state.bible ?? null);
     const timeline = JSON.parse(model.serialize(state));
     const sentText = model.serialize(state), revision = this.editor.editRevision ?? 0;
@@ -1029,12 +1221,17 @@ export class CastPage {
     this.busy = false;
     const now = this.editor.state;
     const find = (id) => now.boxes.find((box) => box.id === id);
-    const touched = [...Object.keys(answer?.prompts ?? {}), ...Object.keys(answer?.casts ?? {})];
+    const touched = [...new Set([
+      ...Object.keys(answer?.prompts ?? {}),
+      ...Object.keys(answer?.prompt_specs ?? {}),
+      ...Object.keys(answer?.casts ?? {}),
+    ])];
     if (!answer?.ok) this.note = answer?.error ?? 'Cast could not be updated.';
     else if ((body.action === 'assign' && (this.editor.editRevision !== undefined && this.editor.editRevision !== revision
         || this.editor.promptForm?.hasDrafts() || model.serialize(now) !== sentText))
         || JSON.stringify(now.bible ?? null) !== sentBible
-        || touched.some((id) => find(id)?.prompt !== sentPrompts.get(id))) {
+        || touched.some((id) => find(id)?.prompt !== sentPrompts.get(id)
+          || JSON.stringify(find(id)?.prompt_spec ?? null) !== sentPromptSpecs.get(id))) {
       this.note = STALE;
     } else {
       if (body.action === 'assign') {
@@ -1046,7 +1243,9 @@ export class CastPage {
           || !refs.some((ref) => ref.name === name && !ref.problem && !ref.conflict));
         if (problem) { this.note = `${problem} is missing, disabled or conflicting. Fix it before adding Cast.`; this.render(); return false; }
         if (this.editor.connectedSets) {
-          const trial = structuredClone(now); trial.boxes[index].prompt = answer.prompts[body.box];
+          const trial = structuredClone(now);
+          if (answer.prompt_specs?.[body.box]) trial.boxes[index].prompt_spec = structuredClone(answer.prompt_specs[body.box]);
+          trial.boxes[index].prompt = answer.prompts[body.box];
           const before = model.describeBox(now, index, this.editor.connectedSets(), this.editor.host.context()).problems;
           const problems = model.describeBox(trial, index, this.editor.connectedSets(), this.editor.host.context()).problems
             .filter((p) => !before.includes(p));
@@ -1057,6 +1256,10 @@ export class CastPage {
       this.note = note && !Object.keys(answer.prompts ?? {}).length ? note : noteFor(answer);
       if ('bible' in answer) now.bible = answer.bible;
       for (const [id, cast] of Object.entries(answer.casts ?? {})) find(id).cast = cast;
+      for (const [id, spec] of Object.entries(answer.prompt_specs ?? {})) {
+        const box = find(id);
+        if (box) box.prompt_spec = structuredClone(spec);
+      }
       for (const [id, prompt] of Object.entries(answer.prompts ?? {})) find(id).prompt = prompt;
       for (const [id, schedule] of Object.entries(answer.schedules ?? {})) find(id).schedule = schedule;
       if (without) {
@@ -1226,7 +1429,288 @@ export class CastPage {
   // Rendering
 
   pictures() {
-    return this.editor.referenceOptions().filter((ref) => ref.name.startsWith('image'));
+    return (this.editor.referenceOptions?.() ?? []).filter((ref) => ref.name.startsWith('image'));
+  }
+
+  entityPreview(entity, boxId = null) {
+    if (!entity) return { src: null, slot: null, title: '' };
+    const boxes = this.editor.state?.boxes ?? [];
+    const boxIndex = boxId ? boxes.findIndex((b) => b.id === boxId) : -1;
+    const baseSlots = Array.isArray(entity.pictures) ? entity.pictures : [];
+    const atSlots = boxIndex >= 0 && Array.isArray(entity.pictures) ? picturesAt(entity, boxes, boxIndex) : [];
+    const slots = [...new Set([...atSlots, ...baseSlots])];
+    const refs = this.pictures();
+    for (const slot of slots) {
+      const ref = refs.find((item) => item.name === slot);
+      if (!ref) continue;
+      const src = ref.preview ?? (ref.mediaFile ? this.editor.host?.viewUrl?.(ref.mediaFile) : null);
+      if (src) return { src, slot: ref.name, title: ref.title || '' };
+    }
+    return { src: null, slot: slots[0] ?? null, title: '' };
+  }
+
+  entityFallback(entity) {
+    const wrap = el('span', 'h3cc-tile-fallback');
+    wrap.setAttribute('aria-hidden', 'true');
+    wrap.append(icon(kindIcon(entity?.kind)), el('span', 'h3cc-tile-monogram', monogramFor(entity?.name)));
+    return wrap;
+  }
+
+  livePopoverTrigger(current = this.activePopover) {
+    if (!current) return null;
+    if (current.trigger?.isConnected !== false) return current.trigger;
+    const key = current.triggerKey;
+    const container = this.editor?.castChipsEl;
+    if (!key || !container) return current.trigger ?? null;
+    const findKey = (node) => {
+      for (const child of node.children ?? []) {
+        if (child.dataset?.key === key) return child;
+        const found = findKey(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    return findKey(container) ?? current.trigger ?? null;
+  }
+
+  closePopover({ restoreFocus = false } = {}) {
+    const current = this.activePopover;
+    if (!current) return;
+    const liveTrigger = this.livePopoverTrigger(current);
+    this.activePopover = null;
+    current.cleanup?.();
+    current.el?.remove?.();
+    current.trigger?.setAttribute?.('aria-expanded', 'false');
+    liveTrigger?.setAttribute?.('aria-expanded', 'false');
+    if (restoreFocus && liveTrigger && liveTrigger.isConnected !== false) {
+      liveTrigger.focus?.({ preventScroll: true });
+    }
+  }
+
+  positionPopover(popover, trigger) {
+    const rect = trigger?.getBoundingClientRect?.();
+    if (!rect || (!rect.width && !rect.height)) return;
+    const vw = typeof globalThis.window !== 'undefined' && Number.isFinite(globalThis.window.innerWidth)
+      ? globalThis.window.innerWidth : 1280;
+    const vh = typeof globalThis.window !== 'undefined' && Number.isFinite(globalThis.window.innerHeight)
+      ? globalThis.window.innerHeight : 800;
+    const popRect = popover?.getBoundingClientRect?.();
+    const width = Math.min(256, popRect?.width || popover?.offsetWidth || 256);
+    const popH = Math.min(340, popRect?.height || popover?.offsetHeight || 220);
+    const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+    const spaceBelow = vh - rect.bottom - 12;
+    const top = spaceBelow < popH && rect.top > spaceBelow
+      ? Math.max(8, rect.top - popH - 6)
+      : Math.max(8, Math.min(rect.bottom + 6, vh - popH - 8));
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+  }
+
+  toggleEntityPopover({ mode, box, trigger, requireCastLink = false }) {
+    ensureStyle();
+    const triggerKey = trigger?.dataset?.key ?? null;
+    const sameOpen = this.activePopover && (
+      this.activePopover.trigger === trigger
+      || (this.activePopover.mode === mode && triggerKey && this.activePopover.triggerKey === triggerKey && this.activePopover.boxId === box.id)
+    );
+    if (sameOpen) {
+      this.closePopover();
+      return;
+    }
+    this.closePopover();
+    const isPlace = mode === 'place';
+    const popover = el('div', 'h3cc-popover');
+    popover.tabIndex = -1;
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', isPlace ? 'Choose clip place' : 'Add from Cast');
+    popover.dataset.mode = mode;
+
+    const head = el('div', 'h3cc-popover-head');
+    head.append(el('span', 'h3cc-popover-title', isPlace ? 'Clip place' : 'Add from Cast'));
+    let clearBtn = null;
+    if (isPlace) {
+      clearBtn = el('button', 'h3cc-popover-clear', 'None / Clear');
+      clearBtn.type = 'button';
+      clearBtn.dataset.action = 'clear-place';
+      clearBtn.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        const liveBox = this.editor.state?.boxes?.find((b) => b.id === box.id) ?? box;
+        this.closePopover({ restoreFocus: true });
+        const base = liveBox?.schedule ?? scheduleFor(liveBox, this.editor.state.bible);
+        this.saveSchedule(liveBox.id, { ...base, place: null });
+      });
+      head.append(clearBtn);
+    }
+    popover.append(head);
+
+    const getItems = () => {
+      const all = Array.isArray(this.editor.state?.bible?.entities) ? this.editor.state.bible.entities : [];
+      return isPlace ? all.filter((e) => e.kind === 'place') : all.filter((e) => e.kind !== 'place');
+    };
+
+    const initialItems = getItems();
+    let searchInput = null;
+    if (initialItems.length > 6) {
+      searchInput = el('input', 'h3cc-popover-search');
+      searchInput.type = 'search';
+      searchInput.placeholder = isPlace ? 'Filter places…' : 'Filter Cast…';
+      searchInput.setAttribute('aria-label', isPlace ? 'Filter places' : 'Filter Cast');
+      popover.append(searchInput);
+    }
+
+    const body = el('div', 'h3cc-popover-body');
+    popover.append(body);
+
+    const syncLiveAnchor = () => {
+      if (this.activePopover?.el !== popover) return;
+      const liveTrigger = this.livePopoverTrigger(this.activePopover);
+      if (liveTrigger) {
+        this.activePopover.trigger = liveTrigger;
+        liveTrigger.setAttribute?.('aria-expanded', 'true');
+        this.positionPopover(popover, liveTrigger);
+      }
+    };
+
+    const renderBody = () => {
+      const liveBox = this.editor.state?.boxes?.find((b) => b.id === box.id) ?? box;
+      const items = getItems();
+      const query = (searchInput?.value ?? '').trim().toLowerCase();
+      if (clearBtn) clearBtn.setAttribute('aria-pressed', String(!liveBox?.schedule?.place));
+      if (!items.length) {
+        const empty = el('div', 'h3cc-popover-empty');
+        empty.append(el('span', null, isPlace ? 'No places in Cast yet.' : 'No Cast entities yet.'));
+        const openCast = button('Open Cast', 'Open the Cast page to create entities', () => {
+          this.closePopover();
+          this.open(null);
+        });
+        empty.append(openCast);
+        body.replaceChildren(empty);
+        syncLiveAnchor();
+        return;
+      }
+      const shown = query
+        ? items.filter((e) => `${e.name} ${e.kind}`.toLowerCase().includes(query))
+        : items;
+      if (!shown.length) {
+        const empty = el('div', 'h3cc-popover-empty');
+        empty.append(el('span', null, 'No matching Cast entries.'));
+        body.replaceChildren(empty);
+        syncLiveAnchor();
+        return;
+      }
+      const schedule = scheduleFor(liveBox, this.editor.state.bible);
+      const castIds = new Set(Object.values(liveBox?.cast ?? {}));
+      const attachedSet = isPlace
+        ? new Set(liveBox?.schedule?.place ? [liveBox.schedule.place] : [])
+        : new Set((schedule.entities ?? []).filter((id) => !requireCastLink || castIds.has(id)));
+      const grid = el('div', 'h3cc-popover-grid');
+      for (const entity of shown) {
+        const attached = attachedSet.has(entity.id);
+        const preview = this.entityPreview(entity, liveBox.id);
+        const item = el('button', `h3cc-popover-item${attached ? ' is-attached' : ''}`);
+        item.type = 'button';
+        item.dataset.entity = entity.id;
+        item.setAttribute('aria-pressed', String(attached));
+        item.title = `${entity.name} · ${kindLabel(entity.kind)}${attached ? ' · In clip' : ''}`;
+
+        const thumb = el('span', 'h3cc-popover-thumb');
+        if (preview.src) {
+          const img = el('img');
+          img.src = preview.src;
+          img.alt = '';
+          img.loading = 'lazy';
+          img.draggable = false;
+          img.addEventListener('error', () => img.replaceWith(this.entityFallback(entity)));
+          thumb.append(img);
+        } else {
+          thumb.append(this.entityFallback(entity));
+        }
+        if (attached) {
+          const check = el('span', 'h3cc-popover-check');
+          check.setAttribute('aria-hidden', 'true');
+          check.append(icon('check'));
+          thumb.append(check);
+        }
+        item.append(thumb, el('span', 'h3cc-popover-name', entity.name));
+
+        item.addEventListener('click', (event) => {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          const currentBox = this.editor.state?.boxes?.find((b) => b.id === box.id) ?? box;
+          if (isPlace) {
+            this.closePopover({ restoreFocus: true });
+            const base = currentBox.schedule ?? scheduleFor(currentBox, this.editor.state.bible);
+            if (currentBox.schedule?.place === entity.id) {
+              this.saveSchedule(currentBox.id, { ...base, place: null });
+            } else {
+              this.addToClip(currentBox.id, entity.id);
+            }
+            return;
+          }
+          if (!requireCastLink && currentBox.schedule?.entities?.includes(entity.id)) {
+            this.saveSchedule(currentBox.id, scheduleWithout(currentBox.schedule, entity.id));
+            if (this.activePopover?.el === popover) renderBody();
+          } else {
+            if (requireCastLink) this.closePopover({ restoreFocus: true });
+            Promise.resolve(this.addToClip(currentBox.id, entity.id)).then(() => {
+              if (this.activePopover?.el === popover) renderBody();
+            });
+          }
+        });
+        grid.append(item);
+      }
+      body.replaceChildren(grid);
+      syncLiveAnchor();
+    };
+
+    searchInput?.addEventListener('input', renderBody);
+    renderBody();
+
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.closePopover({ restoreFocus: true });
+    };
+    const onOutside = (event) => {
+      const target = event?.target;
+      const liveTrigger = this.livePopoverTrigger();
+      if (target && (popover.contains?.(target) || trigger.contains?.(target) || liveTrigger?.contains?.(target))) return;
+      this.closePopover();
+    };
+    const onScroll = (event) => {
+      const target = event?.target;
+      if (target && popover.contains?.(target)) return;
+      this.closePopover();
+    };
+    const onResize = () => this.closePopover();
+    popover.addEventListener('keydown', onKeyDown);
+    document.addEventListener?.('pointerdown', onOutside, true);
+    document.addEventListener?.('keydown', onKeyDown, true);
+    document.addEventListener?.('scroll', onScroll, true);
+    globalThis.window?.addEventListener?.('resize', onResize);
+    const cleanup = () => {
+      document.removeEventListener?.('pointerdown', onOutside, true);
+      document.removeEventListener?.('keydown', onKeyDown, true);
+      document.removeEventListener?.('scroll', onScroll, true);
+      globalThis.window?.removeEventListener?.('resize', onResize);
+    };
+
+    (document.body ?? this.root).append(popover);
+    trigger?.setAttribute?.('aria-expanded', 'true');
+    this.activePopover = { el: popover, trigger, triggerKey, mode, boxId: box.id, cleanup };
+    this.positionPopover(popover, trigger);
+    const firstButton = (node) => {
+      for (const child of node.children ?? []) {
+        if (child.tagName === 'BUTTON' && !child.disabled) return child;
+        const found = firstButton(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    (searchInput ?? firstButton(popover) ?? popover)?.focus?.({ preventScroll: true });
+    return popover;
   }
 
   // The wording in force at box `index`, as the last status gave it.
@@ -1235,30 +1719,85 @@ export class CastPage {
     return look ? (entity.looks ?? [])[look - 1]?.description ?? entity.description : entity.description;
   }
 
-  // Box `boxId`'s subjects as chips for the Box page: a linked chip opens its entity, an unlinked one offers Link….
-  // With a schedule, the chips show its entities instead, each with ×, then Add from Cast and Place.
+  // Box `boxId`'s subjects as squared visual tiles for the Box page: scheduled entities with hover-corner ×,
+  // inline + add tile, compact visual Place chip, and unlinked subject chips.
   chips(boxId) {
+    ensureStyle();
     const bible = this.editor.state.bible;
     const box = this.editor.state.boxes.find((item) => item.id === boxId);
     if (!bible || !box) return [];
     const entities = Array.isArray(bible.entities) ? bible.entities : [];
-    const names = new Map(entities.map((entity) => [entity.id, entity.name]));
+    const byId = new Map(entities.map((entity) => [entity.id, entity]));
     const found = chipsFor(bible, this.view, this.editor.state.boxes, boxId);
     const unlinked = (chip) => this.unlinkedChip(chip, bible, boxId);
     if (!box.schedule) {
-      return [...found.map((chip) => (chip.entity ? this.linkedChip(chip, names) : unlinked(chip))),
-        this.scheduleAdd(box)];
+      return [...found.map((chip) => (chip.entity ? this.linkedChip(box, chip, byId) : unlinked(chip))),
+        this.scheduleAdd(box, { tile: true })];
     }
     const linked = new Map(found.filter((chip) => chip.entity).map((chip) => [chip.entity, chip]));
     const scheduled = Array.isArray(box.schedule.entities) ? box.schedule.entities : [];
-    return [...scheduled.filter((id) => names.has(id))
-      .map((id) => this.scheduledChip(box, id, linked.get(id), names)),
-    this.scheduleAdd(box), this.schedulePlace(box), ...found.filter((chip) => !chip.entity).map(unlinked)];
+    return [...scheduled.filter((id) => byId.has(id))
+      .map((id) => this.scheduledChip(box, id, linked.get(id), byId)),
+    this.scheduleAdd(box, { tile: true }), this.schedulePlace(box), ...found.filter((chip) => !chip.entity).map(unlinked)];
   }
 
-  linkedChip(chip, names) {
-    const node = button('', `Open ${names.get(chip.entity)} on the Cast page`, () => this.open(chip.entity), 'h3cc-chip');
-    node.append(el('span', 'h3cc-chip-text', chip.text));
+  entityTileButton(box, entity, { isPlace = false, caption = null } = {}) {
+    const name = entity.name;
+    const preview = this.entityPreview(entity, box.id);
+    const open = el('button', 'h3cc-tile-open h3cc-chip-open');
+    open.type = 'button';
+    const hint = preview.src ? 'Click to preview' : 'Click to open in Cast';
+    open.title = `${name} · ${kindLabel(entity.kind)}${isPlace ? ' · Clip place' : ''} · ${hint}`;
+    open.setAttribute('aria-label', preview.src ? `Preview ${name}` : `Open ${name} on the Cast page`);
+    if (preview.src) {
+      open.setAttribute('aria-haspopup', 'dialog');
+      const img = el('img', 'h3cc-tile-img');
+      img.src = preview.src;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.draggable = false;
+      img.addEventListener('error', () => img.replaceWith(this.entityFallback(entity)));
+      open.append(img);
+    } else {
+      open.append(this.entityFallback(entity));
+    }
+    const scrim = el('span', 'h3cc-tile-scrim');
+    scrim.append(el('span', 'h3cc-chip-text', caption ?? name));
+    open.append(scrim);
+    if (isPlace) {
+      const badge = el('span', 'h3cc-tile-place-badge');
+      badge.setAttribute('aria-hidden', 'true');
+      badge.append(icon('marker'));
+      open.append(badge);
+    }
+    open.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      if (preview.src) {
+        openImageLightbox({
+          src: preview.src,
+          title: name,
+          opener: open,
+          mount: this.root,
+          actions: [{ label: 'Open in Cast', icon: 'cast', onClick: () => this.open(entity.id) }],
+        });
+      } else {
+        this.open(entity.id);
+      }
+    });
+    return { open, hasImage: Boolean(preview.src) };
+  }
+
+  linkedChip(box, chip, byId) {
+    const entity = byId.get(chip.entity);
+    if (!entity) {
+      const node = button('', 'Open on the Cast page', () => this.open(chip.entity), 'h3cc-chip');
+      node.append(el('span', 'h3cc-chip-text', chip.text));
+      return node;
+    }
+    const { open, hasImage } = this.entityTileButton(box, entity, { isPlace: entity.kind === 'place' });
+    const node = el('span', `h3cc-chip linked${entity.kind === 'place' ? ' is-place' : ''}${hasImage ? ' has-image' : ' no-image'}`);
+    node.dataset.entity = entity.id;
+    node.append(open);
     return node;
   }
 
@@ -1277,52 +1816,112 @@ export class CastPage {
     return node;
   }
 
-  scheduledChip(box, id, chip, names) {
-    const name = names.get(id);
-    const node = el('span', 'h3cc-chip scheduled');
-    const open = button('', `Open ${name} on the Cast page`, () => this.open(id), 'h3cc-chip-open');
-    open.append(el('span', 'h3cc-chip-text', chip?.text ?? name));
-    const remove = button('×', `Remove ${name} from schedule; prompt text stays in place`, () => this.saveSchedule(box.id,
-      scheduleWithout(box.schedule, id)), 'h3cc-chip-remove');
-    remove.setAttribute('aria-label', `Remove ${name} from this clip`);
+  scheduledChip(box, id, chip, byId) {
+    const entity = byId instanceof Map && typeof byId.get(id) === 'object'
+      ? byId.get(id)
+      : (this.editor.state?.bible?.entities ?? []).find((item) => item.id === id) ?? { id, name: byId?.get?.(id) ?? id, kind: 'character', pictures: [] };
+    const name = entity.name;
+    const isPlace = box.schedule?.place === id;
+    const { open, hasImage } = this.entityTileButton(box, entity, { isPlace, caption: name });
+    const node = el('span', `h3cc-chip scheduled${isPlace ? ' is-place' : ''}${hasImage ? ' has-image' : ' no-image'}`);
+    node.dataset.entity = id;
+    const remove = el('button', 'h3cc-tile-remove h3cc-chip-remove');
+    remove.type = 'button';
+    decorateIcon(remove, 'close', `Remove ${name}`);
+    remove.title = 'Remove from clip';
     remove.dataset.key = `schedule-remove-${id}`;
     remove.disabled = this.busy;
+    remove.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.saveSchedule(box.id, scheduleWithout(box.schedule, id));
+    });
     node.append(open, remove);
     return node;
   }
 
-  // Add from Cast lists the characters and props not yet in the box's schedule/cast.
-  scheduleAdd(box) {
-    const bible = this.editor.state.bible;
-    const entities = Array.isArray(bible?.entities) ? bible.entities : [];
-    const schedule = scheduleFor(box, bible);
-    const choices = entities.filter((entity) => entity.kind !== 'place'
-      && (!schedule.entities.includes(entity.id) || !Object.values(box.cast ?? {}).includes(entity.id)));
-    const add = el('select', 'h3ct-select');
+  // Inline + tile (Clip Inspector strip) or compact button (PromptForm footer), opening the Cast thumbnail popover.
+  scheduleAdd(box, { tile = false } = {}) {
+    ensureStyle();
+    const add = el('button', tile ? 'h3cc-tile-add' : 'h3ct-button h3cc-add-btn');
+    add.type = 'button';
     add.dataset.key = 'schedule-add';
-    add.title = 'Add a character or prop to who is in this clip';
-    add.setAttribute('aria-label', 'Add from Cast');
-    add.append(option('', 'Add from Cast'), ...choices.map((entity) => option(entity.id, entity.name)));
-    add.disabled = this.busy || !choices.length;
-    add.addEventListener('change', () => {
-      if (add.value) this.addToClip(box.id, add.value);
+    decorateIcon(add, 'plus', 'Add from Cast', { text: !tile });
+    add.title = 'Add from Cast';
+    add.setAttribute('aria-haspopup', 'dialog');
+    const isExpanded = Boolean(this.activePopover && this.activePopover.mode === 'cast'
+      && this.activePopover.triggerKey === 'schedule-add' && this.activePopover.boxId === box?.id);
+    add.setAttribute('aria-expanded', String(isExpanded));
+    add.disabled = this.busy;
+    add.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.toggleEntityPopover({ mode: 'cast', box, trigger: add, requireCastLink: !tile });
     });
     return add;
   }
 
   schedulePlace(box) {
-    const place = el('select', 'h3ct-select');
+    ensureStyle();
     const entities = Array.isArray(this.editor.state.bible?.entities) ? this.editor.state.bible.entities : [];
-    place.dataset.key = 'schedule-place';
-    place.setAttribute('aria-label', 'Where this clip takes place');
-    place.append(option('', 'No place'), ...entities.filter((entity) => entity.kind === 'place')
-      .map((entity) => option(entity.id, entity.name)));
-    place.value = box.schedule.place ?? '';
-    place.disabled = this.busy;
-    place.addEventListener('change', () => place.value ? this.addToClip(box.id, place.value)
-      : this.saveSchedule(box.id, {...box.schedule, place: null}));
-    const node = el('label', 'h3cc-chip-field');
-    node.append(el('span', 'h3ct-label', 'Place'), place);
+    const currentPlace = entities.find((entity) => entity.kind === 'place' && entity.id === box.schedule?.place) ?? null;
+    const preview = currentPlace ? this.entityPreview(currentPlace, box.id) : { src: null };
+
+    const wrap = el('span', `h3cc-place-wrap${currentPlace ? ' has-place' : ''}`);
+    const trigger = el('button', 'h3cc-place-btn');
+    trigger.type = 'button';
+    trigger.dataset.key = 'schedule-place';
+    trigger.setAttribute('aria-label', 'Where this clip takes place');
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    const isExpanded = Boolean(this.activePopover && this.activePopover.mode === 'place'
+      && this.activePopover.triggerKey === 'schedule-place' && this.activePopover.boxId === box?.id);
+    trigger.setAttribute('aria-expanded', String(isExpanded));
+    trigger.title = currentPlace ? `${currentPlace.name} · Change clip place` : 'Choose where this clip takes place';
+    trigger.disabled = this.busy;
+
+    const thumb = el('span', 'h3cc-place-thumb');
+    thumb.setAttribute('aria-hidden', 'true');
+    if (preview.src) {
+      const img = el('img');
+      img.src = preview.src;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.draggable = false;
+      img.addEventListener('error', () => img.replaceWith(icon('marker')));
+      thumb.append(img);
+    } else {
+      thumb.append(icon('marker'));
+    }
+    const label = el('span', 'h3cc-place-name', currentPlace ? currentPlace.name : 'Set place…');
+    const chev = el('span', 'h3cc-place-chevron');
+    chev.setAttribute('aria-hidden', 'true');
+    chev.append(icon('chevron'));
+    trigger.append(thumb, label, chev);
+    trigger.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.toggleEntityPopover({ mode: 'place', box, trigger });
+    });
+    wrap.append(trigger);
+
+    if (currentPlace) {
+      const clear = el('button', 'h3cc-place-clear');
+      clear.type = 'button';
+      decorateIcon(clear, 'close', `Clear place ${currentPlace.name}`);
+      clear.title = 'Clear place';
+      clear.dataset.key = 'schedule-place-clear';
+      clear.disabled = this.busy;
+      clear.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        this.closePopover();
+        this.saveSchedule(box.id, { ...box.schedule, place: null });
+      });
+      wrap.append(clear);
+    }
+
+    const node = el('div', 'h3cc-chip-field h3cc-place-row');
+    node.append(el('span', 'h3ct-label', 'Place'), wrap);
     return node;
   }
 
@@ -1636,25 +2235,88 @@ export class CastPage {
     const entityPictures = Array.isArray(entity.pictures) ? entity.pictures : [];
     const pictures = el('div', 'h3cc-pictures');
     for (const picture of entityPictures) {
-      const chip = el('span', 'h3cc-picture');
-      chip.dataset.picture = picture;
-      chip.append(referenceChip(images.find((ref) => ref.name === picture) ?? {name: picture, missing: true}),
-        button('Replace…', `Replace @${picture} with another picture`, () => {
+      const ref = images.find((item) => item.name === picture) ?? { name: picture, missing: true };
+      const previewUrl = ref.preview ?? (ref.mediaFile ? this.editor.host?.viewUrl?.(ref.mediaFile) : null);
+      const tile = el('span', `h3cc-picture${previewUrl ? ' has-image' : ' no-image'}${ref.missing ? ' missing' : ''}`);
+      tile.dataset.picture = picture;
+
+      const openBtn = el('button', 'h3cc-pic-open');
+      openBtn.type = 'button';
+      const picTitle = ref.title ? `${entity.name} · @${picture} (${ref.title})` : `${entity.name} · @${picture}`;
+      openBtn.title = previewUrl ? `${picTitle} · Click to preview` : `${picTitle} · Click to replace`;
+      openBtn.setAttribute('aria-label', previewUrl ? `Preview @${picture}` : `Replace @${picture}`);
+      if (previewUrl) {
+        openBtn.setAttribute('aria-haspopup', 'dialog');
+        const img = el('img', 'h3cc-pic-img');
+        img.src = previewUrl;
+        img.alt = '';
+        img.loading = 'lazy';
+        img.draggable = false;
+        const makeFallback = () => {
+          const fb = el('span', 'h3cc-pic-fallback');
+          fb.setAttribute('aria-hidden', 'true');
+          fb.append(icon('image'));
+          return fb;
+        };
+        img.addEventListener('error', () => img.replaceWith(makeFallback()));
+        openBtn.append(img);
+      } else {
+        const fb = el('span', 'h3cc-pic-fallback');
+        fb.setAttribute('aria-hidden', 'true');
+        fb.append(icon('image'));
+        openBtn.append(fb);
+      }
+      const scrim = el('span', 'h3cc-pic-scrim');
+      scrim.append(el('span', 'h3cc-pic-label', `@${picture}`));
+      openBtn.append(scrim);
+      openBtn.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        if (previewUrl) {
+          openImageLightbox({ src: previewUrl, title: picTitle, opener: openBtn, mount: this.root });
+        } else {
           this.addingPicture = false;
           this.replacing = this.replacing === picture ? null : picture;
           this.render();
-        }),
-        button('×', `Remove @${picture} from ${entity.name}`, () => {
-          this.replacing = null;
-          this.applyEntity({...structuredClone(entity), pictures: entityPictures.filter((slot) => slot !== picture)});
-        }));
-      pictures.append(chip);
+        }
+      });
+
+      const corner = el('span', 'h3cc-pic-actions');
+      const replaceBtn = el('button', 'h3cc-pic-act');
+      replaceBtn.type = 'button';
+      decorateIcon(replaceBtn, 'upload', `Replace @${picture}`);
+      replaceBtn.title = `Replace @${picture} with another picture`;
+      replaceBtn.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        this.addingPicture = false;
+        this.replacing = this.replacing === picture ? null : picture;
+        this.render();
+      });
+      const removeBtn = el('button', 'h3cc-pic-act is-danger');
+      removeBtn.type = 'button';
+      decorateIcon(removeBtn, 'close', `Remove @${picture}`);
+      removeBtn.title = `Remove @${picture} from ${entity.name}`;
+      removeBtn.addEventListener('click', (event) => {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        this.replacing = null;
+        this.applyEntity({...structuredClone(entity), pictures: entityPictures.filter((slot) => slot !== picture)});
+      });
+      corner.append(replaceBtn, removeBtn);
+      tile.append(openBtn, corner);
+      pictures.append(tile);
     }
-    pictures.append(button('+ Picture…', `Assign a reference picture to ${entity.name}`, () => {
+    const addPic = el('button', 'h3cc-pic-add');
+    addPic.type = 'button';
+    decorateIcon(addPic, 'plus', `Add picture for ${entity.name}`);
+    addPic.title = `Assign a reference picture to ${entity.name}`;
+    addPic.addEventListener('click', (event) => {
+      event.preventDefault?.();
       this.replacing = null;
       this.addingPicture = !this.addingPicture;
       this.render();
-    }));
+    });
+    pictures.append(addPic);
     const parts = [fields, field('Pictures', pictures)];
     if (entityPictures.includes(this.replacing)) {
       const from = this.replacing;

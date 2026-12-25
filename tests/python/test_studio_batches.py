@@ -1,0 +1,1524 @@
+import asyncio
+import copy
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from tests.continuity_support import enable_comfy_cpu
+
+if "COMFY_ROOT" not in os.environ:
+    _portable_comfy = Path.home() / "ComfyUI" / "ComfyUI_windows_portable" / "ComfyUI"
+    if (_portable_comfy / "main.py").is_file():
+        os.environ["COMFY_ROOT"] = str(_portable_comfy)
+
+enable_comfy_cpu()
+
+from h3_continuity import project_store, routes, store, story_vram, studio_batches, studio_db, takes, timeline  # noqa: E402
+
+
+def _sample_record(
+    *,
+    sequence: str = "seq_a",
+    project_id: str = "",
+    state: str = "queued",
+    mode: str = "steps",
+    request_key: str | None = None,
+    request_digest: str | None = None,
+    steps: list[dict] | None = None,
+    graph: dict | None = None,
+    base_timeline: dict | None = None,
+    title: str = "Test batch",
+) -> dict:
+    if steps is None:
+        steps = [
+            {
+                "index": 0,
+                "kind": "box",
+                "id": "b1",
+                "number": 1,
+                "label": "Clip 1",
+                "state": "pending",
+                "prompt_id": None,
+                "error": None,
+            }
+        ]
+    if graph is None:
+        graph = {"prompt": {"1": {"class_type": "H3C_Timeline", "inputs": {}}}, "outputs": ["2"], "workflow": {"nodes": []}}
+    if base_timeline is None:
+        base_timeline = {"prompt": "base", "boxes": [{"id": "b1", "frames": 73, "prompt": "p1", "seed": 1}]}
+    return {
+        "sequence": sequence,
+        "project_id": project_id,
+        "title": title,
+        "state": state,
+        "mode": mode,
+        "timeline_node": "1",
+        "context_frames": 39,
+        "total_steps": len(steps),
+        "request_key": request_key,
+        "request_digest": request_digest,
+        "steps": steps,
+        "graph": graph,
+        "base_timeline": base_timeline,
+    }
+
+
+class StudioBatchesTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.addCleanup(mock.patch.stopall)
+        mock.patch(
+            "folder_paths.get_system_user_directory",
+            side_effect=lambda name="system": str(self.root / name),
+        ).start()
+        mock.patch(
+            "h3_continuity.nodes.sequences_root",
+            return_value=str(self.root / "output" / "h3_sequences"),
+        ).start()
+        mock.patch("h3_continuity.takes._queue", return_value=([], [])).start()
+
+    def test_schema_creates_studio_batches_on_existing_db(self):
+        # Create a pre-existing DB without studio_batches and with a projects row.
+        target = studio_db.db_path()
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        conn = sqlite3.connect(target)
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE studio_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    sequence TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    disk_sig TEXT NOT NULL DEFAULT '',
+                    box_count INTEGER NOT NULL DEFAULT 0,
+                    duration_s REAL NOT NULL DEFAULT 0.0,
+                    checkpoint_name TEXT NOT NULL DEFAULT '',
+                    timeline_json TEXT NOT NULL DEFAULT '{}',
+                    story_settings_json TEXT NOT NULL DEFAULT '{}',
+                    workflow_snapshot_json TEXT,
+                    created REAL NOT NULL,
+                    updated REAL NOT NULL
+                );
+                INSERT INTO projects (id, title, sequence, revision, created, updated)
+                VALUES ('existing-1', 'Existing', 'seq_old', 1, 1.0, 1.0);
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with studio_db.connect() as db:
+            tables = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            indexes = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                ).fetchall()
+            }
+            existing_title = db.execute(
+                "SELECT title FROM projects WHERE id = 'existing-1'"
+            ).fetchone()[0]
+
+        self.assertIn("studio_batches", tables)
+        self.assertIn("idx_studio_batches_state", indexes)
+        self.assertIn("idx_studio_batches_sequence", indexes)
+        self.assertIn("idx_studio_batches_request_key", indexes)
+        self.assertEqual(existing_title, "Existing")
+
+    def test_request_key_idempotent_replay_and_conflict(self):
+        first, created = studio_batches.insert_batch(
+            _sample_record(request_key="rk-1", request_digest="d1")
+        )
+        self.assertTrue(created)
+        self.assertNotIn("graph_json", first)
+        self.assertNotIn("base_timeline_json", first)
+
+        # Replay with same key and digest returns existing summary without sequence_batch_active.
+        replay, created_again = studio_batches.insert_batch(
+            _sample_record(request_key="rk-1", request_digest="d1")
+        )
+        self.assertFalse(created_again)
+        self.assertEqual(replay["id"], first["id"])
+
+        # Fast-path lookup returns row with request_digest.
+        found = studio_batches.find_by_request_key("rk-1")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], first["id"])
+        self.assertEqual(found["request_digest"], "d1")
+        self.assertIsNone(studio_batches.find_by_request_key("missing-key"))
+
+        # Same key with different digest raises idempotency_conflict (409).
+        with self.assertRaises(studio_batches.BatchError) as ctx:
+            studio_batches.insert_batch(
+                _sample_record(request_key="rk-1", request_digest="d2")
+            )
+        self.assertEqual(ctx.exception.code, "idempotency_conflict")
+        self.assertEqual(ctx.exception.status, 409)
+
+    def test_per_sequence_uniqueness_and_different_sequences_allowed(self):
+        for active_state in ("queued", "running", "paused"):
+            with self.subTest(state=active_state):
+                seq = f"seq_{active_state}"
+                first, created = studio_batches.insert_batch(
+                    _sample_record(sequence=seq, state=active_state)
+                )
+                self.assertTrue(created)
+                with self.assertRaises(studio_batches.BatchError) as ctx:
+                    studio_batches.insert_batch(_sample_record(sequence=seq, state="queued"))
+                self.assertEqual(ctx.exception.code, "sequence_batch_active")
+                self.assertEqual(ctx.exception.status, 409)
+                self.assertEqual(ctx.exception.details["batch"]["id"], first["id"])
+
+        other, created_other = studio_batches.insert_batch(
+            _sample_record(sequence="seq_b", state="queued")
+        )
+        self.assertTrue(created_other)
+        self.assertEqual(other["sequence"], "seq_b")
+
+        # List hides finished batches by default and never exposes graph_json.
+        studio_batches.update_batch(other["id"], {"state": "succeeded"}, prune_terminal=True)
+        active = studio_batches.list_batches(include_finished=False)
+        self.assertTrue(all(b["id"] != other["id"] for b in active))
+        all_rows = studio_batches.list_batches(sequence="seq_b", include_finished=True)
+        self.assertEqual([b["id"] for b in all_rows], [other["id"]])
+        self.assertNotIn("graph_json", all_rows[0])
+        self.assertNotIn("base_timeline_json", all_rows[0])
+
+        # Terminal batch no longer blocks a new batch on seq_b.
+        replacement, created_rep = studio_batches.insert_batch(
+            _sample_record(sequence="seq_b", state="queued")
+        )
+        self.assertTrue(created_rep)
+        self.assertNotEqual(replacement["id"], other["id"])
+
+    def test_terminal_transition_prunes_graph_and_retains_last_20(self):
+        keyed, _ = studio_batches.insert_batch(
+            _sample_record(sequence="seq_a", request_key="keep-me", request_digest="dk")
+        )
+        studio_batches.update_batch(keyed["id"], {"state": "succeeded"}, prune_terminal=True)
+
+        created_ids = []
+        for idx in range(23):
+            batch, _ = studio_batches.insert_batch(
+                _sample_record(sequence="seq_a", title=f"Run {idx}")
+            )
+            studio_batches.update_batch(batch["id"], {"state": "succeeded"}, prune_terminal=True)
+            created_ids.append(batch["id"])
+
+        with studio_db.connect() as db:
+            rows = db.execute(
+                "SELECT id, request_key, graph_json, base_timeline_json FROM studio_batches WHERE sequence = 'seq_a'"
+            ).fetchall()
+
+        unkeyed = [r for r in rows if not r["request_key"]]
+        keyed_rows = [r for r in rows if r["request_key"]]
+        self.assertEqual(len(unkeyed), 20)
+        self.assertEqual({r["id"] for r in unkeyed}, set(created_ids[-20:]))
+        self.assertEqual([r["id"] for r in keyed_rows], [keyed["id"]])
+        for row in rows:
+            self.assertEqual(row["graph_json"], "{}")
+            self.assertEqual(row["base_timeline_json"], "{}")
+
+        # Public get_batch omits graphs; include_graph=True exposes pruned payloads.
+        pub = studio_batches.get_batch(keyed["id"])
+        self.assertNotIn("graph_json", pub)
+        self.assertNotIn("base_timeline_json", pub)
+        raw = studio_batches.get_batch(keyed["id"], include_graph=True)
+        self.assertEqual(raw["graph_json"], "{}")
+        self.assertEqual(raw["base_timeline_json"], "{}")
+
+    def test_prepare_batch_step_bakes_trim_rolls_seed_and_validates_eligibility(self):
+        tl = {
+            "prompt": "global",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 73,
+                    "prompt": "first",
+                    "seed": 100,
+                    "seed_mode": "randomize",
+                    "trim_in": 5,
+                    "trim_out": 40,
+                    "patches": [
+                        {
+                            "id": "p1",
+                            "kind": "ai_chunk",
+                            "in_frame": 10,
+                            "out_frame": 30,
+                            "guide_frame": 15,
+                            "snapped_start": 5,
+                            "snapped_end": 39,
+                        },
+                        {
+                            "id": "p_take",
+                            "kind": "take",
+                            "in_frame": 0,
+                            "out_frame": 10,
+                        },
+                    ],
+                    "previews": [
+                        {"frame": 2, "shot": 1},
+                        {"frame": 10, "shot": 2},
+                    ],
+                }
+            ],
+        }
+        snapshot = copy.deepcopy(tl)
+        seeds = iter([100, 999999])
+        result = studio_batches.prepare_batch_step(
+            tl,
+            {
+                "kind": "box",
+                "id": "b1",
+                "number": 1,
+                "label": "Clip 1",
+                "unfreeze_ending": True,
+                "defer_full_video": True,
+            },
+            context_frames=39,
+            next_seed=lambda: next(seeds),
+        )
+        # Caller dict is untouched.
+        self.assertEqual(tl, snapshot)
+        self.assertTrue(result["changed"])
+        self.assertEqual(
+            result["request"],
+            {"render_box": 1, "unfreeze_ending": True, "defer_full_video": True},
+        )
+        self.assertEqual(result["display_label"], "Clip 1")
+        box = result["timeline"]["boxes"][0]
+        self.assertEqual(box["frames"], 35)
+        self.assertTrue(box["exact"])
+        self.assertNotIn("trim_in", box)
+        self.assertNotIn("trim_out", box)
+        self.assertEqual(box["seed"], 999999)
+        self.assertEqual(
+            box["patches"],
+            [
+                {
+                    "id": "p1",
+                    "kind": "ai_chunk",
+                    "in_frame": 5,
+                    "out_frame": 25,
+                    "guide_frame": 10,
+                    "snapped_start": None,
+                    "snapped_end": None,
+                }
+            ],
+        )
+        self.assertEqual(box["previews"], [{"frame": 5, "shot": 2}])
+        self.assertIsNotNone(result["mutation"])
+        self.assertEqual(result["mutation"]["kind"], "box")
+        self.assertEqual(result["mutation"]["box_id"], "b1")
+
+        # Pre-flight ruling #1: transient flags are only set when truthy, and kwarg overrides step.
+        no_flags = studio_batches.prepare_batch_step(
+            {"boxes": [{"id": "b1", "frames": 73, "seed": 42, "seed_mode": "fixed"}]},
+            {"kind": "box", "id": "b1", "number": 1},
+        )
+        self.assertEqual(no_flags["request"], {"render_box": 1})
+        self.assertFalse(no_flags["changed"])
+        self.assertIsNone(no_flags["mutation"])
+
+        override_false = studio_batches.prepare_batch_step(
+            {"boxes": [{"id": "b1", "frames": 73, "seed": 42, "seed_mode": "fixed"}]},
+            {"kind": "box", "id": "b1", "defer_full_video": True, "unfreeze_ending": False},
+            defer_full_video=False,
+        )
+        self.assertEqual(override_false["request"], {"render_box": 1})
+
+        # Continuing follower snaps baked trim to H3 grid and clears exact.
+        with_follower = {
+            "boxes": [
+                {"id": "b1", "frames": 73, "exact": True, "trim_in": 0, "trim_out": 40, "seed": 7, "seed_mode": "fixed"},
+                {"id": "b2", "frames": 34, "cut": False, "seed": 8, "seed_mode": "fixed"},
+            ]
+        }
+        snapped = studio_batches.prepare_batch_step(
+            with_follower,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+        )
+        self.assertEqual(snapped["timeline"]["boxes"][0]["frames"], 39)
+        self.assertNotIn("exact", snapped["timeline"]["boxes"][0])
+
+        # Default next_seed produces distinct uint64 seed.
+        rolled = studio_batches.prepare_batch_step(
+            {"boxes": [{"id": "b1", "frames": 73, "seed": 123, "seed_mode": "randomize"}]},
+            {"kind": "box", "id": "b1", "number": 1},
+        )
+        new_seed = rolled["timeline"]["boxes"][0]["seed"]
+        self.assertIsInstance(new_seed, int)
+        self.assertNotEqual(new_seed, 123)
+        self.assertGreaterEqual(new_seed, 0)
+        self.assertLessEqual(new_seed, timeline.MAX_SEED)
+
+        # Ineligible boxes raise BatchError(400).
+        for label, bad_box in (
+            ("freeze", {"id": "b1", "frames": 73, "freeze": {"frames": 24, "source_take": "t1"}}),
+            ("imported", {"id": "b1", "frames": 73, "imported": True}),
+            ("source_take", {"id": "b1", "frames": 73, "source_take": "t1"}),
+        ):
+            with self.subTest(ineligible=label):
+                with self.assertRaises(studio_batches.BatchError) as ctx:
+                    studio_batches.prepare_batch_step(
+                        {"boxes": [bad_box]},
+                        {"kind": "box", "id": "b1", "number": 1},
+                    )
+                self.assertEqual(ctx.exception.status, 400)
+
+        # Layer inherits box seed_mode="randomize", rolls only layer seed, sets render_layer.
+        layer_tl = {
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 73,
+                    "seed": 50,
+                    "seed_mode": "randomize",
+                    "layers": [{"id": "l1", "label": "Alt cam", "seed": 77}],
+                }
+            ]
+        }
+        layer_res = studio_batches.prepare_batch_step(
+            layer_tl,
+            {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "unfreeze_ending": True, "defer_full_video": True},
+            next_seed=lambda: 8888,
+        )
+        self.assertTrue(layer_res["changed"])
+        self.assertEqual(layer_res["request"], {"render_layer": "l1", "defer_full_video": True})
+        self.assertEqual(layer_res["timeline"]["boxes"][0]["seed"], 50)
+        self.assertEqual(layer_res["timeline"]["boxes"][0]["layers"][0]["seed"], 8888)
+        self.assertEqual(layer_res["mutation"]["kind"], "layer")
+        self.assertEqual(layer_res["mutation"]["layer_id"], "l1")
+
+        # Bridge: bypassed raises 400; non-bypassed kept bridge returns render_bridge and changed=False.
+        bypassed_tl = {
+            "boxes": [
+                {"id": "b1", "frames": 73, "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "seed": 2},
+            ],
+            "bridges": [{"before": "b2", "frames": 12, "bypass": True}],
+        }
+        with self.assertRaises(studio_batches.BatchError) as ctx:
+            studio_batches.prepare_batch_step(bypassed_tl, {"kind": "bridge", "id": "b2", "number": 2})
+        self.assertEqual(ctx.exception.status, 400)
+
+        kept_tl = {
+            "boxes": [
+                {"id": "b1", "frames": 73, "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "seed": 2},
+            ],
+            "bridges": [{"before": "b2", "frames": 12}],
+        }
+        bridge_res = studio_batches.prepare_batch_step(
+            kept_tl,
+            {"kind": "bridge", "id": "b2", "number": 2, "defer_full_video": True},
+        )
+        self.assertFalse(bridge_res["changed"])
+        self.assertIsNone(bridge_res["mutation"])
+        self.assertEqual(bridge_res["request"], {"render_bridge": "b2", "defer_full_video": True})
+
+    def test_targeted_project_merge_preserves_concurrent_edits(self):
+        pid = "proj_merge"
+        seq = "seq_merge"
+        initial_tl = {
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "p1", "seed": 1},
+                {
+                    "id": "b2",
+                    "frames": 73,
+                    "exact": True,
+                    "prompt": "p2",
+                    "seed": 100,
+                    "seed_mode": "randomize",
+                    "trim_in": 5,
+                    "trim_out": 40,
+                },
+                {"id": "b3", "frames": 73, "prompt": "p3", "seed": 3},
+            ],
+        }
+        r1 = project_store.save_current(pid, title="Merge Demo", sequence=seq, timeline=initial_tl)
+        self.assertEqual(r1["revision"], 1)
+
+        # Prepare step for Box 2 against rev 1 snapshot.
+        prep = studio_batches.prepare_batch_step(
+            initial_tl,
+            {"kind": "box", "id": "b2", "number": 2},
+            next_seed=lambda: 424242,
+        )
+        self.assertTrue(prep["changed"])
+
+        # Concurrent user edit: Box 3 prompt changes and Box 1 gains a preview receipt (rev 2).
+        edited_tl = copy.deepcopy(initial_tl)
+        edited_tl["boxes"][0]["previews"] = [{"frame": 0, "file": "guide_b1.png"}]
+        edited_tl["boxes"][2]["prompt"] = "p3 edited by user"
+        r2 = project_store.save_current(
+            pid,
+            title="Merge Demo",
+            sequence=seq,
+            timeline=edited_tl,
+            expected_revision=1,
+        )
+        self.assertEqual(r2["revision"], 2)
+
+        with mock.patch("h3_continuity.project_store._notify_project_updated") as notify:
+            merged = studio_batches.merge_step_mutation_to_project(pid, seq, prep["mutation"])
+        self.assertTrue(merged)
+        notify.assert_called_once()
+        self.assertEqual(notify.call_args.kwargs.get("client_id"), "h3c-server-batch")
+
+        final = project_store.load_current(pid)
+        self.assertEqual(final["revision"], 3)
+        boxes = final["timeline"]["boxes"]
+        self.assertEqual(boxes[0]["previews"], [{"frame": 0, "file": "guide_b1.png"}])
+        self.assertEqual(boxes[1]["seed"], 424242)
+        # Box 3 continues Box 2 (cut is falsy), so visible 35 frames snap to the continuing grid (34) and clear exact.
+        self.assertEqual(boxes[1]["frames"], 34)
+        self.assertNotIn("exact", boxes[1])
+        self.assertNotIn("trim_in", boxes[1])
+        self.assertNotIn("trim_out", boxes[1])
+        self.assertEqual(boxes[2]["prompt"], "p3 edited by user")
+
+        # Retries on transient revision conflict and returns False on mismatched sequence / missing target.
+        orig_save = project_store.save_current
+        calls = []
+
+        def flaky_save(*args, **kwargs):
+            calls.append(kwargs.get("client_id"))
+            if len(calls) == 1:
+                return {"conflict": True, "revision": 3}
+            return orig_save(*args, **kwargs)
+
+        layer_mut = {
+            "kind": "box",
+            "box_id": "b3",
+            "set": {"seed": 777},
+            "delete": [],
+        }
+        with mock.patch("h3_continuity.project_store.save_current", side_effect=flaky_save):
+            self.assertTrue(studio_batches.merge_step_mutation_to_project(pid, seq, layer_mut))
+        self.assertEqual(calls, ["h3c-server-batch", "h3c-server-batch"])
+        self.assertEqual(project_store.load_current(pid)["timeline"]["boxes"][2]["seed"], 777)
+
+        self.assertFalse(studio_batches.merge_step_mutation_to_project(pid, "wrong_seq", layer_mut))
+        self.assertFalse(studio_batches.merge_step_mutation_to_project("missing", seq, layer_mut))
+
+    def test_takes_busy_and_delete_project_batch_interaction(self):
+        seq = "seq_busy"
+        pid = "proj_busy"
+        folder = store.sequence_dir(str(self.root / "output" / "h3_sequences"), seq)
+        project_store.save_current(
+            pid,
+            title="Busy Project",
+            sequence=seq,
+            timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]},
+        )
+
+        # No batch -> not busy.
+        self.assertFalse(takes.busy(folder))
+
+        # Queued and running -> busy; delete_project rejected with takes.BUSY.
+        batch, _ = studio_batches.insert_batch(_sample_record(sequence=seq, project_id=pid, state="queued"))
+        self.assertTrue(takes.busy(folder))
+        with self.assertRaisesRegex(ValueError, takes.BUSY.rstrip(".")):
+            project_store.delete_project(pid)
+
+        studio_batches.update_batch(batch["id"], {"state": "running"})
+        self.assertTrue(takes.busy(folder))
+        with self.assertRaisesRegex(ValueError, takes.BUSY.rstrip(".")):
+            project_store.delete_project(pid)
+
+        # Paused -> NOT busy; delete_project succeeds and auto-cancels the paused batch.
+        studio_batches.update_batch(batch["id"], {"state": "paused", "pause_reason": "user_paused"})
+        self.assertFalse(takes.busy(folder))
+        res = project_store.delete_project(pid)
+        self.assertTrue(res["ok"])
+        after = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(after["state"], "cancelled")
+        self.assertEqual(after["graph_json"], "{}")
+        self.assertEqual(after["base_timeline_json"], "{}")
+
+        # Succeeded -> NOT busy.
+        batch2, _ = studio_batches.insert_batch(_sample_record(sequence=seq, state="succeeded"))
+        studio_batches.update_batch(batch2["id"], {"state": "succeeded"}, prune_terminal=True)
+        self.assertFalse(takes.busy(folder))
+
+        # If another project shares the same sequence, deleting one does NOT cancel the paused batch.
+        shared_seq = "seq_shared"
+        project_store.save_current(
+            "p_shared_1",
+            title="Shared 1",
+            sequence=shared_seq,
+            timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]},
+        )
+        project_store.save_current(
+            "p_shared_2",
+            title="Shared 2",
+            sequence=shared_seq,
+            timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]},
+        )
+        shared_batch, _ = studio_batches.insert_batch(
+            _sample_record(sequence=shared_seq, project_id="p_shared_1", state="paused")
+        )
+        project_store.delete_project("p_shared_1")
+        self.assertEqual(studio_batches.get_batch(shared_batch["id"])["state"], "paused")
+        project_store.delete_project("p_shared_2")
+        self.assertEqual(studio_batches.get_batch(shared_batch["id"])["state"], "cancelled")
+
+
+# ---------------------------------------------------------------------------
+# Task 2: StudioBatchRunner coordinator, recovery, isolation, & HTTP routes
+# ---------------------------------------------------------------------------
+
+class _FakeNodeReplaceManager:
+    def __init__(self):
+        self.calls = 0
+
+    def apply_replacements(self, prompt):
+        self.calls += 1
+
+
+class _FakePromptQueue:
+    def __init__(self):
+        self.mutex = threading.RLock()
+        self.currently_running = {}
+        self.queue = []
+        self.history = {}
+        self.deleted_ids = []
+        self.interrupted_ids = []
+        self.put_calls = []
+
+    def put(self, item):
+        with self.mutex:
+            self.queue.append(item)
+            self.put_calls.append(item)
+
+    def delete_queue_item(self, predicate):
+        with self.mutex:
+            kept = []
+            removed = False
+            for row in self.queue:
+                if not removed and predicate(row):
+                    self.deleted_ids.append(row[1])
+                    removed = True
+                else:
+                    kept.append(row)
+            self.queue = kept
+            return removed
+
+    def interrupt_if_running(self, prompt_id):
+        with self.mutex:
+            for key, row in list(self.currently_running.items()):
+                if len(row) > 1 and row[1] == prompt_id:
+                    self.interrupted_ids.append(prompt_id)
+                    del self.currently_running[key]
+                    self.history[prompt_id] = {
+                        "prompt": row,
+                        "outputs": {},
+                        "status": {
+                            "status_str": "error",
+                            "completed": False,
+                            "messages": [["execution_interrupted", {"prompt_id": prompt_id}]],
+                        },
+                    }
+                    return True
+            return False
+
+    def get_current_queue_volatile(self):
+        with self.mutex:
+            return list(self.currently_running.values()), list(self.queue)
+
+    def get_history(self, prompt_id=None):
+        with self.mutex:
+            if prompt_id is None:
+                return dict(self.history)
+            return {prompt_id: self.history[prompt_id]} if prompt_id in self.history else {}
+
+    def start_prompt(self, prompt_id):
+        with self.mutex:
+            for idx, row in enumerate(self.queue):
+                if row[1] == prompt_id:
+                    self.queue.pop(idx)
+                    self.currently_running[prompt_id] = row
+                    return row
+            raise KeyError(f"Prompt {prompt_id!r} not pending")
+
+    def complete_prompt(self, prompt_id, *, status_str="success", completed=True, messages=None):
+        with self.mutex:
+            row = self.currently_running.pop(prompt_id, None)
+            if row is None:
+                for idx, item in enumerate(self.queue):
+                    if item[1] == prompt_id:
+                        row = self.queue.pop(idx)
+                        break
+            self.history[prompt_id] = {
+                "prompt": row,
+                "outputs": {},
+                "status": {
+                    "status_str": status_str,
+                    "completed": completed,
+                    "messages": messages if messages is not None else [],
+                },
+            }
+
+
+class _FakePromptServer:
+    def __init__(self):
+        self.prompt_queue = _FakePromptQueue()
+        self.number = 1
+        self.node_replace_manager = _FakeNodeReplaceManager()
+        self.events = []
+        self.on_prompt_calls = 0
+        self.on_prompt_hook = None
+        self.app = web.Application()
+        self.routes = web.RouteTableDef()
+
+    def trigger_on_prompt(self, json_data):
+        self.on_prompt_calls += 1
+        if callable(self.on_prompt_hook):
+            return self.on_prompt_hook(json_data)
+        return json_data
+
+    def send_sync(self, event, data, sid=None):
+        self.events.append((event, data, sid))
+
+
+def _make_batch_body(
+    *,
+    sequence: str = "seq_run",
+    project_id: str = "",
+    mode: str = "steps",
+    timeline_doc: dict | None = None,
+    steps: list[dict] | None = None,
+    request_key: str | None = None,
+    title: str = "Batch Run",
+    context_frames: int = 39,
+    outputs: list[str] | None = None,
+    workflow: dict | None = None,
+) -> dict:
+    if timeline_doc is None:
+        timeline_doc = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 11, "seed_mode": "fixed",
+                 "layers": [{"id": "l1", "label": "Alt", "seed": 22, "seed_mode": "fixed"}]},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 33, "seed_mode": "fixed"},
+            ],
+            "bridges": [{"before": "b2", "frames": 12}],
+        }
+    if steps is None:
+        if mode == "steps":
+            steps = [
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1", "unfreeze_ending": True},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "label": "Clip 1 · Alt"},
+                {"kind": "bridge", "id": "b2", "number": 2, "label": "Bridge before Clip 2"},
+            ]
+        else:
+            steps = [{"kind": "next", "label": f"Run {i + 1}"} for i in range(3)]
+    prompt = {
+        "1": {
+            "class_type": "H3C_Timeline",
+            "inputs": {
+                "name": sequence,
+                "width": 1344,
+                "height": 768,
+                "context_frames": context_frames,
+                "carry_audio": True,
+                "ref_image_size": "match",
+                "timeline": json.dumps(timeline_doc),
+            },
+        },
+        "2": {"class_type": "H3C_SaveSegment", "inputs": {"segment": ["1", 0]}},
+    }
+    body = {
+        "sequence": sequence,
+        "project_id": project_id,
+        "title": title,
+        "mode": mode,
+        "timeline_node": "1",
+        "context_frames": context_frames,
+        "steps": steps,
+        "prompt": prompt,
+        "outputs": outputs if outputs is not None else ["2"],
+        "workflow": workflow if workflow is not None else {"nodes": []},
+        "base_timeline": copy.deepcopy(timeline_doc),
+    }
+    if request_key is not None:
+        body["request_key"] = request_key
+    return body
+
+
+class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.addCleanup(mock.patch.stopall)
+        mock.patch(
+            "folder_paths.get_system_user_directory",
+            side_effect=lambda name="system": str(self.root / name),
+        ).start()
+        mock.patch(
+            "h3_continuity.nodes.sequences_root",
+            return_value=str(self.root / "output" / "h3_sequences"),
+        ).start()
+        mock.patch("h3_continuity.takes._queue", return_value=([], [])).start()
+        self.server = _FakePromptServer()
+        self.validated_prompts = []
+
+        async def _validator(prompt_id, prompt, outputs):
+            self.validated_prompts.append((prompt_id, copy.deepcopy(prompt), list(outputs)))
+            return (True, None, list(outputs), {})
+
+        self.validator = _validator
+        self.runner = studio_batches.StudioBatchRunner(self.server, poll_interval=0.05, validator=self.validator)
+
+    async def asyncTearDown(self):
+        await self.runner.close()
+
+    async def test_steps_mode_executes_sequentially_with_unfreeze_and_defer_flags(self):
+        body = _make_batch_body()
+        with mock.patch("h3_continuity.story_vram.enqueue_release_gate_if_needed") as gate:
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        self.assertEqual(batch["state"], "running")
+        self.assertEqual(batch["current_index"], 0)
+        self.assertIsNotNone(batch["current_prompt_id"])
+        self.assertGreaterEqual(self.server.on_prompt_calls, 2)
+        self.assertGreaterEqual(self.server.node_replace_manager.calls, 2)
+        gate.assert_called_once()
+
+        # Step 0 is in prompt_queue with render_box=1, unfreeze_ending=True, defer_full_video=True, and NO client_id.
+        self.assertEqual(len(self.server.prompt_queue.queue), 1)
+        row0 = self.server.prompt_queue.queue[0]
+        pid0 = row0[1]
+        tl0 = json.loads(row0[2]["1"]["inputs"]["timeline"])
+        extra0 = row0[3]
+        self.assertEqual(tl0.get("render_box"), 1)
+        self.assertTrue(tl0.get("unfreeze_ending"))
+        self.assertTrue(tl0.get("defer_full_video"))
+        self.assertNotIn("client_id", extra0)
+        self.assertEqual(extra0["h3c_batch"]["batch_id"], batch["id"])
+        self.assertEqual(extra0["h3c_batch"]["sequence"], "seq_run")
+        self.assertEqual(extra0["h3c_batch"]["step_index"], 0)
+        self.assertIn("workflow", extra0["extra_pnginfo"])
+        self.assertIn("create_time", extra0)
+
+        # Complete Step 0 -> advances to Step 1 (layer).
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0)
+        self.assertTrue(await self.runner.tick())
+
+        self.assertEqual(len(self.server.prompt_queue.queue), 1)
+        row1 = self.server.prompt_queue.queue[0]
+        pid1 = row1[1]
+        tl1 = json.loads(row1[2]["1"]["inputs"]["timeline"])
+        self.assertEqual(tl1.get("render_layer"), "l1")
+        self.assertTrue(tl1.get("defer_full_video"))
+        self.assertNotIn("unfreeze_ending", tl1)
+        self.assertTrue(
+            any(ev == "h3c-batch-updated" and payload.get("step_completed") is True and sid is None
+                for ev, payload, sid in self.server.events)
+        )
+
+        # Complete Step 1 -> advances to Step 2 (bridge, defer_full_video=False).
+        self.server.prompt_queue.start_prompt(pid1)
+        self.server.prompt_queue.complete_prompt(pid1)
+        self.assertTrue(await self.runner.tick())
+
+        self.assertEqual(len(self.server.prompt_queue.queue), 1)
+        row2 = self.server.prompt_queue.queue[0]
+        pid2 = row2[1]
+        tl2 = json.loads(row2[2]["1"]["inputs"]["timeline"])
+        self.assertEqual(tl2.get("render_bridge"), "b2")
+        self.assertFalse(tl2.get("defer_full_video", False))
+
+        # Complete Step 2 -> succeeded and graph_json/base_timeline_json pruned.
+        self.server.prompt_queue.start_prompt(pid2)
+        self.server.prompt_queue.complete_prompt(pid2)
+        self.assertTrue(await self.runner.tick())
+
+        raw = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(raw["state"], "succeeded")
+        self.assertEqual(raw["completed_steps"], 3)
+        self.assertIsNone(raw["current_prompt_id"])
+        self.assertEqual(raw["graph_json"], "{}")
+        self.assertEqual(raw["base_timeline_json"], "{}")
+        self.assertEqual([s["state"] for s in raw["steps"]], ["succeeded", "succeeded", "succeeded"])
+
+    async def test_unrendered_mode_resolves_lazily_and_finishes_early_when_zero_remain(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 10, "seed_mode": "randomize"},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 20, "seed_mode": "fixed"},
+            ],
+        }
+        body = _make_batch_body(mode="unrendered", timeline_doc=tl)
+        plans = iter([
+            # Step 0 synchronous validation in create_batch
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 0 dispatch in tick()
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 1 dispatch in tick() -> 1 remains, so defer_full_video must be False
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 2 dispatch in tick() -> 0 remain, so mark slot 2 skipped and succeed
+            {"ok": True, "steps": []},
+        ])
+        with mock.patch("h3_continuity.batch_plan.request", side_effect=lambda _body: next(plans)):
+            batch, created = await self.runner.create_batch(body)
+            self.assertTrue(created)
+            self.assertEqual(batch["state"], "running")
+
+            row0 = self.server.prompt_queue.queue[0]
+            pid0 = row0[1]
+            tl0 = json.loads(row0[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl0.get("render_box"), 1)
+            self.assertTrue(tl0.get("defer_full_video"))
+            self.assertNotEqual(tl0["boxes"][0]["seed"], 10)
+            self.assertNotIn("unfreeze_ending", tl0)
+
+            self.server.prompt_queue.start_prompt(pid0)
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+
+            row1 = self.server.prompt_queue.queue[0]
+            pid1 = row1[1]
+            tl1 = json.loads(row1[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl1.get("render_box"), 2)
+            self.assertFalse(tl1.get("defer_full_video", False))
+
+            self.server.prompt_queue.start_prompt(pid1)
+            self.server.prompt_queue.complete_prompt(pid1)
+            self.assertTrue(await self.runner.tick())
+
+        final = studio_batches.get_batch(batch["id"])
+        self.assertEqual(final["state"], "succeeded")
+        self.assertEqual(final["completed_steps"], 2)
+        self.assertEqual([s["state"] for s in final["steps"]], ["succeeded", "succeeded", "skipped"])
+        self.assertEqual(len(self.server.prompt_queue.queue), 0)
+
+    async def test_validation_failure_rolls_back_step_mutation_and_marks_failed(self):
+        pid = "proj_rollback"
+        seq = "seq_rollback"
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 11, "seed_mode": "fixed"},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 222, "seed_mode": "randomize"},
+                {"id": "b3", "frames": 73, "cut": True, "prompt": "c3", "seed": 333, "seed_mode": "fixed"},
+            ],
+        }
+        project_store.save_current(pid, title="Rollback", sequence=seq, timeline=tl)
+        call_count = 0
+
+        async def _flaky_validator(prompt_id, prompt, outputs):
+            nonlocal call_count
+            call_count += 1
+            # Calls 1 & 2 validate Step 0 (create_batch + tick); call 3 validates Step 1.
+            if call_count == 3:
+                return (
+                    False,
+                    {"message": "Invalid input"},
+                    [],
+                    {
+                        "9": {
+                            "class_type": "KSampler",
+                            "errors": [{"message": "Model missing", "details": "h3.safetensors"}],
+                        }
+                    },
+                )
+            return (True, None, list(outputs), {})
+
+        runner = studio_batches.StudioBatchRunner(self.server, validator=_flaky_validator)
+        body = _make_batch_body(
+            sequence=seq,
+            project_id=pid,
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+                {"kind": "box", "id": "b3", "number": 3, "label": "Clip 3"},
+            ],
+        )
+        batch, _ = await runner.create_batch(body)
+        pid0 = self.server.prompt_queue.queue[0][1]
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0)
+        self.assertTrue(await runner.tick())
+
+        final = studio_batches.get_batch(batch["id"])
+        self.assertEqual(final["state"], "failed")
+        self.assertEqual(final["current_index"], 1)
+        self.assertIn("Model missing", final["error"]["message"])
+        self.assertEqual(final["error"].get("node_id"), "9")
+        self.assertEqual(final["error"].get("node_type"), "KSampler")
+        self.assertEqual(final["error"].get("step_index"), 1)
+        self.assertEqual(final["steps"][0]["state"], "succeeded")
+        self.assertEqual(final["steps"][1]["state"], "failed")
+        self.assertEqual(final["steps"][2]["state"], "pending")
+        self.assertEqual(len(self.server.prompt_queue.queue), 0)
+        # Saved project kept the original seed 222 because Step 1 rolled back before persisting.
+        saved = project_store.load_current(pid)
+        self.assertEqual(saved["timeline"]["boxes"][1]["seed"], 222)
+
+    async def test_fifo_across_workflows_and_scoped_cancel_and_ad_hoc_interleaving_preserve_other_workflows(self):
+        tl_a = {
+            "version": 1,
+            "prompt": "a",
+            "boxes": [
+                {"id": "a1", "frames": 73, "prompt": "a1", "seed": 1},
+                {"id": "a2", "frames": 73, "cut": True, "prompt": "a2", "seed": 2},
+            ],
+        }
+        tl_b = {
+            "version": 1,
+            "prompt": "b",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "b1", "seed": 3},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "b2", "seed": 4},
+            ],
+        }
+        batch_a, _ = await self.runner.create_batch(
+            _make_batch_body(
+                sequence="seq_a",
+                timeline_doc=tl_a,
+                steps=[
+                    {"kind": "box", "id": "a1", "number": 1, "label": "A1"},
+                    {"kind": "box", "id": "a2", "number": 2, "label": "A2"},
+                ],
+            )
+        )
+        batch_b, _ = await self.runner.create_batch(
+            _make_batch_body(
+                sequence="seq_b",
+                timeline_doc=tl_b,
+                steps=[
+                    {"kind": "box", "id": "b1", "number": 1, "label": "B1"},
+                    {"kind": "box", "id": "b2", "number": 2, "label": "B2"},
+                ],
+            )
+        )
+        self.assertEqual(batch_a["state"], "running")
+        self.assertEqual(batch_b["state"], "queued")
+        self.assertIsNone(batch_b["current_prompt_id"])
+        self.assertEqual(len(self.server.prompt_queue.queue), 1)
+        pid_a0 = batch_a["current_prompt_id"]
+
+        # External workflow C submits an ad-hoc prompt via PrimitiveString name linkage.
+        adhoc_graph = {
+            "10": {"class_type": "PrimitiveString", "inputs": {"value": "seq_c"}},
+            "11": {"class_type": "H3C_Timeline", "inputs": {"name": ["10", 0], "timeline": "{}"}},
+        }
+        self.server.prompt_queue.put((99, "adhoc-1", adhoc_graph, {}, ["11"], {}))
+
+        self.assertEqual(
+            studio_batches.active_sequence_prompts(self.server, "seq_c"),
+            ["adhoc-1"],
+        )
+        # Excluding batch_a's prompt keeps seq_a's sequence_prompts empty.
+        self.assertEqual(
+            studio_batches.active_sequence_prompts(self.server, "seq_a", exclude_ids=(pid_a0,)),
+            [],
+        )
+
+        # Cancel Batch A -> only Batch A's prompt removed; adhoc-1 stays untouched.
+        cancelled_a = await self.runner.cancel_batch(batch_a["id"])
+        self.assertEqual(cancelled_a["state"], "cancelled")
+        self.assertIn(pid_a0, self.server.prompt_queue.deleted_ids)
+        self.assertNotIn("adhoc-1", self.server.prompt_queue.deleted_ids)
+        self.assertEqual([r[1] for r in self.server.prompt_queue.queue], ["adhoc-1"])
+
+        # Next tick promotes Batch B to running while keeping adhoc-1 ahead in queue.
+        self.assertTrue(await self.runner.tick())
+        updated_b = studio_batches.get_batch(batch_b["id"])
+        self.assertEqual(updated_b["state"], "running")
+        self.assertIsNotNone(updated_b["current_prompt_id"])
+        self.assertEqual(
+            [r[1] for r in self.server.prompt_queue.queue],
+            ["adhoc-1", updated_b["current_prompt_id"]],
+        )
+
+    async def test_graceful_pause_vs_immediate_pause_and_resume_refreshes_project_and_rejects_deleted_or_frozen_step(self):
+        pid = "proj_pause"
+        seq = "seq_pause"
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "original c2", "seed": 2},
+            ],
+        }
+        project_store.save_current(pid, title="Pause", sequence=seq, timeline=tl)
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+
+        # Graceful pause: Step 0 runs to completion, then pauses at current_index=1 without submitting Step 1.
+        batch, _ = await self.runner.create_batch(
+            _make_batch_body(sequence=seq, project_id=pid, timeline_doc=tl, steps=steps)
+        )
+        pid0 = batch["current_prompt_id"]
+        self.server.prompt_queue.start_prompt(pid0)
+        pausing = await self.runner.pause_batch(batch["id"], immediate=False)
+        self.assertEqual(pausing["state"], "running")
+        self.assertTrue(pausing["pause_requested"])
+        self.assertEqual(self.server.prompt_queue.interrupted_ids, [])
+
+        self.server.prompt_queue.complete_prompt(pid0)
+        self.assertTrue(await self.runner.tick())
+        paused = studio_batches.get_batch(batch["id"])
+        self.assertEqual(paused["state"], "paused")
+        self.assertEqual(paused["current_index"], 1)
+        self.assertEqual(paused["completed_steps"], 1)
+        self.assertEqual(paused["pause_reason"], "user_paused")
+        self.assertEqual(len(self.server.prompt_queue.queue), 0)
+
+        # While paused, user freezes Step 1 -> resume raises 409 naming Clip 2 and keeps batch paused.
+        frozen_tl = copy.deepcopy(tl)
+        frozen_tl["boxes"][1]["freeze"] = {"frames": 24, "source_take": "t1"}
+        project_store.save_current(pid, title="Pause", sequence=seq, timeline=frozen_tl)
+        with self.assertRaises(studio_batches.BatchError) as ctx:
+            await self.runner.resume_batch(batch["id"])
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertIn("Clip 2", str(ctx.exception))
+        self.assertEqual(studio_batches.get_batch(batch["id"])["state"], "paused")
+
+        # Unfreeze and edit Step 1 prompt -> resume refreshes base_timeline_json and submits edited prompt.
+        edited_tl = copy.deepcopy(tl)
+        edited_tl["boxes"][1]["prompt"] = "edited while paused"
+        project_store.save_current(pid, title="Pause", sequence=seq, timeline=edited_tl)
+        resumed = await self.runner.resume_batch(batch["id"])
+        self.assertEqual(resumed["state"], "queued")
+        self.assertTrue(await self.runner.tick())
+        row1 = self.server.prompt_queue.queue[0]
+        tl1 = json.loads(row1[2]["1"]["inputs"]["timeline"])
+        self.assertEqual(tl1["boxes"][1]["prompt"], "edited while paused")
+        await self.runner.cancel_batch(batch["id"])
+
+        # Immediate pause: interrupts running Step 0 and pauses at current_index=0.
+        batch2, _ = await self.runner.create_batch(
+            _make_batch_body(sequence=seq, project_id=pid, timeline_doc=tl, steps=steps)
+        )
+        pid_b2 = batch2["current_prompt_id"]
+        self.server.prompt_queue.start_prompt(pid_b2)
+        await self.runner.pause_batch(batch2["id"], immediate=True)
+        self.assertIn(pid_b2, self.server.prompt_queue.interrupted_ids)
+        self.assertTrue(await self.runner.tick())
+        paused2 = studio_batches.get_batch(batch2["id"])
+        self.assertEqual(paused2["state"], "paused")
+        self.assertEqual(paused2["current_index"], 0)
+        self.assertEqual(paused2["steps"][0]["state"], "pending")
+        self.assertIsNone(paused2["current_prompt_id"])
+
+    async def test_startup_recovery_pauses_without_auto_submitting_and_resumes_at_current_step(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        body_a = _make_batch_body(
+            sequence="seq_rec_a",
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+            ],
+        )
+        running_row, _ = studio_batches.insert_batch(
+            {
+                "sequence": "seq_rec_a",
+                "state": "running",
+                "mode": "steps",
+                "timeline_node": "1",
+                "context_frames": 39,
+                "current_index": 1,
+                "completed_steps": 1,
+                "current_prompt_id": "old-pid",
+                "steps": [
+                    {"index": 0, "kind": "box", "id": "b1", "number": 1, "label": "Clip 1",
+                     "state": "succeeded", "prompt_id": "done-pid", "error": None, "defer_full_video": True},
+                    {"index": 1, "kind": "box", "id": "b2", "number": 2, "label": "Clip 2",
+                     "state": "running", "prompt_id": "old-pid", "error": None, "defer_full_video": False},
+                ],
+                "graph": {"prompt": body_a["prompt"], "outputs": ["2"], "workflow": {}},
+                "base_timeline": tl,
+            }
+        )
+        queued_row, _ = studio_batches.insert_batch(
+            _sample_record(sequence="seq_rec_b", state="queued", mode="steps")
+        )
+
+        fresh_runner = studio_batches.StudioBatchRunner(self.server, validator=self.validator)
+        await fresh_runner.recover_on_startup()
+        self.assertEqual(len(self.server.prompt_queue.queue), 0)
+
+        rec_a = studio_batches.get_batch(running_row["id"])
+        self.assertEqual(rec_a["state"], "paused")
+        self.assertEqual(rec_a["pause_reason"], "server_restarted")
+        self.assertIsNone(rec_a["current_prompt_id"])
+        self.assertEqual(rec_a["current_index"], 1)
+        self.assertEqual(rec_a["steps"][1]["state"], "pending")
+        self.assertIsNone(rec_a["steps"][1]["prompt_id"])
+
+        rec_b = studio_batches.get_batch(queued_row["id"])
+        self.assertEqual(rec_b["state"], "paused")
+        self.assertEqual(rec_b["pause_reason"], "server_restarted")
+
+        await fresh_runner.resume_batch(running_row["id"])
+        self.assertTrue(await fresh_runner.tick())
+        self.assertEqual(len(self.server.prompt_queue.queue), 1)
+        tl_resumed = json.loads(self.server.prompt_queue.queue[0][2]["1"]["inputs"]["timeline"])
+        self.assertEqual(tl_resumed.get("render_box"), 2)
+
+    async def test_missing_from_queue_requires_two_strikes_before_cancelling(self):
+        batch, _ = await self.runner.create_batch(_make_batch_body())
+        pid0 = batch["current_prompt_id"]
+        # Remove directly without placing into history.
+        self.server.prompt_queue.delete_queue_item(lambda row: row[1] == pid0)
+
+        self.assertFalse(await self.runner.tick())
+        self.assertEqual(studio_batches.get_batch(batch["id"])["state"], "running")
+
+        self.assertTrue(await self.runner.tick())
+        after = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(after["state"], "cancelled")
+        self.assertEqual(after["error"]["code"], "removed_from_queue")
+        self.assertEqual(after["graph_json"], "{}")
+
+    async def test_http_routes_end_to_end(self):
+        fake_server_mod = types.ModuleType("server")
+        fake_prompt_server = types.SimpleNamespace(instance=self.server)
+        fake_server_mod.PromptServer = fake_prompt_server
+        # Attach our test runner with fake validator onto the fake server instance.
+        self.server._h3c_studio_batches = self.runner
+
+        with (
+            mock.patch.dict(sys.modules, {"server": fake_server_mod}),
+            mock.patch("h3_continuity.timeline_api.routes.register"),
+            mock.patch("h3_continuity.agent_api.routes.register"),
+            mock.patch("h3_continuity.story_vram.register_prompt_hook"),
+        ):
+            self.assertTrue(routes.register())
+            app = web.Application()
+            app.add_routes(self.server.routes)
+            async with TestClient(TestServer(app)) as client:
+                body = _make_batch_body(sequence="seq_http")
+                # Create (201) with Idempotency-Key header.
+                resp = await client.post(
+                    "/h3c/timeline/batches",
+                    json=body,
+                    headers={"Idempotency-Key": "http-rk-1"},
+                )
+                self.assertEqual(resp.status, 201)
+                data = await resp.json()
+                self.assertTrue(data["ok"])
+                batch_id = data["batch"]["id"]
+                self.assertEqual(data["batch"]["state"], "running")
+
+                # Replay with same Idempotency-Key header -> 200.
+                replay = await client.post(
+                    "/h3c/timeline/batches",
+                    json=body,
+                    headers={"Idempotency-Key": "http-rk-1"},
+                )
+                self.assertEqual(replay.status, 200)
+                replay_data = await replay.json()
+                self.assertEqual(replay_data["batch"]["id"], batch_id)
+
+                # Whitespace-only body request_key must not mask Idempotency-Key header.
+                ws_replay = await client.post(
+                    "/h3c/timeline/batches",
+                    json={**body, "request_key": "   "},
+                    headers={"Idempotency-Key": "http-rk-1"},
+                )
+                self.assertEqual(ws_replay.status, 200)
+                self.assertEqual((await ws_replay.json())["batch"]["id"], batch_id)
+
+                # Different request without matching key on same active sequence -> 409 with top-level batch.
+                conflict = await client.post("/h3c/timeline/batches", json=body)
+                self.assertEqual(conflict.status, 409)
+                conflict_data = await conflict.json()
+                self.assertEqual(conflict_data["code"], "sequence_batch_active")
+                self.assertEqual(conflict_data["batch"]["id"], batch_id)
+
+                # List & Get.
+                listed = await client.get("/h3c/timeline/batches?sequence=seq_http")
+                self.assertEqual(listed.status, 200)
+                listed_data = await listed.json()
+                self.assertTrue(listed_data["ok"])
+                self.assertEqual(listed_data["active_batch_id"], batch_id)
+                self.assertEqual(listed_data["sequence_prompts"], [])
+
+                fetched = await client.get(f"/h3c/timeline/batches/{batch_id}")
+                self.assertEqual(fetched.status, 200)
+                self.assertEqual((await fetched.json())["batch"]["id"], batch_id)
+
+                # 404 unknown id.
+                missing = await client.get("/h3c/timeline/batches/does-not-exist")
+                self.assertEqual(missing.status, 404)
+
+                # Pause -> Resume -> Cancel.
+                paused = await client.post(f"/h3c/timeline/batches/{batch_id}/pause", json={"immediate": False})
+                self.assertEqual(paused.status, 200)
+                self.assertEqual((await paused.json())["batch"]["state"], "paused")
+
+                resumed = await client.post(f"/h3c/timeline/batches/{batch_id}/resume")
+                self.assertEqual(resumed.status, 200)
+                self.assertEqual((await resumed.json())["batch"]["state"], "queued")
+
+                cancelled = await client.post(f"/h3c/timeline/batches/{batch_id}/cancel")
+                self.assertEqual(cancelled.status, 200)
+                self.assertEqual((await cancelled.json())["batch"]["state"], "cancelled")
+
+                # 422 validation failure on a fresh sequence.
+                async def _reject(prompt_id, prompt, outputs):
+                    return (False, {"message": "Bad graph"}, [], {})
+
+                self.runner._validator = _reject
+                bad_resp = await client.post(
+                    "/h3c/timeline/batches",
+                    json=_make_batch_body(sequence="seq_bad"),
+                )
+                self.assertEqual(bad_resp.status, 422)
+                bad_data = await bad_resp.json()
+                self.assertFalse(bad_data["ok"])
+                self.assertEqual(bad_data["code"], "validation_failed")
+                self.assertIsInstance(bad_data["error"], str)
+                self.assertIn("Bad graph", bad_data["error"])
+                self.assertEqual(bad_data["diagnostics"]["step_index"], 0)
+
+    async def test_validation_suppresses_story_vram_hook_without_bypassing_admission(self):
+        from h3_continuity import vram_fit
+        from h3_continuity.timeline_api import native_queue
+
+        fake_server_mod = types.ModuleType("server")
+        fake_server_mod.PromptServer = types.SimpleNamespace(instance=self.server)
+        fake_nodes_mod = types.ModuleType("nodes")
+        fake_nodes_mod.NODE_CLASS_MAPPINGS = {story_vram.RELEASE: object}
+        resident = story_vram.ResidentLLM(
+            base_url="http://127.0.0.1:11434",
+            model="qwen-test",
+            key=None,
+            host="127.0.0.1:11434",
+            marked_at=0.0,
+        )
+        internal_flags = []
+        reject_admission = False
+
+        def _combined_hook(json_data):
+            internal_flags.append(native_queue._internal_validation.get())
+            if reject_admission:
+                out = copy.deepcopy(json_data)
+                out["prompt"] = {}
+                return out
+            return story_vram.on_prompt_handler(json_data)
+
+        self.server.on_prompt_hook = _combined_hook
+        estimate = vram_fit.PromptVramEstimate(
+            needs_gpu=True,
+            is_video=True,
+            peak_stage_bytes=4 * 1024**3,
+            unknown=False,
+            reason="test",
+        )
+        story_vram.RELEASES.clear()
+        self.addCleanup(story_vram.RELEASES.clear)
+
+        with (
+            mock.patch.dict(sys.modules, {"server": fake_server_mod, "nodes": fake_nodes_mod}),
+            mock.patch("h3_continuity.story_vram.get_resident", return_value=resident),
+            mock.patch("h3_continuity.vram_fit.estimate_prompt_vram", return_value=estimate),
+            mock.patch("h3_continuity.vram_fit.should_unload_local_llm", return_value=(True, "test")),
+        ):
+            # 1) Failing validation enqueues zero orphaned release gates and never bypasses admission.
+            async def _reject(prompt_id, prompt, outputs):
+                return (False, {"message": "bad"}, [], {})
+
+            self.runner._validator = _reject
+            with self.assertRaises(studio_batches.BatchError) as ctx:
+                await self.runner.create_batch(_make_batch_body(sequence="seq_vram_bad"))
+            self.assertEqual(ctx.exception.status, 422)
+            self.assertEqual(len(self.server.prompt_queue.queue), 0)
+            self.assertEqual(len(story_vram.RELEASES), 0)
+            self.assertEqual(internal_flags, [False])
+
+            # 2) Passing create_batch enqueues EXACTLY 1 gate for the real submitted prompt_id (none from Step 0 validation).
+            self.runner._validator = self.validator
+            batch, created = await self.runner.create_batch(_make_batch_body(sequence="seq_vram_ok"))
+            self.assertTrue(created)
+            self.assertEqual(batch["state"], "running")
+            self.assertEqual(len(self.server.prompt_queue.queue), 2)
+            gate_rows = [
+                row for row in self.server.prompt_queue.queue
+                if any(isinstance(n, dict) and n.get("class_type") == story_vram.RELEASE for n in row[2].values())
+            ]
+            step_rows = [
+                row for row in self.server.prompt_queue.queue
+                if not any(isinstance(n, dict) and n.get("class_type") == story_vram.RELEASE for n in row[2].values())
+            ]
+            self.assertEqual(len(gate_rows), 1)
+            self.assertEqual(len(step_rows), 1)
+            self.assertEqual(step_rows[0][1], batch["current_prompt_id"])
+            self.assertEqual(len(story_vram.RELEASES), 1)
+            rel_req = next(iter(story_vram.RELEASES.values()))
+            self.assertEqual(rel_req.target_prompt_id, batch["current_prompt_id"])
+            self.assertTrue(all(flag is False for flag in internal_flags))
+
+            # 3) Managed-API-style admission rejection still triggers because _internal_validation stays False.
+            reject_admission = True
+            with self.assertRaises(studio_batches.BatchError) as adm_ctx:
+                await self.runner.create_batch(_make_batch_body(sequence="seq_vram_managed"))
+            self.assertEqual(adm_ctx.exception.code, "prompt_rejected")
+            self.assertEqual(len(self.server.prompt_queue.queue), 2)
+            self.assertTrue(all(flag is False for flag in internal_flags))
+
+    async def test_graceful_pause_during_final_step_succeeds_and_prunes(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+        batch, _ = await self.runner.create_batch(
+            _make_batch_body(sequence="seq_final_pause", timeline_doc=tl, steps=steps)
+        )
+        pid0 = batch["current_prompt_id"]
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0)
+        self.assertTrue(await self.runner.tick())
+
+        step1_batch = studio_batches.get_batch(batch["id"])
+        pid1 = step1_batch["current_prompt_id"]
+        self.assertEqual(step1_batch["current_index"], 1)
+        self.server.prompt_queue.start_prompt(pid1)
+
+        pausing = await self.runner.pause_batch(batch["id"], immediate=False)
+        self.assertEqual(pausing["state"], "running")
+        self.assertTrue(pausing["pause_requested"])
+
+        self.server.prompt_queue.complete_prompt(pid1)
+        self.assertTrue(await self.runner.tick())
+
+        final = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(final["state"], "succeeded")
+        self.assertEqual(final["completed_steps"], 2)
+        self.assertEqual(final["current_index"], 2)
+        self.assertFalse(final["pause_requested"])
+        self.assertEqual(final["pause_reason"], "")
+        self.assertIsNone(final["current_prompt_id"])
+        self.assertEqual(final["graph_json"], "{}")
+        self.assertEqual(final["base_timeline_json"], "{}")
+
+    async def test_linked_context_frames_resolves_upstream_node_and_preserves_zero(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+            ],
+        }
+        # 1) Linked PrimitiveInt(24) with body context_frames=None resolves to 24 (never node ID 10 or 39),
+        # passes settings.context_frames=None to batch_plan.request(), and passes context_frames=24 to prepare_batch_step().
+        body = _make_batch_body(sequence="seq_linked_ctx", mode="unrendered", timeline_doc=tl, steps=[{"kind": "next", "label": "Run 1"}])
+        body["context_frames"] = None
+        body["prompt"]["1"]["inputs"]["context_frames"] = ["10", 0]
+        body["prompt"]["10"] = {"class_type": "PrimitiveInt", "inputs": {"value": 24}}
+
+        bp_seen = []
+        prep_seen = []
+        orig_prepare = studio_batches.prepare_batch_step
+
+        def fake_bp(plan_body):
+            bp_seen.append(copy.deepcopy(plan_body))
+            return {"ok": True, "steps": [{"kind": "box", "id": "b1", "number": 1, "role": "unrendered"}]}
+
+        def spy_prepare(*args, **kwargs):
+            prep_seen.append(kwargs.get("context_frames"))
+            return orig_prepare(*args, **kwargs)
+
+        with (
+            mock.patch("h3_continuity.batch_plan.request", side_effect=fake_bp),
+            mock.patch("h3_continuity.studio_batches.prepare_batch_step", side_effect=spy_prepare),
+        ):
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        self.assertEqual(batch["context_frames"], 24)
+        self.assertGreaterEqual(len(bp_seen), 1)
+        self.assertIsNone(bp_seen[0]["settings"]["context_frames"], "linked context_frames must stay None so batch_plan resolves live")
+        self.assertTrue(all(ctx == 24 for ctx in prep_seen), f"expected all prepare_batch_step calls to see 24, got {prep_seen}")
+
+        # 2) Linked STATIC_VALUES config node (e.g. OrreryRenderConfig) returning "22" resolves to 22.
+        class _FakeConfigNode:
+            @staticmethod
+            def STATIC_VALUES(**_kwargs):
+                return {0: "22"}
+
+        fake_nodes = types.SimpleNamespace(NODE_CLASS_MAPPINGS={"OrreryRenderConfig": _FakeConfigNode})
+        body_cfg = _make_batch_body(sequence="seq_cfg_ctx", mode="unrendered", timeline_doc=tl, steps=[{"kind": "next", "label": "Run 1"}])
+        body_cfg.pop("context_frames", None)
+        body_cfg["prompt"]["1"]["inputs"]["context_frames"] = ["10", 0]
+        body_cfg["prompt"]["10"] = {"class_type": "OrreryRenderConfig", "inputs": {}}
+        with (
+            mock.patch.dict(sys.modules, {"nodes": fake_nodes}),
+            mock.patch("h3_continuity.batch_plan.request", side_effect=fake_bp),
+        ):
+            cfg_batch, _ = await self.runner.create_batch(body_cfg)
+        self.assertEqual(cfg_batch["context_frames"], 22)
+
+        # 3) Explicit literal context_frames=0 survives create_batch -> public_summary -> prepare_batch_step.
+        prep_zero = []
+        body_zero = _make_batch_body(sequence="seq_zero_ctx", context_frames=0, timeline_doc=tl, steps=[{"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"}])
+        with mock.patch("h3_continuity.studio_batches.prepare_batch_step", side_effect=lambda *a, **kw: (prep_zero.append(kw.get("context_frames")), orig_prepare(*a, **kw))[1]):
+            zero_batch, _ = await self.runner.create_batch(body_zero)
+        self.assertEqual(zero_batch["context_frames"], 0)
+        self.assertEqual(studio_batches.get_batch(zero_batch["id"])["context_frames"], 0)
+        self.assertTrue(all(ctx == 0 for ctx in prep_zero), f"expected prepare_batch_step to see 0, got {prep_zero}")
+
+
+if __name__ == "__main__":
+    unittest.main()

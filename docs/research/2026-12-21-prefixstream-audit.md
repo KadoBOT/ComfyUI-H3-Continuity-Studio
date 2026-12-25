@@ -1,0 +1,41 @@
+# Technical Audit: `ComfyUI-MiniMaxH3-PrefixStream` (v2.5.0)
+
+**Date:** 2026-12-21
+**Target repository:** [knoic/ComfyUI-MiniMaxH3-PrefixStream](https://github.com/knoic/ComfyUI-MiniMaxH3-PrefixStream) (v2.5.0, **MIT License**, Copyright (c) 2026 knoic)
+**Comparison baseline:** `ComfyUI-H3-Continuity-Studio` (`main` @ `f0599a6`, v2.9.0) — `h3_continuity/protection.py`, `latents.py`, `media.py`, `windows.py`, `nodes.py`, `visual_memory.py`, `imported_videos.py`, and [2026-11-25-overtime-degradation-fix.md](2026-11-25-overtime-degradation-fix.md)
+**Core verification target:** Installed ComfyUI `comfy/ldm/minimax/model.py`, `vae.py`, `audio_vae.py`, `comfy/latent_formats.py`, and `Veda-on-ComfyUI/comfy_patch.py`.
+
+---
+
+## 1. License & Attribution Status
+
+`ComfyUI-MiniMaxH3-PrefixStream` is licensed under the **MIT License**. Continuity Studio already includes an MIT attribution block for `knoic / ComfyUI-MiniMaxH3-PrefixStream` in `THIRD_PARTY_NOTICES.md` for earlier v1.x ideas (`texture_band_rms`, paired context noise, audio feather, take ratings/lineage, per-box video windows). Any v2.0–v2.5 techniques adopted in Phases 28–29 are license-compatible (MIT → MIT) and must update `THIRD_PARTY_NOTICES.md` with explicit attribution (including upstream credits where applicable, such as `sfumato-ai/tela` for chunked BigVGAN Halo audio decoding).
+
+---
+
+## 2. Summary of Findings & Adoption Decisions
+
+| Mechanism in PrefixStream v2.5 | Core Verification & Veda Compatibility | Continuity Studio Gap | Roadmap Decision |
+| :--- | :--- | :--- | :--- |
+| **DiT Feature Guard** (`_damp_context_tokens_hf` via `patches_replace["dit"][("double_block", i)]`, blocks `26,29,32,35,38,41,44,47`) | **Veda-compatible:** `comfy/ldm/minimax/model.py:661–675` runs `("double_block", i)` before `DiTBlock`; `Veda-on-ComfyUI/comfy_patch.py:11` leaves `patches_replace` untouched. Zero extra SDPA/NFE. | `protection.py` stabilizes `x0` outputs and `cond_video_latents` cut-memory refs, but never damps stale HF micro-burn inside frozen carried prefix hidden tokens. | **Phase 28 (`LP1`)** |
+| **Edge-preserving `flat_mask` + Dual-scale `3×3 & 5×5` HF damping + C1 soft-knee** | **Veda-compatible** (acts on `x0`). | `protection.py:_stabilize_video` applies uniform `3×3` HF damping across both sharp edges and flat surfaces, and has no `5×5` mid-scale (`32–80px`) blotch band. | **Phase 28 (`LP2`)** |
+| **8×8 Low-Frequency 3D-RGB Framing Matcher** (`_framing_signature_rgb8`) | **Veda-compatible**, zero-VAE, sub-millisecond. | `protection.py:load_anchor_clip` blindly slices the trailing 12 tokens of the root clip rather than matching current framing scale. | **Phase 28 (`LP2`)** |
+| **3D Linear RGB Photometric Subspace (`p95`/`y_p15` + ridge pseudoinverse + scene-cut auto-gate)** | **Veda-compatible.** Verified `_H3_LATENT_RGB_FACTORS` & `_H3_LATENT_RGB_BIAS` match `comfy/latent_formats.py:685–711` (`MiniMaxH3Video`, `scale_factor=1.0`). | `protection.py` shifts all 24 latent channel means (`mode="full"`) or disables mean anchoring entirely (`mode="contrast_only"` for dark-to-bright DP2 pans). Anchoring only the 3D RGB highlight/shadow floor leaves 21 geometry/motion channels untouched. | **Phase 28 (`LP3`)** |
+| **In-Loop Tapered Flow-Matching `tail_noise_aug`** (`1.8× → 0.2×`, fresh per-step noise, honest `denoise_mask` timestep) | **Veda-compatible.** `model.py:712–713` multiplies output velocity by the outer `denoise_mask`, so saved prefix stays bit-exact (`carryErr=0.0`). | Replaces legacy pixel-space `latents.py:context_noise_delta` (saves 1 VAE decode + 2 encodes/clip; fixes dishonest `t=0.999` prefix labeling; composable with `protection.py`). | **Phase 28 (`LP4`, opt-in default `0.0`)** |
+| **Chunked BigVGAN Halo Audio Decode (`256 core + 32 halo` ticks) + Consistent Gain** | Verified `comfy/ldm/minimax/audio_vae.py:308–425` uses non-causal `BigVGAN` with zero-padded edges; ComfyUI's `VAEDecodeAudio` normalizes every clip independently (`std * 5.0`). | Continuity Studio already bypassed `VAEDecodeAudio` for Arm D audio patches (`nodes.py:204`), but normal continuing clips still suffer per-clip loudness jumps, BigVGAN edge pops, and OOM on long audio latents. | **Phase 29 (`CL1`)** |
+| **`Native Audio Guide` (`cond_audio` keyframe) + 4-Tick Adaptive Audio Latent Crossfade** | Verified `comfy/ldm/minimax/model.py:426–433` natively supports `kf["audio_latent"]` (`cond_audio`). | Continuity Studio has no `cond_audio` guide mode when continuing boxes carry voice clips or uploaded audio lanes. | **Phase 29 (`CL2`)** |
+| **Scene-Aware Continuous Latent Decode** (`stitch_latent_chain` + streaming decode) | Verified `comfy/ldm/minimax/vae.py:597–603, 902–963`: standard `ViT3DDecoder` is a 7-token (`5+2`) sliding-window decoder (not an infinite-horizon causal conv VAE), so per-clip decode drops the native 5-frame VAE overlap blend at clip seams. | Continuity Studio currently joins decoded `.mp4` files with `_overlap.mp4` pixel blending. A streaming PyAV continuous latent export avoids PrefixStream's 18–40 GB in-RAM `IMAGE` tensor spike while keeping exact native VAE seams. | **Phase 29 (`CL3` & `CL4`)** |
+| **Seam-Guarded Query-Scoped Lighting Attention (`q_range`, `seam_guard=1`, `ref_img` target, LSE)** | **Incompatible with Veda** (`Veda-on-ComfyUI/comfy_patch.py:675–676, 719` patches both `attn.forward` and `optimized_attention_override`). PrefixStream's `attn.forward` monkey-patch is brittle and grabs all `"ref_img"` segments (including video memory refs). | Nice dense-only upgrade to `protection.py:attention_override` (never copy PrefixStream's `attn.forward` monkey-patch). | **Deferred (Phase 30 backlog)** |
+| **Deep Sink (`51f` Constant-Gap Relative RoPE `cond` Anchor)** | Shifts `layout.position_ids` by `51 * 5/3 = 85.0`. PrefixStream's own 12-clip benchmark reported **6× higher seam jump** vs `Off` when `ref_img` exists, and defaults it `Off`. | Continuity Studio's Visual Memory (`Same scene` / `Selected` / `Cast`) already covers multi-hop context across cuts and camera angles. | **Deferred (revisit only if pure no-ref T2VA still drifts after Phase 28)** |
+| **Fixed Shot Keystone, Two-Sided Bridges/Loops, Clip Bin DAG, Disk Stream, Video Slicer** | N/A | Superseded by Continuity Studio's NLE Timeline, `bridges.py`, `replacement.py`, `loop_to_start` (with 1-frame wrap trim + 35ms cyclic audio crossfade), `imported_videos.py`, and SQLite library. | **Skip** |
+
+---
+
+## 3. Specific Caveats & Bugs Caught in PrefixStream v2.5
+
+1. **README / tooltip vs. code default mismatch:** PrefixStream's tooltip (`nodes.py:267`) and README benchmark (`README_EN.md:130`) describe `spectral_clamp_strength = 0.55` as active, yet actual code defaults (`nodes.py:274`, `engine/h3_grid.py:115`) set `spectral_clamp_strength = 0.0` (OFF). All Phase 28 mechanisms must pass single-variable GPU ablations before being enabled by default.
+2. **Overstated Video VAE diagnosis & unnecessary preview overhead:** Because standard `MiniMaxH3VideoVAE` uses a 7-token (`5+2`) sliding window (`vae.py:902–963`), prepending an entire 124-frame previous clip in `Context AV VAE Decode` wastes ~100 frames of VAE decode per clip on standard VAEs; 1 preceding 5-token chunk + overlap suffices for standard `ViT3DDecoder`.
+3. **System RAM blowup in `Lineage Decode`:** Returning a 60s–180s decoded clip as a single float32 `IMAGE` tensor allocates `18–40+ GB` RAM. Phase 29 (`CL3`) must stream temporal decode chunks directly to PyAV.
+4. **Per-scene audio normalization in multi-scene exports:** PrefixStream's `_hard_cut_join_scenes` calls `decode_audio_chunked(..., global_normalize=True)` per scene instead of film-wide. Phase 29 (`CL1`/`CL3`) should preserve consistent raw or film-wide gain.
+5. **Seed fallback in `tail_noise_aug`:** PrefixStream reads `eff_payload.get("seed", 0)`, which frequently resolves to `0`. Phase 28 (`LP4`) must source the real sampler `seed` from `OUTER_SAMPLE`.
+6. **Self-reported GPU benchmarks:** PrefixStream's unit tests validate CPU tensor mechanics only. Phase 28 (`LP5`) and Phase 29 (`CL5`) require fresh matched GPU verification on Continuity Studio's canonical fixtures before claiming visual or audio improvements.

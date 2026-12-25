@@ -15,8 +15,12 @@ from ..context import (
     parse_uint64_seed,
 )
 from ..jobs import (
+    _box_visible_frames,
+    _is_fresh,
+    _is_loop_closing,
     _is_loop_disallowed_box,
     _last_clip_index,
+    _previous_index,
     _tracks_enabled,
 )
 from ..transport import StudioError, encoded
@@ -28,6 +32,7 @@ class TimelineOperation(BaseModel):
 
     op: Literal[
         'set_settings',
+        'set_chain_settings',
         'set_loop',
         'upsert_box',
         'delete_box',
@@ -50,13 +55,19 @@ class TimelineOperation(BaseModel):
         'set_box_cast',
         'set_box_schedule',
         'set_story',
+        'upsert_bridge',
+        'remove_bridge',
+        'set_prompt_spec',
+        'patch_prompt_spec',
+        'detach_prompt_spec',
     ]
     # Common targeting fields
     box_id: str | None = None
     index: int | None = None
     box_index: int | None = None
-    # set_settings
+    # set_settings / set_chain_settings
     settings: dict[str, Any] | None = None
+    chain_settings: dict[str, Any] | None = None
     # set_loop
     loop: bool | None = None
     # upsert_box / split_box
@@ -102,12 +113,28 @@ class TimelineOperation(BaseModel):
     schedule: dict[str, Any] | None = None
     # story
     story_patch: dict[str, Any] | None = None
+    # bridges
+    bridge: dict[str, Any] | None = None
+    bridge_mode: Literal['insert', 'flf2va', 'edit'] | None = None
+    bridge_frames: StrictInt | None = None
+    left_frames: StrictInt | None = None
+    right_frames: StrictInt | None = None
+    bridge_prompt: str | None = None
+    bridge_camera: dict[str, Any] | None = None
+    seam_mode: Literal['auto', 'motion_blur', 'rack_focus', 'foreground_pass'] | None = None
+    bridge_audio_mode: Literal['keep_original', 'regenerate'] | None = None
+    bypass: bool | None = None
+    # structured prompt_spec
+    prompt_spec: dict[str, Any] | None = None
+    prompt_spec_patch: dict[str, Any] | None = None
+    carry_ms: StrictInt | None = None
 
 
 _AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
 _WIRED_AUDIO_SLOTS = frozenset({'audio1', 'audio2', 'audio3'})
 _ENTITY_ID_RE = re.compile(r'^e[1-9]\d*$')
 _PICTURE_SLOT_RE = re.compile(r'^image[1-9]\d*$')
+_SHOT_CLOCK_RE = re.compile(r'(?m)^([ \t]*\[Shot\s+(?:[2-9]|[1-9]\d+)\]\s+At\s+)(\d{2,}):(\d{2})\.(\d{3})(,)')
 _STORY_PATCH_STR_FIELDS = frozenset({
     'title',
     'premise',
@@ -129,6 +156,150 @@ _STORY_PATCH_FIELDS = _STORY_PATCH_STR_FIELDS | frozenset({
     'prompt_detail',
     'idea_images',
 })
+_BRIDGE_MODES = frozenset({'insert', 'flf2va', 'edit'})
+_INSERT_BRIDGE_FRAMES = frozenset({12, 29, 46})
+_BRIDGE_MIN_FRAMES = 10
+_BRIDGE_MAX_FRAMES = 120
+_BRIDGE_SEAM_MODES = frozenset({'auto', 'motion_blur', 'rack_focus', 'foreground_pass'})
+_BRIDGE_AUDIO_MODES = frozenset({'keep_original', 'regenerate'})
+_BRIDGE_FIELDS = frozenset({
+    'before', 'mode', 'frames', 'left', 'right', 'seed', 'prompt',
+    'camera', 'seam_mode', 'audio_mode', 'bypass',
+})
+_BRIDGE_CAMERA_FIELDS = frozenset({
+    'movement_id', 'variant_id', 'movement', 'direction', 'speed', 'amplitude',
+    'secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction',
+})
+_BRIDGE_CAMERA_SECONDARY_FIELDS = frozenset({
+    'secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction',
+})
+_BRIDGE_CAMERA_SPEEDS = frozenset({'', 'slow', 'normal', 'fast'})
+_BRIDGE_CAMERA_AMPLITUDES = frozenset({'', 'small', 'normal', 'large'})
+# Isolated 1-to-1 mirror of web/h3c_camera_catalog.mjs movements[].axes (zero h3_continuity imports).
+_MOVEMENT_AXES: dict[str, tuple[str, ...]] = {
+    'move-static': ('lock',),
+    'move-push-pull': ('z_depth',),
+    'move-backward-track': ('z_depth',),
+    'move-ground-skim': ('z_depth',),
+    'move-push-past': ('z_depth',),
+    'move-side-track': ('x_lateral',),
+    'move-lateral-reveal': ('x_lateral',),
+    'move-counter-motion': ('x_lateral', 'z_depth'),
+    'move-pedestal': ('y_vertical',),
+    'move-crane': ('y_vertical',),
+    'move-vertical-arc': ('y_vertical', 'pitch'),
+    'move-dive-swoop': ('y_vertical', 'z_depth'),
+    'move-drone': ('x_lateral', 'y_vertical', 'z_depth'),
+    'move-fpv': ('x_lateral', 'y_vertical', 'z_depth'),
+    'move-arc-180': ('x_lateral', 'yaw'),
+    'move-orbit-360': ('x_lateral', 'yaw'),
+    'move-bullet-time': ('x_lateral', 'yaw'),
+    'move-s-curve': ('x_lateral', 'z_depth'),
+    'move-pendulum': ('x_lateral', 'y_vertical'),
+    'move-low-chase': ('x_lateral', 'z_depth'),
+    'move-pan': ('yaw',),
+    'move-whip-pan': ('yaw',),
+    'move-tilt': ('pitch',),
+    'move-roll': ('roll',),
+    'move-zoom': ('zoom',),
+    'move-dolly-zoom': ('z_depth', 'zoom'),
+    'move-handheld': ('feel',),
+    'move-pov': ('rig_attached',),
+    'move-selfie': ('rig_attached', 'feel'),
+    'move-mount-rig': ('rig_attached',),
+}
+_MOVEMENT_NAME_TO_ID: dict[str, str] = {
+    'static': 'move-static',
+    'static shot': 'move-static',
+    'fixed': 'move-static',
+    'locked-off': 'move-static',
+    'locked off': 'move-static',
+    'push in': 'move-push-pull',
+    'pull out': 'move-push-pull',
+    'dolly in': 'move-push-pull',
+    'dolly out': 'move-push-pull',
+    'backward tracking': 'move-backward-track',
+    'follow tracking': 'move-backward-track',
+    'ground skim forward': 'move-ground-skim',
+    'ground skim backward': 'move-ground-skim',
+    'push past': 'move-push-past',
+    'push through': 'move-push-past',
+    'side tracking': 'move-side-track',
+    'truck left': 'move-side-track',
+    'truck right': 'move-side-track',
+    'tracking shot': 'move-side-track',
+    'lateral reveal left': 'move-lateral-reveal',
+    'lateral reveal right': 'move-lateral-reveal',
+    'counter-motion': 'move-counter-motion',
+    'pedestal up': 'move-pedestal',
+    'pedestal down': 'move-pedestal',
+    'crane down': 'move-crane',
+    'crane up': 'move-crane',
+    'vertical arc': 'move-vertical-arc',
+    'swoop': 'move-dive-swoop',
+    'dive': 'move-dive-swoop',
+    'drone aerial': 'move-drone',
+    'fpv flythrough': 'move-fpv',
+    '180° arc': 'move-arc-180',
+    'arc shot': 'move-arc-180',
+    'orbit': 'move-orbit-360',
+    'reverse orbit': 'move-orbit-360',
+    'bullet time': 'move-bullet-time',
+    's-curve glide': 'move-s-curve',
+    'pendulum swing': 'move-pendulum',
+    'low-angle chase': 'move-low-chase',
+    'pan left': 'move-pan',
+    'pan right': 'move-pan',
+    'whip-pan': 'move-whip-pan',
+    'tilt up': 'move-tilt',
+    'tilt down': 'move-tilt',
+    'roll clockwise': 'move-roll',
+    'roll counterclockwise': 'move-roll',
+    'barrel roll': 'move-roll',
+    'zoom in': 'move-zoom',
+    'zoom out': 'move-zoom',
+    'crash zoom': 'move-zoom',
+    'snap zoom': 'move-zoom',
+    'dolly zoom': 'move-dolly-zoom',
+    'handheld': 'move-handheld',
+    'shake slightly': 'move-handheld',
+    'shake strongly': 'move-handheld',
+    'pov': 'move-pov',
+    'selfie handheld': 'move-selfie',
+    'wide selfie handheld': 'move-selfie',
+    'mount rig': 'move-mount-rig',
+}
+_TRANSLATION_AXES = frozenset({'z_depth', 'x_lateral', 'y_vertical'})
+_AXIS_CLASH_REASONS = (
+    ('z_depth', 'Both moves travel forward/back'),
+    ('x_lateral', 'Both moves slide or orbit laterally'),
+    ('y_vertical', 'Both moves change camera height'),
+    ('yaw', 'Both moves rotate horizontally'),
+    ('pitch', 'Both moves tilt up/down'),
+    ('roll', 'Both moves roll the horizon'),
+    ('zoom', 'Both moves change optical zoom'),
+    ('feel', 'Already has handheld camera feel'),
+)
+_JOIN_BRIDGES_FEATURE = 'join-bridges-1'
+_STRUCTURED_PROMPTS_FEATURE = 'structured-prompts-1'
+_PROMPT_SPEC_TOP_PATCH_KEYS = frozenset({
+    'advanced', 'mode', 'task_types', 'subject_definitions', 'summary',
+    'retention_analysis', 'alignment', 'style', 'overall_soundscape', 'non_diegetic_music',
+})
+_PROMPT_SPEC_SHOT_SCALARS = frozenset({'start_ms', 'transition', 'style', 'scene_sound', 'dialogue'})
+_PROMPT_SPEC_SHOT_NESTED = frozenset({
+    'composition', 'subject_state', 'action_chain', 'camera_chain',
+    'environment_feedback', 'lighting', 'continuity',
+})
+_PROMPT_SPEC_SHOT_KEYS = frozenset({'number'}) | _PROMPT_SPEC_SHOT_SCALARS | _PROMPT_SPEC_SHOT_NESTED
+_CHAIN_SETTINGS_FIELDS = frozenset({
+    'context_noise',
+    'continuation_guide',
+    'audio_feather',
+    'audio_continuation',
+    'video_slices',
+})
+_VIDEO_SLOT_RE = re.compile(r'^video([1-9]\d*)$')
 
 
 def _free_audio_slot(tl: dict[str, Any]) -> str:
@@ -337,6 +508,278 @@ def _validate_story_patch(patch: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+def _resolve_movement_id(move: Any) -> str:
+    if isinstance(move, dict):
+        mid = str(move.get('id') or move.get('movement_id') or '').strip()
+        if mid:
+            return mid
+        move = move.get('movement') or ''
+    text = str(move or '').strip()
+    if not text:
+        return ''
+    if text in _MOVEMENT_AXES:
+        return text
+    return _MOVEMENT_NAME_TO_ID.get(text.lower(), '')
+
+
+def _can_combine_movements(move_a: Any, move_b: Any) -> tuple[bool, str]:
+    id_a = _resolve_movement_id(move_a)
+    id_b = _resolve_movement_id(move_b)
+    if id_a and id_b and id_a == id_b:
+        return False, 'Already selected as primary move'
+    axes_a = set(_MOVEMENT_AXES.get(id_a, ()))
+    axes_b = set(_MOVEMENT_AXES.get(id_b, ()))
+    if not axes_a or not axes_b:
+        return True, ''
+    if 'lock' in axes_a or 'lock' in axes_b:
+        return False, 'Static lock cannot combine with motion'
+    if 'rig_attached' in axes_a and 'rig_attached' in axes_b:
+        return False, 'Only one body-mounted rig allowed'
+    if ('rig_attached' in axes_a and (axes_b & _TRANSLATION_AXES)) or (
+        'rig_attached' in axes_b and (axes_a & _TRANSLATION_AXES)
+    ):
+        return False, 'Attached rig cannot fly independently'
+    shared = axes_a & axes_b
+    for axis, reason in _AXIS_CLASH_REASONS:
+        if axis in shared:
+            return False, reason
+    return True, ''
+
+
+def _validate_bridge_camera(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise StudioError('bridge_camera must be a JSON object.', code='invalid_arguments')
+    unknown = sorted(set(raw.keys()) - _BRIDGE_CAMERA_FIELDS)
+    if unknown:
+        raise StudioError(f"Unknown bridge camera field(s): {', '.join(unknown)}.", code='invalid_arguments')
+    cleaned: dict[str, str] = {}
+    for key, value in raw.items():
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise StudioError(f'bridge camera.{key} must be a string.', code='invalid_arguments')
+        trimmed = value.strip()
+        if key in _BRIDGE_CAMERA_SECONDARY_FIELDS and not trimmed:
+            continue
+        cleaned[key] = trimmed
+    speed = cleaned.get('speed', '')
+    if speed not in _BRIDGE_CAMERA_SPEEDS:
+        raise StudioError('bridge camera.speed must be "", "slow", "normal", or "fast".', code='invalid_arguments')
+    amplitude = cleaned.get('amplitude', '')
+    if amplitude not in _BRIDGE_CAMERA_AMPLITUDES:
+        raise StudioError('bridge camera.amplitude must be "", "small", "normal", or "large".', code='invalid_arguments')
+    if cleaned.get('variant_id') and not cleaned.get('movement_id'):
+        raise StudioError('bridge camera.variant_id requires camera.movement_id.', code='invalid_arguments')
+    if not cleaned.get('movement') and not cleaned.get('movement_id'):
+        raise StudioError('bridge_camera requires a non-empty movement or movement_id.', code='invalid_arguments')
+    if cleaned.get('secondary_variant_id') and not cleaned.get('secondary_movement_id'):
+        raise StudioError('bridge camera.secondary_variant_id requires camera.secondary_movement_id.', code='invalid_arguments')
+    if cleaned.get('secondary_direction') and not (cleaned.get('secondary_movement') or cleaned.get('secondary_movement_id')):
+        raise StudioError(
+            'bridge camera.secondary_direction requires camera.secondary_movement or camera.secondary_movement_id.',
+            code='invalid_arguments',
+        )
+    if cleaned.get('secondary_movement_id') or cleaned.get('secondary_movement'):
+        ok, reason = _can_combine_movements(
+            {'movement_id': cleaned.get('movement_id', ''), 'movement': cleaned.get('movement', '')},
+            {'movement_id': cleaned.get('secondary_movement_id', ''), 'movement': cleaned.get('secondary_movement', '')},
+        )
+        if not ok:
+            raise StudioError(
+                f'bridge camera secondary movement conflicts with primary: {reason}.',
+                code='invalid_arguments',
+            )
+    return cleaned
+
+
+def _bridge_needs_join_bridges_feature(bridge: dict[str, Any]) -> bool:
+    if not isinstance(bridge, dict):
+        return False
+    mode = bridge.get('mode', 'insert')
+    if mode in ('flf2va', 'edit'):
+        return True
+    return bool(
+        bridge.get('camera')
+        or bridge.get('bypass') is True
+        or 'seam_mode' in bridge
+        or 'audio_mode' in bridge
+    )
+
+
+def _sync_join_bridges_requires(tl: dict[str, Any]) -> None:
+    bridges = tl.get('bridges') or []
+    needed = any(_bridge_needs_join_bridges_feature(b) for b in bridges)
+    if needed:
+        _ensure_requires(tl, _JOIN_BRIDGES_FEATURE)
+    else:
+        reqs = tl.get('requires')
+        if isinstance(reqs, list) and _JOIN_BRIDGES_FEATURE in reqs:
+            reqs[:] = [r for r in reqs if r != _JOIN_BRIDGES_FEATURE]
+            if not reqs:
+                tl.pop('requires', None)
+
+
+def _resolve_bridge_target(tl: dict[str, Any], item: TimelineOperation, payload_before: Any = None) -> tuple[int, dict[str, Any]]:
+    boxes = tl.get('boxes') or []
+    if payload_before is not None and (not isinstance(payload_before, str) or not payload_before.strip()):
+        raise StudioError('bridge.before must be a non-empty box id string.', code='invalid_arguments')
+    if item.box_id is not None:
+        if not isinstance(item.box_id, str) or not item.box_id.strip():
+            raise StudioError('box_id must be a non-empty string.', code='invalid_arguments')
+        if payload_before is not None and payload_before != item.box_id:
+            raise StudioError('box_id and bridge.before must match when both are provided.', code='invalid_arguments')
+        return _find_box(tl, item.box_id)
+    if payload_before is not None:
+        return _find_box(tl, payload_before)
+    explicit_idx = item.box_index if item.box_index is not None else item.index
+    if explicit_idx is not None:
+        if type(explicit_idx) is not int or not 0 <= explicit_idx < len(boxes):
+            raise StudioError(f'Timeline box index {explicit_idx!r} out of range.', code='invalid_arguments')
+        box = boxes[explicit_idx]
+        if not isinstance(box, dict) or not isinstance(box.get('id'), str) or not box['id']:
+            raise StudioError(f'Timeline box at index {explicit_idx} has no valid id.', code='invalid_arguments')
+        return explicit_idx, box
+    raise StudioError('upsert_bridge requires box_id, box_index, or bridge.before.', code='invalid_arguments')
+
+
+def _sync_structured_prompts_requires(tl: dict[str, Any]) -> None:
+    any_structured = False
+    for box in tl.get('boxes') or ():
+        if not isinstance(box, dict):
+            continue
+        if box.get('prompt_spec') is not None:
+            any_structured = True
+            break
+        for layer in box.get('layers') or ():
+            if isinstance(layer, dict) and layer.get('prompt_spec') is not None:
+                any_structured = True
+                break
+        if any_structured:
+            break
+    if any_structured:
+        _ensure_requires(tl, _STRUCTURED_PROMPTS_FEATURE)
+    else:
+        reqs = tl.get('requires')
+        if isinstance(reqs, list) and _STRUCTURED_PROMPTS_FEATURE in reqs:
+            reqs[:] = [r for r in reqs if r != _STRUCTURED_PROMPTS_FEATURE]
+            if not reqs:
+                tl.pop('requires', None)
+
+
+def _shift_shot_clocks_ms(prompt: str, carry_ms: int) -> str:
+    if not prompt or carry_ms <= 0:
+        return prompt
+
+    def _replace(match: re.Match[str]) -> str:
+        prefix, minutes, seconds, millis, comma = match.groups()
+        total_ms = int(minutes) * 60000 + int(seconds) * 1000 + int(millis) + carry_ms
+        return f'{prefix}{total_ms // 60000:02d}:{(total_ms // 1000) % 60:02d}.{total_ms % 1000:03d}{comma}'
+
+    return _SHOT_CLOCK_RE.sub(_replace, prompt)
+
+
+def _resolve_prompt_spec_target(
+    tl: dict[str, Any],
+    box_id: str | None,
+    layer_id: str | None,
+    op_name: str,
+) -> tuple[dict[str, Any], str]:
+    if not isinstance(box_id, str) or not box_id.strip():
+        raise StudioError(f'{op_name} requires box_id.', code='invalid_arguments', status=400)
+    _, box = _find_box(tl, box_id)
+    if layer_id is None:
+        return box, box_id
+    if not isinstance(layer_id, str) or not layer_id.strip():
+        raise StudioError(f'{op_name} layer_id must be a non-empty string when provided.', code='invalid_arguments', status=400)
+    layers = box.get('layers') or []
+    layer = next((l for l in layers if isinstance(l, dict) and l.get('id') == layer_id), None)
+    if layer is None:
+        raise StudioError(f'Layer {layer_id!r} not found on box {box_id!r}.', code='invalid_arguments', status=400)
+    return layer, f'{box_id}/{layer_id}'
+
+
+def _validate_basic_prompt_spec(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise StudioError('prompt_spec must be a JSON object.', code='invalid_arguments', status=400)
+    version = raw.get('version')
+    if type(version) is not int or version != 1:
+        raise StudioError('prompt_spec.version must be integer 1.', code='invalid_arguments', status=400)
+    shots = raw.get('shots')
+    if not isinstance(shots, list) or not shots:
+        raise StudioError('prompt_spec.shots must be a non-empty list.', code='invalid_arguments', status=400)
+    return copy.deepcopy(raw)
+
+
+def _merge_prompt_spec_patch(existing: dict[str, Any], patch: Any) -> dict[str, Any]:
+    if not isinstance(patch, dict) or not patch:
+        raise StudioError('patch_prompt_spec requires a non-empty prompt_spec_patch object.', code='invalid_arguments', status=400)
+    unknown_top = sorted(set(patch.keys()) - (_PROMPT_SPEC_TOP_PATCH_KEYS | {'shots'}))
+    if unknown_top:
+        raise StudioError(f"Unknown prompt_spec_patch field(s): {', '.join(unknown_top)}.", code='invalid_arguments', status=400)
+    working = copy.deepcopy(existing)
+    for key in _PROMPT_SPEC_TOP_PATCH_KEYS:
+        if key in patch:
+            working[key] = copy.deepcopy(patch[key])
+    if 'shots' in patch:
+        raw_shots = patch['shots']
+        if not isinstance(raw_shots, list):
+            raise StudioError('prompt_spec_patch.shots must be a list.', code='invalid_arguments', status=400)
+        shots = working.get('shots')
+        if not isinstance(shots, list):
+            shots = []
+            working['shots'] = shots
+        by_num = {s['number']: s for s in shots if isinstance(s, dict) and type(s.get('number')) is int}
+        for sp in raw_shots:
+            if not isinstance(sp, dict):
+                raise StudioError('Each shot patch must be a JSON object.', code='invalid_arguments', status=400)
+            unknown_shot = sorted(set(sp.keys()) - _PROMPT_SPEC_SHOT_KEYS)
+            if unknown_shot:
+                raise StudioError(f"Unknown shot patch field(s): {', '.join(unknown_shot)}.", code='invalid_arguments', status=400)
+            num = sp.get('number')
+            if type(num) is not int or num < 1:
+                raise StudioError("Each shot patch requires a positive integer 'number'.", code='invalid_arguments', status=400)
+            target = by_num.get(num)
+            if target is None:
+                target = {'number': num}
+                shots.append(target)
+                by_num[num] = target
+            for scalar in _PROMPT_SPEC_SHOT_SCALARS:
+                if scalar in sp:
+                    target[scalar] = copy.deepcopy(sp[scalar])
+            for nested in _PROMPT_SPEC_SHOT_NESTED:
+                if nested in sp:
+                    if not isinstance(sp[nested], dict):
+                        raise StudioError(f'Shot {num} {nested} patch must be a JSON object.', code='invalid_arguments', status=400)
+                    sub = target.get(nested)
+                    if not isinstance(sub, dict):
+                        sub = {}
+                        target[nested] = sub
+                    for sub_k, sub_v in sp[nested].items():
+                        sub[sub_k] = copy.deepcopy(sub_v)
+        shots.sort(key=lambda s: s.get('number', 0) if isinstance(s, dict) else 0)
+    return _validate_basic_prompt_spec(working)
+
+
+def _check_prompt_spec_write_conflict(existing: dict[str, Any], payload: dict[str, Any], target_label: str) -> None:
+    """Reject raw `prompt` overwrite on a `prompt_spec`-governed box/layer unless `prompt_spec` changes or detaches."""
+    existing_spec = existing.get('prompt_spec')
+    if existing_spec is None:
+        return
+    if 'prompt_spec' in payload:
+        incoming_spec = payload['prompt_spec']
+        if incoming_spec is None:
+            return
+        if incoming_spec != existing_spec:
+            return
+    if 'prompt' in payload and isinstance(payload['prompt'], str) and payload['prompt'] != existing.get('prompt'):
+        raise StudioError(
+            f'Target {target_label!r} is governed by prompt_spec; refusing raw prompt overwrite. '
+            'Use set_prompt_spec, patch_prompt_spec, or detach_prompt_spec instead.',
+            code='invalid_arguments',
+            status=400,
+        )
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -358,6 +801,51 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 document['settings'] = doc_settings
             doc_settings.update(item.settings)
             applied.append('set_settings')
+
+        elif op == 'set_chain_settings':
+            if not isinstance(item.chain_settings, dict) or not item.chain_settings:
+                raise StudioError('set_chain_settings requires a non-empty chain_settings object.', code='invalid_arguments')
+            unknown = sorted(set(item.chain_settings.keys()) - _CHAIN_SETTINGS_FIELDS)
+            if unknown:
+                raise StudioError(f"Unknown chain_settings field(s): {', '.join(unknown)}.", code='invalid_arguments')
+            for key, value in item.chain_settings.items():
+                if key == 'context_noise':
+                    if value is None or value is False:
+                        tl.pop('context_noise', None)
+                    elif value is True:
+                        tl['context_noise'] = True
+                    else:
+                        raise StudioError('chain_settings.context_noise must be a boolean.', code='invalid_arguments')
+                elif key == 'continuation_guide':
+                    if value is None or value is True:
+                        tl.pop('continuation_guide', None)
+                    elif value is False or value == 'auto':
+                        tl['continuation_guide'] = value
+                    else:
+                        raise StudioError("chain_settings.continuation_guide must be true, false, or 'auto'.", code='invalid_arguments')
+                elif key == 'audio_feather':
+                    if value is None or (type(value) is int and value == 0):
+                        tl.pop('audio_feather', None)
+                    elif type(value) is int and 0 < value <= 16:
+                        tl['audio_feather'] = value
+                    else:
+                        raise StudioError('chain_settings.audio_feather must be an integer from 0 to 16.', code='invalid_arguments')
+                elif key == 'audio_continuation':
+                    if value is None or value == 'freeze':
+                        tl.pop('audio_continuation', None)
+                    elif value == 'guide':
+                        tl['audio_continuation'] = 'guide'
+                    else:
+                        raise StudioError("chain_settings.audio_continuation must be 'freeze' or 'guide'.", code='invalid_arguments')
+                elif key == 'video_slices':
+                    if value is None or value == []:
+                        tl.pop('video_slices', None)
+                    elif isinstance(value, list) and all(isinstance(s, str) and _VIDEO_SLOT_RE.fullmatch(s) for s in value):
+                        deduped = sorted(set(value), key=lambda s: int(s[len('video'):]))
+                        tl['video_slices'] = deduped
+                    else:
+                        raise StudioError('chain_settings.video_slices must be a list of video slots like video1.', code='invalid_arguments')
+            applied.append('set_chain_settings')
 
         elif op == 'set_loop':
             if not isinstance(item.loop, bool):
@@ -411,13 +899,26 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             existing_idx = next((i for i, b in enumerate(boxes) if isinstance(b, dict) and b.get('id') == box_id), None)
             if existing_idx is not None:
                 existing = boxes[existing_idx]
+                _check_prompt_spec_write_conflict(existing, payload, f'box:{box_id}')
+                detaching_spec = 'prompt_spec' in payload and payload['prompt_spec'] is None
+                if detaching_spec:
+                    payload.pop('prompt_spec', None)
+                elif 'prompt_spec' in payload:
+                    payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
                 existing.update(payload)
+                if detaching_spec:
+                    existing.pop('prompt_spec', None)
                 if requested_loop is False:
                     existing.pop('loop_to_start', None)
                 elif requested_loop is True:
                     existing['loop_to_start'] = True
                 target_idx = existing_idx
             else:
+                if 'prompt_spec' in payload:
+                    if payload['prompt_spec'] is None:
+                        payload.pop('prompt_spec', None)
+                    else:
+                        payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
                 if requested_loop is True:
                     payload['loop_to_start'] = True
                 insert_idx = item.index if item.index is not None else item.box_index
@@ -430,6 +931,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if requested_loop is True:
                 _validate_loop_target(tl, target_idx)
             _cleanup_loop_flags(tl)
+            _sync_structured_prompts_requires(tl)
             applied.append(f'upsert_box:{box_id}')
 
         elif op == 'delete_box':
@@ -440,6 +942,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if isinstance(tl.get('bridges'), list):
                 tl['bridges'] = [b for b in tl['bridges'] if not (isinstance(b, dict) and b.get('before') == item.box_id)]
             _cleanup_loop_flags(tl)
+            _sync_structured_prompts_requires(tl)
             applied.append(f'delete_box:{item.box_id}')
 
         elif op == 'trim_box':
@@ -592,13 +1095,27 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             layers = box.setdefault('layers', [])
             existing = next((l for l in layers if isinstance(l, dict) and l.get('id') == lid), None)
             if existing is not None:
+                _check_prompt_spec_write_conflict(existing, layer, f'layer:{item.box_id}/{lid}')
+                detaching_spec = 'prompt_spec' in layer and layer['prompt_spec'] is None
+                if detaching_spec:
+                    layer.pop('prompt_spec', None)
+                elif 'prompt_spec' in layer:
+                    layer['prompt_spec'] = _validate_basic_prompt_spec(layer['prompt_spec'])
                 existing.update(layer)
+                if detaching_spec:
+                    existing.pop('prompt_spec', None)
             else:
+                if 'prompt_spec' in layer:
+                    if layer['prompt_spec'] is None:
+                        layer.pop('prompt_spec', None)
+                    else:
+                        layer['prompt_spec'] = _validate_basic_prompt_spec(layer['prompt_spec'])
                 layers.append(layer)
             if item.switch is not None:
                 box['switch'] = copy.deepcopy(item.switch)
             box.pop('loop_to_start', None)
             _ensure_requires(tl, 'video-layers-1')
+            _sync_structured_prompts_requires(tl)
             applied.append(f'upsert_layer:{item.box_id}/{lid}')
 
         elif op == 'remove_layer':
@@ -614,6 +1131,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             else:
                 box.pop('layers', None)
                 box.pop('switch', None)
+            _sync_structured_prompts_requires(tl)
             applied.append(f'remove_layer:{item.box_id}/{item.layer_id}')
 
         elif op == 'upsert_audio_clip':
@@ -855,6 +1373,245 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             story.update(validated_story)
             applied.append('set_story')
 
+        elif op == 'upsert_bridge':
+            raw_bridge: dict[str, Any] = {}
+            if item.bridge is not None:
+                if not isinstance(item.bridge, dict):
+                    raise StudioError('bridge must be a JSON object.', code='invalid_arguments')
+                unknown = sorted(set(item.bridge.keys()) - _BRIDGE_FIELDS)
+                if unknown:
+                    raise StudioError(f"Unknown bridge field(s): {', '.join(unknown)}.", code='invalid_arguments')
+                raw_bridge = copy.deepcopy(item.bridge)
+            idx, box = _resolve_bridge_target(tl, item, raw_bridge.get('before'))
+            box_id = box['id']
+            prev_idx = _previous_index(tl, idx, adjacent=True)
+            if prev_idx is None:
+                raise StudioError(
+                    f'Bridge before box {box_id!r} requires an immediately preceding clip on the same track.',
+                    code='invalid_arguments',
+                )
+            if not _is_fresh(tl, idx):
+                raise StudioError(
+                    f'Bridge before box {box_id!r} requires a clip starting with cut=True (not continuing the previous clip).',
+                    code='invalid_arguments',
+                )
+            bridges = tl.get('bridges')
+            if not isinstance(bridges, list):
+                bridges = []
+                tl['bridges'] = bridges
+            existing_idx = next((i for i, b in enumerate(bridges) if isinstance(b, dict) and b.get('before') == box_id), None)
+            existing = bridges[existing_idx] if existing_idx is not None else None
+            existing_mode = existing.get('mode', 'insert') if existing is not None else None
+            if item.bridge_mode is not None:
+                mode = item.bridge_mode
+            elif 'mode' in raw_bridge and raw_bridge['mode'] is not None:
+                mode = raw_bridge['mode']
+            elif existing_mode in _BRIDGE_MODES:
+                mode = existing_mode
+            else:
+                mode = 'insert'
+            if not isinstance(mode, str) or mode not in _BRIDGE_MODES:
+                raise StudioError('bridge_mode must be insert, flf2va, or edit.', code='invalid_arguments')
+            same_mode = existing is not None and existing_mode == mode
+
+            entry: dict[str, Any] = {'before': box_id, 'mode': mode}
+            if mode == 'edit':
+                if item.bridge_frames is not None or 'frames' in raw_bridge:
+                    raise StudioError(
+                        'edit bridge uses left_frames/right_frames (left/right), not bridge_frames (frames).',
+                        code='invalid_arguments',
+                    )
+                left = (
+                    item.left_frames if item.left_frames is not None
+                    else raw_bridge.get('left', existing.get('left') if same_mode else None)
+                )
+                right = (
+                    item.right_frames if item.right_frames is not None
+                    else raw_bridge.get('right', existing.get('right') if same_mode else None)
+                )
+                if left is None and right is None:
+                    left, right = 18, 19
+                elif left is None or right is None:
+                    raise StudioError(
+                        'edit bridge requires both left_frames and right_frames (or omit both to default to 18 and 19).',
+                        code='invalid_arguments',
+                    )
+                if type(left) is not int or type(right) is not int:
+                    raise StudioError('edit bridge left_frames and right_frames must be integers.', code='invalid_arguments')
+                if left < 1 or right < 1:
+                    raise StudioError('edit bridge left_frames and right_frames must each be >= 1.', code='invalid_arguments')
+                total_edit = left + right
+                if not _BRIDGE_MIN_FRAMES <= total_edit <= _BRIDGE_MAX_FRAMES:
+                    raise StudioError(
+                        f'edit bridge left_frames + right_frames must be between {_BRIDGE_MIN_FRAMES} and {_BRIDGE_MAX_FRAMES}.',
+                        code='invalid_arguments',
+                    )
+                before_vis = _box_visible_frames(tl['boxes'][prev_idx])
+                after_vis = _box_visible_frames(box)
+                if before_vis > 0 and before_vis - left < 1:
+                    raise StudioError(
+                        f'edit bridge left_frames ({left}) must leave at least 1 surviving frame in preceding box ({before_vis} visible).',
+                        code='invalid_arguments',
+                    )
+                min_after = 2 if _is_loop_closing(tl, idx) else 1
+                if after_vis > 0 and after_vis - right < min_after:
+                    raise StudioError(
+                        f'edit bridge right_frames ({right}) must leave at least {min_after} surviving frame(s) in box {box_id!r} ({after_vis} visible).',
+                        code='invalid_arguments',
+                    )
+                entry['left'] = left
+                entry['right'] = right
+            else:
+                if item.left_frames is not None or item.right_frames is not None or 'left' in raw_bridge or 'right' in raw_bridge:
+                    raise StudioError(
+                        f'{mode} bridge uses bridge_frames (frames), not left_frames/right_frames.',
+                        code='invalid_arguments',
+                    )
+                frames = (
+                    item.bridge_frames if item.bridge_frames is not None
+                    else raw_bridge.get('frames', existing.get('frames') if same_mode else (29 if mode == 'insert' else 37))
+                )
+                if type(frames) is not int:
+                    raise StudioError(f'{mode} bridge_frames must be an integer.', code='invalid_arguments')
+                if mode == 'insert' and frames not in _INSERT_BRIDGE_FRAMES:
+                    raise StudioError('insert bridge_frames must be 12, 29, or 46.', code='invalid_arguments')
+                if mode == 'flf2va' and not _BRIDGE_MIN_FRAMES <= frames <= _BRIDGE_MAX_FRAMES:
+                    raise StudioError(
+                        f'flf2va bridge_frames must be between {_BRIDGE_MIN_FRAMES} and {_BRIDGE_MAX_FRAMES}.',
+                        code='invalid_arguments',
+                    )
+                entry['frames'] = frames
+
+            raw_seam = item.seam_mode if item.seam_mode is not None else raw_bridge.get('seam_mode')
+            if mode == 'insert':
+                if raw_seam is not None:
+                    raise StudioError('seam_mode is only supported on flf2va and edit bridges, not insert.', code='invalid_arguments')
+            else:
+                seam = (
+                    raw_seam if raw_seam is not None
+                    else (existing.get('seam_mode') if existing and existing_mode in ('flf2va', 'edit') and existing.get('seam_mode') is not None else 'auto')
+                )
+                if not isinstance(seam, str) or seam not in _BRIDGE_SEAM_MODES:
+                    raise StudioError('seam_mode must be auto, motion_blur, rack_focus, or foreground_pass.', code='invalid_arguments')
+                entry['seam_mode'] = seam
+
+            raw_audio = item.bridge_audio_mode if item.bridge_audio_mode is not None else raw_bridge.get('audio_mode')
+            if mode == 'edit':
+                audio_mode = (
+                    raw_audio if raw_audio is not None
+                    else (existing.get('audio_mode') if existing and existing_mode == 'edit' and existing.get('audio_mode') is not None else 'keep_original')
+                )
+                if not isinstance(audio_mode, str) or audio_mode not in _BRIDGE_AUDIO_MODES:
+                    raise StudioError('bridge_audio_mode must be keep_original or regenerate.', code='invalid_arguments')
+                entry['audio_mode'] = audio_mode
+            else:
+                if raw_audio is not None and raw_audio != 'regenerate':
+                    raise StudioError(
+                        f'bridge_audio_mode={raw_audio!r} is only supported on edit bridges; {mode} bridges always regenerate audio.',
+                        code='invalid_arguments',
+                    )
+
+            raw_seed = (
+                item.seed if item.seed is not None
+                else (raw_bridge['seed'] if 'seed' in raw_bridge else (existing.get('seed') if existing else None))
+            )
+            if raw_seed is not None:
+                entry['seed'] = parse_uint64_seed(raw_seed)
+
+            raw_prompt = (
+                item.bridge_prompt if item.bridge_prompt is not None
+                else (raw_bridge['prompt'] if 'prompt' in raw_bridge else (existing.get('prompt', '') if existing else ''))
+            )
+            if raw_prompt is None:
+                raw_prompt = ''
+            if not isinstance(raw_prompt, str):
+                raise StudioError('bridge_prompt must be a string.', code='invalid_arguments')
+            entry['prompt'] = raw_prompt
+
+            if item.bridge_camera is not None:
+                entry['camera'] = _validate_bridge_camera(item.bridge_camera)
+            elif 'camera' in raw_bridge:
+                if raw_bridge['camera'] is not None:
+                    entry['camera'] = _validate_bridge_camera(raw_bridge['camera'])
+            elif existing and existing.get('camera') is not None:
+                entry['camera'] = copy.deepcopy(existing['camera'])
+
+            if item.bypass is not None:
+                raw_bypass = item.bypass
+            elif 'bypass' in raw_bridge:
+                raw_bypass = raw_bridge['bypass']
+            elif existing and 'bypass' in existing:
+                raw_bypass = existing['bypass']
+            else:
+                raw_bypass = None
+            if raw_bypass is not None:
+                if not isinstance(raw_bypass, bool):
+                    raise StudioError('bypass must be a boolean.', code='invalid_arguments')
+                if raw_bypass is True:
+                    entry['bypass'] = True
+                elif mode in ('flf2va', 'edit'):
+                    entry['bypass'] = False
+
+            if existing_idx is not None:
+                bridges[existing_idx] = entry
+            else:
+                bridges.append(entry)
+            _sync_join_bridges_requires(tl)
+            applied.append(f'upsert_bridge:{box_id}')
+
+        elif op == 'remove_bridge':
+            if item.box_id is not None:
+                if not isinstance(item.box_id, str) or not item.box_id.strip():
+                    raise StudioError('remove_bridge requires a non-empty box_id or box_index.', code='invalid_arguments')
+                target_before = item.box_id
+            else:
+                explicit_idx = item.box_index if item.box_index is not None else item.index
+                if explicit_idx is None:
+                    raise StudioError('remove_bridge requires box_id or box_index.', code='invalid_arguments')
+                boxes = tl.get('boxes') or []
+                if type(explicit_idx) is not int or not 0 <= explicit_idx < len(boxes):
+                    raise StudioError(f'Timeline box index {explicit_idx!r} out of range.', code='invalid_arguments')
+                box_obj = boxes[explicit_idx]
+                if not isinstance(box_obj, dict) or not isinstance(box_obj.get('id'), str) or not box_obj['id']:
+                    raise StudioError(f'Timeline box at index {explicit_idx} has no valid id.', code='invalid_arguments')
+                target_before = box_obj['id']
+            bridges = tl.get('bridges') or []
+            remaining = [b for b in bridges if not (isinstance(b, dict) and b.get('before') == target_before)]
+            if len(remaining) == len(bridges):
+                raise StudioError(f'Bridge before box {target_before!r} not found.', code='invalid_arguments')
+            tl['bridges'] = remaining
+            _sync_join_bridges_requires(tl)
+            applied.append(f'remove_bridge:{target_before}')
+
+        elif op == 'set_prompt_spec':
+            target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'set_prompt_spec')
+            target_video['prompt_spec'] = _validate_basic_prompt_spec(item.prompt_spec)
+            _sync_structured_prompts_requires(tl)
+            applied.append(f'set_prompt_spec:{label}')
+
+        elif op == 'patch_prompt_spec':
+            target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'patch_prompt_spec')
+            existing_spec = target_video.get('prompt_spec')
+            if existing_spec is None:
+                raise StudioError(
+                    f'Target {label!r} is raw-only (no prompt_spec); convert with h3_prompt_convert and save via set_prompt_spec first.',
+                    code='invalid_arguments',
+                    status=400,
+                )
+            target_video['prompt_spec'] = _merge_prompt_spec_patch(existing_spec, item.prompt_spec_patch)
+            _sync_structured_prompts_requires(tl)
+            applied.append(f'patch_prompt_spec:{label}')
+
+        elif op == 'detach_prompt_spec':
+            if item.carry_ms is not None and item.carry_ms < 0:
+                raise StudioError('detach_prompt_spec carry_ms must be >= 0.', code='invalid_arguments', status=400)
+            target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'detach_prompt_spec')
+            had_spec = target_video.pop('prompt_spec', None) is not None
+            if had_spec and item.carry_ms and isinstance(target_video.get('prompt'), str):
+                target_video['prompt'] = _shift_shot_clocks_ms(target_video['prompt'], int(item.carry_ms))
+            _sync_structured_prompts_requires(tl)
+            applied.append(f'detach_prompt_spec:{label}')
+
     return applied
 
 
@@ -929,7 +1686,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Cast/Bible & Story editor: boxes, seamless loop, trims, splits, freezes, patches, markers, layers, audio, scene maps, Cast entities/style/links/schedules, and timeline.story."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)
@@ -965,17 +1722,28 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/api/v1/projects/{project_id}/plan', 'POST /h3c/timeline/prepare', 'POST /h3c/timeline/regeneration'),
+        routes=(
+            'POST /h3c/api/v1/projects/{project_id}/plan',
+            'POST /h3c/timeline/prepare',
+            'POST /h3c/timeline/regeneration',
+            'POST /h3c/timeline/batch-plan',
+        ),
     )
     def h3_plan_video(
         self,
         target: Target,
         expected_revision: dict[str, StrictInt],
         selection: VideoSelection = Field(default_factory=VideoSelection),
+        server_batch: bool = False,
     ) -> dict[str, Any]:
-        """Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten."""
+        """Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten, include_outdated (native kind="all"), unfreeze_ending (native kind="boxes"), and server_batch (native kind="all" via /h3c/timeline/batch-plan)."""
+        if server_batch and (target.kind != 'native' or selection.kind != 'all'):
+            raise StudioError(
+                'server_batch=True requires target.kind="native" and selection.kind="all".',
+                code='unsupported_target_operation',
+            )
         if target.kind == 'native':
-            return self.native_jobs.prepare(target, expected_revision, selection.wire_native())
+            return self.native_jobs.prepare(target, expected_revision, selection.wire_native(), server_batch=server_batch)
         if selection.kind in ('layers', 'patches', 'flatten'):
             raise StudioError(f'Managed projects do not support {selection.kind} selection; fork to native first.',
                               code='unsupported_target_operation')
@@ -991,7 +1759,13 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/api/v1/projects/{project_id}/jobs', 'POST /prompt'),
+        routes=(
+            'POST /h3c/api/v1/projects/{project_id}/jobs',
+            'GET /h3c/projects/{id}',
+            'GET /h3c/timeline/batches',
+            'POST /h3c/timeline/batches',
+            'POST /prompt',
+        ),
     )
     def h3_render_video(
         self,
@@ -1001,11 +1775,18 @@ class TimelineTools(ToolGroup):
         plan_sha256: str,
         selection: VideoSelection = Field(default_factory=VideoSelection),
         takes_count: int = Field(1, ge=1, le=10),
+        server_batch: bool = False,
     ) -> dict[str, Any]:
-        """Submit approved video render work under a permanent request_key. Supports layers, patches, flatten, rebuild_continuity, defer_full_video, and takes_count."""
+        """Submit approved video render work under a permanent request_key. Supports layers, patches, flatten, rebuild_continuity, defer_full_video, include_outdated (native kind="all"), unfreeze_ending (native kind="boxes"), takes_count, and server_batch (native kind="all", takes_count=1 via POST /h3c/timeline/batches returning JobHandle(kind='batch'))."""
+        if server_batch and (target.kind != 'native' or selection.kind != 'all' or takes_count != 1):
+            raise StudioError(
+                'server_batch=True requires target.kind="native", selection.kind="all", and takes_count=1.',
+                code='unsupported_target_operation',
+            )
         if target.kind == 'native':
             return self.native_jobs.submit_video(
-                target, expected_revision, selection.wire_native(), plan_sha256, request_key, takes_count=takes_count,
+                target, expected_revision, selection.wire_native(), plan_sha256, request_key,
+                takes_count=takes_count, server_batch=server_batch,
             )
         if takes_count != 1:
             raise StudioError('Managed renders accept takes_count=1 only.', code='unsupported_target_operation')

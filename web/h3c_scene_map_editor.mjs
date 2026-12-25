@@ -7,23 +7,31 @@ export const HEIGHT = 640;
 const MODES = [['move', 'Move', 'Drag markers, the camera arrow or its aim ring'], ['marker', 'Add marker', 'Click the map to add a marker'],
   ['camera', 'Place camera', 'Press where the camera stands and drag towards where it looks']];
 const STYLE = `
-.h3csm{box-sizing:border-box;display:flex;flex-direction:column;gap:6px;padding:4px;font:12px/1.3 system-ui,sans-serif;color:#ddd}
+.h3csm{box-sizing:border-box;display:flex;flex-direction:column;gap:6px;padding:4px;font:12px/1.3 system-ui,sans-serif;color:#dfe3ea}
 .h3csm *{box-sizing:border-box}
-.h3csm-row{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
-.h3csm button,.h3csm select,.h3csm input{font:inherit;color:#eee;background:#2a2b2f;border:1px solid #44464c;border-radius:4px;padding:2px 6px;min-height:24px}
-.h3csm button:hover{background:#34363b}
-.h3csm button.on{background:#3d5a80;border-color:#6d9bd1}
-.h3csm-icon{padding:1px!important;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center}
-.h3csm-swatch{width:22px;height:22px;padding:0!important;border-radius:50%!important}
+.h3csm-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.h3csm button,.h3csm select,.h3csm input{font:inherit;color:#dfe3ea;background:#252a33;border:1px solid #3a414d;border-radius:5px;padding:3px 8px;min-height:26px;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
+.h3csm select,.h3csm input{background:#14171d;border-color:#343a46}
+.h3csm button{cursor:pointer}
+.h3csm button:not(.on):hover:not(:disabled){background:#2e343f;border-color:#4b5363}
+.h3csm button:focus-visible,.h3csm select:focus-visible,.h3csm input:focus-visible{outline:2px solid #8fbcff;outline-offset:1px}
+.h3csm button.on{background:#2a3a55;border-color:#5b84c9;color:#e3edff}
+.h3csm-modes{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:#14171d;border:1px solid #2e3440}
+.h3csm .h3csm-modes button,.h3cx-studio .h3csm .h3csm-modes button{min-height:24px;padding:2px 9px;border:1px solid transparent;border-radius:5px;background:transparent;color:#aab1bd;font-size:12px;font-weight:500}
+.h3csm .h3csm-modes button:not(.on):not([aria-pressed="true"]):hover:not(:disabled),.h3cx-studio .h3csm .h3csm-modes button:not(.on):not([aria-pressed="true"]):hover:not(:disabled){color:#e8ecf2;background:#ffffff0d;border-color:transparent;filter:none}
+.h3csm .h3csm-modes button.on,.h3csm .h3csm-modes button[aria-pressed="true"],.h3cx-studio .h3csm .h3csm-modes button.on,.h3cx-studio .h3csm .h3csm-modes button[aria-pressed="true"]{background:#2a3a55;border-color:#5b84c9;color:#e3edff}
+.h3csm-icon{padding:1px!important;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;background:#1c2028;border-color:#2f3644}
+.h3csm-swatch{width:22px;height:22px;min-height:22px!important;padding:0!important;border-radius:50%!important}
 .h3csm-swatch.on{outline:2px solid #ffd23f;outline-offset:1px}
-.h3csm-stage{flex:1;min-height:200px;position:relative;background:#141416;border-radius:4px;overflow:hidden}
+.h3csm-stage{flex:1;min-height:200px;position:relative;background:#14161b;border:1px solid #2c313c;border-radius:6px;overflow:hidden}
 .h3csm-stage canvas{width:100%;height:100%;display:block;outline:none;touch-action:none}
-.h3csm-panel{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;min-height:30px}
-.h3csm-panel label{display:inline-flex;gap:4px;align-items:center}
-.h3csm-hint{color:#999;font-size:11px}
+.h3csm-panel{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;min-height:34px;padding:5px 8px;border-radius:6px;background:#181b22;border:1px solid #2c313c}
+.h3csm-panel label{display:inline-flex;gap:5px;align-items:center}
+.h3csm-hint{color:#9aa3b2;font-size:11px}
 .h3csm-notice{color:#e8c872;font-size:11px}
 .h3csm-notice:empty{display:none}
 .h3csm select.h3csm-image{max-width:260px}
+@media(pointer:coarse){.h3csm .h3csm-modes button,.h3cx-studio .h3csm .h3csm-modes button{min-height:36px}}
 `;
 
 export function el(tag, props = {}, ...children) {
@@ -77,26 +85,26 @@ export class SceneMapEditor {
     this.imageSelect.addEventListener('change', () => this.chooseImage(this.imageSelect.value));
     this.fileInput = el('input', {type: 'file', accept: 'image/*', hidden: true});
     this.fileInput.addEventListener('change', () => this.upload(this.fileInput.files?.[0]));
-    const upload = el('button', {textContent: 'Upload…', title: 'Upload a map picture to the input folder'});
+    const upload = el('button', {type: 'button', textContent: 'Upload…', title: 'Upload a map picture to the input folder'});
     upload.addEventListener('click', () => this.fileInput.click());
     this.sourceNote = el('span', {className: 'h3csm-hint'});
     const pictureRow = el('div', {className: 'h3csm-row'}, el('span', {textContent: 'Map'}), this.imageSelect, upload, this.fileInput, this.sourceNote);
 
     this.modeButtons = MODES.map(([mode, text, title]) => {
-      const button = el('button', {textContent: text, title});
+      const button = el('button', {type: 'button', className: 'h3csm-mode', textContent: text, title});
       button.addEventListener('click', () => { this.mode = mode; this.renderTools(); });
       return button;
     });
     this.iconButtons = iconNames().map(({key, name}) => {
       const canvas = el('canvas', {width: 48, height: 48});
       canvas.style.cssText = 'width:24px;height:24px';
-      const button = el('button', {className: 'h3csm-icon', title: name}, canvas);
+      const button = el('button', {type: 'button', className: 'h3csm-icon', title: name}, canvas);
       button.dataset.icon = key;
       button.addEventListener('click', () => this.chooseIcon(key));
       return button;
     });
     this.swatches = PALETTE.map(color => {
-      const button = el('button', {className: 'h3csm-swatch', title: color});
+      const button = el('button', {type: 'button', className: 'h3csm-swatch', title: color});
       button.style.background = color;
       button.dataset.color = color;
       button.addEventListener('click', () => this.chooseColor(color));
@@ -105,7 +113,10 @@ export class SceneMapEditor {
     this.colorInput = el('input', {type: 'color', title: 'Other color', value: this.color});
     this.colorInput.style.cssText = 'width:30px;padding:0';
     this.colorInput.addEventListener('input', () => this.chooseColor(this.colorInput.value));
-    const toolRow = el('div', {className: 'h3csm-row'}, ...this.modeButtons);
+    const modeTrack = el('div', {className: 'h3csm-modes'}, ...this.modeButtons);
+    modeTrack.setAttribute('role', 'group');
+    modeTrack.setAttribute('aria-label', 'Map edit mode');
+    const toolRow = el('div', {className: 'h3csm-row'}, modeTrack);
     const iconRow = el('div', {className: 'h3csm-row'}, ...this.iconButtons);
     const colorRow = el('div', {className: 'h3csm-row'}, ...this.swatches, this.colorInput);
 
@@ -332,7 +343,11 @@ export class SceneMapEditor {
   }
 
   renderTools() {
-    this.modeButtons.forEach((button, index) => button.classList.toggle('on', MODES[index][0] === this.mode));
+    this.modeButtons.forEach((button, index) => {
+      const active = MODES[index][0] === this.mode;
+      button.classList.toggle('on', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
     for (const button of this.iconButtons) {
       button.classList.toggle('on', button.dataset.icon === this.icon);
       const ctx = button.firstChild.getContext('2d');
@@ -354,7 +369,7 @@ export class SceneMapEditor {
 
   renderPanel() {
     const marker = this.selectedMarker(), camera = this.selected && this.selected.kind !== 'marker' ? this.layout.camera : null;
-    const remove = el('button', {textContent: 'Delete'});
+    const remove = el('button', {type: 'button', textContent: 'Delete'});
     remove.addEventListener('click', () => this.removeSelected());
     if (marker) {
       const label = el('input', {value: marker.label, placeholder: 'e.g. STRAY', maxLength: 60});

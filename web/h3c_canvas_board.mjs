@@ -1,8 +1,8 @@
 // What Canvas draws for a film: clip cards on a line, the joins between them, the cards plugged into them, the
 // wires, and the same film as rows for a phone. Nothing here touches the page, and nothing here is saved: a wire is
 // read from what the film already says.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
+import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 import { scheduleFor } from './h3c_cast_links.mjs?v=b16c22762122';
 
 // Canvas's words for the joins. The guide names Classic's words beside them.

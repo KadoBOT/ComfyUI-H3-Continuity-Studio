@@ -1,9 +1,9 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {
-  isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled, continuingFollower, isLastFrameDisabled,
+  FPS, isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled, continuingFollower, isLastFrameDisabled,
   firstClipIndex, lastClipIndex, isLastClip, isLoopClosing, isLoopTrimActive, loopDisallowedReason, playedFrames, renderedFrames,
-} from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
+} from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
 
 import {framePrompt} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparedStillPrompt} from './h3c_still_prompts.mjs?v=71bab8316757';
@@ -32,6 +32,16 @@ export function shotFrames(state, index, context, trackIndex = null) {
   const ti = trackIndex?.trackIndex ?? trackIndex;
   const carry = isFresh(state, index, ti) ? 0 : context;
   const last = box.frames - (carry ? 0 : 1);
+  if (box?.prompt_spec && typeof box.prompt_spec === 'object') {
+    const shots = Array.isArray(box.prompt_spec.shots) && box.prompt_spec.shots.length ? box.prompt_spec.shots : [{ number: 1, start_ms: 0 }];
+    const carryMs = carry ? Math.round(carry * 1000 / FPS) : 0;
+    return shots.map((s, i) => {
+      const number = Number.isInteger(s?.number) && s.number >= 1 ? s.number : (i + 1);
+      const generated = i === 0 ? null : Math.round(((s?.start_ms ?? 0) + carryMs) * FPS / 1000);
+      const frame = number === 1 ? 0 : generated != null ? Math.max(0, generated - (carry ? carry - 1 : 0)) : null;
+      return { shot: number, frame: frame != null && frame <= last ? frame : null };
+    });
+  }
   return promptShotTimes(box.prompt).map(({ number, generated }) => {
     const frame = number === 1 ? 0 : generated != null ? Math.max(0, generated - (carry ? carry - 1 : 0)) : null;
     return { shot: number, frame: frame != null && frame <= last ? frame : null };
@@ -361,7 +371,7 @@ function legacyStillPrompt(state, index, target, {instruction = '', extra = '', 
   visual = (target.kind === 'last' ? moments.at(-1) : moments[0])?.trim() ?? '';
   const shared = promptShots(state.prompt ?? '');
   visual = assemblePrompt({...state, prompt:visualText(shared.shots.length || shared.sections ? shared.style : state.prompt),
-    boxes:state.boxes.map((item, at) => at === index ? {...box,prompt:[visualText(style),visual].filter(Boolean).join('\n\n')} : item)},index);
+    boxes:state.boxes.map((item, at) => at === index ? {...box, prompt_spec: undefined, prompt:[visualText(style),visual].filter(Boolean).join('\n\n')} : item)},index);
   const definitions = sections?.find(s => s.key === 'subject_definitions')?.fields ?? [];
   const owned = definitions.filter(field => visual.includes(field.label));
   const slots = new Set([...`${visual}\n${owned.map(field => field.value).join('\n')}`.matchAll(/@image[1-9]\d*\b/g)].map(m => m[0].slice(1)));

@@ -1,5 +1,5 @@
-import * as tracks from './h3c_tracks.mjs?v=b9e1a5596ac8';
-import { isLoopTrimActive } from './h3c_timeline_model.mjs?v=c5490aeac5c2';
+import * as tracks from './h3c_tracks.mjs?v=f8967fe2e2fa';
+import { isLoopTrimActive } from './h3c_timeline_model.mjs?v=c76517d7dfc8';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
@@ -62,6 +62,22 @@ export function takeVideoSeconds(startFrame, visibleCount, trimIn, frame, { trim
 }
 
 export const draftBadge = () => 'Draft preview · seams not blended';
+
+export function instantPreviewBadge(playlist) {
+  if (!playlist || playlist.mode === 'none' || !(playlist.renderedBoxes > 0)) return '';
+  const notes = [];
+  if (playlist.hasOverlapApprox) notes.push('overlap cuts approximated');
+  if (playlist.hasPendingBridge) notes.push('bridge pending');
+  const tail = notes.length ? ` · ${notes.join(' · ')}` : '';
+  if (playlist.mode === 'full') {
+    const count = playlist.renderedBoxes || playlist.totalBoxes || 0;
+    return `Instant preview · ${count === 1 ? '1 clip' : `${count} clips`}${tail}`;
+  }
+  const rendered = playlist.renderedBoxes;
+  const total = playlist.totalBoxes || rendered;
+  const range = rendered === 1 ? 'clip 1' : `clips 1–${rendered}`;
+  return `Video so far · ${range} of ${total} · instant preview${tail}`;
+}
 
 export function videoExport(status) {
   if (!status) return null;

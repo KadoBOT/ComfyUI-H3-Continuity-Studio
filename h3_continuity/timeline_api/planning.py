@@ -12,19 +12,39 @@ STUDIO_ONLY = "Replacement regions are reviewed and selected in the Studio."
 
 
 def media_units(units):
-    """The units whose media the full video plays end to end; a replacement overlays them instead."""
-    return [unit for unit in units if unit["kind"] != "replacement"]
+    """The units whose media the full video verifies and snapshots; replacements and bypassed-action bridges stay out.
+
+    An explicitly selected bypassed bridge (`action != 'bypassed'`, e.g. `selection.kind == 'bridges'`) stays included
+    so `artifacts.finalize()` verifies and snapshots its rendered artifact while keeping `delta_frames == 0`.
+    """
+    return [
+        unit for unit in units
+        if unit["kind"] != "replacement"
+        and (unit["action"] != "bypassed" if "action" in unit else not unit.get("bypass"))
+    ]
 
 
 def splice_ranges(units):
-    """([{unit_id, range}], total frames) on the full-video clock. A replacement's range overlays the end of the box
-    before its join and the start of the box after it, so it adds no frames."""
+    """([{unit_id, range}], total frames) on the full-video clock. Zero-time `edit` bridges and legacy replacements
+    overlay the cut without adding frames; bypassed bridges are excluded."""
     by_id, ranges, offset = {unit["id"]: unit for unit in units}, [], 0
     for unit in [u for u in units if u["kind"] == "box"]:
         bridge = by_id.get("bridge:" + unit["box_id"])
-        if bridge is not None:
-            ranges.append({"unit_id": bridge["id"], "range": [offset, offset + bridge["frames"]]})
-            offset += bridge["frames"]
+        if bridge is not None and bridge.get("action") != "bypassed" and not bridge.get("bypass"):
+            if bridge.get("mode") == "edit":
+                ranges.append({
+                    "unit_id": bridge["id"],
+                    "range": [offset - bridge["left"], offset + bridge["right"]],
+                    "overlay": True,
+                    "delta_frames": 0,
+                })
+            else:
+                ranges.append({
+                    "unit_id": bridge["id"],
+                    "range": [offset, offset + bridge["frames"]],
+                    "delta_frames": bridge["frames"],
+                })
+                offset += bridge["frames"]
         swap = by_id.get("replacement:" + unit["box_id"])
         if swap is not None:
             ranges.append({"unit_id": swap["id"], "range": [offset - swap["left"], offset + swap["right"]],
@@ -184,16 +204,57 @@ class Planner:
             units.append(unit)
         for bridge in parsed.bridges:
             index = bridges.position(parsed, bridge)
-            before, after = parsed.boxes[rules.previous_index(parsed,index)].id, bridge["before"]
-            carried, frozen = bridges.ends(context, {"frames": by_box[before]["generated_frames"]},
-                                           {"frames": by_box[after]["generated_frames"]})
-            unit = {"id": "bridge:" + after, "kind": "bridge", "box_id": after,
-                    "dependencies": ["box:" + before, "box:" + after], "frames": bridge["frames"],
-                    "generated_frames": carried + bridge["frames"] + frozen, "carried_frames": carried,
-                    "frozen_frames": frozen, "input_sha256": digest({**identity, "layout": bridges.layout(parsed, bridge),
-                        "before": by_box[before]["input_sha256"], "after": by_box[after]["input_sha256"]})}
+            prev_idx = rules.previous_index(parsed, index)
+            before, after = parsed.boxes[prev_idx].id, bridge["before"]
+            mode = bridges.bridge_mode(bridge)
+            bypass = bool(bridge.get("bypass"))
+            br_frames = bridges.bridge_frames(bridge)
             conflict = bridges.problem(parsed, bridge)
-            if conflict: unit["blocked_reason"] = conflict
+            if mode in ("flf2va", "edit"):
+                carried, frozen = 0, 0
+                generated = bridges.flf2va_generated_frames(br_frames)
+            else:
+                left_taken_a, _ = bridges.adjacent_edit_margins(parsed, prev_idx, exclude_before=after)
+                _, right_taken_b = bridges.adjacent_edit_margins(parsed, index, exclude_before=after)
+                avail_a = max(0, by_box[before]["frames"] - left_taken_a)
+                avail_b = max(0, by_box[after]["frames"] - right_taken_b)
+                if avail_a >= 5 and avail_b >= 5:
+                    carried, frozen = bridges.ends(context, {"frames": avail_a}, {"frames": avail_b})
+                else:
+                    carried, frozen = 0, 0
+                generated = carried + br_frames + frozen
+            br_identity = {
+                **identity,
+                "layout": bridges.layout(parsed, bridge),
+                "before": by_box[before]["input_sha256"],
+                "after": by_box[after]["input_sha256"],
+            }
+            if mode == "edit":
+                pad = bridges.pinned_audio_digest(
+                    parsed, bridge, pin_target_audio=bool(prepared["settings"].get("pin_target_audio"))
+                )
+                if pad is not None:
+                    br_identity["pinned_audio_digest"] = pad
+            unit = {
+                "id": "bridge:" + after,
+                "kind": "bridge",
+                "box_id": after,
+                "mode": mode,
+                "bypass": bypass,
+                "dependencies": ["box:" + before, "box:" + after],
+                "frames": br_frames,
+                "delta_frames": 0 if (mode == "edit" or bypass) else br_frames,
+                "generated_frames": generated,
+                "carried_frames": carried,
+                "frozen_frames": frozen,
+                "input_sha256": digest(br_identity),
+            }
+            if mode == "edit":
+                unit["left"] = int(bridge["left"])
+                unit["right"] = int(bridge["right"])
+                unit["audio_mode"] = bridge.get("audio_mode", "keep_original")
+            if conflict:
+                unit["blocked_reason"] = conflict
             units.append(unit)
         for bridge in parsed.replacements:
             index = replacement.position(parsed, bridge)
@@ -239,14 +300,24 @@ class Planner:
             if not check.get("ok") or check.get("receipt") != receipt:
                 raise APIError("regeneration_changed", regeneration.CHANGED, status=409)
         known_boxes = {unit["box_id"] for unit in units if unit["kind"] == "box"}
-        if set(selected) - known_boxes:
+        known_bridges = {unit["box_id"] for unit in units if unit["kind"] == "bridge"}
+        sel_kind = selection.get("kind")
+        if sel_kind == "bridges":
+            if set(selected) - known_bridges:
+                raise APIError("invalid_selection", "Selection contains an unknown bridge.", path="/selection/ids")
+        elif set(selected) - known_boxes:
             raise APIError("invalid_selection", "Selection contains an unknown box.", path="/selection/ids")
         status = self.native_status({"name": project["sequence"], "timeline": canonical(prepared["timeline"]).decode("utf-8"),
                                      "settings": prepared["settings"]})
         native_states = {"box:" + item["id"]: item for item in status["boxes"]}
         native_states.update({("replacement:" if item.get("mode") == "replace" else "bridge:") + item["box"]: item
                               for item in status.get("bridges", [])})
-        forced = {"box:" + box_id for box_id in selected} if selection.get("rerender") else set()
+        if sel_kind == "bridges":
+            forced = {"bridge:" + box_id for box_id in selected} if selection.get("rerender") else set()
+            explicit_bridges = {"bridge:" + box_id for box_id in selected}
+        else:
+            forced = {"box:" + box_id for box_id in selected} if selection.get("rerender") else set()
+            explicit_bridges = set()
         by_id = {}
         for unit in units:
             native = native_states.get(unit["id"], {})
@@ -258,6 +329,14 @@ class Planner:
                                    "full video plays the original cut until a new candidate is selected in the Studio.")
                 unit.update(action="studio", reasons=reasons, plays=bool(native.get("plays")),
                             native_sha256=status.get("unit_evidence", {}).get(unit["id"]))
+                by_id[unit["id"]] = unit
+                continue
+            if unit["kind"] == "bridge" and unit.get("bypass") and unit["id"] not in explicit_bridges:
+                unit.update(
+                    action="bypassed",
+                    reasons=["Bridge is bypassed; original cut plays in full video."],
+                    native_sha256=status.get("unit_evidence", {}).get(unit["id"]),
+                )
                 by_id[unit["id"]] = unit
                 continue
             record = self._record(project, unit)
@@ -333,7 +412,7 @@ class Planner:
         target = project["prepared"]["workflow"]["timeline_node"]
         line = copy.deepcopy(project["prepared"]["timeline"])
         line.pop("render_box", None); line.pop("render_bridge", None)
-        line.pop("rebuild_continuity", None)
+        line.pop("rebuild_continuity", None); line.pop("unfreeze_ending", None)
         if unit.get("rebuild_continuity"):
             line["rebuild_continuity"] = copy.deepcopy(unit["rebuild_continuity"])
         if unit["kind"] == "box":

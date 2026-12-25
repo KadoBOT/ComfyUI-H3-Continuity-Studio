@@ -2,11 +2,11 @@
 // happens in it, how long it is, how it starts, what is plugged in, what it remembers. For a character, picture or
 // sound: its few fields and the clips it is plugged into. Every change goes through the film core, or through the
 // Cast functions Classic's Cast page calls.
-import * as model from './h3c_timeline_model.mjs?v=c5490aeac5c2';
-import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=8fd4a6ea0985';
+import * as model from './h3c_timeline_model.mjs?v=c76517d7dfc8';
+import { BOARD_JOINS, JOIN_HELP, JOIN_WORDS, takeFile } from './h3c_canvas_board.mjs?v=59397502c1e4';
 import { scheduleWithout } from './h3c_cast_links.mjs?v=b16c22762122';
-import { decorateIcon } from './h3c_icons.mjs?v=edbca2e6dbfe';
-import { button, el } from './h3c_canvas_view.mjs?v=18bdd0565c10';
+import { decorateIcon } from './h3c_icons.mjs?v=fcff206d77b5';
+import { button, el } from './h3c_canvas_view.mjs?v=f2c8df5c1f5d';
 
 const ROLE_WORDS = {picture: 'Reference', first: 'First frame', last: 'Last frame', character: 'In this clip', place: 'Where it happens',
   sound: 'Sound'};

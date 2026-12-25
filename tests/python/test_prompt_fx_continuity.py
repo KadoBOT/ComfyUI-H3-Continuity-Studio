@@ -253,6 +253,32 @@ class PromptCompilerAndLintTest(unittest.TestCase):
         self.assertIn("continuation_speed_flip", codes)
         self.assertIn("lighting_drift", codes)
 
+    def test_all_ten_canonical_shot_sizes_classify_in_framing_tiers(self):
+        expected = {
+            "Extreme wide shot": 0,
+            "Wide shot": 0,
+            "Wide environment plate": 0,
+            "Full shot": 1,
+            "Medium wide shot": 1,
+            "Medium shot": 1,
+            "Medium close-up": 1,
+            "Close-up": 2,
+            "Extreme close-up": 2,
+            "Macro shot (detail insert)": 2,
+        }
+        for label, tier in expected.items():
+            for first in (True, False):
+                got, _ = validate._framing_tier(f"[Shot 1]\nShot size: {label}", first=first)
+                self.assertEqual(
+                    got, tier, f"Expected tier {tier} for {label!r} (first={first}), got {got!r}"
+                )
+        mws_prev = "detailed_description:\n[Shot 1] Hallway.\nShot size: Medium wide shot"
+        cu_next = "detailed_description:\n[Shot 1] Hallway.\nShot size: Close-up"
+        self.assertEqual(
+            validate.lint_continuation_pair(mws_prev, cu_next, same_scene=True, continuous=True),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

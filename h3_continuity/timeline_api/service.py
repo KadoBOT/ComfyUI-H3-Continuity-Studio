@@ -10,7 +10,7 @@ import threading
 import uuid
 from collections import OrderedDict
 
-from .. import timing
+from .. import prompt_spec, timing
 from .contracts import APIError, digest, schemas, validate
 from .assets import contained, file_hash
 
@@ -117,7 +117,10 @@ class TimelineAPI:
                 "instructions_url": "/h3c/timeline/instructions", "operations": operations,
                 "readiness": {"render": self.jobs is not None and self.artifacts is not None, "plan": self.planner is not None},
                 "limits": {"fps": 24, "geometry_multiple": 32, "context_frames": [int(c) for c in timing.CONTEXT_OPTIONS],
-                           "bridge_frames": [12, 29, 46], "reference_images_per_box": 9, "reference_audios_per_box": 3,
+                           "bridge_frames": [12, 29, 46], "bridge_modes": ["insert", "flf2va", "edit"],
+                           "flf2va_bridge_presets": [20, 37, 54, 71, 88],
+                           "edit_bridge_presets": [20, 37, 54, 71, 88, 105],
+                           "reference_images_per_box": 9, "reference_audios_per_box": 3,
                            "reference_videos_per_box": 3, "reference_video_audios_per_box": 3,
                            "max_upload_bytes": 2 * 1024**3, "project_page_size": {"default": 50, "max": 100}},
                 "jobs": self.jobs.queue_status() if self.jobs else None}
@@ -149,11 +152,57 @@ class TimelineAPI:
                 raise APIError("unregistered_asset", "File-backed Timeline media needs a verified uploaded asset binding.", status=422)
         return self.profiles.prepare(profile, sequence, body, resolved)
 
+    def _check_prompt_spec_write_conflicts(self, current_tl, incoming_tl):
+        if not (isinstance(current_tl, dict) and isinstance(incoming_tl, dict)):
+            return
+        cur_boxes = {b["id"]: b for b in (current_tl.get("boxes") or ()) if isinstance(b, dict) and b.get("id")}
+        for box in (incoming_tl.get("boxes") or ()):
+            if not isinstance(box, dict) or not box.get("id"):
+                continue
+            existing = cur_boxes.get(box["id"])
+            if not existing:
+                continue
+            self._check_video_prompt_conflict(existing, box, f"Box {box['id']!r}")
+            cur_layers = {l["id"]: l for l in (existing.get("layers") or ()) if isinstance(l, dict) and l.get("id")}
+            for layer in (box.get("layers") or ()):
+                if not isinstance(layer, dict) or not layer.get("id"):
+                    continue
+                ex_layer = cur_layers.get(layer["id"])
+                if ex_layer:
+                    self._check_video_prompt_conflict(ex_layer, layer, f"Layer {layer['id']!r} of box {box['id']!r}")
+
+    def _check_video_prompt_conflict(self, existing, incoming, label):
+        ex_spec = existing.get("prompt_spec")
+        if ex_spec is None:
+            return
+        inc_spec = incoming.get("prompt_spec")
+        if inc_spec is None:
+            # Explicit detach (prompt_spec omitted) is allowed.
+            return
+        norm_ex = prompt_spec.normalize_prompt_spec(ex_spec)
+        norm_inc = prompt_spec.normalize_prompt_spec(inc_spec)
+        if norm_ex != norm_inc:
+            # Caller updated prompt_spec; sync will recompile prompt authoritatively.
+            return
+        raw_prompt = incoming.get("prompt")
+        if isinstance(raw_prompt, str) and raw_prompt.strip():
+            compiled = prompt_spec.compile_prompt_spec(norm_inc)
+            if raw_prompt != compiled:
+                raise APIError(
+                    "invalid_arguments",
+                    f"{label} is governed by prompt_spec; update prompt_spec or detach it instead of writing raw prompt directly.",
+                    status=400,
+                )
+
     def create_project(self, body, key):
         existing = self.records.lookup_key("project_create", key, digest(body))
         if existing is not None:
             return self._project_dto(existing)
         body = validate("project_create", body)
+        try:
+            prompt_spec.sync_timeline_prompts(body["timeline"])
+        except ValueError as err:
+            raise APIError("invalid_request", str(err), status=400) from err
         profile = self.profiles.get(body["profile"])
         sequence = "api_" + uuid.uuid4().hex
         prepared = self._prepare(profile, sequence, body)
@@ -181,6 +230,11 @@ class TimelineAPI:
         body = validate("project_update", body)
         current = self.records.get_project(project_id)
         self.records._check_edit(current, body["expected_revision"])
+        self._check_prompt_spec_write_conflicts(current.get("timeline"), body.get("timeline"))
+        try:
+            prompt_spec.sync_timeline_prompts(body["timeline"])
+        except ValueError as err:
+            raise APIError("invalid_request", str(err), status=400) from err
         profile = self.profiles.get(current["profile"], current["profile_sha256"])
         prepared = self._prepare(profile, current["sequence"], body)
         updated = self.records.update_project(project_id, body, prepared, body["expected_revision"])

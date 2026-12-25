@@ -1,6 +1,6 @@
 // The chrome every full-window view of a film needs, written once: the conflict banner, the sync notice, the
 // project library, the New project dialog, the film's name and the Canvas | Classic switch. The Classic Studio and Canvas each mount these.
-import {LibraryManager} from './h3c_library_manager.mjs?v=e1529ce3e672';
+import {LibraryManager} from './h3c_library_manager.mjs?v=be66eb7a3c20';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 
@@ -30,7 +30,7 @@ const CSS = `
 @media (max-width:899px) { .h3cs-switch button { min-height:36px; padding:0 12px; } }
 @media (max-width:600px), (max-width:1100px) and (max-height:500px) {
  .h3cx-new-project { max-height:calc(100dvh - 24px); padding:16px; }
- .h3cx-new-project button, .h3cx-new-project input { min-height:44px; font-size:16px; max-width:100%; }
+ .h3cx-new-project button, .h3cx-new-project input, .h3cx-new-project select { min-height:44px; font-size:16px; max-width:100%; }
 }`;
 
 function ensureStyle() {
@@ -201,8 +201,13 @@ export function openProjectLibrary(shell) {
       },
       canOpen: () => true,
       supportsDeleteMediaOption: () => true,
-      openProject: async (proj) => { await shell.host?.switchProject?.(proj.id); },
-      createProject: async () => { shell.libraryManager?.close(); shell.openNewProject(); },
+      openProject: async (proj) => {
+        await shell.host?.switchProject?.(proj.id);
+        if (shell.host && typeof proj?.folder === 'string' && proj.folder.trim()) {
+          shell.host._currentFolder = proj.folder.trim();
+        }
+      },
+      createProject: async (opts) => { shell.libraryManager?.close(); shell.openNewProject(opts); },
       onCurrentRemoved: async (ids, action) => { await shell.host?.handleCurrentProjectRemoved?.(ids, action); },
       clientId: () => shell.host?.projectStore?.clientId ?? null,
       onCurrentRenamed: async (title, updatedProject) => {
@@ -285,7 +290,7 @@ export function openProjectLibrary(shell) {
 }
 
 // Opens the New project dialog over `shell`: {root, host, newProjectDialog, showProjectError(error)}.
-export function openNewProjectDialog(shell) {
+export function openNewProjectDialog(shell, options = {}) {
   if (!shell.host || shell.newProjectDialog?.open) return;
   ensureStyle();
   const host = shell.host;
@@ -295,18 +300,93 @@ export function openNewProjectDialog(shell) {
   const titleInput = Object.assign(el('input'), {type: 'text', placeholder: 'Optional project title'});
   titleInput.setAttribute('aria-label', 'Project title (optional)');
   titleField.append(el('span', 'h3cx-label', 'Title (optional)'), titleInput);
+
+  let defaultFolder = shell.libraryManager?.defaultFolder || 'General';
+  const requestedFolder = String(options?.folder ?? '').trim();
+  const currentFolder = String(host._pendingFolder || host._currentFolder || host.projectStore?.lastLoaded?.folder || '').trim();
+  const initialFolder = requestedFolder || currentFolder || defaultFolder;
+
+  const folderField = el('div', 'h3cx-field');
+  const folderSelectId = 'h3cx-new-project-folder';
+  const folderLabel = el('label', 'h3cx-label', 'Folder');
+  folderLabel.setAttribute('for', folderSelectId);
+  const folderSelect = el('select', 'h3cx-new-project-folder');
+  folderSelect.id = folderSelectId;
+  folderSelect.setAttribute('aria-label', 'Project folder');
+  const newFolderInput = Object.assign(el('input', 'h3cx-new-folder-input'), {type: 'text', placeholder: 'New folder name'});
+  newFolderInput.setAttribute('aria-label', 'New folder name');
+  newFolderInput.hidden = true;
+
+  const populateFolderOptions = (folderList, fallbackDefault, selectedValue, {preserveMissing = false} = {}) => {
+    const names = [];
+    const seen = new Set();
+    const add = (value) => {
+      const clean = String(typeof value === 'string' ? value : value?.name ?? '').trim();
+      if (!clean || clean === '__new__' || seen.has(clean)) return;
+      seen.add(clean);
+      names.push(clean);
+    };
+    for (const item of folderList ?? []) add(item);
+    if (!seen.has(fallbackDefault)) {
+      seen.add(fallbackDefault);
+      names.unshift(fallbackDefault);
+    }
+    if (preserveMissing && selectedValue && selectedValue !== '__new__') add(selectedValue);
+
+    folderSelect.replaceChildren();
+    for (const name of names) {
+      const opt = el('option', null, name);
+      opt.value = name;
+      folderSelect.append(opt);
+    }
+    const newOpt = el('option', null, '+ New folder…');
+    newOpt.value = '__new__';
+    folderSelect.append(newOpt);
+    folderSelect.value = selectedValue === '__new__' ? '__new__' : (seen.has(selectedValue) ? selectedValue : fallbackDefault);
+  };
+
+  const seedFolders = [
+    defaultFolder,
+    ...(shell.libraryManager?.folders ?? []),
+    ...(shell._knownFolders ?? []),
+    initialFolder,
+  ];
+  populateFolderOptions(seedFolders, defaultFolder, initialFolder, {preserveMissing: true});
+  folderField.append(folderLabel, folderSelect, newFolderInput);
+
   dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
     el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
     el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
-    titleField);
+    titleField,
+    folderField);
   const message = el('p', 'h3cx-note');
   message.setAttribute('aria-live', 'polite');
   const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
+  const reason = host.newProjectBusy?.();
+  folderSelect.addEventListener('change', () => {
+    const isNew = folderSelect.value === '__new__';
+    newFolderInput.hidden = !isNew;
+    if (!reason) message.textContent = '';
+    if (isNew) newFolderInput.focus?.();
+  });
   const submit = async () => {
     if (create.disabled) return;
+    const isCreatingFolder = folderSelect.value === '__new__';
+    const chosenFolder = isCreatingFolder
+      ? newFolderInput.value.trim()
+      : (String(folderSelect.value || '').trim() || defaultFolder);
+    if (isCreatingFolder && !chosenFolder) {
+      message.textContent = 'Enter a folder name.';
+      newFolderInput.focus?.();
+      return;
+    }
     create.disabled = true;
     try {
-      await host.newProject({title: titleInput.value.trim()});
+      await host.newProject({
+        title: titleInput.value.trim(),
+        folder: chosenFolder,
+        ...(isCreatingFolder ? {createFolder: true} : {}),
+      });
       dialog.close();
     } catch (error) {
       dialog.close();
@@ -316,20 +396,38 @@ export function openNewProjectDialog(shell) {
     }
   };
   const create = button('Create project', 'Reset this Timeline inside the current workflow', submit, 'h3ct-primary');
-  const reason = host.newProjectBusy?.();
   message.textContent = reason ?? '';
   create.disabled = !!reason;
-  titleInput.addEventListener('keydown', (event) => {
+  const submitOnEnter = (event) => {
     if (event.key === 'Enter') {
       event.preventDefault();
       submit();
     }
-  });
+  };
+  titleInput.addEventListener('keydown', submitOnEnter);
+  newFolderInput.addEventListener('keydown', submitOnEnter);
   dialog.append(message, cancel, create);
   dialog.addEventListener('close', () => { dialog.remove(); shell.newProjectDialog = null; });
   shell.root.append(dialog);
   dialog.showModal();
   titleInput.focus?.();
+
+  if (typeof host.libraryRequest === 'function') {
+    Promise.resolve(host.libraryRequest('/h3c/library/projects?view=active&include_projects=0'))
+      .then((data) => {
+        if (!dialog.open || shell.newProjectDialog !== dialog) return;
+        if (!data || data.ok === false || !Array.isArray(data.folders)) return;
+        const names = data.folders
+          .map((f) => String(typeof f === 'string' ? f : f?.name ?? '').trim())
+          .filter(Boolean);
+        if (typeof data.default_folder === 'string' && data.default_folder.trim()) {
+          defaultFolder = data.default_folder.trim();
+        }
+        shell._knownFolders = names;
+        populateFolderOptions(names, defaultFolder, folderSelect.value, {preserveMissing: false});
+      })
+      .catch(() => {});
+  }
 }
 
 // Says why a new project could not be made, over `shell`: {root, projectErrorDialog, close()}.

@@ -12,7 +12,7 @@ from pathlib import Path
 import anyio
 
 from h3c_mcp.server import create_server
-from h3c_mcp.tools import StudioTools, get_all_mapped_routes, get_tool_definitions
+from h3c_mcp.tools import StudioTools, TimelineOperation, get_all_mapped_routes, get_tool_definitions
 from h3c_mcp.transport import StudioError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -232,6 +232,16 @@ class DocumentationTest(unittest.TestCase):
                         f"docs/MCP.md section for `{tool_name}` is missing Literal value {val!r} for parameter `{param}`",
                     )
 
+        # Every TimelineOperation.op Literal value must be documented in docs/MCP.md's h3_timeline_edit section
+        edit_section = _extract_tool_section(text, "h3_timeline_edit")
+        op_literals = _extract_literals(typing.get_type_hints(TimelineOperation)["op"])
+        for op_name in op_literals:
+            self.assertRegex(
+                edit_section,
+                rf"(?<![A-Za-z0-9_]){re.escape(op_name)}(?![A-Za-z0-9_])",
+                f"docs/MCP.md section for `h3_timeline_edit` is missing TimelineOperation.op {op_name!r}",
+            )
+
     def test_published_guide_bidirectional_tool_parity(self):
         self.assertTrue(GUIDE_PATH.is_file(), "Installation and tool catalog must be published in guide/automation/mcp.md")
         text = GUIDE_PATH.read_text(encoding="utf-8")
@@ -266,6 +276,30 @@ class DocumentationTest(unittest.TestCase):
                     (ROOT / directory / filename).is_file(),
                     f"{rel} references missing resource h3c://{directory}/{filename}",
                 )
+
+    def test_author_story_prompt_enforces_prompt_spec_and_camera_isolation(self):
+        result = anyio.run(
+            self.server.get_prompt,
+            "author_story",
+            {"premise": "Neon rain chase", "target_seconds": 24},
+        )
+        text = "\n".join(
+            getattr(msg.content, "text", str(msg.content))
+            for msg in result.messages
+        )
+        for required in (
+            'prompt_detail',
+            'advanced',
+            'set_prompt_spec',
+            'patch_prompt_spec',
+            'composition',
+            'camera_chain',
+            'prompt_warnings',
+            'summary_camera_leak',
+            'non_camera_field_camera_leak',
+            'h3_prompt_fields',
+        ):
+            self.assertIn(required, text, f"author_story prompt missing {required!r}")
 
 
 if __name__ == "__main__":

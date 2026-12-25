@@ -5,23 +5,36 @@ never automatically re-encode the whole movie in the background. (The **write_fu
 only controls the full video written after each segment of a legacy chain built with the deprecated H3 Sequence and
 H3 Continue nodes.)
 
-The Studio's player (**Open Studio** on the Timeline node) offers two tiers, stored under `output/h3_sequences/<name>/`:
+The Studio's player (**Open Studio** on the Timeline node) separates **instant in-browser preview** from **explicit MP4 export** (stored under `output/h3_sequences/<name>/`):
 
-- **Full video / Video so far / Partial video (fast draft preview):** Clicking **Full video** triggers an on-demand
-  draft join (`POST /h3c/timeline/video/build` with `quality: "draft"`). Draft joins skip continuation seam blending
-  so compatible H.264/HEVC clips are muxed by direct packet copy without decoding or re-encoding video frames
-  (`{name}_draft.mp4`, `{name}_sofar.mp4`, or `{name}_partial.mp4`; if clips differ in size, frame rate, codec, or
-  color space, draft falls back to a fast `veryfast` re-encode). When a complete standard Timeline has no active
-  continuation seams to blend and packet copy succeeds, the draft is promoted directly to the master `{name}_full.mp4`.
-- **Export master (seam-blended final MP4):** When a complete Timeline has continuation seams, replacement bridges,
-  mixed clip formats, or multi-track compositing, the Studio shows **Export master** (`quality: "master"`), which runs
-  full continuation seam blending, exposure smoothing, and `medium` encoding to write `{name}_full.mp4`. Once a master
-  is current for the active Timeline, **Full video**, **Open in new tab**, and **Download** use it directly and never
-  downgrade it back to a draft.
+- **Full video / Video so far / Play join (instant sequential browser preview):** Clicking **Full video**, **Video so far**,
+  or **Play join** starts playback instantaneously in the browser whenever rendered clip/bridge takes exist and no current
+  assembled MP4 is already on disk—**without** calling `POST /h3c/timeline/video/build` or touching active render queues.
+  `web/h3c_sequence_player.mjs` plays clips and bridges sequentially through at most **two `<video>` elements** (active +
+  preloaded next) with a unified scrubber, playhead sync, keyboard transport (`Space`, `J`/`K`/`L`, frame step, In/Out range
+  loop), trims, composited stacks, insertion and in-place edit bridges, multi-track visibility/gaps (approximating overlap
+  crossfades as clean hard cuts), 1-frame `loop_to_start` wrap trimming, live appending as more clips finish rendering,
+  Windows file-handle release on take changes, and synchronized soundtrack `<audio>` playback (muting clip audio when any
+  soundtrack clip has `in_full_video: true`, including wired audio snapshots resolved via `status.soundtrack_files`). Only
+  when no sequential segments can play yet on a split-source Timeline (`partial_video` where Clip 1 is unrendered) does
+  **Partial video** fall back to an on-demand server `draft` build to splice the source video.
+- **Export master / Export video (explicit downloadable MP4):** Triggered explicitly from the Stage bar (`POST /h3c/timeline/video/build`)
+  without interrupting active render queues (`stacks.substitute` runs off `sequence_lock`, background `libx264`/`libx265`
+  encoding uses bounded CPU threads, and `manifest.json` rewrites use unique atomic temp files with Windows retry):
+  - **Export master** (`quality: "master"`): shown on complete Timelines (`video_export.mode == "full"`) until
+    `{name}_full.mp4` is current. Runs full continuation seam blending, exposure smoothing, overlap fades, and `medium`
+    encoding (or direct packet copy when eligible) to write `{name}_full.mp4`.
+  - **Export video** (`quality: "draft"`): shown on incomplete Timelines (**Video so far** or **Partial video**) until
+    `{name}_sofar.mp4` or `{name}_partial.mp4` is current. Uses packet stream-copy when clip encodings match, falling back
+    to a fast `veryfast` re-encode when formats differ or trims/edit bridges require splicing.
+  - Once a current exported MP4 exists on disk (`{name}_full.mp4`, `{name}_sofar.mp4`, or `{name}_partial.mp4`),
+    **Full video**, **Open in new tab**, and **Download video** play and download that single MP4 directly, and never
+    downgrade a current master back to a draft.
 
-Editing the Timeline, changing its render settings, or regenerating a clip invalidates the previous export without
-blocking status checks; click **Full video** or **Export master** again to rebuild. Original segment videos and
-archived takes are preserved. If Windows has an earlier file open, the links use the newly written filename and prune
+Editing the Timeline, changing its render settings, or regenerating a clip invalidates the previous exported MP4 without
+blocking status checks or instant preview; **Full video** immediately plays the updated takes sequentially, and you can
+click **Export master** or **Export video** again whenever you want a refreshed downloadable MP4. Original segment videos
+and archived takes are preserved. If Windows has an earlier file open, the links use the newly written filename and prune
 superseded files once unlocked.
 
 External HTTP scripts using `/h3c/timeline/status` should trigger `POST /h3c/timeline/video/build` with
@@ -42,8 +55,8 @@ while keeping the saved segment MP4 on disk at its full `P` frames. During compl
 (both linear and independent-tracks timelines), whenever `loop_to_start` is active, total timeline duration is > 1
 frame, and `trim_out` has not already cut off the closing frame:
 
-- **Zero-stutter wrap-frame trim**: assembly trims exactly 1 timeline frame (`1/24` s) from the end of the final clip
-  (at interpolated 48/72 fps, preserving intermediate subframes via `window_at_fps(first, count - 1, fps)` so the final
+- **Zero-stutter wrap-frame trim**: both the instant sequential browser preview and server-side assembly trim exactly 1 timeline frame (`1/24` s) from the end of the final clip
+  (at interpolated 48/72 fps, assembly preserves intermediate subframes via `window_at_fps(first, count - 1, fps)` so the final
   exported frame count is reduced by `round(1 * fps / 24)`). This prevents the duplicate 1-frame freeze that otherwise
   occurs when the last frame matches Clip 1 frame 0 on loop wrap.
 - **Cyclic audio crossfade**: generated audio and soundtracks apply a 35 ms raised-cosine cyclic overlap-add crossfade

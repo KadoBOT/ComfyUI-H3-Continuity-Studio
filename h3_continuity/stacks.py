@@ -1001,7 +1001,8 @@ def build(
     try:
         with av.open(temporary, mode="w") as container:
             stream = media._add_video_stream(
-                container, rate, width, height, crf, space, media.CODEC_OF_STREAM.get(codec, "H.264")
+                container, rate, width, height, crf, space, media.CODEC_OF_STREAM.get(codec, "H.264"),
+                threads=media._export_encoder_threads(),
             )
             audio_stream = media._add_audio_stream(container, *sound) if sound is not None else None
             for number in range(count):

@@ -77,14 +77,14 @@ function sampleProjects() {
     {
       id: 'p2', title: 'Stellar Jett - Heavy Things Fall Up (v3)', display_title: 'Stellar Jett - Heavy Things Fall Up (v3)',
       sequence: 'stellar_jett_3', boxes: 51, rendered: 51, duration_s: 102,
-      updated: ts(86400 * 3), created: ts(86400 * 10), folder: '', pinned: false, archived: false,
+      updated: ts(86400 * 3), created: ts(86400 * 10), folder: 'General', pinned: false, archived: false,
       trashed_at: null, is_checkpoint: false, checkpoint_name: '', is_duplicate: true, duplicate_group: 'dup-stellar',
       origin: 'legacy', status: 'saved',
     },
     {
       id: 'p3', title: 'Stellar Jett - Heavy Things Fall Up (v3)', display_title: 'Stellar Jett - Heavy Things Fall Up (v3)',
       sequence: 'stellar_jett_2', boxes: 51, rendered: 12, duration_s: 102,
-      updated: ts(86400 * 6), created: ts(86400 * 12), folder: '', pinned: false, archived: false,
+      updated: ts(86400 * 6), created: ts(86400 * 12), folder: 'General', pinned: false, archived: false,
       trashed_at: null, is_checkpoint: true, checkpoint_name: 'Old pass', is_duplicate: true, duplicate_group: 'dup-stellar',
       origin: 'checkpoint', status: 'saved',
     },
@@ -102,10 +102,14 @@ function createHarness(overrides = {}) {
   const calls = [];
   const opened = [];
   const removed = [];
+  const createProjectCalls = [];
   let mutated = 0;
-  let created = 0;
   let projects = overrides.projects ?? sampleProjects();
-  let folders = overrides.folders ?? [{name: 'Album', count: 1}, {name: 'Shorts', count: 1}];
+  let folders = overrides.folders ?? [
+    {name: 'General', count: 2, total: 2},
+    {name: 'Album', count: 1, total: 1},
+    {name: 'Shorts', count: 1, total: 1},
+  ];
   let counts = overrides.counts ?? {active: 4, pinned: 1, archived: 2, trash: 1, duplicates: 2, empty: 1, all: 7};
   let currentId = 'currentId' in overrides ? overrides.currentId : 'p1';
 
@@ -116,7 +120,20 @@ function createHarness(overrides = {}) {
       if (custom !== undefined) return custom;
     }
     if (path.startsWith('/h3c/library/projects?')) {
-      return {ok: true, projects, folders, counts};
+      const qs = new URLSearchParams(path.split('?')[1] ?? '');
+      const includeProjects = !['0', 'false', 'no'].includes((qs.get('include_projects') ?? '1').toLowerCase());
+      if (!includeProjects) {
+        return {ok: true, projects: [], folders, counts, default_folder: 'General'};
+      }
+      const folderFilter = (qs.get('folder') ?? '').trim();
+      const qFilter = (qs.get('q') ?? '').trim().toLowerCase();
+      let filtered = [...projects];
+      if (folderFilter) filtered = filtered.filter((p) => (p.folder || 'General') === folderFilter);
+      if (qFilter) {
+        filtered = filtered.filter((p) =>
+          `${p.display_title} ${p.title} ${p.sequence} ${p.folder}`.toLowerCase().includes(qFilter));
+      }
+      return {ok: true, projects: filtered, folders, counts, default_folder: 'General'};
     }
     if (path.endsWith('/meta') || path.endsWith('/trash') || path.endsWith('/restore') || path.endsWith('/delete') || path.endsWith('/duplicate')) {
       return {ok: true};
@@ -138,21 +155,29 @@ function createHarness(overrides = {}) {
     openDisabledReason: overrides.openDisabledReason ?? (() => 'Open from a workflow with an H3C_Story node'),
     supportsDeleteMediaOption: overrides.supportsDeleteMediaOption ?? (() => false),
     openProject: async (project) => { opened.push(project); },
-    createProject: async () => { created += 1; },
+    createProject: async (opts) => { createProjectCalls.push(opts); },
     onCurrentRemoved: async (ids, action) => { removed.push({ids, action}); },
     onMutated: () => { mutated += 1; },
     searchDebounceMs: 0,
   });
 
   return {
-    manager, calls, opened, removed,
+    manager, calls, opened, removed, createProjectCalls,
     get mutated() { return mutated; },
-    get created() { return created; },
+    get created() { return createProjectCalls.length; },
     setProjects(next) { projects = next; },
     setCounts(next) { counts = next; },
     setFolders(next) { folders = next; },
     setCurrentId(next) { currentId = next; },
   };
+}
+
+function folderGroupByName(root, name) {
+  return findAll(root, (n) => n.classList.contains('h3cl-folder-group') && n.dataset.folder === name)[0] ?? null;
+}
+
+function folderSummaryByName(root, name) {
+  return folderGroupByName(root, name)?.querySelector('.h3cl-folder-summary') ?? null;
 }
 
 function keyEvent(key, extra = {}) {
@@ -200,26 +225,91 @@ test('selectDuplicateExtras returns all non-newest copies in each duplicate grou
   assert.deepEqual(new Set(extras), new Set(['a-old', 'a-mid', 'b-1']));
 });
 
-test('opens dialog, fetches projects, renders rows with stats, folder, pin, and highlights Current', async () => {
+test('opens dialog folder-first with include_projects=0, lazily loads only expanded folder, switches folders, and collapses cleanly', async () => {
   const h = createHarness();
   await h.manager.open();
   assert.equal(h.manager.isOpen, true);
-  assert.equal(h.calls[0].path, '/h3c/library/projects?q=&view=active&folder=&sort=updated&dir=desc');
-  const rows = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row'));
-  assert.equal(rows.length, 4);
-  assert.equal(rows[0].dataset.current, 'true');
-  assert.match(rows[0].textContent, /audio-horizon-two-seconds-behind-v2/);
-  assert.match(rows[0].textContent, /Current/);
-  assert.match(rows[0].textContent, /56 clips/);
-  assert.match(rows[0].textContent, /56 rendered/);
-  assert.match(rows[0].textContent, /Album/);
-  const pinBtn = rows[0].querySelector('.h3cl-pin');
-  assert.equal(pinBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(
+    h.calls[0].path,
+    '/h3c/library/projects?q=&view=active&folder=&sort=updated&dir=desc&include_projects=0',
+  );
+
+  // Zero project rows mounted initially; only semantic <details class="h3cl-folder-group"> summaries
+  const initialRows = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row'));
+  assert.equal(initialRows.length, 0, 'zero project rows mounted on initial folder-first open');
+  const groups = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-folder-group'));
+  assert.equal(groups.length, 3);
+  for (const group of groups) {
+    assert.equal(group.tagName, 'DETAILS');
+    assert.equal(group.open, false);
+    const summary = group.querySelector('.h3cl-folder-summary');
+    assert.ok(summary && summary.tagName === 'SUMMARY');
+    // Modern Web Guidance accordion: NO headings inside <summary>
+    const headings = findAll(summary, (n) => /^H[1-6]$/.test(n.tagName));
+    assert.equal(headings.length, 0, 'no heading tags inside <summary>');
+    assert.ok(summary.querySelector('.h3cl-folder-chevron'), 'rotated chevron marker present');
+  }
   assert.equal(document.activeElement, h.manager.searchInput);
+
+  // Clicking Album <summary> fetches ONLY Album with include_projects=1 and mounts Album's rows in .h3cl-folder-body
+  folderSummaryByName(h.manager.dialog, 'Album').click();
+  await flush();
+  assert.equal(
+    h.calls.at(-1).path,
+    '/h3c/library/projects?q=&view=active&folder=Album&sort=updated&dir=desc&include_projects=1',
+  );
+  const albumGroup = folderGroupByName(h.manager.dialog, 'Album');
+  assert.equal(albumGroup.open, true);
+  const albumRows = findAll(albumGroup.querySelector('.h3cl-folder-body'), (n) => n.classList.contains('h3cl-row'));
+  assert.equal(albumRows.length, 1);
+  assert.equal(albumRows[0].dataset.id, 'p1');
+  assert.equal(albumRows[0].dataset.current, 'true');
+  assert.match(albumRows[0].textContent, /audio-horizon-two-seconds-behind-v2/);
+  assert.match(albumRows[0].textContent, /Current/);
+  assert.match(albumRows[0].textContent, /56 clips/);
+  assert.match(albumRows[0].textContent, /56 rendered/);
+  assert.match(albumRows[0].textContent, /Album/);
+  assert.equal(albumRows[0].querySelector('.h3cl-pin').getAttribute('aria-pressed'), 'true');
+  // All project rows across dialog belong strictly to Album
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 1);
+
+  // Clicking Shorts collapses Album, clears Album's rows, and loads ONLY Shorts
+  folderSummaryByName(h.manager.dialog, 'Shorts').click();
+  await flush();
+  assert.equal(
+    h.calls.at(-1).path,
+    '/h3c/library/projects?q=&view=active&folder=Shorts&sort=updated&dir=desc&include_projects=1',
+  );
+  assert.equal(folderGroupByName(h.manager.dialog, 'Album').open, false);
+  assert.equal(findAll(folderGroupByName(h.manager.dialog, 'Album'), (n) => n.classList.contains('h3cl-row')).length, 0);
+  const shortsGroup = folderGroupByName(h.manager.dialog, 'Shorts');
+  assert.equal(shortsGroup.open, true);
+  const shortsRows = findAll(shortsGroup.querySelector('.h3cl-folder-body'), (n) => n.classList.contains('h3cl-row'));
+  assert.equal(shortsRows.length, 1);
+  assert.equal(shortsRows[0].dataset.id, 'p4');
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 1);
+
+  // Clicking Shorts again collapses back to folders-only with zero .h3cl-row mounted
+  folderSummaryByName(h.manager.dialog, 'Shorts').click();
+  await flush();
+  assert.equal(folderGroupByName(h.manager.dialog, 'Shorts').open, false);
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 0);
+
+  // + New project passes {folder: 'General'} when collapsed, and {folder: 'Album'} when Album is expanded
+  h.manager.newProjectButton.click();
+  await flush();
+  assert.deepEqual(h.createProjectCalls.at(-1), {folder: 'General'});
+
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'Album').click();
+  await flush();
+  h.manager.newProjectButton.click();
+  await flush();
+  assert.deepEqual(h.createProjectCalls.at(-1), {folder: 'Album'});
   h.manager.destroy();
 });
 
-test('search, view pills, conditional Duplicates/Empty pills, folder and sort selectors update backend queries', async () => {
+test('search queries include_projects=1 across all folders with folder pills and clearing search returns to folder-first mode', async () => {
   const h = createHarness({counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 4}});
   await h.manager.open();
 
@@ -233,15 +323,38 @@ test('search, view pills, conditional Duplicates/Empty pills, folder and sort se
   assert.equal(dupTab.hidden, false);
   assert.equal(emptyTab.hidden, false);
 
+  // Expand Album first, then type search: must query across ALL folders (folder=) with include_projects=1
+  folderSummaryByName(h.manager.dialog, 'Album').click();
+  await flush();
+
   h.manager.searchInput.value = 'Stellar Jett';
   h.manager.searchInput.fire('input');
   await new Promise((r) => setTimeout(r, 15));
-  assert.match(h.calls.at(-1).path, /q=Stellar\+Jett|q=Stellar%20Jett/);
+  const searchPath = h.calls.at(-1).path;
+  assert.match(searchPath, /q=Stellar\+Jett|q=Stellar%20Jett/);
+  assert.match(searchPath, /folder=(&|$)/, 'search across all folders does not lock to previously expanded folder');
+  assert.match(searchPath, /include_projects=1/);
+  // Flat list rendered (no folder accordion groups) with folder pills on rows
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-folder-group')).length, 0);
+  const searchRows = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row'));
+  assert.equal(searchRows.length, 2);
+  assert.ok(searchRows[0].querySelector('.h3cl-folder-pill'), 'search rows show folder pill');
 
+  // Clearing search returns to folder-first mode with include_projects=0 and zero project rows
+  h.manager.searchInput.value = '';
+  h.manager.searchInput.fire('input');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.match(h.calls.at(-1).path, /q=(&|$)/);
+  assert.match(h.calls.at(-1).path, /include_projects=0/);
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-folder-group')).length, 3);
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 0);
+
+  // Folder filter select expands folder and updates sort queries
   h.manager.folderSelect.value = 'Album';
   h.manager.folderSelect.fire('change');
   await flush();
   assert.match(h.calls.at(-1).path, /folder=Album/);
+  assert.match(h.calls.at(-1).path, /include_projects=1/);
 
   h.manager.sortSelect.value = 'clips';
   h.manager.sortSelect.fire('change');
@@ -253,9 +366,18 @@ test('search, view pills, conditional Duplicates/Empty pills, folder and sort se
   await flush();
   assert.match(h.calls.at(-1).path, /sort=title&dir=asc/);
 
+  // Switching view tabs while folderSelect is set to 'Album' clears folder filter, hides toolbar Rename/Delete, and does NOT scope Duplicates to 'Album'
+  assert.equal(h.manager.folderSelect.value, 'Album');
+  assert.equal(h.manager.renameFolderButton.hidden, false);
   dupTab.click();
   await flush();
+  assert.equal(h.manager.folder, '', 'setView clears active folder filter');
+  assert.equal(h.manager.folderSelect.value, '', 'setView resets folderSelect to All folders');
+  assert.equal(h.manager.renameFolderButton.hidden, true, 'setView hides toolbar Rename folder button');
+  assert.equal(h.manager.deleteFolderButton.hidden, true, 'setView hides toolbar Delete folder button');
   assert.match(h.calls.at(-1).path, /view=duplicates/);
+  assert.match(h.calls.at(-1).path, /folder=(&|$)/, 'Duplicates query is not silently scoped to previous folder');
+  assert.match(h.calls.at(-1).path, /include_projects=1/);
 
   // Duplicates view exposes "Select extras" helper checking all non-newest copies
   const selectExtrasBtn = buttonNamed(h.manager.dialog, 'Select extras');
@@ -265,12 +387,32 @@ test('search, view pills, conditional Duplicates/Empty pills, folder and sort se
   assert.deepEqual(checked, ['p3']);
   assert.equal(h.manager.bulkBar.hidden, false);
   assert.match(h.manager.bulkBar.textContent, /1 selected/);
+
+  // Auto-collapse in refresh() when expanded folder becomes empty in a filtered view (Trash) also clears folder & folderSelect
+  const trashTab = findAll(h.manager.dialog, (n) => n.dataset.view === 'trash')[0];
+  h.setFolders([{name: 'General', count: 1, total: 2}, {name: 'Album', count: 1, total: 1}]);
+  trashTab.click();
+  await flush();
+  h.manager.folderSelect.value = 'Album';
+  h.manager.folderSelect.fire('change');
+  await flush();
+  assert.equal(h.manager.expandedFolder, 'Album');
+  assert.equal(h.manager.folder, 'Album');
+  // Last trashed project in Album restored -> Album count drops to 0 in Trash
+  h.setFolders([{name: 'General', count: 1, total: 2}, {name: 'Album', count: 0, total: 1}]);
+  await h.manager.refresh();
+  assert.equal(h.manager.expandedFolder, null, 'auto-collapse clears expandedFolder');
+  assert.equal(h.manager.folder, '', 'auto-collapse clears this.folder');
+  assert.equal(h.manager.folderSelect.value, '', 'auto-collapse resets folderSelect to All folders');
+  assert.equal(h.manager.renameFolderButton.hidden, true);
   h.manager.destroy();
 });
 
 test('inline rename via Rename button and F2 saves on Enter and cancels on Esc without closing dialog', async () => {
   const h = createHarness();
   await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
 
   const rowById = (id) => findAll(h.manager.dialog, (n) => n.dataset.id === id)[0];
   buttonNamed(rowById('p2'), 'Rename').click();
@@ -285,7 +427,9 @@ test('inline rename via Rename button and F2 saves on Enter and cancels on Esc w
   assert.equal(h.manager.isOpen, true, 'dialog stays open after Esc from rename');
   assert.equal(rowById('p2').querySelector('.h3cl-rename-input'), null);
 
-  // F2 starts inline rename on focused row (p1 by default) and Enter submits
+  // Switch to Album and verify F2 starts inline rename on focused row (p1) and Enter submits
+  folderSummaryByName(h.manager.dialog, 'Album').click();
+  await flush();
   const f2 = keyEvent('F2', {target: h.manager.dialog});
   h.manager.dialog.dispatchEvent(f2);
   const p1Input = rowById('p1').querySelector('.h3cl-rename-input');
@@ -300,9 +444,11 @@ test('inline rename via Rename button and F2 saves on Enter and cancels on Esc w
   h.manager.destroy();
 });
 
-test('pin toggle, move to folder, duplicate, archive, trash, restore, and permanent delete (with and without delete_media)', async () => {
+test('pin toggle, mandatory-folder Move/Bulk Move (no empty option), duplicate, archive, trash, restore, and permanent delete', async () => {
   const h = createHarness({supportsDeleteMediaOption: () => true});
   await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
 
   const row2 = () => findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
   // Pin toggle
@@ -310,14 +456,30 @@ test('pin toggle, move to folder, duplicate, archive, trash, restore, and perman
   await flush();
   assert.deepEqual(h.calls.find((c) => c.path === '/h3c/library/projects/p2/meta')?.body, {pinned: true});
 
-  // Move to folder
+  // Row Move <select> has NO empty "(No folder)" option
   buttonNamed(row2(), 'Move').click();
   const moveSelect = row2().querySelector('.h3cl-move-select');
   assert.ok(moveSelect);
+  const rowMoveValues = moveSelect.options.map((opt) => opt.value);
+  assert.ok(!rowMoveValues.includes(''), 'row Move select must not include empty (No folder) option');
+  assert.ok(rowMoveValues.includes('General'), 'row Move select includes General');
+  assert.ok(rowMoveValues.includes('__new__'), 'row Move select includes + New folder…');
   moveSelect.value = 'Shorts';
   moveSelect.fire('change');
   await flush();
   assert.deepEqual(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/meta').at(-1)?.body, {folder: 'Shorts'});
+
+  // Bulk Move <select> also has NO empty "(No folder)" option and supports + New folder…
+  const cb2 = row2().querySelector('.h3cl-check');
+  cb2.checked = true;
+  cb2.fire('change');
+  const bulkMoveSelect = h.manager.bulkBar.querySelector('select');
+  assert.ok(bulkMoveSelect, 'bulk bar renders Move select');
+  const bulkMoveValues = bulkMoveSelect.options.map((opt) => opt.value);
+  assert.ok(!bulkMoveValues.includes(''), 'bulk Move select must not include empty (No folder) option');
+  assert.ok(bulkMoveValues.includes('General'), 'bulk Move select includes General');
+  assert.ok(bulkMoveValues.includes('__new__'), 'bulk Move select includes + New folder…');
+  buttonNamed(h.manager.bulkBar, 'Clear').click();
 
   // Overflow: Duplicate & Archive & Trash
   const openMenu = () => {
@@ -334,7 +496,9 @@ test('pin toggle, move to folder, duplicate, archive, trash, restore, and perman
   await flush();
   assert.deepEqual(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/meta').at(-1)?.body, {archived: true});
 
-  // Trash [Current] project p1 triggers onCurrentRemoved
+  // Trash [Current] project p1 in Album triggers onCurrentRemoved
+  folderSummaryByName(h.manager.dialog, 'Album').click();
+  await flush();
   const row1 = () => findAll(h.manager.dialog, (n) => n.dataset.id === 'p1')[0];
   findAll(row1(), (n) => n.classList.contains('h3cl-more-btn'))[0].click();
   buttonNamed(row1(), 'Move to Trash').click();
@@ -342,12 +506,18 @@ test('pin toggle, move to folder, duplicate, archive, trash, restore, and perman
   assert.ok(h.calls.some((c) => c.path === '/h3c/library/projects/p1/trash'));
   assert.deepEqual(h.removed, [{ids: ['p1'], action: 'trash'}]);
 
-  // Switch to Trash view: Restore & Delete permanently with opt-in delete_media checkbox (unchecked by default)
+  // Switch to Trash view: expand General folder -> Restore & Delete permanently with opt-in delete_media checkbox
   h.setProjects([
     {...sampleProjects()[1], trashed_at: ts(60)},
     {...sampleProjects()[2], trashed_at: ts(90)},
   ]);
+  h.setFolders([{name: 'General', count: 2, total: 2}, {name: 'Album', count: 0, total: 1}]);
   findAll(h.manager.dialog, (n) => n.dataset.view === 'trash')[0].click();
+  await flush();
+  // Non-active views hide folders with 0 count
+  assert.ok(folderGroupByName(h.manager.dialog, 'General'), 'Trash shows folders with trashed items');
+  assert.equal(folderGroupByName(h.manager.dialog, 'Album'), null, 'Trash hides folders with 0 trashed items');
+  folderSummaryByName(h.manager.dialog, 'General').click();
   await flush();
 
   buttonNamed(row2(), 'Restore').click();
@@ -403,9 +573,12 @@ test('pin toggle, move to folder, duplicate, archive, trash, restore, and perman
   const mainH = createHarness({
     supportsDeleteMediaOption: () => false,
     projects: [{...sampleProjects()[1], trashed_at: ts(60)}],
+    folders: [{name: 'General', count: 1, total: 1}],
   });
   await mainH.manager.open();
   findAll(mainH.manager.dialog, (n) => n.dataset.view === 'trash')[0].click();
+  await flush();
+  folderSummaryByName(mainH.manager.dialog, 'General').click();
   await flush();
   const mainRow = findAll(mainH.manager.dialog, (n) => n.dataset.id === 'p2')[0];
   buttonNamed(mainRow, 'Delete permanently').click();
@@ -417,7 +590,10 @@ test('pin toggle, move to folder, duplicate, archive, trash, restore, and perman
 });
 
 test('bulk selection bar stays hidden until 1+ rows checked and surfaces partial bulk failures clearly', async () => {
+  const sameFolderProjects = sampleProjects().map((p) => ({...p, folder: 'General'}));
   const h = createHarness({
+    projects: sameFolderProjects,
+    folders: [{name: 'General', count: 4, total: 4}],
     request: async (path, body) => {
       if (path === '/h3c/library/bulk') {
         return {ok: true, succeeded: ['p1'], failed: [{id: 'p2', error: 'Sequence is currently rendering'}]};
@@ -426,6 +602,8 @@ test('bulk selection bar stays hidden until 1+ rows checked and surfaces partial
     },
   });
   await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
   assert.equal(h.manager.bulkBar.hidden, true);
 
   const cb1 = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-check') && n.dataset.id === 'p1')[0];
@@ -455,6 +633,8 @@ test('Timeline-only main mode disables Open with inline hint while keeping searc
     openDisabledReason: () => 'Open from a workflow with an H3C_Story node',
   });
   await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
 
   assert.equal(h.manager.hintBanner.hidden, false);
   assert.match(h.manager.hintBanner.textContent, /Open from a workflow with an H3C_Story node/);
@@ -474,9 +654,11 @@ test('Timeline-only main mode disables Open with inline hint while keeping searc
   h.manager.destroy();
 });
 
-test('keyboard navigation moves focus, opens on Enter, closes on Escape, and stops propagation to Studio', async () => {
+test('keyboard navigation moves focus inside expanded folder, opens on Enter, closes on Escape, and stops propagation to Studio', async () => {
   const h = createHarness();
   await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
 
   const down = keyEvent('ArrowDown', {target: h.manager.dialog});
   h.manager.dialog.dispatchEvent(down);
@@ -488,13 +670,13 @@ test('keyboard navigation moves focus, opens on Enter, closes on Escape, and sto
   h.manager.dialog.dispatchEvent(up);
   assert.equal(h.manager.focusedIndex, 0);
 
-  // Move to index 1 and press Enter to open p2
+  // Move to index 1 (p3 in General) and press Enter to open p3
   h.manager.dialog.dispatchEvent(keyEvent('ArrowDown', {target: h.manager.dialog}));
   const enter = keyEvent('Enter', {target: h.manager.dialog});
   h.manager.dialog.dispatchEvent(enter);
   await flush();
   assert.equal(h.opened.length, 1);
-  assert.equal(h.opened[0].id, 'p2');
+  assert.equal(h.opened[0].id, 'p3');
   assert.equal(h.manager.isOpen, false);
 
   // Reopen and verify Escape closes dialog and does not leak
@@ -507,9 +689,28 @@ test('keyboard navigation moves focus, opens on Enter, closes on Escape, and sto
   h.manager.destroy();
 });
 
-test('folder create, rename, and delete work inline without window.prompt or window.confirm', async () => {
+test('General folder shows Default badge without Rename/Delete; custom folder Delete shows destination select defaulting to General and sends move_to', async () => {
   const h = createHarness();
   await h.manager.open();
+
+  // General folder shows Default badge and NO Rename/Delete buttons
+  const generalSummary = folderSummaryByName(h.manager.dialog, 'General');
+  assert.ok(generalSummary, 'General folder summary rendered');
+  assert.match(generalSummary.textContent, /Default/);
+  const generalButtons = findAll(generalSummary, (n) => n.tagName === 'BUTTON');
+  assert.equal(generalButtons.length, 0, 'General folder must have NO Rename or Delete buttons');
+
+  // Selecting General in folder filter keeps toolbar Rename/Delete buttons hidden
+  h.manager.folderSelect.value = 'General';
+  h.manager.folderSelect.fire('change');
+  await flush();
+  assert.equal(h.manager.renameFolderButton.hidden, true);
+  assert.equal(h.manager.deleteFolderButton.hidden, true);
+
+  // Reset folder filter to All folders
+  h.manager.folderSelect.value = '';
+  h.manager.folderSelect.fire('change');
+  await flush();
 
   // Create folder
   buttonNamed(h.manager.dialog, '+ Folder').click();
@@ -520,16 +721,12 @@ test('folder create, rename, and delete work inline without window.prompt or win
   await flush();
   assert.deepEqual(h.calls.find((c) => c.path === '/h3c/library/folders')?.body, {action: 'create', name: 'Commercials'});
 
-  // Select folder -> rename & delete buttons appear
-  h.manager.folderSelect.value = 'Album';
-  h.manager.folderSelect.fire('change');
-  await flush();
-  assert.equal(h.manager.renameFolderButton.hidden, false);
-  assert.equal(h.manager.deleteFolderButton.hidden, false);
-
-  // Rename folder
-  h.manager.renameFolderButton.click();
+  // Inline Rename button on Album summary opens folder editor WITHOUT expanding Album
+  const albumSummary = folderSummaryByName(h.manager.dialog, 'Album');
+  buttonNamed(albumSummary, 'Rename').click();
+  assert.equal(folderGroupByName(h.manager.dialog, 'Album').open, false, 'clicking Rename must not toggle <details>');
   const renameInput = h.manager.folderBar.querySelector('.h3cl-folder-input');
+  assert.ok(renameInput);
   renameInput.value = 'LP Releases';
   renameInput.dispatchEvent(keyEvent('Enter', {target: renameInput}));
   await flush();
@@ -538,20 +735,44 @@ test('folder create, rename, and delete work inline without window.prompt or win
     {action: 'rename', name: 'Album', new_name: 'LP Releases'},
   );
 
-  // Delete folder via inline confirmation bar
-  h.setFolders([{name: 'LP Releases', count: 1}, {name: 'Shorts', count: 1}]);
+  // Inline Delete button on custom folder opens confirm bar with destination <select> defaulting to General
+  h.setFolders([
+    {name: 'General', count: 2, total: 2},
+    {name: 'LP Releases', count: 1, total: 1},
+    {name: 'Shorts', count: 1, total: 1},
+  ]);
   await h.manager.refresh();
-  h.manager.folderSelect.value = 'LP Releases';
-  h.manager.folderSelect.fire('change');
-  await flush();
-  h.manager.deleteFolderButton.click();
+  const lpSummary = folderSummaryByName(h.manager.dialog, 'LP Releases');
+  buttonNamed(lpSummary, 'Delete').click();
+  assert.equal(folderGroupByName(h.manager.dialog, 'LP Releases').open, false, 'clicking Delete must not toggle <details>');
   assert.equal(h.manager.confirmBar.hidden, false);
-  assert.match(h.manager.confirmBar.textContent, /Projects inside it stay in your library/);
+  assert.match(h.manager.confirmBar.textContent, /Move its projects to/);
+  const destSelect = h.manager.confirmBar.querySelector('select');
+  assert.ok(destSelect, 'delete folder confirm bar renders destination <select>');
+  assert.equal(destSelect.value, 'General', 'destination <select> defaults to General');
+  const destValues = destSelect.options.map((opt) => opt.value);
+  assert.ok(!destValues.includes('LP Releases'), 'destination <select> excludes the folder being deleted');
+  assert.ok(destValues.includes('General'));
+  assert.ok(destValues.includes('Shorts'));
+
+  // Confirm delete with default destination (General)
   buttonNamed(h.manager.confirmBar, 'Delete folder').click();
   await flush();
   assert.deepEqual(
     h.calls.filter((c) => c.path === '/h3c/library/folders').at(-1)?.body,
-    {action: 'delete', name: 'LP Releases'},
+    {action: 'delete', name: 'LP Releases', move_to: 'General'},
+  );
+
+  // Confirm delete with custom destination (Shorts)
+  buttonNamed(folderSummaryByName(h.manager.dialog, 'LP Releases'), 'Delete').click();
+  const destSelect2 = h.manager.confirmBar.querySelector('select');
+  destSelect2.value = 'Shorts';
+  destSelect2.fire('change');
+  buttonNamed(h.manager.confirmBar, 'Delete folder').click();
+  await flush();
+  assert.deepEqual(
+    h.calls.filter((c) => c.path === '/h3c/library/folders').at(-1)?.body,
+    {action: 'delete', name: 'LP Releases', move_to: 'Shorts'},
   );
   h.manager.destroy();
 });
@@ -693,8 +914,9 @@ test('RC Studio renders ONE header project trigger (no duplicate select), wires 
         return {
           ok: true,
           projects: sampleProjects(),
-          folders: [],
+          folders: [{name: 'General', count: 2, total: 2}, {name: 'Album', count: 1, total: 1}],
           counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+          default_folder: 'General',
         };
       },
       switchProject: async (id) => { switched.push(id); },
@@ -729,16 +951,64 @@ test('RC Studio renders ONE header project trigger (no duplicate select), wires 
     await studioInstance.libraryManager.adapter.onCurrentRemoved(['proj-rc-1'], 'trash');
     assert.deepEqual(removed, [{ids: ['proj-rc-1'], action: 'trash'}]);
 
-    // + New project inside LibraryManager closes manager and opens unified New project dialog with optional title input
-    await studioInstance.libraryManager.adapter.createProject();
+    // + New project inside LibraryManager closes manager and opens unified New project dialog with optional title + mandatory folder picker
+    await studioInstance.libraryManager.adapter.createProject({folder: 'Album'});
+    await flush();
     assert.equal(studioInstance.libraryManager.isOpen, false);
     assert.ok(studioInstance.newProjectDialog?.open, 'unified New project dialog opens');
     const titleInput = studioInstance.newProjectDialog.querySelector('input');
+    const folderSelect = studioInstance.newProjectDialog.querySelector('select');
     assert.ok(titleInput, 'New project dialog includes optional title input');
+    assert.ok(folderSelect, 'New project dialog includes Folder <select>');
+    // Valid HTML: folder field is a <div> with explicit <label for="..."> pointing to folderSelect (never a <label> wrapping two controls)
+    assert.equal(folderSelect.parentNode.tagName, 'DIV', 'folder field wrapper must be a <div>, not a <label> wrapping multiple controls');
+    assert.equal(folderSelect.closest('label'), null, 'folderSelect must not be wrapped inside a <label> with sibling input');
+    assert.ok(folderSelect.id, 'folderSelect has an id for explicit <label for=...>');
+    const folderLabel = folderSelect.parentNode.querySelector('label');
+    assert.ok(folderLabel, 'folder field has an explicit <label>');
+    assert.equal(folderLabel.getAttribute('for'), folderSelect.id, 'folder <label> for attribute points to folderSelect.id');
+    assert.equal(folderSelect.value, 'Album', 'Folder <select> pre-selects folder passed from LibraryManager');
+    assert.ok(folderSelect.options.some((o) => o.value === 'General'));
+    assert.ok(folderSelect.options.some((o) => o.value === '__new__'));
     titleInput.value = 'Fresh Draft';
     buttonNamed(studioInstance.newProjectDialog, 'Create project').click();
     await flush();
-    assert.deepEqual(newProjectArgs, {title: 'Fresh Draft'});
+    // Selecting an existing folder passes {title, folder} WITHOUT createFolder: true
+    assert.deepEqual(newProjectArgs, {title: 'Fresh Draft', folder: 'Album'});
+    assert.equal(newProjectArgs.createFolder, undefined, 'existing folder selection must NOT pass createFolder: true');
+
+    // + New folder… option reveals inline input and passes createFolder: true with typed folder name
+    studioInstance.openNewProject();
+    await flush();
+    const folderSelect2 = studioInstance.newProjectDialog.querySelector('select');
+    const newFolderInput = studioInstance.newProjectDialog.querySelector('.h3cx-new-folder-input');
+    assert.ok(newFolderInput && newFolderInput.hidden === true, 'new folder input hidden until + New folder… chosen');
+    assert.equal(newFolderInput.closest('label'), null, 'newFolderInput is a sibling control outside <label>');
+    folderSelect2.value = '__new__';
+    folderSelect2.fire('change');
+    assert.equal(newFolderInput.hidden, false, 'selecting + New folder… reveals folder-name input');
+    // Blank new folder name prevents submission
+    newProjectArgs = null;
+    buttonNamed(studioInstance.newProjectDialog, 'Create project').click();
+    await flush();
+    assert.equal(newProjectArgs, null, 'empty new folder name blocks submission');
+    assert.equal(studioInstance.newProjectDialog.open, true, 'dialog stays open on empty new folder validation');
+    newFolderInput.value = 'Commercials';
+    buttonNamed(studioInstance.newProjectDialog, 'Create project').click();
+    await flush();
+    assert.deepEqual(newProjectArgs, {title: '', folder: 'Commercials', createFolder: true});
+
+    // Authoritative server refresh prunes stale/deleted folders back to defaultFolder ('General')
+    host._currentFolder = 'DeletedFolder';
+    studioInstance.openNewProject();
+    const folderSelect3 = studioInstance.newProjectDialog.querySelector('select');
+    assert.equal(folderSelect3.value, 'DeletedFolder', 'optimistically seeded before async server refresh');
+    await flush();
+    const refreshedValues = folderSelect3.options.map((o) => o.value);
+    assert.ok(!refreshedValues.includes('DeletedFolder'), 'authoritative server refresh prunes deleted/stale folder');
+    assert.equal(folderSelect3.value, 'General', 'pruned deleted folder falls back to defaultFolder');
+    studioInstance.newProjectDialog.close();
+    host._currentFolder = null;
 
     // Project settings omits redundant "+ New story" and includes "Manage library…"
     await studioInstance.refreshProjectActions();
@@ -889,4 +1159,134 @@ test('LibraryManager passes client_id on /meta mutations and Studio syncs active
     globalThis.localStorage = prevLocalStorage;
     globalThis.MutationObserver = prevMutationObserver;
   }
+});
+
+test('mobile CSS restores 44px touch targets on .h3cl-folder-actions .h3cl-btn and .h3cl-actions .h3cl-btn', async () => {
+  const h = createHarness();
+  await h.manager.open();
+  const css = document.getElementById('h3cl-style')?.textContent ?? '';
+  const mobileMatch = /@media\s*\(\s*max-width:\s*600px\s*\)\s*\{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(mobileMatch, 'h3cl-style must include @media (max-width:600px) block');
+  const mobileCss = mobileMatch[1];
+  assert.match(
+    mobileCss,
+    /\.h3cl-folder-actions\s+\.h3cl-btn\s*,\s*\.h3cl-actions\s+\.h3cl-btn\s*\{[^}]*min-height:\s*44px[^}]*padding:\s*8px\s+10px/i,
+    'mobile CSS must override 26px specificity on folder and row action buttons to 44px touch targets',
+  );
+  h.manager.destroy();
+});
+
+test('toggleFolder preserves keyboard focus on toggled folder summary across expand (including async refresh) and collapse', async () => {
+  let resolveRefresh = null;
+  let holdNextFolderFetch = false;
+  const h = createHarness({
+    request: async (path) => {
+      if (holdNextFolderFetch && path.includes('folder=Album') && path.includes('include_projects=1')) {
+        holdNextFolderFetch = false;
+        await new Promise((r) => { resolveRefresh = r; });
+      }
+      return undefined;
+    },
+  });
+  await h.manager.open();
+
+  // Simulate real browser behavior: destroying the focused node via replaceChildren() drops activeElement to document.body.
+  const origReplace = h.manager.listEl.replaceChildren.bind(h.manager.listEl);
+  h.manager.listEl.replaceChildren = (...nodes) => {
+    const active = document.activeElement;
+    if (active && h.manager.listEl.contains(active)) {
+      document.activeElement = document.body;
+    }
+    return origReplace(...nodes);
+  };
+
+  // 1. Focus Album <summary> and toggle to expand (async fetch held).
+  try {
+    const initialSummary = folderSummaryByName(h.manager.dialog, 'Album');
+    initialSummary.focus();
+    assert.equal(document.activeElement, initialSummary);
+
+    holdNextFolderFetch = true;
+    initialSummary.click();
+    // Immediately after loading render, focus must be restored onto the NEW loading <summary>, not document.body.
+    const loadingSummary = folderSummaryByName(h.manager.dialog, 'Album');
+    assert.notEqual(loadingSummary, initialSummary);
+    assert.equal(document.activeElement, loadingSummary, 'focus must remain on Album summary during loading render');
+
+    // Resolve async refresh -> focus must remain on the final re-rendered Album <summary>.
+    resolveRefresh();
+    resolveRefresh = null;
+    await flush();
+    const expandedSummary = folderSummaryByName(h.manager.dialog, 'Album');
+    assert.notEqual(expandedSummary, loadingSummary);
+    assert.equal(document.activeElement, expandedSummary, 'focus must remain on Album summary after async refresh');
+
+    // 2. Toggle again to collapse -> focus must remain on the re-rendered collapsed Album <summary>.
+    expandedSummary.click();
+    await flush();
+    const collapsedSummary = folderSummaryByName(h.manager.dialog, 'Album');
+    assert.notEqual(collapsedSummary, expandedSummary);
+    assert.equal(document.activeElement, collapsedSummary, 'focus must remain on Album summary after collapse');
+
+    // 3. If user moves focus elsewhere (e.g. searchInput) while async expand refresh is pending, do NOT steal focus back.
+    holdNextFolderFetch = true;
+    collapsedSummary.click();
+    h.manager.searchInput.focus();
+    assert.equal(document.activeElement, h.manager.searchInput);
+    resolveRefresh();
+    resolveRefresh = null;
+    await flush();
+    assert.equal(document.activeElement, h.manager.searchInput, 'async refresh must not steal focus moved by user');
+  } finally {
+    resolveRefresh?.();
+    h.manager.destroy();
+  }
+});
+
+test('onKeydown does not hijack ArrowDown or ArrowUp on <select> or non-search/non-checkbox <input> controls', async () => {
+  const h = createHarness();
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  assert.equal(h.manager.projects.length, 2, 'General folder has 2 projects for arrow navigation');
+  assert.equal(h.manager.focusedIndex, 0);
+
+  // Folder filter <select> and Sort <select>
+  for (const selectEl of [h.manager.folderSelect, h.manager.sortSelect]) {
+    const down = keyEvent('ArrowDown', {target: selectEl});
+    h.manager.dialog.dispatchEvent(down);
+    assert.equal(down.prevented, false, 'ArrowDown on <select> must not call preventDefault()');
+    assert.equal(h.manager.focusedIndex, 0, 'ArrowDown on <select> must not move focusedIndex');
+
+    const up = keyEvent('ArrowUp', {target: selectEl});
+    h.manager.dialog.dispatchEvent(up);
+    assert.equal(up.prevented, false, 'ArrowUp on <select> must not call preventDefault()');
+    assert.equal(h.manager.focusedIndex, 0, 'ArrowUp on <select> must not move focusedIndex');
+  }
+
+  // Row Move <select>
+  const row2 = findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+  buttonNamed(row2, 'Move').click();
+  const moveSelect = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-move-select'))[0];
+  assert.ok(moveSelect);
+  const moveDown = keyEvent('ArrowDown', {target: moveSelect});
+  h.manager.dialog.dispatchEvent(moveDown);
+  assert.equal(moveDown.prevented, false);
+  assert.equal(h.manager.focusedIndex, 0);
+
+  // Generic non-search, non-checkbox <input type="text">
+  const textInput = document.createElement('input');
+  textInput.type = 'text';
+  const inputDown = keyEvent('ArrowDown', {target: textInput});
+  h.manager.dialog.dispatchEvent(inputDown);
+  assert.equal(inputDown.prevented, false, 'ArrowDown on text <input> must not call preventDefault()');
+  assert.equal(h.manager.focusedIndex, 0);
+
+  // Search <input type="search"> still supports ArrowDown / ArrowUp into the list
+  const searchDown = keyEvent('ArrowDown', {target: h.manager.searchInput});
+  h.manager.dialog.dispatchEvent(searchDown);
+  assert.equal(searchDown.prevented, true);
+  assert.equal(h.manager.focusedIndex, 1);
+
+  h.manager.destroy();
 });
