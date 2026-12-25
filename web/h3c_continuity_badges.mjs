@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const STYLE_ID = 'h3cb-style';
+export const CONTINUITY_BADGES_STYLE_ID = 'h3c-continuity-badges-style';
 
 export const CONTINUITY_THRESHOLDS = Object.freeze({
   LIGHTNESS_STEP: 4.5,
@@ -41,17 +41,17 @@ const JOIN_LABELS = Object.freeze({
 });
 
 const CSS = `
-.h3cb-seam-dot {
+.h3chb-seam-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   flex: 0 0 6px;
   box-shadow: 0 0 0 1px rgba(10, 13, 20, 0.82);
 }
-.h3cb-seam-dot[hidden] { display: none !important; }
-.h3cb-seam-dot.is-green { background: #49d68e; }
-.h3cb-seam-dot.is-amber { background: #f2b84b; }
-.h3cb-seam-dot.is-red { background: #f2645a; }
+.h3chb-seam-dot[hidden] { display: none !important; }
+.h3chb-seam-dot.is-green { background: #49d68e; }
+.h3chb-seam-dot.is-amber { background: #f2b84b; }
+.h3chb-seam-dot.is-red { background: #f2645a; }
 
 .h3cet-root .h3cet-join-pill[data-seam-health="green"],
 .h3cet-root .h3cet-join-pill[data-seam-health="amber"],
@@ -62,7 +62,7 @@ const CSS = `
   border-color: rgba(242, 100, 90, 0.9);
 }
 
-.h3cb-pill {
+.h3chb-pill {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
@@ -82,60 +82,60 @@ const CSS = `
   user-select: none;
   transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
 }
-.h3cb-pill[hidden] { display: none !important; }
-.h3cb-pill.is-expanded { margin-left: auto; }
-.h3cet-mem-badge:not([hidden]) + .h3cb-pill.is-expanded { margin-left: 0; }
-.h3cb-pill.is-compact {
+.h3chb-pill[hidden] { display: none !important; }
+.h3chb-pill.is-expanded { margin-left: auto; }
+.h3cet-mem-badge:not([hidden]) + .h3chb-pill.is-expanded { margin-left: 0; }
+.h3chb-pill.is-compact {
   height: 15px;
   padding: 0 4.5px;
   margin-left: 3px;
   text-shadow: none;
 }
-.h3cb-pill.tone-green {
+.h3chb-pill.tone-green {
   background: rgba(28, 68, 50, 0.72);
   border: 1px solid rgba(73, 214, 142, 0.54);
   color: #c8f7dc;
 }
-.h3cb-pill.tone-green:hover {
+.h3chb-pill.tone-green:hover {
   background: rgba(36, 88, 64, 0.88);
   border-color: rgba(98, 232, 162, 0.85);
 }
-.h3cb-pill.tone-amber {
+.h3chb-pill.tone-amber {
   background: rgba(78, 53, 18, 0.78);
   border: 1px solid rgba(242, 184, 75, 0.68);
   color: #fde6ad;
 }
-.h3cb-pill.tone-amber:hover {
+.h3chb-pill.tone-amber:hover {
   background: rgba(98, 67, 22, 0.92);
   border-color: rgba(248, 202, 104, 0.92);
 }
-.h3cb-pill.tone-red {
+.h3chb-pill.tone-red {
   background: rgba(84, 26, 26, 0.84);
   border: 1px solid rgba(242, 100, 90, 0.78);
   color: #ffd3cf;
 }
-.h3cb-pill.tone-red:hover {
+.h3chb-pill.tone-red:hover {
   background: rgba(108, 32, 32, 0.95);
   border-color: rgba(255, 132, 124, 0.96);
 }
-.h3cb-pill:focus-visible {
+.h3chb-pill:focus-visible {
   outline: 2px solid #8fbcff;
   outline-offset: 1px;
 }
-.h3cb-spark {
+.h3chb-spark {
   display: block;
   flex-shrink: 0;
   overflow: visible;
 }
-.h3cb-readout {
+.h3chb-readout {
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-.h3cb-pill.is-tight .h3cb-readout {
+.h3chb-pill.is-tight .h3chb-readout {
   display: none;
 }
 
-.h3cb-scorecard {
+.h3chb-scorecard {
   position: fixed;
   z-index: 100020;
   pointer-events: none;
@@ -150,8 +150,8 @@ const CSS = `
   font: 500 11px/1.38 system-ui, -apple-system, Segoe UI, sans-serif;
   font-variant-numeric: tabular-nums;
 }
-.h3cb-scorecard[hidden] { display: none !important; }
-.h3cb-sc-head {
+.h3chb-scorecard[hidden] { display: none !important; }
+.h3chb-sc-head {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -159,41 +159,41 @@ const CSS = `
   margin-bottom: 5px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.09);
 }
-.h3cb-sc-title {
+.h3chb-sc-title {
   font-weight: 700;
   color: #f3f6fc;
   margin-right: auto;
 }
-.h3cb-sc-verdict {
+.h3chb-sc-verdict {
   font-size: 10px;
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 999px;
 }
-.h3cb-sc-verdict.tone-green { background: rgba(73, 214, 142, 0.18); color: #9af2c0; border: 1px solid rgba(73, 214, 142, 0.45); }
-.h3cb-sc-verdict.tone-amber { background: rgba(242, 184, 75, 0.2); color: #fce097; border: 1px solid rgba(242, 184, 75, 0.5); }
-.h3cb-sc-verdict.tone-red { background: rgba(242, 100, 90, 0.22); color: #ffc2bd; border: 1px solid rgba(242, 100, 90, 0.55); }
-.h3cb-sc-grid {
+.h3chb-sc-verdict.tone-green { background: rgba(73, 214, 142, 0.18); color: #9af2c0; border: 1px solid rgba(73, 214, 142, 0.45); }
+.h3chb-sc-verdict.tone-amber { background: rgba(242, 184, 75, 0.2); color: #fce097; border: 1px solid rgba(242, 184, 75, 0.5); }
+.h3chb-sc-verdict.tone-red { background: rgba(242, 100, 90, 0.22); color: #ffc2bd; border: 1px solid rgba(242, 100, 90, 0.55); }
+.h3chb-sc-grid {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 2.5px 10px;
   align-items: baseline;
 }
-.h3cb-sc-key {
+.h3chb-sc-key {
   font-size: 10px;
   font-weight: 600;
   color: #9ba6ba;
   white-space: nowrap;
 }
-.h3cb-sc-val {
+.h3chb-sc-val {
   color: #e8eef8;
   text-align: right;
   overflow-wrap: anywhere;
 }
-.h3cb-sc-val.is-warn { color: #fad782; }
-.h3cb-sc-val.is-bad { color: #ffaaa3; }
-.h3cb-sc-val.is-ok { color: #9ef0c1; }
-.h3cb-sc-notes {
+.h3chb-sc-val.is-warn { color: #fad782; }
+.h3chb-sc-val.is-bad { color: #ffaaa3; }
+.h3chb-sc-val.is-ok { color: #9ef0c1; }
+.h3chb-sc-notes {
   margin-top: 5px;
   padding-top: 5px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
@@ -203,8 +203,8 @@ const CSS = `
   font-size: 10.5px;
   color: #ffd099;
 }
-.h3cb-sc-notes.is-bad { color: #ffb5ae; }
-.h3cb-sc-foot {
+.h3chb-sc-notes.is-bad { color: #ffb5ae; }
+.h3chb-sc-foot {
   margin-top: 5px;
   font-size: 10px;
   color: #8b98b0;
@@ -231,9 +231,9 @@ function svgEl(tag, attrs = {}) {
 
 export function injectContinuityBadgeStyles() {
   if (typeof document === 'undefined' || !document.head) return;
-  if (document.getElementById(STYLE_ID)) return;
+  if (document.getElementById(CONTINUITY_BADGES_STYLE_ID)) return;
   const style = el('style');
-  style.id = STYLE_ID;
+  style.id = CONTINUITY_BADGES_STYLE_ID;
   style.textContent = CSS;
   document.head.append(style);
 }
@@ -962,6 +962,7 @@ export function computeSparklineGeometry(sparkline, { width = 26, height = 11 } 
 // Singleton non-interactive floating Continuity Scorecard HUD portal (zero keyboard capture, escapes overflow:hidden).
 let scorecardEl = null;
 let activeAnchor = null;
+let portalDismissDoc = null;
 
 export function hideContinuityScorecard() {
   if (activeAnchor) {
@@ -974,11 +975,29 @@ export function hideContinuityScorecard() {
   if (scorecardEl) scorecardEl.hidden = true;
 }
 
+function attachPortalDismissListeners() {
+  if (typeof document === 'undefined' || portalDismissDoc === document) return;
+  portalDismissDoc = document;
+  const dismissIfOpen = () => {
+    if (scorecardEl && !scorecardEl.hidden) hideContinuityScorecard();
+  };
+  const dismissOnEscape = (event) => {
+    if (scorecardEl && !scorecardEl.hidden && (event?.key === 'Escape' || event?.code === 'Escape')) {
+      hideContinuityScorecard();
+    }
+  };
+  document.addEventListener?.('scroll', dismissIfOpen, true);
+  document.addEventListener?.('wheel', dismissIfOpen, { capture: true, passive: true });
+  document.addEventListener?.('pointerdown', dismissIfOpen, true);
+  document.addEventListener?.('keydown', dismissOnEscape, true);
+}
+
 function ensureScorecardPortal() {
   if (typeof document === 'undefined' || !document.body) return null;
   injectContinuityBadgeStyles();
+  attachPortalDismissListeners();
   if (scorecardEl && scorecardEl.parentNode === document.body) return scorecardEl;
-  scorecardEl = el('div', 'h3cb-scorecard');
+  scorecardEl = el('div', 'h3chb-scorecard');
   scorecardEl.setAttribute('role', 'tooltip');
   scorecardEl.hidden = true;
   document.body.append(scorecardEl);
@@ -988,18 +1007,18 @@ function ensureScorecardPortal() {
 function renderScorecardDom(portal, payload) {
   const sc = payload.scorecard;
   const tones = payload.tones ?? {};
-  const head = el('div', 'h3cb-sc-head');
+  const head = el('div', 'h3chb-sc-head');
   head.append(
-    el('span', `h3cb-seam-dot is-${payload.dotTone}`),
-    el('span', 'h3cb-sc-title', sc.heading),
-    el('span', `h3cb-sc-verdict tone-${payload.badgeLevel}`, sc.verdict),
+    el('span', `h3chb-seam-dot is-${payload.dotTone}`),
+    el('span', 'h3chb-sc-title', sc.heading),
+    el('span', `h3chb-sc-verdict tone-${payload.badgeLevel}`, sc.verdict),
   );
 
-  const grid = el('div', 'h3cb-sc-grid');
+  const grid = el('div', 'h3chb-sc-grid');
   const addRow = (key, value, tone = '') => {
     grid.append(
-      el('span', 'h3cb-sc-key', key),
-      el('span', `h3cb-sc-val${tone ? ` ${tone}` : ''}`, value),
+      el('span', 'h3chb-sc-key', key),
+      el('span', `h3chb-sc-val${tone ? ` ${tone}` : ''}`, value),
     );
   };
 
@@ -1013,11 +1032,11 @@ function renderScorecardDom(portal, payload) {
 
   const children = [head, grid];
   if (Array.isArray(sc.notes) && sc.notes.length > 0) {
-    const notesEl = el('div', `h3cb-sc-notes${payload.badgeLevel === 'red' ? ' is-bad' : ''}`);
+    const notesEl = el('div', `h3chb-sc-notes${payload.badgeLevel === 'red' ? ' is-bad' : ''}`);
     for (const note of sc.notes) notesEl.append(el('div', null, note));
     children.push(notesEl);
   }
-  children.push(el('div', 'h3cb-sc-foot', 'Click to open Continuity check'));
+  children.push(el('div', 'h3chb-sc-foot', 'Click to open Continuity check'));
   portal.replaceChildren(...children);
 }
 
@@ -1100,7 +1119,7 @@ export function decorateJoinPillContinuity(pill, report) {
   pill.classList.toggle('is-seam-red', level === 'red');
 
   if (report.seamHealth.visible) {
-    const dot = el('span', `h3cb-seam-dot is-${level}`);
+    const dot = el('span', `h3chb-seam-dot is-${level}`);
     dot.setAttribute('aria-hidden', 'true');
     const joinDot = [...(pill.children ?? [])].find((c) => c.classList?.contains?.('h3cet-join-dot'));
     if (joinDot && typeof joinDot.after === 'function') joinDot.after(dot);
@@ -1131,7 +1150,7 @@ export function createContinuityBadge(report, {
 
   const pill = el(
     'button',
-    `h3cb-pill is-${variant} tone-${report.badgeLevel}${compact ? ' is-tight' : ''}`,
+    `h3chb-pill is-${variant} tone-${report.badgeLevel}${compact ? ' is-tight' : ''}`,
   );
   const scorecardPayload = buildScorecardPayload(report);
   pill.type = 'button';
@@ -1145,12 +1164,12 @@ export function createContinuityBadge(report, {
 
   // Constant 3-child DOM shape ([seamDot, sparkSvg, readoutSpan]) so `replaceChanged` patches in place with 0 churn!
   const dotTone = report.seamHealth.visible ? report.seamHealth.level : report.badgeLevel;
-  const seamDot = el('span', `h3cb-seam-dot is-${dotTone}`);
+  const seamDot = el('span', `h3chb-seam-dot is-${dotTone}`);
   seamDot.setAttribute('aria-hidden', 'true');
   seamDot.hidden = !report.seamHealth.visible;
 
   const svg = svgEl('svg', {
-    class: 'h3cb-spark',
+    class: 'h3chb-spark',
     viewBox: `0 0 ${geom.width} ${geom.height}`,
     width: geom.width,
     height: geom.height,
@@ -1158,7 +1177,7 @@ export function createContinuityBadge(report, {
     focusable: 'false',
   });
   const bandRect = svgEl('rect', {
-    class: 'h3cb-spark-band',
+    class: 'h3chb-spark-band',
     x: geom.safeBand.x,
     y: geom.safeBand.y,
     width: geom.safeBand.width,
@@ -1168,7 +1187,7 @@ export function createContinuityBadge(report, {
     opacity: '0.11',
   });
   const zeroLine = svgEl('line', {
-    class: 'h3cb-spark-zero',
+    class: 'h3chb-spark-zero',
     x1: geom.padX,
     y1: geom.midY,
     x2: Number((geom.width - geom.padX).toFixed(2)),
@@ -1179,7 +1198,7 @@ export function createContinuityBadge(report, {
     opacity: '0.34',
   });
   const driftPoly = svgEl('polyline', {
-    class: 'h3cb-spark-drift',
+    class: 'h3chb-spark-drift',
     points: geom.driftPoints,
     fill: 'none',
     stroke: '#d0a8ff',
@@ -1189,7 +1208,7 @@ export function createContinuityBadge(report, {
     opacity: geom.hasDriftCurve ? '0.78' : '0',
   });
   const lumaPoly = svgEl('polyline', {
-    class: 'h3cb-spark-luma',
+    class: 'h3chb-spark-luma',
     points: geom.lumaPoints,
     fill: 'none',
     stroke: 'currentColor',
@@ -1198,7 +1217,7 @@ export function createContinuityBadge(report, {
     'stroke-linejoin': 'round',
   });
   const cursorDot = svgEl('circle', {
-    class: 'h3cb-spark-cursor',
+    class: 'h3chb-spark-cursor',
     cx: geom.cursor.cx,
     cy: geom.cursor.cy,
     r: geom.cursor.r,
@@ -1206,7 +1225,7 @@ export function createContinuityBadge(report, {
   });
   svg.append(bandRect, zeroLine, driftPoly, lumaPoly, cursorDot);
 
-  const readout = el('span', 'h3cb-readout', report.shortReadout || '0.0');
+  const readout = el('span', 'h3chb-readout', report.shortReadout || '0.0');
   pill.append(seamDot, svg, readout);
 
   pill.addEventListener('pointerdown', (event) => {

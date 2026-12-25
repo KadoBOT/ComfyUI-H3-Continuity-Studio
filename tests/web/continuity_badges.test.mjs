@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findAll, installDom } from './fake_dom.mjs';
 import {
+  CONTINUITY_BADGES_STYLE_ID,
   CONTINUITY_THRESHOLDS,
   computeSparklineGeometry,
   createContinuityBadge,
@@ -103,8 +104,25 @@ function setupStudioDom() {
   patchStyle(docEl);
   const origCreate = document.createElement.bind(document);
   document.createElement = (tag) => patchStyle(origCreate(tag));
-  document.addEventListener = () => {};
-  document.removeEventListener = () => {};
+  const docListeners = new Map();
+  document.addEventListener = (type, fn, opts) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push({ fn, capture });
+  };
+  document.removeEventListener = (type, fn, opts) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    docListeners.set(
+      type,
+      (docListeners.get(type) ?? []).filter((entry) => !(entry.fn === fn && entry.capture === capture)),
+    );
+  };
+  document.dispatchEvent = (event) => {
+    const entries = [...(docListeners.get(event.type) ?? [])];
+    for (const entry of entries.filter((e) => e.capture)) entry.fn(event);
+    for (const entry of entries.filter((e) => !e.capture)) entry.fn(event);
+    return true;
+  };
   globalThis.window = globalThis;
   globalThis.addEventListener ??= () => {};
   globalThis.removeEventListener ??= () => {};
@@ -487,7 +505,7 @@ test('DOM builders keep XSS-safe text, preserve Join Pill textContent, and rende
   };
   const reports = evaluateTimelineContinuity(state, status);
 
-  // Join pill decoration keeps exact label textContent ("Extend") while adding .h3cb-seam-dot
+  // Join pill decoration keeps exact label textContent ("Extend") while adding .h3chb-seam-dot
   const joinPill = document.createElement('button');
   joinPill.className = 'h3cet-join-pill kind-continue';
   joinPill.title = 'Join into Clip 2: Extend';
@@ -499,7 +517,7 @@ test('DOM builders keep XSS-safe text, preserve Join Pill textContent, and rende
   decorateJoinPillContinuity(joinPill, reports[1]);
   assert.equal(joinPill.textContent, 'Extend', 'Seam health dot never pollutes Join Pill textContent');
   assert.equal(joinPill.dataset.seamHealth, 'red');
-  assert.ok(joinPill.querySelector('.h3cb-seam-dot.is-red'));
+  assert.ok(joinPill.querySelector('.h3chb-seam-dot.is-red'));
 
   // Sparkline pill + real-browser bounding rect hover scorecard test
   const badge = createContinuityBadge(reports[1], { variant: 'expanded' });
@@ -511,7 +529,7 @@ test('DOM builders keep XSS-safe text, preserve Join Pill textContent, and rende
   assert.equal(findAll(badge, (n) => n.tagName === 'IMG').length, 0, 'Zero XSS HTML injection inside badge');
 
   badge.dispatchEvent({ type: 'pointerenter', bubbles: false });
-  const portal = document.body.querySelector('.h3cb-scorecard');
+  const portal = document.body.querySelector('.h3chb-scorecard');
   assert.ok(portal && !portal.hidden, 'Hovering badge opens floating Continuity Scorecard portal on document.body');
   assert.equal(badge.getAttribute('title'), null, 'Native title is stashed while custom hover scorecard is open');
   assert.equal(findAll(portal, (n) => n.tagName === 'IMG').length, 0, 'Zero XSS HTML injection inside scorecard portal');
@@ -520,6 +538,20 @@ test('DOM builders keep XSS-safe text, preserve Join Pill textContent, and rende
   badge.dispatchEvent({ type: 'pointerleave', bubbles: false });
   assert.equal(portal.hidden, true, 'Leaving badge hides scorecard portal');
   assert.equal(badge.title, savedTitle, 'Native accessible title is restored on pointerleave');
+
+  // Verify capture-phase dismissal on scroll, wheel, pointerdown, and Escape keydown so portal is never orphaned
+  for (const dismissEvent of [
+    { type: 'scroll' },
+    { type: 'wheel' },
+    { type: 'pointerdown' },
+    { type: 'keydown', key: 'Escape', code: 'Escape' },
+  ]) {
+    badge.dispatchEvent({ type: 'pointerenter', bubbles: false });
+    assert.equal(portal.hidden, false, `Portal opens before ${dismissEvent.type}`);
+    document.dispatchEvent(dismissEvent);
+    assert.equal(portal.hidden, true, `Capture-phase ${dismissEvent.type} immediately hides floating scorecard portal`);
+    assert.equal(badge.title, savedTitle, `Capture-phase ${dismissEvent.type} restores stashed native title`);
+  }
   hideContinuityScorecard();
 });
 
@@ -560,15 +592,26 @@ test('Compact Timeline mounts sparkline badges with zero status-poll DOM replace
   const { editor } = createEditorHost(doc, initialStatus);
   document.body.append(editor.root);
 
+  // Verify BridgePanel (#h3cb-style) and ContinuityBadges (#h3c-continuity-badges-style) both coexist in document.head
+  const bridgesStyle = document.getElementById('h3cb-style');
+  const badgesStyle = document.getElementById(CONTINUITY_BADGES_STYLE_ID);
+  assert.ok(bridgesStyle, 'BridgePanel stylesheet (#h3cb-style) is injected');
+  assert.ok(badgesStyle, 'ContinuityBadges stylesheet (#h3c-continuity-badges-style) is injected without collision');
+  assert.notEqual(bridgesStyle, badgesStyle);
+  assert.match(bridgesStyle.textContent, /\.h3cb-root\b/, 'BridgePanel CSS retains .h3cb-root rules');
+  assert.match(badgesStyle.textContent, /\.h3chb-pill\b/, 'ContinuityBadges CSS injects .h3chb-pill rules');
+  assert.match(badgesStyle.textContent, /\.h3chb-seam-dot\b/, 'ContinuityBadges CSS injects .h3chb-seam-dot rules');
+  assert.match(badgesStyle.textContent, /\.h3chb-scorecard\b/, 'ContinuityBadges CSS injects .h3chb-scorecard rules');
+
   const pagesShown = [];
   editor.root.addEventListener('h3c-show-page', (e) => pagesShown.push(e.detail?.page));
 
-  const compactBadges = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3cb-pill'));
+  const compactBadges = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3chb-pill'));
   assert.equal(compactBadges.length, 2, 'Scene root + checked Clip 2 both mount compact sparkline badges');
   const c2Badge = compactBadges[1];
   assert.equal(c2Badge.dataset.continuityHealth, 'green');
   assert.equal(c2Badge.dataset.seamHealth, 'green');
-  assert.ok(c2Badge.querySelector('svg.h3cb-spark'), 'Contains inline SVG sparkline');
+  assert.ok(c2Badge.querySelector('svg.h3chb-spark'), 'Contains inline SVG sparkline');
 
   // Updating continuity telemetry in-place via setStatus patches attributes without replacing .h3ct-box DOM nodes!
   const replacedBefore = editor.trackEl.replaced ?? 0;
@@ -588,14 +631,14 @@ test('Compact Timeline mounts sparkline badges with zero status-poll DOM replace
     ],
   });
   assert.equal(editor.trackEl.replaced ?? 0, replacedBefore, 'Zero .h3ct-box node replacement churn on telemetry update');
-  const updatedC2Badge = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3cb-pill'))[1];
+  const updatedC2Badge = findAll(editor.trackEl, (n) => n.classList?.contains?.('h3chb-pill'))[1];
   assert.equal(updatedC2Badge.dataset.continuityHealth, 'amber');
-  assert.equal(updatedC2Badge.querySelector('.h3cb-readout').textContent, 'Δ-6.2');
+  assert.equal(updatedC2Badge.querySelector('.h3chb-readout').textContent, 'Δ-6.2');
 
   // Verify live hover scorecard portal after in-place replaceChanged patch reads the NEW -6.2 L* payload, not stale +0.4 L*
   updatedC2Badge.getBoundingClientRect = () => ({ left: 180, top: 220, right: 230, bottom: 236, width: 50, height: 16 });
   updatedC2Badge.dispatchEvent({ type: 'pointerenter', bubbles: false });
-  const portal = document.body.querySelector('.h3cb-scorecard');
+  const portal = document.body.querySelector('.h3chb-scorecard');
   assert.ok(portal && !portal.hidden);
   assert.match(portal.textContent, /-6\.2 L\*/, 'Patched badge hover portal shows updated -6.2 L* scorecard');
   assert.doesNotMatch(portal.textContent, /\+0\.4 L\*/);
@@ -679,15 +722,15 @@ test('Expanded Timeline mounts Join Pill Seam Health Dots + Card Header Sparklin
   const pillC3 = et._seamJoinPills.get('c3');
   const pillC4 = et._seamJoinPills.get('c4');
   assert.equal(pillC2.dataset.seamHealth, 'green');
-  assert.ok(pillC2.querySelector('.h3cb-seam-dot.is-green'));
+  assert.ok(pillC2.querySelector('.h3chb-seam-dot.is-green'));
   assert.equal(pillC2.textContent, 'Extend');
 
   assert.equal(pillC3.dataset.seamHealth, 'red');
-  assert.ok(pillC3.querySelector('.h3cb-seam-dot.is-red'));
+  assert.ok(pillC3.querySelector('.h3chb-seam-dot.is-red'));
   assert.equal(pillC3.textContent, 'Cut');
 
   assert.equal(pillC4.dataset.seamHealth, 'neutral');
-  assert.equal(pillC4.querySelector('.h3cb-seam-dot'), null, 'Clean new_scene join pill stays clutter-free');
+  assert.equal(pillC4.querySelector('.h3chb-seam-dot'), null, 'Clean new_scene join pill stays clutter-free');
   assert.equal(pillC4.textContent, 'New scene');
 
   // Identical status poll hits _videoStructKey fast-path without replacing card DOM
@@ -696,7 +739,7 @@ test('Expanded Timeline mounts Join Pill Seam Health Dots + Card Header Sparklin
   assert.equal(et._videoNodes.get('c2').card, cardBefore, 'Zero ExpandedTimeline card DOM churn on unchanged status poll');
 
   // Clicking Clip 2's header sparkline pill minimizes Expanded Timeline and opens Clip 2's Continuity check in Studio
-  const c2HeaderBadge = et._videoNodes.get('c2').card.querySelector('.h3cb-pill.is-expanded');
+  const c2HeaderBadge = et._videoNodes.get('c2').card.querySelector('.h3chb-pill.is-expanded');
   assert.ok(c2HeaderBadge, 'Expanded clip card header mounts .h3cb-pill.is-expanded');
   c2HeaderBadge.click();
 
@@ -778,7 +821,7 @@ test('Expanded Timeline supports bridged joins, multi-track join pills, severe q
   studio.setTimelineExpanded(false);
   editor.trackEditor.expanded = true;
   editor.trackEditor.render(editor.trackEditor.span);
-  const trackBadges = findAll(editor.trackEditor.rows, (n) => n.classList?.contains?.('h3cb-pill'));
+  const trackBadges = findAll(editor.trackEditor.rows, (n) => n.classList?.contains?.('h3chb-pill'));
   const c4TrackBadges = trackBadges.filter((n) => n.dataset?.continuityBadge === 'c4');
   assert.ok(c4TrackBadges.length >= 1, 'Multi-track Compact Timeline (.h3ct-track-clip) mounts continuity sparkline badge');
   assert.equal(c4TrackBadges[0].dataset.continuityHealth, 'red');
@@ -792,7 +835,7 @@ test('Expanded Timeline supports bridged joins, multi-track join pills, severe q
   studio.setTimelineExpanded(true);
   editor.select(0);
   editor.setTab('prompt');
-  const c2ExpandedBadge = et._videoNodes.get('c2').card.querySelector('.h3cb-pill.is-expanded');
+  const c2ExpandedBadge = et._videoNodes.get('c2').card.querySelector('.h3chb-pill.is-expanded');
   c2ExpandedBadge.dispatchEvent({
     type: 'keydown',
     key: ' ',
