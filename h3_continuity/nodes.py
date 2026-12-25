@@ -433,25 +433,66 @@ class H3C_Continue(io.ComfyNode):
 class H3C_ContinuationModel(io.ComfyNode):
     @classmethod
     def define_schema(cls):
+        from . import continuity_stg
         return io.Schema(
             node_id="H3C_ContinuationModel",
             display_name="H3 Continuation Model",
             category=CATEGORY,
             description="Samples boxes that continue the box before (and bridges) with continuation_model, for "
-                        "example the model with a LoRA trained for continuations, and every other box with model.",
+                        "example the model with a LoRA trained for continuations, and every other box with model. "
+                        "Optionally applies Veda-compatible Context-Contrastive Spatio-Temporal Guidance (STG) "
+                        "when stg_scale > 0.",
             inputs=[
                 io.Model.Input("model", tooltip="The model for boxes that start fresh or cut."),
                 SegmentType.Input("segment", tooltip="From H3 Timeline or H3 Continue."),
                 io.Model.Input("continuation_model", optional=True,
                                tooltip="The model for continuing boxes. Unconnected: every box uses model."),
+                io.Float.Input("stg_scale", default=continuity_stg.DEFAULT_STG_SCALE, min=0.0, max=5.0, step=0.05,
+                               optional=True,
+                               tooltip="Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 "
+                                       "(0.0 = off, exact pass-through; try 0.5-1.2)."),
+                io.Combo.Input("stg_mode", options=list(continuity_stg.STG_MODES),
+                               default=continuity_stg.DEFAULT_STG_MODE, optional=True,
+                               tooltip="context_contrast: steers toward strict prefix continuity and away from "
+                                       "unanchored pop-ins. temporal_skip: classic video STG residual skip on "
+                                       "generated tokens. hybrid: combines prefix contrast and temporal skip."),
+                io.String.Input("stg_blocks", default=continuity_stg.DEFAULT_STG_BLOCKS, optional=True,
+                                tooltip="DiT double_block indices or ranges perturbed during STG (default '28')."),
+                io.Float.Input("stg_start", default=continuity_stg.DEFAULT_STG_START, min=0.0, max=1.0, step=0.01,
+                               optional=True,
+                               tooltip="Normalized step/sigma progress where STG begins (default 0.10)."),
+                io.Float.Input("stg_end", default=continuity_stg.DEFAULT_STG_END, min=0.0, max=1.0, step=0.01,
+                               optional=True,
+                               tooltip="Normalized step/sigma progress where STG ends (default 0.38; ~2 of 8 steps)."),
             ],
             outputs=[io.Model.Output(display_name="model")],
         )
 
     @classmethod
-    def execute(cls, model, segment, continuation_model=None) -> io.NodeOutput:
-        continues = segment.carried_video is not None
-        return io.NodeOutput(continuation_model if continues and continuation_model is not None else model)
+    def execute(
+        cls,
+        model,
+        segment,
+        continuation_model=None,
+        stg_scale=0.0,
+        stg_mode="context_contrast",
+        stg_blocks="28",
+        stg_start=0.10,
+        stg_end=0.38,
+    ) -> io.NodeOutput:
+        from . import continuity_stg
+        continues = getattr(segment, "carried_video", None) is not None
+        selected = continuation_model if continues and continuation_model is not None else model
+        guided = continuity_stg.apply_continuity_stg(
+            selected,
+            segment,
+            stg_scale=stg_scale,
+            stg_mode=stg_mode,
+            stg_blocks=stg_blocks,
+            stg_start=stg_start,
+            stg_end=stg_end,
+        )
+        return io.NodeOutput(guided)
 
 
 class H3C_SigmasTail(io.ComfyNode):
