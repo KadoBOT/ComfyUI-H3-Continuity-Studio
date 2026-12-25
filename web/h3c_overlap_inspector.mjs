@@ -1,6 +1,6 @@
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {SeamInspectorModal} from './h3c_seam_inspector.mjs?v=6c51aa745fa1';
+import {SeamInspectorModal} from './h3c_seam_inspector.mjs?v=04cc1246ff83';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 const matches=(s,a,b)=>[a,b].includes(s.from)&&[a,b].includes(s.to);
 export function overlapDraft(state,from,to) {

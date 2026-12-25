@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=e23d18b2dfde';
+import {TrackEditor} from './h3c_track_editor.mjs?v=3533dbee2847';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
@@ -22,7 +22,8 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=f7cfbe8b96ee';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b7297837b72d';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=0c1c27216ce9';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=50ff3b693415';
+import { canInspectSeam } from './h3c_seam_inspector.mjs?v=04cc1246ff83';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=d6bb5fe3717a';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
@@ -31,7 +32,7 @@ import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5e7dd2d2defe';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=498a3c612a51';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=3615391f31a4';
 
 export { MAX_TAKES };
 
@@ -1020,9 +1021,14 @@ export class TimelineEditor {
     });
     decorateIcon(this.playJoinButton, 'play', 'Play join', {text: true});
     this.playJoinButton.hidden = true;
+    this.inspectSeamButton = button('Inspect A/B seam', 'Open Seam A/B Split-Wipe, Onion-Skin & ΔLuma Frame Inspector', () => {
+      this.bridges.openSeamInspector();
+    });
+    decorateIcon(this.inspectSeamButton, 'eye', 'Inspect A/B seam', {text: true});
+    this.inspectSeamButton.hidden = true;
     this.clipActions = el('div', 'h3ct-clip-actions');
     const actions = el('div', 'h3ct-row');
-    actions.append(this.playJoinButton, this.leftButton, this.rightButton, this.duplicateButton, this.deleteButton);
+    actions.append(this.playJoinButton, this.inspectSeamButton, this.leftButton, this.rightButton, this.duplicateButton, this.deleteButton);
     this.clipActions.append(actions);
     panelHead.append(this.titleEl, el('span', 'h3ct-grow'), this.clipActions, render);
     this.panelTabsEl = el('div', 'h3ct-panel-tabs');
@@ -6826,6 +6832,20 @@ export class TimelineEditor {
     this.playJoinButton.hidden = !joinRegion;
     if (joinRegion) {
       this.playJoinButton.title = `Play ${(joinRegion.end - joinRegion.start).toFixed(1)} s across the join into clip ${this.selected + 1}`;
+    }
+    if (this.inspectSeamButton) {
+      const prevSeamIdx = tracks.enabled(this.state)
+        ? (trackIndex.prevIndex[this.selected] ?? trackIndex.prevAnyIndex[this.selected] ?? null)
+        : (this.selected > 0 ? this.selected - 1 : null);
+      const hasIncomingSeam = !layer && prevSeamIdx !== null && prevSeamIdx >= 0;
+      this.inspectSeamButton.hidden = !hasIncomingSeam;
+      if (hasIncomingSeam) {
+        const seamCheck = canInspectSeam(this, this.selected);
+        this.inspectSeamButton.disabled = !seamCheck.ok;
+        this.inspectSeamButton.title = seamCheck.ok
+          ? `Compare outgoing clip ${prevSeamIdx + 1} and incoming clip ${this.selected + 1} boundary frames`
+          : seamCheck.reason;
+      }
     }
     const statusForInfo = this.stale || layer ? null : this.statusOf(box);
     const isImported = !layer && model.isImported(this.state, this.selected);

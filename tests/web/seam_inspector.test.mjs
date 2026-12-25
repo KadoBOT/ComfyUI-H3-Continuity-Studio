@@ -5,6 +5,7 @@ import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
 import { BridgePanel } from '../../web/h3c_bridges.mjs';
 import { OverlapInspector } from '../../web/h3c_overlap_inspector.mjs';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import {
   lumaBt709,
   computeCornerVignette,
@@ -583,3 +584,268 @@ test('OverlapInspector mounts Inspect A/B seam button and compares cross-track s
   overlap.destroy();
   assert.equal(overlap.seamInspector, null);
 });
+
+test('TimelineEditor mounts Inspect A/B seam in clip header actions for Continue, Transition, unbridged Cut, and New scene clips', async () => {
+  setupDom();
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.querySelectorAll ??= () => [];
+  proto.querySelector ??= () => null;
+  proto.setCustomValidity ??= () => {};
+  proto.closest ??= function closest(selector) {
+    const classes = String(selector || '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.startsWith('.'))
+      .map((part) => part.slice(1));
+    let cur = this;
+    while (cur) {
+      if (classes.some((name) => cur.classList?.contains?.(name))) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+  if (!('isConnected' in proto)) {
+    Object.defineProperty(proto, 'isConnected', {
+      configurable: true,
+      get() { return Boolean(this.parentNode); },
+    });
+  }
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    node.style.setProperty ??= function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty ??= function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  globalThis.getComputedStyle ??= () => ({ touchAction: '', getPropertyValue: () => '' });
+
+  const doc = {
+    version: 1,
+    prompt: 'Street walk.',
+    boxes: [
+      { id: 'b1', frames: 90, cut: true, prompt: 'Wide street.' },
+      { id: 'b2', frames: 85, cut: false, prompt: 'Continue walking.' },
+      { id: 'b3', frames: 90, cut: true, prompt: 'Unbridged cut.' },
+      { id: 'b4', frames: 90, cut: true, new_scene: true, prompt: 'New location.' },
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    undoStep() {},
+  };
+  const file = (filename) => ({ filename, type: 'output' });
+  const editor = new TimelineEditor(host);
+  const studioShell = document.createElement('div');
+  studioShell.className = 'h3cx-studio';
+  studioShell.append(editor.root);
+
+  try {
+    // Before Clip 2 renders: button is visible on Continue Clip 2, disabled with exact reason
+    editor.setStatus({
+      ok: true,
+      boxes: [
+        { id: 'b1', status: 'done', thumb: file('1_last.png'), first_thumb: file('1_first.png') },
+        { id: 'b2', status: 'next' },
+        { id: 'b3', status: 'done', thumb: file('3_last.png'), first_thumb: file('3_first.png') },
+        { id: 'b4', status: 'done', thumb: file('4_last.png'), first_thumb: file('4_first.png') },
+      ],
+      bridges: [],
+    });
+
+    // Clip 1 (first clip) -> hidden
+    editor.select(0);
+    assert.equal(editor.inspectSeamButton.hidden, true, 'hidden on Clip 1');
+
+    // Clip 2 (Continue, unrendered) -> visible, disabled with reason
+    editor.select(1);
+    assert.equal(editor.bridgeDetails.hidden, true, 'bridgeDetails is hidden on Continue clips');
+    assert.equal(editor.inspectSeamButton.hidden, false, 'header Inspect A/B seam is visible on Continue clips!');
+    assert.equal(editor.inspectSeamButton.disabled, true);
+    assert.match(editor.inspectSeamButton.title, /Render box 2 first/);
+
+    // Now mark Clip 2 rendered -> enabled across Continue (b2), unbridged Cut (b3), and New scene (b4)!
+    editor.setStatus({
+      ok: true,
+      full_video: file('full.mp4'),
+      boxes: [
+        { id: 'b1', status: 'done', thumb: file('1_last.png'), first_thumb: file('1_first.png'), video: { file: file('1.mp4'), frames: 90, fps: 24 } },
+        { id: 'b2', status: 'done', thumb: file('2_last.png'), first_thumb: file('2_first.png'), video: { file: file('2.mp4'), frames: 85, fps: 24 } },
+        { id: 'b3', status: 'done', thumb: file('3_last.png'), first_thumb: file('3_first.png'), video: { file: file('3.mp4'), frames: 90, fps: 24 } },
+        { id: 'b4', status: 'done', thumb: file('4_last.png'), first_thumb: file('4_first.png'), video: { file: file('4.mp4'), frames: 90, fps: 24 } },
+      ],
+      bridges: [],
+    });
+
+    for (const idx of [1, 2, 3]) {
+      editor.select(idx);
+      assert.equal(editor.inspectSeamButton.hidden, false, `visible on clip ${idx + 1}`);
+      assert.equal(editor.inspectSeamButton.disabled, false, `enabled on clip ${idx + 1}`);
+    }
+
+    // Clicking header Inspect A/B seam on Continue Clip 2 opens modal & Loop Seam bubbles h3c-play-region to Studio shell
+    editor.select(1);
+    editor.bridges.seamInspector = new SeamInspectorModal(editor, {
+      eventTarget: editor.clipActions,
+      frameLoader: async () => makeSolidFrame(24, 16, [80, 90, 100]),
+    });
+    editor.inspectSeamButton.click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    const modal = editor.bridges.seamInspector;
+    assert.equal(modal.isOpen(), true);
+    assert.equal(modal.joinPillEl.textContent, 'Continue');
+    assert.match(modal.titleEl.textContent, /Clip 1 → Clip 2/);
+
+    const regions = [];
+    studioShell.addEventListener('h3c-play-region', (e) => regions.push(e.detail));
+    modal.loopSeamBtn.click();
+    assert.equal(modal.isOpen(), false);
+    assert.equal(regions.length, 1);
+    assert.equal(regions[0].loop, true);
+  } finally {
+    editor.destroy();
+    document.createElement = origCreate;
+  }
+});
+
+test('SeamInspectorModal isolates document/window capture-phase keyboard shortcuts even when event.target is document.body', async () => {
+  setupDom();
+
+  // Wire realistic capture + bubble event registries on globalThis (window) and document
+  const makeRegistry = () => {
+    const capture = new Map();
+    const bubble = new Map();
+    return {
+      add(type, fn, opts) {
+        const isCap = opts === true || Boolean(opts?.capture);
+        const map = isCap ? capture : bubble;
+        if (!map.has(type)) map.set(type, []);
+        if (!map.get(type).includes(fn)) map.get(type).push(fn);
+      },
+      remove(type, fn, opts) {
+        const isCap = opts === true || Boolean(opts?.capture);
+        const map = isCap ? capture : bubble;
+        map.set(type, (map.get(type) ?? []).filter((f) => f !== fn));
+      },
+      run(phase, event) {
+        const map = phase === 'capture' ? capture : bubble;
+        for (const fn of [...(map.get(event.type) ?? [])]) {
+          if (event._immediateStopped) break;
+          fn(event);
+        }
+      },
+    };
+  };
+
+  const winReg = makeRegistry();
+  const docReg = makeRegistry();
+  const origWinAdd = globalThis.addEventListener;
+  const origWinRem = globalThis.removeEventListener;
+  globalThis.addEventListener = (t, fn, o) => winReg.add(t, fn, o);
+  globalThis.removeEventListener = (t, fn, o) => winReg.remove(t, fn, o);
+  document.addEventListener = (t, fn, o) => docReg.add(t, fn, o);
+  document.removeEventListener = (t, fn, o) => docReg.remove(t, fn, o);
+
+  const dispatchBrowserKey = (key, target, extra = {}) => {
+    const ev = {
+      type: 'keydown',
+      key,
+      target,
+      bubbles: true,
+      defaultPrevented: false,
+      _stopped: false,
+      _immediateStopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this._stopped = true; },
+      stopImmediatePropagation() { this._immediateStopped = true; this._stopped = true; },
+      ...extra,
+    };
+    winReg.run('capture', ev);
+    if (!ev._stopped) docReg.run('capture', ev);
+    if (!ev._stopped) target?.dispatchEvent?.(ev);
+    if (!ev._stopped) docReg.run('bubble', ev);
+    if (!ev._stopped) winReg.run('bubble', ev);
+    return ev;
+  };
+
+  try {
+    // Register Studio's document-capture listener BEFORE modal opens (mimicking web/h3c_studio.mjs:699-704)
+    const leakedStudioKeys = [];
+    document.addEventListener('keydown', (event) => {
+      if (event.target !== document.body && event.target !== document.documentElement) return;
+      leakedStudioKeys.push(event.key);
+    }, true);
+
+    const state = model.parseState(JSON.stringify({
+      version: 1,
+      boxes: [
+        { id: 'a', frames: 90, cut: true, prompt: 'A.' },
+        { id: 'b', frames: 90, cut: false, prompt: 'B.' },
+      ],
+    }));
+    const file = (filename) => ({ filename, type: 'output' });
+    const editor = {
+      state,
+      selected: 1,
+      stale: false,
+      readOnly: [],
+      status: {
+        ok: true,
+        boxes: [
+          { id: 'a', status: 'done', thumb: file('a_last.png') },
+          { id: 'b', status: 'done', first_thumb: file('b_first.png') },
+        ],
+      },
+      statusOf(b) { return this.status.boxes.find((x) => x.id === b?.id); },
+      bridgeStatusOf: () => null,
+      host: { viewUrl: (f) => `/view?filename=${f.filename}` },
+    };
+
+    const modal = new SeamInspectorModal(editor, {
+      frameLoader: async () => makeSolidFrame(20, 12, [100, 110, 120]),
+    });
+    assert.equal(modal.dialogEl.tabIndex, -1, 'dialogEl has tabIndex = -1 so canvas/header clicks retain focus');
+
+    await modal.open({ index: 1 });
+    assert.equal(modal.isOpen(), true);
+
+    // 1. Dragging Split-Wipe on <canvas> keeps focus on modal.dialogEl (never blurring to document.body)
+    document.activeElement = document.body;
+    modal.canvasEl.dispatchEvent({ type: 'pointerdown', pointerId: 1, clientX: 200, clientY: 100, bubbles: true });
+    modal.canvasEl.dispatchEvent({ type: 'pointerup', pointerId: 1, bubbles: true });
+    assert.equal(document.activeElement, modal.dialogEl);
+
+    // 2. Even if focus is forcibly placed on document.body, keys ('2', ' ', 'Delete', 'j', 's', 'Escape') NEVER leak to Studio!
+    document.activeElement = document.body;
+    dispatchBrowserKey('2', document.body);
+    assert.equal(modal.mode, 'onion', 'hotkey 2 switched modal to onion-skin');
+    assert.equal(document.activeElement, modal.dialogEl, 'focus rescued back into dialogEl');
+
+    for (const k of [' ', 'Delete', 'j', 'k', 'l', 's']) {
+      document.activeElement = document.body;
+      const ev = dispatchBrowserKey(k, document.body);
+      assert.equal(ev._stopped, true, `key ${JSON.stringify(k)} stopped in capture phase`);
+    }
+    assert.deepEqual(leakedStudioKeys, [], 'zero keys leaked to Studio while modal was open');
+
+    // 3. Escape with target === document.body closes ONLY SeamInspectorModal without leaking Escape to Studio
+    document.activeElement = document.body;
+    dispatchBrowserKey('Escape', document.body);
+    assert.equal(modal.isOpen(), false);
+    assert.deepEqual(leakedStudioKeys, [], 'Escape closed modal cleanly without firing Studio Escape');
+
+    // 4. After modal closes, capture listeners are cleanly removed so Studio receives keys normally again
+    dispatchBrowserKey('j', document.body);
+    assert.deepEqual(leakedStudioKeys, ['j']);
+  } finally {
+    globalThis.addEventListener = origWinAdd;
+    globalThis.removeEventListener = origWinRem;
+  }
+});
+

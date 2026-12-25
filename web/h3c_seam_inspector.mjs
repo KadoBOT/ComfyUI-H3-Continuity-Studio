@@ -1160,15 +1160,33 @@ export class SeamInspectorModal {
 
   _buildDom() {
     this.root = el('div', 'h3csi-backdrop');
+    this.root.tabIndex = -1;
+    this.root.addEventListener('pointerdown', (event) => event.stopPropagation?.());
     this.root.addEventListener('click', (event) => {
       if (event.target === this.root) this.close();
     });
-    this.root.addEventListener('keydown', this._onKeyDown);
+    this.root.addEventListener('keydown', (event) => {
+      this._handleKeyDown(event);
+      if (this._open) event.stopPropagation?.();
+    });
 
     this.dialogEl = el('div', 'h3csi-dialog');
+    this.dialogEl.tabIndex = -1;
     this.dialogEl.setAttribute('role', 'dialog');
     this.dialogEl.setAttribute('aria-modal', 'true');
     this.dialogEl.setAttribute('aria-label', 'Seam A/B Frame Inspector');
+    this.dialogEl.addEventListener('pointerdown', (event) => {
+      const tag = event.target?.tagName;
+      if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (event.target?.closest?.('button, input, select, textarea')) return;
+      this.dialogEl.focus?.({ preventScroll: true });
+    });
+    this.dialogEl.addEventListener('click', () => {
+      if (!this._open) return;
+      if (typeof document !== 'undefined' && !this.dialogEl.contains(document.activeElement)) {
+        this.dialogEl.focus?.({ preventScroll: true });
+      }
+    });
 
     // Header
     this.titleEl = el('h3', 'h3csi-title', 'Seam A/B Frame Inspector');
@@ -1376,6 +1394,7 @@ export class SeamInspectorModal {
       this.drawCanvas();
     };
     this.canvasEl.addEventListener('pointerdown', (event) => {
+      this.dialogEl.focus?.({ preventScroll: true });
       if (this.mode !== 'split') return;
       this._draggingWipe = true;
       this.canvasEl.setPointerCapture?.(event.pointerId);
@@ -1385,7 +1404,12 @@ export class SeamInspectorModal {
       if (!this._draggingWipe) return;
       updateFromPointer(event);
     });
-    const stop = () => { this._draggingWipe = false; };
+    const stop = () => {
+      this._draggingWipe = false;
+      if (this._open && typeof document !== 'undefined' && !this.dialogEl.contains(document.activeElement)) {
+        this.dialogEl.focus?.({ preventScroll: true });
+      }
+    };
     this.canvasEl.addEventListener('pointerup', stop);
     this.canvasEl.addEventListener('pointercancel', stop);
   }
@@ -1404,10 +1428,13 @@ export class SeamInspectorModal {
 
     const host = this.mount ?? (typeof document !== 'undefined' ? (document.body ?? document.head) : null);
     if (host && this.root.parentNode !== host) host.append(this.root);
-    globalThis.addEventListener?.('keydown', this._onKeyDown);
+    globalThis.addEventListener?.('keydown', this._onKeyDown, true);
+    if (typeof document !== 'undefined' && document !== globalThis) {
+      document.addEventListener?.('keydown', this._onKeyDown, true);
+    }
 
     const promise = this.refresh();
-    this.closeBtn?.focus?.();
+    (this.closeBtn ?? this.dialogEl)?.focus?.({ preventScroll: true });
     return promise;
   }
 
@@ -1416,7 +1443,10 @@ export class SeamInspectorModal {
     this._open = false;
     this._loadToken += 1;
     this._draggingWipe = false;
-    globalThis.removeEventListener?.('keydown', this._onKeyDown);
+    globalThis.removeEventListener?.('keydown', this._onKeyDown, true);
+    if (typeof document !== 'undefined' && document !== globalThis) {
+      document.removeEventListener?.('keydown', this._onKeyDown, true);
+    }
     this.root?.remove?.();
     const prev = this._restoreFocus;
     this._restoreFocus = null;
@@ -1825,36 +1855,80 @@ export class SeamInspectorModal {
     if (!this._open || !event) return;
     if (this._handledEvents.has(event)) return;
     this._handledEvents.add(event);
+
+    const stopAll = () => {
+      event.stopImmediatePropagation?.();
+      event.stopPropagation?.();
+    };
+
     if (event.key === 'Escape') {
       event.preventDefault?.();
-      event.stopPropagation?.();
+      stopAll();
       this.close();
       return;
     }
+
     if (event.key === 'Tab') {
       const items = this._focusables();
-      if (!items.length) return;
+      if (!items.length) {
+        event.preventDefault?.();
+        stopAll();
+        this.dialogEl.focus?.({ preventScroll: true });
+        return;
+      }
       const first = items[0];
       const last = items.at(-1);
       const active = typeof document !== 'undefined' ? document.activeElement : null;
       if (event.shiftKey && (active === first || !this.dialogEl.contains(active))) {
         event.preventDefault?.();
-        event.stopPropagation?.();
+        stopAll();
         last.focus?.();
-      } else if (!event.shiftKey && (active === last || !this.dialogEl.contains(active))) {
+        return;
+      }
+      if (!event.shiftKey && (active === last || !this.dialogEl.contains(active))) {
         event.preventDefault?.();
-        event.stopPropagation?.();
+        stopAll();
         first.focus?.();
+        return;
+      }
+      if (!event.target || !this.dialogEl.contains(event.target)) stopAll();
+      return;
+    }
+
+    const hasModifier = Boolean(event.ctrlKey || event.metaKey || event.altKey);
+    const target = event.target;
+    const insideDialog = Boolean(target && this.dialogEl.contains(target));
+    const tag = target?.tagName;
+    const isFormControl = insideDialog && (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA');
+
+    if (!hasModifier && !isFormControl) {
+      const byKey = SEAM_VIEW_MODES.find((m) => m.key === event.key);
+      if (byKey) {
+        event.preventDefault?.();
+        stopAll();
+        if (!insideDialog) this.dialogEl.focus?.({ preventScroll: true });
+        this.setMode(byKey.id);
+        return;
+      }
+    }
+
+    if (!insideDialog) {
+      this.dialogEl.focus?.({ preventScroll: true });
+      if (!hasModifier) {
+        if (event.key === ' ' || event.key === 'Spacebar' || event.key === 'Delete' || event.key === 'Backspace'
+          || event.key?.startsWith?.('Arrow')) {
+          event.preventDefault?.();
+        }
+        stopAll();
       }
       return;
     }
-    const tag = event.target?.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-    const byKey = SEAM_VIEW_MODES.find((m) => m.key === event.key);
-    if (byKey) {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      this.setMode(byKey.id);
+
+    if (!hasModifier && !isFormControl && !(tag === 'BUTTON' && (event.key === 'Enter' || event.key === ' '))) {
+      if (event.key === ' ' || event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault?.();
+      }
+      stopAll();
     }
   }
 }
