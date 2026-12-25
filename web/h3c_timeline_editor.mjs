@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=57948250d187';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
@@ -21,7 +21,7 @@ import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=725304
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
 import { CastPage } from './h3c_cast.mjs?v=f7cfbe8b96ee';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b7297837b72d';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=6564c7d5555b';
 import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=30bf32e720c2';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=d6bb5fe3717a';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';

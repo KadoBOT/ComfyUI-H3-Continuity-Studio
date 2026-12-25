@@ -1,6 +1,7 @@
-// The Box page's continuity check: Check, what the last check of the box's render found, and Retake.
+// The Box page's continuity check: Check, what the last check of the box's render found, Retake, and 1-Click Join Repair.
 // Plain DOM without ComfyUI imports; the editor's host starts a check through the linked Story.
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=94f3273fc3a9';
 
 const STYLE_ID = 'h3ck-style';
 const CSS = `
@@ -15,7 +16,9 @@ const CSS = `
 .h3ck-problem { padding-left: 10px; overflow-wrap: anywhere; }
 .h3ck-line { overflow-wrap: anywhere; }
 .h3ck-note { color: #ff8a80; overflow-wrap: anywhere; }
+.h3ck-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3ck-retake { align-self: flex-start; }
+.h3ck-fix-join[aria-expanded="true"] { background: #263c5e; border-color: #6ea5ff; color: #f3f8ff; }
 .h3sw-body > .h3ck-root { padding: 0; background: transparent; border: 0; }
 .h3sw-body > .h3ck-root .h3ck-title { visibility: hidden; }
 `;
@@ -125,7 +128,16 @@ export class CheckPanel {
     this.noteEl.setAttribute('role', 'status');
     this.retakeButton = button('Retake', 'h3ck-retake', (event) =>
       editor.queueBox(1, {rebuild: !!(event?.ctrlKey || event?.metaKey)}));
-    this.root.append(head, this.stateEl, this.groupsEl, this.linesEl, this.retakeButton, this.noteEl);
+    this.repairAssistant = new JoinRepairAssistant(editor, {onApplied: () => this.render()});
+    this.fixJoinButton = button('Fix join…', 'h3ck-fix-join h3ct-primary', () => {
+      this.repairAssistant.toggle();
+      this.fixJoinButton.setAttribute('aria-expanded', String(this.repairAssistant.open));
+    });
+    this.fixJoinButton.hidden = true;
+    this.fixJoinButton.setAttribute('aria-expanded', 'false');
+    this.actionsEl = el('div', 'h3ck-actions');
+    this.actionsEl.append(this.retakeButton, this.fixJoinButton);
+    this.root.append(head, this.stateEl, this.groupsEl, this.linesEl, this.actionsEl, this.repairAssistant.root, this.noteEl);
   }
 
   async check() {
@@ -193,6 +205,25 @@ export class CheckPanel {
     this.retakeButton.hidden = !retake;
     this.retakeButton.disabled = editor.boxRenderButton.disabled;
     this.retakeButton.title = editor.boxRenderButton.title || editor.generateTitle || '';
+    const diagnosis = this.repairAssistant.currentDiagnosis();
+    const canFixJoin = Boolean(diagnosis?.applicable && diagnosis.hasDisconnection);
+    const hasActiveRepair = this.repairAssistant.open
+      && Boolean(this.repairAssistant.feedback && this.repairAssistant.feedback.boxId === box?.id);
+    if (!canFixJoin && !hasActiveRepair && this.repairAssistant.open) {
+      this.repairAssistant.open = false;
+    }
+    this.fixJoinButton.hidden = !canFixJoin && !hasActiveRepair;
+    this.fixJoinButton.disabled = Boolean(editor.readOnly?.length);
+    this.fixJoinButton.setAttribute('aria-expanded', String(this.repairAssistant.open && !this.fixJoinButton.hidden));
+    setText(
+      this.fixJoinButton,
+      canFixJoin && diagnosis.findings.length > 0 ? `Fix join… (${diagnosis.findings.length})` : 'Fix join…',
+    );
+    this.fixJoinButton.title = canFixJoin
+      ? `${diagnosis.summary} Open 1-click non-destructive join repair recipes`
+      : 'Review join repair status';
+    this.actionsEl.hidden = this.retakeButton.hidden && this.fixJoinButton.hidden;
+    this.repairAssistant.render(diagnosis);
     const note = this.note?.box === box.id ? this.note.text : '';
     setText(this.noteEl, note);
     this.noteEl.hidden = !note;
