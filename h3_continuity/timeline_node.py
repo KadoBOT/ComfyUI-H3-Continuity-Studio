@@ -10,7 +10,7 @@ import re
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from . import conditioning, latents, store, timing, shot_preview, refmods, audio_tracks, visual_memory
+from . import conditioning, latents, store, timing, shot_preview, refmods, audio_tracks, visual_memory, trajectory_carry
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
 from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos
 from . import nodes as continuity
@@ -981,23 +981,50 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     return None
 
 
-def resolve_continuation_guide(mode, folder, previous, *, box_mode=None):
+def resolve_continuation_guide(mode, folder, previous, *, box_mode=None, carried_video=None):
     """Decide whether to pin the first generated frame of a continuation to `previous`'s last frame.
     Returns (use_guide: bool, note: str | None)."""
     from . import media as segment_media
 
     if mode is False:
         return False, None
-    if mode is True:
-        return True, None
-    if box_mode == "t2va":
-        return True, "Continuation guide: auto-enabled for t2va continuation (preserves visual anchor)."
     exit_motion = previous.get("exit_motion") if isinstance(previous, dict) else None
+    if mode is True:
+        if carried_video is not None:
+            est = trajectory_carry.estimate_trailing_trajectory(carried_video, exit_motion=exit_motion)
+            if est.is_moving:
+                return True, (
+                    f"Continuation guide: kinematic velocity handover "
+                    f"({est.flow_speed * 16.0:.1f} px/frame)."
+                )
+        return True, None
     if exit_motion is None:
         exit_motion = segment_media.read_tail_exit_motion(folder, previous)
+    est = (
+        trajectory_carry.estimate_trailing_trajectory(carried_video, exit_motion=exit_motion)
+        if carried_video is not None
+        else None
+    )
+    if box_mode == "t2va":
+        if est is not None and est.is_moving:
+            return True, (
+                f"Continuation guide: auto-enabled for t2va continuation with kinematic velocity handover "
+                f"({est.flow_speed * 16.0:.1f} px/frame)."
+            )
+        return True, "Continuation guide: auto-enabled for t2va continuation (preserves visual anchor)."
     if exit_motion is not None and float(exit_motion) >= segment_media.EXIT_MOTION_THRESHOLD:
+        if est is not None and est.is_moving:
+            return False, (
+                f"Continuation guide: auto-disabled static frame (previous box exit motion {float(exit_motion):.2f} >= "
+                f"{segment_media.EXIT_MOTION_THRESHOLD:.1f}); using zero-VAE kinematic latent handover."
+            )
         return False, (f"Continuation guide: auto-disabled (previous box exit motion {float(exit_motion):.2f} >= "
                        f"{segment_media.EXIT_MOTION_THRESHOLD:.1f}).")
+    if est is not None and est.is_moving:
+        return False, (
+            f"Continuation guide: auto-disabled static frame (latent exit flow {est.flow_speed * 16.0:.1f} px/frame); "
+            f"using zero-VAE kinematic latent handover."
+        )
     if exit_motion is not None:
         return True, (f"Continuation guide: auto-enabled for static exit (previous box exit motion "
                       f"{float(exit_motion):.2f} < {segment_media.EXIT_MOTION_THRESHOLD:.1f}).")
@@ -3208,11 +3235,19 @@ class H3C_Timeline(io.ComfyNode):
         memories = visual_memory.records(parsed, next_index, folder, by_index, is_done, width, height)
         memory_args = {}
         if video is not None:
+            carry_tok = timing.tokens_for_frames(context) if (context >= 5 and context % 17 == 5) else int(video.shape[2])
+            tail_window = max(carry_tok, min(12, int(video.shape[2])))
+            tail_start = max(0, int(video.shape[2]) - tail_window)
+            carried_tail_video = video[:1, :, tail_start:] if tail_start % 5 == 0 else video[:1, :, -min(carry_tok, int(video.shape[2])):]
             use_guide, guide_note = resolve_continuation_guide(
-                parsed.continuation_guide, folder, previous, box_mode=box.slots.mode
+                parsed.continuation_guide, folder, previous, box_mode=box.slots.mode, carried_video=carried_tail_video
             )
             if guide_note:
                 box.notes.append(guide_note)
+            if parsed.continuation_guide is not False:
+                memory_args["carried_video"] = carried_tail_video
+                if isinstance(previous, dict) and previous.get("exit_motion") is not None:
+                    memory_args["exit_motion"] = previous.get("exit_motion")
             if use_guide:
                 memory_args['continuation_image'] = (
                     tail_guide if tail_guide is not None else store.load_continuation_frame(folder, previous)
