@@ -30,6 +30,7 @@ import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_parti
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=52b428d22acb';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
+import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=6dc383fbb154';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5e7dd2d2defe';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
 import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=3615391f31a4';
@@ -4743,6 +4744,9 @@ export class TimelineEditor {
     const starts = [];
     const ends = [];
     const described = new Array(this.state.boxes.length);
+    const continuityReports = this._continuityReports = evaluateTimelineContinuity(this.state, this.status, {
+      stale: Boolean(this.stale), trackIndex, isClipRendered: (i) => this.isClipRendered(i),
+    });
     this.state.boxes.forEach((box, index) => {
       start = trackIndex.startById.get(box.id) ?? 0;
       const visible = tracks.visibleLength(box);
@@ -4816,6 +4820,7 @@ export class TimelineEditor {
             : `Loop to start: closes seamlessly into ${loopInfo?.sourceLabel ?? 'Clip 1 frame 0'}`;
         label.append(badge);
       }
+      this.drawContinuityBadge(label, index, visible, span, stillsWidth, continuityReports);
       item.append(label);
       if (isMissing && !this.readOnly.length && typeof this.host.importVideo === 'function') {
         const relink = button('Relink video', 'Upload a replacement video for this missing imported clip', () => {
@@ -4976,7 +4981,7 @@ export class TimelineEditor {
       node.dataset?.dropSlot ?? '',
       node.dataset?.tailStart ?? '',
     ].join('|'));
-    const cache = {connected: connectedObj, connectedSets: connected, renderIndex, described};
+    const cache = {connected: connectedObj, connectedSets: connected, renderIndex, described, continuityReports};
     this.renderStack(span, cache);
     this.renderRuler(span);
     this.renderStills(span, stillsWidth, cache);
@@ -4989,6 +4994,15 @@ export class TimelineEditor {
     this.dialogue.render();
     this.chain.render();
     if (this.expandedTimeline?.active) this.expandedTimeline.render();
+  }
+
+  drawContinuityBadge(label, index, visible, span, stillsWidth = 0, reports = null) {
+    const active = reports ?? this._continuityReports ?? evaluateTimelineContinuity(this.state, this.status, {stale: Boolean(this.stale), isClipRendered: (i) => this.isClipRendered(i)});
+    const pill = createContinuityBadge(active[index], {
+      variant: 'compact', compact: (visible / Math.max(1, span)) * Math.max(320, stillsWidth || 640) < 136,
+      onNavigate: (clipIdx) => openClipContinuityPanel(this, clipIdx),
+    });
+    if (pill) label.append(pill);
   }
 
   // A clip with several videos and/or non-destructive patches: count badge + colored stripes on both trackEl & TrackEditor.clip.
