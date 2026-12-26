@@ -11,7 +11,7 @@ import threading
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from . import audio_tracks, media, store, timing
+from . import audio_tracks, media, sequence_mastering, store, timing
 from . import timeline as rules
 from .nodes import _notify, _prune_video_files, sequence_lock
 
@@ -125,14 +125,15 @@ def _prepare(folder, parsed, manifest, done, soundtrack, *, blend_seams=True):
     return found, source, len(rendered), fingerprint, ""
 
 
-def current(folder, parsed, manifest, done, soundtrack, *, blend_seams=False):
-    """Returns the current saved `partial_video` record if up to date on disk, else None."""
+def current(folder, parsed, manifest, done, soundtrack, *, blend_seams=False, mastering=None):
+    """Returns the current saved `partial_video` record if up to date on disk (and matching `mastering` when given), else None."""
     _, _, _, fingerprint, _ = _prepare(folder, parsed, manifest, done, soundtrack, blend_seams=blend_seams)
     if not fingerprint:
         return None
     record = manifest.get("partial_video")
     if (record and record.get("sources") == fingerprint and os.path.basename(record["file"]) == record["file"]
-            and os.path.isfile(os.path.join(folder, record["file"]))):
+            and os.path.isfile(os.path.join(folder, record["file"]))
+            and sequence_mastering.options_match(record.get("mastering"), mastering)):
         return record
     return None
 
@@ -186,8 +187,21 @@ def _build_audio(folder, parsed, source, found, soundtrack):
 
 
 def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
-                    *, blend_seams=True, preset="medium", temporary=None):
+                    *, blend_seams=True, preset="medium", temporary=None, mastering=None):
+    opts = sequence_mastering.normalize_options(mastering)
     audio = _build_audio(folder, parsed, source, found, soundtrack)
+    if audio is not None and sequence_mastering.is_audio_active(opts):
+        seam_samples, clip_spans = sequence_mastering.audio_layout_for_partial(
+            found, audio[1], timeline=parsed, has_soundtrack=bool(soundtrack)
+        )
+        audio, _ = sequence_mastering.master_audio(
+            audio,
+            loudness_preset=opts["loudness_preset"],
+            declick_seams=opts["declick_seams"],
+            balance_clips=opts["balance_clips"] and not bool(soundtrack),
+            seam_samples=seam_samples,
+            clip_spans=clip_spans,
+        )
     seams = [None] * len(found)
     if blend_seams:
         for idx in range(1, len(found)):
@@ -206,8 +220,8 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
                 "color_space": overlap_meta.get("color_space") or (entry.get("video") or {}).get("color_space") or "sRGB",
             }
     source_path = os.path.join(folder, source["file"])
-    windows, merged_seams = [], []
-    for (entry, first, count), seam in zip(found, seams):
+    windows, merged_seams, window_part_indices = [], [], []
+    for part_idx, ((entry, first, count), seam) in enumerate(zip(found, seams)):
         if entry is None:
             start, frames = media.window_at_fps(first, count, None)
             if (windows and seam is None and windows[-1][0] == source_path
@@ -218,10 +232,12 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
                 continue
             windows.append((source_path, start, frames))
             merged_seams.append(seam)
+            window_part_indices.append(part_idx)
         else:
             windows.append((os.path.join(folder, entry["video"]["file"]),
                             *media.window_at_fps(first, count, entry["video"].get("fps"))))
             merged_seams.append(seam)
+            window_part_indices.append(part_idx)
     kwargs = {}
     if temporary is not None:
         kwargs["temporary"] = temporary
@@ -229,26 +245,43 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
         kwargs["preset"] = preset
     if blend_seams and any(item is not None for item in merged_seams):
         kwargs["seams"] = merged_seams
+    if sequence_mastering.is_video_active(opts):
+        kwargs["color_match"] = opts["color_match"]
+        kwargs["window_scenes"] = sequence_mastering.window_scenes_for_partial(
+            found, window_part_indices, timeline=parsed
+        )
     written, note = media.build_full_video(os.path.join(folder, f"{name}_partial.mp4"), windows, audio, crf, **kwargs)
     if written is None:
         return None, f"Partial video skipped: {note.removeprefix('Full video skipped: ')}"
-    return {"file": os.path.basename(written), "sources": fingerprint, "rendered": rendered_count, "boxes": len(found)}, ""
+    record = {"file": os.path.basename(written), "sources": fingerprint, "rendered": rendered_count, "boxes": len(found)}
+    if sequence_mastering.is_active(opts):
+        record["mastering"] = opts
+    return record, ""
 
 
-def build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=True, preset="medium"):
+def build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=True, preset="medium",
+          mastering=None, color_match=None, loudness_preset=None, declick_seams=None, balance_clips=None):
     """`{name}_partial.mp4` from `parts`, with the marked `soundtrack` clips, or else each saved segment's audio and the
-    source's soundtrack (silence without one). The saved file is reused while its sources are unchanged.
+    source's soundtrack (silence without one). The saved file is reused while its sources and mastering options are unchanged.
     Returns (manifest record or None, why it was not built or "")."""
+    opts = sequence_mastering.normalize_options(
+        mastering,
+        color_match=color_match,
+        loudness_preset=loudness_preset,
+        declick_seams=declick_seams,
+        balance_clips=balance_clips,
+    )
     found, source, rendered_count, fingerprint, note = _prepare(folder, parsed, manifest, done, soundtrack,
                                                                 blend_seams=blend_seams)
     if not fingerprint:
         return None, note
     record = manifest.get("partial_video")
     if (record and record.get("sources") == fingerprint and os.path.basename(record["file"]) == record["file"]
-            and os.path.isfile(os.path.join(folder, record["file"]))):
+            and os.path.isfile(os.path.join(folder, record["file"]))
+            and sequence_mastering.options_match(record.get("mastering"), opts)):
         return record, ""
     record, note = _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
-                                   blend_seams=blend_seams, preset=preset)
+                                   blend_seams=blend_seams, preset=preset, mastering=opts)
     if record is None:
         return None, note
     manifest["partial_video"] = record
@@ -257,22 +290,33 @@ def build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=
     return record, ""
 
 
-def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=False, preset="veryfast", restack=None):
+def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_seams=False, preset="veryfast",
+                restack=None, mastering=None, color_match=None, loudness_preset=None, declick_seams=None,
+                balance_clips=None):
     """Non-blocking background partial-video build. Returns `(record_or_None, building, note)`."""
+    opts = sequence_mastering.normalize_options(
+        mastering,
+        color_match=color_match,
+        loudness_preset=loudness_preset,
+        declick_seams=declick_seams,
+        balance_clips=balance_clips,
+    )
     found, source, rendered_count, fingerprint, note = _prepare(folder, parsed, manifest, done, soundtrack,
                                                                 blend_seams=blend_seams)
     if not fingerprint:
         return None, False, note
     record = manifest.get("partial_video")
     if (record and record.get("sources") == fingerprint and os.path.basename(record["file"]) == record["file"]
-            and os.path.isfile(os.path.join(folder, record["file"]))):
+            and os.path.isfile(os.path.join(folder, record["file"]))
+            and sequence_mastering.options_match(record.get("mastering"), opts)):
         return record, False, ""
+    build_fp = sequence_mastering.cache_tag(fingerprint, opts)
     job_key = os.path.normcase(folder)
     with _LOCK:
         job = _JOBS.get(job_key) or {}
         if job.get("thread") and job["thread"].is_alive():
             return None, True, ""
-        if job.get("error") and job.get("fingerprint") == fingerprint:
+        if job.get("error") and job.get("fingerprint") == build_fp:
             return None, False, job["error"]
         snap_source = copy.deepcopy(source)
         snap_found = copy.deepcopy(found)
@@ -285,7 +329,7 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
                 temporary = os.path.join(folder, f"{name}_partial.{threading.get_ident()}.tmp.mp4")
                 built, err = _encode_partial(folder, name, parsed, snap_source, snap_found, rendered_count,
                                              fingerprint, snap_soundtrack, crf, blend_seams=blend_seams, preset=preset,
-                                             temporary=temporary)
+                                             temporary=temporary, mastering=opts)
                 if built is None:
                     error = err or "Partial video could not be saved."
                 else:
@@ -311,10 +355,10 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
             except Exception as failure:
                 error = f"Partial video could not be saved: {failure}"
             with _LOCK:
-                _JOBS[job_key] = {"fingerprint": fingerprint, "thread": None, "error": error}
+                _JOBS[job_key] = {"fingerprint": build_fp, "thread": None, "error": error}
             _notify(name)
 
         thread = threading.Thread(target=run, name=f"h3c-partial-video-{name}", daemon=True)
-        _JOBS[job_key] = {"fingerprint": fingerprint, "thread": thread, "error": None}
+        _JOBS[job_key] = {"fingerprint": build_fp, "thread": thread, "error": None}
         thread.start()
     return None, True, ""
