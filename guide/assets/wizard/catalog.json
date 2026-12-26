@@ -3071,6 +3071,26 @@
       "description": "Flatten a clip's non-destructive comp/layers into a take (Tier 1 instant CPU stitch or Tier 2 GPU render_flatten job)."
     },
     {
+      "name": "h3_timeline_export_nle",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export-nle"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "format",
+        "include_media",
+        "output_path"
+      ],
+      "description": "Export a native or managed timeline into FCPXML 1.10 (.fcpxml), OpenTimelineIO Timeline.1 (.otio), CMX 3600 EDL (.edl), or a self-contained portable NLE bundle (.zip), optionally saving to an allowed local output_path."
+    },
+    {
       "name": "h3_upload_media",
       "category": "media",
       "category_label": "Media & visual review",
@@ -4042,6 +4062,7 @@
           "h3_save_project",
           "h3_timeline_edit",
           "h3_timeline_flatten",
+          "h3_timeline_export_nle",
           "h3_extract_frame",
           "h3_story_draft"
         ],
@@ -4372,7 +4393,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 103
+    "route_count": 104
   },
   "guided": {
     "goals": [
