@@ -111,24 +111,42 @@ def _plane_luma(plane):
     return plane[..., :3] @ _BT709
 
 
-def _cell_residuals_for_shift(plane_before, plane_after, dx, dy, row_edges, col_edges, cell_areas):
+def _fast_1d_median(arr_1d: np.ndarray) -> float:
+    n = arr_1d.size
+    mid = n >> 1
+    if n & 1:
+        return float(np.partition(arr_1d, mid)[mid])
+    part = np.partition(arr_1d, (mid - 1, mid))
+    return 0.5 * (float(part[mid - 1]) + float(part[mid]))
+
+
+def _cell_residuals_for_shift(plane_before, plane_after, dx, dy, row_edges, col_edges, cell_areas, cs_buf=None):
     """Compute motion-compensated `(rows, cols)` mean L1 residuals and valid (>=50% un-occluded) mask
     under global translation `(dx, dy)` (`after[y, x] ~ before[y - dy, x - dx]`) via 2D prefix sums."""
     gh, gw, channels = plane_after.shape
     rows = len(row_edges) - 1
     cols = len(col_edges) - 1
-    x_lo, x_hi = max(0, int(dx)), min(gw, gw + int(dx))
-    y_lo, y_hi = max(0, int(dy)), min(gh, gh + int(dy))
+    idx = int(dx)
+    idy = int(dy)
+    x_lo = idx if idx > 0 else 0
+    x_hi = gw + idx if idx < 0 else gw
+    y_lo = idy if idy > 0 else 0
+    y_hi = gh + idy if idy < 0 else gh
     if x_hi <= x_lo or y_hi <= y_lo:
         return np.zeros((rows, cols), dtype=np.float64), np.zeros((rows, cols), dtype=bool)
 
-    bx_lo, bx_hi = x_lo - int(dx), x_hi - int(dx)
-    by_lo, by_hi = y_lo - int(dy), y_hi - int(dy)
+    bx_lo, bx_hi = x_lo - idx, x_hi - idx
+    by_lo, by_hi = y_lo - idy, y_hi - idy
     diff_sub = np.abs(plane_after[y_lo:y_hi, x_lo:x_hi] - plane_before[by_lo:by_hi, bx_lo:bx_hi]).sum(axis=2)
     inv_ch = 1.0 / float(channels)
 
     oh, ow = y_hi - y_lo, x_hi - x_lo
-    cs = np.zeros((oh + 1, ow + 1), dtype=np.float64)
+    if cs_buf is not None and cs_buf.shape[0] >= oh + 1 and cs_buf.shape[1] >= ow + 1:
+        cs = cs_buf[: oh + 1, : ow + 1]
+        cs[0, :] = 0.0
+        cs[1:, 0] = 0.0
+    else:
+        cs = np.zeros((oh + 1, ow + 1), dtype=np.float64)
     np.cumsum(diff_sub, axis=0, dtype=np.float64, out=cs[1:, 1:])
     np.cumsum(cs[1:, 1:], axis=1, dtype=np.float64, out=cs[1:, 1:])
     ry0 = np.clip(row_edges[:-1] - y_lo, 0, oh)
@@ -149,15 +167,9 @@ def _cell_residuals_for_shift(plane_before, plane_after, dx, dy, row_edges, col_
     return residuals, valid
 
 
-def _fft_shift_candidates_from_spectra(fa, fb, flat_a, flat_b, fh, fw, max_dx, max_dy):
-    """Return compact 5-point cross candidate `(dx, dy)` shifts around the top radix-2 2D FFT phase-correlation peak."""
-    if flat_a or flat_b:
+def _candidates_from_peak(ry: int, rx: int, flat_pair: bool, fh: int, fw: int, max_dx: int, max_dy: int):
+    if flat_pair:
         return [(0, 0)]
-    cross = fb * np.conj(fa)
-    cps = cross / (np.abs(cross) + 1e-6)
-    corr = np.fft.irfft2(cps, s=(fh, fw))
-    best_idx = int(np.argmax(corr))
-    ry, rx = divmod(best_idx, fw)
     dy = ry - fh if ry > fh // 2 else ry
     dx = rx - fw if rx > fw // 2 else rx
     candidates = [(0, 0)]
@@ -167,6 +179,18 @@ def _fft_shift_candidates_from_spectra(fa, fb, flat_a, flat_b, fh, fw, max_dx, m
             cdy = max(-max_dy, min(max_dy, dy + oy))
             candidates.append((cdx, cdy))
     return list(dict.fromkeys(candidates))
+
+
+def _fft_shift_candidates_from_spectra(fa, fb, flat_a, flat_b, fh, fw, max_dx, max_dy):
+    """Return compact 5-point cross candidate `(dx, dy)` shifts around the top radix-2 2D FFT phase-correlation peak."""
+    if flat_a or flat_b:
+        return [(0, 0)]
+    cross = fb * np.conj(fa)
+    cps = cross / (np.abs(cross) + 1e-6)
+    corr = np.fft.irfft2(cps, s=(fh, fw))
+    best_idx = int(np.argmax(corr))
+    ry, rx = divmod(best_idx, fw)
+    return _candidates_from_peak(ry, rx, False, fh, fw, max_dx, max_dy)
 
 
 def _max_pool_3x3(grid_2d):
@@ -218,7 +242,8 @@ def detect_localized_pop(
     cell_areas = np.maximum(1, (row_edges[1:] - row_edges[:-1])[:, None] * (col_edges[1:] - col_edges[:-1])[None, :])
 
     all_planes = [*b_tail, *a_head]
-    luma_stack = np.stack([_plane_luma(p) for p in all_planes], axis=0)
+    planes_stack = np.stack(all_planes, axis=0)
+    luma_stack = planes_stack[..., 0] if planes_stack.shape[3] == 1 else (planes_stack[..., :3] @ _BT709)
     centered = luma_stack - luma_stack.mean(axis=(1, 2), keepdims=True)
     is_flat = (np.abs(centered).max(axis=(1, 2)) < 1e-5).tolist()
     win = (np.hanning(gh)[:, None] * np.hanning(gw)[None, :]).astype(np.float32)
@@ -227,25 +252,106 @@ def detect_localized_pop(
     spectra = np.fft.rfft2(centered * win[None, :, :], s=(fh, fw))
     nb = len(b_tail)
 
-    def best_aligned(idx0, idx1, extra_shifts=()):
-        cands = list(
-            dict.fromkeys([
-                *_fft_shift_candidates_from_spectra(
-                    spectra[idx0], spectra[idx1], is_flat[idx0], is_flat[idx1], fh, fw, max_dx, max_dy
-                ),
-                *extra_shifts,
-            ])
+    # Batch all adjacent pair phase-correlation inverse FFTs in a single vectorized call
+    cross_batch = spectra[1:] * np.conj(spectra[:-1])
+    cps_batch = cross_batch / (np.abs(cross_batch) + np.float32(1e-6))
+    corr_batch = np.fft.irfft2(cps_batch, s=(fh, fw))
+    peak_flat = corr_batch.reshape(corr_batch.shape[0], -1).argmax(axis=1).tolist()
+    pair_candidates = [
+        _candidates_from_peak(
+            p_idx // fw,
+            p_idx % fw,
+            bool(is_flat[i] or is_flat[i + 1]),
+            fh,
+            fw,
+            max_dx,
+            max_dy,
         )
+        for i, p_idx in enumerate(peak_flat)
+    ]
+    cs_buf = np.zeros((gh + 1, gw + 1), dtype=np.float32)
+    inv_ch = np.float32(1.0 / float(planes_stack.shape[3]))
+    min_valid_area = np.maximum(1.0, 0.5 * cell_areas)
+    shift_geom_cache: dict[tuple[int, int], tuple | None] = {}
+
+    def _eval_shift_cached(p0, p1, cdx: int, cdy: int):
+        key = (int(cdx), int(cdy))
+        geom = shift_geom_cache.get(key, False)
+        if geom is False:
+            idx, idy = key
+            x_lo = idx if idx > 0 else 0
+            x_hi = gw + idx if idx < 0 else gw
+            y_lo = idy if idy > 0 else 0
+            y_hi = gh + idy if idy < 0 else gh
+            if x_hi <= x_lo or y_hi <= y_lo:
+                geom = None
+            else:
+                oh, ow = y_hi - y_lo, x_hi - x_lo
+                ry0 = np.clip(row_edges[:-1] - y_lo, 0, oh)
+                ry1 = np.clip(row_edges[1:] - y_lo, 0, oh)
+                cx0 = np.clip(col_edges[:-1] - x_lo, 0, ow)
+                cx1 = np.clip(col_edges[1:] - x_lo, 0, ow)
+                ov_areas = np.maximum(0, ry1 - ry0)[:, None] * np.maximum(0, cx1 - cx0)[None, :]
+                valid = ov_areas >= min_valid_area
+                if not valid.any():
+                    geom = None
+                else:
+                    inv_ov = np.where(ov_areas > 0, (1.0 / float(planes_stack.shape[3])) / np.maximum(1, ov_areas), 0.0)
+                    geom = (
+                        x_lo,
+                        x_hi,
+                        y_lo,
+                        y_hi,
+                        x_lo - idx,
+                        x_hi - idx,
+                        y_lo - idy,
+                        y_hi - idy,
+                        oh,
+                        ow,
+                        ry0[:, None],
+                        ry1[:, None],
+                        cx0[None, :],
+                        cx1[None, :],
+                        inv_ov,
+                        valid,
+                    )
+            shift_geom_cache[key] = geom
+        if geom is None:
+            return None, None
+        x_lo, x_hi, y_lo, y_hi, bx_lo, bx_hi, by_lo, by_hi, oh, ow, ry0_c, ry1_c, cx0_r, cx1_r, inv_ov, valid = geom
+        diff_sub = np.abs(p1[y_lo:y_hi, x_lo:x_hi] - p0[by_lo:by_hi, bx_lo:bx_hi]).sum(axis=2)
+        cs = cs_buf[: oh + 1, : ow + 1]
+        cs[0, :] = 0.0
+        cs[1:, 0] = 0.0
+        np.cumsum(diff_sub, axis=0, dtype=np.float32, out=cs[1:, 1:])
+        np.cumsum(cs[1:, 1:], axis=1, dtype=np.float32, out=cs[1:, 1:])
+        sums = (
+            cs[ry1_c, cx1_r].astype(np.float64)
+            - cs[ry0_c, cx1_r].astype(np.float64)
+            - cs[ry1_c, cx0_r].astype(np.float64)
+            + cs[ry0_c, cx0_r].astype(np.float64)
+        )
+        return sums * inv_ov, valid
+
+    def best_aligned(idx0, idx1, extra_shifts=()):
+        base_cands = (
+            pair_candidates[idx0]
+            if idx1 == idx0 + 1
+            else _fft_shift_candidates_from_spectra(
+                spectra[idx0], spectra[idx1], is_flat[idx0], is_flat[idx1], fh, fw, max_dx, max_dy
+            )
+        )
+        cands = list(dict.fromkeys([*base_cands, *extra_shifts])) if extra_shifts else base_cands
         p0, p1 = all_planes[idx0], all_planes[idx1]
         best_med = float("inf")
         best_res = None
         best_val = None
         best_shift = (0, 0)
         for cdx, cdy in cands:
-            res, val = _cell_residuals_for_shift(p0, p1, cdx, cdy, row_edges, col_edges, cell_areas)
-            if not val.any():
+            res, val = _eval_shift_cached(p0, p1, cdx, cdy)
+            if res is None:
                 continue
-            med = float(np.median(res[val]))
+            med = _fast_1d_median(res[val])
             if med < best_med:
                 best_med = med
                 best_res = res

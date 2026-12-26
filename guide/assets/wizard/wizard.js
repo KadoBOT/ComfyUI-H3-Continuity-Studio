@@ -1,6 +1,6 @@
 const TABS = [
   { id: 'guided', label: 'Guided Path' },
-  { id: 'nodes', label: '26 Custom Nodes' },
+  { id: 'nodes', label: '28 Custom Nodes' },
   { id: 'matrix', label: 'Views, Joins & Memory' },
   { id: 'mcp', label: 'MCP & Automation' },
 ];
@@ -419,7 +419,7 @@ function renderWizard(root, catalog) {
         el('p', { class: 'h3w-choice-desc', style: 'margin:0 0 0.45rem' }, [
           `${iface.summary} Load `,
           el('code', { class: 'h3w-mono', text: catalog.reference_workflow.path }),
-          ' in ComfyUI for the full 26-node reference layout (including TinyVAE preview and FaceRefiner).',
+          ' in ComfyUI for the full 28-node reference layout (including TinyVAE preview and FaceRefiner).',
         ]),
         el('div', { class: 'h3w-pills' }, [
           el('a', { class: 'h3w-btn', href: iface.guide_url, text: `Open ${iface.title} guide` }),
@@ -511,7 +511,7 @@ function renderWizard(root, catalog) {
             type: 'search',
             class: 'h3w-input',
             value: state.nq,
-            placeholder: 'Search all 26 H3C_* nodes, inputs, or outputs...',
+            placeholder: 'Search all 28 H3C_* nodes, inputs, or outputs...',
             'aria-label': 'Search custom nodes',
             onInput: (e) => {
               state.nq = e.target.value;
@@ -868,7 +868,7 @@ function renderWizard(root, catalog) {
       el('p', { class: 'h3w-choice-desc', style: 'margin:0.55rem 0 0', text: clientObj.notes }),
     ]);
 
-    // 65 tools catalog
+    // 66 tools catalog
     const tq = state.tq.trim().toLowerCase();
     const filteredTools = catalog.tools.filter((t) => {
       if (state.cat !== 'all' && t.category !== state.cat) return false;

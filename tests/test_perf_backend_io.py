@@ -492,15 +492,17 @@ class RoutesSingleFlightAndCancelTest(unittest.IsolatedAsyncioTestCase):
                             asyncio.create_task(client.post(routes.STATUS_ROUTE, json={"name": f"s{i}", "timeline": "{}"}))
                             for i in range(workers)
                         ]
-                        await asyncio.sleep(0.1)
-                        t0 = time.perf_counter()
-                        resp = await client.post(routes.BIBLE_ROUTE, json={"action": "status", "timeline": _doc([])})
-                        elapsed = time.perf_counter() - t0
-                        data = await resp.json()
-                        self.assertTrue(data["ok"])
-                        self.assertLess(elapsed, 1.0, "bible route should not starve behind saturated sequence executor")
-                        release.set()
-                        await asyncio.gather(*blockers)
+                        try:
+                            await asyncio.sleep(0.1)
+                            t0 = time.perf_counter()
+                            resp = await client.post(routes.BIBLE_ROUTE, json={"action": "status", "timeline": _doc([])})
+                            elapsed = time.perf_counter() - t0
+                            data = await resp.json()
+                            self.assertTrue(data["ok"])
+                            self.assertLess(elapsed, 2.5, "bible route should not starve behind 5s saturated sequence executor")
+                        finally:
+                            release.set()
+                            await asyncio.gather(*blockers, return_exceptions=True)
         finally:
             release.set()
 

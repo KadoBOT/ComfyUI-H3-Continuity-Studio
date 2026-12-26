@@ -5,8 +5,8 @@ import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=5e7dd2d2defe';
-import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=8afcf97f7307';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=826e4e918ad8';
+import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=11982fb0485a';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',

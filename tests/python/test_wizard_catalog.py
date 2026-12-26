@@ -108,10 +108,10 @@ class WizardCatalogTests(unittest.TestCase):
         cls.extension_nodes = _extract_extension_nodes()
         cls.mcp_tools = _extract_mcp_tools()
 
-    def test_26_nodes_exact_parity(self) -> None:
-        self.assertEqual(len(self.extension_nodes), 26)
+    def test_28_nodes_exact_parity(self) -> None:
+        self.assertEqual(len(self.extension_nodes), 28)
         catalog_nodes = self.catalog["nodes"]
-        self.assertEqual(len(catalog_nodes), 26)
+        self.assertEqual(len(catalog_nodes), 28)
         self.assertEqual(
             {n["id"] for n in catalog_nodes},
             set(self.extension_nodes),

@@ -1,17 +1,17 @@
 {
-  "version": "3.0.0",
+  "version": "3.1.0-rc.1",
   "reference_workflow": {
     "path": "examples/h3c_reference_all_nodes_studio.json",
     "github_url": "https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json",
     "text_gen_example": "examples/h3c_timeline_generate_text_editing.json",
     "memory_demo_example": "examples/memory_demo.json",
-    "title": "All-26-Nodes Reference Studio Workflow",
-    "summary": "Clean left-to-right ComfyUI graph containing all 26 H3C_* nodes, ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
+    "title": "All-28-Nodes Reference Studio Workflow",
+    "summary": "Clean left-to-right ComfyUI graph containing all 28 H3C_* nodes (including Colab-trained H3C_LearnedContinuity & H3C_SeamLatentPolish and H3C_SceneMemoryLoRA), ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
   },
   "stages": [
     {
       "id": "all",
-      "label": "All 26 nodes"
+      "label": "All 28 nodes"
     },
     {
       "id": "core",
@@ -1225,6 +1225,255 @@
       "when_to_use": "Opt-in for 10-50+ clip multi-scene films where returning locations and cast textures need O(1)-VRAM parametric memory across continuations, same-scene cuts, and Scene A -> Scene B -> Scene A returns without growing DiT reference token counts.",
       "when_to_skip": "Bypass or leave disabled on short 2-3 clip sequences where standard visual memory and H3C_ContinuityProtection already suffice.",
       "guide_url": "../reference/nodes/#h3-scene-memory-lora",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_LearnedContinuity",
+      "display_name": "H3 Learned Continuity (Colab Weights)",
+      "module": "h3_continuity/learned_continuity.py",
+      "stage": "continuity",
+      "role": "Colab-trained Video VAE round-trip inverse calibrator & seam-scoped H3 DiT continuation LoRA",
+      "description": "Applies Colab-trained MiniMax H3 continuity weights: wraps the Video VAE in CalibratedVAEWrapper (suppressing multi-hop 24-ch round-trip blur, contrast loss, and CIELAB drift on encode) and patches the H3 DiT model with the Rank-4 seam-continuity LoRA (optionally scoped strictly to continuing clips' post-carry seam window).",
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "enable_vae_calibrator",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "calibrator_weights",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "h3_vae_roundtrip_calibrator_v1.safetensors",
+          "options": [
+            "h3_vae_roundtrip_calibrator_v1.safetensors",
+            "h3_seam_continuity_lora_v1.safetensors",
+            "h3_seam_transition_adapter_v1.safetensors"
+          ]
+        },
+        {
+          "name": "calibrator_blend",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 1.0
+        },
+        {
+          "name": "enable_seam_lora",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "lora_weights",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "h3_seam_continuity_lora_v1.safetensors",
+          "options": [
+            "h3_vae_roundtrip_calibrator_v1.safetensors",
+            "h3_seam_continuity_lora_v1.safetensors",
+            "h3_seam_transition_adapter_v1.safetensors"
+          ]
+        },
+        {
+          "name": "seam_lora_strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.65
+        },
+        {
+          "name": "seam_scoped",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "UNETLoader / LoRA stack (model)",
+        "VAELoader (vae, optional)",
+        "H3C_Timeline (segment, optional)"
+      ],
+      "downstream": [
+        "H3C_ContinuationModel / H3C_SceneMemoryLoRA / H3C_ContinuityProtection (model)",
+        "H3C_Timeline (vae)"
+      ],
+      "when_to_use": "Enable on multi-clip continuations and bridge-heavy timelines to suppress Video VAE round-trip blur/drift and smooth post-carry DiT seam transitions while keeping Clip 1 bit-identical (seam_scoped=True).",
+      "when_to_skip": "Optional for single-shot standalone renders with zero continuations or re-encoded guides.",
+      "guide_url": "../reference/nodes/#h3-learned-continuity-colab-weights",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_SeamLatentPolish",
+      "display_name": "H3 Seam Latent Polish",
+      "module": "h3_continuity/learned_continuity.py",
+      "stage": "continuity",
+      "role": "Post-sampler seam transition adapter, 5-token phase/RTS deflicker, and 40 Hz BigVGAN audio drift stabilizer",
+      "description": "Post-sampler H3 nested (video, audio) latent polisher. Smooths post-guide continuation seams via the Colab-trained H3SeamTransitionAdapter, removes 5-token Phase-0 breathing and exposure drift via zero-phase RTS photometric deflickering, and stabilizes 40 Hz BigVGAN audio latent background/HF drift while keeping all frozen carried tokens and audio ticks bit-exact (carryErr == 0.0).",
+      "inputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "enable_seam_adapter",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "adapter_weights",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "h3_seam_transition_adapter_v1.safetensors",
+          "options": [
+            "h3_seam_transition_adapter_v1.safetensors",
+            "h3_seam_continuity_lora_v1.safetensors",
+            "h3_vae_roundtrip_calibrator_v1.safetensors"
+          ]
+        },
+        {
+          "name": "seam_adapter_strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.6
+        },
+        {
+          "name": "enable_phase_deflicker",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "deflicker_strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.35
+        },
+        {
+          "name": "enable_audio_stabilizer",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "audio_stabilizer_strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "SamplerCustomAdvanced (latent)",
+        "H3C_ContinuityProtection / H3C_Timeline (segment, optional)"
+      ],
+      "downstream": [
+        "H3C_DiskCache / H3C_SaveSegment / H3C_ContextAVDecode (latent)"
+      ],
+      "when_to_use": "Insert immediately after the first-pass sampler (before H3C_DiskCache / H3C_SaveSegment) to eliminate post-seam kinematic/exposure kinks, 5-token Phase-0 breathing, and multi-hop 40 Hz BigVGAN hiss inflation.",
+      "when_to_skip": "Optional for single-clip renders that do not chain continuations or long multi-shot sequences.",
+      "guide_url": "../reference/nodes/#h3-seam-latent-polish",
       "is_deprecated": false,
       "is_dev_only": false,
       "is_output_node": false
@@ -5021,7 +5270,9 @@
           "H3C_ContinuationModel",
           "H3C_ContextAVDecode",
           "H3C_ExportContinuousLatent",
-          "H3C_SigmasTail"
+          "H3C_SigmasTail",
+          "H3C_LearnedContinuity",
+          "H3C_SeamLatentPolish"
         ],
         "tools": [
           "h3_inspect_nodes",
@@ -5074,7 +5325,7 @@
         "id": "mcp_api",
         "name": "Headless MCP / HTTP API",
         "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
-        "layout": "65 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "layout": "66 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
         "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
         "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
         "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",
@@ -5181,6 +5432,16 @@
         "new_scene_behavior": "Starts empty on New scene",
         "speech_rule": "Always compact 5f window — safe around dialogue",
         "best_for": "Long continuing/cut chains where character posture or blocking has evolved since clip 1.",
+        "guide_url": "../continuity/visual-memory/"
+      },
+      {
+        "id": "framepack",
+        "name": "FramePack pyramid",
+        "schema_val": "framepack",
+        "what_h3_sees": "O(1) 3-tier pyramid: 1x Phase-0 scene root + top-K H/2 x W/2 landmarks + 1x tail horizon",
+        "new_scene_behavior": "Starts fresh pyramid at new scene root (or re-anchors recurring location)",
+        "speech_rule": "Compact 5f landmark tokens — safe around dialogue",
+        "best_for": "10-50+ clip multi-angle scenes without Qwen3-VL / Veda reference token blowup.",
         "guide_url": "../continuity/visual-memory/"
       },
       {

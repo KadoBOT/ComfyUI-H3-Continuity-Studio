@@ -2,8 +2,8 @@
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
 import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=417ffedd42c8';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=50ff3b693415';
+import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=12bbd457960d';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=88dd7d1ee7a3';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
@@ -13,8 +13,8 @@ import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=e62115f9dd72';
 import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=6dc383fbb154';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=417ffedd42c8';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=980ff4c03c6a';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=12bbd457960d';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=826e4e918ad8';
 import {
@@ -26,8 +26,8 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=b4db572dc237';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=a4d54cf9c792';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=0ec939430325';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=c3b60c2f49e7';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=fdc9f6345ced';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);

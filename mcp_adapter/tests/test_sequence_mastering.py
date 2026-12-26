@@ -100,10 +100,10 @@ class McpSequenceMasteringTest(unittest.TestCase):
             self.tools.h3_timeline_build_video(self.target, self.rev, balance_clips=1)  # type: ignore[arg-type]
         self.assertEqual(ctx_bc.exception.code, "invalid_arguments")
 
-    def test_mcp_server_schema_exposes_typed_enums_without_adding_66th_tool(self) -> None:
+    def test_mcp_server_schema_exposes_typed_enums_on_existing_build_tool(self) -> None:
         server = create_server(self.client)
         tools = anyio.run(server.list_tools)
-        self.assertEqual(len(tools), 65)
+        self.assertEqual(len(tools), 66)
         build_tool = next(t for t in tools if t.name == "h3_timeline_build_video")
         schema = getattr(build_tool, "input_schema", None) or getattr(build_tool, "inputSchema")
         props = schema["properties"]

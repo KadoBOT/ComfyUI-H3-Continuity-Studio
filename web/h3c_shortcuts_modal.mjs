@@ -2,8 +2,8 @@
 // Pure DOM + timeline model helpers with capture-phase dialog keyboard isolation so `Escape` never closes Studio underneath.
 import { setText } from './h3c_dom.mjs?v=584a9bf55653';
 import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3f7eba4c18ca';
+import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=12bbd457960d';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
@@ -1534,7 +1534,6 @@ export class ShortcutsModal {
     dialog.append(head, this.bodyEl, foot);
 
     this._onCaptureKeyDown = (event) => this._handleKeyDown(event);
-    this._attachGlobalCaptureListeners();
     dialog.addEventListener('keydown', this._onCaptureKeyDown);
     dialog.addEventListener('cancel', (event) => {
       event.preventDefault?.();
@@ -1619,6 +1618,7 @@ export class ShortcutsModal {
   close({ restoreFocus = true } = {}) {
     if (!this.isOpen) return;
     this.isOpen = false;
+    this._detachGlobalCaptureListeners();
 
     if (typeof this.dialog.close === 'function' && this.dialog.open) {
       try {

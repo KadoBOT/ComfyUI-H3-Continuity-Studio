@@ -385,6 +385,202 @@ class LearnedContinuityTests(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, env=env)
         self.assertEqual(proc.returncode, 0, f"Subprocess MiniMaxH3Model LoRA test failed:\n{proc.stderr}\n{proc.stdout}")
 
+    def test_comfy_nodes_h3c_learned_continuity_and_seam_latent_polish_execute_cleanly(self) -> None:
+        self.assertTrue(hasattr(lc, "H3C_LearnedContinuity"), "H3C_LearnedContinuity node missing")
+        self.assertTrue(hasattr(lc, "H3C_SeamLatentPolish"), "H3C_SeamLatentPolish node missing")
+
+        lc_schema = lc.H3C_LearnedContinuity.define_schema()
+        self.assertEqual(lc_schema.node_id, "H3C_LearnedContinuity")
+        self.assertEqual(lc_schema.display_name, "H3 Learned Continuity (Colab Weights)")
+        lc_in_names = [inp.id for inp in lc_schema.inputs]
+        self.assertEqual(
+            lc_in_names,
+            [
+                "model",
+                "vae",
+                "segment",
+                "enable_vae_calibrator",
+                "calibrator_weights",
+                "calibrator_blend",
+                "enable_seam_lora",
+                "lora_weights",
+                "seam_lora_strength",
+                "seam_scoped",
+            ],
+        )
+
+        sp_schema = lc.H3C_SeamLatentPolish.define_schema()
+        self.assertEqual(sp_schema.node_id, "H3C_SeamLatentPolish")
+        self.assertEqual(sp_schema.display_name, "H3 Seam Latent Polish")
+        sp_in_names = [inp.id for inp in sp_schema.inputs]
+        self.assertEqual(
+            sp_in_names,
+            [
+                "latent",
+                "segment",
+                "enable_seam_adapter",
+                "adapter_weights",
+                "seam_adapter_strength",
+                "enable_phase_deflicker",
+                "deflicker_strength",
+                "enable_audio_stabilizer",
+                "audio_stabilizer_strength",
+            ],
+        )
+
+        # 1. Execute H3C_LearnedContinuity on mock VAE + 48-block attention module
+        class _MockVAE:
+            def encode(self, px: torch.Tensor) -> torch.Tensor:
+                return torch.ones(1, 24, 6, 8, 8, dtype=torch.float32) * 0.2
+
+            def decode(self, z: torch.Tensor) -> torch.Tensor:
+                return z
+
+        class _DummyAttn(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = torch.nn.Linear(5376, 21504, bias=False)
+                self.out_proj = torch.nn.Linear(7168, 5376, bias=False)
+
+        class _DummyBlock(torch.nn.Module):
+            def __init__(self, active: bool) -> None:
+                super().__init__()
+                self.attn = _DummyAttn() if active else None
+
+        class _DummyDM(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = torch.nn.ModuleList(
+                    [_DummyBlock(i == 20) for i in range(48)]
+                )
+
+            def forward(self, x: torch.Tensor, timestep: torch.Tensor, context: torch.Tensor, **kwargs) -> torch.Tensor:
+                return x
+
+        class _SegStub:
+            context_frames = 39
+            carried_video = torch.randn(1, 24, 12, 8, 8)
+            carried_audio = torch.randn(1, 32, 2, 65)
+            carried_ticks = 65
+            carried_audio_start = 0
+            ending_video = None
+            ending_audio = None
+            frames = 124
+            timeline: dict = {}
+
+        dm = _DummyDM()
+        out_lc = lc.H3C_LearnedContinuity.execute(
+            dm,
+            vae=_MockVAE(),
+            segment=_SegStub(),
+            enable_vae_calibrator=True,
+            calibrator_weights=lc.VAE_CALIBRATOR_FILENAME,
+            calibrator_blend=1.0,
+            enable_seam_lora=True,
+            lora_weights=lc.SEAM_LORA_FILENAME,
+            seam_lora_strength=0.65,
+            seam_scoped=True,
+        )
+        patched_model, cal_vae, lc_info = out_lc.result
+        self.assertIsInstance(cal_vae, lc.CalibratedVAEWrapper)
+        self.assertNotEqual(float((cal_vae.encode(torch.zeros(1)) - _MockVAE().encode(torch.zeros(1))).abs().max()), 0.0)
+        self.assertIsNot(patched_model, dm)
+        self.assertIn("CalibratedVAEWrapper", lc_info)
+        self.assertIn("seam_scoped", lc_info)
+        self.assertIn("continuation", lc_info)
+
+        # Disabled passthrough check
+        out_lc_off = lc.H3C_LearnedContinuity.execute(
+            dm,
+            vae=_MockVAE(),
+            enable_vae_calibrator=False,
+            enable_seam_lora=False,
+        )
+        self.assertNotIsInstance(out_lc_off.result[1], lc.CalibratedVAEWrapper)
+
+        # 2. Execute H3C_SeamLatentPolish on non-nested latent -> safe untouched passthrough
+        non_nested = {"samples": torch.randn(1, 4, 32, 32)}
+        out_non = lc.H3C_SeamLatentPolish.execute(non_nested)
+        self.assertIs(out_non.result[0], non_nested)
+        self.assertIn("non-nested", out_non.result[1])
+
+        # 3. Execute H3C_SeamLatentPolish on real H3 nested (video, audio) latent (both segment & noise_mask paths)
+        class _NestedPair:
+            is_nested = True
+
+            def __init__(self, tensors):
+                self.tensors = tuple(tensors)
+
+        torch.manual_seed(2026)
+        vid = torch.randn(1, 24, 37, 8, 10, dtype=torch.float32) * 0.4
+        # Inject artificial seam jump at ctx_tok=12 (39 frames) + Phase-0 pulse
+        vid[:, :, 12:] = vid[:, :, 12:] + 0.45
+        for p0 in range(15, 37, 5):
+            vid[:, :, p0] = vid[:, :, p0] + 0.20
+
+        aud = torch.randn(1, 32, 2, 207, dtype=torch.float32) * 0.25
+        aud[..., 65:] = aud[..., 65:] * 1.45 + 0.35
+
+        seg = _SegStub()
+        seg.carried_video = vid[:, :, :12].clone()
+        seg.carried_audio = aud[..., :65].clone()
+
+        class _FakeReceipt:
+            complete = True
+
+            def __init__(self, initial_digest: bytes) -> None:
+                self.accepted = {initial_digest}
+
+        from h3_continuity.disk_cache import content_digest
+
+        nested_in = _NestedPair((vid.clone(), aud.clone()))
+        receipt = _FakeReceipt(content_digest(nested_in))
+        h3_latent = {"samples": nested_in, "_h3c_protection_receipt": receipt}
+
+        out_sp = lc.H3C_SeamLatentPolish.execute(
+            h3_latent,
+            segment=seg,
+            enable_seam_adapter=True,
+            adapter_weights=lc.SEAM_ADAPTER_FILENAME,
+            seam_adapter_strength=0.60,
+            enable_phase_deflicker=True,
+            deflicker_strength=0.35,
+            enable_audio_stabilizer=True,
+            audio_stabilizer_strength=0.50,
+        )
+        polished_lat, sp_info = out_sp.result
+        p_vid, p_aud = polished_lat["samples"].tensors
+
+        # Strict carryErr == 0.0 on frozen [:12] video tokens and frozen [:65] audio ticks!
+        self.assertTrue(torch.equal(p_vid[:, :, :12], vid[:, :, :12]))
+        self.assertTrue(torch.equal(p_aud[..., :65], aud[..., :65]))
+        # Generated tokens and generated audio ticks were actively polished
+        self.assertGreater(float((p_vid[:, :, 12:] - vid[:, :, 12:]).abs().max().item()), 1e-4)
+        self.assertGreater(float((p_aud[..., 65:] - aud[..., 65:]).abs().max().item()), 1e-4)
+        # ProtectionReceipt chain updated cleanly
+        self.assertIn(content_digest(polished_lat["samples"]), receipt.accepted)
+        self.assertIn("seam_adapter", sp_info)
+        self.assertIn("phase_deflicker", sp_info)
+        self.assertIn("audio_stabilizer", sp_info)
+
+        # Noise-mask-only fallback (segment=None) with prefix + suffix pins
+        vm = torch.ones(1, 1, 37, 8, 10)
+        vm[:, :, :5] = 0.0
+        vm[:, :, -2:] = 0.0
+        am = torch.ones(1, 32, 2, 207)
+        am[..., :9] = 0.0
+        am[..., -9:] = 0.0
+        masked_lat = {
+            "samples": _NestedPair((vid.clone(), aud.clone())),
+            "noise_mask": _NestedPair((vm, am)),
+        }
+        out_mask = lc.H3C_SeamLatentPolish.execute(masked_lat, segment=None)
+        m_vid, m_aud = out_mask.result[0]["samples"].tensors
+        self.assertTrue(torch.equal(m_vid[:, :, :5], vid[:, :, :5]))
+        self.assertTrue(torch.equal(m_vid[:, :, -2:], vid[:, :, -2:]))
+        self.assertTrue(torch.equal(m_aud[..., :9], aud[..., :9]))
+        self.assertTrue(torch.equal(m_aud[..., -9:], aud[..., -9:]))
+
 
 if __name__ == "__main__":
     unittest.main()

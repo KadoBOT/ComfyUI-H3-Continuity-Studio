@@ -3,7 +3,7 @@
 // 2. Auto-conform or subdivide unrendered/selected clips to detected beat/bar intervals (H3 17k+5/17k grid or exact: true).
 // 3. 1-click J-Cut & L-Cut split-edit presets (±0.25s / 6f, ±0.5s / 12f, ±1.0s / 24f) across multi-track overlaps & adjacent cuts.
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
 import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 

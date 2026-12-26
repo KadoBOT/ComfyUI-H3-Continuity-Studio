@@ -1,12 +1,12 @@
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=87e3e5f9b98c';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=735d577476eb';
+import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=3773125001e8';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=b5fb1d070b95';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=a72a8af58d82';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=82efd66ddc80';
+import {freeAudioSlot} from './h3c_voices.mjs?v=6d594c91bbe8';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=42601986f68c';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);

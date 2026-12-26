@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=191d7899d135';
-import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=04cc1246ff83';
+import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=3e23f1e64c16';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `

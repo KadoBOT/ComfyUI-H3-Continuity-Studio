@@ -991,3 +991,660 @@ def apply_seam_continuity_lora(
         return _HookedDiffusionModule(model)
 
     raise TypeError(f"Unsupported model type for apply_seam_continuity_lora: {type(model)!r}")
+
+
+# ---------------------------------------------------------------------------
+# ComfyUI V3 Nodes: H3C_LearnedContinuity & H3C_SeamLatentPolish
+# ---------------------------------------------------------------------------
+
+CATEGORY = "H3 Continuity"
+LEARNED_CONTINUITY_WHO = "H3 Learned Continuity (Colab Weights)"
+SEAM_POLISH_WHO = "H3 Seam Latent Polish"
+
+
+def list_bundled_safetensors(preferred_first: str | None = VAE_CALIBRATOR_FILENAME) -> list[str]:
+    """List bundled `.safetensors` filenames in `h3_continuity/weights/`, placing `preferred_first` at index 0."""
+    found = sorted(p.name for p in WEIGHTS_DIR.glob("*.safetensors") if p.is_file())
+    for builtin in (VAE_CALIBRATOR_FILENAME, SEAM_LORA_FILENAME, SEAM_ADAPTER_FILENAME):
+        if (WEIGHTS_DIR / builtin).is_file() and builtin not in found:
+            found.append(builtin)
+    if not found:
+        found = [VAE_CALIBRATOR_FILENAME, SEAM_LORA_FILENAME, SEAM_ADAPTER_FILENAME]
+    if preferred_first and preferred_first in found:
+        found = [preferred_first] + [name for name in found if name != preferred_first]
+    elif preferred_first:
+        found = [preferred_first] + found
+    return found
+
+
+def _resolve_weight_file(selected: str | Path | None, default_filename: str) -> tuple[Path | None, str]:
+    """Resolve a combo/path weight selection to `(optional_custom_path_or_None_for_default_cache, display_name)`."""
+    default_path = (WEIGHTS_DIR / default_filename).resolve()
+    if selected is None or str(selected).strip() == "":
+        return None, default_filename
+    raw = str(selected).strip()
+    cand = Path(raw)
+    if cand.is_absolute():
+        resolved = cand.resolve()
+    else:
+        # Prevent relative path traversal outside WEIGHTS_DIR
+        safe_name = cand.name
+        resolved = (WEIGHTS_DIR / safe_name).resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Trained H3 continuity weights not found: {resolved}")
+    if resolved == default_path:
+        return None, resolved.name
+    return resolved, resolved.name
+
+
+def _weight_stamp(selected: str | Path | None, default_filename: str) -> tuple[str, int, int]:
+    custom_path, name = _resolve_weight_file(selected, default_filename)
+    target = custom_path if custom_path is not None else (WEIGHTS_DIR / default_filename)
+    st = target.stat()
+    return (name, int(st.st_mtime_ns), int(st.st_size))
+
+
+def _extract_trailing_frozen_tokens(denoise_mask: torch.Tensor | None, t_tok: int) -> int:
+    """Return contiguous trailing frozen token count `end_tok` (`0` if unmasked or all-frozen) for 3D/4D/5D masks."""
+    if denoise_mask is None or not torch.is_tensor(denoise_mask) or t_tok <= 0:
+        return 0
+    if denoise_mask.ndim == 5:
+        mask3d = denoise_mask[0, 0]
+    elif denoise_mask.ndim == 4:
+        mask3d = denoise_mask[0]
+    elif denoise_mask.ndim == 3:
+        mask3d = denoise_mask
+    else:
+        return 0
+    if int(mask3d.shape[0]) != int(t_tok):
+        return 0
+    per_tok_active = mask3d.float().amax(dim=(-2, -1)) >= 0.5
+    if not bool(per_tok_active.any()):
+        return 0
+    flipped = torch.flip(per_tok_active.to(torch.int64), dims=(0,))
+    return int(flipped.argmax().item())
+
+
+def _extract_audio_frozen_edges(audio_mask: torch.Tensor | None, total_ticks: int) -> tuple[int, int]:
+    """Return `(leading_frozen_ticks, trailing_frozen_ticks)` from an H3 3D/4D audio `noise_mask`."""
+    if audio_mask is None or not torch.is_tensor(audio_mask) or total_ticks <= 0:
+        return 0, 0
+    if int(audio_mask.shape[-1]) != int(total_ticks):
+        return 0, 0
+    reduce_dims = tuple(range(audio_mask.ndim - 1))
+    per_tick_active = (audio_mask.float().amax(dim=reduce_dims) if reduce_dims else audio_mask.float()) >= 0.5
+    if not bool(per_tick_active.any()):
+        return 0, 0
+    lead = int(per_tick_active.to(torch.int64).argmax().item())
+    trail = int(torch.flip(per_tick_active.to(torch.int64), dims=(0,)).argmax().item())
+    return lead, trail
+
+
+def _resolve_root_audio_for_polish(
+    segment: Any,
+    audio_latent: torch.Tensor,
+    ctx_ticks: int,
+) -> tuple[torch.Tensor | None, str]:
+    """Locate the cleanest available scene-root 40 Hz audio latent anchor for `H3C_SeamLatentPolish`."""
+    if segment is not None:
+        # 1. Try canonical scene/location root segment on disk (supports Scene A -> Scene B -> Scene A)
+        try:
+            from . import protection, store
+
+            info = protection.effective_protection_source(segment) or {}
+            source_entry = info.get("source") if info.get("status") == "ready" else None
+            seq = getattr(segment, "sequence", None)
+            folder = info.get("source_dir") or getattr(seq, "folder", None)
+            if isinstance(source_entry, dict) and folder and store.has_segment_latents(folder, source_entry):
+                _, root_audio = store.load_segment_latents(folder, source_entry)
+                if torch.is_tensor(root_audio) and root_audio.shape[-1] >= 4:
+                    label = f"root_box_{source_entry.get('index', 'anchor')}"
+                    return root_audio, label
+        except Exception:
+            pass
+
+        # 2. Preceding full segment audio on `segment.sequence.audio`
+        seq = getattr(segment, "sequence", None)
+        seq_audio = getattr(seq, "audio", None) if seq is not None else None
+        if torch.is_tensor(seq_audio) and int(seq_audio.shape[-1]) >= 4:
+            return seq_audio, "prev_segment"
+
+        # 3. Carried prefix audio on `segment.carried_audio`
+        carried_audio = getattr(segment, "carried_audio", None)
+        if torch.is_tensor(carried_audio) and int(carried_audio.shape[-1]) >= 4:
+            return carried_audio, "carried_prefix"
+
+    # 4. Frozen carried ticks inside the current audio latent itself
+    if ctx_ticks >= 4 and int(audio_latent.shape[-1]) > ctx_ticks:
+        return audio_latent[..., :ctx_ticks], "prefix_ticks"
+
+    return None, "none"
+
+
+def learned_continuity_cache_descriptor(
+    *,
+    enable_vae_calibrator: bool = True,
+    calibrator_weights: str = VAE_CALIBRATOR_FILENAME,
+    calibrator_blend: float = 1.0,
+    enable_seam_lora: bool = True,
+    lora_weights: str = SEAM_LORA_FILENAME,
+    seam_lora_strength: float = 0.65,
+    seam_scoped: bool = True,
+) -> dict[str, Any]:
+    """Deterministic descriptor for `H3C_DiskCache` graph hashing (independent of runtime `segment` object)."""
+    cal_on = bool(enable_vae_calibrator) and float(calibrator_blend) > 0.0
+    lora_on = bool(enable_seam_lora) and float(seam_lora_strength) > 0.0
+    return {
+        "cal_on": cal_on,
+        "cal_blend": round(float(calibrator_blend), 6) if cal_on else 0.0,
+        "cal_stamp": _weight_stamp(calibrator_weights, VAE_CALIBRATOR_FILENAME) if cal_on else None,
+        "lora_on": lora_on,
+        "lora_strength": round(float(seam_lora_strength), 6) if lora_on else 0.0,
+        "lora_scoped": bool(seam_scoped) if lora_on else False,
+        "lora_stamp": _weight_stamp(lora_weights, SEAM_LORA_FILENAME) if lora_on else None,
+    }
+
+
+def seam_polish_cache_descriptor(
+    segment: Any,
+    *,
+    enable_seam_adapter: bool = True,
+    adapter_weights: str = SEAM_ADAPTER_FILENAME,
+    seam_adapter_strength: float = 0.60,
+    enable_phase_deflicker: bool = True,
+    deflicker_strength: float = 0.35,
+    enable_audio_stabilizer: bool = True,
+    audio_stabilizer_strength: float = 0.50,
+) -> dict[str, Any]:
+    """Deterministic descriptor for `H3C_DiskCache` graph hashing when `H3C_SeamLatentPolish` sits before DiskCache."""
+    tl_rec = (getattr(segment, "timeline", None) or {}) if segment is not None else {}
+    ctx_frames = int(getattr(segment, "context_frames", 0) or 0) if segment is not None else 0
+    has_carry = bool(getattr(segment, "carried_video", None) is not None) if segment is not None else False
+    end_vid = getattr(segment, "ending_video", None) if segment is not None else None
+    end_tok = int(end_vid.shape[2]) if torch.is_tensor(end_vid) and end_vid.ndim == 5 else 0
+    c_ticks = int(getattr(segment, "carried_ticks", 0) or 0) if segment is not None else 0
+    c_start = int(getattr(segment, "carried_audio_start", 0) or 0) if segment is not None else 0
+    ad_on = bool(enable_seam_adapter) and float(seam_adapter_strength) > 0.0
+    df_on = bool(enable_phase_deflicker) and float(deflicker_strength) > 0.0
+    au_on = bool(enable_audio_stabilizer) and float(audio_stabilizer_strength) > 0.0
+
+    root_stamp = None
+    if au_on and segment is not None:
+        try:
+            from . import protection, store
+
+            info = protection.effective_protection_source(segment) or {}
+            source_entry = info.get("source") if info.get("status") == "ready" else None
+            seq = getattr(segment, "sequence", None)
+            folder = info.get("source_dir") or getattr(seq, "folder", None)
+            if isinstance(source_entry, dict) and folder and store.has_segment_latents(folder, source_entry):
+                root_stamp = store.latent_stamp(folder, source_entry)
+        except Exception:
+            root_stamp = None
+
+    return {
+        "flatten": "flatten" in tl_rec,
+        "audio_only": bool(tl_rec.get("audio_only") or tl_rec.get("patch_kind") == "audio_patch"),
+        "patch": "patch" in tl_rec,
+        "ctx_frames": ctx_frames,
+        "has_carry": has_carry,
+        "end_tok": end_tok,
+        "c_ticks": c_ticks,
+        "c_start": c_start,
+        "ad_on": ad_on,
+        "ad_strength": round(float(seam_adapter_strength), 6) if ad_on else 0.0,
+        "ad_stamp": _weight_stamp(adapter_weights, SEAM_ADAPTER_FILENAME) if ad_on else None,
+        "df_on": df_on,
+        "df_strength": round(float(deflicker_strength), 6) if df_on else 0.0,
+        "au_on": au_on,
+        "au_strength": round(float(audio_stabilizer_strength), 6) if au_on else 0.0,
+        "root_stamp": root_stamp,
+    }
+
+
+try:
+    from comfy_api.latest import io as _comfy_io
+except ImportError:  # pragma: no cover - standalone Colab training environments without comfy-api
+    _comfy_io = None  # type: ignore[assignment]
+
+if _comfy_io is not None:
+    _SegmentType = _comfy_io.Custom("H3C_SEGMENT")
+
+    class H3C_LearnedContinuity(_comfy_io.ComfyNode):
+        """ComfyUI V3 node exposing Colab-trained Video VAE round-trip calibration & H3 DiT seam-continuity LoRA."""
+
+        @classmethod
+        def define_schema(cls):
+            cal_opts = list_bundled_safetensors(VAE_CALIBRATOR_FILENAME)
+            lora_opts = list_bundled_safetensors(VAE_CALIBRATOR_FILENAME)
+            return _comfy_io.Schema(
+                node_id="H3C_LearnedContinuity",
+                display_name=LEARNED_CONTINUITY_WHO,
+                category=CATEGORY,
+                description=(
+                    "Applies Colab-trained MiniMax H3 continuity weights: wraps the Video VAE in "
+                    "CalibratedVAEWrapper (suppressing multi-hop 24-ch round-trip blur, contrast loss, "
+                    "and CIELAB drift on encode) and patches the H3 DiT model with the Rank-4 seam-continuity "
+                    "LoRA (optionally scoped strictly to continuing clips' post-carry seam window)."
+                ),
+                inputs=[
+                    _comfy_io.Model.Input(
+                        "model",
+                        tooltip="MiniMax H3 diffusion model (ModelPatcher) to patch with the Colab-trained seam-continuity LoRA.",
+                    ),
+                    _comfy_io.Vae.Input(
+                        "vae",
+                        optional=True,
+                        tooltip="Optional MiniMax H3 Video VAE to wrap in CalibratedVAEWrapper for multi-hop encode round-trip calibration.",
+                    ),
+                    _SegmentType.Input(
+                        "segment",
+                        optional=True,
+                        tooltip="Optional H3 Timeline or H3 Continue segment for run context reporting and disk-cache coordination.",
+                    ),
+                    _comfy_io.Boolean.Input(
+                        "enable_vae_calibrator",
+                        default=True,
+                        tooltip="Wrap connected Video VAE in CalibratedVAEWrapper using the selected calibrator .safetensors.",
+                    ),
+                    _comfy_io.Combo.Input(
+                        "calibrator_weights",
+                        options=cal_opts,
+                        default=VAE_CALIBRATOR_FILENAME,
+                        tooltip="Bundled Colab-trained Video VAE round-trip calibrator .safetensors in h3_continuity/weights/.",
+                    ),
+                    _comfy_io.Float.Input(
+                        "calibrator_blend",
+                        default=1.0,
+                        min=0.0,
+                        max=1.0,
+                        step=0.05,
+                        tooltip="Learned Video VAE round-trip calibration blend on encode() (1.0 = full inverse correction; 0.0 = raw VAE).",
+                    ),
+                    _comfy_io.Boolean.Input(
+                        "enable_seam_lora",
+                        default=True,
+                        tooltip="Patch model with the Colab-trained Rank-4 H3 DiT seam-continuity LoRA.",
+                    ),
+                    _comfy_io.Combo.Input(
+                        "lora_weights",
+                        options=lora_opts,
+                        default=SEAM_LORA_FILENAME,
+                        tooltip="Bundled Colab-trained H3 DiT seam-continuity LoRA .safetensors in h3_continuity/weights/.",
+                    ),
+                    _comfy_io.Float.Input(
+                        "seam_lora_strength",
+                        default=0.65,
+                        min=0.0,
+                        max=2.0,
+                        step=0.05,
+                        tooltip="Seam-continuity LoRA multiplier (default 0.65; 0.0 = unpatched model clone).",
+                    ),
+                    _comfy_io.Boolean.Input(
+                        "seam_scoped",
+                        default=True,
+                        tooltip="When True, scopes FP32 LoRA sidecar hooks strictly to continuing clips' post-carry seam tokens (Clip 1 stays bit-identical). When False, applies full-clip LoRA weight patches.",
+                    ),
+                ],
+                outputs=[
+                    _comfy_io.Model.Output(display_name="model"),
+                    _comfy_io.Vae.Output(display_name="vae"),
+                    _comfy_io.String.Output(display_name="info"),
+                ],
+            )
+
+        @classmethod
+        def execute(
+            cls,
+            model: Any,
+            vae: Any = None,
+            segment: Any = None,
+            enable_vae_calibrator: bool = True,
+            calibrator_weights: str = VAE_CALIBRATOR_FILENAME,
+            calibrator_blend: float = 1.0,
+            enable_seam_lora: bool = True,
+            lora_weights: str = SEAM_LORA_FILENAME,
+            seam_lora_strength: float = 0.65,
+            seam_scoped: bool = True,
+        ):
+            cal_blend = float(calibrator_blend)
+            if not math.isfinite(cal_blend) or not (0.0 <= cal_blend <= 1.0):
+                raise ValueError(f"{LEARNED_CONTINUITY_WHO}: calibrator_blend must be in [0.0, 1.0], got {calibrator_blend!r}.")
+            lora_str = float(seam_lora_strength)
+            if not math.isfinite(lora_str) or not (0.0 <= lora_str <= 2.0):
+                raise ValueError(f"{LEARNED_CONTINUITY_WHO}: seam_lora_strength must be in [0.0, 2.0], got {seam_lora_strength!r}.")
+
+            if vae is None:
+                out_vae = None
+                vae_msg = "vae=unconnected"
+            elif enable_vae_calibrator and cal_blend > 0.0:
+                cal_path, cal_name = _resolve_weight_file(calibrator_weights, VAE_CALIBRATOR_FILENAME)
+                base_vae = vae._vae if isinstance(vae, CalibratedVAEWrapper) else vae
+                out_vae = wrap_vae_with_calibrator(base_vae, strength=cal_blend, path=cal_path)
+                vae_msg = f"vae=CalibratedVAEWrapper({cal_name}, blend={cal_blend:.2f})"
+            else:
+                out_vae = vae
+                vae_msg = "vae=passthrough"
+
+            if enable_seam_lora and lora_str > 0.0:
+                lora_path, lora_name = _resolve_weight_file(lora_weights, SEAM_LORA_FILENAME)
+                out_model = apply_seam_continuity_lora(
+                    model,
+                    strength=lora_str,
+                    path=lora_path,
+                    seam_scoped=bool(seam_scoped),
+                )
+                scope_str = "seam_scoped" if seam_scoped else "global_lora"
+                model_msg = f"model=patched({lora_name}, strength={lora_str:.2f}, mode={scope_str})"
+            else:
+                out_model = model.clone() if hasattr(model, "clone") else model
+                model_msg = "model=passthrough"
+
+            seg_msg = ""
+            if segment is not None:
+                ctx_f = int(getattr(segment, "context_frames", 0) or 0)
+                continues = getattr(segment, "carried_video", None) is not None
+                seg_msg = f" [segment={'continuation' if continues else 'fresh'}, context_frames={ctx_f}]"
+
+            info = f"{LEARNED_CONTINUITY_WHO}: {vae_msg}; {model_msg}.{seg_msg}"
+            return _comfy_io.NodeOutput(out_model, out_vae, info)
+
+    class H3C_SeamLatentPolish(_comfy_io.ComfyNode):
+        """Post-sampler latent continuity polisher combining Colab seam transition adapter, phase/RTS deflicker, and 40 Hz audio stabilizer."""
+
+        @classmethod
+        def define_schema(cls):
+            adapter_opts = list_bundled_safetensors(SEAM_ADAPTER_FILENAME)
+            return _comfy_io.Schema(
+                node_id="H3C_SeamLatentPolish",
+                display_name=SEAM_POLISH_WHO,
+                category=CATEGORY,
+                description=(
+                    "Post-sampler H3 nested (video, audio) latent polisher. Smooths post-guide continuation "
+                    "seams via the Colab-trained H3SeamTransitionAdapter, removes 5-token Phase-0 breathing "
+                    "and exposure drift via zero-phase RTS photometric deflickering, and stabilizes 40 Hz "
+                    "BigVGAN audio latent background/HF drift while keeping all frozen carried tokens and "
+                    "audio ticks bit-exact (carryErr == 0.0)."
+                ),
+                inputs=[
+                    _comfy_io.Latent.Input(
+                        "latent",
+                        tooltip="Sampler output H3 nested (video, audio) latent. Non-nested latents pass through untouched.",
+                    ),
+                    _SegmentType.Input(
+                        "segment",
+                        optional=True,
+                        tooltip="Optional H3 Timeline / Continue / Continuity Protection segment supplying context_frames, ending pins, and scene-root audio.",
+                    ),
+                    _comfy_io.Boolean.Input(
+                        "enable_seam_adapter",
+                        default=True,
+                        tooltip="Smooth post-carry transition tokens [ctx_tok : ctx_tok + 6] via H3SeamTransitionAdapter with carryErr == 0.0.",
+                    ),
+                    _comfy_io.Combo.Input(
+                        "adapter_weights",
+                        options=adapter_opts,
+                        default=SEAM_ADAPTER_FILENAME,
+                        tooltip="Bundled Colab-trained seam transition adapter .safetensors in h3_continuity/weights/.",
+                    ),
+                    _comfy_io.Float.Input(
+                        "seam_adapter_strength",
+                        default=0.60,
+                        min=0.0,
+                        max=1.0,
+                        step=0.05,
+                        tooltip="Strength of learned post-seam transition smoothing (default 0.60).",
+                    ),
+                    _comfy_io.Boolean.Input(
+                        "enable_phase_deflicker",
+                        default=True,
+                        tooltip="Apply 5-token Phase-0 notch & zero-phase RTS photometric deflicker preserving frozen :ctx_tok bit-exactly.",
+                    ),
+                    _comfy_io.Float.Input(
+                        "deflicker_strength",
+                        default=0.35,
+                        min=0.0,
+                        max=1.0,
+                        step=0.05,
+                        tooltip="Strength of 3D linear-RGB subspace phase/RTS deflickering (default 0.35).",
+                    ),
+                    _comfy_io.Boolean.Input(
+                        "enable_audio_stabilizer",
+                        default=True,
+                        tooltip="Apply 40 Hz BigVGAN audio latent drift & HF hiss stabilizer preserving carried audio ticks bit-exactly.",
+                    ),
+                    _comfy_io.Float.Input(
+                        "audio_stabilizer_strength",
+                        default=0.50,
+                        min=0.0,
+                        max=1.0,
+                        step=0.05,
+                        tooltip="Strength of 40 Hz BigVGAN audio latent drift stabilization (default 0.50).",
+                    ),
+                ],
+                outputs=[
+                    _comfy_io.Latent.Output(display_name="latent"),
+                    _comfy_io.String.Output(display_name="info"),
+                ],
+            )
+
+        @classmethod
+        def execute(
+            cls,
+            latent: Any,
+            segment: Any = None,
+            enable_seam_adapter: bool = True,
+            adapter_weights: str = SEAM_ADAPTER_FILENAME,
+            seam_adapter_strength: float = 0.60,
+            enable_phase_deflicker: bool = True,
+            deflicker_strength: float = 0.35,
+            enable_audio_stabilizer: bool = True,
+            audio_stabilizer_strength: float = 0.50,
+        ):
+            sa_str = float(seam_adapter_strength)
+            df_str = float(deflicker_strength)
+            au_str = float(audio_stabilizer_strength)
+            for label, val in (
+                ("seam_adapter_strength", sa_str),
+                ("deflicker_strength", df_str),
+                ("audio_stabilizer_strength", au_str),
+            ):
+                if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+                    raise ValueError(f"{SEAM_POLISH_WHO}: {label} must be in [0.0, 1.0], got {val!r}.")
+
+            if not isinstance(latent, dict) or "samples" not in latent:
+                return _comfy_io.NodeOutput(
+                    latent,
+                    f"{SEAM_POLISH_WHO}: passed non-nested latent through untouched (missing samples dict).",
+                )
+            samples = latent["samples"]
+            tensors = getattr(samples, "tensors", None)
+            if not getattr(samples, "is_nested", False) or not isinstance(tensors, (list, tuple)) or len(tensors) != 2:
+                return _comfy_io.NodeOutput(
+                    latent,
+                    f"{SEAM_POLISH_WHO}: passed non-nested latent through untouched.",
+                )
+            video, audio = tensors[0], tensors[1]
+            if (
+                not torch.is_tensor(video)
+                or not torch.is_tensor(audio)
+                or not video.is_floating_point()
+                or not audio.is_floating_point()
+                or video.ndim != 5
+                or int(video.shape[1]) != LATENT_CHANNELS
+                or audio.ndim not in (3, 4)
+            ):
+                return _comfy_io.NodeOutput(
+                    latent,
+                    f"{SEAM_POLISH_WHO}: passed incompatible latent geometry through untouched.",
+                )
+
+            tl_rec = (getattr(segment, "timeline", None) or {}) if segment is not None else {}
+            if "flatten" in tl_rec:
+                return _comfy_io.NodeOutput(
+                    latent,
+                    f"{SEAM_POLISH_WHO}: passed through untouched (GPU flatten).",
+                )
+            is_audio_only = bool(tl_rec.get("audio_only") or tl_rec.get("patch_kind") == "audio_patch")
+
+            from . import timing
+
+            t_tok = int(video.shape[2])
+            total_ticks = int(audio.shape[-1])
+            masks = latent.get("noise_mask")
+            vm = None
+            am = None
+            if getattr(masks, "is_nested", False) and isinstance(getattr(masks, "tensors", None), (list, tuple)):
+                if len(masks.tensors) >= 1 and torch.is_tensor(masks.tensors[0]):
+                    vm = masks.tensors[0]
+                if len(masks.tensors) >= 2 and torch.is_tensor(masks.tensors[1]):
+                    am = masks.tensors[1]
+            elif torch.is_tensor(masks):
+                vm = masks
+
+            # 1. Resolve frozen video prefix (ctx_tok) & suffix (end_tok)
+            ctx_tok = 0
+            if segment is not None:
+                carried_vid = getattr(segment, "carried_video", None)
+                seg_ctx_frames = int(getattr(segment, "context_frames", 0) or 0)
+                if torch.is_tensor(carried_vid) and carried_vid.ndim == 5:
+                    if "patch" in tl_rec:
+                        ctx_tok = int(carried_vid.shape[2])
+                    else:
+                        ctx_tok = timing.tokens_for_frames(seg_ctx_frames) if seg_ctx_frames > 0 else int(carried_vid.shape[2])
+                elif seg_ctx_frames > 0:
+                    ctx_tok = timing.tokens_for_frames(seg_ctx_frames)
+            if ctx_tok <= 0 and vm is not None:
+                ctx_tok = _extract_leading_frozen_tokens(vm, t_tok)
+            ctx_tok = max(0, min(t_tok, int(ctx_tok)))
+
+            end_tok = 0
+            if segment is not None and torch.is_tensor(getattr(segment, "ending_video", None)):
+                end_tok = int(segment.ending_video.shape[2])
+            elif vm is not None:
+                end_tok = _extract_trailing_frozen_tokens(vm, t_tok)
+            end_tok = max(0, min(t_tok - ctx_tok, int(end_tok)))
+
+            # 2. Resolve frozen audio prefix (audio_pin_start, audio_pin_ticks -> ctx_ticks) & suffix (end_ticks)
+            audio_pin_start = 0
+            audio_pin_ticks = 0
+            am_lead, am_trail = _extract_audio_frozen_edges(am, total_ticks)
+            if segment is not None:
+                c_aud = getattr(segment, "carried_audio", None)
+                c_ticks = int(getattr(segment, "carried_ticks", 0) or (c_aud.shape[-1] if torch.is_tensor(c_aud) else 0))
+                c_start = int(getattr(segment, "carried_audio_start", 0) or 0)
+                if c_ticks > 0:
+                    audio_pin_start = max(0, min(total_ticks, c_start))
+                    audio_pin_ticks = max(0, min(total_ticks - audio_pin_start, c_ticks))
+                elif am_lead > 0:
+                    audio_pin_ticks = am_lead
+            elif am_lead > 0:
+                audio_pin_ticks = am_lead
+            elif ctx_tok > 0:
+                audio_pin_ticks = min(total_ticks, timing.ticks_for_frames(timing.frames_for_tokens(ctx_tok)))
+            ctx_ticks = max(0, min(total_ticks, audio_pin_start + audio_pin_ticks))
+
+            end_ticks = 0
+            if (
+                segment is not None
+                and torch.is_tensor(getattr(segment, "ending_audio", None))
+                and torch.is_tensor(getattr(segment, "ending_video", None))
+            ):
+                seg_frames = int(getattr(segment, "frames", 0) or timing.frames_for_tokens(t_tok))
+                tail_start = timing.audio_tail_start(
+                    seg_frames,
+                    total_ticks,
+                    timing.frames_for_tokens(int(segment.ending_video.shape[2])),
+                )
+                end_ticks = max(0, total_ticks - tail_start)
+            elif am_trail > 0:
+                end_ticks = am_trail
+            elif end_tok > 0:
+                end_ticks = min(
+                    max(0, total_ticks - ctx_ticks),
+                    timing.ticks_for_frames(timing.frames_for_tokens(end_tok)),
+                )
+            end_ticks = max(0, min(total_ticks - ctx_ticks, int(end_ticks)))
+
+            video_out = video.clone()
+            audio_out = audio.clone()
+            notes: list[str] = []
+
+            # Stage A: Colab-trained H3SeamTransitionAdapter on [ctx_tok : ctx_tok + 6]
+            free_video_tokens = t_tok - ctx_tok - end_tok
+            if not is_audio_only and enable_seam_adapter and sa_str > 0.0:
+                if ctx_tok >= 2 and free_video_tokens > 0:
+                    ad_path, ad_name = _resolve_weight_file(adapter_weights, SEAM_ADAPTER_FILENAME)
+                    video_out = smooth_continuation_seam(
+                        video_out,
+                        ctx_tok,
+                        ending_tokens=end_tok,
+                        strength=sa_str,
+                        path=ad_path,
+                    )
+                    video_out[:, :, :ctx_tok] = video[:, :, :ctx_tok]
+                    if end_tok > 0:
+                        video_out[:, :, t_tok - end_tok :] = video[:, :, t_tok - end_tok :]
+                    notes.append(f"seam_adapter({ad_name}, strength={sa_str:.2f}, ctx_tok={ctx_tok})")
+                else:
+                    notes.append(f"seam_adapter(skipped: ctx_tok={ctx_tok})")
+
+            # Stage B: 5-token Phase-0 pulse notch & zero-phase RTS photometric deflicker (#224)
+            if not is_audio_only and enable_phase_deflicker and df_str > 0.0 and free_video_tokens > 0:
+                from . import latent_deflicker
+
+                video_out = latent_deflicker.deflicker_h3_latent(
+                    video_out,
+                    strength=df_str,
+                    freeze_start=ctx_tok,
+                    freeze_end=end_tok,
+                )
+                if ctx_tok > 0:
+                    video_out[:, :, :ctx_tok] = video[:, :, :ctx_tok]
+                if end_tok > 0:
+                    video_out[:, :, t_tok - end_tok :] = video[:, :, t_tok - end_tok :]
+                notes.append(f"phase_deflicker(strength={df_str:.2f}, frozen_prefix={ctx_tok})")
+
+            # Stage C: 40 Hz BigVGAN audio latent multi-hop drift & HF hiss stabilizer (#227)
+            free_audio_ticks = total_ticks - ctx_ticks - end_ticks
+            if enable_audio_stabilizer and au_str > 0.0 and free_audio_ticks > 0:
+                from . import audio_continuity
+
+                root_audio, root_label = _resolve_root_audio_for_polish(segment, audio, ctx_ticks)
+                if root_audio is not None:
+                    audio_out = audio_continuity.stabilize_audio_latent_continuity(
+                        audio_out,
+                        root_audio,
+                        ctx_ticks=ctx_ticks,
+                        end_ticks=end_ticks,
+                        strength=au_str,
+                    )
+                    if audio_pin_ticks > 0:
+                        audio_out[..., audio_pin_start : audio_pin_start + audio_pin_ticks] = audio[
+                            ..., audio_pin_start : audio_pin_start + audio_pin_ticks
+                        ]
+                    elif ctx_ticks > 0:
+                        audio_out[..., :ctx_ticks] = audio[..., :ctx_ticks]
+                    if end_ticks > 0:
+                        audio_out[..., total_ticks - end_ticks :] = audio[..., total_ticks - end_ticks :]
+                    notes.append(f"audio_stabilizer(strength={au_str:.2f}, anchor={root_label}, ctx_ticks={ctx_ticks})")
+                else:
+                    notes.append("audio_stabilizer(clean_root_passthrough)")
+
+            out_samples = type(samples)((video_out, audio_out))
+            out_latent = dict(latent, samples=out_samples)
+
+            # Maintain H3C_ContinuityProtection receipt chain when polishing a verified protected sampler output
+            receipt = latent.get("_h3c_protection_receipt")
+            if receipt is not None and getattr(receipt, "complete", False) and hasattr(receipt, "accepted"):
+                try:
+                    from .disk_cache import content_digest
+
+                    if content_digest(samples) in receipt.accepted:
+                        receipt.accepted.add(content_digest(out_samples))
+                except Exception:
+                    pass
+
+            summary = "; ".join(notes) if notes else "no active polish stages"
+            info = f"{SEAM_POLISH_WHO}: {summary} (carryErr=0.0)."
+            return _comfy_io.NodeOutput(out_latent, info)

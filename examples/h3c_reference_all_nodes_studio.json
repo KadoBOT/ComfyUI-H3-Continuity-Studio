@@ -1,8 +1,8 @@
 {
   "id": "b7c9d4e2-3a1f-4c8b-9e6d-1f2a3b4c5d6e",
   "revision": 0,
-  "last_node_id": 73,
-  "last_link_id": 113,
+  "last_node_id": 75,
+  "last_link_id": 119,
   "nodes": [
     {
       "id": 1,
@@ -308,7 +308,8 @@
             76,
             85,
             102,
-            105
+            105,
+            115
           ]
         }
       ],
@@ -473,7 +474,8 @@
           "type": "MODEL",
           "links": [
             29,
-            111
+            111,
+            114
           ]
         }
       ],
@@ -1343,7 +1345,8 @@
       ],
       "properties": {
         "Node name for S&R": "H3C_MiniMaxPromptCaption"
-      }
+      },
+      "widgets_values": []
     },
     {
       "id": 18,
@@ -2671,7 +2674,8 @@
             30,
             34,
             40,
-            112
+            112,
+            116
           ]
         },
         {
@@ -2757,8 +2761,48 @@
           "localized_name": "continuation_model",
           "name": "continuation_model",
           "type": "MODEL",
-          "link": null,
+          "link": 117,
           "shape": 7
+        },
+        {
+          "name": "stg_scale",
+          "type": "FLOAT",
+          "widget": {
+            "name": "stg_scale"
+          },
+          "link": null
+        },
+        {
+          "name": "stg_mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "stg_mode"
+          },
+          "link": null
+        },
+        {
+          "name": "stg_blocks",
+          "type": "STRING",
+          "widget": {
+            "name": "stg_blocks"
+          },
+          "link": null
+        },
+        {
+          "name": "stg_start",
+          "type": "FLOAT",
+          "widget": {
+            "name": "stg_start"
+          },
+          "link": null
+        },
+        {
+          "name": "stg_end",
+          "type": "FLOAT",
+          "widget": {
+            "name": "stg_end"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -2773,6 +2817,20 @@
       ],
       "properties": {
         "Node name for S&R": "H3C_ContinuationModel"
+      },
+      "widgets_values": [
+        0.0,
+        "context_contrast",
+        "28",
+        0.1,
+        0.38
+      ],
+      "widgets_values_named": {
+        "stg_scale": 0.0,
+        "stg_mode": "context_contrast",
+        "stg_blocks": "28",
+        "stg_start": 0.1,
+        "stg_end": 0.38
       }
     },
     {
@@ -2840,6 +2898,14 @@
             "name": "split_conds_to_windows"
           },
           "link": null
+        },
+        {
+          "name": "riflex_extrapolation",
+          "type": "COMBO",
+          "widget": {
+            "name": "riflex_extrapolation"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -2867,14 +2933,16 @@
         39,
         "pyramid",
         true,
-        false
+        false,
+        "off"
       ],
       "widgets_values_named": {
         "context_length": 124,
         "context_overlap": 39,
         "fuse_method": "pyramid",
         "freenoise": true,
-        "split_conds_to_windows": false
+        "split_conds_to_windows": false,
+        "riflex_extrapolation": "off"
       }
     },
     {
@@ -3003,7 +3071,8 @@
           "type": "H3C_SEGMENT",
           "links": [
             54,
-            94
+            94,
+            118
           ]
         },
         {
@@ -3462,7 +3531,7 @@
           "localized_name": "result",
           "name": "result",
           "type": "LATENT",
-          "link": 47
+          "link": 119
         },
         {
           "name": "keys",
@@ -3650,6 +3719,38 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "name": "vae_streaming",
+          "type": "COMBO",
+          "widget": {
+            "name": "vae_streaming"
+          },
+          "link": null
+        },
+        {
+          "name": "vae_chunk_frames",
+          "type": "INT",
+          "widget": {
+            "name": "vae_chunk_frames"
+          },
+          "link": null
+        },
+        {
+          "name": "vae_halo_frames",
+          "type": "INT",
+          "widget": {
+            "name": "vae_halo_frames"
+          },
+          "link": null
+        },
+        {
+          "name": "vae_overlap_frames",
+          "type": "INT",
+          "widget": {
+            "name": "vae_overlap_frames"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -3688,13 +3789,21 @@
         "raw",
         40,
         256,
-        "full_clip"
+        "full_clip",
+        "auto",
+        73,
+        17,
+        17
       ],
       "widgets_values_named": {
         "audio_normalize": "raw",
         "halo_ticks": 40,
         "core_ticks": 256,
-        "video_output": "full_clip"
+        "video_output": "full_clip",
+        "vae_streaming": "auto",
+        "vae_chunk_frames": 73,
+        "vae_halo_frames": 17,
+        "vae_overlap_frames": 17
       }
     },
     {
@@ -5737,6 +5846,46 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "name": "vae_streaming",
+          "type": "COMBO",
+          "widget": {
+            "name": "vae_streaming"
+          },
+          "link": null
+        },
+        {
+          "name": "vae_chunk_frames",
+          "type": "INT",
+          "widget": {
+            "name": "vae_chunk_frames"
+          },
+          "link": null
+        },
+        {
+          "name": "vae_halo_frames",
+          "type": "INT",
+          "widget": {
+            "name": "vae_halo_frames"
+          },
+          "link": null
+        },
+        {
+          "name": "vae_overlap_frames",
+          "type": "INT",
+          "widget": {
+            "name": "vae_overlap_frames"
+          },
+          "link": null
+        },
+        {
+          "name": "seam_continuity",
+          "type": "FLOAT",
+          "widget": {
+            "name": "seam_continuity"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -5766,7 +5915,12 @@
         "_continuous",
         256,
         40,
-        false
+        false,
+        "auto",
+        73,
+        17,
+        17,
+        0.0
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -5778,7 +5932,12 @@
         "output_suffix": "_continuous",
         "audio_core_ticks": 256,
         "audio_halo_ticks": 40,
-        "loop_trim": false
+        "loop_trim": false,
+        "vae_streaming": "auto",
+        "vae_chunk_frames": 73,
+        "vae_halo_frames": 17,
+        "vae_overlap_frames": 17,
+        "seam_continuity": 0.0
       }
     },
     {
@@ -5822,6 +5981,38 @@
             "name": "last_segment"
           },
           "link": null
+        },
+        {
+          "name": "refine_mode",
+          "type": "COMBO",
+          "widget": {
+            "name": "refine_mode"
+          },
+          "link": null
+        },
+        {
+          "name": "seam_denoise",
+          "type": "FLOAT",
+          "widget": {
+            "name": "seam_denoise"
+          },
+          "link": null
+        },
+        {
+          "name": "seam_window_frames",
+          "type": "COMBO",
+          "widget": {
+            "name": "seam_window_frames"
+          },
+          "link": null
+        },
+        {
+          "name": "refine_audio",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "refine_audio"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -5847,12 +6038,20 @@
       "widgets_values": [
         "lantern_harbor_demo",
         1,
-        0
+        0,
+        "full_chain",
+        0.35,
+        "56",
+        true
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
         "first_segment": 1,
-        "last_segment": 0
+        "last_segment": 0,
+        "refine_mode": "full_chain",
+        "seam_denoise": 0.35,
+        "seam_window_frames": "56",
+        "refine_audio": true
       }
     },
     {
@@ -5976,6 +6175,14 @@
           "type": "IMAGE",
           "link": null,
           "shape": 7
+        },
+        {
+          "name": "freenoise_window",
+          "type": "INT",
+          "widget": {
+            "name": "freenoise_window"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -6012,11 +6219,13 @@
       "title": "H3C_Sequence (Legacy — Bypassed)",
       "widgets_values": [
         "legacy_sequence",
-        -1
+        -1,
+        0
       ],
       "widgets_values_named": {
         "name": "legacy_sequence",
-        "continue_from": -1
+        "continue_from": -1,
+        "freenoise_window": 0
       }
     },
     {
@@ -6097,6 +6306,22 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "name": "soft_prefix_sigma",
+          "type": "FLOAT",
+          "widget": {
+            "name": "soft_prefix_sigma"
+          },
+          "link": null
+        },
+        {
+          "name": "soft_prefix_tail_tokens",
+          "type": "INT",
+          "widget": {
+            "name": "soft_prefix_tail_tokens"
+          },
+          "link": null
         }
       ],
       "outputs": [
@@ -6139,13 +6364,17 @@
         "39",
         true,
         0,
-        "freeze"
+        "freeze",
+        0.0,
+        3
       ],
       "widgets_values_named": {
         "context_frames": "39",
         "carry_audio": true,
         "audio_context_frames": 0,
-        "audio_continuation": "freeze"
+        "audio_continuation": "freeze",
+        "soft_prefix_sigma": 0.0,
+        "soft_prefix_tail_tokens": 3
       }
     },
     {
@@ -6375,6 +6604,257 @@
         "targets": "attn",
         "spatial_crop": 24,
         "lora_path": ""
+      }
+    },
+    {
+      "id": 74,
+      "type": "H3C_LearnedContinuity",
+      "title": "H3 Learned Continuity (Colab Safetensors — Opt-In Bypassed)",
+      "pos": [
+        3560,
+        40
+      ],
+      "size": [
+        340,
+        260
+      ],
+      "flags": {},
+      "order": 74,
+      "mode": 4,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 114
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "shape": 7,
+          "link": 115
+        },
+        {
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "shape": 7,
+          "link": 116
+        },
+        {
+          "name": "enable_vae_calibrator",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enable_vae_calibrator"
+          },
+          "link": null
+        },
+        {
+          "name": "calibrator_weights",
+          "type": "COMBO",
+          "widget": {
+            "name": "calibrator_weights"
+          },
+          "link": null
+        },
+        {
+          "name": "calibrator_blend",
+          "type": "FLOAT",
+          "widget": {
+            "name": "calibrator_blend"
+          },
+          "link": null
+        },
+        {
+          "name": "enable_seam_lora",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enable_seam_lora"
+          },
+          "link": null
+        },
+        {
+          "name": "lora_weights",
+          "type": "COMBO",
+          "widget": {
+            "name": "lora_weights"
+          },
+          "link": null
+        },
+        {
+          "name": "seam_lora_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "seam_lora_strength"
+          },
+          "link": null
+        },
+        {
+          "name": "seam_scoped",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "seam_scoped"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            117
+          ]
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "links": []
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3C_LearnedContinuity"
+      },
+      "widgets_values": [
+        true,
+        "h3_vae_roundtrip_calibrator_v1.safetensors",
+        1.0,
+        true,
+        "h3_seam_continuity_lora_v1.safetensors",
+        0.65,
+        true
+      ],
+      "widgets_values_named": {
+        "enable_vae_calibrator": true,
+        "calibrator_weights": "h3_vae_roundtrip_calibrator_v1.safetensors",
+        "calibrator_blend": 1.0,
+        "enable_seam_lora": true,
+        "lora_weights": "h3_seam_continuity_lora_v1.safetensors",
+        "seam_lora_strength": 0.65,
+        "seam_scoped": true
+      }
+    },
+    {
+      "id": 75,
+      "type": "H3C_SeamLatentPolish",
+      "title": "H3 Seam Latent Polish (Colab Adapter + Deflicker + 40Hz Audio — Opt-In Bypassed)",
+      "pos": [
+        4610,
+        770
+      ],
+      "size": [
+        340,
+        250
+      ],
+      "flags": {},
+      "order": 75,
+      "mode": 4,
+      "inputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "link": 47
+        },
+        {
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "shape": 7,
+          "link": 118
+        },
+        {
+          "name": "enable_seam_adapter",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enable_seam_adapter"
+          },
+          "link": null
+        },
+        {
+          "name": "adapter_weights",
+          "type": "COMBO",
+          "widget": {
+            "name": "adapter_weights"
+          },
+          "link": null
+        },
+        {
+          "name": "seam_adapter_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "seam_adapter_strength"
+          },
+          "link": null
+        },
+        {
+          "name": "enable_phase_deflicker",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enable_phase_deflicker"
+          },
+          "link": null
+        },
+        {
+          "name": "deflicker_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "deflicker_strength"
+          },
+          "link": null
+        },
+        {
+          "name": "enable_audio_stabilizer",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enable_audio_stabilizer"
+          },
+          "link": null
+        },
+        {
+          "name": "audio_stabilizer_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "audio_stabilizer_strength"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            119
+          ]
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3C_SeamLatentPolish"
+      },
+      "widgets_values": [
+        true,
+        "h3_seam_transition_adapter_v1.safetensors",
+        0.6,
+        true,
+        0.35,
+        true,
+        0.5
+      ],
+      "widgets_values_named": {
+        "enable_seam_adapter": true,
+        "adapter_weights": "h3_seam_transition_adapter_v1.safetensors",
+        "seam_adapter_strength": 0.6,
+        "enable_phase_deflicker": true,
+        "deflicker_strength": 0.35,
+        "enable_audio_stabilizer": true,
+        "audio_stabilizer_strength": 0.5
       }
     }
   ],
@@ -6743,7 +7223,7 @@
       47,
       41,
       0,
-      42,
+      75,
       0,
       "LATENT"
     ],
@@ -7274,6 +7754,54 @@
       34,
       0,
       "MODEL"
+    ],
+    [
+      114,
+      8,
+      0,
+      74,
+      0,
+      "MODEL"
+    ],
+    [
+      115,
+      6,
+      0,
+      74,
+      1,
+      "VAE"
+    ],
+    [
+      116,
+      31,
+      3,
+      74,
+      2,
+      "H3C_SEGMENT"
+    ],
+    [
+      117,
+      74,
+      0,
+      32,
+      2,
+      "MODEL"
+    ],
+    [
+      118,
+      34,
+      2,
+      75,
+      1,
+      "H3C_SEGMENT"
+    ],
+    [
+      119,
+      75,
+      0,
+      42,
+      0,
+      "LATENT"
     ]
   ],
   "groups": [
