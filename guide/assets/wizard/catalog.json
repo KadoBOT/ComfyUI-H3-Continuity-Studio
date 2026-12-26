@@ -2194,6 +2194,24 @@
             "freeze",
             "guide"
           ]
+        },
+        {
+          "name": "soft_prefix_sigma",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Opt-in CausVid / Diffusion-Forcing monotone tail-ramped prefix micro-uncertainty (0.0 = exact frozen pass-through; try 0.02-0.05 on long chains). Exact carried prefix latents are restored on save."
+        },
+        {
+          "name": "soft_prefix_tail_tokens",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 3,
+          "note": "Trailing carried prefix video tokens ramped smoothly up to soft_prefix_sigma while leading anchor tokens stay frozen at 0.0."
         }
       ],
       "outputs": [

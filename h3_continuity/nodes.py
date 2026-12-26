@@ -254,6 +254,7 @@ class SegmentPlan:
     audio_vae: object = None
     patch_meta: dict | None = None
     audio_continuation: str = "freeze"
+    soft_prefix: object = None
 
     def get(self, key: str, default=None):
         """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""
@@ -272,10 +273,15 @@ def _plural(count, word):
 
 
 def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None, negative=None, node="H3 Continue", *, audio_context_frames=0,
-                    noise_vae=None, audio_feather=0, audio_continuation="freeze"):
+                    noise_vae=None, audio_feather=0, audio_continuation="freeze",
+                    soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3):
     """Carries the end of the previous segment into `latent`. Returns the latent, the conditionings
     without guides inside the carried frames, the SegmentPlan for H3 Save Segment and the number of
     removed guides. Without a previous latent nothing is carried and `latent` is returned as is."""
+    from . import soft_prefix_subspace
+    soft_sigma, soft_tail, _ = soft_prefix_subspace.validate_soft_prefix_params(
+        soft_prefix_sigma, soft_prefix_tail_tokens, node=node
+    )
     video, audio = latents.split_h3_latent(latent, node)
     frames = timing.frames_for_tokens(video.shape[2])
     size = tuple(video.shape[3:])
@@ -285,6 +291,11 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
     out, carried_video, carried_audio, ticks = latents.build_continuation(
         latent, sequence.video, sequence.audio, context, carry_audio, node=node, audio_context_frames=audio_context_frames,
         noise_vae=noise_vae, audio_feather=audio_feather, audio_continuation=audio_continuation)
+    soft_cfg = None
+    if soft_sigma > 0.0:
+        out, soft_cfg = soft_prefix_subspace.build_soft_prefix_latent(
+            out, carried_video, soft_prefix_sigma=soft_sigma, tail_tokens=soft_tail, node=node
+        )
     positive, removed_positive = latents.drop_guides_before(positive, context)
     negative, removed_negative = latents.drop_guides_before(negative, context)
     if carry_audio and audio_continuation == "guide" and sequence.audio is not None:
@@ -296,7 +307,8 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
         )
         positive = latents.inject_audio_guide(positive, guide_audio, target_start, max_ticks=int(audio.shape[-1]))
     plan = SegmentPlan(sequence, context, ticks, frames, size, carried_video, carried_audio,
-                       audio_continuation=audio_continuation if carry_audio else "freeze")
+                       audio_continuation=audio_continuation if carry_audio else "freeze",
+                       soft_prefix=soft_cfg)
     plan.carried_audio_start = timing.ticks_for_frames(context) - ticks if ticks else 0
     return out, positive, negative, plan, max(removed_positive, removed_negative)
 
@@ -397,6 +409,10 @@ class H3C_Continue(io.ComfyNode):
                              tooltip='Incoming audio context in 24 fps frames; 0 follows video. Longer requests are bounded to the video context. Ending pins stay full length.'),
                 io.Combo.Input('audio_continuation', options=['freeze', 'guide'], default='freeze', optional=True,
                                tooltip='freeze: freeze carried audio in the target latent. guide: keep target audio free (audio_mask=1.0) and condition via native cond_audio keyframe.'),
+                io.Float.Input('soft_prefix_sigma', optional=True, default=0.0, min=0.0, max=0.08, step=0.005,
+                               tooltip='Opt-in CausVid / Diffusion-Forcing monotone tail-ramped prefix micro-uncertainty (0.0 = exact frozen pass-through; try 0.02-0.05 on long chains). Exact carried prefix latents are restored on save.'),
+                io.Int.Input('soft_prefix_tail_tokens', optional=True, default=3, min=1, max=16,
+                             tooltip='Trailing carried prefix video tokens ramped smoothly up to soft_prefix_sigma while leading anchor tokens stay frozen at 0.0.'),
             ],
             outputs=[
                 io.Latent.Output(display_name="latent"),
@@ -409,10 +425,12 @@ class H3C_Continue(io.ComfyNode):
 
     @classmethod
     def execute(cls, sequence, latent, context_frames, carry_audio, positive=None, negative=None,
-                audio_context_frames=0, audio_continuation="freeze") -> io.NodeOutput:
+                audio_context_frames=0, audio_continuation="freeze",
+                soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3) -> io.NodeOutput:
         out, positive, negative, plan, removed = prepare_segment(
             sequence, latent, context_frames, carry_audio, positive, negative,
-            audio_context_frames=audio_context_frames, audio_continuation=audio_continuation)
+            audio_context_frames=audio_context_frames, audio_continuation=audio_continuation,
+            soft_prefix_sigma=soft_prefix_sigma, soft_prefix_tail_tokens=soft_prefix_tail_tokens)
         frames = plan.frames
         if sequence.video is None:
             info = (f"Segment {sequence.index}: first segment, nothing carried; "
@@ -427,6 +445,9 @@ class H3C_Continue(io.ComfyNode):
             info += f" Removed {removed} {_plural(removed, 'guide')} inside the carried frames."
         if plan.carried_audio_start:
             info += f" Audio frozen at target ticks {plan.carried_audio_start}–{plan.carried_audio_start + ticks}."
+        if plan.soft_prefix is not None:
+            tail_n = plan.soft_prefix.effective_tail_tokens
+            info += f" Soft-prefix micro-uncertainty {plan.soft_prefix.sigma:.3f} on last {tail_n} prefix {_plural(tail_n, 'token')}."
         return io.NodeOutput(out, positive, negative, plan, info)
 
 
@@ -571,6 +592,15 @@ class H3C_SaveSegment(io.ComfyNode):
             raise ValueError(f"H3 Save Segment: this latent ({frames} frames) does not match the one H3 Continue or "
                              f"H3 Timeline prepared ({segment.frames} frames). Connect the output of the sampler that "
                              "received its latent.")
+        if (getattr(segment, "soft_prefix", None) is not None
+                and segment.protection_receipt is None
+                and '_h3c_protection_receipt' not in latent):
+            from . import soft_prefix_subspace
+            latent = soft_prefix_subspace.restore_exact_carried_prefix(
+                latent, segment.carried_video, segment.carried_audio,
+                audio_start=segment.carried_audio_start,
+                ending_video=segment.ending_video, ending_audio=segment.ending_audio)
+            video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
         notes = []
         if video.shape[0] > 1:
             notes.append(f"Batch of {video.shape[0]}: saved the first item only.")
