@@ -31,7 +31,7 @@ import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5e7dd2d2defe';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c10cf309ca94';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=49c38a8ffcdf';
 
 export { MAX_TAKES };
 

@@ -25,6 +25,7 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=b4db572dc237';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=5a2d6150655c';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -1776,9 +1777,18 @@ export class ExpandedTimeline {
       this.connSwitch.append(btn);
     }
     connGroup.append(this.connSwitch);
+    this.roughCutBtn = el('button', 'h3cet-btn');
+    this.roughCutBtn.type = 'button';
+    this.roughCutBtn.dataset.action = 'open-rough-cut-advisor';
+    this.roughCutBtn.title = 'Analyze shot pacing, frozen cut seams & dead air (Zero-GPU Rough-Cut Advisor)';
+    this.roughCutBtn.append(icon('scissors'), el('span', null, 'Rough-Cut'));
+    this.roughCutBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openRoughCutAdvisor();
+    });
     this.ctxBar = el('div', 'h3cet-ctx');
     this._buildPersistentCtxBar();
-    this.controlBar.append(connGroup, this.ctxBar);
+    this.controlBar.append(connGroup, this.roughCutBtn, this.ctxBar);
 
     this.legendBar = buildLegendBar();
 
@@ -3325,6 +3335,7 @@ export class ExpandedTimeline {
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
+    if (this.roughCutBtn) this.roughCutBtn.disabled = !(state?.boxes?.length > 0);
     this.takeBanner.hidden = !bannerVisible;
     if (!bannerVisible && this.takeBanner.childNodes.length) this.takeBanner.replaceChildren();
   }
@@ -8737,6 +8748,24 @@ export class ExpandedTimeline {
     return true;
   }
 
+  openRoughCutAdvisor() {
+    const editor = this.editor;
+    if (!editor || !(editor.state?.boxes?.length > 0)) return null;
+    this._closeRoughCutModal?.();
+    this._stopInlineVideo();
+    this._closeSubPopover();
+    const promise = openRoughCutAdvisorModal({
+      editor,
+      dispatcher: this.root,
+      opener: this.roughCutBtn,
+      onOpen: (closeFn) => { this._closeRoughCutModal = closeFn; },
+    });
+    promise.finally?.(() => {
+      this._closeRoughCutModal = null;
+    });
+    return promise;
+  }
+
   // Escape hierarchy: connect popover -> sub-popover -> floating composer -> return false (Studio handles Escape).
   closePopover() {
     if (this._closeMemConnectPopover()) return true;
@@ -8746,6 +8775,8 @@ export class ExpandedTimeline {
   }
 
   destroy() {
+    this._closeRoughCutModal?.();
+    this._closeRoughCutModal = null;
     this._endScrub?.();
     this._endDrag?.();
     this._endComposerDrag?.();
