@@ -412,6 +412,269 @@ class CheckpointDiffEngineTest(unittest.TestCase):
         self.assertEqual(restored["boxes"][2]["start"], 56 + 73)
         rules.parse(json.dumps(restored))
 
+    def test_audio_through_bridges_feature_token_and_box_windows_by_box_pruning(self):
+        cur = {
+            "version": 1,
+            "requires": ["box-audio-windows-1", "audio-through-bridges-1"],
+            "prompt": "",
+            "audio_clips": [
+                {
+                    "slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 6.0,
+                    "layer": "music",
+                    "through_bridges": True,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"source": "audio1"},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 6.0},
+                        "by_box": {
+                            "b1": {"offset": 0.0, "source_start": 0.0, "duration": 2.0},
+                            "b_deleted": {"offset": 0.0, "source_start": 2.0, "duration": 1.5},
+                        },
+                    },
+                }
+            ],
+            "boxes": [
+                {"id": "b1", "frames": 56, "cut": True, "prompt": "Live shot 1", "seed": 1},
+            ],
+        }
+        snap = {
+            "version": 1,
+            "prompt": "",
+            "boxes": [
+                {"id": "b1", "frames": 56, "cut": True, "prompt": "Restored shot 1", "seed": 1},
+                {"id": "b_deleted", "frames": 39, "cut": True, "prompt": "Deleted shot 2", "seed": 2},
+            ],
+        }
+
+        restored = checkpoint_diff.apply_selective_restore(
+            cur,
+            snap,
+            {"clips": [{"box_id": "b1", "mode": "prompt_only"}]},
+        )
+        self.assertIn("audio-through-bridges-1", restored["requires"])
+        self.assertIn("box-audio-windows-1", restored["requires"])
+        self.assertNotIn("through-bridges-audio-1", restored["requires"])
+
+        bw = restored["audio_clips"][0]["box_windows"]
+        self.assertEqual(bw["version"], 1)
+        self.assertEqual(bw["placement"], {"start": 0.0, "source_start": 0.0, "duration": 6.0})
+        self.assertEqual(list(bw["by_box"].keys()), ["b1"])
+        rules.parse(json.dumps(restored))
+
+    def test_video_layers_switch_remaps_colliding_ids_and_clamps_shortened_cuts(self):
+        # 1. Layer ID collision with both an existing layer ID (`shared_v2`) and a later box ID (`later_box`)
+        cur = {
+            "version": 1,
+            "requires": ["video-layers-1"],
+            "prompt": "",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 56,
+                    "cut": True,
+                    "prompt": "Base A",
+                    "seed": 1,
+                    "layers": [
+                        {"id": "shared_v2", "seed": 11, "prompt": "Angle A2", "memory": "scene"},
+                    ],
+                    "switch": {
+                        "fade": 6,
+                        "sound": "shared_v2",
+                        "cuts": [{"at": 24, "to": "shared_v2"}],
+                    },
+                },
+                {
+                    "id": "later_box",
+                    "frames": 56,
+                    "cut": True,
+                    "prompt": "Keep stable box ID later_box",
+                    "seed": 3,
+                },
+            ],
+        }
+        snap = {
+            "version": 1,
+            "requires": ["video-layers-1"],
+            "prompt": "",
+            "boxes": [
+                copy.deepcopy(cur["boxes"][0]),
+                {
+                    "id": "b_stack",
+                    "frames": 56,
+                    "cut": True,
+                    "prompt": "Removed stacked clip",
+                    "seed": 2,
+                    "layers": [
+                        {"id": "shared_v2", "seed": 21, "prompt": "Colliding layer 1", "memory": "scene"},
+                        {"id": "later_box", "seed": 22, "prompt": "Colliding with later box ID", "memory": "off"},
+                    ],
+                    "switch": {
+                        "fade": 4,
+                        "sound": "shared_v2",
+                        "cuts": [
+                            {"at": 18, "to": "shared_v2"},
+                            {"at": 36, "to": "later_box"},
+                        ],
+                        "align": {
+                            "shared_v2": {"x": 0.0, "y": 0.0, "scale": 1.05},
+                            "later_box": {"x": 2.0, "y": -1.0, "scale": 1.0},
+                        },
+                    },
+                },
+                copy.deepcopy(cur["boxes"][1]),
+            ],
+        }
+
+        restored = checkpoint_diff.apply_selective_restore(
+            cur,
+            snap,
+            {"clips": [{"box_id": "b_stack", "mode": "full"}]},
+        )
+        # `later_box` kept its stable box ID while `b_stack`'s colliding layers reminted cleanly
+        self.assertEqual([b["id"] for b in restored["boxes"]], ["b1", "b_stack", "later_box"])
+        reminted_lids = [lyr["id"] for lyr in restored["boxes"][1]["layers"]]
+        self.assertEqual(reminted_lids, ["shared_v2_2", "later_box_2"])
+        sw = restored["boxes"][1]["switch"]
+        self.assertEqual(sw["sound"], "shared_v2_2")
+        self.assertEqual([c["to"] for c in sw["cuts"]], ["shared_v2_2", "later_box_2"])
+        self.assertEqual(set(sw["align"].keys()), {"shared_v2_2", "later_box_2"})
+        rules.parse(json.dumps(restored))
+
+        # 2. Zero-ID-overlap fork full restore remaps main box ID in `switch` AND clamps out-of-room swaps
+        cur_fork = {
+            "version": 1,
+            "prompt": "",
+            "boxes": [
+                {"id": "cur_short", "frames": 39, "cut": True, "prompt": "Live fork", "seed": 1},
+            ],
+        }
+        snap_fork = {
+            "version": 1,
+            "requires": ["video-layers-1"],
+            "prompt": "",
+            "boxes": [
+                {
+                    "id": "snap_orig",
+                    "frames": 10,
+                    "exact": True,
+                    "cut": True,
+                    "prompt": "Short exact stacked clip with out-of-range swaps",
+                    "seed": 9,
+                    "layers": [
+                        {"id": "snap_orig_v2", "seed": 91, "prompt": "Alt angle", "memory": "off"},
+                    ],
+                    "switch": {
+                        "fade": 12,
+                        "sound": "snap_orig",
+                        "cuts": [
+                            {"at": 40, "to": "snap_orig_v2"},
+                            {"at": 75, "to": "snap_orig"},
+                        ],
+                        "align": {"snap_orig": {"x": 0.0, "y": 0.0, "scale": 1.0}},
+                    },
+                }
+            ],
+        }
+        restored_fork = checkpoint_diff.apply_selective_restore(
+            cur_fork,
+            snap_fork,
+            {"clips": [{"box_id": "cur_short", "mode": "full"}]},
+        )
+        fork_box = restored_fork["boxes"][0]
+        self.assertEqual(fork_box["id"], "cur_short")
+        self.assertEqual(fork_box["switch"]["sound"], "cur_short")
+        self.assertEqual([c["to"] for c in fork_box["switch"]["cuts"]], ["snap_orig_v2", "cur_short"])
+        self.assertIn("cur_short", fork_box["switch"]["align"])
+        self.assertLessEqual(fork_box["switch"]["fade"], 4)
+        rules.parse(json.dumps(restored_fork))
+
+    def test_cast_tag_fallback_updates_existing_entity_in_place_preserving_id_and_box_links(self):
+        cur = {
+            "version": 1,
+            "prompt": "",
+            "bible": {
+                "next": 6,
+                "entities": [
+                    {
+                        "id": "e5",
+                        "kind": "character",
+                        "name": "Kira",
+                        "description": "Drifted live Kira description",
+                        "pictures": [],
+                        "looks": [],
+                    }
+                ],
+            },
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 56,
+                    "cut": True,
+                    "prompt": "<Subject 1> sings.",
+                    "seed": 1,
+                    "memory": "cast",
+                    "schedule": {"entities": ["e5"], "place": None},
+                    "cast": {"<Subject 1>": "e5"},
+                }
+            ],
+        }
+        snap = {
+            "version": 1,
+            "prompt": "",
+            "pictures": [
+                {"slot": "image17", "file": {"filename": "kira.png", "subfolder": "", "type": "input"}, "title": "Kira"}
+            ],
+            "bible": {
+                "next": 3,
+                "entities": [
+                    {
+                        "id": "e1",
+                        "kind": "character",
+                        "name": "Kira",
+                        "description": "Golden fork Kira @image17",
+                        "pictures": ["image17"],
+                        "looks": [],
+                    },
+                    {
+                        "id": "e2",
+                        "kind": "prop",
+                        "name": "Microphone",
+                        "description": "Vintage chrome mic",
+                        "pictures": [],
+                        "looks": [],
+                    },
+                ],
+            },
+            "boxes": [
+                {"id": "s1", "frames": 56, "cut": True, "prompt": "<Subject 1> sings.", "seed": 1},
+            ],
+        }
+
+        diff = checkpoint_diff.diff_timelines(cur, snap)
+        kira_diff = next(e for e in diff["cast"]["entities"] if e["name"] == "Kira")
+        self.assertEqual(kira_diff["status"], "modified")
+        self.assertEqual(kira_diff["entity_id"], "e5")
+        self.assertEqual(kira_diff["snapshot_entity_id"], "e1")
+
+        # Cherry-picking by snapshot entity ID `e1` (what the UI checkbox emits) updates `e5` in-place without duplicating
+        restored_single = checkpoint_diff.apply_selective_restore(cur, snap, {"cast": ["e1"]})
+        self.assertEqual([e["id"] for e in restored_single["bible"]["entities"]], ["e5"])
+        self.assertEqual(restored_single["bible"]["entities"][0]["name"], "Kira")
+        self.assertEqual(restored_single["bible"]["entities"][0]["description"], "Golden fork Kira @image17")
+        self.assertEqual(restored_single["boxes"][0]["schedule"]["entities"], ["e5"])
+        self.assertEqual(restored_single["boxes"][0]["cast"], {"<Subject 1>": "e5"})
+        self.assertEqual([p["slot"] for p in restored_single["pictures"]], ["image17"])
+        rules.parse(json.dumps(restored_single))
+
+        # Cherry-picking `cast: True` updates `e5` in-place AND appends `e2` (total 2 entities, zero duplicates)
+        restored_all = checkpoint_diff.apply_selective_restore(cur, snap, {"cast": True})
+        self.assertEqual([(e["id"], e["name"]) for e in restored_all["bible"]["entities"]], [("e5", "Kira"), ("e2", "Microphone")])
+        self.assertEqual(restored_all["boxes"][0]["schedule"]["entities"], ["e5"])
+        rules.parse(json.dumps(restored_all))
+
 
 class ProjectStoreGetCheckpointRouteTest(unittest.TestCase):
     def setUp(self):

@@ -2131,7 +2131,7 @@ export class Studio {
             try {
               const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                 host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=1261a9d9c5f3'),
+                import('./h3c_checkpoint_diff.mjs?v=4edf2732ed4e'),
               ]);
               if (!loaded) throw new Error('Checkpoint not found.');
               openCheckpointDiffModal({
@@ -2165,7 +2165,7 @@ export class Studio {
         const fileRow = el('div', 'h3ct-row');
         fileRow.append(button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', async () => {
           try {
-            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=1261a9d9c5f3');
+            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=4edf2732ed4e');
             pickAndCompareSnapshotFile({
               onLoaded: ({label, timeline, activeTakes}) => {
                 openCheckpointDiffModal({

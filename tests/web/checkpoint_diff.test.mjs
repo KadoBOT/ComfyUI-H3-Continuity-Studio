@@ -800,3 +800,365 @@ test('extractTimelinePayload and pickAndCompareSnapshotFile load local .h3c/.jso
   assert.equal(JSON.parse(widget.value).boxes[0].prompt, 'Old file prompt');
   assert.equal(dom.windowKeydownCount(), 0);
 });
+
+test('regression parity (#156): audio-through-bridges-1, box_windows.by_box pruning, stacked video-layers-1 switch remint/clamping, and Cast tag-fallback in-place update', async () => {
+  // 1 & 2. audio-through-bridges-1 feature token + box_windows.by_box pruning
+  const audioCur = {
+    version: 1,
+    requires: ['box-audio-windows-1', 'audio-through-bridges-1'],
+    prompt: '',
+    audio_clips: [
+      {
+        slot: 'audio1',
+        start: 0,
+        source_start: 0,
+        duration: 6,
+        layer: 'music',
+        through_bridges: true,
+        box_windows: {
+          version: 1,
+          source: {source: 'audio1'},
+          placement: {start: 0, source_start: 0, duration: 6},
+          by_box: {
+            b1: {offset: 0, source_start: 0, duration: 2},
+            b_deleted: {offset: 0, source_start: 2, duration: 1.5},
+          },
+        },
+      },
+    ],
+    boxes: [
+      {id: 'b1', frames: 56, cut: true, prompt: 'Live shot 1', seed: 1},
+    ],
+  };
+  const audioSnap = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'b1', frames: 56, cut: true, prompt: 'Golden shot 1', seed: 1},
+      {id: 'b_deleted', frames: 39, cut: true, prompt: 'Deleted shot 2', seed: 2},
+    ],
+  };
+  const audioSel = {clips: [{box_id: 'b1', mode: 'prompt_only'}]};
+  const jsAudioRestored = applySelectiveRestore(audioCur, audioSnap, audioSel);
+  const pyAudioRestored = runPythonCheckpointDiff({
+    op: 'restore',
+    current: audioCur,
+    snapshot: audioSnap,
+    selection: audioSel,
+  });
+  assert.deepEqual(jsAudioRestored, pyAudioRestored);
+  assert.ok(jsAudioRestored.requires.includes('audio-through-bridges-1'));
+  assert.ok(jsAudioRestored.requires.includes('box-audio-windows-1'));
+  assert.equal(jsAudioRestored.requires.includes('through-bridges-audio-1'), false);
+  assert.deepEqual(Object.keys(jsAudioRestored.audio_clips[0].box_windows.by_box), ['b1']);
+
+  // Also verify local .h3c applyFullRestore succeeds on a snapshot with through_bridges + dangling box_windows.by_box
+  const dom = setupTestDom();
+  const fullSnapWithAudio = structuredClone(audioCur);
+  const fullWidget = {value: JSON.stringify(audioSnap)};
+  const fullHost = {
+    widget: fullWidget,
+    editor: {
+      state: parseState(fullWidget.value),
+      context: () => 39,
+      flushTyping() {},
+      load() { this.state = parseState(fullWidget.value); },
+    },
+    replaceTimeline(txt) {
+      fullWidget.value = txt;
+      this.editor.load();
+    },
+  };
+  const fullInspector = new CheckpointDiffInspector({
+    host: fullHost,
+    snapshotLabel: 'Audio Snapshot',
+    snapshotTimeline: fullSnapWithAudio,
+    checkpointId: null,
+  }).open();
+  assert.equal(await fullInspector.applyFullRestore(), true);
+  const fullCommitted = JSON.parse(fullWidget.value);
+  assert.ok(fullCommitted.requires.includes('audio-through-bridges-1'));
+  assert.deepEqual(Object.keys(fullCommitted.audio_clips[0].box_windows.by_box), ['b1']);
+  assert.equal(dom.windowKeydownCount(), 0);
+
+  // 3(a). Stacked video-layers-1 colliding layer IDs (with existing layer ID + later box ID) and shortened switch clamping
+  const layersCur = {
+    version: 1,
+    requires: ['video-layers-1'],
+    prompt: '',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 56,
+        cut: true,
+        prompt: 'Base A',
+        seed: 1,
+        layers: [{id: 'shared_v2', seed: 11, prompt: 'Angle A2', memory: 'scene'}],
+        switch: {fade: 6, sound: 'shared_v2', cuts: [{at: 24, to: 'shared_v2'}]},
+      },
+      {
+        id: 'later_box',
+        frames: 56,
+        cut: true,
+        prompt: 'Stable later box',
+        seed: 3,
+      },
+    ],
+  };
+  const layersSnap = {
+    version: 1,
+    requires: ['video-layers-1'],
+    prompt: '',
+    boxes: [
+      structuredClone(layersCur.boxes[0]),
+      {
+        id: 'b_stack',
+        frames: 56,
+        cut: true,
+        prompt: 'Removed stacked clip',
+        seed: 2,
+        layers: [
+          {id: 'shared_v2', seed: 21, prompt: 'Colliding layer 1', memory: 'scene'},
+          {id: 'later_box', seed: 22, prompt: 'Colliding with later box ID', memory: 'off'},
+        ],
+        switch: {
+          fade: 4,
+          sound: 'shared_v2',
+          cuts: [
+            {at: 18, to: 'shared_v2'},
+            {at: 36, to: 'later_box'},
+          ],
+          align: {
+            shared_v2: {x: 0, y: 0, scale: 1.05},
+            later_box: {x: 2, y: -1, scale: 1},
+          },
+        },
+      },
+      structuredClone(layersCur.boxes[1]),
+    ],
+  };
+  const layersSel = {clips: [{box_id: 'b_stack', mode: 'full'}]};
+  const jsLayersRestored = applySelectiveRestore(layersCur, layersSnap, layersSel);
+  const pyLayersRestored = runPythonCheckpointDiff({
+    op: 'restore',
+    current: layersCur,
+    snapshot: layersSnap,
+    selection: layersSel,
+  });
+  assert.deepEqual(jsLayersRestored, pyLayersRestored);
+  assert.deepEqual(jsLayersRestored.boxes.map((b) => b.id), ['b1', 'b_stack', 'later_box']);
+  assert.deepEqual(jsLayersRestored.boxes[1].layers.map((l) => l.id), ['shared_v2_2', 'later_box_2']);
+  assert.equal(jsLayersRestored.boxes[1].switch.sound, 'shared_v2_2');
+  assert.deepEqual(jsLayersRestored.boxes[1].switch.cuts.map((c) => c.to), ['shared_v2_2', 'later_box_2']);
+  assert.deepEqual(Object.keys(jsLayersRestored.boxes[1].switch.align).sort(), ['later_box_2', 'shared_v2_2']);
+
+  // Shortened clip + index-matched box ID remap parity
+  const shortForkCur = {
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'cur_short', frames: 39, cut: true, prompt: 'Live fork', seed: 1}],
+  };
+  const shortForkSnap = {
+    version: 1,
+    requires: ['video-layers-1'],
+    prompt: '',
+    boxes: [
+      {
+        id: 'snap_orig',
+        frames: 10,
+        exact: true,
+        cut: true,
+        prompt: 'Short stacked clip',
+        seed: 9,
+        layers: [{id: 'snap_orig_v2', seed: 91, prompt: 'Alt angle', memory: 'off'}],
+        switch: {
+          fade: 12,
+          sound: 'snap_orig',
+          cuts: [
+            {at: 40, to: 'snap_orig_v2'},
+            {at: 75, to: 'snap_orig'},
+          ],
+          align: {snap_orig: {x: 0, y: 0, scale: 1}},
+        },
+      },
+    ],
+  };
+  const shortSel = {clips: [{box_id: 'cur_short', mode: 'full'}]};
+  const jsShortRestored = applySelectiveRestore(shortForkCur, shortForkSnap, shortSel);
+  const pyShortRestored = runPythonCheckpointDiff({
+    op: 'restore',
+    current: shortForkCur,
+    snapshot: shortForkSnap,
+    selection: shortSel,
+  });
+  assert.deepEqual(jsShortRestored, pyShortRestored);
+  assert.equal(jsShortRestored.boxes[0].id, 'cur_short');
+  assert.equal(jsShortRestored.boxes[0].switch.sound, 'cur_short');
+  assert.deepEqual(jsShortRestored.boxes[0].switch.cuts.map((c) => c.to), ['snap_orig_v2', 'cur_short']);
+
+  // 3(b). Cast (kind, lower_name) tag-fallback cherry-pick updates e5 in-place without duplication
+  const castForkCur = {
+    version: 1,
+    prompt: '',
+    bible: {
+      next: 6,
+      entities: [
+        {
+          id: 'e5',
+          kind: 'character',
+          name: 'Kira',
+          description: 'Drifted live Kira',
+          pictures: [],
+          looks: [],
+        },
+      ],
+    },
+    boxes: [
+      {
+        id: 'b1',
+        frames: 56,
+        cut: true,
+        prompt: '<Subject 1> sings.',
+        seed: 1,
+        memory: 'cast',
+        schedule: {entities: ['e5'], place: null},
+        cast: {'<Subject 1>': 'e5'},
+      },
+    ],
+  };
+  const castForkSnap = {
+    version: 1,
+    prompt: '',
+    pictures: [
+      {slot: 'image17', file: {filename: 'kira.png', subfolder: '', type: 'input'}, title: 'Kira'},
+    ],
+    bible: {
+      next: 3,
+      entities: [
+        {
+          id: 'e1',
+          kind: 'character',
+          name: 'Kira',
+          description: 'Golden fork Kira @image17',
+          pictures: ['image17'],
+          looks: [],
+        },
+        {
+          id: 'e2',
+          kind: 'prop',
+          name: 'Microphone',
+          description: 'Vintage chrome mic',
+          pictures: [],
+          looks: [],
+        },
+      ],
+    },
+    boxes: [
+      {id: 's1', frames: 56, cut: true, prompt: '<Subject 1> sings.', seed: 1},
+    ],
+  };
+
+  assert.deepEqual(
+    diffTimelines(castForkCur, castForkSnap),
+    runPythonCheckpointDiff({op: 'diff', current: castForkCur, snapshot: castForkSnap}),
+  );
+
+  const castSingleSel = {cast: ['e1']};
+  const jsCastSingle = applySelectiveRestore(castForkCur, castForkSnap, castSingleSel);
+  const pyCastSingle = runPythonCheckpointDiff({
+    op: 'restore',
+    current: castForkCur,
+    snapshot: castForkSnap,
+    selection: castSingleSel,
+  });
+  assert.deepEqual(jsCastSingle, pyCastSingle);
+  assert.deepEqual(jsCastSingle.bible.entities.map((e) => e.id), ['e5']);
+  assert.equal(jsCastSingle.bible.entities[0].description, 'Golden fork Kira @image17');
+  assert.deepEqual(jsCastSingle.boxes[0].schedule.entities, ['e5']);
+  assert.deepEqual(jsCastSingle.boxes[0].cast, {'<Subject 1>': 'e5'});
+
+  const castAllSel = {cast: true};
+  const jsCastAll = applySelectiveRestore(castForkCur, castForkSnap, castAllSel);
+  const pyCastAll = runPythonCheckpointDiff({
+    op: 'restore',
+    current: castForkCur,
+    snapshot: castForkSnap,
+    selection: castAllSel,
+  });
+  assert.deepEqual(jsCastAll, pyCastAll);
+  assert.deepEqual(
+    jsCastAll.bible.entities.map((e) => [e.id, e.name]),
+    [['e5', 'Kira'], ['e2', 'Microphone']],
+  );
+});
+
+test('regression UI (#156): Fullscreen .h3cx-studio mount and blurred-focus preventDefault without blocking dialog controls', () => {
+  const dom = setupTestDom();
+  const studioShell = document.createElement('div');
+  studioShell.className = 'h3cx-studio';
+  const editorRoot = document.createElement('div');
+  studioShell.append(editorRoot);
+  document.body.append(studioShell);
+
+  const curTl = {
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'b1', frames: 56, cut: true, prompt: 'Live prompt', seed: 1}],
+  };
+  const snapTl = {
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'b1', frames: 56, cut: true, prompt: 'Snapshot prompt', seed: 1}],
+  };
+  const widget = {value: JSON.stringify(curTl)};
+  const host = {
+    widget,
+    editor: {
+      root: editorRoot,
+      state: parseState(widget.value),
+      context: () => 39,
+      flushTyping() {},
+      load() { this.state = parseState(widget.value); },
+    },
+    replaceTimeline(txt) {
+      widget.value = txt;
+      this.editor.load();
+    },
+  };
+
+  // Even when `studio` is omitted, `host.editor.root.closest('.h3cx-studio')` mounts the dialog inside `.h3cx-studio`
+  const inspector = openCheckpointDiffModal({
+    host,
+    snapshotLabel: 'Fullscreen Mount Check',
+    snapshotTimeline: snapTl,
+  });
+  assert.equal(inspector.dialog.parentNode, studioShell, 'Dialog must mount inside .h3cx-studio for Fullscreen visibility');
+
+  // Select visible -> Clear (which disables Clear button and can drop focus to document.body)
+  buttonNamed(inspector.dialog, 'Select visible').click();
+  assert.equal(inspector.clearSelectionBtn.disabled, false);
+  inspector.clearSelectionBtn.focus();
+  inspector.clearSelectionBtn.click();
+  assert.equal(inspector.clearSelectionBtn.disabled, true);
+  document.activeElement = document.body;
+
+  // Background keys outside `inspector.dialog` MUST call preventDefault() AND stopImmediatePropagation()
+  for (const key of [' ', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ',', '.']) {
+    const ev = dom.dispatchBrowserKeydown(key, {target: document.body});
+    assert.equal(ev.immediateStopped, true, `Outside-dialog ${key} must call stopImmediatePropagation()`);
+    assert.equal(ev.defaultPrevented, true, `Outside-dialog ${key} must call preventDefault()`);
+  }
+
+  // Keys dispatched on controls INSIDE `inspector.dialog` still stop propagation to Studio,
+  // but do NOT preventDefault() native checkbox/select keyboard behavior!
+  const scopeSelect = findAll(inspector.dialog, (n) => n.classList.contains('h3ccd-scope-select'))[0];
+  assert.ok(scopeSelect);
+  for (const key of [' ', 'ArrowDown', 'ArrowUp']) {
+    const ev = dom.dispatchBrowserKeydown(key, {target: scopeSelect});
+    assert.equal(ev.immediateStopped, true, `Inside-dialog ${key} must still stop propagation to Studio`);
+    assert.equal(ev.defaultPrevented, false, `Inside-dialog ${key} must preserve native control default action`);
+  }
+
+  inspector.close();
+  assert.equal(dom.windowKeydownCount(), 0);
+});

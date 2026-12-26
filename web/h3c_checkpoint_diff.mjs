@@ -75,6 +75,32 @@ const ENTITY_ID_RE = /^e([1-9]\d*)$/;
 const PICTURE_SLOT_RE = /^image[1-9]\d*$/;
 const VOICE_SLOT_RE = /^audio(?:[4-9]|[1-9]\d+)$/;
 const MENTION_RE = /(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)/gi;
+const LAYER_ALLOWED_KEYS = new Set([
+  'id',
+  'seed',
+  'prompt',
+  'prompt_spec',
+  'first',
+  'last',
+  'previews',
+  'memory',
+  'memories',
+  'dialogue',
+]);
+const MAX_LAYERS = 3;
+const MAX_LAYER_FADE = 12;
+const BACKGROUND_BLOCK_KEYS = new Set([
+  ' ',
+  'Spacebar',
+  'Backspace',
+  'Delete',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  ',',
+  '.',
+]);
 
 const isRecord = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 
@@ -513,12 +539,7 @@ function matchBoxes(curBoxes, snapBoxes) {
   return {matchMode: 'index', curToSnap, snapToCur};
 }
 
-function diffCast(curTl, snapTl) {
-  const curBible = isRecord(curTl.bible) ? curTl.bible : {};
-  const snapBible = isRecord(snapTl.bible) ? snapTl.bible : {};
-  const curEnts = Array.isArray(curBible.entities) ? curBible.entities.filter(isRecord) : [];
-  const snapEnts = Array.isArray(snapBible.entities) ? snapBible.entities.filter(isRecord) : [];
-
+function matchCastEntities(curEnts, snapEnts) {
   const curById = new Map();
   for (let i = 0; i < curEnts.length; i++) {
     const eid = String(curEnts[i].id || '').trim();
@@ -540,21 +561,32 @@ function diffCast(curTl, snapTl) {
       curToSnap.set(ci, si);
       snapToCur.set(si, ci);
     }
-  } else {
-    const snapByTag = new Map();
-    for (let si = 0; si < snapEnts.length; si++) {
-      const tag = `${String(snapEnts[si].kind || 'character').toLowerCase()}:${String(snapEnts[si].name || '').trim().toLowerCase()}`;
-      if (!snapByTag.has(tag)) snapByTag.set(tag, si);
-    }
-    for (let ci = 0; ci < curEnts.length; ci++) {
-      const tag = `${String(curEnts[ci].kind || 'character').toLowerCase()}:${String(curEnts[ci].name || '').trim().toLowerCase()}`;
-      if (snapByTag.has(tag) && !snapToCur.has(snapByTag.get(tag))) {
-        const si = snapByTag.get(tag);
-        curToSnap.set(ci, si);
-        snapToCur.set(si, ci);
-      }
+    return {matchMode: 'id', curToSnap, snapToCur};
+  }
+
+  const snapByTag = new Map();
+  for (let si = 0; si < snapEnts.length; si++) {
+    const tag = `${String(snapEnts[si].kind || 'character').toLowerCase()}:${String(snapEnts[si].name || '').trim().toLowerCase()}`;
+    if (!snapByTag.has(tag)) snapByTag.set(tag, si);
+  }
+  for (let ci = 0; ci < curEnts.length; ci++) {
+    const tag = `${String(curEnts[ci].kind || 'character').toLowerCase()}:${String(curEnts[ci].name || '').trim().toLowerCase()}`;
+    if (snapByTag.has(tag) && !snapToCur.has(snapByTag.get(tag))) {
+      const si = snapByTag.get(tag);
+      curToSnap.set(ci, si);
+      snapToCur.set(si, ci);
     }
   }
+  return {matchMode: 'tag', curToSnap, snapToCur};
+}
+
+function diffCast(curTl, snapTl) {
+  const curBible = isRecord(curTl.bible) ? curTl.bible : {};
+  const snapBible = isRecord(snapTl.bible) ? snapTl.bible : {};
+  const curEnts = Array.isArray(curBible.entities) ? curBible.entities.filter(isRecord) : [];
+  const snapEnts = Array.isArray(snapBible.entities) ? snapBible.entities.filter(isRecord) : [];
+
+  const {curToSnap, snapToCur} = matchCastEntities(curEnts, snapEnts);
 
   const entitiesOut = [];
   let changedCount = 0;
@@ -1253,7 +1285,7 @@ function recomputeRequires(tl, boxes, metrics) {
   if (Array.isArray(tl.tracks)) own.add('timeline-tracks-1');
   const audioClips = Array.isArray(tl.audio_clips) ? tl.audio_clips.filter(isRecord) : [];
   if (audioClips.some((a) => Object.hasOwn(a, 'box_windows'))) own.add('box-audio-windows-1');
-  if (audioClips.some((a) => a.through_bridges === true)) own.add('through-bridges-audio-1');
+  if (audioClips.some((a) => a.through_bridges === true)) own.add('audio-through-bridges-1');
   const dlg = isRecord(tl.dialogue) ? tl.dialogue : {};
   if (
     (Array.isArray(dlg.cues) && dlg.cues.length > 0)
@@ -1291,6 +1323,183 @@ function recomputeRequires(tl, boxes, metrics) {
   return [...new Set([...existingUnknown, ...own])].sort();
 }
 
+function remapSwitchVideoIds(sw, idMap) {
+  if (!isRecord(sw) || !idMap || idMap.size === 0) return;
+  if (Array.isArray(sw.cuts)) {
+    for (const cut of sw.cuts) {
+      if (isRecord(cut) && typeof cut.to === 'string' && idMap.has(cut.to)) {
+        cut.to = idMap.get(cut.to);
+      }
+    }
+  }
+  if (typeof sw.sound === 'string' && idMap.has(sw.sound)) {
+    sw.sound = idMap.get(sw.sound);
+  }
+  if (isRecord(sw.align)) {
+    const nextAlign = {};
+    for (const [k, v] of Object.entries(sw.align)) {
+      nextAlign[idMap.get(k) ?? k] = v;
+    }
+    sw.align = nextAlign;
+  }
+}
+
+function sanitizeMemoriesList(rawMemories, {ownerIdx, ownerStart, tracksEnabled, boxIndexById, metrics}) {
+  if (!Array.isArray(rawMemories)) return [];
+  const validMems = [];
+  for (let mem of rawMemories) {
+    if (!isRecord(mem) || typeof mem.box !== 'string' || !Number.isInteger(mem.frame) || mem.frame < 0) continue;
+    if ('label' in mem && mem.label != null && typeof mem.label !== 'string') continue;
+    const srcI = boxIndexById.get(mem.box);
+    if (srcI === undefined) continue;
+    if (tracksEnabled) {
+      if (metrics[srcI].start + mem.frame >= ownerStart) continue;
+    } else if (srcI >= ownerIdx) {
+      continue;
+    }
+    const srcPlayed = metrics[srcI].rendered;
+    if (mem.frame >= srcPlayed) {
+      if (srcPlayed <= 0) continue;
+      mem = {...mem, frame: Math.max(0, srcPlayed - 1)};
+    }
+    validMems.push(mem);
+  }
+  return validMems.slice(0, 3);
+}
+
+function sanitizeBoxLayersAndSwitch(box, {baseF, idx, startF, tracksEnabled, boxIndexById, metrics}) {
+  const rawLayers = box.layers;
+  if (!Array.isArray(rawLayers) || rawLayers.length === 0 || baseF < 2) {
+    delete box.layers;
+    delete box.switch;
+    return;
+  }
+
+  for (const lyr of rawLayers) {
+    if ('memory' in lyr && !['off', 'scene', 'scene_tail', 'selected'].includes(lyr.memory)) {
+      lyr.memory = 'scene';
+    }
+    if ('dialogue' in lyr && !['cues', 'manual'].includes(lyr.dialogue)) {
+      lyr.dialogue = 'cues';
+    }
+    if ('memories' in lyr) {
+      lyr.memories = sanitizeMemoriesList(lyr.memories, {
+        ownerIdx: idx,
+        ownerStart: startF,
+        tracksEnabled,
+        boxIndexById,
+        metrics,
+      });
+    }
+  }
+
+  const videos = [box.id, ...rawLayers.map((lyr) => lyr.id)];
+  let validSet = new Set(videos);
+  const sw = isRecord(box.switch) ? box.switch : {};
+  const fade = Number.isInteger(sw.fade) ? Math.min(MAX_LAYER_FADE, Math.max(0, sw.fade)) : 6;
+
+  let rawCuts = [];
+  for (const c of Array.isArray(sw.cuts) ? sw.cuts : []) {
+    if (!isRecord(c) || typeof c.to !== 'string' || !validSet.has(c.to)) continue;
+    if (typeof c.at !== 'number' || !Number.isFinite(c.at)) continue;
+    rawCuts.push({at: roundHalfUp(c.at), to: c.to});
+  }
+  if (rawCuts.length === 0) {
+    const step = Math.max(1, Math.floor(baseF / videos.length));
+    rawCuts = videos.slice(1).map((vid, k) => ({
+      at: Math.min(baseF - 1, Math.max(1, step * (k + 1))),
+      to: vid,
+    }));
+  }
+
+  const tryClampCuts = (cutsIn, candFade) => {
+    const deduped = [];
+    let screen = videos[0];
+    for (const item of cutsIn) {
+      if (item.to === screen) continue;
+      deduped.push({at: item.at, to: item.to});
+      screen = item.to;
+    }
+    if (deduped.length === 0) return null;
+    const before = Math.floor(candFade / 2);
+    const after = Math.floor((candFade + 1) / 2);
+    const lo = 1 + before;
+    const hi = Math.min(baseF - after, baseF - 1);
+    const gap = Math.max(candFade, 1);
+    if (lo > hi) return null;
+    for (let i = 0; i < deduped.length; i++) {
+      const minAt = i > 0 ? deduped[i - 1].at + gap : lo;
+      if (deduped[i].at < minAt) deduped[i].at = minAt;
+    }
+    for (let i = deduped.length - 1; i >= 0; i--) {
+      const maxAt = i < deduped.length - 1 ? deduped[i + 1].at - gap : hi;
+      if (deduped[i].at > maxAt) deduped[i].at = maxAt;
+    }
+    const ok = deduped.every((c, i) => c.at >= lo && c.at <= hi && (i === 0 || c.at - deduped[i - 1].at >= gap));
+    return ok ? deduped : null;
+  };
+
+  let finalCuts = null;
+  let finalFade = fade;
+  for (let candFade = fade; candFade >= 0; candFade--) {
+    const attempt = tryClampCuts(rawCuts, candFade);
+    if (attempt !== null) {
+      finalCuts = attempt;
+      finalFade = candFade;
+      break;
+    }
+  }
+  if (finalCuts === null) {
+    const trimmed = [...rawCuts];
+    while (trimmed.length > 1 && finalCuts === null) {
+      trimmed.pop();
+      const attempt = tryClampCuts(trimmed, 0);
+      if (attempt !== null) {
+        finalCuts = attempt;
+        finalFade = 0;
+        break;
+      }
+    }
+  }
+
+  if (!finalCuts) {
+    delete box.layers;
+    delete box.switch;
+    return;
+  }
+
+  const shown = new Set([videos[0], ...finalCuts.map((c) => c.to)]);
+  const keptLayers = rawLayers.filter((lyr) => shown.has(lyr.id));
+  if (keptLayers.length === 0) {
+    delete box.layers;
+    delete box.switch;
+    return;
+  }
+  box.layers = keptLayers;
+  validSet = new Set([box.id, ...keptLayers.map((lyr) => lyr.id)]);
+
+  let sound = sw.sound ?? 'screen';
+  if (typeof sound !== 'string' || (sound !== 'screen' && !validSet.has(sound))) {
+    sound = 'screen';
+  }
+  const cleanSw = {cuts: finalCuts, fade: finalFade, sound};
+
+  if (isRecord(sw.align)) {
+    const cleanAlign = {};
+    for (const [vid, shift] of Object.entries(sw.align)) {
+      if (!validSet.has(vid) || !isRecord(shift)) continue;
+      if (
+        ['x', 'y', 'scale'].every((k) => typeof shift[k] === 'number' && Number.isFinite(shift[k]))
+        && shift.scale > 0
+      ) {
+        cleanAlign[vid] = {x: shift.x, y: shift.y, scale: shift.scale};
+      }
+    }
+    if (Object.keys(cleanAlign).length > 0) cleanSw.align = cleanAlign;
+  }
+  box.switch = cleanSw;
+}
+
 function sanitizeTimelineInvariants(result, {contextFrames = DEFAULT_CONTEXT_FRAMES} = {}) {
   result.version = 1;
   if (typeof result.prompt !== 'string') result.prompt = '';
@@ -1313,12 +1522,21 @@ function sanitizeTimelineInvariants(result, {contextFrames = DEFAULT_CONTEXT_FRA
     }
   }
 
+  const boxVideoIdMaps = [];
   for (let idx = 0; idx < boxes.length; idx++) {
     const box = boxes[idx];
-    let bid = String(box.id || `box${idx + 1}`).trim() || `box${idx + 1}`;
-    if (seenIds.has(bid)) bid = mintDeterministicId('', bid, seenIds);
-    else seenIds.add(bid);
+    const videoIdMap = new Map();
+    const rawBid = String(box.id || `box${idx + 1}`).trim() || `box${idx + 1}`;
+    let bid;
+    if (seenIds.has(rawBid)) {
+      bid = mintDeterministicId('', rawBid, seenIds);
+      videoIdMap.set(rawBid, bid);
+    } else {
+      bid = rawBid;
+      seenIds.add(bid);
+    }
     box.id = bid;
+    boxVideoIdMaps.push(videoIdMap);
 
     if (box.seed == null || typeof box.seed === 'boolean' || !Number.isInteger(box.seed)) {
       box.seed = crc32Utf8(bid);
@@ -1338,27 +1556,54 @@ function sanitizeTimelineInvariants(result, {contextFrames = DEFAULT_CONTEXT_FRA
       delete box.track;
       delete box.start;
     }
+  }
 
+  for (let idx = 0; idx < boxes.length; idx++) {
+    const box = boxes[idx];
+    const bid = box.id;
+    const videoIdMap = boxVideoIdMaps[idx];
     if (Array.isArray(box.layers)) {
       const cleanLayers = [];
-      for (const lyr of box.layers) {
-        if (!isRecord(lyr)) continue;
-        let lid = String(lyr.id || `${bid}_v2`).trim() || `${bid}_v2`;
-        if (seenIds.has(lid)) lid = mintDeterministicId('', lid, seenIds);
-        else seenIds.add(lid);
+      for (const rawLyr of box.layers.slice(0, MAX_LAYERS)) {
+        if (!isRecord(rawLyr)) continue;
+        const lyr = {};
+        for (const [k, v] of Object.entries(rawLyr)) {
+          if (LAYER_ALLOWED_KEYS.has(k)) lyr[k] = structuredClone(v);
+        }
+        const rawLid = String(lyr.id || `${bid}_v2`).trim() || `${bid}_v2`;
+        let lid;
+        if (seenIds.has(rawLid)) {
+          lid = mintDeterministicId('', rawLid, seenIds);
+          videoIdMap.set(rawLid, lid);
+        } else {
+          lid = rawLid;
+          seenIds.add(lid);
+        }
         lyr.id = lid;
+        if (lyr.seed == null || typeof lyr.seed === 'boolean' || !Number.isInteger(lyr.seed)) {
+          lyr.seed = crc32Utf8(lid);
+        }
         if (isRecord(lyr.prompt_spec)) {
           const lspec = validatePromptSpec(lyr.prompt_spec);
           lyr.prompt_spec = lspec;
           lyr.prompt = compilePromptSpec(lspec);
+        } else if ('prompt' in lyr && typeof lyr.prompt !== 'string') {
+          lyr.prompt = '';
         }
         cleanLayers.push(lyr);
       }
-      if (cleanLayers.length) box.layers = cleanLayers;
-      else {
+      if (cleanLayers.length) {
+        box.layers = cleanLayers;
+        if (isRecord(box.switch) && videoIdMap.size > 0) {
+          remapSwitchVideoIds(box.switch, videoIdMap);
+        }
+      } else {
         delete box.layers;
         delete box.switch;
       }
+    } else {
+      delete box.layers;
+      delete box.switch;
     }
 
     if (Array.isArray(box.patches)) {
@@ -1460,25 +1705,23 @@ function sanitizeTimelineInvariants(result, {contextFrames = DEFAULT_CONTEXT_FRA
     }
 
     if (Array.isArray(box.memories)) {
-      const validMems = [];
-      for (let mem of box.memories) {
-        if (!isRecord(mem) || typeof mem.box !== 'string' || !Number.isInteger(mem.frame) || mem.frame < 0) continue;
-        const srcI = boxIndexById.get(mem.box);
-        if (srcI === undefined) continue;
-        if (tracksEnabled) {
-          if (metrics[srcI].start + mem.frame >= m.start) continue;
-        } else if (srcI >= idx) {
-          continue;
-        }
-        const srcPlayed = metrics[srcI].rendered;
-        if (mem.frame >= srcPlayed) {
-          if (srcPlayed <= 0) continue;
-          mem = {...mem, frame: Math.max(0, srcPlayed - 1)};
-        }
-        validMems.push(mem);
-      }
-      box.memories = validMems.slice(0, 3);
+      box.memories = sanitizeMemoriesList(box.memories, {
+        ownerIdx: idx,
+        ownerStart: m.start,
+        tracksEnabled,
+        boxIndexById,
+        metrics,
+      });
     }
+
+    sanitizeBoxLayersAndSwitch(box, {
+      baseF,
+      idx,
+      startF: m.start,
+      tracksEnabled,
+      boxIndexById,
+      metrics,
+    });
 
     if (Array.isArray(box.plate_changes)) {
       const maxLocal = Math.max(0, baseF - (m.fresh ? 1 : 0));
@@ -1623,8 +1866,10 @@ function sanitizeTimelineInvariants(result, {contextFrames = DEFAULT_CONTEXT_FRA
   if (Array.isArray(result.audio_clips)) {
     const knownBoxIds = new Set(boxIndexById.keys());
     for (const clip of result.audio_clips) {
-      if (isRecord(clip) && Array.isArray(clip.box_windows)) {
-        clip.box_windows = clip.box_windows.filter((w) => isRecord(w) && knownBoxIds.has(w.box));
+      if (isRecord(clip) && isRecord(clip.box_windows) && isRecord(clip.box_windows.by_box)) {
+        clip.box_windows.by_box = Object.fromEntries(
+          Object.entries(clip.box_windows.by_box).filter(([bid, win]) => knownBoxIds.has(bid) && isRecord(win)),
+        );
       }
     }
   }
@@ -1720,7 +1965,11 @@ export function applySelectiveRestore(
         else delete cBox[key];
       }
     } else {
+      const origSId = String(sBox.id || '').trim();
       sBox.id = keepId;
+      if (origSId && origSId !== keepId && isRecord(sBox.switch)) {
+        remapSwitchVideoIds(sBox.switch, new Map([[origSId, keepId]]));
+      }
       if ('tracks' in result && keepTrack !== undefined) {
         sBox.track = keepTrack;
         if (Number.isInteger(keepStart)) sBox.start = keepStart;
@@ -1746,8 +1995,13 @@ export function applySelectiveRestore(
   for (const si of removedToInsert) {
     const newBox = structuredClone(snapBoxes[si]);
     const origId = String(newBox.id || `box${si + 1}`).trim() || `box${si + 1}`;
-    if (usedIds.has(origId)) newBox.id = mintDeterministicId('', origId, usedIds);
-    else {
+    if (usedIds.has(origId)) {
+      const mintedId = mintDeterministicId('', origId, usedIds);
+      newBox.id = mintedId;
+      if (isRecord(newBox.switch)) {
+        remapSwitchVideoIds(newBox.switch, new Map([[origId, mintedId]]));
+      }
+    } else {
       usedIds.add(origId);
       newBox.id = origId;
     }
@@ -1828,29 +2082,41 @@ export function applySelectiveRestore(
   if (sel.castAll || sel.castIds.size > 0 || sel.castStyle) {
     const snapBible = isRecord(snapTl.bible) ? snapTl.bible : null;
     if (snapBible !== null) {
-      if (sel.castAll && sel.castIds.size === 0) {
+      const curBible = isRecord(result.bible) ? structuredClone(result.bible) : {entities: [], next: 1};
+      const curEnts = Array.isArray(curBible.entities) ? curBible.entities.filter(isRecord) : [];
+      const snapEnts = Array.isArray(snapBible.entities) ? snapBible.entities.filter(isRecord) : [];
+      const {matchMode: castMode, snapToCur: castSnapToCur} = matchCastEntities(curEnts, snapEnts);
+
+      if (sel.castAll && sel.castIds.size === 0 && castMode === 'id') {
         result.bible = structuredClone(snapBible);
       } else {
-        const curBible = isRecord(result.bible) ? structuredClone(result.bible) : {entities: [], next: 1};
-        const curEnts = Array.isArray(curBible.entities) ? curBible.entities.filter(isRecord) : [];
-        const snapEnts = Array.isArray(snapBible.entities) ? snapBible.entities.filter(isRecord) : [];
         const usedEids = new Set(curEnts.map((e) => String(e.id || '')).filter(Boolean));
-
-        for (const sEnt of snapEnts) {
-          let sEid = String(sEnt.id || '').trim();
-          if (!(sel.castAll || sel.castIds.has(sEid))) continue;
+        for (let si = 0; si < snapEnts.length; si++) {
+          const sEnt = snapEnts[si];
+          const sEid = String(sEnt.id || '').trim();
+          const matchedCi = castSnapToCur.has(si) ? castSnapToCur.get(si) : null;
+          const cEid = matchedCi !== null ? String(curEnts[matchedCi].id || '').trim() : '';
+          if (!(sel.castAll || sel.castIds.has(sEid) || (cEid && sel.castIds.has(cEid)))) continue;
           const cloneEnt = structuredClone(sEnt);
-          const existingIdx = curEnts.findIndex((ce) => ce.id === sEid);
-          if (existingIdx >= 0) {
-            curEnts[existingIdx] = cloneEnt;
-          } else {
-            if (!ENTITY_ID_RE.test(sEid) || usedEids.has(sEid)) {
+          if (matchedCi !== null) {
+            let keepEid = ENTITY_ID_RE.test(cEid) ? cEid : sEid;
+            if (!ENTITY_ID_RE.test(keepEid)) {
               let nNum = 1;
               while (usedEids.has(`e${nNum}`)) nNum += 1;
-              sEid = `e${nNum}`;
-              cloneEnt.id = sEid;
+              keepEid = `e${nNum}`;
             }
-            usedEids.add(sEid);
+            usedEids.add(keepEid);
+            cloneEnt.id = keepEid;
+            curEnts[matchedCi] = cloneEnt;
+          } else {
+            let targetEid = sEid;
+            if (!ENTITY_ID_RE.test(targetEid) || usedEids.has(targetEid)) {
+              let nNum = 1;
+              while (usedEids.has(`e${nNum}`)) nNum += 1;
+              targetEid = `e${nNum}`;
+            }
+            usedEids.add(targetEid);
+            cloneEnt.id = targetEid;
             curEnts.push(cloneEnt);
           }
         }
@@ -2321,7 +2587,10 @@ export class CheckpointDiffInspector {
     this.snapshotTimeline = coerceTimelineDict(snapshotTimeline);
     this.snapshotActiveTakes = isRecord(snapshotActiveTakes) ? structuredClone(snapshotActiveTakes) : null;
     this.checkpointId = typeof checkpointId === 'string' && checkpointId.trim() ? checkpointId.trim() : null;
-    this.mount = mount || (typeof document !== 'undefined' ? document.body : null);
+    this.mount = mount
+      || studio?.root
+      || host?.editor?.root?.closest?.('.h3cx-studio')
+      || (typeof document !== 'undefined' ? document.body : null);
 
     this.currentTimeline = extractCurrentTimelineFromHost(host);
     this.currentActiveTakes = extractCurrentActiveTakesFromHost(host);
@@ -2348,6 +2617,11 @@ export class CheckpointDiffInspector {
       if (event.key === 'Escape') {
         event.preventDefault?.();
         if (!this.busy) this.close();
+        return;
+      }
+      const insideDialog = Boolean(event.target && this.dialog?.contains?.(event.target));
+      if (!insideDialog && BACKGROUND_BLOCK_KEYS.has(event.key)) {
+        event.preventDefault?.();
       }
     };
 

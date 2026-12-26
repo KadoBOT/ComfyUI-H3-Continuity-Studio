@@ -25,7 +25,7 @@ KNOWN_REQUIRES = frozenset((
     "dialogue-cues-1",
     "replacement-bridges-1",
     "box-audio-windows-1",
-    "through-bridges-audio-1",
+    "audio-through-bridges-1",
     "video-layers-1",
     "timeline-tracks-1",
     "scene-maps-1",
@@ -34,6 +34,21 @@ KNOWN_REQUIRES = frozenset((
     "join-bridges-1",
     prompt_spec.FEATURE,
 ))
+
+_LAYER_ALLOWED_KEYS = frozenset((
+    "id",
+    "seed",
+    "prompt",
+    "prompt_spec",
+    "first",
+    "last",
+    "previews",
+    "memory",
+    "memories",
+    "dialogue",
+))
+_MAX_LAYERS = 3
+_MAX_LAYER_FADE = 12
 
 _PICTURE_SLOT_RE = re.compile(r"^image[1-9]\d*$")
 _VOICE_SLOT_RE = re.compile(r"^audio(?:[4-9]|[1-9]\d+)$")
@@ -568,12 +583,8 @@ def _match_boxes(cur_boxes: list[dict], snap_boxes: list[dict]) -> tuple[str, di
     return "index", cur_to_snap, snap_to_cur
 
 
-def _diff_cast(cur_tl: dict, snap_tl: dict) -> dict:
-    cur_bible = cur_tl.get("bible") if _is_record(cur_tl.get("bible")) else {}
-    snap_bible = snap_tl.get("bible") if _is_record(snap_tl.get("bible")) else {}
-    cur_ents = [e for e in (cur_bible.get("entities") or []) if _is_record(e)] if isinstance(cur_bible.get("entities"), list) else []
-    snap_ents = [e for e in (snap_bible.get("entities") or []) if _is_record(e)] if isinstance(snap_bible.get("entities"), list) else []
-
+def _match_cast_entities(cur_ents: list[dict], snap_ents: list[dict]) -> tuple[str, dict[int, int], dict[int, int]]:
+    """Match Cast entities primarily by `id`, falling back to `(kind, lower_name)` when IDs have zero overlap."""
     cur_by_id: dict[str, int] = {}
     for idx, ent in enumerate(cur_ents):
         eid = str(ent.get("id") or "").strip()
@@ -593,19 +604,29 @@ def _diff_cast(cur_tl: dict, snap_tl: dict) -> dict:
             ci, si = cur_by_id[eid], snap_by_id[eid]
             cur_to_snap[ci] = si
             snap_to_cur[si] = ci
-    else:
-        # Fallback match by (kind, lowercased name) when entity IDs have zero overlap
-        snap_by_tag: dict[str, int] = {}
-        for si, ent in enumerate(snap_ents):
-            tag = f"{str(ent.get('kind') or 'character').lower()}:{str(ent.get('name') or '').strip().lower()}"
-            if tag not in snap_by_tag:
-                snap_by_tag[tag] = si
-        for ci, ent in enumerate(cur_ents):
-            tag = f"{str(ent.get('kind') or 'character').lower()}:{str(ent.get('name') or '').strip().lower()}"
-            if tag in snap_by_tag and snap_by_tag[tag] not in snap_to_cur:
-                si = snap_by_tag[tag]
-                cur_to_snap[ci] = si
-                snap_to_cur[si] = ci
+        return "id", cur_to_snap, snap_to_cur
+
+    snap_by_tag: dict[str, int] = {}
+    for si, ent in enumerate(snap_ents):
+        tag = f"{str(ent.get('kind') or 'character').lower()}:{str(ent.get('name') or '').strip().lower()}"
+        if tag not in snap_by_tag:
+            snap_by_tag[tag] = si
+    for ci, ent in enumerate(cur_ents):
+        tag = f"{str(ent.get('kind') or 'character').lower()}:{str(ent.get('name') or '').strip().lower()}"
+        if tag in snap_by_tag and snap_by_tag[tag] not in snap_to_cur:
+            si = snap_by_tag[tag]
+            cur_to_snap[ci] = si
+            snap_to_cur[si] = ci
+    return "tag", cur_to_snap, snap_to_cur
+
+
+def _diff_cast(cur_tl: dict, snap_tl: dict) -> dict:
+    cur_bible = cur_tl.get("bible") if _is_record(cur_tl.get("bible")) else {}
+    snap_bible = snap_tl.get("bible") if _is_record(snap_tl.get("bible")) else {}
+    cur_ents = [e for e in (cur_bible.get("entities") or []) if _is_record(e)] if isinstance(cur_bible.get("entities"), list) else []
+    snap_ents = [e for e in (snap_bible.get("entities") or []) if _is_record(e)] if isinstance(snap_bible.get("entities"), list) else []
+
+    _, cur_to_snap, snap_to_cur = _match_cast_entities(cur_ents, snap_ents)
 
     entities_out: list[dict] = []
     changed_count = 0
@@ -1345,7 +1366,7 @@ def _recompute_requires(tl: dict, boxes: list[dict], metrics: list[dict]) -> lis
     if any("box_windows" in a for a in audio_clips):
         own.add("box-audio-windows-1")
     if any(a.get("through_bridges") is True for a in audio_clips):
-        own.add("through-bridges-audio-1")
+        own.add("audio-through-bridges-1")
     dlg = tl.get("dialogue") if _is_record(tl.get("dialogue")) else {}
     if (
         (isinstance(dlg.get("cues"), list) and len(dlg["cues"]) > 0)
@@ -1399,6 +1420,190 @@ def _recompute_requires(tl: dict, boxes: list[dict], metrics: list[dict]) -> lis
     return sorted(set(existing_unknown) | own)
 
 
+def _remap_switch_video_ids(sw: dict | None, id_map: dict[str, str]) -> None:
+    if not _is_record(sw) or not id_map:
+        return
+    if isinstance(sw.get("cuts"), list):
+        for cut in sw["cuts"]:
+            if _is_record(cut) and isinstance(cut.get("to"), str) and cut["to"] in id_map:
+                cut["to"] = id_map[cut["to"]]
+    if isinstance(sw.get("sound"), str) and sw["sound"] in id_map:
+        sw["sound"] = id_map[sw["sound"]]
+    if _is_record(sw.get("align")):
+        sw["align"] = {id_map.get(k, k): v for k, v in sw["align"].items()}
+
+
+def _sanitize_memories_list(
+    raw_memories,
+    *,
+    owner_idx: int,
+    owner_start: int,
+    tracks_enabled: bool,
+    box_index_by_id: dict[str, int],
+    metrics: list[dict],
+) -> list[dict]:
+    if not isinstance(raw_memories, list):
+        return []
+    valid_mems: list[dict] = []
+    for mem in raw_memories:
+        if not _is_record(mem) or not isinstance(mem.get("box"), str) or type(mem.get("frame")) is not int or mem["frame"] < 0:
+            continue
+        if "label" in mem and mem["label"] is not None and not isinstance(mem["label"], str):
+            continue
+        src_i = box_index_by_id.get(mem["box"])
+        if src_i is None:
+            continue
+        if tracks_enabled:
+            if metrics[src_i]["start"] + mem["frame"] >= owner_start:
+                continue
+        elif src_i >= owner_idx:
+            continue
+        src_played = metrics[src_i]["rendered"]
+        if mem["frame"] >= src_played:
+            if src_played <= 0:
+                continue
+            mem = {**mem, "frame": max(0, src_played - 1)}
+        valid_mems.append(mem)
+    return valid_mems[:3]
+
+
+def _sanitize_box_layers_and_switch(
+    box: dict,
+    *,
+    base_f: int,
+    idx: int,
+    start_f: int,
+    tracks_enabled: bool,
+    box_index_by_id: dict[str, int],
+    metrics: list[dict],
+) -> None:
+    raw_layers = box.get("layers")
+    if not isinstance(raw_layers, list) or len(raw_layers) == 0 or base_f < 2:
+        box.pop("layers", None)
+        box.pop("switch", None)
+        return
+
+    for lyr in raw_layers:
+        if "memory" in lyr and lyr["memory"] not in ("off", "scene", "scene_tail", "selected"):
+            lyr["memory"] = "scene"
+        if "dialogue" in lyr and lyr["dialogue"] not in ("cues", "manual"):
+            lyr["dialogue"] = "cues"
+        if "memories" in lyr:
+            lyr["memories"] = _sanitize_memories_list(
+                lyr.get("memories"),
+                owner_idx=idx,
+                owner_start=start_f,
+                tracks_enabled=tracks_enabled,
+                box_index_by_id=box_index_by_id,
+                metrics=metrics,
+            )
+
+    videos = [box["id"], *(lyr["id"] for lyr in raw_layers)]
+    valid_set = set(videos)
+    sw = box["switch"] if _is_record(box.get("switch")) else {}
+    raw_fade = sw.get("fade")
+    fade = min(_MAX_LAYER_FADE, max(0, raw_fade)) if type(raw_fade) is int else 6
+
+    raw_cuts: list[dict] = []
+    for c in sw.get("cuts") if isinstance(sw.get("cuts"), list) else []:
+        if not _is_record(c) or not isinstance(c.get("to"), str) or c["to"] not in valid_set:
+            continue
+        at_val = c.get("at")
+        if isinstance(at_val, bool) or not isinstance(at_val, (int, float)) or not math.isfinite(at_val):
+            continue
+        raw_cuts.append({"at": _round_half_up(float(at_val)), "to": c["to"]})
+    if not raw_cuts:
+        step = max(1, base_f // len(videos))
+        raw_cuts = [
+            {"at": min(base_f - 1, max(1, step * (k + 1))), "to": vid}
+            for k, vid in enumerate(videos[1:])
+        ]
+
+    def _try_clamp_cuts(cuts_in: list[dict], cand_fade: int) -> list[dict] | None:
+        deduped: list[dict] = []
+        screen = videos[0]
+        for item in cuts_in:
+            if item["to"] == screen:
+                continue
+            deduped.append({"at": item["at"], "to": item["to"]})
+            screen = item["to"]
+        if not deduped:
+            return None
+        before = cand_fade // 2
+        after = (cand_fade + 1) // 2
+        lo = 1 + before
+        hi = min(base_f - after, base_f - 1)
+        gap = max(cand_fade, 1)
+        if lo > hi:
+            return None
+        for i in range(len(deduped)):
+            min_at = (deduped[i - 1]["at"] + gap) if i > 0 else lo
+            if deduped[i]["at"] < min_at:
+                deduped[i]["at"] = min_at
+        for i in range(len(deduped) - 1, -1, -1):
+            max_at = (deduped[i + 1]["at"] - gap) if i < len(deduped) - 1 else hi
+            if deduped[i]["at"] > max_at:
+                deduped[i]["at"] = max_at
+        ok = all(
+            lo <= c["at"] <= hi and (i == 0 or c["at"] - deduped[i - 1]["at"] >= gap)
+            for i, c in enumerate(deduped)
+        )
+        return deduped if ok else None
+
+    final_cuts: list[dict] | None = None
+    final_fade = fade
+    for cand_fade in range(fade, -1, -1):
+        attempt = _try_clamp_cuts(raw_cuts, cand_fade)
+        if attempt is not None:
+            final_cuts = attempt
+            final_fade = cand_fade
+            break
+    if final_cuts is None:
+        trimmed = list(raw_cuts)
+        while len(trimmed) > 1 and final_cuts is None:
+            trimmed.pop()
+            attempt = _try_clamp_cuts(trimmed, 0)
+            if attempt is not None:
+                final_cuts = attempt
+                final_fade = 0
+                break
+
+    if not final_cuts:
+        box.pop("layers", None)
+        box.pop("switch", None)
+        return
+
+    shown = {videos[0], *(c["to"] for c in final_cuts)}
+    kept_layers = [lyr for lyr in raw_layers if lyr["id"] in shown]
+    if not kept_layers:
+        box.pop("layers", None)
+        box.pop("switch", None)
+        return
+    box["layers"] = kept_layers
+    valid_set = {box["id"], *(lyr["id"] for lyr in kept_layers)}
+
+    sound = sw.get("sound", "screen")
+    if not isinstance(sound, str) or (sound != "screen" and sound not in valid_set):
+        sound = "screen"
+    clean_sw: dict = {"cuts": final_cuts, "fade": final_fade, "sound": sound}
+
+    if _is_record(sw.get("align")):
+        clean_align: dict[str, dict] = {}
+        for vid, shift in sw["align"].items():
+            if vid not in valid_set or not _is_record(shift):
+                continue
+            if all(
+                not isinstance(shift.get(k), bool)
+                and isinstance(shift.get(k), (int, float))
+                and math.isfinite(shift[k])
+                for k in ("x", "y", "scale")
+            ) and shift["scale"] > 0:
+                clean_align[vid] = {"x": shift["x"], "y": shift["y"], "scale": shift["scale"]}
+        if clean_align:
+            clean_sw["align"] = clean_align
+    box["switch"] = clean_sw
+
+
 def _sanitize_timeline_invariants(result: dict, *, context_frames: int = DEFAULT_CONTEXT_FRAMES) -> None:
     """Enforce all H3 Timeline invariants after cherry-picking so `rules.parse` is guaranteed to succeed."""
     result["version"] = 1
@@ -1419,19 +1624,26 @@ def _sanitize_timeline_invariants(result: dict, *, context_frames: int = DEFAULT
     result["boxes"] = boxes
 
     # 1. Ensure unique IDs across boxes, layers, patches, tracks, switches, markers
+    #    Reserve all box IDs first (matching layers.validate) so a cherry-picked layer/patch ID
+    #    never steals a later box's stable ID.
     seen_ids: set[str] = set()
     for group_key in ("tracks", "overlap_switches", "markers"):
         for item in result.get(group_key) or []:
             if _is_record(item) and isinstance(item.get("id"), str) and item["id"]:
                 seen_ids.add(item["id"])
 
+    box_video_id_maps: list[dict[str, str]] = []
     for idx, box in enumerate(boxes):
-        bid = str(box.get("id") or f"box{idx + 1}").strip() or f"box{idx + 1}"
-        if bid in seen_ids:
-            bid = _mint_deterministic_id("", bid, seen_ids)
+        video_id_map: dict[str, str] = {}
+        raw_bid = str(box.get("id") or f"box{idx + 1}").strip() or f"box{idx + 1}"
+        if raw_bid in seen_ids:
+            bid = _mint_deterministic_id("", raw_bid, seen_ids)
+            video_id_map[raw_bid] = bid
         else:
+            bid = raw_bid
             seen_ids.add(bid)
         box["id"] = bid
+        box_video_id_maps.append(video_id_map)
         if box.get("seed") is None or isinstance(box.get("seed"), bool) or not isinstance(box.get("seed"), int):
             box["seed"] = zlib.crc32(bid.encode("utf-8"))
         if _is_record(box.get("prompt_spec")):
@@ -1451,28 +1663,43 @@ def _sanitize_timeline_invariants(result: dict, *, context_frames: int = DEFAULT
             box.pop("track", None)
             box.pop("start", None)
 
+    for idx, box in enumerate(boxes):
+        bid = box["id"]
+        video_id_map = box_video_id_maps[idx]
         # Layer & patch ID uniqueness
         if isinstance(box.get("layers"), list):
             clean_layers = []
-            for lyr in box["layers"]:
-                if not _is_record(lyr):
+            for raw_lyr in box["layers"][:_MAX_LAYERS]:
+                if not _is_record(raw_lyr):
                     continue
-                lid = str(lyr.get("id") or f"{bid}_v2").strip() or f"{bid}_v2"
-                if lid in seen_ids:
-                    lid = _mint_deterministic_id("", lid, seen_ids)
+                lyr = {k: copy.deepcopy(v) for k, v in raw_lyr.items() if k in _LAYER_ALLOWED_KEYS}
+                raw_lid = str(lyr.get("id") or f"{bid}_v2").strip() or f"{bid}_v2"
+                if raw_lid in seen_ids:
+                    lid = _mint_deterministic_id("", raw_lid, seen_ids)
+                    video_id_map[raw_lid] = lid
                 else:
+                    lid = raw_lid
                     seen_ids.add(lid)
                 lyr["id"] = lid
+                if lyr.get("seed") is None or isinstance(lyr.get("seed"), bool) or not isinstance(lyr.get("seed"), int):
+                    lyr["seed"] = zlib.crc32(lid.encode("utf-8"))
                 if _is_record(lyr.get("prompt_spec")):
                     lspec = prompt_spec.validate_prompt_spec(lyr["prompt_spec"])
                     lyr["prompt_spec"] = lspec
                     lyr["prompt"] = prompt_spec.compile_prompt_spec(lspec)
+                elif "prompt" in lyr and not isinstance(lyr["prompt"], str):
+                    lyr["prompt"] = ""
                 clean_layers.append(lyr)
             if clean_layers:
                 box["layers"] = clean_layers
+                if _is_record(box.get("switch")) and video_id_map:
+                    _remap_switch_video_ids(box["switch"], video_id_map)
             else:
                 box.pop("layers", None)
                 box.pop("switch", None)
+        else:
+            box.pop("layers", None)
+            box.pop("switch", None)
 
         if isinstance(box.get("patches"), list):
             clean_patches = []
@@ -1585,25 +1812,24 @@ def _sanitize_timeline_invariants(result: dict, *, context_frames: int = DEFAULT
                 box.pop("patches", None)
 
         if isinstance(box.get("memories"), list):
-            valid_mems = []
-            for mem in box["memories"]:
-                if not _is_record(mem) or not isinstance(mem.get("box"), str) or type(mem.get("frame")) is not int or mem["frame"] < 0:
-                    continue
-                src_i = box_index_by_id.get(mem["box"])
-                if src_i is None:
-                    continue
-                if tracks_enabled:
-                    if metrics[src_i]["start"] + mem["frame"] >= m["start"]:
-                        continue
-                elif src_i >= idx:
-                    continue
-                src_played = metrics[src_i]["rendered"]
-                if mem["frame"] >= src_played:
-                    if src_played <= 0:
-                        continue
-                    mem = {**mem, "frame": max(0, src_played - 1)}
-                valid_mems.append(mem)
-            box["memories"] = valid_mems[:3]
+            box["memories"] = _sanitize_memories_list(
+                box["memories"],
+                owner_idx=idx,
+                owner_start=m["start"],
+                tracks_enabled=tracks_enabled,
+                box_index_by_id=box_index_by_id,
+                metrics=metrics,
+            )
+
+        _sanitize_box_layers_and_switch(
+            box,
+            base_f=base_f,
+            idx=idx,
+            start_f=m["start"],
+            tracks_enabled=tracks_enabled,
+            box_index_by_id=box_index_by_id,
+            metrics=metrics,
+        )
 
         if isinstance(box.get("plate_changes"), list):
             max_local = max(0, base_f - (1 if m["fresh"] else 0))
@@ -1753,10 +1979,14 @@ def _sanitize_timeline_invariants(result: dict, *, context_frames: int = DEFAULT
     if isinstance(result.get("audio_clips"), list):
         known_box_ids = set(box_index_by_id.keys())
         for clip in result["audio_clips"]:
-            if _is_record(clip) and isinstance(clip.get("box_windows"), list):
-                clip["box_windows"] = [
-                    w for w in clip["box_windows"] if _is_record(w) and w.get("box") in known_box_ids
-                ]
+            if _is_record(clip) and _is_record(clip.get("box_windows")):
+                bw = clip["box_windows"]
+                if _is_record(bw.get("by_box")):
+                    bw["by_box"] = {
+                        bid: win
+                        for bid, win in bw["by_box"].items()
+                        if bid in known_box_ids and _is_record(win)
+                    }
 
     # 6. Clear invalid render_box / render_bridge / render_layer targets
     if result.get("render_box") is not None:
@@ -1846,7 +2076,10 @@ def apply_selective_restore(
                 else:
                     c_box.pop(key, None)
         else:
+            orig_s_id = str(s_box.get("id") or "").strip()
             s_box["id"] = keep_id
+            if orig_s_id and orig_s_id != keep_id and _is_record(s_box.get("switch")):
+                _remap_switch_video_ids(s_box["switch"], {orig_s_id: keep_id})
             if "tracks" in result and keep_track is not None:
                 s_box["track"] = keep_track
                 if type(keep_start) is int:
@@ -1873,7 +2106,10 @@ def apply_selective_restore(
         new_box = copy.deepcopy(snap_boxes[si])
         orig_id = str(new_box.get("id") or f"box{si + 1}").strip() or f"box{si + 1}"
         if orig_id in used_ids:
-            new_box["id"] = _mint_deterministic_id("", orig_id, used_ids)
+            minted_id = _mint_deterministic_id("", orig_id, used_ids)
+            new_box["id"] = minted_id
+            if _is_record(new_box.get("switch")):
+                _remap_switch_video_ids(new_box["switch"], {orig_id: minted_id})
         else:
             used_ids.add(orig_id)
             new_box["id"] = orig_id
@@ -1955,30 +2191,41 @@ def apply_selective_restore(
     if sel["cast_all"] or sel["cast_ids"] or sel["cast_style"]:
         snap_bible = snap_tl.get("bible") if _is_record(snap_tl.get("bible")) else None
         if snap_bible is not None:
-            if sel["cast_all"] and not sel["cast_ids"]:
+            cur_bible = copy.deepcopy(result["bible"]) if _is_record(result.get("bible")) else {"entities": [], "next": 1}
+            cur_ents = [e for e in (cur_bible.get("entities") or []) if _is_record(e)]
+            snap_ents = [e for e in (snap_bible.get("entities") or []) if _is_record(e)]
+            cast_mode, _, cast_snap_to_cur = _match_cast_entities(cur_ents, snap_ents)
+
+            if sel["cast_all"] and not sel["cast_ids"] and cast_mode == "id":
                 result["bible"] = copy.deepcopy(snap_bible)
             else:
-                cur_bible = copy.deepcopy(result["bible"]) if _is_record(result.get("bible")) else {"entities": [], "next": 1}
-                cur_ents = [e for e in (cur_bible.get("entities") or []) if _is_record(e)]
-                snap_ents = [e for e in (snap_bible.get("entities") or []) if _is_record(e)]
                 used_eids = {str(e.get("id")) for e in cur_ents if isinstance(e.get("id"), str)}
-
-                for s_ent in snap_ents:
+                for si, s_ent in enumerate(snap_ents):
                     s_eid = str(s_ent.get("id") or "").strip()
-                    if not (sel["cast_all"] or s_eid in sel["cast_ids"]):
+                    matched_ci = cast_snap_to_cur.get(si)
+                    c_eid = str(cur_ents[matched_ci].get("id") or "").strip() if matched_ci is not None else ""
+                    if not (sel["cast_all"] or s_eid in sel["cast_ids"] or (c_eid and c_eid in sel["cast_ids"])):
                         continue
                     clone_ent = copy.deepcopy(s_ent)
-                    existing_idx = next((i for i, ce in enumerate(cur_ents) if ce.get("id") == s_eid), None)
-                    if existing_idx is not None:
-                        cur_ents[existing_idx] = clone_ent
-                    else:
-                        if not _ENTITY_ID_RE.match(s_eid) or s_eid in used_eids:
+                    if matched_ci is not None:
+                        keep_eid = c_eid if _ENTITY_ID_RE.match(c_eid) else s_eid
+                        if not _ENTITY_ID_RE.match(keep_eid):
                             n_num = 1
                             while f"e{n_num}" in used_eids:
                                 n_num += 1
-                            s_eid = f"e{n_num}"
-                            clone_ent["id"] = s_eid
-                        used_eids.add(s_eid)
+                            keep_eid = f"e{n_num}"
+                        used_eids.add(keep_eid)
+                        clone_ent["id"] = keep_eid
+                        cur_ents[matched_ci] = clone_ent
+                    else:
+                        target_eid = s_eid
+                        if not _ENTITY_ID_RE.match(target_eid) or target_eid in used_eids:
+                            n_num = 1
+                            while f"e{n_num}" in used_eids:
+                                n_num += 1
+                            target_eid = f"e{n_num}"
+                        used_eids.add(target_eid)
+                        clone_ent["id"] = target_eid
                         cur_ents.append(clone_ent)
                 cur_bible["entities"] = cur_ents
                 if sel["cast_style"]:
