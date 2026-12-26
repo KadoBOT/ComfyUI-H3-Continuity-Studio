@@ -83,12 +83,22 @@ def decode_audio_halo(
     prepend_latent: torch.Tensor | None = None,
     append_latent: torch.Tensor | None = None,
     normalize: str = "raw",
+    root_audio_latent: torch.Tensor | None = None,
+    stabilize_strength: float = 0.0,
+    stabilize_ctx_ticks: int = 0,
+    stabilize_end_ticks: int = 0,
+    room_tone_profile=None,
+    room_tone_join: str = "continue",
 ) -> tuple[torch.Tensor, int]:
     """Decode an H3 audio latent `[B, C, S, T]` via overlap-discard halo chunking.
 
     Returns `(waveform [C_out, T * hop], sample_rate)` on CPU as float32.
     - `normalize="raw"` preserves BigVGAN's native `[-1, 1]` gain (zero clip-to-clip loudness drift).
     - `normalize="std5"` applies ComfyUI `VAEDecodeAudio`'s `max(1.0, std * 5.0)` scaling once.
+    - Optional opt-in `root_audio_latent` + `stabilize_strength > 0` runs 40 Hz BigVGAN multi-hop
+      drift/hiss stabilization before decoding (default `0.0` = disabled, 100% existing behavior).
+    - Optional opt-in `room_tone_profile` fills same-scene cut drop-outs and matches background
+      room-tone color when `room_tone_join != "new_scene"` (default `None` = disabled).
     """
     if audio_vae is None or not hasattr(audio_vae, "decode"):
         raise ValueError("H3 Audio Halo: audio_vae with decode() is required.")
@@ -105,6 +115,16 @@ def decode_audio_halo(
     hop = _resolve_hop(audio_vae, sr)
 
     core = audio_latent[:1]
+    if root_audio_latent is not None and float(stabilize_strength) > 0.0:
+        from . import audio_continuity
+
+        core = audio_continuity.stabilize_audio_latent_continuity(
+            core,
+            root_audio_latent,
+            ctx_ticks=int(stabilize_ctx_ticks),
+            end_ticks=int(stabilize_end_ticks),
+            strength=float(stabilize_strength),
+        )
     total_core = int(core.shape[-1])
     parts: list[torch.Tensor] = []
     pre_ticks = 0
@@ -128,6 +148,12 @@ def decode_audio_halo(
         with torch.no_grad():
             decoded = audio_vae.decode(core)
         out = _normalize_decoded_chunk(decoded, total_core * hop)
+        if room_tone_profile is not None and str(room_tone_join).strip().lower() != "new_scene":
+            from . import audio_continuity
+
+            matched = audio_continuity.match_scene_room_tone(out, room_tone_profile, sr, join=room_tone_join)
+            assert isinstance(matched, torch.Tensor)
+            out = matched
         if normalize == "std5":
             out = apply_std5_normalization(out)
         return out, sr
@@ -161,6 +187,12 @@ def decode_audio_halo(
             c0 = c1
 
     assert out is not None
+    if room_tone_profile is not None and str(room_tone_join).strip().lower() != "new_scene":
+        from . import audio_continuity
+
+        matched = audio_continuity.match_scene_room_tone(out, room_tone_profile, sr, join=room_tone_join)
+        assert isinstance(matched, torch.Tensor)
+        out = matched
     if normalize == "std5":
         out = apply_std5_normalization(out)
     return out, sr
@@ -221,3 +253,52 @@ def fit_audio_samples(
         out[:, b0:b1] = (gathered * weights.unsqueeze(0)).sum(dim=-1)
 
     return out
+
+
+def crossbed_cut_audio_waveforms(
+    waveforms: list[torch.Tensor],
+    sample_rate: int,
+    *,
+    joins: list[str] | tuple[str, ...] | None = None,
+    root_profile=None,
+    crossfade_seconds: float = 0.035,
+    preserve_length: bool = True,
+    seed: int = 0,
+) -> torch.Tensor:
+    """Opt-in helper joining `[C, L]` clip waveforms across cuts with continuous room-tone cross-bedding."""
+    if not waveforms:
+        return torch.zeros((2, 0), dtype=torch.float32)
+    if len(waveforms) == 1:
+        w0 = waveforms[0].detach().float().cpu()
+        return w0.unsqueeze(0) if w0.ndim == 1 else w0.clone()
+
+    from . import audio_continuity
+
+    acc = waveforms[0].detach().float().cpu()
+    if acc.ndim == 1:
+        acc = acc.unsqueeze(0)
+    scene_profile = (
+        audio_continuity.extract_room_tone_profile(acc, int(sample_rate))
+        if root_profile is None
+        else root_profile
+    )
+    for idx in range(1, len(waveforms)):
+        cur = waveforms[idx].detach().float().cpu()
+        if cur.ndim == 1:
+            cur = cur.unsqueeze(0)
+        join_mode = joins[idx] if (joins is not None and idx < len(joins)) else "cut"
+        if str(join_mode).strip().lower() == "new_scene" and root_profile is None:
+            scene_profile = audio_continuity.extract_room_tone_profile(cur, int(sample_rate))
+        merged = audio_continuity.crossbed_same_scene_cut_audio(
+            acc,
+            cur,
+            int(sample_rate),
+            root_profile=scene_profile,
+            join=join_mode,
+            crossfade_seconds=float(crossfade_seconds),
+            preserve_length=bool(preserve_length),
+            seed=int(seed) + idx * 97,
+        )
+        assert isinstance(merged, torch.Tensor)
+        acc = merged
+    return acc
