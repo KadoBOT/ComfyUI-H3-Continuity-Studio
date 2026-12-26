@@ -1829,16 +1829,51 @@ export class FrameCaptureController {
       targets.push(studioRoot);
     }
     if (this.popover && typeof this.popover.addEventListener === 'function') {
-      this.popover.addEventListener('keydown', onCaptureKeydown);
+      this.popover.addEventListener('keydown', (event) => {
+        if (!this.isOpen) return;
+        if (event.key === 'Escape') {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+          this.close({ restoreFocus: true });
+          return;
+        }
+        // Keep NLE single-key shortcuts (Space, S, M, Delete, J/K/L, I/O) from leaking out of the open popover to Studio.key().
+        event.stopPropagation?.();
+      });
     }
+    const onBodyFocusGuard = (event) => {
+      if (!this.isOpen) {
+        if (this.popover) this.close({ restoreFocus: false });
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        this.close({ restoreFocus: true });
+        return;
+      }
+      const docBody = typeof document !== 'undefined' ? document.body : null;
+      const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+      if (event.target && (event.target === docBody || event.target === docEl)) {
+        this.popover?.focus?.({ preventScroll: true });
+        if (event.key !== 'Tab') {
+          if (event.key === ' ' || event.code === 'Space' || event.key === 'Delete' || event.key === 'Backspace') {
+            event.preventDefault?.();
+          }
+          event.stopPropagation?.();
+          event.stopImmediatePropagation?.();
+        }
+      }
+    };
     for (const t of targets) {
-      t.addEventListener('keydown', onCaptureKeydown, true);
+      t.addEventListener('keydown', onBodyFocusGuard, true);
       t.addEventListener('pointerdown', onCapturePointerDown, true);
     }
     this._cleanupListeners = () => {
-      this.popover?.removeEventListener?.('keydown', onCaptureKeydown);
       for (const t of targets) {
-        t.removeEventListener?.('keydown', onCaptureKeydown, true);
+        t.removeEventListener?.('keydown', onBodyFocusGuard, true);
         t.removeEventListener?.('pointerdown', onCapturePointerDown, true);
       }
     };
@@ -1873,6 +1908,14 @@ export class FrameCaptureController {
   renderPopover() {
     const pop = this.popover;
     if (!pop) return;
+    const prevActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocusInside = Boolean(
+      prevActive && (prevActive === pop || pop.contains?.(prevActive)),
+    );
+    const prevActionId = hadFocusInside ? (prevActive?.dataset?.captureAction ?? null) : null;
+    const prevSelectId = hadFocusInside ? (prevActive?.dataset?.captureSelect ?? null) : null;
+    const prevWasClose = Boolean(hadFocusInside && prevActive?.classList?.contains?.('h3cfc-close'));
+
     const editor = this.resolveEditor();
     const readOnly = Boolean(editor?.readOnly?.length);
     const { match } = editor ? resolveLivePlayheadMatch(editor, this.contextNode(), { fps: this.fps }) : { match: null };
@@ -2175,6 +2218,20 @@ export class FrameCaptureController {
       children.push(statusEl);
     }
     pop.replaceChildren(...children);
+    if (hadFocusInside) {
+      let nextFocus = null;
+      if (prevWasClose) {
+        nextFocus = closeBtn;
+      } else if (prevActionId) {
+        nextFocus = findDescendant(pop, (n) => n.dataset?.captureAction === prevActionId && !n.disabled);
+      } else if (prevSelectId) {
+        nextFocus = findDescendant(pop, (n) => n.dataset?.captureSelect === prevSelectId && !n.disabled);
+      }
+      if (!nextFocus) {
+        nextFocus = findDescendant(pop, (n) => n.tagName === 'BUTTON' && !n.disabled && !n.classList?.contains?.('h3cfc-close')) ?? pop;
+      }
+      nextFocus?.focus?.({ preventScroll: true });
+    }
   }
 }
 

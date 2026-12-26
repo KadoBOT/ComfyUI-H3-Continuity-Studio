@@ -5,7 +5,7 @@ import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {icon} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=070889924ae0';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=3dab4c311953';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;

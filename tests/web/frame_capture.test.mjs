@@ -230,9 +230,42 @@ function setupStudioDom() {
   document.querySelector = (sel) => docEl.querySelector(sel);
   document.querySelectorAll = (sel) => docEl.querySelectorAll(sel);
 
+  const winListeners = new Map();
   globalThis.window = globalThis;
-  globalThis.addEventListener = () => {};
-  globalThis.removeEventListener = () => {};
+  globalThis.addEventListener = (type, fn, opts = false) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    if (!winListeners.has(type)) winListeners.set(type, []);
+    winListeners.get(type).push({ fn, capture });
+  };
+  globalThis.removeEventListener = (type, fn, opts = false) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    winListeners.set(
+      type,
+      (winListeners.get(type) ?? []).filter((e) => !(e.fn === fn && e.capture === capture)),
+    );
+  };
+  document.dispatchGlobalKeydown = (target, event) => {
+    event.target = target;
+    let stopped = false;
+    let immediate = false;
+    event.defaultPrevented = false;
+    event.preventDefault = () => { event.defaultPrevented = true; };
+    event.stopPropagation = () => { stopped = true; };
+    event.stopImmediatePropagation = () => { stopped = true; immediate = true; };
+    for (const entry of [...(winListeners.get('keydown') ?? [])]) {
+      if (!entry.capture) continue;
+      entry.fn(event);
+      if (immediate) break;
+    }
+    if (stopped) return !event.defaultPrevented;
+    for (const entry of [...(docListeners.get('keydown') ?? [])]) {
+      if (!entry.capture) continue;
+      entry.fn(event);
+      if (immediate) break;
+    }
+    if (stopped) return !event.defaultPrevented;
+    return target.dispatchEvent(event);
+  };
   globalThis.innerWidth = 1440;
   globalThis.innerHeight = 900;
   globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
@@ -939,22 +972,25 @@ test('Capture-phase Escape closes ONLY the Frame Capture popover without closing
   assert.equal(findAll(studio.root, (n) => n.classList?.contains('h3cfc-popover')).length, 0);
   textInput.blur();
 
-  // 2. Open popover via StageTransport Capture button, then press Escape -> closes popover, keeps Studio open!
+  // 2. Open popover via StageTransport Capture button:
+  //    - Delete/Backspace/S inside popover must NOT mutate/delete/split clips underneath!
+  //    - Escape on popover OR Escape on document.body (real-browser focus drop) closes ONLY popover, keeping Studio open!
   const captureBtn = findAll(studio.transport.root, (n) => n.dataset?.actionId === 'frame-capture')[0];
   captureBtn.click();
   const pop = findAll(studio.root, (n) => n.classList?.contains('h3cfc-popover'))[0];
   assert.ok(pop, 'Popover is open');
   assert.equal(studio.root.hidden, false);
 
-  pop.dispatchEvent({
-    type: 'keydown',
-    key: 'Escape',
-    bubbles: true,
-    preventDefault() {},
-    stopPropagation() {},
-  });
-  assert.equal(findAll(studio.root, (n) => n.classList?.contains('h3cfc-popover')).length, 0, 'Escape closes popover');
-  assert.equal(studio.root.hidden, false, 'Capture-phase Escape isolation keeps Studio open!');
+  const boxCountBefore = editor.state.boxes.length;
+  pop.dispatchEvent({ type: 'keydown', key: 'Delete', bubbles: true });
+  pop.dispatchEvent({ type: 'keydown', key: 's', bubbles: true });
+  document.dispatchGlobalKeydown(document.body, { type: 'keydown', key: 'Delete', bubbles: true });
+  assert.equal(editor.state.boxes.length, boxCountBefore, 'Delete/S while popover is open must never delete or split clips behind it');
+
+  // Real-browser Escape when focus dropped to document.body (before Studio's document capture listener!)
+  document.dispatchGlobalKeydown(document.body, { type: 'keydown', key: 'Escape', bubbles: true });
+  assert.equal(findAll(studio.root, (n) => n.classList?.contains('h3cfc-popover')).length, 0, 'document.body Escape closes popover');
+  assert.equal(studio.root.hidden, false, 'window capture-phase Escape isolation keeps Studio open even from document.body!');
   assert.equal(document.activeElement, captureBtn, 'Restores focus to trigger button');
 
   // 3. Move playhead onto unrendered Clip 2 (timeline frame 65) with no video mounted -> Match Frame stays enabled, 4 capture mutations disabled
