@@ -12,7 +12,7 @@ import math
 import re
 import zlib
 
-from . import prompt_spec, timeline as rules
+from . import prompt_spec
 
 FPS = 24
 GRID = 17
@@ -20,6 +20,50 @@ GRID_BASE = 5
 MIN_FRESH_FRAMES = 22
 DEFAULT_CONTEXT_FRAMES = 39
 SNIPPET_MAX_LEN = 140
+
+KNOWN_REQUIRES = frozenset((
+    "dialogue-cues-1",
+    "replacement-bridges-1",
+    "box-audio-windows-1",
+    "through-bridges-audio-1",
+    "video-layers-1",
+    "timeline-tracks-1",
+    "scene-maps-1",
+    "clip-edits-1",
+    "imported-videos-1",
+    "join-bridges-1",
+    prompt_spec.FEATURE,
+))
+
+_PICTURE_SLOT_RE = re.compile(r"^image[1-9]\d*$")
+_VOICE_SLOT_RE = re.compile(r"^audio(?:[4-9]|[1-9]\d+)$")
+
+
+def _is_picture_slot(name) -> bool:
+    return isinstance(name, str) and _PICTURE_SLOT_RE.fullmatch(name) is not None
+
+
+def _is_voice_slot(name) -> bool:
+    return isinstance(name, str) and _VOICE_SLOT_RE.fullmatch(name) is not None
+
+
+def _default_story_meta() -> dict:
+    return {
+        "title": "",
+        "premise": "",
+        "rules": "",
+        "format": "",
+        "template": "",
+        "idea_images": [],
+        "continuity_notes": "",
+        "total_seconds": 0,
+        "pacing": "auto",
+        "clip_count": 0,
+        "dialogue_mode": "auto",
+        "dialogue_language": "",
+        "audio_mood": "",
+        "prompt_detail": "standard",
+    }
 
 STORY_DIFF_FIELDS = (
     ("title", "Title"),
@@ -1350,7 +1394,7 @@ def _recompute_requires(tl: dict, boxes: list[dict], metrics: list[dict]) -> lis
         own.add("structured-prompts-1")
 
     existing_unknown = [
-        r for r in (tl.get("requires") or []) if isinstance(r, str) and r not in rules.REQUIRES
+        r for r in (tl.get("requires") or []) if isinstance(r, str) and r not in KNOWN_REQUIRES
     ]
     return sorted(set(existing_unknown) | own)
 
@@ -1612,7 +1656,7 @@ def _sanitize_timeline_invariants(result: dict, *, context_frames: int = DEFAULT
             max_ent_num = max(max_ent_num, num)
             kind = ent.get("kind") if ent.get("kind") in ("character", "place", "prop") else "character"
             name = str(ent.get("name") or "").strip() or f"Entity {num}"
-            pics = [p for p in (ent.get("pictures") or []) if isinstance(p, str) and rules.is_picture_slot(p)]
+            pics = [p for p in (ent.get("pictures") or []) if _is_picture_slot(p)]
             desc = str(ent.get("description") or "")
 
             # Deduplicate looks by `from` and ensure valid shapes
@@ -1629,7 +1673,7 @@ def _sanitize_timeline_invariants(result: dict, *, context_frames: int = DEFAULT
                     "description": str(lk.get("description") or ""),
                 }
                 if isinstance(lk.get("pictures"), list):
-                    lk_copy["pictures"] = [p for p in lk["pictures"] if isinstance(p, str) and rules.is_picture_slot(p)]
+                    lk_copy["pictures"] = [p for p in lk["pictures"] if _is_picture_slot(p)]
                 clean_looks.append(lk_copy)
 
             clean_pins: list[dict] = []
@@ -1657,7 +1701,7 @@ def _sanitize_timeline_invariants(result: dict, *, context_frames: int = DEFAULT
             if vc is not None:
                 if (
                     kind != "character"
-                    or not rules.is_voice_slot(vc)
+                    or not _is_voice_slot(vc)
                     or vc in used_voice_slots
                     or vc not in held_voice_slots
                 ):
@@ -1894,7 +1938,7 @@ def apply_selective_restore(
             if want_all and not fields:
                 result["story"] = copy.deepcopy(snap_story)
             else:
-                cur_story = copy.deepcopy(result["story"]) if _is_record(result.get("story")) else rules._story_data({})
+                cur_story = copy.deepcopy(result["story"]) if _is_record(result.get("story")) else _default_story_meta()
                 target_keys = (
                     list(snap_story.keys())
                     if want_all
@@ -1966,6 +2010,18 @@ def apply_selective_restore(
     _copy_referenced_studio_assets(result, snap_tl)
     _sanitize_timeline_invariants(result, context_frames=context_frames)
 
-    # Hard validation gate through h3_continuity.timeline.parse — invalid timelines can NEVER be returned!
-    rules.parse(json.dumps(result, ensure_ascii=False))
+    # Hard validation gate: run full `h3_continuity.timeline.parse` when host runtime deps (numpy) are present,
+    # and always enforce stdlib structural/feature validation in pure-stdlib environments (e.g. Node CI parity tests).
+    if not _is_record(result) or result.get("version") != 1 or not isinstance(result.get("boxes"), list):
+        raise ValueError("H3 Timeline: invalid restored timeline structure.")
+    unknown_req = [r for r in (result.get("requires") or []) if r not in KNOWN_REQUIRES]
+    if unknown_req:
+        raise ValueError(f"H3 Timeline: unsupported required features ({', '.join(unknown_req)}).")
+    try:
+        from . import timeline as rules
+        rules.parse(json.dumps(result, ensure_ascii=False))
+    except ModuleNotFoundError as exc:
+        missing_root = (exc.name or "").split(".", 1)[0]
+        if missing_root not in ("numpy", "torch", "av", "PIL", "safetensors", "folder_paths", "comfy", "comfy_api"):
+            raise
     return result
