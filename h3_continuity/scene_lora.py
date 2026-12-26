@@ -547,11 +547,48 @@ def _ttt_autograd_context():
                 cqo.ck.rms_rope_split_half = saved["rope"]
 
 
-def _infer_model_device_and_dtype(diffusion_model: nn.Module, fallback_tensor: torch.Tensor) -> tuple[torch.device, torch.dtype]:
-    device = fallback_tensor.device
+@contextlib.contextmanager
+def _disable_malloc_graph_context():
+    """Disable aimdo malloc_graph recording during cropped TTT passes and clean up any VBAR prefetch queues on exit."""
+    with _TTT_AUTOGRAV_LOCK:
+        cmp = None
+        saved_enabled = None
+        try:
+            import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
+        except ImportError:
+            cmp = None
+        if cmp is not None:
+            if callable(getattr(cmp, "malloc_graph_recording", None)) and cmp.malloc_graph_recording():
+                cleanup_fn = getattr(cmp, "cleanup_malloc_graph", None)
+                if callable(cleanup_fn):
+                    cleanup_fn()
+            if hasattr(cmp, "malloc_graph_enabled"):
+                saved_enabled = cmp.malloc_graph_enabled
+                cmp.malloc_graph_enabled = lambda *_a, **_kw: False
+        try:
+            yield
+        finally:
+            if cmp is not None:
+                if saved_enabled is not None:
+                    cmp.malloc_graph_enabled = saved_enabled
+                cleanup_q = getattr(cmp, "cleanup_prefetch_queues", None)
+                if callable(cleanup_q):
+                    try:
+                        cleanup_q()
+                    except Exception:
+                        pass
+
+
+def _infer_model_device_and_dtype(
+    diffusion_model: nn.Module,
+    fallback_tensor: torch.Tensor,
+    compute_device: torch.device | str | None = None,
+) -> tuple[torch.device, torch.dtype]:
+    device = torch.device(compute_device) if compute_device is not None else fallback_tensor.device
     raw_dtype = getattr(diffusion_model, "dtype", None)
     for t in (*diffusion_model.parameters(), *diffusion_model.buffers()):
-        device = t.device
+        if compute_device is None:
+            device = t.device
         if raw_dtype is None and t.is_floating_point():
             raw_dtype = t.dtype
         break
@@ -739,9 +776,9 @@ def _adapt_scene_lora_feature_ttt(
             capture_handles.append(sub.register_forward_hook(_cap_hook))
 
         # Capture clean-anchor vs noisy Rectified-Flow probe activations in pure no_grad/inference mode
-        # under _ttt_autograd_context() so aimdo never records a cropped-shape MallocGraph!
+        # under _disable_malloc_graph_context() so aimdo never records a cropped-shape MallocGraph while keeping native CUDA kernels!
         layer_targets_cpu: dict[str, list[tuple[torch.Tensor, torch.Tensor]]] = {k: [] for k in resolved}
-        with _ttt_autograd_context(), torch.no_grad():
+        with _disable_malloc_graph_context(), torch.no_grad():
             for sigma_m, x_t_m, target_v_m in probes:
                 with _pause_malloc_graph():
                     x_crop_m = x_t_m - float(sigma_m) * target_v_m
@@ -885,6 +922,7 @@ def adapt_scene_lora(
     context: torch.Tensor | None = None,
     latent_format: object | None = None,
     prefetch_dynamic_vbars: bool = False,
+    compute_device: torch.device | str | None = None,
     metadata: dict | None = None,
 ) -> SceneLoRAAdapter:
     """Run `K` fast online Rectified-Flow AdamW steps on `x_root` updating strictly FP32 `(A, B)` sidecars."""
@@ -915,7 +953,7 @@ def adapt_scene_lora(
         x_clean = latent_format.process_in(x_clean)
 
     resolved = resolve_target_modules(diffusion_model, blocks, targets)
-    device, act_dtype = _infer_model_device_and_dtype(diffusion_model, x_clean)
+    device, act_dtype = _infer_model_device_and_dtype(diffusion_model, x_clean, compute_device=compute_device)
     patch_size = tuple(getattr(diffusion_model, "patch_size", (1, 2, 2)))
 
     probes = _build_stratified_probes(
@@ -1755,6 +1793,7 @@ def get_or_adapt_scene_lora(
                 seed=root_seed,
                 latent_format=getattr(core, "latent_format", None),
                 prefetch_dynamic_vbars=is_dynamic,
+                compute_device=load_dev,
                 metadata=root_meta,
             )
         finally:

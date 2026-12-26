@@ -899,6 +899,23 @@ class SceneMemoryLoRATests(unittest.TestCase):
             all(saw_prefetch_vbars),
             "DynamicVRAM ModelPatcherDynamic must set prefetch_dynamic_vbars=True during TTT!",
         )
+        # Verify DynamicVRAM load_device is forwarded as compute_device even when staged parameters reside on CPU
+        with mock.patch.object(scene_lora, "adapt_scene_lora", wraps=scene_lora.adapt_scene_lora) as spy_adapt:
+            seq_dir2 = os.path.join(self.tmpdir, "dyn_dev_check")
+            xr2 = torch.randn((1, 24, 5, 4, 4))
+            e1_2 = write_saved_segment(seq_dir2, index=1, box_id="b1", video=xr2)
+            seg_dev = nodes.SegmentPlan(
+                sequence=nodes.SequenceRef("dyn_dev_seq", seq_dir2, 2, e1_2, None, None),
+                context_frames=5,
+                carried_ticks=0,
+                frames=22,
+                latent_size=(4, 4),
+                carried_video=xr2[:, :, :2],
+                carried_audio=None,
+                scene_lora_source={"status": "ready", "root_index": 0, "root_box": "b1", "source": e1_2},
+            )
+            _ = scene_lora.get_or_adapt_scene_lora(patcher, seg_dev, rank=4, steps=1, lr=5e-3, blocks="24-25")
+            self.assertEqual(spy_adapt.call_args.kwargs.get("compute_device"), patcher.load_device)
 
         # Verify inference device_cache population pauses malloc_graph when weights move dtype/device
         half_layers = {k: (a.to(torch.float16), b.to(torch.float16)) for k, (a, b) in adapter.layers.items()}
