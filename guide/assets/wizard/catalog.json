@@ -952,11 +952,12 @@
           "advanced": false,
           "lazy": false,
           "default": "full",
-          "note": "'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. 'photometric' anchors only the 3D linear RGB highlight/shadow subspace (leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). 'contrast_only' caps contrast/HF overshoot without pulling exposure.",
+          "note": "'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. 'photometric' anchors only the 3D linear RGB highlight/shadow subspace (leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). 'contrast_only' caps contrast/HF overshoot without pulling exposure. 'wavelet_ot' stabilizes 2-level Haar LL2 midtones [p10..p85] via 3D RGB Sliced-Wasserstein OT, radial corner vignette equalization, and anisotropic HH1 crackle damping.",
           "options": [
             "full",
             "photometric",
-            "contrast_only"
+            "contrast_only",
+            "wavelet_ot"
           ]
         },
         {

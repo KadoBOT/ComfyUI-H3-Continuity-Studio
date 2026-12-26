@@ -1,0 +1,560 @@
+"""Mathematical and integration unit tests for 2-level Haar Wavelet Sliced-Wasserstein OT (`mode="wavelet_ot"`)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from unittest import mock
+
+import torch
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+from h3_continuity import nodes, protection, store, wavelet_ot
+from tests.python.test_protection_latent import carried
+from tests.python.test_protection_sampling import patcher, run
+
+
+def _latent_from_rgb_map(rgb_map: torch.Tensor) -> torch.Tensor:
+    """Construct a 24-ch H3 latent `[B, 24, T, H, W]` whose exact linear RGB projection equals `rgb_map` `[B, 3, T, H, W]`."""
+    a = wavelet_ot.H3_LATENT_RGB_FACTORS  # [24, 3]
+    bias = wavelet_ot.H3_LATENT_RGB_BIAS.view(1, 3, 1, 1, 1)
+    pinv_exact = torch.linalg.pinv(a)  # [3, 24], satisfies pinv_exact @ a == I_3
+    return torch.einsum('bdthw,dc->bcthw', rgb_map.float() - bias, pinv_exact)
+
+
+def _latent_to_rgb_map(z: torch.Tensor) -> torch.Tensor:
+    """Project `[B, 24, T, H, W]` latent into `[-1, +1]` linear RGB `[B, 3, T, H, W]`."""
+    a = wavelet_ot.H3_LATENT_RGB_FACTORS.to(device=z.device, dtype=torch.float32)
+    bias = wavelet_ot.H3_LATENT_RGB_BIAS.to(device=z.device, dtype=torch.float32).view(1, 3, 1, 1, 1)
+    return torch.einsum('bcthw,cd->bdthw', z.float(), a) + bias
+
+
+def _rgb_map_luma(rgb_map: torch.Tensor) -> torch.Tensor:
+    return 0.299 * rgb_map[:, 0] + 0.587 * rgb_map[:, 1] + 0.114 * rgb_map[:, 2]
+
+
+class Haar2LevelWaveletTest(unittest.TestCase):
+    def test_exact_2level_reconstruction_across_even_odd_sizes_and_dtypes(self):
+        torch.manual_seed(2026)
+        sizes = [
+            (80, 144),  # divisible by 4 (standard 1280x2304 / 1152x640-class grid)
+            (45, 80),   # odd H (H % 4 == 1)
+            (34, 60),   # H % 2 == 0, H % 4 == 2 (odd at level 2)
+            (35, 61),   # both H and W odd (H % 4 == 3, W % 4 == 1)
+            (3, 5),     # tiny odd
+            (2, 2),     # tiny < 4 requiring level-2 single-element padding
+            (1, 1),     # degenerate 1x1
+        ]
+        dtype_tols = [
+            (torch.float32, 1e-6),
+            (torch.float64, 1e-13),
+            (torch.float16, 1e-3),
+            (torch.bfloat16, 1e-2),
+        ]
+        for h, w in sizes:
+            base = torch.randn(1, 24, 3, h, w, dtype=torch.float64)
+            for dtype, tol in dtype_tols:
+                with self.subTest(size=(h, w), dtype=str(dtype)):
+                    z = base.to(dtype=dtype)
+                    decomp = wavelet_ot.dwt2_haar_2level(z)
+                    rec = wavelet_ot.idwt2_haar_2level(decomp)
+                    self.assertEqual(rec.dtype, dtype)
+                    self.assertEqual(tuple(rec.shape), tuple(z.shape))
+                    max_err = float((rec.float() - z.float()).abs().max().item())
+                    self.assertLessEqual(max_err, tol)
+
+        # 4D [B, C, H, W] input also round-trips identically.
+        z4 = torch.randn(2, 24, 35, 61, dtype=torch.float32)
+        rec4 = wavelet_ot.idwt2_haar_2level(wavelet_ot.dwt2_haar_2level(z4))
+        self.assertEqual(tuple(rec4.shape), tuple(z4.shape))
+        self.assertLess(float((rec4 - z4).abs().max().item()), 1e-6)
+
+    def test_parseval_energy_preservation_and_directional_subband_orthogonality(self):
+        torch.manual_seed(77)
+        for h, w in ((80, 144), (16, 24)):
+            z = torch.randn(1, 24, 5, h, w, dtype=torch.float64)
+            d = wavelet_ot.dwt2_haar_2level(z)
+            total_e = float((z * z).sum().item())
+            sub_e = sum(
+                float((b * b).sum().item())
+                for b in (d.ll2, d.lh2, d.hl2, d.hh2, d.lh1, d.hl1, d.hh1)
+            )
+            self.assertAlmostEqual(sub_e / total_e, 1.0, places=12)
+
+        # Pure 2x2 patterns isolate cleanly into LL2, LH1, HL1, and HH1.
+        dc = torch.full((1, 4, 2, 16, 16), 1.25, dtype=torch.float32)
+        d_dc = wavelet_ot.dwt2_haar_2level(dc)
+        self.assertTrue(torch.allclose(d_dc.ll2, torch.full_like(d_dc.ll2, 5.0), atol=1e-6))
+        for band in (d_dc.lh2, d_dc.hl2, d_dc.hh2, d_dc.lh1, d_dc.hl1, d_dc.hh1):
+            self.assertLess(float(band.abs().max().item()), 1e-6)
+
+        # Alternating vertical columns [+1, -1] -> strictly LH1.
+        v_stripes = torch.ones(1, 2, 1, 16, 16, dtype=torch.float32)
+        v_stripes[..., 1::2] = -1.0
+        d_v = wavelet_ot.dwt2_haar_2level(v_stripes)
+        self.assertGreater(float(d_v.lh1.abs().mean().item()), 0.99)
+        self.assertLess(float(d_v.hl1.abs().max().item()), 1e-6)
+        self.assertLess(float(d_v.hh1.abs().max().item()), 1e-6)
+        self.assertLess(float(d_v.ll2.abs().max().item()), 1e-6)
+
+        # Alternating horizontal rows [+1; -1] -> strictly HL1.
+        h_stripes = torch.ones(1, 2, 1, 16, 16, dtype=torch.float32)
+        h_stripes[..., 1::2, :] = -1.0
+        d_h = wavelet_ot.dwt2_haar_2level(h_stripes)
+        self.assertGreater(float(d_h.hl1.abs().mean().item()), 0.99)
+        self.assertLess(float(d_h.lh1.abs().max().item()), 1e-6)
+        self.assertLess(float(d_h.hh1.abs().max().item()), 1e-6)
+
+        # 2x2 diagonal checkerboard [+1, -1; -1, +1] -> strictly HH1.
+        checker = v_stripes * h_stripes
+        d_c = wavelet_ot.dwt2_haar_2level(checker)
+        self.assertGreater(float(d_c.hh1.abs().mean().item()), 0.99)
+        self.assertLess(float(d_c.lh1.abs().max().item()), 1e-6)
+        self.assertLess(float(d_c.hl1.abs().max().item()), 1e-6)
+        self.assertLess(float(d_c.ll2.abs().max().item()), 1e-6)
+
+
+class SubspaceOrthogonalityTest(unittest.TestCase):
+    def test_rgb_subspace_constants_and_fibonacci_whitening_identities(self):
+        self.assertTrue(torch.equal(wavelet_ot.H3_LATENT_RGB_FACTORS, protection._H3_LATENT_RGB_FACTORS))
+        self.assertTrue(torch.equal(wavelet_ot.H3_LATENT_RGB_BIAS, protection._H3_LATENT_RGB_BIAS))
+        self.assertTrue(torch.allclose(wavelet_ot.H3_RGB_RIDGE_PINV, protection._H3_RGB_RIDGE_PINV, atol=1e-7))
+
+        theta = wavelet_ot.FIBONACCI_SPHERE_16
+        self.assertEqual(tuple(theta.shape), (16, 3))
+        self.assertTrue(torch.allclose(theta.norm(dim=-1), torch.ones(16), atol=1e-6))
+        # Opponent Y component is non-negative across all 16 directions, and Opponent transform is exact-invertible.
+        self.assertTrue(bool((theta[:, 0] >= -1e-7).all()))
+        self.assertTrue(torch.allclose(wavelet_ot.H3_RGB_TO_OPPONENT @ wavelet_ot.H3_OPPONENT_TO_RGB, torch.eye(3), atol=1e-6))
+
+        # All 16 directions represent distinct non-collinear 1D projection axes.
+        gram = (theta @ theta.T).abs()
+        off_diag = gram - torch.diag(torch.diag(gram))
+        self.assertLess(float(off_diag.max().item()), 0.99)
+
+        cov = (theta.T @ theta) / 16.0
+        ident = cov @ wavelet_ot.FIBONACCI_WHITEN_INV_16
+        self.assertTrue(torch.allclose(ident, torch.eye(3), atol=1e-5))
+
+    def test_21d_geometry_nullspace_has_zero_perturbation_across_odd_grids_and_dtypes(self):
+        torch.manual_seed(404)
+        u_full, _, _ = torch.linalg.svd(wavelet_ot.H3_LATENT_RGB_FACTORS, full_matrices=True)
+        u_perp = u_full[:, 3:]  # [24, 21] orthonormal basis for ker(A^T)
+
+        for h, w in ((45, 80), (35, 61)):
+            with self.subTest(size=(h, w)):
+                y_grid = torch.linspace(-1.0, 1.0, h).view(1, 1, 1, h, 1)
+                x_grid = torch.linspace(-1.0, 1.0, w).view(1, 1, 1, 1, w)
+                r2 = 0.5 * (x_grid * x_grid + y_grid * y_grid)
+
+                # Clean anchor RGB + rich 21D orthogonal geometry/motion texture across all scales.
+                anc_rgb = (0.25 * torch.sin(3.0 * x_grid) + 0.15 * torch.cos(2.0 * y_grid)).expand(1, 3, 6, h, w).clone()
+                anc_rgb[:, 0] += 0.05
+                anc_rgb[:, 2] -= 0.04
+                ortho_content = torch.einsum('bthwk,ck->bcthw', torch.randn(1, 6, h, w, 21) * 0.65, u_perp)
+                anc_lat = _latent_from_rgb_map(anc_rgb) + ortho_content
+
+                # Drifted clip: same 21D geometry content, but severe midtone dimming (-0.18), smooth 128-256px warm blotch, and corner vignette.
+                blotch = torch.exp(-((x_grid + 0.35).pow(2) + (y_grid + 0.30).pow(2)) / 0.16)
+                cur_rgb = anc_rgb.clone() - 0.18
+                cur_rgb[:, 0] += 0.16 * blotch.squeeze(1)
+                cur_rgb[:, 2] -= 0.14 * blotch.squeeze(1)
+                cur_rgb = cur_rgb - 0.25 * r2  # radial corner vignette darkening
+                cur_lat = _latent_from_rgb_map(cur_rgb) + ortho_content
+
+                # Direct LL2 SWD OT + radial vignette equalizer strictly span colspace(A) (< 1e-6 in ker(A^T)).
+                d_anc = wavelet_ot.dwt2_haar_2level(anc_lat)
+                d_cur = wavelet_ot.dwt2_haar_2level(cur_lat)
+                swd_t = wavelet_ot.compute_trimmed_swd_target(d_anc.ll2)
+                vig_t = wavelet_ot.compute_vignette_stats_ll2(d_anc.ll2)
+                ll2_fixed = wavelet_ot.apply_trimmed_swd_ot_ll2(d_cur.ll2, swd_t, alpha=0.90)
+                ll2_fixed = wavelet_ot.apply_radial_vignette_equalizer_ll2(ll2_fixed, vig_t, alpha=0.90)
+                ll2_ortho = torch.einsum('bcthw,ck->bthwk', ll2_fixed - d_cur.ll2, u_perp)
+                self.assertLess(float(ll2_ortho.abs().max().item()), 1e-5)
+
+                # Full end-to-end 2-level Haar + SWD OT + vignette + IDWT reconstruction preserves 21D nullspace (< 1e-5).
+                stats = wavelet_ot.compute_wavelet_phase_stats(anc_lat, abs_offset=0)
+                out_lat = wavelet_ot.stabilize_wavelet_ot(cur_lat, stats, abs_offset=0, strength=0.85)
+
+                delta = out_lat - cur_lat
+                self.assertGreater(float(delta.abs().max().item()), 0.08)
+                ortho_delta = torch.einsum('bcthw,ck->bthwk', delta, u_perp)
+                self.assertLess(float(ortho_delta.abs().max().item()), 1e-5)
+
+                # Half / bfloat16 dtypes preserve output dtype cleanly.
+                for half_dt in (torch.float16, torch.bfloat16):
+                    out_half = wavelet_ot.stabilize_wavelet_ot(cur_lat.to(half_dt), stats, abs_offset=0, strength=0.70)
+                    self.assertEqual(out_half.dtype, half_dt)
+
+
+class TrimmedMidtoneSlicedWassersteinTest(unittest.TestCase):
+    def test_midtone_p50_sag_and_warm_blotch_corrected_where_p95_y15_stay_pinned(self):
+        torch.manual_seed(505)
+        h, w = 48, 80
+        # Build room with pinned dark shadows (-0.65, 16%), pinned bright trim (+0.50, 10%), and indoor midtones (74% around 0.00).
+        anc_rgb = torch.zeros(1, 3, 5, h, w)
+        anc_rgb[:, :, :, :8, :] = -0.65    # 16.7% dark shadow band -> pins y_p15
+        anc_rgb[:, :, :, -5:, :] = 0.50    # 10.4% highlight band -> pins p95
+        mid_y = torch.linspace(-0.20, 0.20, h - 13).view(1, 1, 1, h - 13, 1)
+        anc_rgb[:, :, :, 8:-5, :] = mid_y.expand(1, 3, 5, h - 13, w)
+        anc_lat = _latent_from_rgb_map(anc_rgb)
+
+        # Nonlinear midtone sag (-0.18 on midtones) + 128-256px warm orange blotch on left wall; shadows & highlights untouched!
+        drifted_rgb = anc_rgb.clone()
+        drifted_rgb[:, :, :, 8:-5, :] -= 0.18
+        drifted_rgb[:, 0, :, 12:28, 10:34] += 0.16   # 16x24 latent = 256x384px warm blotch
+        drifted_rgb[:, 2, :, 12:28, 10:34] -= 0.16
+        drifted_lat = _latent_from_rgb_map(drifted_rgb)
+
+        wav_stats = wavelet_ot.compute_wavelet_phase_stats(anc_lat, abs_offset=0)
+        out_wav = wavelet_ot.stabilize_wavelet_ot(drifted_lat, wav_stats, abs_offset=0, strength=1.0)
+
+        anc_luma = _rgb_map_luma(_latent_to_rgb_map(anc_lat))
+        before_luma = _rgb_map_luma(_latent_to_rgb_map(drifted_lat))
+        after_luma = _rgb_map_luma(_latent_to_rgb_map(out_wav))
+
+        p50_anc = float(torch.quantile(anc_luma.flatten(), 0.50).item())
+        p50_before = float(torch.quantile(before_luma.flatten(), 0.50).item())
+        p50_after = float(torch.quantile(after_luma.flatten(), 0.50).item())
+
+        self.assertLess(p50_before, p50_anc - 0.14)
+        self.assertLess(abs(p50_after - p50_anc), 0.025)
+
+        # 128-256px warm blotch R-B excess is strongly suppressed.
+        out_rgb = _latent_to_rgb_map(out_wav)
+        anc_rb = float((anc_rgb[:, 0, :, 12:28, 10:34] - anc_rgb[:, 2, :, 12:28, 10:34]).mean().item())
+        before_rb = float((drifted_rgb[:, 0, :, 12:28, 10:34] - drifted_rgb[:, 2, :, 12:28, 10:34]).mean().item())
+        after_rb = float((out_rgb[:, 0, :, 12:28, 10:34] - out_rgb[:, 2, :, 12:28, 10:34]).mean().item())
+        self.assertLess(abs(after_rb - anc_rb), 0.38 * abs(before_rb - anc_rb))
+
+    def test_entering_bright_p90_window_never_darkens_walls_while_still_rescuing_dimmed_walls(self):
+        h, w = 40, 80
+        # Clean anchor: 100% indoor plaster wall spanning [-0.35, +0.15] (median = -0.10, no bright window yet).
+        wall_profile = torch.linspace(-0.35, 0.15, h).view(1, 1, 1, h, 1).expand(1, 3, 5, h, w).clone()
+        anc_lat = _latent_from_rgb_map(wall_profile)
+        wav_stats = wavelet_ot.compute_wavelet_phase_stats(anc_lat, abs_offset=0)
+
+        # Case A: Camera pans so rightmost 10% (8 cols, > p90) is a bright sunlit window (+0.85), wall (90%) unchanged!
+        pan_rgb = wall_profile.clone()
+        pan_rgb[:, :, :, :, -8:] = 0.85  # 10% bright window (> p90)
+        pan_lat = _latent_from_rgb_map(pan_rgb)
+
+        out_pan = wavelet_ot.stabilize_wavelet_ot(pan_lat, wav_stats, abs_offset=0, strength=1.0)
+        pan_out_rgb = _latent_to_rgb_map(out_pan)
+        wall_luma_before = float(_rgb_map_luma(pan_rgb[:, :, :, :, :-8]).mean().item())
+        wall_luma_after = float(_rgb_map_luma(pan_out_rgb[:, :, :, :, :-8]).mean().item())
+        win_luma_before = float(_rgb_map_luma(pan_rgb[:, :, :, :, -8:]).mean().item())
+        win_luma_after = float(_rgb_map_luma(pan_out_rgb[:, :, :, :, -8:]).mean().item())
+
+        # Zero wall darkening AND bright window highlight stays untouched!
+        self.assertLess(abs(wall_luma_after - wall_luma_before), 0.005)
+        self.assertLess(abs(win_luma_after - win_luma_before), 0.005)
+
+        # Case B: Wall simultaneously dimmed by -0.12 AND 10% bright window (+0.85) entered frame!
+        dim_pan_rgb = wall_profile.clone() - 0.12
+        dim_pan_rgb[:, :, :, :, -8:] = 0.85
+        dim_pan_lat = _latent_from_rgb_map(dim_pan_rgb)
+
+        out_dim_pan = wavelet_ot.stabilize_wavelet_ot(dim_pan_lat, wav_stats, abs_offset=0, strength=1.0)
+        dim_out_rgb = _latent_to_rgb_map(out_dim_pan)
+        dim_wall_before = float(torch.quantile(_rgb_map_luma(dim_pan_rgb[:, :, :, :, :-8]).flatten(), 0.50).item())
+        dim_wall_after = float(torch.quantile(_rgb_map_luma(dim_out_rgb[:, :, :, :, :-8]).flatten(), 0.50).item())
+        anc_wall_p50 = float(torch.quantile(_rgb_map_luma(wall_profile[:, :, :, :, :-8]).flatten(), 0.50).item())
+        dim_win_after = float(_rgb_map_luma(dim_out_rgb[:, :, :, :, -8:]).mean().item())
+
+        # Dimmed wall midtones lift cleanly back to anchor while bright window stays uncrushed at +0.85!
+        self.assertGreater(dim_wall_after, dim_wall_before + 0.09)
+        self.assertLess(abs(dim_wall_after - anc_wall_p50), 0.025)
+        self.assertGreater(dim_win_after, 0.83)
+
+    def test_20_hop_chain_halts_cumulative_midtone_dimming_and_vignette_creep(self):
+        torch.manual_seed(20)
+        h, w = 32, 48
+        yg = torch.linspace(-1.0, 1.0, h).view(1, 1, 1, h, 1)
+        xg = torch.linspace(-1.0, 1.0, w).view(1, 1, 1, 1, w)
+        r2 = 0.5 * (xg * xg + yg * yg)
+        anc_rgb = (0.18 * torch.sin(2.5 * xg) + 0.12 * torch.cos(2.0 * yg)).expand(1, 3, 5, h, w).clone()
+        anc_lat = _latent_from_rgb_map(anc_rgb)
+        stats = wavelet_ot.compute_wavelet_phase_stats(anc_lat, abs_offset=0)
+
+        unprot = anc_lat.clone()
+        prot = anc_lat.clone()
+        per_hop_drift_rgb = torch.zeros_like(anc_rgb)
+        per_hop_drift_rgb[:, 0] = -0.020
+        per_hop_drift_rgb[:, 1] = -0.030
+        per_hop_drift_rgb[:, 2] = -0.042
+        per_hop_vig_rgb = -0.035 * r2.expand_as(anc_rgb)
+        hop_delta = _latent_from_rgb_map(anc_rgb + per_hop_drift_rgb + per_hop_vig_rgb) - anc_lat
+
+        for _ in range(20):
+            unprot = unprot + hop_delta
+            prot = wavelet_ot.stabilize_wavelet_ot(prot + hop_delta, stats, abs_offset=0, strength=0.75)
+
+        anc_p50 = float(torch.quantile(_rgb_map_luma(_latent_to_rgb_map(anc_lat)).flatten(), 0.50).item())
+        unprot_p50 = float(torch.quantile(_rgb_map_luma(_latent_to_rgb_map(unprot)).flatten(), 0.50).item())
+        prot_p50 = float(torch.quantile(_rgb_map_luma(_latent_to_rgb_map(prot)).flatten(), 0.50).item())
+        self.assertGreater(abs(unprot_p50 - anc_p50), 0.40)
+        self.assertLess(abs(prot_p50 - anc_p50), 0.05)
+
+
+class RadialCornerVignetteEqualizerTest(unittest.TestCase):
+    def test_radial_vignette_suppressed_without_flattening_intentional_gradients_or_single_corner_objects(self):
+        h, w = 45, 80
+        yg = torch.linspace(-1.0, 1.0, h).view(1, 1, 1, h, 1)
+        xg = torch.linspace(-1.0, 1.0, w).view(1, 1, 1, 1, w)
+        r = torch.sqrt(0.5 * (xg * xg + yg * yg))
+
+        anc_rgb = torch.full((1, 3, 4, h, w), 0.15)
+        anc_lat = _latent_from_rgb_map(anc_rgb)
+        anc_ll2 = wavelet_ot.dwt2_haar_2level(anc_lat).ll2
+        anc_vig = wavelet_ot.compute_vignette_stats_ll2(anc_ll2)
+        self.assertIsNotNone(anc_vig)
+        self.assertAlmostEqual(float(anc_vig.outer_inner_ratio.item()), 1.0, places=4)
+
+        # 1. Symmetric radial corner darkening (r > 0.45 darkened smoothly up to -0.35 in corners).
+        falloff = ((r - 0.35) / 0.65).clamp(0.0, 1.0).pow(2)
+        vig_rgb = anc_rgb - 0.35 * falloff
+        vig_lat = _latent_from_rgb_map(vig_rgb)
+        vig_decomp = wavelet_ot.dwt2_haar_2level(vig_lat)
+        before_stats = wavelet_ot.compute_vignette_stats_ll2(vig_decomp.ll2)
+        eq_ll2 = wavelet_ot.apply_radial_vignette_equalizer_ll2(vig_decomp.ll2, anc_vig, alpha=1.0)
+        after_stats = wavelet_ot.compute_vignette_stats_ll2(eq_ll2)
+
+        before_deficit = 1.0 - float(before_stats.outer_inner_ratio.item())
+        after_deficit = abs(1.0 - float(after_stats.outer_inner_ratio.item()))
+        self.assertGreater(before_deficit, 0.14)
+        self.assertLess(after_deficit, 0.025)
+
+        # Inner disk (r < 0.45) center exposure remains strictly untouched.
+        eq_lat = wavelet_ot.idwt2_haar_2level(vig_decomp._replace(ll2=eq_ll2))
+        inner_mask = (r.squeeze() < 0.35)
+        center_before = _rgb_map_luma(_latent_to_rgb_map(vig_lat))[:, :, inner_mask]
+        center_after = _rgb_map_luma(_latent_to_rgb_map(eq_lat))[:, :, inner_mask]
+        self.assertLess(float((center_after - center_before).abs().max().item()), 1e-4)
+
+        # 2. Intentional linear lighting gradient (bright window on right, shadow on left) -> exact no-op.
+        grad_rgb = (0.10 + 0.30 * xg + 0.15 * yg).expand(1, 3, 4, h, w)
+        grad_ll2 = wavelet_ot.dwt2_haar_2level(_latent_from_rgb_map(grad_rgb)).ll2
+        grad_out = wavelet_ot.apply_radial_vignette_equalizer_ll2(grad_ll2, anc_vig, alpha=1.0)
+        self.assertTrue(torch.equal(grad_out, grad_ll2))
+
+        # 3. Single-corner dark foreground object (top-left dark coat) -> exact no-op.
+        corner_obj_rgb = anc_rgb.clone()
+        corner_obj_rgb[:, :, :, :h // 3, :w // 3] = -0.55
+        corner_ll2 = wavelet_ot.dwt2_haar_2level(_latent_from_rgb_map(corner_obj_rgb)).ll2
+        corner_out = wavelet_ot.apply_radial_vignette_equalizer_ll2(corner_ll2, anc_vig, alpha=1.0)
+        self.assertTrue(torch.equal(corner_out, corner_ll2))
+
+
+class AnisotropicWaveletDetailDampingTest(unittest.TestCase):
+    def test_diagonal_hh1_crackle_suppressed_while_vertical_and_horizontal_edges_preserved(self):
+        h, w = 48, 64
+        # Clean anchor with crisp vertical door-frame edge (x = 33, straddling 2x2 Haar cell 16)
+        # and horizontal shelf edge (y = 25, straddling 2x2 Haar cell 12) so LH1 and HL1 carry true structural edges.
+        vx = w // 2 + 1
+        hy = h // 2 + 1
+        anc = torch.zeros(1, 24, 5, h, w, dtype=torch.float32)
+        anc[:, :, :, :, vx:] += 0.80   # sharp vertical step edge -> LH1
+        anc[:, :, :, hy:, :] -= 0.50   # sharp horizontal step edge -> HL1
+        torch.manual_seed(99)
+        anc = anc + torch.randn_like(anc) * 0.01  # tiny baseline sensor floor
+        stats = wavelet_ot.compute_wavelet_phase_stats(anc, abs_offset=0)
+        d_anc = wavelet_ot.dwt2_haar_2level(anc)
+
+        # Inject heavy 2x2 diagonal checkerboard crackle (+0.35 * [+1, -1; -1, +1]) + 8% crisp edge contrast boost.
+        v_alt = torch.ones(1, 1, 1, h, w)
+        v_alt[..., 1::2] = -1.0
+        h_alt = torch.ones(1, 1, 1, h, w)
+        h_alt[..., 1::2, :] = -1.0
+        checker = 0.35 * (v_alt * h_alt)
+
+        clean_structural = anc * 1.08
+        noisy = clean_structural + checker
+        d_noisy = wavelet_ot.dwt2_haar_2level(noisy)
+        d_damped = wavelet_ot.damp_anisotropic_wavelet_details(d_noisy, stats[0], strength=1.0)
+        out = wavelet_ot.idwt2_haar_2level(d_damped)
+
+        # Diagonal HH1 crackle excess energy is suppressed by > 85%!
+        anc_hh1_rms = float(d_anc.hh1.pow(2).mean().sqrt().item())
+        noisy_hh1_rms = float(d_noisy.hh1.pow(2).mean().sqrt().item())
+        damped_hh1_rms = float(d_damped.hh1.pow(2).mean().sqrt().item())
+        hh1_excess_before = noisy_hh1_rms - anc_hh1_rms
+        hh1_excess_after = max(0.0, damped_hh1_rms - anc_hh1_rms)
+        self.assertGreater(hh1_excess_before, 0.30)
+        self.assertLess(hh1_excess_after / hh1_excess_before, 0.15)
+
+        # Vertical (LH1) and horizontal (HL1) structural edges retain > 95% of their true clean step height!
+        v_step_clean = float((clean_structural[:, :, :, 10, vx] - clean_structural[:, :, :, 10, vx - 1]).abs().mean().item())
+        v_step_out = float((out[:, :, :, 10, vx] - out[:, :, :, 10, vx - 1]).abs().mean().item())
+        h_step_clean = float((clean_structural[:, :, :, hy, 10] - clean_structural[:, :, :, hy - 1, 10]).abs().mean().item())
+        h_step_out = float((out[:, :, :, hy, 10] - out[:, :, :, hy - 1, 10]).abs().mean().item())
+        self.assertGreater(v_step_out / v_step_clean, 0.95)
+        self.assertGreater(h_step_out / h_step_clean, 0.95)
+
+
+    def test_batch_independence_and_intra_clip_seam_feather_preservation(self):
+        # Batch B=2 items with completely different exposures must produce identical results to B=1 individual calls.
+        anc_lat = _latent_from_rgb_map(torch.full((1, 3, 5, 24, 32), 0.05))
+        stats = wavelet_ot.compute_wavelet_phase_stats(anc_lat, abs_offset=0)
+        b0 = _latent_from_rgb_map(torch.full((1, 3, 5, 24, 32), -0.25))
+        b1 = _latent_from_rgb_map(torch.full((1, 3, 5, 24, 32), 0.30))
+        batched = wavelet_ot.stabilize_wavelet_ot(torch.cat([b0, b1], dim=0), stats, abs_offset=0, strength=0.80)
+        solo0 = wavelet_ot.stabilize_wavelet_ot(b0, stats, abs_offset=0, strength=0.80)
+        solo1 = wavelet_ot.stabilize_wavelet_ot(b1, stats, abs_offset=0, strength=0.80)
+        self.assertTrue(torch.allclose(batched[0:1], solo0, atol=1e-5))
+        self.assertTrue(torch.allclose(batched[1:2], solo1, atol=1e-5))
+
+        # Same-shot continuation seam feather: opening token 0 stays close to carried tail while outgoing tail locks to root.
+        root_lat = _latent_from_rgb_map(torch.full((1, 3, 5, 24, 32), 0.10))
+        tail_lat = _latent_from_rgb_map(torch.full((1, 3, 5, 24, 32), -0.10))
+        gen_ramp = torch.linspace(-0.10, -0.22, 6).view(1, 1, 6, 1, 1).expand(1, 3, 6, 24, 32)
+        gen_lat = _latent_from_rgb_map(gen_ramp)
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+        t_st = wavelet_ot.compute_carried_tail_wavelet_stats(tail_lat)
+        feathered = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=12, strength=1.0, tail_stats=t_st, same_shot=True, seam_feather=8, seam_ramp=2,
+        )
+        f_luma = _rgb_map_luma(_latent_to_rgb_map(feathered))  # [1, 6, 24, 32]
+        tok0_luma = float(f_luma[:, 0].mean().item())
+        tok5_luma = float(f_luma[:, 5].mean().item())
+        self.assertLess(abs(tok0_luma - (-0.10)), 0.04)  # smooth seam entry near carried tail (-0.10)
+        self.assertLess(abs(tok5_luma - 0.10), 0.03)     # outgoing tail fully anchored to clean root (+0.10)
+
+
+class ContinuityProtectionWaveletOTIntegrationTest(unittest.TestCase):
+    def test_phase_0_vs_phase_1_temporal_isolation(self):
+        # Give Phase-0 (t % 5 == 0, 1-frame) RGB = -0.25 and Phase-1 (t % 5 != 0, 4-frame) RGB = +0.20.
+        anc_rgb = torch.full((1, 3, 10, 16, 16), 0.20)
+        anc_rgb[:, :, 0::5] = -0.25
+        anc_lat = _latent_from_rgb_map(anc_rgb)
+        stats = wavelet_ot.compute_wavelet_phase_stats(anc_lat, abs_offset=0)
+
+        # Input starting at abs_offset=12 (so k=3 -> abs 15 is phase-0; k=0,1,2,4 are phase-1), initialized at 0.0.
+        cur_lat = _latent_from_rgb_map(torch.zeros(1, 3, 5, 16, 16))
+        out_lat = wavelet_ot.stabilize_wavelet_ot(cur_lat, stats, abs_offset=12, strength=1.0)
+        out_luma = _rgb_map_luma(_latent_to_rgb_map(out_lat))  # [1, 5, 16, 16]
+
+        p0_luma = float(out_luma[:, 3].mean().item())
+        p1_luma = float(out_luma[:, [0, 1, 2, 4]].mean().item())
+        self.assertLess(abs(p0_luma - (-0.25)), 0.02)
+        self.assertLess(abs(p1_luma - 0.20), 0.02)
+
+    def test_end_to_end_protection_node_wavelet_ot_carry_zero_memory_refs_cut_memory_and_save(self):
+        torch.manual_seed(606)
+        latent, segment, front = carried(ending=True)
+        anc_rgb = torch.zeros(1, 3, 12, 4, 4)
+        anc_rgb[:, :, :, :2, :] = -0.45
+        anc_rgb[:, :, :, 2:, :] = 0.35
+        anchor = _latent_from_rgb_map(anc_rgb)
+
+        # Attach keyframe + user @video ref + H3C visual-memory ref to verify selective memory-ref stabilization.
+        kf_t = torch.randn(1, 24, 1, 4, 4)
+        user_t = torch.randn(1, 24, 5, 4, 4)
+        mem_t = _latent_from_rgb_map(anc_rgb[:, :, :5] - 0.22)
+        payload = {
+            'keyframes': [{'latent': kf_t}],
+            'refs': [
+                {'kind': 'video', 'latent': user_t},
+                {'kind': 'video', 'latent': mem_t, 'h3c_memory': True},
+            ],
+            'cond_video_latents': [kf_t, user_t, mem_t],
+        }
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        segment.sequence = nodes.SequenceRef('test', temp.name, 1, None, None, None)
+        segment.timeline = {'box': 'b'}
+        descriptor = dict(method=protection.METHOD, mode='continuation', source_box='a',
+                          source_index=1, source_stem='seg_0001', source_stamp=[1, 2],
+                          context_frames=segment.context_frames, capstone_suppressed='ending')
+
+        with mock.patch.object(protection, 'load_anchors', return_value=(front, None, descriptor)), \
+                mock.patch.object(protection, 'load_anchor_clip', return_value=(anchor, 0)), \
+                mock.patch.object(protection, '_current_source'):
+            model, prepared, owned, info = protection.H3C_ContinuityProtection.execute(
+                patcher(), latent, segment,
+                enabled=True, strength=0.70, mode='wavelet_ot',
+            ).args
+            outputs, guider = run(model, prepared, steps=3, payload=payload)
+
+        self.assertIn('mode wavelet_ot', info)
+        receipt = owned.protection_receipt
+        self.assertTrue(receipt.complete)
+        self.assertEqual(receipt.descriptor['protection_mode'], 'wavelet_ot')
+        self.assertGreater(receipt.post_cfg_calls, 0)
+
+        # User @video ref and keyframe stayed bit-identical; H3C visual-memory ref was stabilized.
+        self.assertTrue(guider.seen_payloads)
+        seen_cond = guider.seen_payloads[0]['cond_video_latents']
+        self.assertTrue(torch.equal(seen_cond[0], kf_t))
+        self.assertTrue(torch.equal(seen_cond[1], user_t))
+        self.assertFalse(torch.equal(seen_cond[2], mem_t))
+
+        # Exact carryErr == 0.0 on frozen carried prefix (:ctx_tok) AND frozen ending (-end_tok:) + audio!
+        ctx_tok = segment.carried_video.shape[2]
+        end_tok = segment.ending_video.shape[2]
+        for out_idx, out_lat in enumerate(outputs):
+            v_out, a_out = out_lat['samples'].tensors
+            carry_err = float((v_out[:, :, :ctx_tok] - segment.carried_video.expand_as(v_out[:, :, :ctx_tok])).abs().max().item())
+            end_err = float((v_out[:, :, -end_tok:] - segment.ending_video.expand_as(v_out[:, :, -end_tok:])).abs().max().item())
+            self.assertEqual(carry_err, 0.0)
+            self.assertEqual(end_err, 0.0)
+            a_start = segment.carried_audio_start
+            a_span = segment.carried_audio.shape[-1]
+            expected_audio = segment.carried_audio.to(a_out).expand_as(a_out[..., a_start:a_start + a_span])
+            if out_idx == 0:
+                self.assertTrue(torch.equal(a_out[..., a_start:a_start + a_span], expected_audio))
+            else:
+                self.assertTrue(torch.allclose(a_out[..., a_start:a_start + a_span], expected_audio, atol=1e-6))
+
+        # SaveSegment validates receipt and persists `protection_mode == "wavelet_ot"` cleanly.
+        with mock.patch('h3_continuity.timeline_api.service.authorize_sequence', return_value=None):
+            nodes.H3C_SaveSegment.execute(owned, outputs[1], 24, False, 16)
+        saved_rec = store.load_manifest(temp.name)['segments'][0]
+        self.assertEqual(saved_rec['timeline']['degradation_protection']['protection_mode'], 'wavelet_ot')
+        self.assertNotIn('receipt', json.dumps(saved_rec))
+
+        # Post-cut continuation (`same_shot=False`) anchors color to carried tail while keeping carryErr == 0.0.
+        tail_lat = _latent_from_rgb_map(torch.full((1, 3, 5, 16, 16), -0.30))
+        root_lat = _latent_from_rgb_map(torch.full((1, 3, 5, 16, 16), 0.25))
+        gen_lat = _latent_from_rgb_map(torch.full((1, 3, 5, 16, 16), -0.05))
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+        t_st = wavelet_ot.compute_carried_tail_wavelet_stats(tail_lat)
+        post_cut_out = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=12, strength=1.0, tail_stats=t_st, same_shot=False,
+        )
+        post_cut_luma = float(_rgb_map_luma(_latent_to_rgb_map(post_cut_out)).mean().item())
+        self.assertLess(abs(post_cut_luma - (-0.30)), 0.03)
+
+        # `cut_memory` (`originals is None`, `ctx = 0`) clip completes cleanly in `mode="wavelet_ot"`.
+        cm_video = torch.full((2, 24, 7, 4, 4), 0.2)
+        cm_audio = torch.full((2, 32, 2, 37), 0.1)
+        from comfy.nested_tensor import NestedTensor
+        cm_latent = {'samples': NestedTensor((cm_video, cm_audio))}
+        cm_seg = mock.MagicMock()
+        cm_seg.frames = 22
+        cm_seg.context_frames = 0
+        cm_seg.latent_size = (4, 4)
+        cm_seg.carried_video = None
+        cm_seg.carried_audio = None
+        cm_seg.ending_video = None
+        cm_seg.ending_audio = None
+        cm_seg.timeline = {}
+        cm_seg.protection_source = {'status': 'ready', 'mode': 'cut_memory', 'same_shot': False,
+                                    'context_noise': False, 'capstone_suppressed': ''}
+        cm_prep, cm_orig = protection.prepare_latent(cm_latent, cm_seg, front)
+        self.assertIsNone(cm_orig)
+        with mock.patch.object(protection, '_current_source'):
+            cm_model, cm_receipt = protection.patch_model(
+                patcher(), cm_prep, cm_seg, cm_orig, front,
+                dict(method=protection.METHOD, mode='cut_memory', source_stamp=[1, 2]),
+                anchor_video=anchor, anchor_offset=0, strength=0.70, mode='wavelet_ot',
+            )
+            run(cm_model, cm_prep)
+        self.assertTrue(cm_receipt.complete)
+        self.assertEqual(cm_receipt.descriptor['protection_mode'], 'wavelet_ot')
+
+
+if __name__ == '__main__':
+    unittest.main()

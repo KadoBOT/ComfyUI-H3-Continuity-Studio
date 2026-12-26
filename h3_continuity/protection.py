@@ -52,7 +52,7 @@ PHOTO_SHADOW_MARGIN = 0.04
 PHOTO_SHADOW_MAX_DY = 0.06
 PHOTO_SHADOW_Y_MID = -0.50
 PHOTO_SHADOW_MIN_GATE = 0.25
-MODES = ('full', 'photometric', 'contrast_only')
+MODES = ('full', 'photometric', 'contrast_only', 'wavelet_ot')
 
 # Exact 24ch -> 3D linear RGB projection matching comfy/latent_formats.py MiniMaxH3Video ([-1, +1] range).
 _H3_LATENT_RGB_FACTORS = torch.tensor([
@@ -986,6 +986,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         raise ValueError(f'{WHO}: tail_noise_aug must be between 0.0 and {MAX_TAIL_NOISE_AUG:g}.')
     match_mean = (mode == 'full')
     photometric = (mode == 'photometric')
+    wavelet_mode = (mode == 'wavelet_ot')
 
     m = model.clone()
     m.model_options['h3c_protection'] = True
@@ -1035,13 +1036,23 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
 
     anc_tensor = anchor_video if anchor_video is not None else capstone
     anc_stats = None
+    wavelet_anc_stats = None
     if anc_tensor is not None:
         anc_in = core.latent_format.process_in(anc_tensor.float())
-        anc_stats = compute_phase_stats(anc_in, abs_offset=anchor_offset)
+        if wavelet_mode:
+            from . import wavelet_ot
+            wavelet_anc_stats = wavelet_ot.compute_wavelet_phase_stats(anc_in, abs_offset=anchor_offset)
+        else:
+            anc_stats = compute_phase_stats(anc_in, abs_offset=anchor_offset)
     tail_stats = None
+    wavelet_tail_stats = None
     if originals is not None:
         orig_in = core.latent_format.process_in(originals[:1].float())
-        tail_stats = compute_carried_tail_stats(orig_in)
+        if wavelet_mode:
+            from . import wavelet_ot
+            wavelet_tail_stats = wavelet_ot.compute_carried_tail_wavelet_stats(orig_in)
+        else:
+            tail_stats = compute_carried_tail_stats(orig_in)
     same_shot = bool((segment.protection_source or {}).get('same_shot', True))
     dev_stats_cache = {}
     dev_tail_cache = {}
@@ -1065,14 +1076,15 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         return result
 
     def _stabilize_packed(packed, sigma, shapes):
-        if anc_stats is None or strength <= 0 or receipt.schedule is None:
+        has_anc = (wavelet_anc_stats is not None) if wavelet_mode else (anc_stats is not None)
+        if not has_anc or strength <= 0 or receipt.schedule is None:
             return packed
         sched = receipt.schedule
         n_steps = max(1, len(sched) - 1)
         step_idx = min(range(n_steps), key=lambda k: abs(sched[k] - sigma))
         u = step_idx / max(1, n_steps - 1) if n_steps > 1 else 0.0
         mean_w, detail_w = _schedule_weights(strength, u)
-        if detail_w <= 0 and ((not match_mean and not photometric) or mean_w <= 0):
+        if detail_w <= 0 and ((not match_mean and not photometric and not wavelet_mode) or mean_w <= 0):
             return packed
         if shapes is None or len(shapes) != 2:
             raise ValueError(f'{WHO}: missing native packed AV shapes for stabilization.')
@@ -1082,18 +1094,32 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
         gen_end = video_x0.shape[2] - end_tok
         if ctx_tok < gen_end:
-            dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
-            dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
-            gen = _stabilize_video(
-                video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
-                strength=detail_w, mean_strength=mean_w, match_mean=match_mean,
-                tail_stats=dev_tail, same_shot=same_shot,
-                seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
-                seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
-                end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
-                local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
-                photometric=photometric,
-            )
+            if wavelet_mode:
+                from . import wavelet_ot
+                dev_st = wavelet_ot.stats_on_device(wavelet_anc_stats, video_x0.device, dev_stats_cache)
+                dev_tail = (wavelet_ot.stats_on_device(wavelet_tail_stats, video_x0.device, dev_tail_cache)
+                            if wavelet_tail_stats is not None else None)
+                gen = wavelet_ot.stabilize_wavelet_ot(
+                    video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
+                    strength=detail_w, color_strength=mean_w,
+                    tail_stats=dev_tail, same_shot=same_shot,
+                    seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
+                    seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
+                    end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
+                )
+            else:
+                dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
+                dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
+                gen = _stabilize_video(
+                    video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
+                    strength=detail_w, mean_strength=mean_w, match_mean=match_mean,
+                    tail_stats=dev_tail, same_shot=same_shot,
+                    seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
+                    seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
+                    end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
+                    local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
+                    photometric=photometric,
+                )
             parts = ([video_x0[:, :, :ctx_tok]] if ctx_tok > 0 else []) + [gen] + (
                 [video_x0[:, :, gen_end:]] if end_tok > 0 else [])
             video_out = parts[0] if len(parts) == 1 else torch.cat(parts, dim=2)
@@ -1130,7 +1156,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         shapes = c.get('latent_shapes')
         conditions = dict(c, transformer_options=dict(c_options))
 
-        if anc_stats is not None and strength > 0 and 'minimax_payload' in conditions:
+        has_anc = (wavelet_anc_stats is not None) if wavelet_mode else (anc_stats is not None)
+        if has_anc and strength > 0 and 'minimax_payload' in conditions:
             payload = conditions['minimax_payload']
             refs = payload.get('refs') or ()
             kfs = payload.get('keyframes') or ()
@@ -1150,15 +1177,23 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                         for idx in video_indices:
                             ref_t = new_cond_lats[idx]
                             if isinstance(ref_t, torch.Tensor) and ref_t.ndim == 5 and ref_t.shape[1] == 24:
-                                dev_st = _stats_on_device(anc_stats, ref_t.device, dev_stats_cache)
                                 ref_mean_w = short_mean_w if ref_t.shape[2] <= SHORT_REF_TOKENS else eff_ref_w
                                 ref_in = core.latent_format.process_in(ref_t.float())
-                                ref_stab = _stabilize_video(
-                                    ref_in, dev_st, abs_offset=0,
-                                    strength=eff_ref_w, mean_strength=ref_mean_w, match_mean=match_mean,
-                                    phase1_std_headroom=PHASE1_STD_HEADROOM,
-                                    photometric=photometric,
-                                )
+                                if wavelet_mode:
+                                    from . import wavelet_ot
+                                    dev_st = wavelet_ot.stats_on_device(wavelet_anc_stats, ref_t.device, dev_stats_cache)
+                                    ref_stab = wavelet_ot.stabilize_wavelet_ot(
+                                        ref_in, dev_st, abs_offset=0,
+                                        strength=eff_ref_w, color_strength=ref_mean_w,
+                                    )
+                                else:
+                                    dev_st = _stats_on_device(anc_stats, ref_t.device, dev_stats_cache)
+                                    ref_stab = _stabilize_video(
+                                        ref_in, dev_st, abs_offset=0,
+                                        strength=eff_ref_w, mean_strength=ref_mean_w, match_mean=match_mean,
+                                        phase1_std_headroom=PHASE1_STD_HEADROOM,
+                                        photometric=photometric,
+                                    )
                                 new_cond_lats[idx] = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
                         ref_cache[cache_key] = new_cond_lats
                     new_payload = dict(payload)
@@ -1307,7 +1342,9 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                 tooltip="'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. "
                                                         "'photometric' anchors only the 3D linear RGB highlight/shadow subspace "
                                                         "(leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). "
-                                                        "'contrast_only' caps contrast/HF overshoot without pulling exposure."),
+                                                        "'contrast_only' caps contrast/HF overshoot without pulling exposure. "
+                                                        "'wavelet_ot' stabilizes 2-level Haar LL2 midtones [p10..p85] via 3D RGB "
+                                                        "Sliced-Wasserstein OT, radial corner vignette equalization, and anisotropic HH1 crackle damping."),
                                  io.Float.Input('attention_balance', default=1.0, min=0.0, max=1000.0, step=0.1,
                                                 optional=True,
                                                 tooltip='Experimental (native attention only). 1 = unchanged.'),

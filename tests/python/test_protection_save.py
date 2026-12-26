@@ -114,7 +114,7 @@ class ProtectionSaveTest(unittest.TestCase):
         self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'strength').default, 0.70)
         mode_in = next(v for v in schema.inputs if v.id == 'mode')
         self.assertEqual(mode_in.default, 'full')
-        self.assertEqual(list(mode_in.options), ['full', 'photometric', 'contrast_only'])
+        self.assertEqual(list(mode_in.options), ['full', 'photometric', 'contrast_only', 'wavelet_ot'])
         self.assertEqual(next(v for v in schema.inputs if v.id == 'attention_balance').default, 1.0)
         self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'feature_guard').default, 0.55)
         self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'tail_noise_aug').default, 0.0)
