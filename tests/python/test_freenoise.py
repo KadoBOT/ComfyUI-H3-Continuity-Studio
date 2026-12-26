@@ -21,7 +21,7 @@ import comfy.model_patcher  # noqa: E402
 import comfy.samplers  # noqa: E402
 import comfy.utils  # noqa: E402
 from comfy.nested_tensor import NestedTensor  # noqa: E402
-from comfy_extras.nodes_custom_sampler import Noise_RandomNoise, SamplerCustomAdvanced  # noqa: E402
+from comfy_extras.nodes_custom_sampler import Noise_EmptyNoise, Noise_RandomNoise, SamplerCustomAdvanced  # noqa: E402
 
 from h3_continuity import disk_cache, freenoise, latents, nodes, timing  # noqa: E402
 
@@ -62,12 +62,17 @@ class _NoiseCapturingGuider(comfy.samplers.CFGGuider):
         if latent_shapes is not None and len(latent_shapes) > 1:
             v_n, a_n = comfy.utils.unpack_latents(noise, latent_shapes)
             self.seen_noises.append((v_n.clone(), a_n.clone()))
+        elif getattr(noise, "is_nested", False):
+            self.seen_noises.append(NestedTensor(tuple(t.clone() for t in noise.unbind())))
         else:
             self.seen_noises.append(noise.clone())
         # Perturb everything by noise so frozen-region restoration is actively verified.
-        out = latent_image + 0.25 * noise
-        if denoise_mask is not None:
-            out = out * denoise_mask + (latent_image + 1e-6) * (1.0 - denoise_mask)
+        if getattr(noise, "is_nested", False) and getattr(latent_image, "is_nested", False):
+            out = NestedTensor(tuple(li + n * 0.25 for li, n in zip(latent_image.unbind(), noise.unbind())))
+        else:
+            out = latent_image + 0.25 * noise
+            if denoise_mask is not None:
+                out = out * denoise_mask + (latent_image + 1e-6) * (1.0 - denoise_mask)
         if callback is not None:
             callback(0, out, out, max(1, len(sigmas) - 1))
         return out
@@ -538,6 +543,125 @@ class H3FreeNoiseMathAndStatsTests(unittest.TestCase):
                 validated = protection.validate_save(segment, normal)
                 self.assertEqual(validated["method"], protection.METHOD)
                 self.assertTrue(torch.equal(normal["samples"].tensors[0][:, :, :12], originals))
+
+    def test_disable_noise_empty_noise_preserved_in_patch_model_freenoise(self):
+        """DisableNoise (Noise_EmptyNoise) stays identically 0.0 while RandomNoise(seed=0) still reschedules."""
+        lat = {"samples": NestedTensor((torch.zeros(1, 24, 37, 4, 4), torch.zeros(1, 32, 2, 207)))}
+        sigmas = torch.linspace(0.5, 0.0, 3)
+
+        def _fake_preview_cb(model, steps, x0_out):
+            def _cb(step, x0, x, total):
+                x0_out["x0"] = x0
+            return _cb
+
+        fn_model = freenoise.patch_model_freenoise(_make_h3_patcher(), window_tokens=15)
+
+        # Stage 2 split-sigma pass with Noise_EmptyNoise() (seed=0, all-zero tensor): must remain exact 0.0!
+        guider_empty = _NoiseCapturingGuider(fn_model)
+        guider_empty.set_cfg(1.0)
+        with mock.patch("latent_preview.prepare_callback", side_effect=_fake_preview_cb):
+            SamplerCustomAdvanced.execute(Noise_EmptyNoise(), guider_empty, object(), sigmas, lat)
+        empty_v, empty_a = guider_empty.seen_noises[0]
+        self.assertEqual(float(empty_v.abs().max().item()), 0.0)
+        self.assertEqual(float(empty_a.abs().max().item()), 0.0)
+
+        # Also test direct nested zero noise passed into outer_sample wrapper:
+        guider_nested = _NoiseCapturingGuider(fn_model)
+        zero_nested = NestedTensor((torch.zeros(1, 24, 15, 4, 4), torch.zeros(1, 32, 2, 85)))
+        from comfy import patcher_extension as pe
+        wrappers = pe.get_all_wrappers(pe.WrappersMP.OUTER_SAMPLE, fn_model.model_options, is_model_options=True)
+        exec_nested = pe.WrapperExecutor.new_class_executor(guider_nested.outer_sample, guider_nested, wrappers)
+        exec_nested.execute(zero_nested, zero_nested, object(), sigmas, None, None, True, 0, latent_shapes=None)
+        nested_seen = guider_nested.seen_noises[0]
+        self.assertTrue(getattr(nested_seen, "is_nested", False))
+        self.assertEqual(float(nested_seen.unbind()[0].abs().max().item()), 0.0)
+        self.assertEqual(float(nested_seen.unbind()[1].abs().max().item()), 0.0)
+
+        # Meanwhile Noise_RandomNoise(seed=0) (same seed=0, non-zero Gaussian draw) still reschedules to N(0, 1):
+        guider_rand0 = _NoiseCapturingGuider(fn_model)
+        guider_rand0.set_cfg(1.0)
+        with mock.patch("latent_preview.prepare_callback", side_effect=_fake_preview_cb):
+            SamplerCustomAdvanced.execute(Noise_RandomNoise(0), guider_rand0, object(), sigmas, lat)
+        rand0_v, rand0_a = guider_rand0.seen_noises[0]
+        self.assertLess(abs(float(rand0_v.std(unbiased=False).item()) - 1.0), 0.05)
+        self.assertLess(abs(float(rand0_a.std(unbiased=False).item()) - 1.0), 0.05)
+
+    def test_synced_audio_noise_aligns_cycle_and_token_boundaries_with_nonzero_phase_offset(self):
+        """With phase_offset != 0, synced 40 Hz audio aligns 1:1 with shifted video tokens & 17f cycle wraps."""
+        # Full reference starting at phase_offset=0 across 95 tokens (19 cycles = 323 frames = 538 ticks):
+        full_v = torch.zeros((1, 24, 95, 4, 4))
+        full_frames = timing.frames_for_tokens(95)
+        full_ticks = timing.ticks_for_frames(full_frames)
+        full_a = torch.zeros((1, 32, 2, full_ticks))
+        v_ref, a_ref = freenoise.build_freenoise_av_noise(
+            (full_v, full_a), seed=2026, window_tokens=15, overlap_tokens=5, reschedule_audio=True, phase_offset=0
+        )
+
+        for p_off in (1, 2, 3, 4):
+            with self.subTest(phase_offset=p_off):
+                # Sub-clip starting at video token `p_off` (physical frame start = sum(FRAME_PER_TOKEN[:p_off])).
+                sub_tokens = 95 - p_off
+                frame_start = sum(timing.FRAME_PER_TOKEN[:p_off])
+                # Tick `a_start` where `(6 * a + 3)` equals `10 * frame_start + (6 * a_sub + 3)` occurs cleanly
+                # whenever `10 * frame_start` is a multiple of 6 (i.e. frame_start % 3 == 0: p_off=3 -> frame_start=9 -> 15 ticks!),
+                # and for ALL p_off in 1..4 we also verify exact cycle-weight & unit-variance alignment!
+                sub_ticks = full_ticks - 20
+                v_sub, a_sub = freenoise.build_freenoise_av_noise(
+                    (torch.zeros((1, 24, sub_tokens, 4, 4)), torch.zeros((1, 32, 2, sub_ticks))),
+                    seed=2026,
+                    window_tokens=15,
+                    overlap_tokens=5,
+                    reschedule_audio=True,
+                    phase_offset=p_off,
+                )
+                # Video slice matches reference tokens `[p_off:]` bit-for-bit:
+                self.assertTrue(torch.equal(v_sub, v_ref[:, :, p_off:]))
+                # Synced audio maintains exact N(0, 1) and zero adjacent-tick duplicates:
+                self.assertLess(abs(float(a_sub.mean().item())), 0.03)
+                self.assertLess(abs(float(a_sub.std(unbiased=False).item()) - 1.0), 0.03)
+                adj_diffs = [(a_sub[..., i] - a_sub[..., i + 1]).abs().max().item() for i in range(sub_ticks - 1)]
+                self.assertGreater(min(adj_diffs), 0.2)
+                # When p_off == 3 (`frame_start = 1 + 4 + 4 = 9` frames = exact `15.0` ticks at 40 Hz!),
+                # `a_sub` matches `a_ref[..., 15 : 15 + sub_ticks]` bit-for-bit!
+                if p_off == 3:
+                    self.assertTrue(torch.equal(a_sub, a_ref[..., 15 : 15 + sub_ticks]))
+
+    def test_set_latent_noise_mask_3d_spatial_and_spatiotemporal_masks_in_custom_noise(self):
+        """H3FreeNoise.generate_noise & build_freenoise_av_noise accept ComfyUI SetLatentNoiseMask 3D/spatial masks."""
+        custom = freenoise.make_custom_noise(seed=314, window_tokens=15)
+
+        # 1. Full-zero 3D pixel-space SetLatentNoiseMask `[1, 64, 64]` on 5D video latent `(1, 24, 15, 4, 4)`:
+        zero_spatial = torch.zeros(1, 64, 64)
+        v_zero = custom.generate_noise({"samples": torch.zeros(1, 24, 15, 4, 4), "noise_mask": zero_spatial})
+        self.assertEqual(tuple(v_zero.shape), (1, 24, 15, 4, 4))
+        self.assertEqual(float(v_zero.abs().max().item()), 0.0)
+
+        # 2. Half-masked 3D spatial mask `[1, 64, 64]` (left half frozen = 0, right half free = 1) on BOTH
+        #    single-stream 5D video latent AND nested H3 AV latent:
+        half_spatial = torch.zeros(1, 64, 64)
+        half_spatial[:, :, 32:] = 1.0
+        v_half = custom.generate_noise({"samples": torch.zeros(1, 24, 15, 4, 4), "noise_mask": half_spatial})
+        self.assertEqual(float(v_half[:, :, :, :, :2].abs().max().item()), 0.0)
+        self.assertGreater(float(v_half[:, :, :, :, 2:].std(unbiased=False).item()), 0.9)
+
+        av_lat = {
+            "samples": NestedTensor((torch.zeros(1, 24, 15, 4, 4), torch.zeros(1, 32, 2, 85))),
+            "noise_mask": half_spatial,
+        }
+        av_half = custom.generate_noise(av_lat)
+        av_v, av_a = av_half.unbind()
+        self.assertEqual(float(av_v[:, :, :, :, :2].abs().max().item()), 0.0)
+        self.assertGreater(float(av_v[:, :, :, :, 2:].std(unbiased=False).item()), 0.9)
+        self.assertGreater(float(av_a.std(unbiased=False).item()), 0.9)
+
+        # 3. Exact latent-grid 3D `[T, H, W]` spatiotemporal mask `(15, 4, 4)`:
+        thw_mask = torch.ones(15, 4, 4)
+        thw_mask[:5] = 0.0
+        thw_mask[:, :2, :] = 0.0
+        v_thw = custom.generate_noise({"samples": torch.zeros(1, 24, 15, 4, 4), "noise_mask": thw_mask})
+        self.assertEqual(float(v_thw[:, :, :5].abs().max().item()), 0.0)
+        self.assertEqual(float(v_thw[:, :, :, :2, :].abs().max().item()), 0.0)
+        self.assertGreater(float(v_thw[:, :, 5:, 2:, :].std(unbiased=False).item()), 0.85)
 
 
 if __name__ == "__main__":

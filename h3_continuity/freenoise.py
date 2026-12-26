@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import NamedTuple, Sequence
 
 import torch
+import torch.nn.functional as F
 
 from . import timing
 
@@ -419,27 +420,85 @@ def build_freenoise_schedule(
     )
 
 
+def _reshape_mask_fallback(input_mask: torch.Tensor, target_shape: tuple[int, ...]) -> torch.Tensor:
+    """Reshape/interpolate a ComfyUI ``SetLatentNoiseMask`` spatial/spatiotemporal mask to ``target_shape``."""
+    try:
+        import comfy.utils
+        return comfy.utils.reshape_mask(input_mask.float(), target_shape)
+    except ImportError:
+        pass
+
+    dims = len(target_shape) - 2
+    m = input_mask.float()
+    if dims == 1:
+        if m.ndim == 1:
+            m = m.view(1, 1, -1)
+        elif m.ndim == 2:
+            m = m.unsqueeze(1)
+        scale_mode = "linear"
+    elif dims == 2:
+        m = m.reshape((-1, 1, m.shape[-2], m.shape[-1]))
+        scale_mode = "bilinear"
+    elif dims == 3:
+        if m.ndim < 5:
+            m = m.reshape((1, 1, -1, m.shape[-2], m.shape[-1]))
+        scale_mode = "trilinear"
+    else:
+        raise ValueError(
+            f"H3 FreeNoise: noise_mask shape {tuple(input_mask.shape)} is incompatible with target {target_shape}"
+        )
+
+    out = F.interpolate(m, size=target_shape[2:], mode=scale_mode)
+    if out.shape[1] < target_shape[1]:
+        out = out.repeat((1, target_shape[1]) + (1,) * dims)[:, : target_shape[1]]
+    if out.shape[0] < target_shape[0]:
+        reps = (target_shape[0] + out.shape[0] - 1) // out.shape[0]
+        out = out.repeat((reps,) + (1,) * (out.ndim - 1))[: target_shape[0]]
+    elif out.shape[0] > target_shape[0]:
+        out = out[: target_shape[0]]
+    return out
+
+
 def _broadcast_mask(mask: torch.Tensor, target_shape: tuple[int, ...], temporal_dim: int) -> torch.Tensor:
-    """Broadcast a temporal or full noise mask onto ``target_shape``."""
+    """Broadcast or interpolate a temporal, spatial, or full ComfyUI noise mask onto ``target_shape``."""
     ndim = len(target_shape)
     t_len = target_shape[temporal_dim]
     m = mask
-    if m.ndim == 1 and m.shape[0] == t_len:
-        shape = [1] * ndim
-        shape[temporal_dim] = t_len
-        m = m.view(*shape)
-    elif m.ndim == 2 and m.shape[0] in (1, target_shape[0]) and m.shape[1] == t_len:
-        shape = [1] * ndim
-        shape[0] = m.shape[0]
-        shape[temporal_dim] = t_len
-        m = m.view(*shape)
-    elif m.ndim == 3 and temporal_dim == 2 and m.shape[2] == t_len:
-        m = m.view(m.shape[0], m.shape[1], t_len, 1, 1)
-    elif m.ndim != ndim:
+    if m.ndim == 0 or m.ndim > ndim or (m.ndim == 1 and m.shape[0] != t_len):
         raise ValueError(
             f"H3 FreeNoise: noise_mask shape {tuple(mask.shape)} is incompatible with target {target_shape}"
         )
-    return torch.broadcast_to(m, target_shape)
+    if m.ndim == 1 and m.shape[0] == t_len:
+        shape = [1] * ndim
+        shape[temporal_dim] = t_len
+        return torch.broadcast_to(m.view(*shape), target_shape)
+    if (
+        m.ndim == 2
+        and m.shape[0] in (1, target_shape[0])
+        and m.shape[1] == t_len
+        and (ndim < 4 or tuple(m.shape) != tuple(target_shape[-2:]))
+    ):
+        shape = [1] * ndim
+        shape[0] = m.shape[0]
+        shape[temporal_dim] = t_len
+        return torch.broadcast_to(m.view(*shape), target_shape)
+    if m.ndim == 3 and temporal_dim == 2:
+        # Exact latent-grid `[T, H, W]` or `[1, H, W]` mask
+        if m.shape[0] in (1, t_len) and tuple(m.shape[1:]) == tuple(target_shape[3:]):
+            return torch.broadcast_to(m.view(1, 1, m.shape[0], m.shape[1], m.shape[2]), target_shape)
+        # Pure temporal `[B, 1, T]` or `[1, C, T]` mask
+        if m.shape[0] in (1, target_shape[0]) and m.shape[1] in (1, target_shape[1]) and m.shape[2] == t_len:
+            return torch.broadcast_to(m.view(m.shape[0], m.shape[1], t_len, 1, 1), target_shape)
+    if m.ndim == ndim:
+        try:
+            return torch.broadcast_to(m, target_shape)
+        except RuntimeError:
+            pass
+    if ndim in (4, 5) and m.ndim >= 2:
+        return _reshape_mask_fallback(m, target_shape)
+    raise ValueError(
+        f"H3 FreeNoise: noise_mask shape {tuple(mask.shape)} is incompatible with target {target_shape}"
+    )
 
 
 def _apply_frozen_video_regions(
@@ -635,9 +694,12 @@ def _build_synced_audio_noise(
     if total_ticks == 0:
         return torch.empty(audio_shape, dtype=target_dtype, device=target_device)
 
+    p_off = _check_int(phase_offset, "phase_offset") % TOKENS_PER_CYCLE
+    frame_off_10 = sum(timing.FRAME_PER_TOKEN[:p_off]) * 10
     ticks_idx = torch.arange(total_ticks, dtype=torch.long)
-    # Exact rational 24fps-to-40Hz midpoint mapping: f(a) = (a + 0.5) * 24 / 40 = (6a + 3) / 10 frames.
-    scaled = 6 * ticks_idx + 3
+    # Exact rational 24fps-to-40Hz midpoint mapping shifted by `phase_offset`'s intra-cycle frame start:
+    # f_global(a) = sum(FRAME_PER_TOKEN[:p_off]) + (a + 0.5) * 24 / 40 = (frame_off_10 + 6a + 3) / 10.
+    scaled = 6 * ticks_idx + 3 + frame_off_10
     q_audio = scaled // (FRAMES_PER_CYCLE * 10)   # // 170
     r10 = scaled % (FRAMES_PER_CYCLE * 10)        # in [0, 170)
     tau = r10 // 6                                # local tick slot in [0, 28], strictly +1 per tick
@@ -646,7 +708,6 @@ def _build_synced_audio_noise(
         torch.zeros_like(r10),
         1 + (r10 - 10) // 40,
     )
-    p_off = _check_int(phase_offset, "phase_offset") % TOKENS_PER_CYCLE
     g_sync = q_audio * TOKENS_PER_CYCLE + phase_audio
     t_sync = (g_sync - p_off).clamp_min(0)
     needed_tokens = max(int(video_tokens), int(t_sync.max().item()) + 1)
@@ -723,7 +784,7 @@ def _extract_av_streams(latent, noise_mask=None):
             a_mask = m_parts[1] if len(m_parts) >= 2 else None
         elif isinstance(effective_mask, (tuple, list)) and len(effective_mask) == 2:
             v_mask, a_mask = effective_mask[0], effective_mask[1]
-        elif torch.is_tensor(effective_mask) and effective_mask.ndim == 5:
+        elif torch.is_tensor(effective_mask) and effective_mask.ndim >= 1:
             v_mask = effective_mask
 
     return video, audio, v_mask, a_mask, (is_nested or isinstance(latent, dict))
@@ -970,7 +1031,16 @@ def patch_model_freenoise(
         eff_seed = (0 if seed is None else int(seed)) + s_off
         preserve_audio = (seed is None) and (not sync_audio)
 
-        if getattr(noise, "is_nested", False):
+        # Preserve DisableNoise (Noise_EmptyNoise) / SamplerCustom(add_noise=False) all-zero noise tensors
+        # unchanged so multi-stage split-sigma passes never get corrupted with fresh unit-variance noise.
+        is_empty_noise = (
+            all(int(torch.count_nonzero(t).item()) == 0 for t in noise.unbind())
+            if getattr(noise, "is_nested", False)
+            else (torch.is_tensor(noise) and int(torch.count_nonzero(noise).item()) == 0)
+        )
+        if is_empty_noise:
+            noise_out = noise
+        elif getattr(noise, "is_nested", False):
             v_in, a_in = noise.unbind()
             v_mask = a_mask = None
             if denoise_mask is not None and getattr(denoise_mask, "is_nested", False):
