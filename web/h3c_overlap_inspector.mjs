@@ -1,5 +1,6 @@
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
+import {SeamInspectorModal} from './h3c_seam_inspector.mjs?v=04cc1246ff83';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 const matches=(s,a,b)=>[a,b].includes(s.from)&&[a,b].includes(s.to);
 export function overlapDraft(state,from,to) {
@@ -15,7 +16,8 @@ export function editOverlap(state,from,to,value) {
  if(value)trial.overlap_switches.push(structuredClone(value));tracks.validate(trial);state.overlap_switches=trial.overlap_switches;
 }
 export class OverlapInspector {
- constructor(editor){this.editor=editor;this.root=el('div','h3ct-overlap-inspector');this.root.hidden=true;}
+ constructor(editor){this.editor=editor;this.seamInspector=null;this.root=el('div','h3ct-overlap-inspector');this.root.hidden=true;}
+ destroy(){this.seamInspector?.destroy?.();this.seamInspector=null;}
  show(from,to){this.target={from,to};this.render();this.root.hidden=false;this.editor.inspect({kind:'overlap',from,to});}
  // Removing a focused field blurs it, which can fire its change again while the children are being replaced.
  render(){
@@ -38,7 +40,9 @@ export class OverlapInspector {
   const enabled=el('input');enabled.type='checkbox';enabled.checked=draft.existing;enabled.disabled=this.editor.readOnly.length>0;enabled.setAttribute('aria-label','Use overlap switch');
   const toggle=el('label','h3ct-overlap-toggle');toggle.append(enabled,el('span',null,'Use switch'));
   enabled.addEventListener('change',()=>apply(enabled.checked?{...draft.value,id:draft.value.id??`switch-${crypto.randomUUID()}`} :null));
-  this.root.append(title,note,toggle);
+  const inspectBtn=el('button','h3ct-button','Inspect A/B seam');inspectBtn.type='button';inspectBtn.title='Compare outgoing and incoming frames at the overlap switch';
+  inspectBtn.addEventListener('click',()=>{(this.seamInspector??=new SeamInspectorModal(this.editor,{eventTarget:this.root})).open({overlap:{from:draft.value.from,to:draft.value.to,at:draft.value.at}});});
+  this.root.append(title,note,toggle,inspectBtn);
   if(!draft.existing){this.root.append(el('p','h3cx-note','The upper lane is on screen. Turn on the switch to choose when the picture changes.'));return;}
   const field=(text,control)=>{const label=el('label','h3ct-field');label.append(el('span',null,text),control);this.root.append(label);};
   const source=el('div','h3ct-overlap-sources',`${label(draft.value.from)} to ${label(draft.value.to)}`);

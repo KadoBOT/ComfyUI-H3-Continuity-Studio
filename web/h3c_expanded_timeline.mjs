@@ -3,7 +3,7 @@
 import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=417ffedd42c8';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=30bf32e720c2';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=50ff3b693415';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
