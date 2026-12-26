@@ -223,6 +223,7 @@ class SequenceRef:
     base: dict | None
     video: torch.Tensor | None
     audio: torch.Tensor | None
+    freenoise_window: int = 0
 
 
 @dataclass
@@ -254,6 +255,7 @@ class SegmentPlan:
     audio_vae: object = None
     patch_meta: dict | None = None
     audio_continuation: str = "freeze"
+    freenoise_window: int = 0
 
     def get(self, key: str, default=None):
         """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""
@@ -279,8 +281,10 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
     video, audio = latents.split_h3_latent(latent, node)
     frames = timing.frames_for_tokens(video.shape[2])
     size = tuple(video.shape[3:])
+    fn_win = int(getattr(sequence, "freenoise_window", 0) or 0)
     if sequence.video is None:
-        return latent, positive, negative, SegmentPlan(sequence, 0, 0, frames, size, None, None), 0
+        return latent, positive, negative, SegmentPlan(sequence, 0, 0, frames, size, None, None,
+                                                       freenoise_window=fn_win), 0
     context = int(context_frames)
     out, carried_video, carried_audio, ticks = latents.build_continuation(
         latent, sequence.video, sequence.audio, context, carry_audio, node=node, audio_context_frames=audio_context_frames,
@@ -296,7 +300,8 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
         )
         positive = latents.inject_audio_guide(positive, guide_audio, target_start, max_ticks=int(audio.shape[-1]))
     plan = SegmentPlan(sequence, context, ticks, frames, size, carried_video, carried_audio,
-                       audio_continuation=audio_continuation if carry_audio else "freeze")
+                       audio_continuation=audio_continuation if carry_audio else "freeze",
+                       freenoise_window=fn_win)
     plan.carried_audio_start = timing.ticks_for_frames(context) - ticks if ticks else 0
     return out, positive, negative, plan, max(removed_positive, removed_negative)
 
@@ -321,6 +326,9 @@ class H3C_Sequence(io.ComfyNode):
                 io.Image.Input("start_image", optional=True,
                                tooltip="Returned as last_frame when there is no previous segment, so segment 1 "
                                        "can use the same wiring."),
+                io.Int.Input("freenoise_window", default=0, min=0, max=2000, step=17, optional=True, advanced=True,
+                             tooltip="Optional FreeNoise base window in 24 fps frames (snapped to 17f H3 5-token "
+                                     "cycles; 0 = disabled / exact pass-through)."),
             ],
             outputs=[
                 SequenceType.Output(display_name="sequence"),
@@ -331,18 +339,23 @@ class H3C_Sequence(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, name, continue_from, **kwargs):
+    def fingerprint_inputs(cls, name, continue_from, freenoise_window=0, **kwargs):
         try:
             folder = store.sequence_dir(sequences_root(), name)
         except (AttributeError, ValueError):
             # a linked name arrives as None, so the manifest is unknown: always run rather than reuse a stale sequence
             return float("nan")
-        return f"{store.manifest_fingerprint(folder)}:{continue_from}"
+        fn_win = int(freenoise_window or 0)
+        base_fp = f"{store.manifest_fingerprint(folder)}:{continue_from}"
+        return f"{base_fp}:fn{fn_win}" if fn_win > 0 else base_fp
 
     @classmethod
-    def execute(cls, name, continue_from, start_image=None) -> io.NodeOutput:
+    def execute(cls, name, continue_from, start_image=None, freenoise_window=0) -> io.NodeOutput:
         from .timeline_api.service import authorize_sequence, sequence_owner
         authorize_sequence(name, sequence_owner(cls), "sequence")
+        fn_win = int(freenoise_window or 0)
+        if fn_win < 0:
+            raise ValueError(f"H3 Sequence: freenoise_window must be >= 0, got {fn_win}")
         folder = store.sequence_dir(sequences_root(), name)
         name = os.path.basename(folder)
         manifest = store.load_manifest(folder)
@@ -365,7 +378,7 @@ class H3C_Sequence(io.ComfyNode):
         if index <= count:
             moved = f"segments {index}-{count}" if count > index else f"segment {index}"
             info += f" Saving it moves {moved} to takes/."
-        return io.NodeOutput(SequenceRef(name, folder, index, base, video, audio), last_frame, description, info)
+        return io.NodeOutput(SequenceRef(name, folder, index, base, video, audio, fn_win), last_frame, description, info)
 
 
 class H3C_Continue(io.ComfyNode):
@@ -451,7 +464,12 @@ class H3C_ContinuationModel(io.ComfyNode):
     @classmethod
     def execute(cls, model, segment, continuation_model=None) -> io.NodeOutput:
         continues = segment.carried_video is not None
-        return io.NodeOutput(continuation_model if continues and continuation_model is not None else model)
+        chosen = continuation_model if continues and continuation_model is not None else model
+        fn_win = int(getattr(segment, "freenoise_window", 0) or 0)
+        if fn_win > 0 and hasattr(chosen, "clone"):
+            from . import freenoise
+            chosen = freenoise.patch_model_freenoise(chosen, window_frames=fn_win)
+        return io.NodeOutput(chosen)
 
 
 class H3C_SigmasTail(io.ComfyNode):

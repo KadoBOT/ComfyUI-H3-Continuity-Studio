@@ -2066,6 +2066,15 @@
           "advanced": false,
           "lazy": false,
           "note": "Returned as last_frame when there is no previous segment, so segment 1 can use the same wiring."
+        },
+        {
+          "name": "freenoise_window",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0,
+          "note": "Optional FreeNoise base window in 24 fps frames (snapped to 17f H3 5-token cycles; 0 = disabled / exact pass-through)."
         }
       ],
       "outputs": [
