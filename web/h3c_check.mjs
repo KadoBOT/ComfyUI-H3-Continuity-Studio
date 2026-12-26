@@ -106,6 +106,8 @@ export function checkState(check, numberOf = () => null) {
   return {state, lines, continuityWarnings, retake: anyIssue};
 }
 
+import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=e5e0b855f8de';
+
 export class CheckPanel {
   // editor: the Timeline editor, whose host.runStoryCheck / host.check starts a check and throws why it can't.
   constructor(editor) {
@@ -115,9 +117,13 @@ export class CheckPanel {
     this.checking = false;
     this.root = el('div', 'h3ck-root');
     this.root.setAttribute('aria-label', 'Continuity check');
+    this.continuitySheet = new ContinuitySheetModal(editor);
+    this.sheetButton = button('Continuity sheet', 'h3ck-sheet', () => this.continuitySheet.open(this.sheetButton));
+    this.sheetButton.title = 'Open sequence continuity contact sheet and storyboard report';
+    this.sheetButton.setAttribute('aria-haspopup', 'dialog');
     this.checkButton = button('Check', '', () => this.check());
     const head = el('div', 'h3ck-head');
-    head.append(el('span', 'h3ck-title', 'Continuity check'), this.checkButton);
+    head.append(el('span', 'h3ck-title', 'Continuity check'), this.sheetButton, this.checkButton);
     this.stateEl = el('div', 'h3ck-state');
     this.groupsEl = el('div', 'h3ck-groups');
     this.linesEl = el('div');
