@@ -1820,9 +1820,38 @@ class TimelineTools(ToolGroup):
         target: Target,
         expected_revision: dict[str, StrictInt],
         quality: Literal['draft', 'master'] = 'draft',
+        color_match: Literal['off', 'scene_lock', 'seam_grade'] = 'off',
+        loudness_preset: Literal['off', 'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs'] = 'off',
+        declick_seams: bool = False,
+        balance_clips: bool = False,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a native timeline's draft preview or final blended master full video."""
-        _, body = self.ctx.domain(target, expected_revision, {'quality': quality})
+        """Trigger on-demand build of a native timeline's draft preview or final blended master full video, with optional scene-aware CIELAB color matching (off | scene_lock | seam_grade) and ITU-R BS.1770-4 / EBU R128 loudness mastering (off | streaming_-14lufs | broadcast_-23lufs | cinema_-27lufs, -1.0 dBTP true-peak ceiling, declick_seams, balance_clips)."""
+        if quality not in ('draft', 'master'):
+            raise StudioError("quality must be 'draft' or 'master'.", code='invalid_arguments')
+        if color_match not in ('off', 'scene_lock', 'seam_grade'):
+            raise StudioError(
+                "color_match must be 'off', 'scene_lock', or 'seam_grade'.",
+                code='invalid_arguments',
+            )
+        if loudness_preset not in ('off', 'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs'):
+            raise StudioError(
+                "loudness_preset must be 'off', 'streaming_-14lufs', 'broadcast_-23lufs', or 'cinema_-27lufs'.",
+                code='invalid_arguments',
+            )
+        if not isinstance(declick_seams, bool):
+            raise StudioError('declick_seams must be a boolean.', code='invalid_arguments')
+        if not isinstance(balance_clips, bool):
+            raise StudioError('balance_clips must be a boolean.', code='invalid_arguments')
+        payload: dict[str, Any] = {'quality': quality}
+        if color_match != 'off':
+            payload['color_match'] = color_match
+        if loudness_preset != 'off':
+            payload['loudness_preset'] = loudness_preset
+        if declick_seams:
+            payload['declick_seams'] = True
+        if balance_clips:
+            payload['balance_clips'] = True
+        _, body = self.ctx.domain(target, expected_revision, payload)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
 
     @studio_tool(

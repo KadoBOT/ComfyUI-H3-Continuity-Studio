@@ -1870,7 +1870,8 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
-                       timeline=None):
+                       timeline=None, mastering=None, color_match=None, loudness_preset=None, declick_seams=None,
+                       balance_clips=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it plays them instead of the
     segments' audio, on the Timeline's clock: only spliced bridges add time, and each plays its own audio there.
@@ -1888,6 +1889,14 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
     if preset is None:
         preset = "medium" if kind == "full" else "veryfast"
     effective_loop_trim = bool(loop_trim) and kind in ("full", "draft")
+    from . import sequence_mastering
+    mastering_opts = sequence_mastering.normalize_options(
+        mastering,
+        color_match=color_match,
+        loudness_preset=loudness_preset,
+        declick_seams=declick_seams,
+        balance_clips=balance_clips,
+    )
     from .timeline_api.service import authorize_sequence
     authorize_sequence(name, managed_owner, "full_video")
     if restack is not None:
@@ -1899,6 +1908,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         record, building, note = track_output.ensure(
             folder, name, manifest['_track_timeline'], manifest, crf, mode, quality=quality,
             active_bridges={e['box'] for e in spliced} if spliced is not None else None,
+            mastering=mastering_opts,
         )
         return BUILDING if building else (f"Full video: {record['file']}" if record else note)
     with sequence_lock(folder):
@@ -1909,17 +1919,17 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
                 sources = ()
             existing_master = store.current_full_video(folder, manifest, [*spliced, *replaced], sources,
                                                        key="full_video", blend_seams=True,
-                                                       loop_trim=effective_loop_trim)
+                                                       loop_trim=effective_loop_trim, mastering=mastering_opts)
             if existing_master is not None:
                 return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
             plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                                           defer_audio=True, blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim, timeline=timeline)
+                                          loop_trim=effective_loop_trim, timeline=timeline, mastering=mastering_opts)
         else:
             plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                                           blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim, timeline=timeline)
+                                          loop_trim=effective_loop_trim, timeline=timeline, mastering=mastering_opts)
         if plan is not None:
             plan["kind"] = kind
             plan["restack"] = restack
@@ -1976,12 +1986,13 @@ def wait_full_video(folder, timeout=None):
 
 def _start_full_video(plan):
     key = (os.path.normcase(plan["folder"]), plan.get("kind", "full"))
+    build_fp = plan.get("build_fingerprint") or plan["fingerprint"]
     with _BUILDS_LOCK:
         build = _BUILDS.get(key) or {}
         thread = build.get("thread")
         if thread is not None and thread.is_alive():
             return BUILDING
-        if build.get("error") and build.get("fingerprint") == plan["fingerprint"]:
+        if build.get("error") and build.get("fingerprint") == build_fp:
             return build["error"]  # the same segments failed already; a change to them tries again
 
         def run():
@@ -1991,11 +2002,11 @@ def _start_full_video(plan):
             except Exception as failure:  # an encode error must not kill ComfyUI's server thread
                 error = f"Full video could not be saved: {failure}"
             with _BUILDS_LOCK:
-                _BUILDS[key] = {"fingerprint": plan["fingerprint"], "thread": None, "error": error}
+                _BUILDS[key] = {"fingerprint": build_fp, "thread": None, "error": error}
             _notify(plan["name"])
 
         thread = threading.Thread(target=run, name=f"h3c-{plan.get('kind', 'full')}-video-{plan['name']}", daemon=True)
-        _BUILDS[key] = {"fingerprint": plan["fingerprint"], "thread": thread, "error": None}
+        _BUILDS[key] = {"fingerprint": build_fp, "thread": thread, "error": None}
         thread.start()
     return BUILDING
 
@@ -2012,8 +2023,10 @@ def _notify(name):
 
 
 def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False,
-                     blend_seams=True, preset="medium", loop_trim=False, timeline=None):
+                     blend_seams=True, preset="medium", loop_trim=False, timeline=None, mastering=None):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
+    from . import sequence_mastering
+    mastering_opts = sequence_mastering.normalize_options(mastering)
     segments = manifest["segments"]
     if not segments:
         return None, "Full video not rebuilt: no segments are saved."
@@ -2058,9 +2071,29 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             return None, _not_rebuilt(error)
     else:
         audio = _generated_audio(folder, ordered, loop_wrap=loop_trim, manifest=manifest, timeline=timeline)
+    if audio is not None and sequence_mastering.is_audio_active(mastering_opts):
+        seam_samples, clip_spans = sequence_mastering.audio_layout_for_ordered_parts(
+            ordered, audio[1], timeline=timeline, has_soundtrack=bool(soundtrack)
+        )
+        audio, _ = sequence_mastering.master_audio(
+            audio,
+            loudness_preset=mastering_opts["loudness_preset"],
+            declick_seams=mastering_opts["declick_seams"],
+            balance_clips=mastering_opts["balance_clips"] and not bool(soundtrack),
+            seam_samples=seam_samples,
+            clip_spans=clip_spans,
+        )
+    window_scenes = (
+        sequence_mastering.window_scenes_for_ordered_parts(ordered, timeline=timeline)
+        if sequence_mastering.is_video_active(mastering_opts)
+        else None
+    )
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
+            "build_fingerprint": sequence_mastering.cache_tag(fingerprint, mastering_opts),
+            "mastering": mastering_opts, "window_scenes": window_scenes,
+            "has_soundtrack": bool(soundtrack), "ordered": copy.deepcopy(ordered), "timeline": timeline,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
             "loop_trim": bool(loop_trim),
             "windows": _video_windows(folder, ordered),
@@ -2088,6 +2121,8 @@ def _finish_full_video(plan):
     kind = plan.get("kind", "full")
     key, suffix = VIDEO_KINDS[kind]
     loop_trim = bool(plan.get("loop_trim", False))
+    from . import sequence_mastering
+    mastering_opts = sequence_mastering.normalize_options(plan.get("mastering"))
     audio = plan["audio"]
     deferred = plan.get("_deferred_audio")
     if audio is None and deferred is not None:
@@ -2102,12 +2137,27 @@ def _finish_full_video(plan):
         else:
             audio = _generated_audio(folder, ordered, loop_wrap=loop_trim,
                                      manifest=deferred_manifest, timeline=deferred_timeline)
+        if audio is not None and sequence_mastering.is_audio_active(mastering_opts):
+            seam_samples, clip_spans = sequence_mastering.audio_layout_for_ordered_parts(
+                ordered, audio[1], timeline=deferred_timeline, has_soundtrack=bool(soundtrack)
+            )
+            audio, _ = sequence_mastering.master_audio(
+                audio,
+                loudness_preset=mastering_opts["loudness_preset"],
+                declick_seams=mastering_opts["declick_seams"],
+                balance_clips=mastering_opts["balance_clips"] and not bool(soundtrack),
+                seam_samples=seam_samples,
+                clip_spans=clip_spans,
+            )
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix('.mp4')}.{threading.get_ident()}.tmp.mp4")
     seams = plan.get("seams")
     report = {}
     kwargs = {"temporary": temporary, "preset": plan.get("preset", "medium"), "report": report}
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
+    if sequence_mastering.is_video_active(mastering_opts):
+        kwargs["color_match"] = mastering_opts["color_match"]
+        kwargs["window_scenes"] = plan.get("window_scenes")
     written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
                                            plan["crf"], **kwargs)
     if written is None:
@@ -2130,7 +2180,8 @@ def _finish_full_video(plan):
             discarded_written = True
         elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                key="full_video", blend_seams=True, loop_trim=loop_trim) is not None:
+                key="full_video", blend_seams=True, loop_trim=loop_trim,
+                mastering=mastering_opts) is not None:
             discarded_written = True
             existing = latest["full_video"]["file"]
             try:
@@ -2145,12 +2196,20 @@ def _finish_full_video(plan):
                     note = (note + " " + replace_note).strip()
             key, suffix = target_key, target_suffix
             record = {"file": os.path.basename(written), "sources": expected_fp}
+            if sequence_mastering.is_active(mastering_opts):
+                record["mastering"] = mastering_opts
             if key == "preview_video":
                 record["boxes"] = len(plan["segments"])
             latest[key] = record
+            pruned_superseded_master = False
             if key == "full_video":
                 latest.pop("draft_video", None)
                 plan["manifest"].pop("draft_video", None)
+            elif key == "draft_video" and isinstance(latest.get("full_video"), dict):
+                if not sequence_mastering.options_match(latest["full_video"].get("mastering"), mastering_opts):
+                    latest.pop("full_video", None)
+                    plan["manifest"].pop("full_video", None)
+                    pruned_superseded_master = True
             store.write_manifest(folder, latest)
             plan["manifest"][key] = record
     if discarded_written:
@@ -2162,5 +2221,7 @@ def _finish_full_video(plan):
     _prune_video_files(folder, name, suffix, keep_file=record["file"])
     if key == "full_video":
         _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
+    elif pruned_superseded_master:
+        _prune_video_files(folder, name, VIDEO_KINDS["full"][1], keep_file=None)
     heard = f", with the soundtrack from {plan['heard']}" if plan["heard"] else ""
     return f"Full video: {written}{heard}." + (f" {note}" if note else "")

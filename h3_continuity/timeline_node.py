@@ -12,7 +12,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 
 from . import conditioning, latents, store, timing, shot_preview, refmods, audio_tracks, visual_memory
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
-from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos
+from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos, sequence_mastering
 from . import nodes as continuity
 from . import timeline as rules
 from .story_node import StoryType
@@ -162,7 +162,7 @@ def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode
 
 
 def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, soundtrack, managed_owner=None,
-                 restack=None, *, make=True):
+                 restack=None, *, make=True, mastering=None):
     """The video so far: the boxes from the first up to the first one without a take, with their bridges and selected
     replacements, and the marked soundtrack (or their own audio), so timing can be checked before every box renders.
     A stacked clip plays the stack of the videos with takes; with every box rendered, it plays until the other
@@ -183,18 +183,21 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError:
         return None, False, ""
-    record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video", blend_seams=False)
+    record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video",
+                                      blend_seams=False, mastering=mastering)
     state = continuity.full_video_state(folder, "preview")
     note, building = "", bool(state["building"])
     if record is None and make:
         try:
             note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, inside, soundtrack,
                                                  managed_owner=managed_owner, replaced=kept, background=True,
-                                                 kind="preview", restack=restack, timeline=parsed)
+                                                 kind="preview", restack=restack, timeline=parsed,
+                                                 mastering=mastering)
         except (OSError, ValueError) as error:
             note = f"Video so far could not be saved: {error}"
         building = continuity.full_video_state(folder, "preview")["building"]
-        record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video", blend_seams=False)
+        record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video",
+                                          blend_seams=False, mastering=mastering)
         if building or note == continuity.BUILDING:
             note = ""
         else:
@@ -346,7 +349,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 draft_building = bool(draft_state["building"])
                 record = saved_master or saved_draft
                 if record:
-                    full_video = _view(name, record["file"], record["sources"])
+                    full_video = _view(name, record["file"],
+                                       sequence_mastering.cache_tag(record["sources"], record.get("mastering")))
                 master_ready = saved_master is not None
                 quality = "master" if master_ready else ("draft" if saved_draft is not None else None)
                 building = master_building or (draft_building and not master_ready)
@@ -371,6 +375,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     "needs_master": needs_master, "building": building, "building_quality": building_quality,
                     "error": export_error if not building else "",
                 })
+                if record and record.get("mastering"):
+                    video_export["mastering"] = record["mastering"]
             elif not current and parsed.video_slices and manifest.get("source") and soundtrack is not None:
                 _, _, rendered_count, prep_fp, prep_note = partial_video._prepare(
                     folder, parsed, view, playable, soundtrack, blend_seams=False)
@@ -400,6 +406,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         "building": partial_building, "building_quality": "draft" if partial_building else None,
                         "error": export_error if not partial_building else "",
                     })
+                    if partial and partial.get("mastering"):
+                        video_export["mastering"] = partial["mastering"]
             if not current and not unchecked and soundtrack is not None and video_export["mode"] == "none":
                 so_far_placed = store.placed(view, so_far_count) if so_far_count >= 1 else []
                 can_build_sf = (so_far_count >= 1 and len(so_far_placed) == so_far_count
@@ -437,15 +445,20 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if clock is not None:
                 status["full_video_clock"] = clock
         if so_far:
-            status["preview_video"] = {"file": _view(name, so_far["record"]["file"], so_far["record"]["sources"]),
-                                       "boxes": so_far["boxes"], "total": count, "clock": so_far["clock"]}
+            sf_rec = so_far["record"]
+            status["preview_video"] = {
+                "file": _view(name, sf_rec["file"], sequence_mastering.cache_tag(sf_rec["sources"], sf_rec.get("mastering"))),
+                "boxes": so_far["boxes"], "total": count, "clock": so_far["clock"],
+            }
         if so_far_building or partial_building:
             status["preview_video_building"] = True
         if so_far_note:
             status["preview_error"] = so_far_note
         if partial:
-            status["partial_video"] = {"file": _view(name, partial["file"], partial["sources"]),
-                                       "rendered": partial["rendered"], "boxes": partial["boxes"]}
+            status["partial_video"] = {
+                "file": _view(name, partial["file"], sequence_mastering.cache_tag(partial["sources"], partial.get("mastering"))),
+                "rendered": partial["rendered"], "boxes": partial["boxes"],
+            }
             if parsed.all_bridges:
                 status["partial_video"]["note"] = "Bridges and replacements are left out."
         if track_mode:
@@ -475,7 +488,9 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     t_bld_q = 'master' if master_bld else ('draft' if draft_bld and master_rec is None else None)
                     note = master_note or (draft_note if record is None else '')
                     if record:
-                        status['full_video'] = _view(name, record['file'], record['sources'])
+                        status['full_video'] = _view(
+                            name, record['file'], sequence_mastering.cache_tag(record['sources'], record.get('mastering'))
+                        )
                         status['full_video_clock'] = record['clock']
                     if t_building:
                         status['full_video_building'] = True
@@ -489,6 +504,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         'building': t_building, 'building_quality': t_bld_q,
                         'error': note if not t_building else '',
                     }
+                    if record and record.get('mastering'):
+                        video_export['mastering'] = record['mastering']
                 else:
                     record, t_building, note = track_output.ensure(
                         folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=do_video, quality='draft',
@@ -2540,6 +2557,10 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     if quality not in ("draft", "master"):
         return {"ok": False, "error": "H3 Timeline: quality must be 'draft' or 'master'"}
     try:
+        mastering_opts = sequence_mastering.normalize_options(body)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    try:
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
         from .timeline_api.service import authorize_sequence
@@ -2605,15 +2626,15 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             build_q = quality if mode == 'full' else 'draft'
             if mode == 'full' and build_q == 'draft':
                 m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master',
-                                                  active_bridges=active_bridge_ids)
+                                                  active_bridges=active_bridge_ids, mastering=mastering_opts)
                 if m_rec is None:
                     rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft',
-                                                         active_bridges=active_bridge_ids)
+                                                         active_bridges=active_bridge_ids, mastering=mastering_opts)
                     if rec is None and not bld and note:
                         sync_error = note
             else:
                 rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q,
-                                                     active_bridges=active_bridge_ids)
+                                                     active_bridges=active_bridge_ids, mastering=mastering_opts)
                 if rec is None and not bld and note:
                     sync_error = note
         else:
@@ -2624,26 +2645,32 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                 sources = audio_tracks.soundtrack_sources(soundtrack)
                 loop_trim = rules.is_loop_trim_active(parsed)
                 saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                        key="full_video", blend_seams=True, loop_trim=loop_trim)
+                                                        key="full_video", blend_seams=True, loop_trim=loop_trim,
+                                                        mastering=mastering_opts)
                 if saved_master is None:
                     kind = "full" if quality == "master" else "draft"
                     saved_target = (None if kind == "full" else
                                     store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                             key="draft_video", blend_seams=False, loop_trim=loop_trim))
+                                                             key="draft_video", blend_seams=False, loop_trim=loop_trim,
+                                                             mastering=mastering_opts))
                     if saved_target is None:
                         note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=replaced, background=True,
-                                                             kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed)
+                                                             kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed,
+                                                             mastering=mastering_opts)
                         if not continuity.full_video_state(folder, kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
                             sync_error = note
             elif parsed.video_slices and manifest.get("source"):
                 rec, bld, note = partial_video.start_build(folder, name, parsed, view, done | kept, soundtrack, FULL_VIDEO_CRF,
-                                                           blend_seams=False, preset="veryfast", restack=restack)
+                                                           blend_seams=False, preset="veryfast", restack=restack,
+                                                           mastering=mastering_opts)
                 if rec is None and not bld and note:
                     sync_error = note
             else:
-                sf_rec, sf_bld, sf_note = video_so_far(name, folder, parsed, view, done | kept, spliced, replaced, soundtrack,
-                                                       managed_owner, restack, make=True)
+                sf_rec, sf_bld, sf_note = video_so_far(
+                    name, folder, parsed, view, done | kept, spliced, replaced, soundtrack,
+                    managed_owner, restack, make=True, mastering=mastering_opts,
+                )
                 if sf_rec is None and not sf_bld and sf_note:
                     sync_error = sf_note
 
