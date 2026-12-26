@@ -5,7 +5,7 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
 import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=4a2987e91ed2';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=52b428d22acb';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
