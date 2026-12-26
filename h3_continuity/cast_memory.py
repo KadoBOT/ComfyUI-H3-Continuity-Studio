@@ -21,14 +21,29 @@ def check(timeline):
             raise ValueError(f"H3 Timeline: box {number}'s schedule must list entity ids and give a place id or null.")
 
 
+def _video_budget(timeline, index):
+    slots = rules.box_slots(timeline, index)
+    return max(0, MAX_WINDOWS - len(slots.video_inputs) - sum(ref["kind"] == "video" for ref in slots.refmods))
+
+
 def windows(timeline, index):
     """Cast box `index`'s windows: each scheduled character no picture shows as it looks now, then its place unless
-    it continues the previous box there, then the moment before a cut at the same place. At most 3 less the box's
-    RefMods videos; Same scene's windows without a bible or a schedule."""
+    it continues the previous box there, then the moment before a cut in the same scene. At most 3 less the box's
+    external/RefMods videos, reserving a slot for the moment before a same-scene cut; Same scene's windows without a
+    bible or a schedule."""
     box, schedule = timeline.boxes[index], _saved(timeline, index)["schedule"]
-    budget = max(0, MAX_WINDOWS - sum(ref["kind"] == "video" for ref in rules.box_slots(timeline, index).refmods))
+    budget = _video_budget(timeline, index)
+    if budget <= 0:
+        return []
+    before = rules.previous_index(timeline, index, False)
+    same_scene_cut = before is not None and box.cut and not box.new_scene
+    before_window = (before, _near_end(timeline, before), "the moment before this cut") if same_scene_cut else None
     if not timeline.bible or schedule is None:
-        return rules.scene_sources(timeline, index)[:budget]
+        sources = rules.scene_sources(timeline, index)
+        trimmed = sources[:budget]
+        if before_window is not None and not any(item[:2] == before_window[:2] for item in trimmed):
+            trimmed = trimmed[:budget - 1] + [before_window]
+        return trimmed
     ids = [item.id for item in timeline.boxes]
     position = {box_id: number for number, box_id in enumerate(ids)}
     by_id = {entity["id"]: entity for entity in timeline.bible["entities"]}
@@ -38,18 +53,20 @@ def windows(timeline, index):
         if entity is not None and entity["kind"] == "character" and not _shown(timeline, index, entity, ids):
             found.append(_moment(timeline, index, entity, ids, position, _character_box))
     place = by_id.get(schedule.get("place"))
-    before=rules.previous_index(timeline,index,False)
-    previous = _saved(timeline,before)["schedule"] if before is not None else None
+    previous = _saved(timeline, before)["schedule"] if before is not None else None
     at_place = place is not None and previous is not None and previous.get("place") == place["id"]
     if place is not None and not (at_place and not box.cut):
         found.append(_moment(timeline, index, place, ids, position, _place_box))
-    if at_place and box.cut:
-        found.append((before, _near_end(timeline,before), "the moment before this cut"))
+    if before_window is not None:
+        found.append(before_window)
     result = []
     for window in found:
         if window is not None and all(window[:2] != chosen[:2] for chosen in result):
             result.append(window)
-    return result[:budget]
+    trimmed = result[:budget]
+    if before_window is not None and not any(item[:2] == before_window[:2] for item in trimmed):
+        trimmed = trimmed[:budget - 1] + [before_window]
+    return trimmed
 
 
 def _saved(timeline, index):
@@ -90,23 +107,67 @@ def _moment(timeline, index, entity, ids, position, earlier_box):
     return (*moment, f"showing {label}")
 
 
+def _pick_frustum_or_recent(timeline, index, candidates):
+    """Given eligible source box indices ordered most-recent first, return `(source, _near_end(source))`.
+    On cuts with active scene-map cameras, prefers historical shots whose camera frustum matches `index`."""
+    if not candidates:
+        return None
+    if len(candidates) == 1 or not timeline.boxes[index].cut:
+        return candidates[0], _near_end(timeline, candidates[0])
+    from . import scene_maps
+    if scene_maps._map(timeline, index) is None:
+        return candidates[0], _near_end(timeline, candidates[0])
+    scores = [
+        scene_maps.frustum_similarity(timeline, index, src, target_phase="opening", source_phase="end")
+        for src in candidates
+    ]
+    valid = [s for s in scores if s is not None]
+    if not valid:
+        return candidates[0], _near_end(timeline, candidates[0])
+    best_score = max(valid)
+    recent_score = scores[0] if scores[0] is not None else 0.0
+    if best_score >= 0.30 and best_score >= recent_score + 0.15:
+        for src, score in zip(candidates, scores):
+            if score is not None and score >= best_score - 0.08:
+                return src, _near_end(timeline, src)
+    return candidates[0], _near_end(timeline, candidates[0])
+
+
 def _character_box(timeline, index, entity, start):
-    """5 frames before the end of the first box of the character's look before `index` that schedules it."""
-    for source in rules.track_indices(timeline, index):
-        if source == index or rules.box_start(timeline, source) >= rules.box_start(timeline, index) or (source < start if timeline.tracks is None else rules.box_start(timeline, source) < rules.box_start(timeline, start)):
+    """5 frames before the end of the latest box of the character's look before `index` that schedules it
+    (preferring a matching scene-map camera frustum on same-place cuts when multiple shots exist)."""
+    target_place = (_saved(timeline, index)["schedule"] or {}).get("place")
+    candidates = []
+    same_place = []
+    for source in reversed(rules.track_indices(timeline, index)):
+        if (source == index
+                or rules.box_start(timeline, source) >= rules.box_start(timeline, index)
+                or (source < start if timeline.tracks is None
+                    else rules.box_start(timeline, source) < rules.box_start(timeline, start))):
             continue
         schedule = _saved(timeline, source)["schedule"]
         if schedule is not None and entity["id"] in schedule["entities"]:
-            return source, _near_end(timeline, source)
-    return None
+            candidates.append(source)
+            if target_place is not None and schedule.get("place") == target_place:
+                same_place.append(source)
+    if not candidates:
+        return None
+    if len(same_place) > 1 and candidates[0] in same_place:
+        return _pick_frustum_or_recent(timeline, index, same_place)
+    return candidates[0], _near_end(timeline, candidates[0])
 
 
 def _place_box(timeline, index, entity, start):
-    """5 frames before the end of the latest box of the place's look before `index` that is set there."""
+    """5 frames before the end of the latest box of the place's look before `index` that is set there
+    (preferring a matching scene-map camera frustum on cuts when multiple shots exist)."""
+    candidates = []
     for source in reversed(rules.track_indices(timeline, index)):
-        if source == index or rules.box_start(timeline, source) >= rules.box_start(timeline, index) or (source < start if timeline.tracks is None else rules.box_start(timeline, source) < rules.box_start(timeline, start)):
+        if (source == index
+                or rules.box_start(timeline, source) >= rules.box_start(timeline, index)
+                or (source < start if timeline.tracks is None
+                    else rules.box_start(timeline, source) < rules.box_start(timeline, start))):
             continue
         schedule = _saved(timeline, source)["schedule"]
         if schedule is not None and schedule.get("place") == entity["id"]:
-            return source, _near_end(timeline, source)
-    return None
+            candidates.append(source)
+    return _pick_frustum_or_recent(timeline, index, candidates)

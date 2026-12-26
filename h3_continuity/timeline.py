@@ -1161,6 +1161,16 @@ def _markers(raw):
     return result
 
 
+def _memory_video_budget(timeline, index):
+    has_video_mod = any(ref.get("kind") == "video" for ref in timeline.refmods)
+    box = timeline.boxes[index]
+    has_video_text = "video" in (timeline.prompt or "").lower() or "video" in (box.prompt or "").lower()
+    if not has_video_mod and not has_video_text:
+        return MAX_REF_VIDEOS
+    slots = box_slots(timeline, index)
+    return max(0, MAX_REF_VIDEOS - len(slots.video_inputs) - sum(ref["kind"] == "video" for ref in slots.refmods))
+
+
 def memory_sources(timeline, index):
     """Earlier delivered-frame moments as (source box index, frame after its replay, label); scene memory spans cuts
     and resets at new scenes and appearance changes, and Cast memory chooses them from the Story bible."""
@@ -1194,16 +1204,23 @@ def memory_sources(timeline, index):
                              f"{played} frames: choose a moment before frame {played}")
             result.append((source, item["frame"], item.get("label") or "visual continuity"))
     previous = previous_index(timeline,index,False)
-    if replays_previous(timeline, index):
+    budget = _memory_video_budget(timeline, index)
+    if budget <= 0:
+        final = []
+    elif replays_previous(timeline, index):
         # A capped trailing replay of the preceding shot covers its individual moments,
         # independently of Cast's picture/budget filters.
         final = [(previous, 0, "the previous shot before this cut"),
-                 *(item for item in result if box.memory == "selected" or item[0] != previous)]
+                 *(item for item in result if box.memory == "selected" or item[0] != previous)][:budget]
     elif previous is not None and box.cut and not box.new_scene:
         before = (previous, max(0, played_frames(timeline, previous) - 5), "the moment before this cut")
-        final = result + [before] if not any(item[:2] == before[:2] for item in result) else result
+        trimmed = result[:budget]
+        if not any(item[:2] == before[:2] for item in trimmed):
+            final = trimmed[:budget - 1] + [before]
+        else:
+            final = trimmed
     else:
-        final = result
+        final = result[:budget]
     cache[key] = final
     return final
 
@@ -1224,18 +1241,63 @@ def replays_previous(timeline, index):
             and not (dialogue.speaks(timeline, index) or dialogue.speaks(timeline, previous)))
 
 
+def _scene_cut_anchor(timeline, index, scene_boxes, start, tail_xy):
+    if len(scene_boxes) <= 1 or scene_maps._map(timeline, index) is None:
+        return (start, 0, "scene establishing view")
+    start_score = scene_maps.frustum_similarity(
+        timeline, index, start, target_phase="opening", source_phase="opening"
+    )
+    candidates = []
+    for cand in reversed(scene_boxes):
+        near_cand = max(0, played_frames(timeline, cand) - 5)
+        if (cand, near_cand) != tail_xy:
+            score_end = scene_maps.frustum_similarity(
+                timeline, index, cand, target_phase="opening", source_phase="end"
+            )
+            if score_end is not None:
+                candidates.append((cand, near_cand, score_end))
+        score_open = scene_maps.frustum_similarity(
+            timeline, index, cand, target_phase="opening", source_phase="opening"
+        )
+        if score_open is not None and (cand, 0) != tail_xy:
+            candidates.append((cand, 0, score_open))
+    if not candidates:
+        return (start, 0, "scene establishing view")
+    best_score = max(item[2] for item in candidates)
+    base_score = start_score if start_score is not None else 0.0
+    if best_score >= 0.30 and best_score >= base_score + 0.15:
+        for cand_box, cand_frame, score in candidates:
+            if score >= best_score - 0.08:
+                if (cand_box, cand_frame) == (start, 0):
+                    return (start, 0, "scene establishing view")
+                return (cand_box, cand_frame, "matching camera angle in the current scene")
+    return (start, 0, "scene establishing view")
+
+
 def scene_sources(timeline, index):
-    """Same scene's windows for box `index`: the scene's first frame, then the moment before a cut or an earlier view
-    of the current scene."""
+    """Same scene's windows for box `index`: on continuations, the immediate outgoing state first plus the scene's
+    environment/lighting anchor; on cuts, a frustum-matched earlier view (or scene establishing view) plus the moment
+    before this cut."""
     box = timeline.boxes[index]
-    indices=track_indices(timeline,index); indices=indices[:indices.index(index)+1]
-    position=max(p for p,i in enumerate(indices) if p==0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes)
-    start=indices[position]
-    if start==index: return []
-    before=indices[-2]; previous=played_frames(timeline,before)
-    if box.cut:
-        return [(start,0,"scene establishing view"),(before,max(0,previous-5),"the moment before this cut")]
-    return [(start,0,"scene establishing view"),(before,max(0,(previous-5)//2),"earlier view of the current scene")]
+    indices = track_indices(timeline, index)
+    indices = indices[:indices.index(index) + 1]
+    position = max(
+        p for p, i in enumerate(indices)
+        if p == 0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes
+    )
+    start = indices[position]
+    if start == index:
+        return []
+    before = indices[-2]
+    previous = played_frames(timeline, before)
+    near_before = max(0, previous - 5)
+    if not box.cut:
+        outgoing = (before, near_before, "outgoing state of the current scene")
+        anchor = (start, 0, "scene environment and lighting anchor")
+        return [outgoing] if outgoing[:2] == anchor[:2] else [outgoing, anchor]
+    tail = (before, near_before, "the moment before this cut")
+    anchor = _scene_cut_anchor(timeline, index, indices[position:-1], start, tail[:2])
+    return [tail] if anchor[:2] == tail[:2] else [anchor, tail]
 
 
 def scene_tail_sources(timeline, index):
