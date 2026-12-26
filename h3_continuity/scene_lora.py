@@ -684,6 +684,188 @@ def _build_stratified_probes(
     return probes
 
 
+def _model_has_inference_tensors(module: nn.Module) -> bool:
+    """Return True if any parameter or buffer in `module` was allocated inside `torch.inference_mode()`."""
+    for t in (*module.parameters(), *module.buffers()):
+        if torch.is_tensor(t) and t.is_inference():
+            return True
+    return False
+
+
+def _adapt_scene_lora_feature_ttt(
+    diffusion_model: nn.Module,
+    resolved: OrderedDict[str, tuple[nn.Module, int, int]],
+    probes: list[tuple[float, torch.Tensor, torch.Tensor]],
+    *,
+    rank: int,
+    eff_alpha: float,
+    steps: int,
+    lr: float,
+    weight_decay: float,
+    seed: int,
+    device: torch.device,
+    ctx_tensor: torch.Tensor,
+    ttt_topts: dict,
+    max_capture_rows: int = 192,
+) -> tuple[OrderedDict[str, tuple[torch.Tensor, torch.Tensor]], float, list[float]]:
+    """InferenceMode- & quantized-safe online Rectified-Flow feature-consistency TTT.
+
+    Captures clean vs noisy mid-deep DiT projections under native `torch.no_grad()` (preserving
+    `comfy_aimdo` DynamicVRAM VBAR streaming, INT8/FP8/NVFP4 `comfy_kitchen` CUDA kernels, and
+    `InferenceTensor` weights without cloning base weights), then optimizes FP32 `(A_l, B_l)`
+    sidecars via exact autograd (`torch.inference_mode(False)` + `torch.enable_grad()`) in O(1) VRAM.
+    """
+    eff_scale = eff_alpha / float(rank)
+    active_pass_store: dict[str, tuple[torch.Tensor, torch.Tensor]] | None = None
+    capture_handles = []
+    try:
+        for layer_key, (sub, in_dim, out_dim) in resolved.items():
+            def _cap_hook(_mod, inputs, output, _k=layer_key, _in_d=in_dim, _out_d=out_dim):
+                if active_pass_store is None or _k in active_pass_store:
+                    return
+                if not inputs or not torch.is_tensor(inputs[0]) or not torch.is_tensor(output):
+                    return
+                with _pause_malloc_graph():
+                    x_flat = inputs[0].detach().reshape(-1, _in_d)
+                    y_flat = output.detach().reshape(-1, _out_d)
+                    n_rows = min(int(x_flat.shape[0]), int(y_flat.shape[0]))
+                    if n_rows <= 0:
+                        return
+                    stride = max(1, n_rows // max_capture_rows)
+                    x_sub = x_flat[:n_rows:stride][:max_capture_rows].to(device="cpu", dtype=torch.float32)
+                    y_sub = y_flat[:n_rows:stride][:max_capture_rows].to(device="cpu", dtype=torch.float32)
+                    active_pass_store[_k] = (x_sub, y_sub)
+
+            capture_handles.append(sub.register_forward_hook(_cap_hook))
+
+        # Capture clean-anchor vs noisy Rectified-Flow probe activations in pure no_grad/inference mode
+        # under _ttt_autograd_context() so aimdo never records a cropped-shape MallocGraph!
+        layer_targets_cpu: dict[str, list[tuple[torch.Tensor, torch.Tensor]]] = {k: [] for k in resolved}
+        with _ttt_autograd_context(), torch.no_grad():
+            for sigma_m, x_t_m, target_v_m in probes:
+                with _pause_malloc_graph():
+                    x_crop_m = x_t_m - float(sigma_m) * target_v_m
+                    eps_m = x_crop_m + target_v_m
+                    sigma_clean = min(0.05, 0.25 * float(sigma_m))
+                    x_clean_m = (1.0 - sigma_clean) * x_crop_m + sigma_clean * eps_m
+
+                clean_store: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+                active_pass_store = clean_store
+                _ = predict_video_velocity(
+                    diffusion_model, x_clean_m, sigma_clean, context=ctx_tensor, transformer_options=dict(ttt_topts)
+                )
+
+                noisy_store: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+                active_pass_store = noisy_store
+                _ = predict_video_velocity(
+                    diffusion_model, x_t_m, sigma_m, context=ctx_tensor, transformer_options=dict(ttt_topts)
+                )
+                active_pass_store = None
+
+                pull = 0.15 * (1.0 - float(sigma_m))
+                for layer_key in resolved:
+                    if layer_key not in clean_store or layer_key not in noisy_store:
+                        continue
+                    _, y_clean = clean_store[layer_key]
+                    h_noisy, y_noisy = noisy_store[layer_key]
+                    n_common = min(int(y_clean.shape[0]), int(y_noisy.shape[0]), int(h_noisy.shape[0]))
+                    if n_common <= 0:
+                        continue
+                    delta_star = (y_clean[:n_common] - y_noisy[:n_common]) * pull
+                    layer_targets_cpu[layer_key].append((h_noisy[:n_common], delta_star))
+    finally:
+        active_pass_store = None
+        for h in capture_handles:
+            h.remove()
+
+    # Exit InferenceMode and train FP32 (A, B) sidecars via exact AdamW + autograd in O(1) (<10 MB) VRAM
+    with torch.inference_mode(False):
+        gen = torch.Generator("cpu").manual_seed((int(seed) * 2654435761 + rank * 97 + 17) & 0x7FFFFFFF)
+        trainable_layers: OrderedDict[str, tuple[torch.Tensor, torch.Tensor]] = OrderedDict()
+        init_a: dict[str, torch.Tensor] = {}
+        params: list[torch.Tensor] = []
+        normal_targets: dict[str, list[tuple[torch.Tensor, torch.Tensor]]] = {}
+
+        with _pause_malloc_graph():
+            for layer_key, (_mod, in_dim, out_dim) in resolved.items():
+                a_init = (torch.randn((rank, in_dim), generator=gen, dtype=torch.float32) / math.sqrt(in_dim)).to(device=device)
+                a_param = a_init.clone().detach().requires_grad_(True)
+                b_param = torch.zeros((out_dim, rank), dtype=torch.float32, device=device, requires_grad=True)
+                trainable_layers[layer_key] = (a_param, b_param)
+                init_a[layer_key] = a_init
+                params.extend((a_param, b_param))
+                # Clone CPU tensors outside InferenceMode so PyTorch clears any InferenceTensor bit
+                normal_targets[layer_key] = [
+                    (h_cpu.clone(), dt_cpu.clone()) for h_cpu, dt_cpu in layer_targets_cpu.get(layer_key, ())
+                ]
+
+        total_param_elems = max(1, sum(int(p.numel()) for p in params))
+        pair_count = max(1, sum(len(v) for v in normal_targets.values()))
+
+        def _reg_penalty() -> torch.Tensor:
+            if weight_decay <= 0.0:
+                return torch.zeros((), device=device, dtype=torch.float32)
+            acc = torch.zeros((), device=device, dtype=torch.float32)
+            for key, (a_p, b_p) in trainable_layers.items():
+                da = a_p - init_a[key]
+                acc = acc + (da * da).sum() + (b_p * b_p).sum()
+            return weight_decay * (acc / float(total_param_elems))
+
+        def _eval_loss_no_grad() -> float:
+            with torch.no_grad(), _pause_malloc_graph():
+                rf_sum = 0.0
+                for key, (a_p, b_p) in trainable_layers.items():
+                    for h_cpu, dt_cpu in normal_targets.get(key, ()):
+                        h_dev = h_cpu.to(device=device)
+                        dt_dev = dt_cpu.to(device=device)
+                        pred = F.linear(F.linear(h_dev, a_p), b_p) * eff_scale
+                        rf_sum += float(F.mse_loss(pred, dt_dev).item())
+                return (rf_sum / float(pair_count)) + float(_reg_penalty().item())
+
+        optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=0.0)
+        step_losses: list[float] = []
+        initial_loss = 0.0
+
+        for step_idx in range(steps):
+            with _pause_malloc_graph():
+                prev_snapshot = [p.detach().clone() for p in params]
+            with torch.enable_grad(), _pause_malloc_graph():
+                optimizer.zero_grad(set_to_none=True)
+                rf_val = 0.0
+                for key, (a_p, b_p) in trainable_layers.items():
+                    for h_cpu, dt_cpu in normal_targets.get(key, ()):
+                        h_dev = h_cpu.to(device=device)
+                        dt_dev = dt_cpu.to(device=device)
+                        pred = F.linear(F.linear(h_dev, a_p), b_p) * eff_scale
+                        loss_item = F.mse_loss(pred, dt_dev) / float(pair_count)
+                        rf_val += float(loss_item.detach().item())
+                        loss_item.backward()
+                reg_t = _reg_penalty()
+                reg_val = float(reg_t.detach().item())
+                if weight_decay > 0.0:
+                    reg_t.backward()
+                pre_step_loss = rf_val + reg_val
+                if step_idx == 0:
+                    initial_loss = pre_step_loss
+                torch.nn.utils.clip_grad_norm_(params, max_norm=1.0)
+                optimizer.step()
+
+            prev_ref = initial_loss if step_idx == 0 else step_losses[-1]
+            post_loss = _eval_loss_no_grad()
+            backtrack_tries = 0
+            while post_loss >= prev_ref and prev_ref > 0.0 and backtrack_tries < 6:
+                backtrack_tries += 1
+                with torch.no_grad(), _pause_malloc_graph():
+                    for p, p_old in zip(params, prev_snapshot):
+                        p.copy_(0.5 * (p + p_old))
+                for group in optimizer.param_groups:
+                    group["lr"] *= 0.5
+                post_loss = _eval_loss_no_grad()
+            step_losses.append(post_loss)
+
+        return trainable_layers, initial_loss, step_losses
+
+
 def adapt_scene_lora(
     diffusion_model: nn.Module,
     x_root: torch.Tensor,
@@ -747,19 +929,6 @@ def adapt_scene_lora(
         device=device,
     )
 
-    gen = torch.Generator("cpu").manual_seed((int(seed) * 2654435761 + rank * 97 + 17) & 0x7FFFFFFF)
-    trainable_layers: OrderedDict[str, tuple[torch.Tensor, torch.Tensor]] = OrderedDict()
-    init_a: dict[str, torch.Tensor] = {}
-    params: list[torch.Tensor] = []
-    for layer_key, (_mod, in_dim, out_dim) in resolved.items():
-        a_init = (torch.randn((rank, in_dim), generator=gen, dtype=torch.float32) / math.sqrt(in_dim)).to(device=device)
-        a_param = a_init.clone().detach().requires_grad_(True)
-        b_param = torch.zeros((out_dim, rank), dtype=torch.float32, device=device, requires_grad=True)
-        trainable_layers[layer_key] = (a_param, b_param)
-        init_a[layer_key] = a_init
-        params.extend((a_param, b_param))
-
-    total_param_elems = max(1, sum(int(p.numel()) for p in params))
     ctx_tensor = (
         context.detach().to(device=device, dtype=act_dtype)
         if context is not None
@@ -771,78 +940,141 @@ def adapt_scene_lora(
         prefetch_dynamic_vbars=bool(prefetch_dynamic_vbars),
     )
 
-    orig_grad_flags = [(p, p.requires_grad) for p in diffusion_model.parameters()]
-    for p, _ in orig_grad_flags:
-        p.requires_grad_(False)
+    if _model_has_inference_tensors(diffusion_model):
+        trainable_layers, initial_loss, step_losses = _adapt_scene_lora_feature_ttt(
+            diffusion_model,
+            resolved,
+            probes,
+            rank=rank,
+            eff_alpha=eff_alpha,
+            steps=steps,
+            lr=lr,
+            weight_decay=weight_decay,
+            seed=seed,
+            device=device,
+            ctx_tensor=ctx_tensor,
+            ttt_topts=ttt_topts,
+        )
+    else:
+        with torch.inference_mode(False):
+            probes = [(s_m, xt_m.detach().clone(), tv_m.detach().clone()) for s_m, xt_m, tv_m in probes]
+            ctx_tensor = ctx_tensor.detach().clone()
+            ttt_topts = {
+                k: (v.detach().clone() if torch.is_tensor(v) else v)
+                for k, v in ttt_topts.items()
+            }
+            gen = torch.Generator("cpu").manual_seed((int(seed) * 2654435761 + rank * 97 + 17) & 0x7FFFFFFF)
+            trainable_layers = OrderedDict()
+            init_a = {}
+            params = []
+            for layer_key, (_mod, in_dim, out_dim) in resolved.items():
+                a_init = (torch.randn((rank, in_dim), generator=gen, dtype=torch.float32) / math.sqrt(in_dim)).to(device=device)
+                a_param = a_init.clone().detach().requires_grad_(True)
+                b_param = torch.zeros((out_dim, rank), dtype=torch.float32, device=device, requires_grad=True)
+                trainable_layers[layer_key] = (a_param, b_param)
+                init_a[layer_key] = a_init
+                params.extend((a_param, b_param))
 
-    def _reg_penalty() -> torch.Tensor:
-        if weight_decay <= 0.0:
-            return torch.zeros((), device=device, dtype=torch.float32)
-        acc = torch.zeros((), device=device, dtype=torch.float32)
-        for key, (a_p, b_p) in trainable_layers.items():
-            da = a_p - init_a[key]
-            acc = acc + (da * da).sum() + (b_p * b_p).sum()
-        return weight_decay * (acc / float(total_param_elems))
+            total_param_elems = max(1, sum(int(p.numel()) for p in params))
+            toggled_params = [p for p in diffusion_model.parameters() if p.requires_grad]
+            for p in toggled_params:
+                p.requires_grad_(False)
 
-    def _eval_loss_no_grad() -> float:
-        with torch.no_grad():
-            rf_sum = 0.0
-            for sigma_m, x_t_m, target_v_m in probes:
-                v_pred = predict_video_velocity(
-                    diffusion_model, x_t_m, sigma_m, context=ctx_tensor, transformer_options=dict(ttt_topts)
-                )
-                rf_sum += float(F.mse_loss(v_pred.float(), target_v_m).item())
-            rf_mean = rf_sum / len(probes)
-            reg_val = float(_reg_penalty().item())
-            return rf_mean + reg_val
+            def _reg_penalty() -> torch.Tensor:
+                if weight_decay <= 0.0:
+                    return torch.zeros((), device=device, dtype=torch.float32)
+                acc = torch.zeros((), device=device, dtype=torch.float32)
+                for key, (a_p, b_p) in trainable_layers.items():
+                    da = a_p - init_a[key]
+                    acc = acc + (da * da).sum() + (b_p * b_p).sum()
+                return weight_decay * (acc / float(total_param_elems))
 
-    step_losses: list[float] = []
-    initial_loss = 0.0
-    try:
-        with _ttt_autograd_context(), attach_lora_hooks(
-            diffusion_model, trainable_layers, alpha=eff_alpha, rank=rank, strength=1.0
-        ):
-            optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=0.0)
-            m_count = float(len(probes))
-
-            for step_idx in range(steps):
-                prev_snapshot = [p.detach().clone() for p in params]
-                with torch.enable_grad():
-                    optimizer.zero_grad(set_to_none=True)
-                    rf_val = 0.0
+            def _eval_loss_no_grad() -> float:
+                with torch.no_grad():
+                    rf_sum = 0.0
                     for sigma_m, x_t_m, target_v_m in probes:
                         v_pred = predict_video_velocity(
                             diffusion_model, x_t_m, sigma_m, context=ctx_tensor, transformer_options=dict(ttt_topts)
                         )
-                        stratum_loss = F.mse_loss(v_pred.float(), target_v_m) / m_count
-                        rf_val += float(stratum_loss.detach().item())
-                        stratum_loss.backward()
-                    reg_t = _reg_penalty()
-                    reg_val = float(reg_t.detach().item())
-                    if weight_decay > 0.0:
-                        reg_t.backward()
-                    pre_step_loss = rf_val + reg_val
-                    if step_idx == 0:
-                        initial_loss = pre_step_loss
-                    torch.nn.utils.clip_grad_norm_(params, max_norm=1.0)
-                    optimizer.step()
+                        rf_sum += float(F.mse_loss(v_pred.float(), target_v_m).item())
+                    rf_mean = rf_sum / len(probes)
+                    reg_val = float(_reg_penalty().item())
+                    return rf_mean + reg_val
 
-                prev_ref = initial_loss if step_idx == 0 else step_losses[-1]
-                post_loss = _eval_loss_no_grad()
-                # Backtracking line-search safeguard if a step ever overshoots on high-gain DiT blocks:
-                backtrack_tries = 0
-                while post_loss >= prev_ref and backtrack_tries < 6:
-                    backtrack_tries += 1
-                    with torch.no_grad():
-                        for p, p_old in zip(params, prev_snapshot):
-                            p.copy_(0.5 * (p + p_old))
-                    for group in optimizer.param_groups:
-                        group["lr"] *= 0.5
-                    post_loss = _eval_loss_no_grad()
-                step_losses.append(post_loss)
-    finally:
-        for p, flag in orig_grad_flags:
-            p.requires_grad_(flag)
+            step_losses = []
+            initial_loss = 0.0
+            fallback_to_feature_ttt = False
+            try:
+                with _ttt_autograd_context(), attach_lora_hooks(
+                    diffusion_model, trainable_layers, alpha=eff_alpha, rank=rank, strength=1.0
+                ):
+                    optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=0.0)
+                    m_count = float(len(probes))
+
+                    for step_idx in range(steps):
+                        prev_snapshot = [p.detach().clone() for p in params]
+                        with torch.enable_grad():
+                            optimizer.zero_grad(set_to_none=True)
+                            rf_val = 0.0
+                            for sigma_m, x_t_m, target_v_m in probes:
+                                v_pred = predict_video_velocity(
+                                    diffusion_model, x_t_m, sigma_m, context=ctx_tensor, transformer_options=dict(ttt_topts)
+                                )
+                                stratum_loss = F.mse_loss(v_pred.float(), target_v_m) / m_count
+                                if not stratum_loss.requires_grad:
+                                    fallback_to_feature_ttt = True
+                                    break
+                                rf_val += float(stratum_loss.detach().item())
+                                stratum_loss.backward()
+                            if fallback_to_feature_ttt:
+                                break
+                            reg_t = _reg_penalty()
+                            reg_val = float(reg_t.detach().item())
+                            if weight_decay > 0.0:
+                                reg_t.backward()
+                            pre_step_loss = rf_val + reg_val
+                            if step_idx == 0:
+                                initial_loss = pre_step_loss
+                            torch.nn.utils.clip_grad_norm_(params, max_norm=1.0)
+                            optimizer.step()
+
+                        prev_ref = initial_loss if step_idx == 0 else step_losses[-1]
+                        post_loss = _eval_loss_no_grad()
+                        backtrack_tries = 0
+                        while post_loss >= prev_ref and backtrack_tries < 6:
+                            backtrack_tries += 1
+                            with torch.no_grad():
+                                for p, p_old in zip(params, prev_snapshot):
+                                    p.copy_(0.5 * (p + p_old))
+                            for group in optimizer.param_groups:
+                                group["lr"] *= 0.5
+                            post_loss = _eval_loss_no_grad()
+                        step_losses.append(post_loss)
+            except RuntimeError as exc:
+                msg_l = str(exc).lower()
+                if "inference tensors" in msg_l or "does not require grad" in msg_l or "not implemented" in msg_l:
+                    fallback_to_feature_ttt = True
+                else:
+                    raise
+            finally:
+                for p in toggled_params:
+                    p.requires_grad_(True)
+
+        if fallback_to_feature_ttt:
+            trainable_layers, initial_loss, step_losses = _adapt_scene_lora_feature_ttt(
+                diffusion_model,
+                resolved,
+                probes,
+                rank=rank,
+                eff_alpha=eff_alpha,
+                steps=steps,
+                lr=lr,
+                weight_decay=weight_decay,
+                seed=seed,
+                device=device,
+                ctx_tensor=ctx_tensor,
+                ttt_topts=ttt_topts,
+            )
 
     final_loss = step_losses[-1] if step_losses else initial_loss
     meta_out = {
@@ -864,7 +1096,10 @@ def adapt_scene_lora(
         "step_losses": [round(float(v), 8) for v in step_losses],
     }
     meta_out["blocks"] = sorted({int(k.split(".")[1]) for k in trainable_layers})
-    return SceneLoRAAdapter(layers=trainable_layers, rank=rank, alpha=eff_alpha, metadata=meta_out)
+    frozen_layers: OrderedDict[str, tuple[torch.Tensor, torch.Tensor]] = OrderedDict(
+        (k, (a_p.detach(), b_p.detach())) for k, (a_p, b_p) in trainable_layers.items()
+    )
+    return SceneLoRAAdapter(layers=frozen_layers, rank=rank, alpha=eff_alpha, metadata=meta_out)
 
 
 def patch_model_with_scene_lora(

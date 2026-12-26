@@ -174,8 +174,12 @@ def evaluate_patcher_video(patcher, video_xt: torch.Tensor, sigma: float = 0.5) 
     topts = copy.copy(patcher.model_options.get("transformer_options") or {})
     wrapper = patcher.model_options.get("model_function_wrapper")
     audio_xt = torch.zeros((1, 32, 2, 8), dtype=video_xt.dtype, device=video_xt.device)
-    ctx = torch.zeros((1, 1, dm.hidden_size), dtype=video_xt.dtype, device=video_xt.device)
+    ctx_dim = int(getattr(dm, "text_dim", 0) or dm.hidden_size)
+    ctx = torch.zeros((1, 1, ctx_dim), dtype=video_xt.dtype, device=video_xt.device)
     ts = torch.tensor([sigma * 1000.0], dtype=torch.float32, device=video_xt.device)
+    pdd_steps = int(getattr(getattr(dm, "final_layer", None), "pdd_steps", 1) or 1)
+    if pdd_steps > 1 and "sample_sigmas" not in topts:
+        topts["sample_sigmas"] = torch.linspace(1.0, 0.0, pdd_steps + 1, dtype=torch.float32, device=video_xt.device)
 
     def _raw_apply(inp, t_val, **c_kw):
         return dm(inp, t_val, context=c_kw.get("c_crossattn"), transformer_options=c_kw.get("transformer_options"))[0]
@@ -911,6 +915,111 @@ class SceneMemoryLoRATests(unittest.TestCase):
                     with scene_lora.attach_lora_hooks(dm, half_layers, alpha=4.0, rank=4, strength=0.85, device_cache=dev_cache):
                         _ = scene_lora.predict_video_velocity(dm, torch.zeros(1, 24, 2, 4, 4), 0.5)
         self.assertGreater(pause_calls[0], 0, "attach_lora_hooks device_cache populate must pause malloc_graph!")
+
+    def test_comfyui_inference_mode_loaded_weights_and_prompt_worker_execution(self):
+        """Regression test for live ComfyUI `main.py` / `execution.py` running inside `with torch.inference_mode():`."""
+        import comfy.ops
+
+        for use_real_minimax in (False, True):
+            with self.subTest(use_real_minimax=use_real_minimax):
+                # Construct model weights AND run H3C_SceneMemoryLoRA inside `torch.inference_mode()`,
+                # matching ComfyUI UNETLoader + PromptExecutor (`t.is_inference() == True`).
+                with torch.inference_mode():
+                    if use_real_minimax:
+                        import types
+                        dm = mm_model.MiniMaxH3Model(
+                            hidden_size=48,
+                            num_layers=6,
+                            token_refiner_num_layers=1,
+                            num_attention_heads=3,
+                            attention_head_dim=16,
+                            ffn_hidden_size=96,
+                            latents_dim=24,
+                            audio_latents_dim=32,
+                            patch_size=(1, 2, 2),
+                            text_dim=32,
+                            timestep_input_dim=32,
+                            time_embed_hidden_size=48,
+                            time_embed_dim=24,
+                            rope_inv_freq_len=2,
+                            pdd_steps=4,
+                            dtype=torch.float32,
+                            device="cpu",
+                            operations=comfy.ops.manual_cast,
+                        )
+                        gen_init = torch.Generator("cpu").manual_seed(91)
+                        for name, p in dm.named_parameters():
+                            if "norm" in name:
+                                p.fill_(1.0)
+                            elif p.ndim >= 2:
+                                p.copy_(torch.randn(p.shape, generator=gen_init) * (1.0 / (p.shape[-1] ** 0.5)))
+                            else:
+                                p.zero_()
+                        dm.rope.inv_freq.copy_(torch.linspace(0.01, 1.0, 2))
+                        dm.requires_grad_(False)
+                        core = comfy.model_base.MiniMaxH3.__new__(comfy.model_base.MiniMaxH3)
+                        nn.Module.__init__(core)
+                        core.model_config = types.SimpleNamespace(unet_config={})
+                        core.diffusion_model = dm
+                        core.latent_format = comfy.latent_formats.MiniMaxH3Video()
+                        core.latent_shapes = None
+                        patcher = comfy.model_patcher.ModelPatcher(core, torch.device("cpu"), torch.device("cpu"))
+                        blocks_arg = "2-4"
+                    else:
+                        patcher = make_mock_patcher(num_layers=50, quantized=True, seed=41)
+                        dm = patcher.model.diffusion_model
+                        blocks_arg = "24-28"
+
+                    self.assertTrue(scene_lora._model_has_inference_tensors(dm))
+                    snap = {k: v.detach().clone() for k, v in dm.state_dict().items()}
+
+                    seq_dir = os.path.join(self.tmpdir, f"inf_mode_{int(use_real_minimax)}")
+                    gen_lat = torch.Generator("cpu").manual_seed(707)
+                    x_root = torch.randn((1, 24, 5, 4, 4), generator=gen_lat) * 0.9 + 0.25
+                    entry_1 = write_saved_segment(seq_dir, index=1, box_id="b1", video=x_root)
+                    tl = timeline.parse(
+                        json.dumps(
+                            {
+                                "version": 1,
+                                "boxes": [
+                                    {"id": "b1", "frames": 22, "prompt": "Scene root", "seed": 1, "cut": True, "new_scene": True, "first": "", "last": ""},
+                                    {"id": "b2", "frames": 22, "prompt": "Scene cont", "seed": 2, "cut": False, "new_scene": False, "first": "", "last": ""},
+                                ],
+                            }
+                        )
+                    )
+                    src_info = scene_lora.source_info(tl, 1, {1: entry_1}, is_done=lambda i, e: True, folder=seq_dir)
+                    seg_2 = nodes.SegmentPlan(
+                        sequence=nodes.SequenceRef("inf_seq", seq_dir, 2, entry_1, None, None),
+                        context_frames=5,
+                        carried_ticks=0,
+                        frames=22,
+                        latent_size=(4, 4),
+                        carried_video=x_root[:, :, :2],
+                        carried_audio=None,
+                        scene_lora_source=src_info,
+                    )
+
+                    out = scene_lora.H3C_SceneMemoryLoRA.execute(
+                        patcher, seg_2, enabled=True, strength=0.85, rank=4, steps=5, lr=5e-3, blocks=blocks_arg
+                    )
+                    patched_m, lora_file, info_txt = out.args
+                    self.assertTrue(os.path.isfile(lora_file))
+                    self.assertIn("adapted scene_b1", info_txt)
+
+                    loaded = scene_lora.load_scene_lora(lora_file)
+                    traj = [loaded.metadata["initial_loss"], *loaded.metadata["step_losses"]]
+                    for earlier, later in zip(traj, traj[1:]):
+                        self.assertLess(later, earlier, f"Expected strictly decreasing InferenceMode TTT loss, got {traj}")
+
+                    # Verify inference forward pass with patched model inside torch.inference_mode()
+                    probe_x = torch.randn((1, 24, 2, 4, 4), generator=gen_lat)
+                    base_out = evaluate_patcher_video(patcher, probe_x)
+                    patched_out = evaluate_patcher_video(patched_m, probe_x)
+                    self.assertFalse(torch.equal(base_out, patched_out))
+
+                    for k, v in snap.items():
+                        self.assertTrue(torch.equal(v, dm.state_dict()[k]), f"Base tensor {k} mutated!")
 
 
 if __name__ == "__main__":
