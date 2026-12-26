@@ -849,6 +849,206 @@ class AnchorRecommenderAndTimelinePatchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ic.analyze_sequence_consistency(tl_dict, [structured, bad_nan])
 
+    def test_multi_track_out_of_order_cutaway_and_non_zero_first_box_anchors(self):
+        # Part A (Repro A): V1 has Scene A (0..73, 73..141) then Scene B (141..214, new_scene=True);
+        # V2 appends a clean Scene A cutaway at boxes[3] (start=20..76, cut=True, new_scene=False, no explicit location).
+        tracks = [
+            {"id": "v1", "type": "video", "name": "Main"},
+            {"id": "v2", "type": "video", "name": "Cutaway"},
+        ]
+        tl_cutaway = {
+            "version": 1,
+            "prompt": "",
+            "requires": ["timeline-tracks-1"],
+            "tracks": tracks,
+            "boxes": [
+                {
+                    "id": "a1",
+                    "track": "v1",
+                    "start": 0,
+                    "frames": 73,
+                    "prompt": "@kira in hall.",
+                    "seed": 1,
+                    "cut": True,
+                    "new_scene": True,
+                    "location": "Scene A",
+                    "memory": "off",
+                },
+                {
+                    "id": "a2",
+                    "track": "v1",
+                    "start": 73,
+                    "frames": 68,
+                    "prompt": "@kira continues.",
+                    "seed": 2,
+                    "cut": False,
+                    "new_scene": False,
+                    "memory": "off",
+                },
+                {
+                    "id": "b1",
+                    "track": "v1",
+                    "start": 141,
+                    "frames": 73,
+                    "prompt": "@kira outdoors.",
+                    "seed": 3,
+                    "cut": True,
+                    "new_scene": True,
+                    "location": "Scene B",
+                    "memory": "off",
+                },
+                {
+                    "id": "a_cutaway",
+                    "track": "v2",
+                    "start": 20,
+                    "frames": 56,
+                    "prompt": "@kira reaction.",
+                    "seed": 4,
+                    "cut": True,
+                    "new_scene": False,
+                    "memory": "off",
+                },
+            ],
+        }
+        scene_a_kwargs = dict(bg_top=(0.20, 0.34, 0.55), bg_bot=(0.14, 0.24, 0.38), actor_color=(0.78, 0.24, 0.22))
+        scene_b_kwargs = dict(
+            bg_top=(0.76, 0.56, 0.22),
+            bg_bot=(0.54, 0.36, 0.14),
+            pillar_color=(0.86, 0.72, 0.44),
+            actor_color=(0.78, 0.24, 0.22),
+            horizontal_layout=True,
+        )
+        clips_a = [
+            _make_clip_tensor(6, noise_seed=21, **scene_a_kwargs),
+            _make_clip_tensor(6, noise_seed=22, **scene_a_kwargs),
+            _make_clip_tensor(6, noise_seed=23, **scene_b_kwargs),
+            _make_clip_tensor(6, noise_seed=24, **scene_a_kwargs),
+        ]
+        rep_a = ic.analyze_sequence_consistency(tl_cutaway, clips_a)
+        self.assertFalse(rep_a.drifted, f"Out-of-order V2 cutaway caused false alerts: {rep_a.alerts}")
+        self.assertEqual(rep_a.clips[3].location, "Scene A")
+        self.assertEqual(rep_a.location_clusters["Scene A"].clip_indices, [0, 3, 1])
+        self.assertEqual(rep_a.location_clusters["Scene B"].clip_indices, [2])
+
+        # Part B (Repro B): boxes[0] is at start=90 (drifted), while boxes[1] is at start=0 (clean establishing root)
+        tl_reordered = {
+            "version": 1,
+            "prompt": "",
+            "requires": ["timeline-tracks-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "Main"}],
+            "boxes": [
+                {
+                    "id": "late_drifted_box0",
+                    "track": "v1",
+                    "start": 90,
+                    "frames": 73,
+                    "prompt": "@kira late shot.",
+                    "seed": 10,
+                    "cut": True,
+                    "new_scene": False,
+                    "location": "Scene A",
+                    "memory": "off",
+                },
+                {
+                    "id": "early_root_box1",
+                    "track": "v1",
+                    "start": 0,
+                    "frames": 90,
+                    "prompt": "@kira opening shot.",
+                    "seed": 11,
+                    "cut": True,
+                    "new_scene": True,
+                    "location": "Scene A",
+                    "memory": "off",
+                },
+            ],
+        }
+        clips_b = [
+            _make_clip_tensor(
+                6,
+                exposure_delta=-0.24,
+                warm_shift=0.20,
+                crackle_amp=0.05,
+                vignette_strength=0.45,
+                noise_seed=30,
+                **scene_a_kwargs,
+            ),
+            _make_clip_tensor(6, noise_seed=31, **scene_a_kwargs),
+        ]
+        rep_b = ic.analyze_sequence_consistency(tl_reordered, clips_b)
+        self.assertEqual(rep_b.location_clusters["Scene A"].clip_indices, [1, 0])
+        self.assertAlmostEqual(rep_b.clips[1].location_root_fidelity, 1.0, places=5)
+        self.assertFalse(rep_b.clips[1].drifted)
+        self.assertTrue(rep_b.clips[0].drifted)
+
+        recs_b = ic.recommend_memory_anchors(tl_reordered, rep_b)
+        self.assertTrue(recs_b[0].anchors, "boxes[0] at start=90 should receive anchors from boxes[1] at start=0")
+        self.assertTrue(all(a.box_index == 1 for a in recs_b[0].anchors))
+        self.assertEqual(recs_b[1].anchors, [])
+
+        patched_b = ic.apply_recommended_anchors(tl_reordered, recs_b, only_drifted=True)
+        parsed_b = rules.parse(json.dumps(patched_b))
+        self.assertEqual(parsed_b.boxes[0].memory, "selected")
+        self.assertEqual(parsed_b.boxes[1].memory, "off")
+        self.assertLessEqual(len(rules.memory_sources(parsed_b, 0)), ic.MAX_WINDOWS)
+
+    def test_cpu_freeze_hold_clips_excluded_from_phase_aligned_moments_and_anchors(self):
+        tl_freeze = {
+            "version": 1,
+            "prompt": "",
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {
+                    "id": "real_root",
+                    "frames": 73,
+                    "prompt": "@kira stands.",
+                    "seed": 1,
+                    "cut": True,
+                    "new_scene": True,
+                    "location": "Studio",
+                    "memory": "off",
+                },
+                {
+                    "id": "cpu_freeze",
+                    "frames": 56,
+                    "prompt": "@kira freeze hold.",
+                    "seed": 2,
+                    "cut": True,
+                    "new_scene": False,
+                    "freeze": {"source_take": "2026-12-26T00:00:01", "source_frame": 12, "frames": 56},
+                    "location": "Studio",
+                    "memory": "off",
+                },
+                {
+                    "id": "drifted_after_freeze",
+                    "frames": 56,
+                    "prompt": "@kira moves.",
+                    "seed": 3,
+                    "cut": True,
+                    "new_scene": False,
+                    "location": "Studio",
+                    "memory": "off",
+                },
+            ],
+        }
+        parsed_freeze = rules.parse(json.dumps(tl_freeze))
+        self.assertTrue(rules.is_freeze(parsed_freeze, 1))
+        self.assertEqual(ic.phase_aligned_moments(parsed_freeze, 1), [])
+
+        clips = [
+            _make_clip_tensor(6, noise_seed=41),
+            _make_clip_tensor(6, noise_seed=42),
+            _make_clip_tensor(6, exposure_delta=-0.25, warm_shift=0.19, crackle_amp=0.05, noise_seed=43),
+        ]
+        rep = ic.analyze_sequence_consistency(tl_freeze, clips)
+        recs = ic.recommend_memory_anchors(tl_freeze, rep)
+        self.assertTrue(recs[2].anchors)
+        self.assertNotIn(1, {a.box_index for a in recs[2].anchors})
+        self.assertEqual({a.box_index for a in recs[2].anchors}, {0})
+
+        patched = ic.apply_recommended_anchors(tl_freeze, recs, only_drifted=True)
+        rules.parse(json.dumps(patched))
+
 
 if __name__ == "__main__":
     unittest.main()

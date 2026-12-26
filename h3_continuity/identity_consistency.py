@@ -1141,9 +1141,41 @@ def _extract_mentions_from_prompt_spec(spec: Any, out: list[str]) -> None:
             _extract_mentions_from_prompt_spec(item, out)
 
 
+def _chronological_order(parsed: rules.Timeline) -> tuple[list[int], list[int]]:
+    """Return `(chrono_order, chrono_pos)` ordering box indices chronologically by `(start_frame, track_rank, box_index)`."""
+    n = len(parsed.boxes)
+    if parsed.tracks is None or n <= 1:
+        ident = list(range(n))
+        return ident, list(ident)
+    track_rank = {
+        str(t["id"]): rank
+        for rank, t in enumerate(parsed.tracks)
+        if isinstance(t, Mapping) and isinstance(t.get("id"), str)
+    }
+    placements = parsed.placements or {}
+
+    def _sort_key(idx: int) -> tuple[int, int, int]:
+        box_id = parsed.boxes[idx].id
+        pl = placements.get(box_id)
+        if isinstance(pl, Mapping) and isinstance(pl.get("start"), int):
+            start_f = int(pl["start"])
+            t_rank = track_rank.get(str(pl.get("track", "")), 0)
+        else:
+            start_f = round(rules.box_start(parsed, idx) * rules.FPS)
+            t_rank = 0
+        return (start_f, t_rank, idx)
+
+    chrono_order = sorted(range(n), key=_sort_key)
+    chrono_pos = [0] * n
+    for pos_c, idx in enumerate(chrono_order):
+        chrono_pos[idx] = pos_c
+    return chrono_order, chrono_pos
+
+
 def _parse_timeline_metadata(
     parsed: rules.Timeline,
     raw_boxes: list[dict[str, Any]],
+    chrono_order: Sequence[int] | None = None,
 ) -> tuple[list[bool], list[str | None], dict[str, list[str]], list[tuple[str, ...]], dict[str, list[str]]]:
     """Extract `(is_new_scene, locations, location_aliases, cast_per_clip, cast_aliases)` across all clips."""
     bible_entities = {}
@@ -1153,15 +1185,16 @@ def _parse_timeline_metadata(
                 bible_entities[ent["id"]] = ent
 
     n = len(parsed.boxes)
-    is_new_scene: list[bool] = []
-    locations: list[str | None] = []
+    order = list(chrono_order) if chrono_order is not None else list(range(n))
+    is_new_scene: list[bool] = [False] * n
+    locations: list[str | None] = [None] * n
     location_aliases: dict[str, list[str]] = {}
-    cast_per_clip: list[tuple[str, ...]] = []
+    cast_per_clip: list[tuple[str, ...]] = [()] * n
     cast_aliases: dict[str, list[str]] = {}
 
     active_location: str | None = None
 
-    for idx in range(n):
+    for pos_c, idx in enumerate(order):
         box = parsed.boxes[idx]
         raw = raw_boxes[idx] if idx < len(raw_boxes) else {}
         story_entry = parsed.story[idx] if idx < len(parsed.story) else {}
@@ -1170,8 +1203,8 @@ def _parse_timeline_metadata(
             raw_join == "new_scene"
             or (isinstance(raw_join, Mapping) and raw_join.get("kind") == "new_scene")
         )
-        new_sc = bool(idx == 0 or box.new_scene or join_is_new_scene)
-        is_new_scene.append(new_sc)
+        new_sc = bool(pos_c == 0 or box.new_scene or join_is_new_scene)
+        is_new_scene[idx] = new_sc
 
         # Resolve location / place cluster
         explicit_loc: str | None = None
@@ -1201,7 +1234,7 @@ def _parse_timeline_metadata(
             loc = None
             if new_sc:
                 active_location = None
-        locations.append(loc)
+        locations[idx] = loc
 
         # Resolve @cast mentions + bible character/prop entities
         found_cast: list[str] = []
@@ -1247,7 +1280,7 @@ def _parse_timeline_metadata(
                 cast_aliases.setdefault(handle, []).append(eid)
 
         dedup_cast = tuple(dict.fromkeys(found_cast))
-        cast_per_clip.append(dedup_cast)
+        cast_per_clip[idx] = dedup_cast
 
     return is_new_scene, locations, location_aliases, cast_per_clip, cast_aliases
 
@@ -1259,6 +1292,7 @@ def _evaluate_cluster(
     parsed: rules.Timeline,
     signatures: list[ClipSignature],
     is_new_scene: list[bool],
+    chrono_pos: Sequence[int],
     fg_seams: np.ndarray,
     bg_seams: np.ndarray,
     adj_seams: np.ndarray,
@@ -1296,8 +1330,10 @@ def _evaluate_cluster(
     for pos in range(1, k_len):
         prev_clip = clip_indices[pos - 1]
         curr_clip = clip_indices[pos]
-        if mode != "cast" and curr_clip == prev_clip + 1 and not is_new_scene[curr_clip]:
-            adjacent_fidelity.append(float(adj_seams[prev_clip]))
+        prev_c = chrono_pos[prev_clip]
+        curr_c = chrono_pos[curr_clip]
+        if mode != "cast" and curr_c == prev_c + 1 and not is_new_scene[curr_clip]:
+            adjacent_fidelity.append(float(adj_seams[prev_c]))
         else:
             adjacent_fidelity.append(float(mat[pos - 1, pos]))
 
@@ -1337,8 +1373,18 @@ def _evaluate_cluster(
             curr_i = clip_indices[pos]
             if is_new_scene[curr_i]:
                 continue
-            fg_seam = float(fg_seams[prev_i]) if curr_i == prev_i + 1 else foreground_similarity(signatures[prev_i], signatures[curr_i], seam=True)
-            bg_seam = float(bg_seams[prev_i]) if curr_i == prev_i + 1 else background_similarity(signatures[prev_i], signatures[curr_i], seam=True)
+            prev_c = chrono_pos[prev_i]
+            curr_c = chrono_pos[curr_i]
+            fg_seam = (
+                float(fg_seams[prev_c])
+                if curr_c == prev_c + 1
+                else foreground_similarity(signatures[prev_i], signatures[curr_i], seam=True)
+            )
+            bg_seam = (
+                float(bg_seams[prev_c])
+                if curr_c == prev_c + 1
+                else background_similarity(signatures[prev_i], signatures[curr_i], seam=True)
+            )
             adj_sim = adjacent_fidelity[pos]
 
             if bg_seam >= 0.78 and fg_seam < 0.68 and (bg_seam - fg_seam) >= 0.18:
@@ -1360,7 +1406,7 @@ def _evaluate_cluster(
                         f"(foreground={fg_seam:.2f}, background={bg_seam:.2f}) without new_scene."
                     ),
                 ))
-                if primary_onset is None or curr_i < primary_onset:
+                if primary_onset is None or chrono_pos[curr_i] < chrono_pos[primary_onset]:
                     primary_onset = curr_i
                     primary_alarm = curr_i
                     primary_kind = DRIFT_FOREGROUND_POP_IN
@@ -1385,7 +1431,7 @@ def _evaluate_cluster(
                         f"(adjacent={adj_sim:.2f}, background={bg_seam:.2f}) without new_scene."
                     ),
                 ))
-                if primary_onset is None or curr_i < primary_onset:
+                if primary_onset is None or chrono_pos[curr_i] < chrono_pos[primary_onset]:
                     primary_onset = curr_i
                     primary_alarm = curr_i
                     primary_kind = DRIFT_ABRUPT_SEAM
@@ -1396,7 +1442,7 @@ def _evaluate_cluster(
         for pos in range(1, k_len):
             prev_i = clip_indices[pos - 1]
             curr_i = clip_indices[pos]
-            is_return_boundary = (curr_i > prev_i + 1) or is_new_scene[curr_i]
+            is_return_boundary = (chrono_pos[curr_i] > chrono_pos[prev_i] + 1) or is_new_scene[curr_i]
             if not is_return_boundary:
                 continue
             bg_to_root = background_similarity(root_sig, cluster_sigs[pos])
@@ -1404,7 +1450,7 @@ def _evaluate_cluster(
                 # Flag contiguous mismatched return span
                 end_pos = pos + 1
                 while end_pos < k_len and (
-                    clip_indices[end_pos] == clip_indices[end_pos - 1] + 1
+                    chrono_pos[clip_indices[end_pos]] == chrono_pos[clip_indices[end_pos - 1]] + 1
                     and not is_new_scene[clip_indices[end_pos]]
                 ):
                     end_pos += 1
@@ -1427,7 +1473,7 @@ def _evaluate_cluster(
                         f"(root_fidelity={root_fidelity[pos]:.2f})."
                     ),
                 ))
-                if primary_onset is None or curr_i < primary_onset:
+                if primary_onset is None or chrono_pos[curr_i] < chrono_pos[primary_onset]:
                     primary_onset = curr_i
                     primary_alarm = curr_i
                     primary_kind = DRIFT_SCENE_RETURN
@@ -1436,7 +1482,9 @@ def _evaluate_cluster(
     if cusum_alarm_pos is not None and cusum_onset_pos is not None:
         onset_clip = clip_indices[cusum_onset_pos]
         alarm_clip = clip_indices[cusum_alarm_pos]
-        already_abrupt_at_onset = any(a.drift_onset_index <= onset_clip for a in alerts)
+        already_abrupt_at_onset = any(
+            chrono_pos[a.drift_onset_index] <= chrono_pos[onset_clip] for a in alerts
+        )
         if not already_abrupt_at_onset:
             affected = [
                 clip_indices[m]
@@ -1459,7 +1507,7 @@ def _evaluate_cluster(
                     f"{alarm_clip + 1} (CUSUM={cusum_curve[cusum_alarm_pos]:.2f})."
                 ),
             ))
-            if primary_onset is None or onset_clip < primary_onset:
+            if primary_onset is None or chrono_pos[onset_clip] < chrono_pos[primary_onset]:
                 primary_onset = onset_clip
                 primary_alarm = alarm_clip
                 primary_kind = DRIFT_GRADUAL
@@ -1479,7 +1527,7 @@ def _evaluate_cluster(
         drift_onset_index=primary_onset,
         cusum_alarm_index=primary_alarm,
         drift_kind=primary_kind,
-        flagged_clip_indices=sorted(flagged_set),
+        flagged_clip_indices=sorted(flagged_set, key=lambda i: chrono_pos[i]),
     )
     return cluster, alerts
 
@@ -1589,17 +1637,21 @@ def analyze_sequence_consistency(
     """
     parsed, raw_boxes = _coerce_timeline(timeline)
     n = len(parsed.boxes)
+    chrono_order, chrono_pos = _chronological_order(parsed)
     signatures = _resolve_signatures(parsed, clip_frames, context_frames=context_frames)
-    is_new_scene, locations, loc_aliases, cast_per_clip, cast_aliases = _parse_timeline_metadata(parsed, raw_boxes)
-    fg_seams, bg_seams, adj_seams = _precompute_adjacent_seams(signatures)
+    is_new_scene, locations, loc_aliases, cast_per_clip, cast_aliases = _parse_timeline_metadata(
+        parsed, raw_boxes, chrono_order
+    )
+    ordered_sigs = [signatures[i] for i in chrono_order]
+    fg_seams, bg_seams, adj_seams = _precompute_adjacent_seams(ordered_sigs)
     full_scene_mat = _pairwise_matrix_vectorized(signatures, mode="scene")
     has_any_cast = any(bool(c) for c in cast_per_clip)
     full_cast_mat = _pairwise_matrix_vectorized(signatures, mode="cast") if has_any_cast else full_scene_mat
 
-    # 1. Scene Continuity Runs (contiguous non-new_scene runs)
+    # 1. Scene Continuity Runs (contiguous non-new_scene runs in chronological playback order)
     run_groups: list[list[int]] = []
-    for idx in range(n):
-        if idx == 0 or is_new_scene[idx] or not run_groups:
+    for pos_c, idx in enumerate(chrono_order):
+        if pos_c == 0 or is_new_scene[idx] or not run_groups:
             run_groups.append([idx])
         else:
             run_groups[-1].append(idx)
@@ -1618,6 +1670,7 @@ def analyze_sequence_consistency(
             parsed,
             signatures,
             is_new_scene,
+            chrono_pos,
             fg_seams,
             bg_seams,
             adj_seams,
@@ -1632,7 +1685,8 @@ def analyze_sequence_consistency(
 
     # 2. Recurring Location Clusters
     loc_index_map: dict[str, list[int]] = {}
-    for idx, loc in enumerate(locations):
+    for idx in chrono_order:
+        loc = locations[idx]
         if loc:
             loc_index_map.setdefault(loc, []).append(idx)
 
@@ -1646,6 +1700,7 @@ def analyze_sequence_consistency(
             parsed,
             signatures,
             is_new_scene,
+            chrono_pos,
             fg_seams,
             bg_seams,
             adj_seams,
@@ -1662,8 +1717,8 @@ def analyze_sequence_consistency(
 
     # 3. Cast Appearance Trajectories (@char across all clips mentioning that entity)
     cast_index_map: dict[str, list[int]] = {}
-    for idx, cast_list in enumerate(cast_per_clip):
-        for handle in cast_list:
+    for idx in chrono_order:
+        for handle in cast_per_clip[idx]:
             cast_index_map.setdefault(handle, []).append(idx)
 
     cast_clusters = _NormalizedKeyDict()
@@ -1675,6 +1730,7 @@ def analyze_sequence_consistency(
             parsed,
             signatures,
             is_new_scene,
+            chrono_pos,
             fg_seams,
             bg_seams,
             adj_seams,
@@ -1708,9 +1764,10 @@ def analyze_sequence_consistency(
             if loc_pair is not None
             else run_cluster.quality_health[run_pos]
         )
-        if idx > 0 and not is_new_scene[idx]:
-            fg_seam = float(fg_seams[idx - 1])
-            bg_seam = float(bg_seams[idx - 1])
+        p_c = chrono_pos[idx]
+        if p_c > 0 and not is_new_scene[idx]:
+            fg_seam = float(fg_seams[p_c - 1])
+            bg_seam = float(bg_seams[p_c - 1])
         else:
             fg_seam = 1.0
             bg_seam = 1.0
@@ -1734,9 +1791,13 @@ def analyze_sequence_consistency(
             drift_kinds=kinds,
         ))
 
-    all_alerts.sort(key=lambda a: (a.drift_onset_index, a.alarm_index))
-    flagged_indices = [idx for idx, st in enumerate(clips) if st.drifted]
-    earliest_onset = min((a.drift_onset_index for a in all_alerts), default=None)
+    all_alerts.sort(key=lambda a: (chrono_pos[a.drift_onset_index], chrono_pos[a.alarm_index]))
+    flagged_indices = [idx for idx in chrono_order if clips[idx].drifted]
+    earliest_onset = min(
+        (a.drift_onset_index for a in all_alerts),
+        key=lambda i: chrono_pos[i],
+        default=None,
+    )
 
     return SequenceConsistencyReport(
         signatures=signatures,
@@ -1791,6 +1852,8 @@ def phase_aligned_moments(
     2. Start strictly on/after `context_frames` (`generated_frame >= ceil(context_frames / 17) * 17`),
     3. Lie strictly within `[trim_in, trim_out - 5]` and `[0, played_frames - 1]`.
     """
+    if rules.is_freeze(timeline, source_index):
+        return []
     entry = _lookup_entry(entries, timeline, source_index, context_frames=context_frames)
     ctx = int(entry.get("context_frames", 0) or 0)
     played = rules.played_frames(timeline, source_index)
@@ -1926,13 +1989,47 @@ def recommend_memory_anchors(
             cast_bin[clip_i, col] = 1.0
             cast_fid[clip_i, col] = float(c_cl.root_fidelity[pos])
 
+    is_tracks = parsed.tracks is not None
+    placements = parsed.placements or {}
+    box_starts_f = (
+        np.array(
+            [
+                int(placements[parsed.boxes[i].id]["start"])
+                if (
+                    parsed.boxes[i].id in placements
+                    and isinstance(placements[parsed.boxes[i].id].get("start"), int)
+                )
+                else round(rules.box_start(parsed, i) * rules.FPS)
+                for i in range(n)
+            ],
+            dtype=np.int64,
+        )
+        if is_tracks else None
+    )
+    min_valid_abs_f = (
+        np.array(
+            [
+                int(box_starts_f[i]) + int(valid_grid_by_clip[i][0][0])
+                if valid_grid_by_clip[i]
+                else np.iinfo(np.int64).max
+                for i in range(n)
+            ],
+            dtype=np.int64,
+        )
+        if is_tracks and box_starts_f is not None else None
+    )
+
     first_clean_loc_cast: dict[tuple[str, int], int] = {}
     for c_idx, st in enumerate(report.clips):
-        if st.location is not None and not st.drifted:
+        if st.location is not None and not st.drifted and bool(has_valid_grid[c_idx]):
+            c_cutoff = int(min_valid_abs_f[c_idx]) if (is_tracks and min_valid_abs_f is not None) else c_idx
             for handle in st.cast:
                 col = handle_to_col.get(handle)
                 if col is not None:
-                    first_clean_loc_cast.setdefault((st.location, col), c_idx)
+                    key = (st.location, col)
+                    prev_cut = first_clean_loc_cast.get(key)
+                    if prev_cut is None or c_cutoff < prev_cut:
+                        first_clean_loc_cast[key] = c_cutoff
 
     run_id_arr = np.zeros((n,), dtype=np.int32)
     for r_idx, run in enumerate(report.scene_runs):
@@ -1946,11 +2043,7 @@ def recommend_memory_anchors(
         if lname is not None:
             loc_id_arr[i] = loc_vocab.setdefault(lname, len(loc_vocab))
     cand_cast_sets = [set(st.cast) for st in report.clips]
-    is_tracks = parsed.tracks is not None
-    box_starts_f = (
-        np.array([round(rules.box_start(parsed, i) * rules.FPS) for i in range(n)], dtype=np.int64)
-        if is_tracks else None
-    )
+    inf_cutoff = int(np.iinfo(np.int64).max) if is_tracks else n
 
     recommendations: list[ClipAnchorRecommendation] = []
 
@@ -1973,11 +2066,12 @@ def recommend_memory_anchors(
             cand_mask = has_valid_grid[:idx].copy()
             cand_len = idx
         else:
-            cand_mask = has_valid_grid & (box_starts_f < box_starts_f[idx])
+            assert box_starts_f is not None and min_valid_abs_f is not None
+            cand_mask = has_valid_grid & (min_valid_abs_f < box_starts_f[idx])
             cand_mask[idx] = False
             cand_len = n
 
-        if idx == 0 or budget == 0 or not bool(cand_mask.any()):
+        if budget == 0 or not bool(cand_mask.any()):
             recommendations.append(ClipAnchorRecommendation(
                 box_id=parsed.boxes[idx].id,
                 box_index=idx,
@@ -2024,9 +2118,10 @@ def recommend_memory_anchors(
         for _slot in range(budget):
             if target_loc is not None and same_loc_mask is not None and target_cast_count > 0.0 and uncovered_vec is not None:
                 # Check if any uncovered handle never appeared cleanly in target_loc before idx
+                target_cutoff = int(box_starts_f[idx]) if (is_tracks and box_starts_f is not None) else idx
                 rare_uncovered = np.array(
                     [
-                        uncovered_vec[col] > 0.0 and first_clean_loc_cast.get((target_loc, col), n) >= idx
+                        uncovered_vec[col] > 0.0 and first_clean_loc_cast.get((target_loc, col), inf_cutoff) >= target_cutoff
                         for col in range(h_count)
                     ],
                     dtype=np.float64,
