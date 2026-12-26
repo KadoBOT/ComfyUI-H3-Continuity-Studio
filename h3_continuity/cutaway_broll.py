@@ -23,6 +23,7 @@ MAX_VIDEOS = 4
 MAX_LAYERS = 3
 MAX_FADE = 12
 DEFAULT_FADE = 6
+DEFAULT_CONTEXT_FRAMES = 39
 MIN_TAIL_GUARD = 17
 MAX_MEMORY_WINDOWS = 3
 LETTERS = "bcd"
@@ -278,7 +279,18 @@ def _clean_positive_phrase(text: str, max_len: int = 120) -> str:
     return joined
 
 
-def _resolve_entity_at_clip(entity: dict, box_pos_by_id: dict[str, int], clip_index: int) -> dict:
+def _disabled_slots(doc: dict) -> set[str]:
+    raw = doc.get("disabled_refs") if _is_record(doc) and isinstance(doc.get("disabled_refs"), list) else []
+    return {str(s).lstrip("@").lower() for s in raw if isinstance(s, str) and s.strip()}
+
+
+def _resolve_entity_at_clip(
+    entity: dict,
+    box_pos_by_id: dict[str, int],
+    clip_index: int,
+    disabled_slots: set[str] | None = None,
+) -> dict:
+    disabled = disabled_slots or set()
     looks = entity.get("looks") if isinstance(entity.get("looks"), list) else []
     best_pos = -1
     active_look = None
@@ -303,7 +315,9 @@ def _resolve_entity_at_clip(entity: dict, box_pos_by_id: dict[str, int], clip_in
     pics = [
         str(p).lstrip("@").lower()
         for p in raw_pics
-        if isinstance(p, str) and _IMAGE_SLOT_RE.fullmatch(str(p).lstrip("@"))
+        if isinstance(p, str)
+        and _IMAGE_SLOT_RE.fullmatch(str(p).lstrip("@"))
+        and str(p).lstrip("@").lower() not in disabled
     ]
     clean_desc = re.sub(r",?\s*(?:in|from)\s+@image\d+|@image\d+", "", str(raw_desc or ""), flags=re.IGNORECASE)
     clean_desc = _clean_positive_phrase(clean_desc, 110)
@@ -589,7 +603,7 @@ def _extract_tactile_focus(current_box: dict, props: list[dict]) -> tuple[str, l
     return "foreground hands and tabletop surface textures in quiet tactile stillness", [], []
 
 
-def cutaway_blocked_reason(timeline_dict: dict, clip_index: int) -> str:
+def cutaway_blocked_reason(timeline_dict: dict, clip_index: int, context_frames: int = DEFAULT_CONTEXT_FRAMES) -> str:
     """Fast check returning '' when clip `clip_index` can open/accept a cutaway layer, else human-readable reason."""
     if not _is_record(timeline_dict):
         return "Timeline state is unavailable."
@@ -613,13 +627,24 @@ def cutaway_blocked_reason(timeline_dict: dict, clip_index: int) -> str:
         if test_placement == "tail_bridge_lead" and downstream_continues:
             continue
         for test_fade in (DEFAULT_FADE, 0):
-            win = plan_cutaway_window(timeline_dict, clip_index, placement=test_placement, fade=test_fade)
+            win = plan_cutaway_window(
+                timeline_dict,
+                clip_index,
+                placement=test_placement,
+                fade=test_fade,
+                context_frames=context_frames,
+            )
             if win["ok"]:
                 return ""
     return f"Clip {clip_index + 1} ({clip_t['played']} frames) is too short for a cutaway swap."
 
 
-def analyze_cutaway_context(timeline_dict: dict, clip_index: int) -> dict:
+def analyze_cutaway_context(
+    timeline_dict: dict,
+    clip_index: int,
+    *,
+    context_frames: int = DEFAULT_CONTEXT_FRAMES,
+) -> dict:
     """Analyze clip `clip_index` and its active scene context for cutaway & B-roll planning."""
     if not _is_record(timeline_dict):
         return {"ok": False, "blocked_reason": "Timeline state is unavailable."}
@@ -662,6 +687,7 @@ def analyze_cutaway_context(timeline_dict: dict, clip_index: int) -> dict:
     speaks, speaker_names, speech_windows = _extract_speech_info(timeline_dict, timing_info, clip_index)
     speaker_lower = {s.lower() for s in speaker_names}
 
+    disabled_slots = _disabled_slots(timeline_dict)
     box_pos_by_id = {str(b.get("id", "")): i for i, b in enumerate(boxes) if _is_record(b) and isinstance(b.get("id"), str)}
     bible_entities = (
         timeline_dict["bible"].get("entities")
@@ -669,7 +695,7 @@ def analyze_cutaway_context(timeline_dict: dict, clip_index: int) -> dict:
         else []
     )
     resolved_entities = [
-        _resolve_entity_at_clip(ent, box_pos_by_id, clip_index)
+        _resolve_entity_at_clip(ent, box_pos_by_id, clip_index, disabled_slots)
         for ent in bible_entities
         if _is_record(ent) and isinstance(ent.get("id"), str)
     ]
@@ -731,7 +757,11 @@ def analyze_cutaway_context(timeline_dict: dict, clip_index: int) -> dict:
         # <Subject N> definitions in raw prompt.
         for subj_match in _SUBJECT_DEF_RE.finditer(p_text):
             raw_line = subj_match.group(2).strip().rstrip(".")
-            pics = [m.group(1).lower() for m in _IMAGE_MENTION_RE.finditer(raw_line)]
+            pics = [
+                m.group(1).lower()
+                for m in _IMAGE_MENTION_RE.finditer(raw_line)
+                if m.group(1).lower() not in disabled_slots
+            ]
             name_match = re.match(r"^([A-Z][A-Za-z0-9' -]{1,24})(?:,|\s+\(@image|\s+in\s+@image)", raw_line)
             cand_name = (name_match.group(1).strip() if name_match else subj_match.group(1)).strip()
             if cand_name.lower() in known_names:
@@ -764,7 +794,10 @@ def analyze_cutaway_context(timeline_dict: dict, clip_index: int) -> dict:
                 srcs = [
                     str(s["slot"]).lstrip("@").lower()
                     for s in (sdef.get("sources") if isinstance(sdef.get("sources"), list) else [])
-                    if _is_record(s) and isinstance(s.get("slot"), str) and _IMAGE_SLOT_RE.fullmatch(str(s["slot"]).lstrip("@"))
+                    if _is_record(s)
+                    and isinstance(s.get("slot"), str)
+                    and _IMAGE_SLOT_RE.fullmatch(str(s["slot"]).lstrip("@"))
+                    and str(s["slot"]).lstrip("@").lower() not in disabled_slots
                 ]
                 name_m = re.match(r"^([A-Z][A-Za-z0-9' -]{1,24})(?:,|$)", raw_desc)
                 cand_name = name_m.group(1).strip() if name_m else target
@@ -835,7 +868,7 @@ def analyze_cutaway_context(timeline_dict: dict, clip_index: int) -> dict:
     else:
         allowed_placements.append("tail_bridge_lead")
 
-    blocked = cutaway_blocked_reason(timeline_dict, clip_index)
+    blocked = cutaway_blocked_reason(timeline_dict, clip_index, context_frames=context_frames)
 
     return {
         "ok": blocked == "",
@@ -994,6 +1027,7 @@ def plan_cutaway_window(
     out_frame: int | None = None,
     layer_id: str | None = None,
     speech_windows: list[dict] | None = None,
+    context_frames: int = DEFAULT_CONTEXT_FRAMES,
 ) -> dict:
     """Plan and validate continuity-safe cutaway swap frames and switch cuts for clip `clip_index`."""
     if not _is_record(timeline_dict):
@@ -1012,6 +1046,8 @@ def plan_cutaway_window(
     if placement not in PLACEMENT_MODES:
         placement = "mid_clip_insert"
     fade_val = max(0, min(MAX_FADE, _half_up_round(float(fade))))
+    ctx_val = max(0, _half_up_round(float(context_frames)))
+    after = (fade_val + 1) // 2
 
     timing_info = _compute_clip_timing(timeline_dict)
     clip_t = timing_info[clip_index]
@@ -1045,7 +1081,15 @@ def plan_cutaway_window(
 
     lo, hi, gap = _room(fade_val, played)
     returns_to_main = placement != "tail_bridge_lead" or downstream_continues
-    tail_guard = max(MIN_TAIL_GUARD, fade_val) if returns_to_main else 0
+    min_pure_tail = MIN_TAIL_GUARD + after
+    full_carry_tail = max(MIN_TAIL_GUARD, ctx_val) + after
+    if returns_to_main:
+        if downstream_continues and (min(hi, played - full_carry_tail) - lo >= gap):
+            tail_guard = full_carry_tail
+        else:
+            tail_guard = min_pure_tail
+    else:
+        tail_guard = 0
 
     if speech_windows is None:
         _, _, speech_windows = _extract_speech_info(timeline_dict, timing_info, clip_index)
@@ -1128,6 +1172,15 @@ def plan_cutaway_window(
     eff_out = cutaway_bars[0]["end"] if cutaway_bars else chosen_out
     closing_id = bars[-1]["id"] if bars else box_id
     tail_main = (played - bars[-1]["start"]) if closing_id == box_id else 0
+    pure_tail_main = (
+        max(0, played - (bars[-1]["start"] + (after if merged_cuts else 0)))
+        if closing_id == box_id
+        else 0
+    )
+    tail_start_carry = max(0, played - ctx_val)
+    tail_zero_vae = (not downstream_continues) or (
+        closing_id == box_id and all(int(c["at"]) + after <= tail_start_carry for c in merged_cuts)
+    )
 
     next_label = f"{clip_index + 1}{LETTERS[len(existing_layers)]}"
     label_map = {box_id: f"{clip_index + 1} · main", preview_layer_id: next_label}
@@ -1158,9 +1211,11 @@ def plan_cutaway_window(
         "out_frame": eff_out,
         "duration_frames": max(0, eff_out - eff_in),
         "tail_main_frames": tail_main,
+        "pure_tail_main_frames": pure_tail_main,
         "returns_to_main": closing_id == box_id,
         "closing_video": closing_id,
-        "preserves_downstream_continue": (not downstream_continues) or (closing_id == box_id and tail_main >= tail_guard),
+        "preserves_downstream_continue": (not downstream_continues) or (closing_id == box_id and pure_tail_main >= MIN_TAIL_GUARD),
+        "tail_carry_zero_vae": tail_zero_vae,
         "cuts": merged_cuts,
         "bars": labeled_bars,
     }
@@ -1275,7 +1330,7 @@ def _plan_cutaway_memory(
             return False
         if not _tracks_enabled(doc):
             return src_idx < clip_index
-        return timing_info[src_idx]["start_frame"] * FPS + frame < clip_start * FPS
+        return timing_info[src_idx]["start_frame"] + frame < clip_start
 
     def clean_moment_frame(src_idx: int, prefer_start: bool = False) -> int:
         b = boxes[src_idx]
@@ -1283,6 +1338,14 @@ def _plan_cutaway_memory(
         trim_in = int(b["trim_in"]) if type(b.get("trim_in")) is int and b["trim_in"] > 0 else 0
         trim_out = int(b["trim_out"]) if type(b.get("trim_out")) is int and b["trim_out"] > 0 else played
         eff_end = max(trim_in + 1, min(played, trim_out))
+        if _tracks_enabled(doc):
+            max_before_clip = clip_start - timing_info[src_idx]["start_frame"] - 1
+            if max_before_clip < 0:
+                return -1
+            upper = min(played - 1, max_before_clip)
+            if prefer_start:
+                return min(upper, max(0, trim_in))
+            return min(upper, max(0, min(trim_in, upper), min(eff_end - 5, upper)))
         if prefer_start:
             return min(played - 1, max(0, trim_in))
         return min(played - 1, max(trim_in, eff_end - 5))
@@ -1291,7 +1354,11 @@ def _plan_cutaway_memory(
         i for i in track_indices
         if i != clip_index and (i < clip_index if not _tracks_enabled(doc) else timing_info[i]["start_frame"] < clip_start)
     ]
-    if not earlier_track:
+    has_any_earlier_box = bool(earlier_track) or (
+        _tracks_enabled(doc)
+        and any(i != clip_index and timing_info[i]["start_frame"] < clip_start for i in range(len(boxes)))
+    )
+    if not has_any_earlier_box:
         return "scene", [], "Same scene (Clip 1 establishing view)"
 
     # Reserve 1 memory slot if replays_previous will add the silent preceding-cut replay window.
@@ -1402,9 +1469,10 @@ def recommend_cutaways(
     *,
     placement: str | None = None,
     fade: int = DEFAULT_FADE,
+    context_frames: int = DEFAULT_CONTEXT_FRAMES,
 ) -> dict:
     """Return ranked, context-aware cutaway & B-roll recipes for clip `clip_index`."""
-    ctx = analyze_cutaway_context(timeline_dict, clip_index)
+    ctx = analyze_cutaway_context(timeline_dict, clip_index, context_frames=context_frames)
     if not _is_record(timeline_dict) or not isinstance(timeline_dict.get("boxes"), list) or not (0 <= clip_index < len(timeline_dict["boxes"])):
         return {
             "ok": False,
@@ -1425,6 +1493,7 @@ def recommend_cutaways(
     timing_info = _compute_clip_timing(timeline_dict)
     boxes = timeline_dict["boxes"]
     box = boxes[clip_index]
+    disabled_slots = _disabled_slots(timeline_dict)
     box_pos_by_id = {str(b.get("id", "")): i for i, b in enumerate(boxes) if _is_record(b) and isinstance(b.get("id"), str)}
     bible_entities = (
         timeline_dict["bible"].get("entities")
@@ -1432,7 +1501,7 @@ def recommend_cutaways(
         else []
     )
     resolved_by_id = {
-        str(ent["id"]): _resolve_entity_at_clip(ent, box_pos_by_id, clip_index)
+        str(ent["id"]): _resolve_entity_at_clip(ent, box_pos_by_id, clip_index, disabled_slots)
         for ent in bible_entities
         if _is_record(ent) and isinstance(ent.get("id"), str)
     }
@@ -1475,6 +1544,7 @@ def recommend_cutaways(
         placement=chosen_placement,
         fade=fade_val,
         speech_windows=ctx["speech_windows"],
+        context_frames=context_frames,
     )
 
     # 1. listener_reaction
@@ -1722,12 +1792,15 @@ def apply_cutaway_recipe(
     prompt: str | None = None,
     layer_id: str | None = None,
     seed: int | None = None,
+    context_frames: int = DEFAULT_CONTEXT_FRAMES,
 ) -> dict:
     """Return a deep-copied timeline dict with the continuity-safe cutaway layer & switch applied.
 
     Raises ``ValueError`` when blocked or invalid.
     """
-    rec_bundle = recommend_cutaways(timeline_dict, clip_index, placement=placement, fade=fade)
+    rec_bundle = recommend_cutaways(
+        timeline_dict, clip_index, placement=placement, fade=fade, context_frames=context_frames
+    )
     if not rec_bundle["context"].get("ok"):
         raise ValueError(rec_bundle["context"].get("blocked_reason") or "Cannot add cutaway layer to this clip.")
 
@@ -1757,6 +1830,7 @@ def apply_cutaway_recipe(
         out_frame=out_frame,
         layer_id=final_layer_id,
         speech_windows=rec_bundle["context"]["speech_windows"],
+        context_frames=context_frames,
     )
     if not win["ok"]:
         raise ValueError(win.get("blocked_reason") or "Cutaway swaps do not fit this clip.")
@@ -1852,8 +1926,9 @@ def _cli_main() -> int:
     action = payload.get("action", "recommend")
     timeline = payload.get("timeline") or {}
     clip_index = int(payload.get("clip_index", 0))
+    ctx_frames = int(payload.get("context_frames", DEFAULT_CONTEXT_FRAMES))
     if action == "context":
-        out = analyze_cutaway_context(timeline, clip_index)
+        out = analyze_cutaway_context(timeline, clip_index, context_frames=ctx_frames)
     elif action == "window":
         out = plan_cutaway_window(
             timeline,
@@ -1863,6 +1938,7 @@ def _cli_main() -> int:
             in_frame=payload.get("in_frame"),
             out_frame=payload.get("out_frame"),
             layer_id=payload.get("layer_id"),
+            context_frames=ctx_frames,
         )
     elif action == "apply":
         out = apply_cutaway_recipe(
@@ -1876,6 +1952,7 @@ def _cli_main() -> int:
             prompt=payload.get("prompt"),
             layer_id=payload.get("layer_id"),
             seed=payload.get("seed"),
+            context_frames=ctx_frames,
         )
     else:
         out = recommend_cutaways(
@@ -1883,6 +1960,7 @@ def _cli_main() -> int:
             clip_index,
             placement=payload.get("placement"),
             fade=payload.get("fade", DEFAULT_FADE),
+            context_frames=ctx_frames,
         )
     sys.stdout.write(json.dumps(out, ensure_ascii=False))
     return 0

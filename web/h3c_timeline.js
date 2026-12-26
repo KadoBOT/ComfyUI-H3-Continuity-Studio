@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=f2861fe16505';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=58a9a5d9d7bd';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -25,18 +25,18 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=59b0d53d7007';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9144a42a3e7c';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=d9a877b319f7';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=3e9090418f5d';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=1fa191fdb0d5';
-import { pictureRefs } from './h3c_pictures.mjs?v=c273af55da08';
-import { voiceRefs } from './h3c_voices.mjs?v=e1bdecd2f641';
+import { studio } from './h3c_studio.mjs?v=c2cec8aff0d9';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a59f7be2f2a6';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=a2b7e0a8ef8f';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=12bbd457960d';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=49d10405c3a3';
+import { pictureRefs } from './h3c_pictures.mjs?v=6b5927cdc278';
+import { voiceRefs } from './h3c_voices.mjs?v=6d594c91bbe8';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=e56fcd7e88d7';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=689759bb60cf';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=820b8fb8bc44';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=8a5e70b6b1a6';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7aa131cf1bb7';
-import { TakesClient } from './h3c_takes.mjs?v=831cb58ab709';
+import { TakesClient } from './h3c_takes.mjs?v=4fd8662f43ea';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1538fcf50250';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';

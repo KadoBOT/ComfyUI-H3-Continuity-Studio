@@ -11,6 +11,7 @@ export const MAX_VIDEOS = 4;
 export const MAX_LAYERS = 3;
 export const MAX_FADE = 12;
 export const DEFAULT_FADE = 6;
+export const DEFAULT_CONTEXT_FRAMES = 39;
 export const MIN_TAIL_GUARD = 17;
 export const MAX_MEMORY_WINDOWS = 3;
 const LETTERS = 'bcd';
@@ -259,7 +260,17 @@ function cleanPositivePhrase(text, maxLen = 120) {
   return joined;
 }
 
-function resolveEntityAtClip(entity, boxPosById, clipIndex) {
+function disabledSlots(doc) {
+  const raw = isRecord(doc) && Array.isArray(doc.disabled_refs) ? doc.disabled_refs : [];
+  return new Set(
+    raw
+      .filter((s) => typeof s === 'string' && s.trim())
+      .map((s) => s.replace(/^@/, '').toLowerCase()),
+  );
+}
+
+function resolveEntityAtClip(entity, boxPosById, clipIndex, disabledSet = null) {
+  const disabled = disabledSet ?? new Set();
   const looks = Array.isArray(entity?.looks) ? entity.looks : [];
   let bestPos = -1;
   let activeLook = null;
@@ -279,7 +290,7 @@ function resolveEntityAtClip(entity, boxPosById, clipIndex) {
     ? activeLook.pictures
     : (Array.isArray(entity?.pictures) ? entity.pictures : []);
   const pics = rawPics
-    .filter((p) => typeof p === 'string' && IMAGE_SLOT_RE.test(p.replace(/^@/, '')))
+    .filter((p) => typeof p === 'string' && IMAGE_SLOT_RE.test(p.replace(/^@/, '')) && !disabled.has(p.replace(/^@/, '').toLowerCase()))
     .map((p) => p.replace(/^@/, '').toLowerCase());
   let cleanDesc = String(rawDesc || '').replace(/,?\s*(?:in|from)\s+@image\d+|@image\d+/gi, '');
   cleanDesc = cleanPositivePhrase(cleanDesc, 110);
@@ -572,7 +583,7 @@ function extractTactileFocus(currentBox, props) {
   return ['foreground hands and tabletop surface textures in quiet tactile stillness', [], []];
 }
 
-export function cutawayBlockedReason(stateOrDoc, clipIndex) {
+export function cutawayBlockedReason(stateOrDoc, clipIndex, contextFrames = DEFAULT_CONTEXT_FRAMES) {
   if (!isRecord(stateOrDoc)) return 'Timeline state is unavailable.';
   const boxes = stateOrDoc.boxes;
   if (!Array.isArray(boxes) || !(clipIndex >= 0 && clipIndex < boxes.length) || !isRecord(boxes[clipIndex])) {
@@ -596,14 +607,23 @@ export function cutawayBlockedReason(stateOrDoc, clipIndex) {
   for (const testPlacement of PLACEMENT_MODES) {
     if (testPlacement === 'tail_bridge_lead' && downstreamContinues) continue;
     for (const testFade of [DEFAULT_FADE, 0]) {
-      const win = planCutawayWindow(stateOrDoc, clipIndex, { placement: testPlacement, fade: testFade });
+      const win = planCutawayWindow(stateOrDoc, clipIndex, {
+        placement: testPlacement,
+        fade: testFade,
+        context_frames: contextFrames,
+      });
       if (win.ok) return '';
     }
   }
   return `Clip ${clipIndex + 1} (${clipT.played} frames) is too short for a cutaway swap.`;
 }
 
-export function analyzeCutawayContext(stateOrDoc, clipIndex) {
+export function analyzeCutawayContext(
+  stateOrDoc,
+  clipIndex,
+  { context_frames: contextFramesArg = undefined, contextFrames = undefined } = {},
+) {
+  const effCtx = contextFramesArg ?? contextFrames ?? DEFAULT_CONTEXT_FRAMES;
   if (!isRecord(stateOrDoc)) {
     return { ok: false, blocked_reason: 'Timeline state is unavailable.' };
   }
@@ -649,6 +669,7 @@ export function analyzeCutawayContext(stateOrDoc, clipIndex) {
   let [speaks, speakerNames, speechWindows] = extractSpeechInfo(stateOrDoc, timingInfo, clipIndex);
   const speakerLower = new Set(speakerNames.map((s) => s.toLowerCase()));
 
+  const disabledSet = disabledSlots(stateOrDoc);
   const boxPosById = new Map();
   boxes.forEach((b, i) => {
     if (isRecord(b) && typeof b.id === 'string') boxPosById.set(b.id, i);
@@ -659,7 +680,7 @@ export function analyzeCutawayContext(stateOrDoc, clipIndex) {
     : [];
   const resolvedEntities = bibleEntities
     .filter((ent) => isRecord(ent) && typeof ent.id === 'string')
-    .map((ent) => resolveEntityAtClip(ent, boxPosById, clipIndex));
+    .map((ent) => resolveEntityAtClip(ent, boxPosById, clipIndex, disabledSet));
 
   const characters = [];
   const props = [];
@@ -720,7 +741,9 @@ export function analyzeCutawayContext(stateOrDoc, clipIndex) {
 
     for (const subjMatch of pText.matchAll(SUBJECT_DEF_RE)) {
       const rawLine = String(subjMatch[2] ?? '').trim().replace(/\.+$/, '');
-      const pics = [...rawLine.matchAll(IMAGE_MENTION_RE)].map((m) => m[1].toLowerCase());
+      const pics = [...rawLine.matchAll(IMAGE_MENTION_RE)]
+        .map((m) => m[1].toLowerCase())
+        .filter((slot) => !disabledSet.has(slot));
       const nameMatch = rawLine.match(/^([A-Z][A-Za-z0-9' -]{1,24})(?:,|\s+\(@image|\s+in\s+@image)/);
       const candName = (nameMatch ? nameMatch[1].trim() : subjMatch[1]).trim();
       if (knownNames.has(candName.toLowerCase())) continue;
@@ -748,7 +771,7 @@ export function analyzeCutawayContext(stateOrDoc, clipIndex) {
         const target = String(sdef.target ?? '').trim();
         const rawDesc = String(sdef.description ?? '').trim();
         const srcs = (Array.isArray(sdef.sources) ? sdef.sources : [])
-          .filter((s) => isRecord(s) && typeof s.slot === 'string' && IMAGE_SLOT_RE.test(s.slot.replace(/^@/, '')))
+          .filter((s) => isRecord(s) && typeof s.slot === 'string' && IMAGE_SLOT_RE.test(s.slot.replace(/^@/, '')) && !disabledSet.has(s.slot.replace(/^@/, '').toLowerCase()))
           .map((s) => s.slot.replace(/^@/, '').toLowerCase());
         const nameM = rawDesc.match(/^([A-Z][A-Za-z0-9' -]{1,24})(?:,|$)/);
         const candName = nameM ? nameM[1].trim() : target;
@@ -819,7 +842,7 @@ export function analyzeCutawayContext(stateOrDoc, clipIndex) {
     allowedPlacements.push('tail_bridge_lead');
   }
 
-  const blocked = cutawayBlockedReason(stateOrDoc, clipIndex);
+  const blocked = cutawayBlockedReason(stateOrDoc, clipIndex, effCtx);
 
   return {
     ok: blocked === '',
@@ -1090,6 +1113,8 @@ export function planCutawayWindow(
     layerId = undefined,
     speech_windows: speechWindowsArg = undefined,
     speechWindows = undefined,
+    context_frames: contextFramesArg = undefined,
+    contextFrames = undefined,
   } = {},
 ) {
   if (!isRecord(stateOrDoc)) {
@@ -1111,6 +1136,9 @@ export function planCutawayWindow(
 
   const effPlacement = PLACEMENT_MODES.includes(placement) ? placement : 'mid_clip_insert';
   const fadeVal = Math.max(0, Math.min(MAX_FADE, halfUpRound(Number.isFinite(Number(fade)) ? Number(fade) : DEFAULT_FADE)));
+  const rawCtx = contextFramesArg ?? contextFrames ?? DEFAULT_CONTEXT_FRAMES;
+  const ctxVal = Math.max(0, halfUpRound(Number.isFinite(Number(rawCtx)) ? Number(rawCtx) : DEFAULT_CONTEXT_FRAMES));
+  const after = Math.floor((fadeVal + 1) / 2);
 
   const timingInfo = computeClipTiming(stateOrDoc);
   const clipT = timingInfo[clipIndex];
@@ -1143,7 +1171,16 @@ export function planCutawayWindow(
 
   const { lo, hi, gap } = room(fadeVal, played);
   const returnsToMain = effPlacement !== 'tail_bridge_lead' || downstreamContinues;
-  const tailGuard = returnsToMain ? Math.max(MIN_TAIL_GUARD, fadeVal) : 0;
+  const minPureTail = MIN_TAIL_GUARD + after;
+  const fullCarryTail = Math.max(MIN_TAIL_GUARD, ctxVal) + after;
+  let tailGuard = 0;
+  if (returnsToMain) {
+    if (downstreamContinues && (Math.min(hi, played - fullCarryTail) - lo >= gap)) {
+      tailGuard = fullCarryTail;
+    } else {
+      tailGuard = minPureTail;
+    }
+  }
 
   let effSpeechWindows = speechWindowsArg ?? speechWindows;
   if (!Array.isArray(effSpeechWindows)) {
@@ -1237,6 +1274,13 @@ export function planCutawayWindow(
   const effOut = cutawayBars.length ? cutawayBars[0].end : chosenOut;
   const closingId = bars.length ? bars[bars.length - 1].id : boxId;
   const tailMain = closingId === boxId ? played - bars[bars.length - 1].start : 0;
+  const pureTailMain = closingId === boxId
+    ? Math.max(0, played - (bars[bars.length - 1].start + (mergedCuts.length ? after : 0)))
+    : 0;
+  const tailStartCarry = Math.max(0, played - ctxVal);
+  const tailZeroVae = (!downstreamContinues) || (
+    closingId === boxId && mergedCuts.every((c) => Math.trunc(c.at) + after <= tailStartCarry)
+  );
 
   const nextLabel = `${clipIndex + 1}${LETTERS[existingLayers.length]}`;
   const labelMap = new Map([
@@ -1268,9 +1312,11 @@ export function planCutawayWindow(
     out_frame: effOut,
     duration_frames: Math.max(0, effOut - effIn),
     tail_main_frames: tailMain,
+    pure_tail_main_frames: pureTailMain,
     returns_to_main: closingId === boxId,
     closing_video: closingId,
-    preserves_downstream_continue: (!downstreamContinues) || (closingId === boxId && tailMain >= tailGuard),
+    preserves_downstream_continue: (!downstreamContinues) || (closingId === boxId && pureTailMain >= MIN_TAIL_GUARD),
+    tail_carry_zero_vae: tailZeroVae,
     cuts: mergedCuts,
     bars: labeledBars,
   };
@@ -1286,7 +1332,7 @@ function planCutawayMemory(doc, timingInfo, clipIndex, sceneStartIndex, targetEn
     const srcPlayed = timingInfo[srcIdx].played;
     if (!(frame >= 0 && frame < srcPlayed)) return false;
     if (!tracksEnabled(doc)) return srcIdx < clipIndex;
-    return timingInfo[srcIdx].start_frame * FPS + frame < clipStart * FPS;
+    return timingInfo[srcIdx].start_frame + frame < clipStart;
   };
 
   const cleanMomentFrame = (srcIdx, preferStart = false) => {
@@ -1295,6 +1341,13 @@ function planCutawayMemory(doc, timingInfo, clipIndex, sceneStartIndex, targetEn
     const trimIn = Number.isInteger(b?.trim_in) && b.trim_in > 0 ? b.trim_in : 0;
     const trimOut = Number.isInteger(b?.trim_out) && b.trim_out > 0 ? b.trim_out : played;
     const effEnd = Math.max(trimIn + 1, Math.min(played, trimOut));
+    if (tracksEnabled(doc)) {
+      const maxBeforeClip = clipStart - timingInfo[srcIdx].start_frame - 1;
+      if (maxBeforeClip < 0) return -1;
+      const upper = Math.min(played - 1, maxBeforeClip);
+      if (preferStart) return Math.min(upper, Math.max(0, trimIn));
+      return Math.min(upper, Math.max(0, Math.min(trimIn, upper), Math.min(effEnd - 5, upper)));
+    }
     if (preferStart) return Math.min(played - 1, Math.max(0, trimIn));
     return Math.min(played - 1, Math.max(trimIn, effEnd - 5));
   };
@@ -1302,7 +1355,10 @@ function planCutawayMemory(doc, timingInfo, clipIndex, sceneStartIndex, targetEn
   const earlierTrack = trackIndices.filter((i) =>
     i !== clipIndex && (!tracksEnabled(doc) ? i < clipIndex : timingInfo[i].start_frame < clipStart),
   );
-  if (!earlierTrack.length) {
+  const hasAnyEarlierBox = earlierTrack.length > 0 || (
+    tracksEnabled(doc) && boxes.some((_, i) => i !== clipIndex && timingInfo[i].start_frame < clipStart)
+  );
+  if (!hasAnyEarlierBox) {
     return ['scene', [], 'Same scene (Clip 1 establishing view)'];
   }
 
@@ -1409,8 +1465,18 @@ function formatSubjectPhrase(subject, fallback) {
   return `${desc || name}${picTag}`;
 }
 
-export function recommendCutaways(stateOrDoc, clipIndex, { placement = null, fade = DEFAULT_FADE } = {}) {
-  const ctx = analyzeCutawayContext(stateOrDoc, clipIndex);
+export function recommendCutaways(
+  stateOrDoc,
+  clipIndex,
+  {
+    placement = null,
+    fade = DEFAULT_FADE,
+    context_frames: contextFramesArg = undefined,
+    contextFrames = undefined,
+  } = {},
+) {
+  const effCtx = contextFramesArg ?? contextFrames ?? DEFAULT_CONTEXT_FRAMES;
+  const ctx = analyzeCutawayContext(stateOrDoc, clipIndex, { context_frames: effCtx });
   if (!isRecord(stateOrDoc) || !Array.isArray(stateOrDoc.boxes) || !(clipIndex >= 0 && clipIndex < stateOrDoc.boxes.length)) {
     return {
       ok: false,
@@ -1430,6 +1496,7 @@ export function recommendCutaways(stateOrDoc, clipIndex, { placement = null, fad
   const timingInfo = computeClipTiming(stateOrDoc);
   const boxes = stateOrDoc.boxes;
   const box = boxes[clipIndex];
+  const disabledSet = disabledSlots(stateOrDoc);
   const boxPosById = new Map();
   boxes.forEach((b, i) => {
     if (isRecord(b) && typeof b.id === 'string') boxPosById.set(b.id, i);
@@ -1440,7 +1507,7 @@ export function recommendCutaways(stateOrDoc, clipIndex, { placement = null, fad
   const resolvedById = new Map();
   for (const ent of bibleEntities) {
     if (isRecord(ent) && typeof ent.id === 'string') {
-      resolvedById.set(ent.id, resolveEntityAtClip(ent, boxPosById, clipIndex));
+      resolvedById.set(ent.id, resolveEntityAtClip(ent, boxPosById, clipIndex, disabledSet));
     }
   }
 
@@ -1479,6 +1546,7 @@ export function recommendCutaways(stateOrDoc, clipIndex, { placement = null, fad
     placement: chosenPlacement,
     fade: fadeVal,
     speech_windows: ctx.speech_windows,
+    context_frames: effCtx,
   });
 
   // 1. listener_reaction
@@ -1679,10 +1747,13 @@ export function applyCutawayRecipe(
     layer_id: layerIdArg = undefined,
     layerId = undefined,
     seed = null,
+    context_frames: contextFramesArg = undefined,
+    contextFrames = undefined,
     mutate = false,
   } = {},
 ) {
-  const recBundle = recommendCutaways(stateOrDoc, clipIndex, { placement, fade });
+  const effCtx = contextFramesArg ?? contextFrames ?? DEFAULT_CONTEXT_FRAMES;
+  const recBundle = recommendCutaways(stateOrDoc, clipIndex, { placement, fade, context_frames: effCtx });
   if (!recBundle.context?.ok) {
     throw new Error(recBundle.context?.blocked_reason || 'Cannot add cutaway layer to this clip.');
   }
@@ -1710,6 +1781,7 @@ export function applyCutawayRecipe(
     out_frame: outFrameArg !== undefined ? outFrameArg : outFrame,
     layer_id: finalLayerId,
     speech_windows: recBundle.context.speech_windows,
+    context_frames: effCtx,
   });
   if (!win.ok) {
     throw new Error(win.blocked_reason || 'Cutaway swaps do not fit this clip.');
@@ -2020,11 +2092,12 @@ let dialogCounter = 0;
 export function openCutawayAssistantDialog({
   state,
   clipIndex,
+  contextFrames = DEFAULT_CONTEXT_FRAMES,
   container = null,
   onCommit = null,
 } = {}) {
   ensureStyle();
-  const initialBundle = recommendCutaways(state, clipIndex);
+  const initialBundle = recommendCutaways(state, clipIndex, { context_frames: contextFrames });
   const ctx = initialBundle.context ?? { clip_number: clipIndex + 1, played_frames: 0, allowed_placements: ['mid_clip_insert'], placement_notes: {} };
 
   let activeKind = initialBundle.recipes[0]?.kind ?? 'listener_reaction';
@@ -2176,7 +2249,11 @@ export function openCutawayAssistantDialog({
   dialog.append(head, body, foot);
 
   const computeCurrent = () => {
-    const bundle = recommendCutaways(state, clipIndex, { placement: activePlacement, fade: activeFade });
+    const bundle = recommendCutaways(state, clipIndex, {
+      placement: activePlacement,
+      fade: activeFade,
+      context_frames: contextFrames,
+    });
     const recipe = bundle.recipes.find((r) => r.kind === activeKind) ?? bundle.recipes[0] ?? null;
     const win = planCutawayWindow(state, clipIndex, {
       placement: activePlacement,
@@ -2184,6 +2261,7 @@ export function openCutawayAssistantDialog({
       in_frame: customInFrame ?? undefined,
       out_frame: customOutFrame ?? undefined,
       speech_windows: bundle.context?.speech_windows,
+      context_frames: contextFrames,
     });
     return { bundle, recipe, win };
   };
@@ -2399,6 +2477,12 @@ export function openCutawayAssistantDialog({
         || key === 'Spacebar'
         || key === 'Backspace'
         || key === 'Delete'
+        || key === 'ArrowUp'
+        || key === 'ArrowDown'
+        || key === 'ArrowLeft'
+        || key === 'ArrowRight'
+        || key === ','
+        || key === '.'
         || (mod && (lower === 'z' || lower === 'y'))
         || (!mod && !event?.altKey && ['j', 'k', 'l', 's', 'i', 'o', 'm', 'p'].includes(lower));
 

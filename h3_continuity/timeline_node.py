@@ -620,11 +620,15 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 folder, parsed, prev_idx, prev_entry, manifest, carried_c, carried_audio=carried_audio_flag
             )
             recorded_tail = (entry.get("timeline") or {}).get("carried_tail")
-            prev_has_layers = bool(parsed.boxes[prev_idx].id in parsed.layers and parsed.layers[parsed.boxes[prev_idx].id])
+            prev_trim_in, prev_trim_end, _ = stacks._box_trim(parsed, prev_idx)
+            prev_tail_start = max(prev_trim_in, prev_trim_end - carried_c)
+            prev_tail_layers = _layers_affect_tail(
+                parsed, prev_idx, prev_tail_start, prev_trim_end, carry_audio=carried_audio_flag
+            )
             expected_tail = (
                 recorded_tail
                 if recorded_tail is not None
-                else _default_tail_digest(prev_base, carried_c, has_layers=prev_has_layers)
+                else _default_tail_digest(prev_base, carried_c, has_layers=prev_tail_layers)
             )
             if current_tail is not None and expected_tail is not None and current_tail != expected_tail:
                 seam_warns.setdefault(index, []).append({
@@ -1301,6 +1305,26 @@ def _slice_audio_ticks(audio_latent, start_l, frames):
     return audio_latent[:1, ..., tick:tick + ticks]
 
 
+def _layers_affect_tail(parsed, index, tail_start_clip, trim_end, *, carry_audio=True):
+    """True when clip `index` has video layers whose visual crossfade or sound affects `[tail_start_clip, trim_end)`."""
+    clip_id = parsed.boxes[index].id
+    if not (clip_id in parsed.layers and parsed.layers[clip_id]):
+        return False
+    switch = parsed.switches.get(clip_id)
+    if not isinstance(switch, dict):
+        return False
+    if layers.closing(parsed, index) != clip_id:
+        return True
+    fade = int(switch.get("fade") or 0)
+    after = (fade + 1) // 2
+    for cut in switch.get("cuts") or ():
+        if int(cut["at"]) + after > tail_start_clip:
+            return True
+    if carry_audio and switch.get("sound", "screen") not in (clip_id, "screen"):
+        return True
+    return False
+
+
 def _default_tail_digest(base_entry, context, *, has_layers=False):
     """Digest representing an unedited clip's closing `context` frames at its full played end."""
     if not isinstance(base_entry, dict):
@@ -1352,8 +1376,9 @@ def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context
             "gain_db": p.get("gain_db"),
             "created": (p_entry or {}).get("created"),
         })
-    clip_id = parsed.boxes[prev_index].id
-    has_layers = bool(clip_id in parsed.layers and parsed.layers[clip_id])
+    has_layers = _layers_affect_tail(
+        parsed, prev_index, tail_start, trim_end, carry_audio=carried_audio
+    )
     return rules._digest({
         "base": base_entry.get("created"),
         "end": int(trim_end),
@@ -1395,8 +1420,6 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     trim_in, trim_end, _base_frames = stacks._box_trim(parsed, previous_index)
     visible = max(0, trim_end - trim_in)
     freeze = stacks._box_freeze(parsed, previous_index)
-    clip_id = parsed.boxes[previous_index].id
-    has_layers = bool(clip_id in parsed.layers and parsed.layers[clip_id])
     active_patches = stacks._active_patches(folder, parsed, manifest, previous_index, base_entry)
 
     if trim_in > 0 and visible < context:
@@ -1410,6 +1433,9 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
         )
 
     tail_start_clip = max(trim_in, trim_end - context)
+    has_layers = _layers_affect_tail(
+        parsed, previous_index, tail_start_clip, trim_end, carry_audio=carry_audio
+    )
     tail_patches = [
         (p, p_dir, p_entry)
         for (p, p_dir, p_entry) in active_patches

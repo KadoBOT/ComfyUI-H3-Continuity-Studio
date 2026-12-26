@@ -361,6 +361,148 @@ test('1:1 Python <-> JS parity across context, recommendations, windowing, and a
   assert.equal(jsBlockedWin.ok, false);
 });
 
+test('timeline-tracks-1 multi-track memory pin validation, disabled_refs filtering, interleaved track adjacency, and 1:1 Python parity', () => {
+  const mtDoc = {
+    version: 1,
+    prompt: '',
+    requires: ['timeline-tracks-1'],
+    disabled_refs: ['image2'],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    bible: {
+      next: 4,
+      entities: [
+        {
+          id: 'e1',
+          kind: 'character',
+          name: 'Mara',
+          description: 'courier in olive trench coat',
+          pictures: ['image1'],
+          looks: [],
+          pins: [{ box: 'v1_a', frame: 10 }],
+        },
+        {
+          id: 'e2',
+          kind: 'character',
+          name: 'Cole',
+          description: 'detective in wool coat',
+          pictures: ['image2'],
+          looks: [],
+          pins: [{ box: 'v2_cut', frame: 40 }], // 50 + 40 = 90 >= 60 (must be rejected!)
+        },
+        {
+          id: 'e3',
+          kind: 'place',
+          name: 'Harbor Diner',
+          description: 'rainy diner booth',
+          pictures: ['image3'],
+          looks: [],
+          pins: [],
+        },
+      ],
+    },
+    boxes: [
+      {
+        id: 'v1_a',
+        track: 'v1',
+        start: 0,
+        frames: 60,
+        exact: true,
+        cut: true,
+        new_scene: true,
+        seed: 11,
+        prompt: 'Mara (@image1) and Cole sit in Harbor Diner (@image3).',
+        first: '',
+        last: '',
+        schedule: { entities: ['e1', 'e2'], place: 'e3' },
+      },
+      {
+        id: 'v2_cut',
+        track: 'v2',
+        start: 50,
+        frames: 56,
+        exact: true,
+        cut: true,
+        seed: 12,
+        prompt: 'Overlay cutaway of Cole.',
+        first: '',
+        last: '',
+        schedule: { entities: ['e2'], place: 'e3' },
+      },
+      {
+        id: 'v1_b',
+        track: 'v1',
+        start: 60,
+        frames: 107,
+        exact: true,
+        cut: true,
+        seed: 13,
+        prompt: 'Mara (@image1) speaks across the booth.',
+        first: '',
+        last: '',
+        schedule: { entities: ['e1', 'e2'], place: 'e3' },
+      },
+      {
+        id: 'v2_after',
+        track: 'v2',
+        start: 106,
+        frames: 39,
+        exact: true,
+        cut: true,
+        seed: 14,
+        prompt: 'Rain on neon window.',
+        first: '',
+        last: '',
+      },
+      {
+        id: 'v1_c',
+        track: 'v1',
+        start: 167,
+        frames: 68,
+        exact: true,
+        cut: false,
+        seed: 15,
+        prompt: 'Mara leans forward.',
+        first: '',
+        last: '',
+        schedule: { entities: ['e1', 'e2'], place: 'e3' },
+      },
+    ],
+  };
+
+  // 1:1 Python <-> JS parity on interleaved multi-track + disabled_refs timeline.
+  const jsRec = cutaway.recommendCutaways(mtDoc, 2, { context_frames: 39 });
+  const pyRec = runPython({ action: 'recommend', timeline: mtDoc, clip_index: 2, context_frames: 39 });
+  assert.deepEqual(jsRec, pyRec);
+  assert.equal(jsRec.recipes[0].reference_slots.length, 0);
+  assert.equal(jsRec.recipes[0].prompt.toLowerCase().includes('@image2'), false);
+  assert.equal(jsRec.recipes[0].memories.some((m) => m.box === 'v2_cut' && m.frame === 40), false);
+
+  const jsApp = cutaway.applyCutawayRecipe(mtDoc, 2, { recipe_kind: 'listener_reaction', context_frames: 39 });
+  const pyApp = runPython({ action: 'apply', timeline: mtDoc, clip_index: 2, recipe_kind: 'listener_reaction', context_frames: 39 });
+  assert.deepEqual(jsApp, pyApp);
+
+  // Open in real TimelineEditor and verify zero problems across all 5 interleaved track clips!
+  const { editor } = createEditorWithHistory(jsApp.timeline);
+  for (let i = 0; i < 5; i += 1) {
+    assert.deepEqual(editor.describe(i).problems, [], `Expected 0 problems on interleaved clip ${i + 1}`);
+  }
+  assert.equal(layers.continueAfterStack(editor.state, 2), '');
+
+  // If return swap on v1_b (index 2) is dropped, track-aware JS names interleaved Clip 5 (index 4), NOT Clip 4 (index 3)!
+  editor.state.boxes[2].switch.cuts = [editor.state.boxes[2].switch.cuts[0]];
+  assert.equal(
+    layers.continueAfterStack(editor.state, 2),
+    'Clip 5 continues from clip 3. With several videos in clip 3, clip 5 must start with a Cut. Change it?',
+  );
+  assert.deepEqual(editor.describe(3).problems, []);
+  assert.deepEqual(editor.describe(4).problems, [
+    'Clip 5 continues from clip 3. With several videos in clip 3, clip 5 must start with a Cut.',
+  ]);
+});
+
 test('downstream continuation, switchFits, sound lock, memory auto-wiring, and zero swapWarnings', () => {
   const { editor, readDoc } = createEditorWithHistory(dinerDoc(false));
   editor.select(1);
