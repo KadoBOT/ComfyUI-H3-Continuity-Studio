@@ -68,7 +68,7 @@ with sync_playwright() as p:
     picker=page.locator('.h3ct-video-picker:visible')
     found={
         'rows':rows.count()==2,
-        'picker':picker.locator('button').all_inner_texts()==['2 · main','2b','+ Video'],
+        'picker':picker.locator('button').all_inner_texts()==['2 · main','2b','+ Video','+ Cutaway / B-Roll…'],
         'stack plays':page.evaluate('screenVideo()').endswith('stack@b2.mp4'),
         'videos together':page.locator('text=Clip 2 · videos together').count()>0,
     }
