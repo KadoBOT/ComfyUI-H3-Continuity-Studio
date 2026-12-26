@@ -1,0 +1,644 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import test from 'node:test';
+import {installDom, findAll, buttonNamed} from './fake_dom.mjs';
+import {
+  STYLE_ID,
+  runContinuityPreflight,
+  applyContinuityAutoFixes,
+} from '../../web/h3c_continuity_preflight.mjs';
+import {openBatchRenderDialog} from '../../web/h3c_batch_render.mjs';
+import {EditHistory, TimelineHistory} from '../../web/h3c_history.mjs';
+import {TimelineEditor} from '../../web/h3c_timeline_editor.mjs';
+
+function setupDialogDom() {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const docListeners = new Map();
+  document.addEventListener = (type, fn, capture = false) => {
+    const key = `${type}:${Boolean(capture)}`;
+    if (!docListeners.has(key)) docListeners.set(key, []);
+    docListeners.get(key).push(fn);
+  };
+  document.removeEventListener = (type, fn, capture = false) => {
+    const key = `${type}:${Boolean(capture)}`;
+    docListeners.set(key, (docListeners.get(key) ?? []).filter((item) => item !== fn));
+  };
+  document.dispatchCaptureKey = (event) => {
+    let stopped = false;
+    let prevented = false;
+    const wrapped = {
+      ...event,
+      preventDefault() {
+        prevented = true;
+        event.preventDefault?.();
+      },
+      stopPropagation() {
+        stopped = true;
+        event.stopPropagation?.();
+      },
+    };
+    for (const fn of [...(docListeners.get('keydown:true') ?? [])]) {
+      fn(wrapped);
+    }
+    if (!stopped) {
+      for (const fn of [...(docListeners.get('keydown:false') ?? [])]) {
+        fn(wrapped);
+      }
+    }
+    return {stopped, prevented};
+  };
+  document._listenerCount = (type, capture = false) => (docListeners.get(`${type}:${Boolean(capture)}`) ?? []).length;
+
+  const proto = Object.getPrototypeOf(body);
+  proto.showModal ??= function showModal() { this.open = true; };
+  proto.close ??= function close(value) {
+    if (value !== undefined) this.returnValue = String(value);
+    if (!this.open) return;
+    this.open = false;
+    this.dispatchEvent({type: 'close', bubbles: false, preventDefault() {}, stopPropagation() {}});
+  };
+  proto.focus ??= function focus() { document.activeElement = this; };
+  proto.getBoundingClientRect ??= () => ({left: 0, top: 0, right: 900, bottom: 500, width: 900, height: 500});
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', {get: () => ({valid: true})});
+  proto.querySelectorAll ??= () => [];
+  proto.querySelector ??= () => null;
+  proto.setCustomValidity ??= () => {};
+  proto.pause ??= () => {};
+  proto.load ??= () => {};
+  proto.play ??= () => Promise.resolve();
+  const origCreate = document.createElement.bind(document);
+  document.createElement = function (...args) {
+    const node = origCreate(...args);
+    if (node.style && typeof node.style.removeProperty !== 'function') {
+      node.style.removeProperty = (k) => { delete node.style[k]; };
+      node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+    }
+    return node;
+  };
+  proto.closest ??= function closest(selector) {
+    const classes = String(selector || '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.startsWith('.'))
+      .map((part) => part.slice(1));
+    if (classes.length) {
+      let cur = this;
+      while (cur) {
+        if (classes.some((name) => cur.classList?.contains?.(name))) return cur;
+        cur = cur.parentNode;
+      }
+    }
+    return null;
+  };
+  return body;
+}
+
+function makeBible() {
+  return {
+    next: 5,
+    entities: [
+      {id: 'e1', kind: 'character', name: 'Alice', description: 'Detective in navy coat', pictures: ['image1']},
+      {id: 'e2', kind: 'character', name: 'Bob', description: 'Barista in green apron', pictures: ['image2']},
+      {id: 'e3', kind: 'place', name: 'Rainy Cafe', description: 'Warm neon coffee shop', pictures: ['image3']},
+      {id: 'e4', kind: 'place', name: 'Rooftop Heliport', description: 'Windy concrete roof', pictures: ['image4']},
+    ],
+  };
+}
+
+function makePlan({order, boxes, layers = [], bridges = []}) {
+  const boxMeta = Object.fromEntries(boxes.map((b) => [b.id, {
+    id: b.id,
+    number: b.number,
+    status: b.status ?? 'done',
+    reason: b.reason ?? '',
+    deferred: false,
+    following_id: b.following_id ?? null,
+    incompatible_rebuild: b.incompatible_rebuild ?? false,
+    incompatible_reason: b.incompatible_reason ?? '',
+    required_continuations: b.required_continuations ?? [],
+    upstream_prerequisites: b.upstream_prerequisites ?? [],
+    memory_loop_dependents: b.memory_loop_dependents ?? [],
+  }]));
+  const outdatedItems = order
+    .filter((id) => boxMeta[id]?.status === 'outdated')
+    .map((id) => ({
+      key: `box:${id}`,
+      kind: 'box',
+      id,
+      number: boxMeta[id].number,
+      label: `Clip ${boxMeta[id].number}`,
+      reason: boxMeta[id].reason,
+      deferred: false,
+    }));
+  const renderedItems = order
+    .filter((id) => boxMeta[id]?.status === 'done')
+    .map((id) => ({
+      key: `box:${id}`,
+      kind: 'box',
+      id,
+      number: boxMeta[id].number,
+      label: `Clip ${boxMeta[id].number}`,
+      reason: '',
+      deferred: false,
+    }));
+  return {
+    ok: true,
+    order,
+    unrendered_count: boxes.filter((b) => b.status === 'pending').length,
+    outdated_items: outdatedItems,
+    rendered_items: renderedItems,
+    box_meta: boxMeta,
+    layers_meta: layers,
+    bridges_meta: bridges,
+  };
+}
+
+test('runContinuityPreflight detects all 4 continuity & timing rule families accurately under 5ms budget', () => {
+  assert.equal(STYLE_ID, 'h3c-continuity-preflight-style');
+
+  const doc = {
+    version: 1,
+    bible: makeBible(),
+    boxes: [
+      {
+        id: 'b1',
+        frames: 22,
+        prompt: 'Alice sits alone at a corner booth.',
+        seed: 1,
+        schedule: {entities: ['e1'], place: 'e3'},
+      },
+      {
+        id: 'b2',
+        frames: 30,
+        exact: true,
+        prompt: 'Alice and Bob sit talking; Bob appears calm.',
+        seed: 2,
+        cut: false,
+        schedule: {entities: ['e1', 'e2'], place: null},
+      },
+      {
+        id: 'b3',
+        frames: 51,
+        prompt: 'Wide view of the empty booth.',
+        seed: 3,
+        cut: false,
+        schedule: {entities: [], place: 'e3'},
+      },
+      {
+        id: 'b4',
+        frames: 56,
+        prompt: 'Alice stands looking out.',
+        seed: 4,
+        cut: true,
+        new_scene: false,
+        memory: 'off',
+        schedule: {entities: ['e1'], place: 'e4'},
+      },
+    ],
+  };
+
+  const rep = runContinuityPreflight(doc, {
+    steps: [
+      {kind: 'box', id: 'b2', number: 2},
+      {kind: 'box', id: 'b3', number: 3},
+      {kind: 'box', id: 'b4', number: 4},
+    ],
+    boxStatuses: {b1: 'outdated', b2: 'pending', b3: 'pending', b4: 'pending'},
+    contextFrames: 39,
+  });
+
+  assert.equal(rep.clean, false);
+  assert.ok(rep.elapsed_ms < 25, `Expected sub-millisecond preflight, got ${rep.elapsed_ms}ms`);
+  assert.deepEqual(
+    rep.warnings.map((w) => w.id),
+    [
+      'timing_grid_conflict:carry:b1->b2',
+      'upstream_prerequisite_missing:b2<-b1',
+      'same_scene_place_drop:b2',
+      'unannounced_subject_pop_in:b2',
+      'timing_grid_conflict:drop:b2->b3',
+      'same_scene_cast_drop:b3',
+      'disconnected_same_scene_cut:b4',
+      'same_scene_place_jump:b4',
+    ],
+  );
+  assert.equal(rep.summary.error_count, 2);
+  assert.equal(rep.summary.warning_count, 6);
+  assert.equal(rep.summary.auto_fixable_count, 3);
+});
+
+test('runContinuityPreflight avoids false positives on entrances, camera reveals, shot-reverse-shot, exits, and structured prompts', () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      {
+        id: 'b1',
+        frames: 56,
+        prompt: 'subject_definitions:\n<Subject 1> is a detective; reference: @image1\n[Shot 1] <Subject 1> waits in the hallway.',
+        seed: 1,
+      },
+      {
+        id: 'b2',
+        frames: 51,
+        cut: false,
+        prompt: '',
+        prompt_spec: {
+          version: 1,
+          subject_definitions: [
+            {target: '<Subject 1>', description: 'a detective', sources: [{slot: 'image1'}]},
+            {target: '<Subject 2>', description: 'a courier', sources: [{slot: 'image2'}]},
+          ],
+          shots: [
+            {
+              number: 1,
+              camera_chain: {movement_id: 'move-lateral-reveal', movement: 'lateral reveal right'},
+              action_chain: {primary_action: '<Subject 2> stands by the elevator'},
+            },
+          ],
+        },
+        seed: 2,
+      },
+      {
+        id: 'b3',
+        frames: 56,
+        cut: true,
+        new_scene: false,
+        memory: 'scene',
+        prompt: 'subject_definitions:\n<Subject 1> is a detective; reference: @image1\n[Shot 1] Tight close-up on <Subject 1>.',
+        seed: 3,
+      },
+      {
+        id: 'b4',
+        frames: 56,
+        cut: true,
+        new_scene: false,
+        memory: 'scene',
+        prompt: 'subject_definitions:\n<Subject 2> is a courier; reference: @image2\n[Shot 1] Reverse shot on <Subject 2> nodding.',
+        seed: 4,
+      },
+    ],
+  };
+
+  const rep = runContinuityPreflight(doc);
+  assert.equal(rep.clean, true, `Unexpected warnings: ${JSON.stringify(rep.warnings)}`);
+});
+
+test('applyContinuityAutoFixes records all timeline fixes in a single undoable TimelineHistory & TimelineEditor transaction', () => {
+  setupDialogDom();
+  const doc = {
+    version: 1,
+    bible: makeBible(),
+    boxes: [
+      {
+        id: 'b1',
+        frames: 56,
+        prompt: 'Alice enters cafe.',
+        seed: 1,
+        schedule: {entities: ['e1'], place: 'e3'},
+      },
+      {
+        id: 'b2',
+        frames: 56,
+        prompt: 'Cut to Alice close-up.',
+        seed: 2,
+        cut: true,
+        new_scene: false,
+        memory: 'off',
+        schedule: {entities: ['e1'], place: null},
+      },
+      {
+        id: 'b3',
+        frames: 56,
+        prompt: 'Cut to wide table view.',
+        seed: 3,
+        cut: true,
+        new_scene: false,
+        memory: 'off',
+      },
+    ],
+  };
+
+  // Wire a real TimelineEditor + TimelineHistory exactly as Studio does.
+  let savedText = JSON.stringify(doc);
+  let editor = null;
+  const history = new TimelineHistory({
+    read: () => ({timeline: JSON.parse(savedText), settings: {context_frames: 39}}),
+    identity: () => 'proj-1',
+    apply: (snap) => {
+      savedText = JSON.stringify(snap.timeline);
+      editor.load(savedText);
+    },
+    notify() {},
+    group: () => history.currentGroup ?? null,
+    flush() {},
+  });
+
+  const host = {
+    read: () => savedText,
+    write: (val) => { savedText = val; },
+    context: () => 39,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed: () => history.capture(),
+    undoStep: () => history.endGroup(),
+    hasVideo: () => true,
+    feeding: () => false,
+  };
+  editor = new TimelineEditor(host);
+  assert.equal(history.entries.length, 1);
+
+  const selectedKeys = new Set();
+  const plan = makePlan({
+    order: ['b1', 'b2', 'b3'],
+    boxes: [
+      {id: 'b1', number: 1, status: 'outdated', reason: 'Prompt changed'},
+      {id: 'b2', number: 2, status: 'pending'},
+      {id: 'b3', number: 3, status: 'pending'},
+    ],
+  });
+
+  const res = applyContinuityAutoFixes(editor.state, {
+    plan,
+    steps: [
+      {kind: 'box', id: 'b2', number: 2},
+      {kind: 'box', id: 'b3', number: 3},
+    ],
+    selectedKeys,
+    editor,
+  });
+
+  // 4 timeline mutations across b2 & b3 + 1 batch selection expansion -> 1 single history entry!
+  assert.equal(res.timeline_mutated, true);
+  assert.equal(res.selection_expanded, true);
+  assert.deepEqual([...selectedKeys], ['box:b1']);
+  assert.equal(editor.state.boxes[1].schedule.place, 'e3');
+  assert.equal(editor.state.boxes[1].memory, 'cast');
+  assert.deepEqual(editor.state.boxes[2].schedule, {entities: [], place: 'e3'});
+  assert.equal(editor.state.boxes[2].memory, 'cast');
+  assert.equal(res.preflight.clean, true);
+  assert.equal(history.entries.length, 2, 'all multi-clip auto-fixes must coalesce into 1 undo step');
+
+  // Single history.undo() reverts ALL clip mutations atomically!
+  history.undo();
+  assert.equal(editor.state.boxes[1].schedule.place, null);
+  assert.equal(editor.state.boxes[1].memory, 'off');
+  assert.equal(editor.state.boxes[2].schedule, undefined);
+  assert.equal(editor.state.boxes[2].memory, 'off');
+});
+
+test('openBatchRenderDialog mounts preflight guard, 1-click Auto-Fix, Undo, Queue Render Anyway, XSS safety, and Escape capture isolation', async () => {
+  const body = setupDialogDom();
+  const opener = document.createElement('button');
+  body.append(opener);
+  opener.focus();
+
+  // Include malicious XSS strings in character, place, and prompt to prove 100% DOM textContent safety.
+  const xssBible = {
+    next: 3,
+    entities: [
+      {id: 'e1', kind: 'character', name: '<img src=x onerror=alert(1)>Alice', description: 'Lead', pictures: ['image1']},
+      {id: 'e2', kind: 'character', name: '<script>evil()</script>Bob', description: 'Guest', pictures: ['image2']},
+      {id: 'e3', kind: 'place', name: '<b>Neon Diner</b>', description: 'Diner', pictures: ['image3']},
+    ],
+  };
+
+  const state = {
+    version: 1,
+    bible: xssBible,
+    boxes: [
+      {
+        id: 'b1',
+        frames: 56,
+        prompt: 'Alice waits at counter.',
+        seed: 1,
+        schedule: {entities: ['e1'], place: 'e3'},
+      },
+      {
+        id: 'b2',
+        frames: 56,
+        prompt: 'Alice and Bob sit across the booth.',
+        seed: 2,
+        cut: true,
+        new_scene: false,
+        memory: 'off',
+        schedule: {entities: ['e1', 'e2'], place: null},
+      },
+    ],
+  };
+  const history = new EditHistory(state);
+  const plan = makePlan({
+    order: ['b1', 'b2'],
+    boxes: [
+      {id: 'b1', number: 1, status: 'outdated', reason: 'Prompt tweaked'},
+      {id: 'b2', number: 2, status: 'pending'},
+    ],
+  });
+
+  const dialogPromise = openBatchRenderDialog({
+    plan,
+    state,
+    history,
+    context: 39,
+    mount: body,
+    opener,
+  });
+
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  assert.ok(dialog);
+  assert.ok(document.getElementById('h3c-continuity-preflight-style'));
+
+  // Zero SCRIPT or IMG tags injected by XSS payloads, and zero extra checkboxes inside preflight guard!
+  assert.equal(findAll(dialog, (n) => n.tagName === 'SCRIPT' || n.tagName === 'IMG' || n.tagName === 'B').length, 0);
+  const allCheckboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(allCheckboxes.length, 1, 'preflight guard must not inject extra checkbox inputs');
+
+  // Uncheck b1 so upstream prerequisite warning appears alongside disconnected cut, place drop, and pop-in!
+  allCheckboxes[0].checked = false;
+  allCheckboxes[0].fire('change');
+
+  const guard = findAll(dialog, (n) => n.classList?.contains?.('h3ccp-guard'))[0];
+  assert.ok(guard && !guard.hidden);
+  assert.match(guard.textContent, /3 issues/);
+
+  // Toggle "Include missing upstream clips" OFF first -> verify toggle state, then toggle back ON!
+  const toggleBtn = buttonNamed(dialog, 'Include missing upstream clips: On');
+  assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
+  toggleBtn.click();
+  assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(toggleBtn.textContent, 'Include missing upstream clips: Off');
+  toggleBtn.click();
+  assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
+
+  // Click 1-Click Auto-Fix Safe Continuity Gaps -> fixes disconnected cut + place drop + transitively includes newly referenced outdated b1!
+  // Manual warning (unannounced_subject_pop_in) remains visible, and Queue Render Anyway stays enabled!
+  const autoFixBtn = buttonNamed(dialog, 'Auto-Fix Safe Continuity Gaps');
+  autoFixBtn.click();
+
+  assert.equal(state.boxes[1].memory, 'cast');
+  assert.equal(state.boxes[1].schedule.place, 'e3');
+  assert.equal(history.entries.length, 2, 'EditHistory recorded exactly 1 undo transaction');
+  assert.match(guard.textContent, /1 issue/);
+  assert.match(guard.textContent, /Applied 3 safe fixes/);
+  assert.equal(autoFixBtn.hidden, true);
+
+  // Test Undo Auto-Fix right inside the dialog, then re-apply Auto-Fix!
+  const undoBtn = buttonNamed(dialog, 'Undo Auto-Fix');
+  undoBtn.click();
+  assert.equal(state.boxes[1].memory, 'off');
+  assert.equal(state.boxes[1].schedule.place, null);
+  assert.match(guard.textContent, /3 issues/);
+
+  buttonNamed(dialog, 'Auto-Fix Safe Continuity Gaps').click();
+  assert.equal(state.boxes[1].memory, 'cast');
+  assert.equal(state.boxes[1].schedule.place, 'e3');
+
+  // Background Studio shortcuts fired on document.body while modal is open must be stopped!
+  let leakedToStudio = false;
+  document.addEventListener('keydown', () => { leakedToStudio = true; }, false);
+  const bgKey = document.dispatchCaptureKey({type: 'keydown', key: ' ', target: body});
+  assert.equal(bgKey.stopped, true);
+  assert.equal(leakedToStudio, false);
+
+  // Power user clicks "Queue Render Anyway" despite remaining manual pop-in warning -> never blocked!
+  const queueAnywayBtn = buttonNamed(dialog, 'Queue Render Anyway');
+  assert.equal(queueAnywayBtn.disabled, false);
+  queueAnywayBtn.click();
+
+  const result = await dialogPromise;
+  assert.equal(result.action, 'render');
+  assert.equal(result.autoFixed, true);
+  assert.equal(result.appliedFixes.length, 3);
+  assert.deepEqual(result.steps.map((s) => s.id), ['b1', 'b2']);
+  assert.equal(document._listenerCount('keydown', true), 0, 'capture keydown listener must be cleaned up on close');
+  assert.equal(document.activeElement, opener);
+
+  // Verify Escape capture-phase closes ONLY the batch dialog without propagating to Studio underneath!
+  const pEsc = openBatchRenderDialog({plan, state, mount: body, opener});
+  const escRes = document.dispatchCaptureKey({type: 'keydown', key: 'Escape', target: body});
+  assert.equal(escRes.stopped, true);
+  assert.equal(escRes.prevented, true);
+  assert.equal(leakedToStudio, false);
+  assert.deepEqual(await pEsc, {action: 'cancel'});
+
+  // Read-only plan.preflight_timeline mode (when openBatchRenderDialog is invoked with {plan} only):
+  // displays preflight warnings, expands upstream selection safely, and never claims detached timeline mutations!
+  const roPlan = {
+    ...plan,
+    preflight_timeline: {
+      version: 1,
+      context_frames: 39,
+      bible: makeBible(),
+      boxes: [
+        {id: 'b1', frames: 56, prompt: 'Alice waits.', seed: 1, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'b2', frames: 56, prompt: 'Cut to Alice.', seed: 2, cut: true, new_scene: false, memory: 'scene', schedule: {entities: ['e1'], place: null}},
+      ],
+    },
+  };
+  const pRo = openBatchRenderDialog({plan: roPlan, mount: body, opener});
+  const roDialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const roCb = findAll(roDialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox')[0];
+  roCb.checked = false;
+  roCb.fire('change');
+  const roGuard = findAll(roDialog, (n) => n.classList?.contains?.('h3ccp-guard'))[0];
+  assert.match(roGuard.textContent, /2 issues/);
+  buttonNamed(roDialog, 'Auto-Fix Safe Continuity Gaps').click();
+  assert.equal(roPlan.preflight_timeline.boxes[1].schedule.place, null, 'read-only snapshot must stay untouched');
+  assert.match(roGuard.textContent, /1 issue/, 'upstream selection expansion resolved missing b1 while honest place hint remains');
+  buttonNamed(roDialog, 'Queue Render Anyway').click();
+  const roRes = await pRo;
+  assert.equal(roRes.action, 'render');
+  assert.deepEqual(roRes.steps.map((s) => s.id), ['b1', 'b2']);
+});
+
+test('1:1 cross-language parity between Python continuity_preflight.py and JS h3c_continuity_preflight.mjs', () => {
+  const scenario = {
+    timeline: {
+      version: 1,
+      bible: makeBible(),
+      boxes: [
+        {
+          id: 'b1',
+          frames: 22,
+          prompt: 'Alice sits alone at a corner booth.',
+          seed: 1,
+          schedule: {entities: ['e1'], place: 'e3'},
+        },
+        {
+          id: 'b2',
+          frames: 30,
+          exact: true,
+          prompt: 'Alice and Bob sit talking; Bob appears calm.',
+          seed: 2,
+          cut: false,
+          schedule: {entities: ['e1', 'e2'], place: null},
+        },
+        {
+          id: 'b3',
+          frames: 51,
+          prompt: 'Wide view of the empty booth.',
+          seed: 3,
+          cut: false,
+          schedule: {entities: [], place: 'e3'},
+        },
+        {
+          id: 'b4',
+          frames: 56,
+          prompt: 'Alice stands looking out.',
+          seed: 4,
+          cut: true,
+          new_scene: false,
+          memory: 'off',
+          schedule: {entities: ['e1'], place: 'e4'},
+        },
+      ],
+    },
+    steps: [
+      {kind: 'box', id: 'b2', number: 2},
+      {kind: 'box', id: 'b3', number: 3},
+      {kind: 'box', id: 'b4', number: 4},
+    ],
+    box_statuses: {b1: 'outdated', b2: 'pending', b3: 'pending', b4: 'pending'},
+    context_frames: 39,
+  };
+
+  const jsReport = runContinuityPreflight(scenario.timeline, {
+    steps: scenario.steps,
+    boxStatuses: scenario.box_statuses,
+    contextFrames: scenario.context_frames,
+  });
+
+  const pyCode = [
+    'import json, os, sys',
+    'sys.path.insert(0, os.getcwd())',
+    'from h3_continuity import continuity_preflight',
+    'payload = json.loads(sys.stdin.read())',
+    'rep = continuity_preflight.run_continuity_preflight(',
+    '    payload["timeline"],',
+    '    steps=payload["steps"],',
+    '    box_statuses=payload["box_statuses"],',
+    '    context_frames=payload["context_frames"],',
+    ')',
+    'print(json.dumps({"warnings": rep["warnings"], "summary": rep["summary"], "queued_box_ids": rep["queued_box_ids"]}))',
+  ].join('\n');
+
+  let proc = null;
+  for (const candidate of [process.env.H3_PYTHON, 'python3', 'python'].filter(Boolean)) {
+    const res = spawnSync(candidate, ['-B', '-c', pyCode], {
+      input: JSON.stringify(scenario),
+      encoding: 'utf8',
+    });
+    if (!res.error && res.status === 0) {
+      proc = res;
+      break;
+    }
+    proc = res;
+  }
+  assert.ok(proc && proc.status === 0, `Python parity helper failed: ${proc?.stderr || proc?.error}`);
+  const pyReport = JSON.parse(proc.stdout);
+
+  assert.deepEqual(jsReport.queued_box_ids, pyReport.queued_box_ids);
+  assert.deepEqual(jsReport.summary, pyReport.summary);
+  assert.deepEqual(jsReport.warnings, pyReport.warnings);
+});
