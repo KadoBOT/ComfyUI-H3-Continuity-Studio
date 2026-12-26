@@ -1,0 +1,1924 @@
+// Zero-GPU pre-render sequence continuity preflight guard & 1-click undo-safe auto-fix engine.
+// Mirrored 1-to-1 with h3_continuity/continuity_preflight.py.
+// Pure DOM + stdlib JS (zero ComfyUI imports) so tests run directly under node --test with fake_dom.mjs.
+
+export const STYLE_ID = 'h3c-continuity-preflight-style';
+
+export const GRID = 17;
+export const MIN_FRESH_FRAMES = 22;
+export const MIN_CONTINUING_FRAMES = 17;
+export const DEFAULT_MAX_FRAMES = 362;
+export const DEFAULT_CONTEXT_FRAMES = 39;
+
+const REVEAL_CAMERA_MOVEMENT_IDS = new Set([
+  'move-lateral-reveal',
+  'move-pan',
+  'move-whip-pan',
+  'move-backward-track',
+  'move-arc-180',
+  'move-orbit-360',
+  'move-drone',
+  'move-crane',
+]);
+
+const REVEAL_CAMERA_MOVEMENTS = new Set([
+  'pull out',
+  'dolly out',
+  'zoom out',
+  'backward tracking',
+  'pan left',
+  'pan right',
+  'whip-pan',
+  'lateral reveal left',
+  'lateral reveal right',
+  '180° arc',
+  'orbit',
+  'reverse orbit',
+  'crane up',
+  'drone aerial',
+]);
+
+const ISOLATION_CAMERA_MOVEMENTS = new Set([
+  'push in',
+  'dolly in',
+  'zoom in',
+  'crash zoom',
+  'snap zoom',
+]);
+
+// Keep regex patterns 1:1 aligned with h3_continuity/continuity_preflight.py.
+const ENTRANCE_OR_REVEAL_RE = new RegExp(
+  '\\b(?:'
+  + 'enter(?:s|ing|ed)?|arrive(?:s|d|ing)?|approach(?:es|ed|ing)?|emerge(?:s|d|ing)?|'
+  + 'join(?:s|ed|ing)?|reveal(?:s|ed|ing)?|uncover(?:s|ed|ing)?|discover(?:s|ed|ing)?|'
+  + 'appear(?:s|ed|ing)?(?:\\s+(?:in|at|on|by|near|behind|beside|from|through|inside|outside|out\\s+of|into|within)\\b|(?=\\s*(?:$|[.,;!?])))|'
+  + '(?:walk(?:s|ing|ed)?|step(?:s|ping|ped)?|come(?:s|ing)?|came|burst(?:s|ing)?|rush(?:es|ed|ing)?|'
+  + 'run(?:s|ning)?|ran|stride(?:s|d|ing)?|strode|slip(?:s|ping|ped)?|pop(?:s|ping|ped)?)'
+  + '\\s+(?:in|into|onto|through|out|up|over|forward|around|toward|towards|from)\\b|'
+  + 'show(?:s|n|ing|ed)?\\s+up|'
+  + 'turn(?:s|ed|ing)?\\s+(?:the\\s+corner|around|to\\s+face|to\\s+see|toward|towards)\\b|'
+  + 'open(?:s|ed|ing)?\\s+the\\s+door\\b|through\\s+the\\s+door(?:way)?\\b|'
+  + 'into\\s+(?:the\\s+)?(?:frame|view|shot|room|hall|office|scene)\\b|'
+  + 'from\\s+off[- ]?screen\\b|off[- ]?screen\\s+entrance\\b|'
+  + 'pan(?:s|ned|ning)?\\s+(?:to|left|right|across|over)\\b|whip[- ]?pan(?:s|ned|ning)?\\b|'
+  + 'tilt(?:s|ed|ing)?\\s+(?:up|down|to)\\b|pull(?:s|ed|ing)?\\s+(?:back|out)\\b|'
+  + 'dolly(?:ing)?\\s+out\\b|dollies\\s+out\\b|zoom(?:s|ed|ing)?\\s+out\\b|'
+  + 'crane(?:s|d|ing)?\\s+(?:up|down)\\b|track(?:s|ed|ing)?\\s+(?:back|backward|sideways|left|right)\\b|'
+  + 'lateral\\s+reveal\\b|cut(?:s|ting)?\\s+to\\s+(?:reveal|show)\\b'
+  + ')',
+  'i',
+);
+
+const EXIT_RE = new RegExp(
+  '\\b(?:'
+  + 'exit(?:s|ed|ing)?|depart(?:s|ed|ing)?|disappear(?:s|ed|ing)?|vanish(?:es|ed|ing)?|'
+  + 'leave(?:s)?|leaving|'
+  + 'left\\s+(?:the\\s+)?(?:room|frame|shot|scene|table|desk|house|building|area)\\b|'
+  + '(?:walk(?:s|ing|ed)?|step(?:s|ping|ped)?|run(?:s|ning)?|ran|rush(?:es|ed|ing)?|slip(?:s|ping|ped)?|head(?:s|ed|ing)?)'
+  + '\\s+(?:out|away|off)\\b|'
+  + 'out\\s+of\\s+(?:the\\s+)?(?:frame|view|shot|room|scene)\\b|off[- ]?screen\\b|'
+  + 'close(?:s|d|ing)?\\s+the\\s+door\\s+behind\\b'
+  + ')',
+  'i',
+);
+
+const ISOLATION_RE = new RegExp(
+  '\\b(?:'
+  + 'extreme\\s+close[- ]?up|medium\\s+close[- ]?up|close[- ]?up|ECU|MCU|macro(?:\\s+shot)?|'
+  + 'tight\\s+(?:on|shot|framing|close[- ]?up)|single\\s+(?:on|shot)|solo\\s+shot|'
+  + 'push(?:es|ed|ing)?\\s+in|dolly(?:ing)?\\s+in|dollies\\s+in|zoom(?:s|ed|ing)?\\s+in|'
+  + 'crash\\s+zoom|snap\\s+zoom|pan(?:s|ned|ning)?\\s+away|turn(?:s|ed|ing)?\\s+away|'
+  + 'rack(?:s|ed|ing)?\\s+focus'
+  + ')\\b',
+  'i',
+);
+
+const SUBJECT_DEF_LINE_RE = /^[ \t]*(<Subject [1-9]\d*>)\s+is\s+(.+?)[ \t]*$/gim;
+const SUBJECT_TAG_FULL_RE = /^<Subject ([1-9]\d*)>$/i;
+const SUBJECT_TAG_SCAN_RE = /<Subject ([1-9]\d*)>/gi;
+const VISUAL_SLOT_FULL_RE = /^@?((?:image|video)[1-9]\d*)$/i;
+const VISUAL_SLOT_SCAN_RE = /@?((?:image|video)[1-9]\d*)\b/i;
+
+const RULE_ORDER = {
+  timing_grid_conflict: 1,
+  upstream_prerequisite_missing: 2,
+  disconnected_same_scene_cut: 3,
+  same_scene_place_drop: 4,
+  same_scene_place_jump: 5,
+  unannounced_subject_pop_in: 6,
+  same_scene_cast_drop: 7,
+};
+
+const KIND_BADGE_LABELS = {
+  disconnected_same_scene_cut: 'Disconnected cut',
+  same_scene_place_drop: 'Place dropped',
+  same_scene_place_jump: 'Location jump',
+  unannounced_subject_pop_in: 'Subject pop-in',
+  same_scene_cast_drop: 'Cast drop',
+  upstream_prerequisite_missing: 'Upstream clip',
+  timing_grid_conflict: 'Timing grid',
+};
+
+const CSS = `
+.h3ccp-guard {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-radius: 7px;
+  border: 1px solid rgba(240, 196, 122, 0.42);
+  background: rgba(240, 196, 122, 0.08);
+  color: #dfe3ea; font-size: 12px; line-height: 1.4;
+}
+.h3ccp-guard-error {
+  border-color: rgba(242, 139, 130, 0.48);
+  background: rgba(242, 139, 130, 0.09);
+}
+.h3ccp-guard-resolved {
+  border-color: rgba(129, 201, 149, 0.45);
+  background: rgba(129, 201, 149, 0.1);
+}
+.h3ccp-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.h3ccp-title-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.h3ccp-title {
+  font-weight: 600; font-size: 12.5px; color: #f5d393;
+}
+.h3ccp-guard-error .h3ccp-title { color: #f6aca6; }
+.h3ccp-guard-resolved .h3ccp-title { color: #9ce0b0; }
+.h3ccp-pill {
+  display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.35;
+  border: 1px solid rgba(240, 196, 122, 0.38); background: rgba(240, 196, 122, 0.14); color: #f0c47a;
+}
+.h3ccp-pill-error {
+  border-color: rgba(242, 139, 130, 0.45); background: rgba(242, 139, 130, 0.16); color: #f6aca6;
+}
+.h3ccp-pill-ok {
+  border-color: rgba(129, 201, 149, 0.45); background: rgba(129, 201, 149, 0.16); color: #9ce0b0;
+}
+.h3ccp-list {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 176px; overflow-y: auto;
+}
+.h3ccp-item {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 7px 9px; border-radius: 5px;
+  border: 1px solid #2c313c; background: #15171c;
+}
+.h3ccp-item-error {
+  border-color: rgba(242, 139, 130, 0.36);
+}
+.h3ccp-item-top {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.h3ccp-clip-tag {
+  font-weight: 600; color: #dfe3ea;
+}
+.h3ccp-kind-badge {
+  display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 4px;
+  font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
+  border: 1px solid rgba(240, 196, 122, 0.34); background: rgba(240, 196, 122, 0.12); color: #f0c47a;
+}
+.h3ccp-item-error .h3ccp-kind-badge {
+  border-color: rgba(242, 139, 130, 0.42); background: rgba(242, 139, 130, 0.14); color: #f6aca6;
+}
+.h3ccp-fix-badge {
+  display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px;
+  font-size: 10.5px; font-weight: 500;
+  border: 1px solid rgba(143, 188, 255, 0.35); background: rgba(61, 107, 184, 0.18); color: #b7d2ff;
+}
+.h3ccp-msg { color: #cfd5df; }
+.h3ccp-hint { color: #9ea6b4; font-size: 11.5px; }
+.h3ccp-applied-summary { color: #bfead0; font-size: 12px; }
+.h3ccp-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.h3ccp-actions-left, .h3ccp-actions-right {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.h3ccp-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 28px; padding: 4px 10px; border-radius: 5px;
+  border: 1px solid #353c49; background: #252a33; color: #dfe3ea;
+  font: 500 12px/1.25 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+}
+.h3ccp-btn:hover:not(:disabled) { background: #2e343f; border-color: #495264; }
+.h3ccp-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ccp-btn:disabled { opacity: 0.45; cursor: default; }
+.h3ccp-btn-autofix {
+  background: #2f5ea8; border-color: #4d80d1; color: #fff; font-weight: 600;
+}
+.h3ccp-btn-autofix:hover:not(:disabled) { background: #396cbe; border-color: #6b99e3; }
+.h3ccp-toggle {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 26px; padding: 3px 8px; border-radius: 5px;
+  border: 1px solid #323846; background: #1b1e25; color: #b7c0ce;
+  font: 500 11.5px/1.2 system-ui, sans-serif; cursor: pointer;
+}
+.h3ccp-toggle[aria-pressed="true"] {
+  border-color: rgba(143, 188, 255, 0.48); background: rgba(61, 107, 184, 0.2); color: #dceaff;
+}
+.h3ccp-toggle:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+`;
+
+export function ensureContinuityPreflightStyle() {
+  if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
+
+function el(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+function cleanText(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+function canonicalSubjectTag(tag) {
+  const trimmed = String(tag ?? '').trim();
+  const match = SUBJECT_TAG_FULL_RE.exec(trimmed);
+  return match ? `<Subject ${Number.parseInt(match[1], 10)}>` : trimmed;
+}
+
+function cleanSubjectDesc(text) {
+  let cleaned = String(text ?? '').replace(/;\s*(?:[^;\r\n]*?\s+)?reference:\s*@?(?:image|video_audio|video|audio)\d+.*$/i, '');
+  cleaned = cleaned.replace(/,?\s+(?:in|from|shown\s+in)\s+@(?:image|video_audio|video|audio)\d+/gi, '');
+  cleaned = cleaned.replace(/@(?:image|video_audio|video|audio)\d+/gi, '');
+  cleaned = cleanText(cleaned).replace(/[.!?]+$/, '');
+  return cleaned.replace(/^[ ,;:-]+|[ ,;:-]+$/g, '');
+}
+
+function extractBibleInfo(bible) {
+  const entitiesById = new Map();
+  const slotToEntity = new Map();
+  const rawEntities = isRecord(bible) && Array.isArray(bible.entities) ? bible.entities : null;
+  if (!rawEntities) return {entitiesById, slotToEntity};
+  for (const item of rawEntities) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue;
+    const id = item.id.trim();
+    const kind = String(item.kind || 'character').trim();
+    const name = cleanText(item.name) || id;
+    const pics = Array.isArray(item.pictures)
+      ? item.pictures.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().toLowerCase())
+      : [];
+    const looks = [];
+    for (const lk of Array.isArray(item.looks) ? item.looks : []) {
+      if (!isRecord(lk)) continue;
+      const lkPics = Array.isArray(lk.pictures)
+        ? lk.pictures.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().toLowerCase())
+        : [];
+      looks.push({from: typeof lk.from === 'string' ? lk.from : '', pictures: lkPics});
+      pics.push(...lkPics);
+    }
+    const pins = (Array.isArray(item.pins) ? item.pins : [])
+      .filter((pin) => isRecord(pin) && typeof pin.box === 'string' && Number.isInteger(pin.frame) && pin.frame >= 0)
+      .map((pin) => ({box: pin.box, frame: pin.frame}));
+    const record = {id, kind, name, pictures: pics, looks, pins};
+    entitiesById.set(id, record);
+    for (const slot of pics) {
+      if (!slotToEntity.has(slot)) slotToEntity.set(slot, record);
+    }
+  }
+  return {entitiesById, slotToEntity};
+}
+
+export function normalizePreflightTimeline(timeline, {contextFrames = null} = {}) {
+  let src = timeline;
+  if (typeof src === 'string') {
+    src = src.trim() ? JSON.parse(src) : {boxes: []};
+  }
+  if (!isRecord(src)) src = {boxes: []};
+
+  let effCtx = contextFrames == null ? DEFAULT_CONTEXT_FRAMES : Number.parseInt(String(contextFrames), 10);
+  if (contextFrames == null && Number.isInteger(src.context_frames)) {
+    effCtx = src.context_frames;
+  }
+  if (!Number.isFinite(effCtx)) effCtx = DEFAULT_CONTEXT_FRAMES;
+
+  const maxFrames = Number.isInteger(src.max_frames) && src.max_frames > 0 ? src.max_frames : DEFAULT_MAX_FRAMES;
+  const rawTracks = Array.isArray(src.tracks) ? structuredClone(src.tracks) : null;
+  const {entitiesById, slotToEntity} = extractBibleInfo(src.bible);
+  const rawBoxes = Array.isArray(src.boxes) ? src.boxes : [];
+
+  const boxes = [];
+  for (let idx = 0; idx < rawBoxes.length; idx += 1) {
+    const raw = rawBoxes[idx];
+    if (!isRecord(raw)) continue;
+    const id = String(raw.id || `box${idx + 1}`);
+    let frames = MIN_FRESH_FRAMES;
+    if (raw.frames != null && Number.isFinite(Number(raw.frames))) {
+      frames = Math.round(Number(raw.frames));
+    } else if (raw.seconds != null && Number.isFinite(Number(raw.seconds))) {
+      frames = Math.round(Number(raw.seconds) * 24);
+    }
+    let normSched = null;
+    if (isRecord(raw.schedule)) {
+      const ents = Array.isArray(raw.schedule.entities)
+        ? raw.schedule.entities.filter((e) => typeof e === 'string' && e).map(String)
+        : [];
+      const place = typeof raw.schedule.place === 'string' && raw.schedule.place ? raw.schedule.place : null;
+      normSched = {entities: ents, place};
+    }
+    const normCast = {};
+    if (isRecord(raw.cast)) {
+      for (const [k, v] of Object.entries(raw.cast)) {
+        if (typeof k === 'string' && typeof v === 'string' && v) {
+          normCast[canonicalSubjectTag(k)] = v;
+        }
+      }
+    }
+    const patchesCount = Number.isInteger(raw.patches_count)
+      ? raw.patches_count
+      : (Array.isArray(raw.patches) ? raw.patches.length : 0);
+    const memories = (Array.isArray(raw.memories) ? raw.memories : [])
+      .filter((m) => isRecord(m) && typeof m.box === 'string')
+      .map((m) => ({box: m.box, frame: Number.isInteger(m.frame) ? m.frame : 0}));
+
+    boxes.push({
+      index: idx,
+      number: idx + 1,
+      id,
+      frames,
+      exact: Boolean(raw.exact),
+      imported: Boolean(raw.imported),
+      cut: Boolean(raw.cut),
+      new_scene: Boolean(raw.new_scene),
+      memory: String(raw.memory || 'off'),
+      memories,
+      loop_to_start: Boolean(raw.loop_to_start),
+      prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
+      beat: typeof raw.beat === 'string' ? raw.beat : '',
+      prompt_spec: isRecord(raw.prompt_spec) ? structuredClone(raw.prompt_spec) : null,
+      schedule: normSched,
+      cast: normCast,
+      plate_changes: Array.isArray(raw.plate_changes) ? [...raw.plate_changes] : [],
+      trim_in: Number.isInteger(raw.trim_in) && raw.trim_in > 0 ? raw.trim_in : 0,
+      trim_out: Number.isInteger(raw.trim_out) ? raw.trim_out : null,
+      freeze: isRecord(raw.freeze) ? structuredClone(raw.freeze) : null,
+      source_take: typeof raw.source_take === 'string' && raw.source_take ? raw.source_take : null,
+      patches_count: patchesCount,
+      track: typeof raw.track === 'string' ? raw.track : null,
+      start: Number.isInteger(raw.start) ? raw.start : null,
+    });
+  }
+
+  return {
+    max_frames: maxFrames,
+    context_frames: effCtx,
+    tracks: rawTracks,
+    has_bible: isRecord(src.bible),
+    bible_entities: entitiesById,
+    slot_to_entity: slotToEntity,
+    boxes,
+  };
+}
+
+function snapFrames(frames, fresh) {
+  const offset = fresh ? 5 : 0;
+  return GRID * Math.max(1, Math.round((frames - offset) / GRID)) + offset;
+}
+
+function generatedFrames(frames, fresh) {
+  const offset = fresh ? 5 : 0;
+  return GRID * Math.max(1, Math.ceil((frames - offset) / GRID)) + offset;
+}
+
+function frameLimits(fresh, context, maxFrames) {
+  return fresh ? [MIN_FRESH_FRAMES, maxFrames] : [MIN_CONTINUING_FRAMES, maxFrames - context];
+}
+
+function isExcluded(box) {
+  return Boolean(box.imported || box.source_take != null || box.freeze != null);
+}
+
+function buildLayout(norm) {
+  const {boxes} = norm;
+  const n = boxes.length;
+  const isTracks = Array.isArray(norm.tracks);
+  const indexById = new Map(boxes.map((b, i) => [b.id, i]));
+  const trackGroups = new Map();
+  const posInTrack = new Array(n).fill(0);
+  const prevAny = new Array(n).fill(null);
+  const nextAny = new Array(n).fill(null);
+
+  if (!isTracks) {
+    const seq = Array.from({length: n}, (_, i) => i);
+    trackGroups.set('legacy', seq);
+    for (let p = 0; p < n; p += 1) {
+      posInTrack[p] = p;
+      prevAny[p] = p > 0 ? p - 1 : null;
+      nextAny[p] = p + 1 < n ? p + 1 : null;
+    }
+  } else {
+    for (let i = 0; i < n; i += 1) {
+      const key = boxes[i].track || 'v1';
+      if (!trackGroups.has(key)) trackGroups.set(key, []);
+      trackGroups.get(key).push(i);
+    }
+    for (const group of trackGroups.values()) {
+      group.sort((a, b) => ((boxes[a].start ?? 0) - (boxes[b].start ?? 0)) || (a - b));
+      for (let p = 0; p < group.length; p += 1) {
+        const i = group[p];
+        posInTrack[i] = p;
+        prevAny[i] = p > 0 ? group[p - 1] : null;
+        nextAny[i] = p + 1 < group.length ? group[p + 1] : null;
+      }
+    }
+  }
+
+  const fresh = boxes.map((b, i) => Boolean(b.cut) || (!isTracks ? i === 0 : prevAny[i] === null));
+  const played = boxes.map((b, i) => ((b.exact || b.imported) ? b.frames : snapFrames(b.frames, fresh[i])));
+  const visible = boxes.map((b, i) => {
+    const rendered = isRecord(b.freeze) && Number.isInteger(b.freeze.frames) ? b.freeze.frames : played[i];
+    const tIn = b.trim_in > 0 ? b.trim_in : 0;
+    const tOut = b.trim_out != null ? Math.min(rendered, b.trim_out) : rendered;
+    return Math.max(0, tOut - tIn);
+  });
+
+  const starts = new Array(n).fill(0);
+  const ends = new Array(n).fill(0);
+  if (!isTracks) {
+    let cursor = 0;
+    for (let i = 0; i < n; i += 1) {
+      starts[i] = cursor;
+      ends[i] = cursor + visible[i];
+      cursor = ends[i];
+    }
+  } else {
+    for (let i = 0; i < n; i += 1) {
+      const s = boxes[i].start ?? 0;
+      starts[i] = s;
+      ends[i] = s + visible[i];
+    }
+  }
+
+  const prevAdj = new Array(n).fill(null);
+  const nextAdj = new Array(n).fill(null);
+  if (!isTracks) {
+    for (let i = 0; i < n; i += 1) {
+      prevAdj[i] = prevAny[i];
+      nextAdj[i] = nextAny[i];
+    }
+  } else {
+    for (let i = 0; i < n; i += 1) {
+      const pa = prevAny[i];
+      const na = nextAny[i];
+      prevAdj[i] = pa != null && ends[pa] === starts[i] ? pa : null;
+      nextAdj[i] = na != null && ends[i] === starts[na] ? na : null;
+    }
+  }
+
+  let firstClipIdx = null;
+  let renderOrder = [];
+  if (n > 0) {
+    if (!isTracks) {
+      firstClipIdx = 0;
+      renderOrder = Array.from({length: n}, (_, i) => i);
+    } else {
+      const trackRank = new Map();
+      (norm.tracks ?? []).forEach((t, rank) => {
+        if (isRecord(t) && t.id != null) trackRank.set(String(t.id), rank);
+      });
+      renderOrder = Array.from({length: n}, (_, i) => i).sort((a, b) => (
+        (starts[a] - starts[b])
+        || ((trackRank.get(boxes[a].track ?? '') ?? 999) - (trackRank.get(boxes[b].track ?? '') ?? 999))
+        || (a - b)
+      ));
+      firstClipIdx = renderOrder[0] ?? null;
+    }
+  }
+
+  return {
+    isTracks,
+    indexById,
+    trackGroups,
+    posInTrack,
+    prevAny,
+    nextAny,
+    prevAdj,
+    nextAdj,
+    fresh,
+    played,
+    visible,
+    starts,
+    ends,
+    firstClipIdx,
+    renderOrder,
+  };
+}
+
+function trackSliceFor(norm, layout, index) {
+  if (!layout.isTracks) {
+    return Array.from({length: index + 1}, (_, i) => i);
+  }
+  const key = norm.boxes[index].track || 'v1';
+  const group = layout.trackGroups.get(key) ?? [];
+  return group.slice(0, layout.posInTrack[index] + 1);
+}
+
+function collectBoxTextAndCamera(box) {
+  const parts = [box.prompt || '', box.beat || ''];
+  const moveIds = new Set();
+  const movements = new Set();
+  const shotSizes = new Set();
+  const spec = box.prompt_spec;
+  if (isRecord(spec)) {
+    if (typeof spec.summary === 'string') parts.push(spec.summary);
+    for (const shot of Array.isArray(spec.shots) ? spec.shots : []) {
+      if (!isRecord(shot)) continue;
+      if (typeof shot.transition === 'string') parts.push(shot.transition);
+      if (isRecord(shot.composition)) {
+        if (typeof shot.composition.shot_size === 'string') {
+          shotSizes.add(shot.composition.shot_size.trim().toLowerCase());
+          parts.push(shot.composition.shot_size);
+        }
+        if (typeof shot.composition.framing === 'string') parts.push(shot.composition.framing);
+      }
+      if (isRecord(shot.subject_state)) {
+        for (const k of ['summary', 'gaze', 'expression', 'posture', 'hands']) {
+          if (typeof shot.subject_state[k] === 'string') parts.push(shot.subject_state[k]);
+        }
+      }
+      if (isRecord(shot.action_chain)) {
+        for (const k of ['initial_state', 'trigger', 'primary_action', 'displacement', 'contact_or_reaction', 'final_state']) {
+          if (typeof shot.action_chain[k] === 'string') parts.push(shot.action_chain[k]);
+        }
+        for (const extra of Array.isArray(shot.action_chain.additional_actions) ? shot.action_chain.additional_actions : []) {
+          if (typeof extra === 'string') parts.push(extra);
+        }
+      }
+      if (isRecord(shot.camera_chain)) {
+        for (const k of ['movement_id', 'secondary_movement_id']) {
+          if (typeof shot.camera_chain[k] === 'string' && shot.camera_chain[k].trim()) {
+            moveIds.add(shot.camera_chain[k].trim().toLowerCase());
+          }
+        }
+        for (const k of ['movement', 'secondary_movement']) {
+          if (typeof shot.camera_chain[k] === 'string' && shot.camera_chain[k].trim()) {
+            movements.add(shot.camera_chain[k].trim().toLowerCase());
+            parts.push(shot.camera_chain[k]);
+          }
+        }
+        for (const k of ['position', 'direction', 'secondary_direction', 'focus']) {
+          if (typeof shot.camera_chain[k] === 'string') parts.push(shot.camera_chain[k]);
+        }
+      }
+      if (isRecord(shot.continuity)) {
+        for (const k of ['continuity', 'recovery']) {
+          if (typeof shot.continuity[k] === 'string') parts.push(shot.continuity[k]);
+        }
+      }
+    }
+  }
+  return {
+    text: parts.filter(Boolean).join('\n'),
+    moveIds,
+    movements,
+    shotSizes,
+  };
+}
+
+export function hasEntranceOrRevealCue(box) {
+  const {text, moveIds, movements} = collectBoxTextAndCamera(box);
+  for (const id of moveIds) {
+    if (REVEAL_CAMERA_MOVEMENT_IDS.has(id)) return true;
+  }
+  for (const move of movements) {
+    if (REVEAL_CAMERA_MOVEMENTS.has(move)) return true;
+  }
+  return ENTRANCE_OR_REVEAL_RE.test(text);
+}
+
+export function hasExitCue(box) {
+  const {text} = collectBoxTextAndCamera(box);
+  return EXIT_RE.test(text);
+}
+
+export function hasIsolationFramingCue(box) {
+  const {text, movements, shotSizes} = collectBoxTextAndCamera(box);
+  for (const move of movements) {
+    if (ISOLATION_CAMERA_MOVEMENTS.has(move)) return true;
+  }
+  for (const s of shotSizes) {
+    if (s.includes('close') || s === 'ecu' || s === 'mcu' || s === 'macro') return true;
+  }
+  return ISOLATION_RE.test(text);
+}
+
+export function extractClipSubjects(norm, boxIndex) {
+  const box = norm.boxes[boxIndex];
+  const bibleEntities = norm.bible_entities;
+  const slotToEntity = norm.slot_to_entity;
+  const nameToEntity = new Map();
+  for (const ent of bibleEntities.values()) {
+    if (ent.kind === 'character' && ent.name) {
+      nameToEntity.set(ent.name.toLowerCase(), ent);
+    }
+  }
+
+  const found = [];
+  const seenKeys = new Set();
+  const boundTags = new Set();
+  const add = (key, label) => {
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    found.push({key, label});
+  };
+
+  // 1. Scheduled Cast entities
+  if (isRecord(box.schedule)) {
+    for (const entId of box.schedule.entities ?? []) {
+      const ent = bibleEntities.get(entId);
+      if (ent && (ent.kind === 'place' || ent.kind === 'prop')) continue;
+      add(`entity:${entId}`, ent ? ent.name : entId);
+    }
+  }
+
+  // 2. Explicit box.cast bindings
+  for (const [tag, entId] of Object.entries(box.cast ?? {})) {
+    boundTags.add(canonicalSubjectTag(tag));
+    const ent = bibleEntities.get(entId);
+    if (ent && (ent.kind === 'place' || ent.kind === 'prop')) continue;
+    add(`entity:${entId}`, ent ? ent.name : `${tag} (${entId})`);
+  }
+
+  // 3. Structured prompt subject_definitions
+  if (isRecord(box.prompt_spec) && Array.isArray(box.prompt_spec.subject_definitions)) {
+    for (const sdef of box.prompt_spec.subject_definitions) {
+      if (!isRecord(sdef)) continue;
+      const rawTarget = cleanText(sdef.target);
+      const canonTarget = rawTarget ? canonicalSubjectTag(rawTarget) : '';
+      if (canonTarget && boundTags.has(canonTarget)) continue;
+
+      let slot = '';
+      for (const src of Array.isArray(sdef.sources) ? sdef.sources : []) {
+        if (isRecord(src) && typeof src.slot === 'string') {
+          const m = VISUAL_SLOT_FULL_RE.exec(src.slot.trim());
+          if (m) {
+            slot = m[1].toLowerCase();
+            break;
+          }
+        }
+      }
+      if (!slot && rawTarget) {
+        const m = VISUAL_SLOT_FULL_RE.exec(rawTarget);
+        if (m) slot = m[1].toLowerCase();
+      }
+      if (slot && slotToEntity.has(slot)) {
+        const ent = slotToEntity.get(slot);
+        if (ent.kind !== 'place' && ent.kind !== 'prop') {
+          add(`entity:${ent.id}`, ent.name);
+        }
+        if (canonTarget) boundTags.add(canonTarget);
+        continue;
+      }
+      if (slot) {
+        const label = canonTarget && !canonTarget.startsWith('@') ? `${canonTarget} (@${slot})` : `@${slot}`;
+        add(`slot:${slot}`, label);
+        if (canonTarget) boundTags.add(canonTarget);
+        continue;
+      }
+      const desc = cleanSubjectDesc(sdef.description ?? '');
+      if (desc) {
+        const matchedEnt = nameToEntity.get(desc.toLowerCase());
+        if (matchedEnt) {
+          add(`entity:${matchedEnt.id}`, matchedEnt.name);
+        } else {
+          const short = desc.length <= 36 ? desc : `${desc.slice(0, 33)}...`;
+          add(`desc:${desc.toLowerCase()}`, canonTarget ? `${canonTarget} (${short})` : short);
+        }
+        if (canonTarget) boundTags.add(canonTarget);
+      }
+    }
+  }
+
+  // 4. Raw prompt `subject_definitions:` lines (`<Subject N> is ...`)
+  const promptText = box.prompt || '';
+  SUBJECT_DEF_LINE_RE.lastIndex = 0;
+  let match;
+  while ((match = SUBJECT_DEF_LINE_RE.exec(promptText)) !== null) {
+    const canonTarget = canonicalSubjectTag(match[1]);
+    if (boundTags.has(canonTarget)) continue;
+    const rhs = match[2];
+    const slotMatch = VISUAL_SLOT_SCAN_RE.exec(rhs);
+    const slot = slotMatch ? slotMatch[1].toLowerCase() : '';
+    if (slot && slotToEntity.has(slot)) {
+      const ent = slotToEntity.get(slot);
+      if (ent.kind !== 'place' && ent.kind !== 'prop') {
+        add(`entity:${ent.id}`, ent.name);
+      }
+      boundTags.add(canonTarget);
+      continue;
+    }
+    if (slot) {
+      add(`slot:${slot}`, `${canonTarget} (@${slot})`);
+      boundTags.add(canonTarget);
+      continue;
+    }
+    const desc = cleanSubjectDesc(rhs);
+    if (desc) {
+      const matchedEnt = nameToEntity.get(desc.toLowerCase());
+      if (matchedEnt) {
+        add(`entity:${matchedEnt.id}`, matchedEnt.name);
+      } else {
+        const short = desc.length <= 36 ? desc : `${desc.slice(0, 33)}...`;
+        add(`desc:${desc.toLowerCase()}`, `${canonTarget} (${short})`);
+      }
+      boundTags.add(canonTarget);
+    }
+  }
+
+  // 5. Fallback inline `<Subject N>` tags
+  if (found.length === 0 && boundTags.size === 0) {
+    SUBJECT_TAG_SCAN_RE.lastIndex = 0;
+    let tagMatch;
+    while ((tagMatch = SUBJECT_TAG_SCAN_RE.exec(promptText)) !== null) {
+      const canon = `<Subject ${Number.parseInt(tagMatch[1], 10)}>`;
+      add(`tag:${canon}`, canon);
+    }
+  }
+
+  return found;
+}
+
+function hasCastBinding(box, carriedPlace = null) {
+  if (box.cast && Object.keys(box.cast).length > 0) return true;
+  if (isRecord(box.schedule) && ((box.schedule.entities?.length ?? 0) > 0 || Boolean(box.schedule.place))) {
+    return true;
+  }
+  return Boolean(carriedPlace);
+}
+
+function memorySourceDependencies(norm, layout, index, plan = null) {
+  const {boxes} = norm;
+  const box = boxes[index];
+  const deps = [];
+  const seen = new Set();
+  const addDep = (srcIdx, kind) => {
+    if (srcIdx == null || srcIdx === index || srcIdx < 0 || srcIdx >= boxes.length) return;
+    if (seen.has(srcIdx)) return;
+    seen.add(srcIdx);
+    deps.push([srcIdx, kind]);
+  };
+
+  const trackSlice = trackSliceFor(norm, layout, index);
+  let sceneStart = trackSlice[0];
+  for (const idxInTrack of trackSlice) {
+    const b = boxes[idxInTrack];
+    if ((b.cut && b.new_scene) || b.plate_changes.length > 0) {
+      sceneStart = idxInTrack;
+    }
+  }
+  const prevAny = layout.prevAny[index];
+
+  const mem = box.memory;
+  if (mem === 'scene') {
+    if (sceneStart !== index) {
+      addDep(sceneStart, 'memory');
+      addDep(prevAny, 'memory');
+    }
+  } else if (mem === 'scene_tail') {
+    if (sceneStart !== index) {
+      addDep(prevAny, 'memory');
+    }
+  } else if (mem === 'selected') {
+    for (const item of box.memories) {
+      addDep(layout.indexById.get(item.box), 'memory');
+    }
+    if (box.cut && !box.new_scene) addDep(prevAny, 'memory');
+  } else if (mem === 'cast') {
+    const sched = box.schedule;
+    if (norm.bible_entities.size > 0 && isRecord(sched)) {
+      for (const entId of sched.entities ?? []) {
+        const ent = norm.bible_entities.get(entId);
+        if (!ent || ent.kind !== 'character') continue;
+        let lookStart = 0;
+        for (const lk of ent.looks ?? []) {
+          const at = layout.indexById.get(lk.from ?? '');
+          if (at != null && lookStart < at && at <= index) lookStart = at;
+        }
+        let pinnedIdx = null;
+        for (const pin of ent.pins ?? []) {
+          const pIdx = layout.indexById.get(pin.box);
+          if (pIdx != null && lookStart <= pIdx && pIdx < index) pinnedIdx = pIdx;
+        }
+        if (pinnedIdx != null) {
+          addDep(pinnedIdx, 'memory');
+        } else {
+          for (const cand of trackSlice.slice(0, -1)) {
+            if (cand < lookStart) continue;
+            const cSched = boxes[cand].schedule;
+            if (isRecord(cSched) && (cSched.entities ?? []).includes(entId)) {
+              addDep(cand, 'memory');
+              break;
+            }
+          }
+        }
+      }
+      const placeId = sched.place;
+      if (placeId) {
+        const placeEnt = norm.bible_entities.get(placeId);
+        let placeStart = 0;
+        if (placeEnt) {
+          for (const lk of placeEnt.looks ?? []) {
+            const at = layout.indexById.get(lk.from ?? '');
+            if (at != null && placeStart < at && at <= index) placeStart = at;
+          }
+        }
+        for (let p = trackSlice.length - 2; p >= 0; p -= 1) {
+          const cand = trackSlice[p];
+          if (cand < placeStart) continue;
+          const cSched = boxes[cand].schedule;
+          if (isRecord(cSched) && cSched.place === placeId) {
+            addDep(cand, 'memory');
+            break;
+          }
+        }
+      }
+      if (box.cut && !box.new_scene) addDep(prevAny, 'memory');
+    } else if (sceneStart !== index) {
+      addDep(sceneStart, 'memory');
+      addDep(prevAny, 'memory');
+    }
+  }
+
+  if (box.loop_to_start && layout.firstClipIdx != null) {
+    addDep(layout.firstClipIdx, 'loop');
+  }
+
+  if (isRecord(plan) && isRecord(plan.box_meta)) {
+    const meta = plan.box_meta[box.id];
+    if (isRecord(meta) && Array.isArray(meta.upstream_prerequisites)) {
+      for (const pre of meta.upstream_prerequisites) {
+        if (isRecord(pre) && typeof pre.id === 'string') {
+          addDep(layout.indexById.get(pre.id), 'memory');
+        }
+      }
+    }
+  }
+
+  return deps;
+}
+
+function expandPlanBoxes(plan, selectedKeys) {
+  const order = Array.isArray(plan.order) ? plan.order : Object.keys(plan.box_meta ?? {});
+  const boxMeta = plan.box_meta ?? {};
+  const selSet = new Set(selectedKeys ?? []);
+  const included = new Set();
+  for (const [boxId, meta] of Object.entries(boxMeta)) {
+    if (meta?.status === 'pending') included.add(boxId);
+    else if ((meta?.status === 'outdated' || meta?.status === 'done') && selSet.has(`box:${boxId}`)) {
+      included.add(boxId);
+    }
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const boxId of order) {
+      if (!included.has(boxId)) continue;
+      const meta = boxMeta[boxId];
+      if (!isRecord(meta)) continue;
+      if (meta.incompatible_rebuild) {
+        for (const depId of meta.required_continuations ?? []) {
+          if (Object.hasOwn(boxMeta, depId) && !included.has(depId)) {
+            included.add(depId);
+            changed = true;
+          }
+        }
+      }
+      for (const pre of meta.upstream_prerequisites ?? []) {
+        const preId = pre?.id;
+        if (typeof preId === 'string' && Object.hasOwn(boxMeta, preId) && !included.has(preId)) {
+          included.add(preId);
+          changed = true;
+        }
+      }
+      for (const dep of meta.memory_loop_dependents ?? []) {
+        const depId = dep?.id;
+        if (typeof depId === 'string' && boxMeta[depId]?.status === 'done' && !included.has(depId)) {
+          included.add(depId);
+          changed = true;
+        }
+      }
+    }
+  }
+  return order.filter((boxId) => included.has(boxId)).map((boxId) => ({kind: 'box', id: boxId}));
+}
+
+function resolveQueuedAndStatuses(norm, layout, {plan, steps, selectedKeys, boxStatuses}) {
+  const statuses = new Map();
+  if (isRecord(plan) && isRecord(plan.box_meta)) {
+    for (const [boxId, meta] of Object.entries(plan.box_meta)) {
+      if (isRecord(meta) && typeof meta.status === 'string') {
+        statuses.set(boxId, meta.status);
+      }
+    }
+  }
+  if (boxStatuses instanceof Map) {
+    for (const [k, v] of boxStatuses.entries()) {
+      if (typeof k === 'string' && typeof v === 'string') statuses.set(k, v);
+    }
+  } else if (isRecord(boxStatuses)) {
+    for (const [k, v] of Object.entries(boxStatuses)) {
+      if (typeof k === 'string' && typeof v === 'string') statuses.set(k, v);
+    }
+  }
+
+  let effectiveSteps = Array.isArray(steps) ? steps : null;
+  if (!effectiveSteps && isRecord(plan)) {
+    if (selectedKeys != null && isRecord(plan.box_meta)) {
+      effectiveSteps = expandPlanBoxes(plan, selectedKeys);
+    } else if (Array.isArray(plan.steps)) {
+      effectiveSteps = plan.steps;
+    }
+  }
+
+  const queuedIds = new Set();
+  if (effectiveSteps) {
+    for (const step of effectiveSteps) {
+      if (isRecord(step) && step.kind === 'box' && typeof step.id === 'string') {
+        queuedIds.add(step.id);
+      }
+    }
+  } else {
+    for (const i of layout.renderOrder) {
+      if (!isExcluded(norm.boxes[i])) queuedIds.add(norm.boxes[i].id);
+    }
+  }
+
+  for (const b of norm.boxes) {
+    if (!statuses.has(b.id)) {
+      statuses.set(b.id, queuedIds.has(b.id) ? 'pending' : 'done');
+    }
+  }
+
+  return {queuedIds, statuses};
+}
+
+function dropConflictWarning(norm, layout, sourceIdx, afterIdx, context) {
+  const sourceBox = norm.boxes[sourceIdx];
+  if (sourceBox.imported || !sourceBox.exact) return null;
+  const fresh = layout.fresh[sourceIdx];
+  const dropped = generatedFrames(sourceBox.frames, fresh) - sourceBox.frames;
+  if (dropped <= 0) return null;
+  const hasTrimOut = sourceBox.trim_out != null && sourceBox.trim_out < layout.played[sourceIdx];
+  if (hasTrimOut || sourceBox.patches_count > 0) return null;
+  const [low, high] = frameLimits(fresh, context, norm.max_frames);
+  const above = generatedFrames(sourceBox.frames, fresh);
+  const lengths = [above - GRID, above].filter((val) => low <= val && val <= high).join(' or ');
+  const afterBox = norm.boxes[afterIdx];
+  return {
+    id: `timing_grid_conflict:drop:${sourceBox.id}->${afterBox.id}`,
+    kind: 'timing_grid_conflict',
+    severity: 'error',
+    box_id: afterBox.id,
+    box_number: afterBox.number,
+    prev_box_id: sourceBox.id,
+    prev_box_number: sourceBox.number,
+    title: 'Off-grid dropped frames block continuation',
+    message: `Clip ${sourceBox.number} drops ${dropped} generated frames (${sourceBox.frames}f exact), so continuing Clip ${afterBox.number} will fail on render.`,
+    suggestion: `Make Clip ${afterBox.number} a Cut, or snap Clip ${sourceBox.number} onto the H3 grid (${lengths} frames).`,
+    auto_fixable: false,
+    fix_action: null,
+    fix_target: null,
+    details: {
+      conflict_type: 'drop_conflict',
+      dropped_frames: dropped,
+      grid_lengths: lengths,
+      context_frames: context,
+    },
+  };
+}
+
+function carryConflictWarning(norm, layout, prevIdx, contIdx, context) {
+  if (layout.fresh[contIdx]) return null;
+  const prevBox = norm.boxes[prevIdx];
+  const hasLeftTrim = prevBox.trim_in > 0;
+  const hasFreeze = prevBox.freeze != null;
+  if (!layout.fresh[prevIdx] && !hasFreeze && !hasLeftTrim) return null;
+  const playedVis = layout.visible[prevIdx];
+  if (playedVis >= context) return null;
+  const contBox = norm.boxes[contIdx];
+  return {
+    id: `timing_grid_conflict:carry:${prevBox.id}->${contBox.id}`,
+    kind: 'timing_grid_conflict',
+    severity: 'error',
+    box_id: contBox.id,
+    box_number: contBox.number,
+    prev_box_id: prevBox.id,
+    prev_box_number: prevBox.number,
+    title: 'Preceding clip shorter than carried context',
+    message: `Clip ${contBox.number} continues Clip ${prevBox.number}, which plays ${playedVis} visible frames (fewer than the ${context} context frames H3 carries).`,
+    suggestion: `Make Clip ${contBox.number} a Cut, or lengthen Clip ${prevBox.number} to at least ${context} frames.`,
+    auto_fixable: false,
+    fix_action: null,
+    fix_target: null,
+    details: {
+      conflict_type: 'carry_conflict',
+      visible_frames: playedVis,
+      context_frames: context,
+    },
+  };
+}
+
+function nowMs() {
+  return typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now();
+}
+
+export function runContinuityPreflight(
+  timeline,
+  {
+    plan = null,
+    steps = null,
+    selectedKeys = null,
+    contextFrames = null,
+    boxStatuses = null,
+  } = {},
+) {
+  const t0 = nowMs();
+  const norm = normalizePreflightTimeline(timeline, {contextFrames});
+  const context = norm.context_frames;
+  const {boxes} = norm;
+  const layout = buildLayout(norm);
+  const {queuedIds, statuses} = resolveQueuedAndStatuses(norm, layout, {
+    plan,
+    steps,
+    selectedKeys,
+    boxStatuses,
+  });
+
+  const warnings = [];
+  const seenWarningIds = new Set();
+  const push = (warning) => {
+    if (!warning || seenWarningIds.has(warning.id)) return;
+    seenWarningIds.add(warning.id);
+    warnings.push(warning);
+  };
+
+  const subjectsByIdx = boxes.map((_, i) => extractClipSubjects(norm, i));
+
+  for (const group of layout.trackGroups.values()) {
+    let activePlace = null;
+    let sceneOnSet = new Map();
+
+    for (let pos = 0; pos < group.length; pos += 1) {
+      const idx = group[pos];
+      const box = boxes[idx];
+      const prevAny = layout.prevAny[idx];
+      const prevAdj = layout.prevAdj[idx];
+      const nextAdj = layout.nextAdj[idx];
+      const fresh = layout.fresh[idx];
+      const isNewScene = pos === 0 || (box.cut && box.new_scene);
+      const join = pos === 0 ? 'start' : (isNewScene ? 'new_scene' : (box.cut ? 'cut' : 'continue'));
+
+      if (isNewScene) {
+        activePlace = null;
+        sceneOnSet = new Map();
+      } else if (prevAny != null && hasExitCue(boxes[prevAny])) {
+        const prevKeys = new Set(subjectsByIdx[prevAny].map((s) => s.key));
+        const kept = new Map();
+        for (const [k, v] of sceneOnSet.entries()) {
+          if (prevKeys.has(k)) kept.set(k, v);
+        }
+        sceneOnSet = kept;
+      }
+
+      const currPlace = isRecord(box.schedule) ? box.schedule.place : null;
+      const currSubjects = subjectsByIdx[idx];
+      const currSubjectMap = new Map(currSubjects.map((s) => [s.key, s.label]));
+      const isQueued = queuedIds.has(box.id) && !isExcluded(box);
+
+      if (isQueued) {
+        // --- Rule 4: H3 Timing / Carry Grid Conflicts ---
+        if (layout.isTracks && !box.cut && prevAdj == null) {
+          push({
+            id: `timing_grid_conflict:orphan_continue:${box.id}`,
+            kind: 'timing_grid_conflict',
+            severity: 'error',
+            box_id: box.id,
+            box_number: box.number,
+            prev_box_id: prevAny != null ? boxes[prevAny].id : null,
+            prev_box_number: prevAny != null ? boxes[prevAny].number : null,
+            title: 'Continue clip has a gap before it on track',
+            message: `Clip ${box.number} is set to Continue without an adjacent preceding clip on its track.`,
+            suggestion: `Switch Clip ${box.number} to Cut or New scene, or close the track gap.`,
+            auto_fixable: false,
+            fix_action: null,
+            fix_target: null,
+            details: {conflict_type: 'orphan_continue', context_frames: context},
+          });
+        }
+
+        if (prevAdj != null && !fresh) {
+          push(dropConflictWarning(norm, layout, prevAdj, idx, context));
+          push(carryConflictWarning(norm, layout, prevAdj, idx, context));
+        }
+        if (nextAdj != null && !layout.fresh[nextAdj]) {
+          push(dropConflictWarning(norm, layout, idx, nextAdj, context));
+          push(carryConflictWarning(norm, layout, idx, nextAdj, context));
+        }
+
+        if (!box.imported) {
+          const [, maxAllowed] = frameLimits(fresh, context, norm.max_frames);
+          if (layout.played[idx] > maxAllowed && layout.visible[idx] > maxAllowed) {
+            push({
+              id: `timing_grid_conflict:max_frames:${box.id}`,
+              kind: 'timing_grid_conflict',
+              severity: 'error',
+              box_id: box.id,
+              box_number: box.number,
+              prev_box_id: prevAdj != null ? boxes[prevAdj].id : null,
+              prev_box_number: prevAdj != null ? boxes[prevAdj].number : null,
+              title: 'Clip exceeds H3 maximum frame budget',
+              message: `Clip ${box.number} plays ${layout.played[idx]} frames, exceeding the ${maxAllowed}-frame H3 limit${fresh ? '' : ` (${norm.max_frames} max minus ${context} carried)`}.`,
+              suggestion: `Shorten Clip ${box.number} to at most ${maxAllowed} frames or split the shot.`,
+              auto_fixable: false,
+              fix_action: null,
+              fix_target: null,
+              details: {
+                conflict_type: 'max_frames_exceeded',
+                played_frames: layout.played[idx],
+                max_allowed: maxAllowed,
+                context_frames: context,
+              },
+            });
+          }
+        }
+
+        // --- Rule 3: Unrendered / Outdated Upstream Continuation or Memory Prerequisite ---
+        const seenUpstreamForBox = new Set();
+        if (!fresh && prevAdj != null) {
+          let chainCursor = prevAdj;
+          while (chainCursor != null) {
+            const upBox = boxes[chainCursor];
+            if (queuedIds.has(upBox.id)) break;
+            const upStatus = statuses.get(upBox.id) ?? 'done';
+            if ((upStatus === 'pending' || upStatus === 'outdated') && !queuedIds.has(upBox.id)) {
+              seenUpstreamForBox.add(upBox.id);
+              const canInclude = !isExcluded(upBox);
+              const isPending = upStatus === 'pending';
+              push({
+                id: `upstream_prerequisite_missing:${box.id}<-${upBox.id}`,
+                kind: 'upstream_prerequisite_missing',
+                severity: isPending ? 'error' : 'warning',
+                box_id: box.id,
+                box_number: box.number,
+                prev_box_id: upBox.id,
+                prev_box_number: upBox.number,
+                title: isPending
+                  ? 'Unrendered upstream continuation clip'
+                  : 'Outdated upstream continuation clip skipped',
+                message: `Clip ${box.number} continues from Clip ${upBox.number}, which is ${isPending ? 'unrendered' : 'outdated'} and not included in this batch.`,
+                suggestion: `Include Clip ${upBox.number} in this batch before rendering Clip ${box.number}.`,
+                auto_fixable: canInclude,
+                fix_action: canInclude ? 'include_upstream_box' : null,
+                fix_target: {
+                  box_id: upBox.id,
+                  box_number: upBox.number,
+                  key: `box:${upBox.id}`,
+                  dependency_kind: 'continuation',
+                  upstream_status: upStatus,
+                },
+              });
+            }
+            if (layout.fresh[chainCursor]) break;
+            chainCursor = layout.prevAdj[chainCursor];
+          }
+        }
+
+        for (const [srcIdx, depKind] of memorySourceDependencies(norm, layout, idx, plan)) {
+          const upBox = boxes[srcIdx];
+          if (seenUpstreamForBox.has(upBox.id)) continue;
+          const upStatus = statuses.get(upBox.id) ?? 'done';
+          if ((upStatus === 'pending' || upStatus === 'outdated') && !queuedIds.has(upBox.id)) {
+            seenUpstreamForBox.add(upBox.id);
+            const canInclude = !isExcluded(upBox);
+            const isPending = upStatus === 'pending';
+            const depLabel = depKind === 'loop' ? 'loop-to-start anchor' : 'visual memory source';
+            push({
+              id: `upstream_prerequisite_missing:${box.id}<-${upBox.id}`,
+              kind: 'upstream_prerequisite_missing',
+              severity: isPending ? 'error' : 'warning',
+              box_id: box.id,
+              box_number: box.number,
+              prev_box_id: upBox.id,
+              prev_box_number: upBox.number,
+              title: isPending
+                ? `Unrendered upstream ${depLabel}`
+                : `Outdated upstream ${depLabel} skipped`,
+              message: `Clip ${box.number} references Clip ${upBox.number} (${depLabel}), which is ${isPending ? 'unrendered' : 'outdated'} and not included in this batch.`,
+              suggestion: `Include Clip ${upBox.number} in this batch so Clip ${box.number} uses current frames.`,
+              auto_fixable: canInclude,
+              fix_action: canInclude ? 'include_upstream_box' : null,
+              fix_target: {
+                box_id: upBox.id,
+                box_number: upBox.number,
+                key: `box:${upBox.id}`,
+                dependency_kind: depKind,
+                upstream_status: upStatus,
+              },
+            });
+          }
+        }
+
+        // --- Rule 1: Disconnected Same-Scene Cut (cut: true, new_scene: false, memory: 'off') ---
+        if (prevAny != null && box.cut && !box.new_scene && box.memory === 'off') {
+          const prevBox = boxes[prevAny];
+          const carriedPlace = !currPlace ? activePlace : currPlace;
+          const targetMem = hasCastBinding(box, carriedPlace) ? 'cast' : 'scene';
+          push({
+            id: `disconnected_same_scene_cut:${box.id}`,
+            kind: 'disconnected_same_scene_cut',
+            severity: 'warning',
+            box_id: box.id,
+            box_number: box.number,
+            prev_box_id: prevBox.id,
+            prev_box_number: prevBox.number,
+            title: 'Disconnected same-scene cut (Visual Memory is Off)',
+            message: `Clip ${box.number} cuts within the same scene as Clip ${prevBox.number} with Visual Memory set to Off, causing H3 to forget the room and on-set characters.`,
+            suggestion: `Upgrade Clip ${box.number} Visual Memory from Off to ${targetMem === 'cast' ? 'Cast' : 'Scene'}.`,
+            auto_fixable: true,
+            fix_action: 'upgrade_memory',
+            fix_target: {
+              box_id: box.id,
+              box_number: box.number,
+              field: 'memory',
+              from: 'off',
+              to: targetMem,
+            },
+          });
+        }
+
+        // --- Rule 2: Same-Scene Place / Cast Drop or Unannounced Subject Pop-In ---
+        if (prevAny != null && !isNewScene) {
+          const prevBox = boxes[prevAny];
+          // 2A & 2B: schedule.place vanished or jumped without new_scene
+          if (activePlace && !currPlace) {
+            const placeEnt = norm.bible_entities.get(activePlace);
+            const placeName = placeEnt ? placeEnt.name : activePlace;
+            push({
+              id: `same_scene_place_drop:${box.id}`,
+              kind: 'same_scene_place_drop',
+              severity: 'warning',
+              box_id: box.id,
+              box_number: box.number,
+              prev_box_id: prevBox.id,
+              prev_box_number: prevBox.number,
+              title: 'Same-scene location dropped from schedule',
+              message: `Clip ${box.number} stays in the same scene as Clip ${prevBox.number} (${placeName}), but schedule.place is unset.`,
+              suggestion: `Carry schedule.place (${placeName}) onto Clip ${box.number}.`,
+              auto_fixable: true,
+              fix_action: 'carry_schedule_place',
+              fix_target: {
+                box_id: box.id,
+                box_number: box.number,
+                field: 'schedule.place',
+                from: null,
+                to: activePlace,
+                place_name: placeName,
+              },
+            });
+          } else if (activePlace && currPlace && currPlace !== activePlace && box.plate_changes.length === 0) {
+            const fromEnt = norm.bible_entities.get(activePlace);
+            const toEnt = norm.bible_entities.get(currPlace);
+            const fromName = fromEnt ? fromEnt.name : activePlace;
+            const toName = toEnt ? toEnt.name : currPlace;
+            push({
+              id: `same_scene_place_jump:${box.id}`,
+              kind: 'same_scene_place_jump',
+              severity: 'warning',
+              box_id: box.id,
+              box_number: box.number,
+              prev_box_id: prevBox.id,
+              prev_box_number: prevBox.number,
+              title: 'Location jumped without New scene',
+              message: `Clip ${box.number} changes schedule.place from ${fromName} to ${toName} while join is '${join}' (not New scene).`,
+              suggestion: `Mark Clip ${box.number} as New scene, or keep schedule.place at ${fromName}.`,
+              auto_fixable: false,
+              fix_action: null,
+              fix_target: null,
+              details: {
+                from_place: activePlace,
+                from_place_name: fromName,
+                to_place: currPlace,
+                to_place_name: toName,
+                join,
+              },
+            });
+          }
+
+          // 2C: Unannounced Subject Pop-In ("person showing from nowhere")
+          const prevSubjects = subjectsByIdx[prevAny];
+          const prevSubjectKeys = new Set(prevSubjects.map((s) => s.key));
+          const baselineKeys = join === 'continue'
+            ? prevSubjectKeys
+            : new Set([...prevSubjectKeys, ...sceneOnSet.keys()]);
+          if (currSubjects.length > 0 && (prevSubjects.length > 0 || sceneOnSet.size > 0)) {
+            const popIns = currSubjects.filter((s) => !baselineKeys.has(s.key));
+            if (popIns.length > 0 && !hasEntranceOrRevealCue(box)) {
+              const names = popIns.map((s) => s.label).join(', ');
+              push({
+                id: `unannounced_subject_pop_in:${box.id}`,
+                kind: 'unannounced_subject_pop_in',
+                severity: 'warning',
+                box_id: box.id,
+                box_number: box.number,
+                prev_box_id: prevBox.id,
+                prev_box_number: prevBox.number,
+                title: 'Unannounced character / subject pop-in',
+                message: `${names} appears in Clip ${box.number} (${join} from Clip ${prevBox.number}) without being on-set in Clip ${prevBox.number} and without an entrance or camera-reveal cue.`,
+                suggestion: `Add an entrance or camera-reveal verb in Clip ${box.number}, include ${names} in Clip ${prevBox.number}, or mark Clip ${box.number} as New scene.`,
+                auto_fixable: false,
+                fix_action: null,
+                fix_target: null,
+                details: {
+                  subjects: popIns.map((s) => s.label),
+                  subject_keys: popIns.map((s) => s.key),
+                  join,
+                },
+              });
+            }
+          }
+
+          // 2D: Same-Scene Cast Drop
+          if (prevSubjects.length > 0) {
+            const droppedAllSchedule = isRecord(prevBox.schedule)
+              && (prevBox.schedule.entities?.length ?? 0) > 0
+              && box.schedule == null
+              && currSubjects.length === 0;
+            if (join === 'continue' || droppedAllSchedule) {
+              const dropped = prevSubjects.filter((s) => !currSubjectMap.has(s.key));
+              if (dropped.length > 0 && !hasExitCue(prevBox) && !hasExitCue(box) && !hasIsolationFramingCue(box)) {
+                const names = dropped.map((s) => s.label).join(', ');
+                push({
+                  id: `same_scene_cast_drop:${box.id}`,
+                  kind: 'same_scene_cast_drop',
+                  severity: 'warning',
+                  box_id: box.id,
+                  box_number: box.number,
+                  prev_box_id: prevBox.id,
+                  prev_box_number: prevBox.number,
+                  title: 'On-set character dropped across continuous join',
+                  message: `${names} was on-set in Clip ${prevBox.number} but vanishes from Clip ${box.number} (${join}) without an exit or close-up framing cue.`,
+                  suggestion: `Keep ${names} scheduled in Clip ${box.number}, add an exit or close-up cue, or switch Clip ${box.number} to a Cut.`,
+                  auto_fixable: false,
+                  fix_action: null,
+                  fix_target: null,
+                  details: {
+                    subjects: dropped.map((s) => s.label),
+                    subject_keys: dropped.map((s) => s.key),
+                    join,
+                  },
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if (currPlace) activePlace = currPlace;
+      if (hasExitCue(box)) {
+        sceneOnSet = new Map(currSubjectMap);
+      } else {
+        for (const [k, v] of currSubjectMap.entries()) sceneOnSet.set(k, v);
+      }
+    }
+  }
+
+  const renderRank = new Map(layout.renderOrder.map((idx, pos) => [boxes[idx].id, pos]));
+  warnings.sort((a, b) => (
+    ((renderRank.get(a.box_id) ?? 999999) - (renderRank.get(b.box_id) ?? 999999))
+    || ((RULE_ORDER[a.kind] ?? 99) - (RULE_ORDER[b.kind] ?? 99))
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  ));
+
+  const byKind = {};
+  let errorCount = 0;
+  let warningCount = 0;
+  let autoFixableCount = 0;
+  for (const w of warnings) {
+    byKind[w.kind] = (byKind[w.kind] ?? 0) + 1;
+    if (w.severity === 'error') errorCount += 1;
+    else warningCount += 1;
+    if (w.auto_fixable) autoFixableCount += 1;
+  }
+
+  const queuedOrdered = layout.renderOrder
+    .map((i) => boxes[i])
+    .filter((b) => queuedIds.has(b.id) && !isExcluded(b))
+    .map((b) => b.id);
+  const elapsedMs = Math.round((nowMs() - t0) * 1000) / 1000;
+
+  return {
+    ok: true,
+    clean: warnings.length === 0,
+    elapsed_ms: elapsedMs,
+    context_frames: context,
+    queued_box_ids: queuedOrdered,
+    warnings,
+    summary: {
+      total: warnings.length,
+      error_count: errorCount,
+      warning_count: warningCount,
+      auto_fixable_count: autoFixableCount,
+      manual_count: warnings.length - autoFixableCount,
+      queued_box_count: queuedOrdered.length,
+      clean: warnings.length === 0,
+      by_kind: byKind,
+    },
+  };
+}
+
+function setBoxPlaceInPlace(box, placeId, {restoreNone = false} = {}) {
+  if (restoreNone) {
+    delete box.schedule;
+    return;
+  }
+  if (!isRecord(box.schedule)) {
+    box.schedule = {entities: [], place: placeId};
+  } else {
+    if (!Array.isArray(box.schedule.entities)) box.schedule.entities = [];
+    box.schedule.place = placeId;
+  }
+}
+
+export function applyContinuityAutoFixes(
+  timeline,
+  {
+    plan = null,
+    steps = null,
+    selectedKeys = null,
+    contextFrames = null,
+    boxStatuses = null,
+    includeUpstream = true,
+    mutateTimeline = true,
+    editor = null,
+    history = null,
+    undoStep = null,
+    commit = null,
+  } = {},
+) {
+  const targetTimeline = timeline ?? editor?.state ?? null;
+  if (!isRecord(targetTimeline) || !Array.isArray(targetTimeline.boxes)) {
+    return {
+      applied: [],
+      timeline_mutated: false,
+      selection_expanded: false,
+      added_keys: [],
+      selected_keys: selectedKeys instanceof Set ? new Set(selectedKeys) : [...(selectedKeys ?? [])],
+      preflight: {ok: true, clean: true, elapsed_ms: 0, context_frames: DEFAULT_CONTEXT_FRAMES, queued_box_ids: [], warnings: [], summary: {total: 0, error_count: 0, warning_count: 0, auto_fixable_count: 0, manual_count: 0, queued_box_count: 0, clean: true, by_kind: {}}},
+      undo() {},
+    };
+  }
+
+  const effCtx = contextFrames ?? editor?.host?.context?.() ?? null;
+  const initial = runContinuityPreflight(targetTimeline, {
+    plan,
+    steps,
+    selectedKeys,
+    contextFrames: effCtx,
+    boxStatuses,
+  });
+  const norm = normalizePreflightTimeline(targetTimeline, {contextFrames: effCtx});
+  const indexById = new Map(norm.boxes.map((b, i) => [b.id, i]));
+
+  // Plan all safe timeline mutations first so they execute inside a single undoable history transaction.
+  const plannedMutations = [];
+  const carriedPlacesById = new Map();
+
+  if (mutateTimeline) {
+    for (const w of initial.warnings) {
+      if (w.kind !== 'same_scene_place_drop' || !w.auto_fixable) continue;
+      const target = w.fix_target;
+      const idx = indexById.get(target.box_id);
+      if (idx == null || !isRecord(targetTimeline.boxes[idx])) continue;
+      const rawBox = targetTimeline.boxes[idx];
+      const hadSchedule = isRecord(rawBox.schedule);
+      const prevPlace = hadSchedule && typeof rawBox.schedule.place === 'string' ? rawBox.schedule.place : null;
+      const newPlace = target.to;
+      carriedPlacesById.set(target.box_id, newPlace);
+      plannedMutations.push({
+        type: 'place',
+        idx,
+        boxId: target.box_id,
+        boxNumber: target.box_number,
+        prevVal: prevPlace,
+        hadSchedule,
+        newVal: newPlace,
+        placeName: target.place_name || newPlace,
+      });
+    }
+
+    for (const w of initial.warnings) {
+      if (w.kind !== 'disconnected_same_scene_cut' || !w.auto_fixable) continue;
+      const target = w.fix_target;
+      const idx = indexById.get(target.box_id);
+      if (idx == null || !isRecord(targetTimeline.boxes[idx])) continue;
+      const rawBox = targetTimeline.boxes[idx];
+      const boxNorm = norm.boxes[idx];
+      const hadMemProp = Object.hasOwn(rawBox, 'memory');
+      const prevMem = boxNorm.memory;
+      const newMem = hasCastBinding(boxNorm, carriedPlacesById.get(target.box_id)) ? 'cast' : target.to;
+      if (prevMem === newMem) continue;
+      plannedMutations.push({
+        type: 'memory',
+        idx,
+        boxId: target.box_id,
+        boxNumber: target.box_number,
+        prevVal: prevMem,
+        hadMemProp,
+        newVal: newMem,
+      });
+    }
+  }
+
+  const beginTx = () => {
+    editor?.host?.undoStep?.();
+    history?.endGroup?.();
+    undoStep?.();
+  };
+  const commitTx = () => {
+    if (editor && typeof editor.commit === 'function') {
+      editor.commit();
+    } else if (history) {
+      if (typeof history.capture === 'function') history.capture();
+      else if (typeof history.record === 'function') history.record(targetTimeline, 'Auto-fix continuity gaps');
+    }
+    commit?.();
+  };
+  const endTx = () => {
+    editor?.host?.undoStep?.();
+    history?.endGroup?.();
+    undoStep?.();
+  };
+
+  const applied = [];
+  const timelineMutated = plannedMutations.length > 0;
+  if (timelineMutated) {
+    beginTx();
+    for (const mut of plannedMutations) {
+      const rawBox = targetTimeline.boxes[mut.idx];
+      if (mut.type === 'place') {
+        setBoxPlaceInPlace(rawBox, mut.newVal);
+        applied.push({
+          kind: 'same_scene_place_drop',
+          box_id: mut.boxId,
+          box_number: mut.boxNumber,
+          field: 'schedule.place',
+          from: mut.prevVal,
+          to: mut.newVal,
+          summary: `Carried schedule.place '${mut.placeName}' onto Clip ${mut.boxNumber}`,
+        });
+      } else if (mut.type === 'memory') {
+        rawBox.memory = mut.newVal;
+        applied.push({
+          kind: 'disconnected_same_scene_cut',
+          box_id: mut.boxId,
+          box_number: mut.boxNumber,
+          field: 'memory',
+          from: mut.prevVal,
+          to: mut.newVal,
+          summary: `Upgraded Clip ${mut.boxNumber} Visual Memory from Off to ${mut.newVal === 'cast' ? 'Cast' : 'Scene'}`,
+        });
+      }
+    }
+    commitTx();
+    endTx();
+  }
+
+  const nextSelectedSet = new Set(selectedKeys ?? []);
+  const addedKeys = [];
+  const simSteps = Array.isArray(steps) ? [...steps] : null;
+
+  if (includeUpstream) {
+    for (let pass = 0; pass <= norm.boxes.length; pass += 1) {
+      const interim = runContinuityPreflight(targetTimeline, {
+        plan,
+        steps: simSteps,
+        selectedKeys: selectedKeys != null ? nextSelectedSet : null,
+        contextFrames: effCtx,
+        boxStatuses,
+      });
+      let newlyAdded = false;
+      for (const w of interim.warnings) {
+        if (w.kind !== 'upstream_prerequisite_missing' || !w.auto_fixable) continue;
+        const target = w.fix_target;
+        const {key, box_id: upId} = target;
+        if (!nextSelectedSet.has(key)) {
+          nextSelectedSet.add(key);
+          addedKeys.push(key);
+          newlyAdded = true;
+          applied.push({
+            kind: 'upstream_prerequisite_missing',
+            box_id: upId,
+            box_number: target.box_number,
+            field: 'selected_keys',
+            from: false,
+            to: true,
+            summary: `Included upstream Clip ${target.box_number} (${target.dependency_kind}) in batch`,
+          });
+        }
+        if (simSteps && !simSteps.some((s) => s.kind === 'box' && s.id === upId)) {
+          simSteps.push({
+            kind: 'box',
+            id: upId,
+            number: target.box_number,
+            role: target.upstream_status === 'outdated' ? 'outdated' : 'unrendered',
+          });
+          newlyAdded = true;
+        }
+      }
+      if (!newlyAdded) break;
+    }
+
+    if (simSteps) {
+      simSteps.sort((a, b) => (
+        ((a.kind === 'box' ? (indexById.get(a.id) ?? 999999) : 999999))
+        - ((b.kind === 'box' ? (indexById.get(b.id) ?? 999999) : 999999))
+      ));
+    }
+  }
+
+  if (selectedKeys instanceof Set) {
+    for (const k of addedKeys) selectedKeys.add(k);
+  }
+
+  const post = runContinuityPreflight(targetTimeline, {
+    plan,
+    steps: simSteps,
+    selectedKeys: (selectedKeys != null || addedKeys.length > 0) ? nextSelectedSet : null,
+    contextFrames: effCtx,
+    boxStatuses,
+  });
+
+  let undone = false;
+  const undo = () => {
+    if (undone) return false;
+    undone = true;
+    if (timelineMutated) {
+      if (history && typeof history.undo === 'function' && history.canUndo && !editor) {
+        history.undo();
+      } else {
+        beginTx();
+        for (let i = plannedMutations.length - 1; i >= 0; i -= 1) {
+          const mut = plannedMutations[i];
+          const rawBox = targetTimeline.boxes[mut.idx];
+          if (!isRecord(rawBox)) continue;
+          if (mut.type === 'place') {
+            setBoxPlaceInPlace(rawBox, mut.prevVal, {restoreNone: !mut.hadSchedule});
+          } else if (mut.type === 'memory') {
+            if (mut.hadMemProp) rawBox.memory = mut.prevVal;
+            else delete rawBox.memory;
+          }
+        }
+        commitTx();
+        endTx();
+      }
+    }
+    if (selectedKeys instanceof Set) {
+      for (const k of addedKeys) selectedKeys.delete(k);
+    }
+    for (const k of addedKeys) nextSelectedSet.delete(k);
+    return true;
+  };
+
+  return {
+    applied,
+    timeline_mutated: timelineMutated,
+    selection_expanded: addedKeys.length > 0,
+    added_keys: addedKeys,
+    selected_keys: selectedKeys instanceof Set ? selectedKeys : [...nextSelectedSet],
+    preflight: post,
+    undo,
+  };
+}
+
+export function filterStaticPreflightWarnings(warnings, steps) {
+  const list = Array.isArray(warnings) ? warnings : [];
+  const queuedIds = new Set(
+    (Array.isArray(steps) ? steps : [])
+      .filter((s) => isRecord(s) && s.kind === 'box' && typeof s.id === 'string')
+      .map((s) => s.id),
+  );
+  const filtered = list.filter((w) => {
+    if (!isRecord(w) || !queuedIds.has(w.box_id)) return false;
+    if (w.kind === 'upstream_prerequisite_missing' && w.fix_target?.box_id && queuedIds.has(w.fix_target.box_id)) {
+      return false;
+    }
+    return true;
+  });
+  const byKind = {};
+  let errorCount = 0;
+  let warningCount = 0;
+  let autoFixableCount = 0;
+  for (const w of filtered) {
+    byKind[w.kind] = (byKind[w.kind] ?? 0) + 1;
+    if (w.severity === 'error') errorCount += 1;
+    else warningCount += 1;
+    if (w.auto_fixable) autoFixableCount += 1;
+  }
+  return {
+    ok: true,
+    clean: filtered.length === 0,
+    elapsed_ms: 0,
+    context_frames: DEFAULT_CONTEXT_FRAMES,
+    queued_box_ids: [...queuedIds],
+    warnings: filtered,
+    summary: {
+      total: filtered.length,
+      error_count: errorCount,
+      warning_count: warningCount,
+      auto_fixable_count: autoFixableCount,
+      manual_count: filtered.length - autoFixableCount,
+      queued_box_count: queuedIds.size,
+      clean: filtered.length === 0,
+      by_kind: byKind,
+    },
+  };
+}
+
+function formatAutoFixBadge(warning) {
+  if (!warning.auto_fixable || !warning.fix_target) return '';
+  if (warning.fix_action === 'upgrade_memory') {
+    return `Auto-fix: Memory → ${warning.fix_target.to === 'cast' ? 'Cast' : 'Scene'}`;
+  }
+  if (warning.fix_action === 'carry_schedule_place') {
+    return `Auto-fix: Place → ${warning.fix_target.place_name || warning.fix_target.to}`;
+  }
+  if (warning.fix_action === 'include_upstream_box') {
+    return `Auto-fix: +Clip ${warning.fix_target.box_number}`;
+  }
+  return 'Auto-fix ready';
+}
+
+export function createContinuityPreflightPanel({
+  onAutoFix = null,
+  onUndoAutoFix = null,
+  onQueueAnyway = null,
+  onToggleIncludeUpstream = null,
+} = {}) {
+  ensureContinuityPreflightStyle();
+
+  let includeUpstream = true;
+
+  const root = el('section', 'h3ccp-guard');
+  root.setAttribute('aria-label', 'Continuity preflight guard');
+  root.hidden = true;
+
+  const head = el('div', 'h3ccp-head');
+  const titleRow = el('div', 'h3ccp-title-row');
+  const titleEl = el('span', 'h3ccp-title', 'Continuity Preflight');
+  const countPill = el('span', 'h3ccp-pill');
+  titleRow.append(titleEl, countPill);
+  head.append(titleRow);
+
+  const appliedSummaryEl = el('div', 'h3ccp-applied-summary');
+  appliedSummaryEl.hidden = true;
+
+  const listEl = el('div', 'h3ccp-list');
+
+  const actionsEl = el('div', 'h3ccp-actions');
+  const actionsLeft = el('div', 'h3ccp-actions-left');
+  const actionsRight = el('div', 'h3ccp-actions-right');
+
+  const autoFixBtn = el('button', 'h3ccp-btn h3ccp-btn-autofix', 'Auto-Fix Safe Continuity Gaps');
+  autoFixBtn.type = 'button';
+  autoFixBtn.dataset.action = 'autofix-continuity';
+  autoFixBtn.addEventListener('click', () => {
+    if (!autoFixBtn.disabled) onAutoFix?.({includeUpstream});
+  });
+
+  // Button-based aria-pressed toggle (never an <input type="checkbox">) so clip-list checkbox selectors stay exact.
+  const upstreamToggleBtn = el('button', 'h3ccp-toggle', 'Include missing upstream clips: On');
+  upstreamToggleBtn.type = 'button';
+  upstreamToggleBtn.dataset.action = 'toggle-include-upstream';
+  upstreamToggleBtn.setAttribute('aria-pressed', 'true');
+  upstreamToggleBtn.title = 'Expand batch selection to include missing or outdated upstream continuation and memory prerequisites during Auto-Fix';
+  upstreamToggleBtn.addEventListener('click', () => {
+    includeUpstream = !includeUpstream;
+    upstreamToggleBtn.setAttribute('aria-pressed', includeUpstream ? 'true' : 'false');
+    upstreamToggleBtn.textContent = `Include missing upstream clips: ${includeUpstream ? 'On' : 'Off'}`;
+    onToggleIncludeUpstream?.(includeUpstream);
+  });
+
+  const undoBtn = el('button', 'h3ccp-btn', 'Undo Auto-Fix');
+  undoBtn.type = 'button';
+  undoBtn.dataset.action = 'undo-autofix';
+  undoBtn.hidden = true;
+  undoBtn.addEventListener('click', () => {
+    if (!undoBtn.disabled) onUndoAutoFix?.();
+  });
+
+  const queueAnywayBtn = el('button', 'h3ccp-btn', 'Queue Render Anyway');
+  queueAnywayBtn.type = 'button';
+  queueAnywayBtn.dataset.action = 'queue-render-anyway';
+  queueAnywayBtn.title = 'Proceed and queue the selected render steps without blocking on continuity warnings';
+  queueAnywayBtn.addEventListener('click', () => {
+    if (!queueAnywayBtn.disabled) onQueueAnyway?.();
+  });
+
+  actionsLeft.append(autoFixBtn, upstreamToggleBtn, undoBtn);
+  actionsRight.append(queueAnywayBtn);
+  actionsEl.append(actionsLeft, actionsRight);
+
+  root.append(head, appliedSummaryEl, listEl, actionsEl);
+
+  function update({report = null, stepsCount = 0, lastAutoFix = null, canMutateTimeline = true} = {}) {
+    const warnings = report?.warnings ?? [];
+    const summary = report?.summary ?? {total: 0, error_count: 0, warning_count: 0, auto_fixable_count: 0};
+    const hasApplied = Boolean(lastAutoFix && lastAutoFix.applied?.length > 0);
+
+    if (warnings.length === 0 && !hasApplied) {
+      root.hidden = true;
+      listEl.replaceChildren();
+      return;
+    }
+
+    root.hidden = false;
+    root.classList.toggle('h3ccp-guard-error', warnings.length > 0 && summary.error_count > 0);
+    root.classList.toggle('h3ccp-guard-resolved', warnings.length === 0 && hasApplied);
+
+    if (warnings.length === 0 && hasApplied) {
+      titleEl.textContent = 'Continuity Preflight · Ready to render';
+      countPill.className = 'h3ccp-pill h3ccp-pill-ok';
+      countPill.textContent = `${lastAutoFix.applied.length} fixed`;
+    } else {
+      titleEl.textContent = 'Continuity Preflight Guard';
+      countPill.className = summary.error_count > 0 ? 'h3ccp-pill h3ccp-pill-error' : 'h3ccp-pill';
+      countPill.textContent = `${warnings.length} ${warnings.length === 1 ? 'issue' : 'issues'}`;
+    }
+
+    if (hasApplied) {
+      appliedSummaryEl.hidden = false;
+      appliedSummaryEl.textContent = `Applied ${lastAutoFix.applied.length} safe ${lastAutoFix.applied.length === 1 ? 'fix' : 'fixes'}: ${lastAutoFix.applied.map((f) => f.summary).join('; ')}.`;
+      undoBtn.hidden = false;
+    } else {
+      appliedSummaryEl.hidden = true;
+      appliedSummaryEl.textContent = '';
+      undoBtn.hidden = true;
+    }
+
+    const fixableWarnings = warnings.filter((w) => (
+      w.auto_fixable
+      && (w.kind === 'upstream_prerequisite_missing' ? includeUpstream : canMutateTimeline)
+    ));
+    const hasUpstreamWarnings = warnings.some((w) => w.kind === 'upstream_prerequisite_missing' && w.auto_fixable);
+
+    const rows = warnings.map((w) => {
+      const item = el('div', w.severity === 'error' ? 'h3ccp-item h3ccp-item-error' : 'h3ccp-item');
+      item.dataset.warningKind = w.kind;
+      item.dataset.boxId = w.box_id;
+      const top = el('div', 'h3ccp-item-top');
+      const clipLabel = w.prev_box_number != null
+        ? `Clip ${w.prev_box_number} → Clip ${w.box_number}`
+        : `Clip ${w.box_number}`;
+      top.append(
+        el('span', 'h3ccp-clip-tag', clipLabel),
+        el('span', 'h3ccp-kind-badge', KIND_BADGE_LABELS[w.kind] || w.kind),
+      );
+      const fixLabel = formatAutoFixBadge(w);
+      if (fixLabel && (w.kind === 'upstream_prerequisite_missing' ? includeUpstream : canMutateTimeline)) {
+        top.append(el('span', 'h3ccp-fix-badge', fixLabel));
+      }
+      const msg = el('div', 'h3ccp-msg', w.message);
+      const hint = el('div', 'h3ccp-hint', w.suggestion);
+      item.append(top, msg, hint);
+      return item;
+    });
+    listEl.replaceChildren(...rows);
+    listEl.hidden = rows.length === 0;
+
+    autoFixBtn.hidden = fixableWarnings.length === 0;
+    autoFixBtn.disabled = fixableWarnings.length === 0;
+    autoFixBtn.title = fixableWarnings.length > 0
+      ? `Apply ${fixableWarnings.length} undoable continuity ${fixableWarnings.length === 1 ? 'fix' : 'fixes'} in one transaction`
+      : '';
+
+    upstreamToggleBtn.hidden = !(hasUpstreamWarnings || fixableWarnings.length > 0);
+
+    queueAnywayBtn.hidden = warnings.length === 0;
+    queueAnywayBtn.disabled = stepsCount === 0;
+  }
+
+  return {
+    root,
+    autoFixButton: autoFixBtn,
+    upstreamToggleButton: upstreamToggleBtn,
+    undoButton: undoBtn,
+    queueAnywayButton: queueAnywayBtn,
+    get includeUpstream() {
+      return includeUpstream;
+    },
+    update,
+  };
+}

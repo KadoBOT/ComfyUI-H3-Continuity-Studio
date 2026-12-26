@@ -6,6 +6,7 @@ from safetensors import SafetensorError
 
 from . import (
     bridges,
+    continuity_preflight,
     layers,
     regeneration,
     replacement,
@@ -761,6 +762,22 @@ def inspect(
         selectable_done=bool(include_all),
         include_rendered_bridges=bool(include_all),
     )
+    preflight_snapshot = continuity_preflight.build_preflight_timeline_snapshot(
+        parsed,
+        context_frames=eff_ctx,
+    )
+    preflight_report = continuity_preflight.run_continuity_preflight(
+        preflight_snapshot,
+        plan={
+            "order": ordered_ids,
+            "box_meta": box_meta,
+            "layers_meta": layers_meta,
+            "bridges_meta": bridges_meta,
+            **resolved,
+        },
+        steps=resolved["steps"],
+        context_frames=eff_ctx,
+    )
 
     return {
         "ok": True,
@@ -772,6 +789,9 @@ def inspect(
         "layers_meta": layers_meta,
         "bridges_meta": bridges_meta,
         **resolved,
+        "preflight_warnings": preflight_report["warnings"],
+        "preflight_summary": preflight_report["summary"],
+        "preflight_timeline": preflight_snapshot,
     }
 
 
