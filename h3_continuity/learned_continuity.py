@@ -19,6 +19,7 @@ continuation windows:
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import copy
 import math
 import threading
@@ -162,6 +163,18 @@ _REPLICA_LOCK = threading.Lock()
 _DEVICE_REPLICAS: weakref.WeakKeyDictionary[nn.Module, dict[str, nn.Module]] = weakref.WeakKeyDictionary()
 
 
+def _pause_malloc_graph():
+    """Pause ComfyUI's aimdo allocation graph when caching persistent device tensors inside forward hooks."""
+    try:
+        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
+        pause_fn = getattr(cmp, "pause_malloc_graph", None)
+        if callable(pause_fn):
+            return pause_fn()
+    except Exception:
+        pass
+    return nullcontext()
+
+
 def _module_device(mod: nn.Module) -> torch.device:
     for p in mod.parameters():
         return p.device
@@ -185,8 +198,9 @@ def _module_for_device(mod: nn.Module, target_device: torch.device) -> Any:
             _DEVICE_REPLICAS[mod] = per_dev
         replica = per_dev.get(dev_key)
         if replica is None:
-            replica = copy.deepcopy(mod).to(target_device)
-            replica.eval()
+            with _pause_malloc_graph():
+                replica = copy.deepcopy(mod).to(target_device)
+                replica.eval()
             per_dev[dev_key] = replica
         return replica
 
@@ -493,13 +507,28 @@ class CalibratedVAEWrapper:
         self.strength = float(strength)
         self.abs_offset = int(abs_offset)
 
+    def _calibrate_encoded(self, encoded: Any) -> Any:
+        if not torch.is_tensor(encoded):
+            return encoded
+        z5 = encoded.unsqueeze(0) if encoded.ndim == 4 else encoded
+        if z5.ndim != 5 or int(z5.shape[1]) != LATENT_CHANNELS:
+            return encoded
+        with _pause_malloc_graph():
+            cal = _module_for_device(self._calibrator, z5.device)
+            with torch.no_grad():
+                corrected = cal(z5, abs_offset=self.abs_offset, strength=self.strength)
+        return corrected.squeeze(0) if encoded.ndim == 4 else corrected
+
     def encode(self, pixels: torch.Tensor, *args: Any, **kwargs: Any) -> torch.Tensor:
         encoded = self._vae.encode(pixels, *args, **kwargs)
-        z5 = encoded.unsqueeze(0) if encoded.ndim == 4 else encoded
-        cal = _module_for_device(self._calibrator, z5.device)
-        with torch.no_grad():
-            corrected = cal(z5, abs_offset=self.abs_offset, strength=self.strength)
-        return corrected.squeeze(0) if encoded.ndim == 4 else corrected
+        return self._calibrate_encoded(encoded)
+
+    def encode_tiled(self, pixels: torch.Tensor, *args: Any, **kwargs: Any) -> Any:
+        encode_tiled_fn = getattr(self._vae, "encode_tiled", None)
+        if not callable(encode_tiled_fn):
+            return self.encode(pixels)
+        encoded = encode_tiled_fn(pixels, *args, **kwargs)
+        return self._calibrate_encoded(encoded)
 
     def decode(self, *args: Any, **kwargs: Any) -> Any:
         return self._vae.decode(*args, **kwargs)
@@ -857,59 +886,108 @@ def apply_seam_continuity_lora(
             scale = eff_strength * (alpha_val / max(1, rank))
             parsed_pairs[(b_idx, proj_name)] = (down_w, up_w, scale)
 
+    dev_cache: dict[tuple[int, str, str], tuple[torch.Tensor, torch.Tensor]] = {}
+    dev_cache_lock = threading.Lock()
+
     def _run_with_sidecar_hooks(
         dm: nn.Module,
         run_fn: Any,
         denoise_mask: torch.Tensor | None,
         transformer_options: dict[str, Any] | None,
     ) -> Any:
-        handles = []
         blocks = getattr(dm, "blocks", None)
         if blocks is None:
             return run_fn()
-        dev_cache: dict[tuple[int, str, str], tuple[torch.Tensor, torch.Tensor]] = {}
+        if seam_scoped:
+            if seam_window_tokens <= 0 or transformer_options is None:
+                return run_fn()
+            # Clip 1 / unmasked fresh or cut clips have no carried prefix seam: skip registering all 16 forward hooks!
+            if denoise_mask is None or not torch.is_tensor(denoise_mask):
+                return run_fn()
+
+        handles = []
+        # Lazily computed once per forward pass (after MiniMaxH3Model._forward populates minimax_h3_layout):
+        # [resolved: bool, full_weights: Tensor | None, seq_len: int]
+        seam_plan: list[Any] = [False, None, 0]
+        row_cursors: dict[tuple[int, str], int] = {}
+
+        def _resolve_seam_weights(device: torch.device) -> tuple[torch.Tensor | None, int]:
+            if seam_plan[0]:
+                return seam_plan[1], seam_plan[2]
+            seam_plan[0] = True
+            layout = transformer_options.get("minimax_h3_layout") if transformer_options is not None else None
+            v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
+            sig = getattr(layout, "signature", None)
+            seq_len = int(getattr(layout, "seq_len", -1) or -1)
+            if v_span is None or not sig or len(sig) < 4 or seq_len <= 0:
+                return None, 0
+            va, vb = int(v_span[0]), int(v_span[1])
+            t_tok = int(sig[1])
+            frame_rows = (vb - va) // max(1, t_tok)
+            if frame_rows <= 0 or va + t_tok * frame_rows != vb or vb > seq_len:
+                return None, 0
+            with _pause_malloc_graph():
+                c_tok = _extract_leading_frozen_tokens(denoise_mask, t_tok)
+                if c_tok <= 0:
+                    return None, 0
+                full_w = torch.zeros(seq_len, 1, device=device, dtype=torch.float32)
+                t_weights = torch.zeros(t_tok, device=device, dtype=torch.float32)
+                lo = max(0, c_tok - 2)
+                hi = min(t_tok, c_tok + int(seam_window_tokens))
+                for ti in range(lo, hi):
+                    if ti < c_tok:
+                        t_weights[ti] = 0.5 * (ti - lo + 1) / max(1, c_tok - lo)
+                    else:
+                        u = (ti - c_tok) / float(max(1, seam_window_tokens))
+                        t_weights[ti] = 0.5 * (1.0 + math.cos(math.pi * min(1.0, u)))
+                full_w[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
+            seam_plan[1] = full_w
+            seam_plan[2] = seq_len
+            return full_w, seq_len
 
         def _make_hook(b_idx: int, proj_name: str, down_cpu: torch.Tensor, up_cpu: torch.Tensor, sc: float):
+            cursor_key = (b_idx, proj_name)
+
             def _hook(_mod: nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> torch.Tensor:
                 if not inputs or not torch.is_tensor(inputs[0]) or not torch.is_tensor(output):
                     return output
                 x_in = inputs[0]
+                if x_in.ndim < 2:
+                    return output
 
                 weights: torch.Tensor | None = None
                 if seam_scoped:
-                    if seam_window_tokens <= 0 or transformer_options is None:
+                    full_w, seq_len = _resolve_seam_weights(x_in.device)
+                    if full_w is None or seq_len <= 0:
                         return output
-                    layout = transformer_options.get("minimax_h3_layout")
-                    v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
-                    sig = getattr(layout, "signature", None)
-                    if v_span is None or not sig or len(sig) < 4 or x_in.shape[0] != getattr(layout, "seq_len", -1):
+                    rows_n = int(x_in.shape[0])
+                    if rows_n == seq_len:
+                        weights = full_w
+                        row_cursors[cursor_key] = 0
+                    elif 0 < rows_n < seq_len:
+                        # BlockSparseAttention projects qkv_proj in PRODUCER_CHUNK (4096-row) slices whose target-video
+                        # rows [va:vb] preserve exact global row indices across both unpermuted and sink_plan orderings.
+                        cur = row_cursors.get(cursor_key, 0)
+                        if cur >= seq_len:
+                            cur = 0
+                        if cur + rows_n > seq_len:
+                            row_cursors[cursor_key] = 0
+                            return output
+                        weights = full_w[cur : cur + rows_n]
+                        next_cur = cur + rows_n
+                        row_cursors[cursor_key] = 0 if next_cur >= seq_len else next_cur
+                    else:
                         return output
-                    va, vb = v_span
-                    t_tok = int(sig[1])
-                    frame_rows = (vb - va) // max(1, t_tok)
-                    if frame_rows <= 0 or va + t_tok * frame_rows != vb:
-                        return output
-                    c_tok = _extract_leading_frozen_tokens(denoise_mask, t_tok)
-                    # Clip 1 (unmasked t2va / all-1s -> c_tok == 0) or fully frozen clips have no continuation seam:
-                    # seam_scoped=True must be a strict no-op (0.0 weight) rather than applying full LoRA globally.
-                    if c_tok <= 0:
-                        return output
-                    weights = torch.zeros(x_in.shape[0], 1, device=x_in.device, dtype=torch.float32)
-                    t_weights = torch.zeros(t_tok, device=x_in.device, dtype=torch.float32)
-                    lo = max(0, c_tok - 2)
-                    hi = min(t_tok, c_tok + int(seam_window_tokens))
-                    for ti in range(lo, hi):
-                        if ti < c_tok:
-                            t_weights[ti] = 0.5 * (ti - lo + 1) / max(1, c_tok - lo)
-                        else:
-                            u = (ti - c_tok) / float(max(1, seam_window_tokens))
-                            t_weights[ti] = 0.5 * (1.0 + math.cos(math.pi * min(1.0, u)))
-                    weights[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
 
                 ck = (b_idx, proj_name, str(x_in.device))
-                if ck not in dev_cache:
-                    dev_cache[ck] = (down_cpu.to(device=x_in.device), up_cpu.to(device=x_in.device))
-                d_w, u_w = dev_cache[ck]
+                pair = dev_cache.get(ck)
+                if pair is None:
+                    with dev_cache_lock, _pause_malloc_graph():
+                        pair = dev_cache.get(ck)
+                        if pair is None:
+                            pair = (down_cpu.to(device=x_in.device), up_cpu.to(device=x_in.device))
+                            dev_cache[ck] = pair
+                d_w, u_w = pair
                 delta = ((x_in.float() @ d_w.T) @ u_w.T) * sc
                 if weights is not None:
                     delta = delta * weights

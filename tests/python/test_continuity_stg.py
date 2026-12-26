@@ -872,6 +872,68 @@ class RealMiniMaxH3AndProtectionCompositionTest(unittest.TestCase):
             )
             self.assertTrue(torch.equal(v_flat_stg, v_flat_clean))
 
+    def test_stg_pauses_malloc_graph_isolates_sparse_uuids_and_avoids_full_fp32_clones(self):
+        """Regression for RTX 5090 DynamicVRAM crash: STG must pause aimdo malloc_graph,
+        isolate perturbed BlockSparseAttention UUIDs, and avoid 9x BF16/FP32 full-sequence clones."""
+        torch.manual_seed(2027)
+        seg_cont = _plan(22, 56, latent_size=(4, 4))
+        patcher, _ = _make_mock_patcher(num_layers=4, latent_t=17, ctx_tok=7, use_const_sampling=False)
+
+        pause_entries = [0]
+
+        class _PauseSpy:
+            def __enter__(self):
+                pause_entries[0] += 1
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        seen_uuids: list[tuple] = []
+        seen_perturbed: list[bool] = []
+
+        def spy_apply(xx, tt, **c):
+            topts = c.get("transformer_options") or {}
+            seen_uuids.append(tuple(topts.get("uuids") or ()))
+            seen_perturbed.append(continuity_stg._H3C_STG_PERTURBED_KEY in topts)
+            return patcher.model.apply_model(xx, tt, **c)
+
+        for mode in ("context_contrast", "temporal_skip", "hybrid"):
+            guided = nodes.H3C_ContinuationModel.execute(
+                patcher,
+                seg_cont,
+                stg_scale=0.8,
+                stg_mode=mode,
+                stg_blocks="1",
+                stg_start=0.10,
+                stg_end=0.38,
+            ).args[0]
+            fn = guided.model_options["model_function_wrapper"]
+            seen_uuids.clear()
+            seen_perturbed.clear()
+            pause_entries[0] = 0
+            x_bf16 = torch.randn(1, 24, 17, 4, 4, dtype=torch.bfloat16)
+            base_uuid = "base-cond-uuid"
+            with mock.patch("comfy.model_prefetch.pause_malloc_graph", side_effect=_PauseSpy):
+                out = fn(
+                    spy_apply,
+                    {
+                        "input": x_bf16,
+                        "timestep": torch.tensor([0.75]),
+                        "c": {"transformer_options": {"uuids": [base_uuid]}},
+                    },
+                )
+            self.assertEqual(out.dtype, torch.bfloat16)
+            self.assertGreater(pause_entries[0], 0, f"{mode} must pause comfy.model_prefetch malloc_graph!")
+            self.assertEqual(seen_perturbed, [False, True])
+            self.assertEqual(len(seen_uuids), 2)
+            self.assertEqual(seen_uuids[0], (base_uuid,))
+            self.assertNotEqual(
+                seen_uuids[1],
+                seen_uuids[0],
+                f"{mode} perturbed pass must not share clean_args BlockSparseAttention uuids!",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

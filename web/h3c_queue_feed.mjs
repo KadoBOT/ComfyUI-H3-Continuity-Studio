@@ -7,9 +7,11 @@
 export const DEFAULT_AHEAD = 3;
 // Checks the posted runs against ComfyUI's queue and history, in case an event was missed or the queue was cleared.
 const WATCHDOG_MS = 20000;
+const DIRECT_WATCHDOG_MS = 10000;
 const SETTLE_MS = 1000;
 const DEFAULT_GONE_CONFIRM_MS = 2500;
 const DEFAULT_RETRY_DELAYS = [1500, 3000];
+export const DEFAULT_LOOKUP_TIMEOUT_MS = 8000;
 
 // The setting's value as a count of runs to keep queued: 0 queues everything at once, anything unusable falls back
 // to the default.
@@ -19,27 +21,99 @@ export function queueAhead(value) {
   return Number.isFinite(count) && count >= 0 ? count : DEFAULT_AHEAD;
 }
 
-// Checks ComfyUI's /queue first, then /history/<id> sequentially so a run transitioning out of /queue into
-// /history cannot slip between two parallel requests. Non-2xx HTTP responses throw so reconcile treats them
-// as transient lookup errors instead of falsely concluding the queue was cleared.
-export async function lookupRunState(id, fetchFn = globalThis.fetch) {
-  const queueRes = await fetchFn('/queue');
-  if (!queueRes.ok) throw new Error(`Queue lookup HTTP ${queueRes.status}`);
-  const queue = await queueRes.json();
-  const active = [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])];
-  if (active.some(row => row?.[1] === id)) return 'queued';
-  const histRes = await fetchFn(`/history/${encodeURIComponent(id)}`);
-  if (!histRes.ok) throw new Error(`History lookup HTTP ${histRes.status}`);
-  const history = await histRes.json();
-  const entry = history?.[id];
-  if (!entry) return 'gone';
-  return entry?.status?.status_str === 'error' ? 'error' : 'success';
-}
-
 const clip = (text, length = 240) => {
   const line = String(text ?? '').replace(/\s+/g, ' ').trim();
   return line.length > length ? `${line.slice(0, length - 1)}…` : line;
 };
+
+async function fetchWithTimeout(fetchFn, url, timeoutMs = DEFAULT_LOOKUP_TIMEOUT_MS) {
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+  if (!ms) return fetchFn(url);
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try { controller?.abort(); } catch { /* ignore */ }
+      reject(new Error(`ComfyUI ${url} request timed out (${ms}ms): server is not responding.`));
+    }, ms);
+    timer?.unref?.();
+  });
+  try {
+    const req = controller && fetchFn.length >= 2
+      ? fetchFn(url, {signal: controller.signal})
+      : fetchFn(url);
+    return await Promise.race([req, timeoutPromise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractHistoryError(entry, id) {
+  const messages = Array.isArray(entry?.status?.messages) ? entry.status.messages : [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const pair = messages[i];
+    if (Array.isArray(pair) && pair[0] === 'execution_error' && pair[1] && typeof pair[1] === 'object') {
+      return {
+        prompt_id: pair[1].prompt_id ?? id,
+        node_id: pair[1].node_id != null ? String(pair[1].node_id) : '',
+        node_type: String(pair[1].node_type ?? ''),
+        exception_message: String(pair[1].exception_message ?? 'The run failed.'),
+      };
+    }
+  }
+  return {prompt_id: id, node_id: '', node_type: '', exception_message: 'The run failed.'};
+}
+
+// Checks ComfyUI's /queue first, then /history/<id> sequentially with a bounded timeout so a deadlocked/crashed
+// ComfyUI process never hangs reconciliation forever. Returns { state: 'queued'|'success'|'error'|'gone', detail? }.
+export async function lookupRunOutcome(id, fetchFn = globalThis.fetch, {timeoutMs = DEFAULT_LOOKUP_TIMEOUT_MS} = {}) {
+  const queueRes = await fetchWithTimeout(fetchFn, '/queue', timeoutMs);
+  if (!queueRes.ok) throw new Error(`Queue lookup HTTP ${queueRes.status}`);
+  const queue = await queueRes.json();
+  const active = [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])];
+  if (active.some(row => row?.[1] === id)) return {state: 'queued'};
+  const histRes = await fetchWithTimeout(fetchFn, `/history/${encodeURIComponent(id)}`, timeoutMs);
+  if (!histRes.ok) throw new Error(`History lookup HTTP ${histRes.status}`);
+  const history = await histRes.json();
+  const entry = history?.[id];
+  if (!entry) return {state: 'gone'};
+  if (entry?.status?.status_str === 'error') {
+    return {state: 'error', detail: extractHistoryError(entry, id)};
+  }
+  return {state: 'success'};
+}
+
+// Checks ComfyUI's /queue first, then /history/<id> sequentially so a run transitioning out of /queue into
+// /history cannot slip between two parallel requests. Non-2xx HTTP responses or hung connections throw so
+// reconcile treats them as lookup errors instead of falsely concluding the queue was cleared.
+export async function lookupRunState(id, fetchFn = globalThis.fetch, options = {}) {
+  const outcome = await lookupRunOutcome(id, fetchFn, options);
+  return outcome.state;
+}
+
+// Formats a ComfyUI /prompt error response (including per-node validation errors in `node_errors`) clearly.
+export function formatPromptQueueError(queued, titleOf = () => '') {
+  if (!queued || typeof queued !== 'object') return clip(queued || 'Could not queue prompt.');
+  const base = typeof queued.error === 'string'
+    ? queued.error
+    : String(queued.error?.message ?? 'Prompt failed validation');
+  const baseDetails = typeof queued.error === 'object' && queued.error?.details
+    ? String(queued.error.details).trim()
+    : '';
+  const nodeErrors = queued.node_errors && typeof queued.node_errors === 'object'
+    ? Object.entries(queued.node_errors)
+    : [];
+  for (const [nodeId, info] of nodeErrors) {
+    const firstErr = Array.isArray(info?.errors) ? info.errors[0] : null;
+    if (!firstErr) continue;
+    const nodeLabel = String(titleOf?.(nodeId) || info?.class_type || `Node ${nodeId}`).trim();
+    const errMsg = String(firstErr.message ?? '').trim();
+    const errDetails = String(firstErr.details ?? '').trim();
+    const detailPart = [errMsg, errDetails].filter(Boolean).join(' — ');
+    if (detailPart) return clip(`${nodeLabel}: ${detailPart}`);
+  }
+  return clip([base, baseDetails].filter(Boolean).join(' — '));
+}
 
 export class QueueFeed {
   // total: runs to post. ahead: how many may wait in ComfyUI's queue, running one included.
@@ -78,6 +152,7 @@ export class QueueFeed {
     this.reconcileAgain = false;
     this.reconcilePromise = null;
     this.goneStrikes = new Map();
+    this.unreachableStrikes = 0;
     this.goneTimer = null;
     this.retryTimer = null;
     this.retryWake = null;
@@ -210,15 +285,32 @@ export class QueueFeed {
 
   async _reconcileLoop() {
     const struckThisCall = new Set();
+    let unreachableStruckThisCall = false;
     do {
       this.reconcileAgain = false;
       let needsConfirm = false;
       for (const id of [...this.ids]) {
         if (this.ended) return;
         if (!this.ids.has(id)) continue;
-        let state;
-        try { state = await this.lookup(id); } catch { return; }
+        let raw;
+        try {
+          raw = await this.lookup(id);
+          this.unreachableStrikes = 0;
+        } catch (err) {
+          if (!unreachableStruckThisCall) {
+            unreachableStruckThisCall = true;
+            this.unreachableStrikes += 1;
+          }
+          if (this.unreachableStrikes >= 2) {
+            await this.stop({reason: 'unreachable', message: clip(err?.message ?? err)});
+            return;
+          }
+          needsConfirm = true;
+          break;
+        }
         if (this.ended || !this.ids.has(id)) continue;
+        const state = typeof raw === 'string' ? raw : raw?.state;
+        const detail = typeof raw === 'object' && raw ? raw.detail : null;
         if (state === 'queued') {
           this.goneStrikes.delete(id);
           continue;
@@ -228,7 +320,12 @@ export class QueueFeed {
           this.event('execution_success', {prompt_id: id});
         } else if (state === 'error') {
           this.goneStrikes.delete(id);
-          this.event('execution_error', {prompt_id: id, exception_message: 'The run failed.'});
+          this.event('execution_error', {
+            prompt_id: id,
+            node_id: detail?.node_id ?? '',
+            node_type: detail?.node_type ?? '',
+            exception_message: detail?.exception_message ?? 'The run failed.',
+          });
         } else {
           if (struckThisCall.has(id)) {
             needsConfirm = true;
@@ -280,6 +377,7 @@ export class QueueFeed {
     clearTimeout(this.goneTimer);
     this.goneTimer = null;
     this.goneStrikes.clear();
+    this.unreachableStrikes = 0;
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.retryWake?.();
@@ -297,7 +395,192 @@ export function feedNote(outcome) {
     case 'failed': return `Render stopped after a failed run.${left}`;
     case 'interrupted': return `Render interrupted.${left}`;
     case 'cleared': return `Render stopped: ComfyUI's queue was cleared.${left}`;
+    case 'unreachable': return `Render stopped: lost connection to ComfyUI (server stopped responding or crashed).${left}`;
     case 'post': return `Render stopped: could not queue the next run${outcome.message ? ` (${outcome.message})` : ''}.${left}`;
     default: return null;
+  }
+}
+
+// Watches direct single-clip / small-count prompt IDs (which do not block single-clip re-queueing like a multi-step
+// QueueFeed batch) so a crashed, restarted, or deadlocked ComfyUI server is NEVER silent in Studio.
+export class DirectRunMonitor {
+  constructor({
+    lookup,
+    listen,
+    onResolved = () => {},
+    onLost = () => {},
+    goneConfirmMs = DEFAULT_GONE_CONFIRM_MS,
+    watchdogMs = DIRECT_WATCHDOG_MS,
+  }) {
+    this.lookup = lookup;
+    this.listen = listen;
+    this.onResolved = onResolved;
+    this.onLost = onLost;
+    this.goneConfirmMs = Number.isFinite(goneConfirmMs) && goneConfirmMs >= 0 ? goneConfirmMs : DEFAULT_GONE_CONFIRM_MS;
+    this.watchdogMs = Number.isFinite(watchdogMs) && watchdogMs > 0 ? watchdogMs : DIRECT_WATCHDOG_MS;
+    this.ids = new Set();
+    this.goneStrikes = new Map();
+    this.unreachableStrikes = 0;
+    this.closed = false;
+    this.reconciling = false;
+    this.reconcileAgain = false;
+    this.reconcilePromise = null;
+    this.settle = null;
+    this.confirmTimer = null;
+    this.watchdog = null;
+    this.stops = [];
+  }
+
+  _ensureListeners() {
+    if (this.closed || this.stops.length) return;
+    this.stops = ['execution_success', 'execution_error', 'execution_interrupted', 'status', 'reconnecting']
+      .map(type => this.listen(type, event => this.event(type, event?.detail ?? event)));
+    this.watchdog = setInterval(() => this.reconcile(), this.watchdogMs);
+    this.watchdog.unref?.();
+  }
+
+  _teardownIfIdle() {
+    if (this.ids.size > 0) return;
+    clearInterval(this.watchdog);
+    this.watchdog = null;
+    clearTimeout(this.settle);
+    this.settle = null;
+    clearTimeout(this.confirmTimer);
+    this.confirmTimer = null;
+    this.goneStrikes.clear();
+    this.unreachableStrikes = 0;
+    for (const stop of this.stops) stop();
+    this.stops = [];
+  }
+
+  track(id) {
+    if (this.closed || !id) return;
+    this.ids.add(id);
+    this.goneStrikes.delete(id);
+    this.unreachableStrikes = 0;
+    this._ensureListeners();
+  }
+
+  untrack(id) {
+    if (!id) return;
+    this.ids.delete(id);
+    this.goneStrikes.delete(id);
+    this._teardownIfIdle();
+  }
+
+  clear() {
+    this.ids.clear();
+    this._teardownIfIdle();
+  }
+
+  event(type, detail) {
+    if (this.closed || !this.ids.size) return;
+    if (type === 'status') {
+      if (detail?.exec_info?.queue_remaining === 0 && !this.settle) {
+        this.settle = setTimeout(() => { this.settle = null; this.reconcile(); }, SETTLE_MS);
+        this.settle.unref?.();
+      }
+      return;
+    }
+    if (type === 'reconnecting') {
+      if (!this.settle) {
+        this.settle = setTimeout(() => { this.settle = null; this.reconcile(); }, SETTLE_MS);
+        this.settle.unref?.();
+      }
+      return;
+    }
+    const id = detail?.prompt_id;
+    if (!this.ids.has(id)) return;
+    this.untrack(id);
+  }
+
+  reconcile() {
+    if (this.closed || !this.ids.size) return Promise.resolve();
+    if (this.reconciling) {
+      this.reconcileAgain = true;
+      return this.reconcilePromise;
+    }
+    this.reconciling = true;
+    const run = this._reconcileLoop().finally(() => {
+      this.reconciling = false;
+      if (this.reconcilePromise === run) this.reconcilePromise = null;
+    });
+    this.reconcilePromise = run;
+    return run;
+  }
+
+  async _reconcileLoop() {
+    const struckThisCall = new Set();
+    let unreachableStruckThisCall = false;
+    do {
+      this.reconcileAgain = false;
+      let needsConfirm = false;
+      for (const id of [...this.ids]) {
+        if (this.closed || !this.ids.has(id)) continue;
+        let raw;
+        try {
+          raw = await this.lookup(id);
+          this.unreachableStrikes = 0;
+        } catch (err) {
+          if (!unreachableStruckThisCall) {
+            unreachableStruckThisCall = true;
+            this.unreachableStrikes += 1;
+          }
+          if (this.unreachableStrikes >= 2) {
+            const lostIds = [...this.ids];
+            this.clear();
+            const detailMsg = clip(err?.message ?? err);
+            const message = 'Render failed: lost connection to ComfyUI (server stopped responding or crashed).'
+              + (detailMsg ? ` ${detailMsg}` : '');
+            for (const lostId of lostIds) {
+              this.onLost(lostId, {reason: 'unreachable', message});
+            }
+            return;
+          }
+          needsConfirm = true;
+          break;
+        }
+        if (this.closed || !this.ids.has(id)) continue;
+        const state = typeof raw === 'string' ? raw : raw?.state;
+        const detail = typeof raw === 'object' && raw ? raw.detail : null;
+        if (state === 'queued') {
+          this.goneStrikes.delete(id);
+          continue;
+        }
+        if (state === 'success' || state === 'error') {
+          this.untrack(id);
+          this.onResolved(id, {state, detail});
+          continue;
+        }
+        if (struckThisCall.has(id)) {
+          needsConfirm = true;
+          continue;
+        }
+        const strikes = (this.goneStrikes.get(id) ?? 0) + 1;
+        if (strikes < 2) {
+          this.goneStrikes.set(id, strikes);
+          struckThisCall.add(id);
+          needsConfirm = true;
+        } else {
+          this.untrack(id);
+          this.onLost(id, {
+            reason: 'cleared',
+            message: 'Render failed: ComfyUI restarted or cleared its queue before the run finished.',
+          });
+        }
+      }
+      if (needsConfirm && !this.closed && this.ids.size && !this.confirmTimer) {
+        this.confirmTimer = setTimeout(() => {
+          this.confirmTimer = null;
+          this.reconcile();
+        }, this.goneConfirmMs);
+        this.confirmTimer.unref?.();
+      }
+    } while (this.reconcileAgain && !this.closed && this.ids.size);
+  }
+
+  close() {
+    this.closed = true;
+    this.clear();
   }
 }

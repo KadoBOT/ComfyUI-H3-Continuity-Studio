@@ -816,6 +816,102 @@ class SceneMemoryLoRATests(unittest.TestCase):
             "Cross-scene return b5 must follow b2's continuation chain back to canonical Phase-0 root b1 (0)!",
         )
 
+    def test_ttt_disables_malloc_graph_streams_dynamic_vbars_and_hooks_pause_malloc_graph(self):
+        """Regression for ComfyUI DynamicVRAM + aimdo malloc_graph:
+        - _ttt_autograd_context must disable comfy.model_prefetch.malloc_graph_enabled during .backward()
+        - get_or_adapt_scene_lora must pass prefetch_dynamic_vbars=True when model.is_dynamic() is True
+        - attach_lora_hooks must pause malloc_graph when populating device_cache."""
+        import sys
+        import types
+
+        patcher = make_mock_patcher(num_layers=32, seed=55)
+        patcher.is_dynamic = lambda: True
+        dm = patcher.model.diffusion_model
+
+        saw_malloc_enabled_during_forward: list[bool] = []
+        saw_prefetch_vbars: list[bool] = []
+        pause_calls = [0]
+
+        class _PauseCtx:
+            def __enter__(self):
+                pause_calls[0] += 1
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        fake_prefetch = types.SimpleNamespace(
+            malloc_graph_enabled=lambda dev=None: True,
+            malloc_graph_recording=lambda: False,
+            cleanup_malloc_graph=lambda: None,
+            pause_malloc_graph=lambda *a, **k: _PauseCtx(),
+        )
+
+        orig_forward = dm.forward
+
+        def spy_forward(x, timestep, context, transformer_options=None, **kwargs):
+            saw_malloc_enabled_during_forward.append(bool(fake_prefetch.malloc_graph_enabled(None)))
+            saw_prefetch_vbars.append(bool((transformer_options or {}).get("prefetch_dynamic_vbars", False)))
+            return orig_forward(x, timestep, context, transformer_options=transformer_options, **kwargs)
+
+        seq_dir = os.path.join(self.tmpdir, "dyn_vbar_seq")
+        e1 = write_saved_segment(seq_dir, index=1, box_id="b1", video=torch.randn(1, 24, 5, 4, 4))
+        seg2 = nodes.SegmentPlan(
+            sequence=nodes.SequenceRef("dyn_vbar_seq", seq_dir, 2, e1, None, None),
+            context_frames=0,
+            carried_ticks=0,
+            frames=22,
+            latent_size=(4, 4),
+            carried_video=None,
+            carried_audio=None,
+            scene_lora_source={"status": "ready", "root_index": 0, "root_box": "b1", "source": e1},
+        )
+
+        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_prefetch}), \
+                mock.patch.object(dm, "forward", side_effect=spy_forward):
+            if "comfy" in sys.modules:
+                with mock.patch.object(sys.modules["comfy"], "model_prefetch", fake_prefetch, create=True):
+                    adapter, _, was_cached = scene_lora.get_or_adapt_scene_lora(
+                        patcher, seg2, rank=4, steps=2, lr=5e-3, blocks="24-26"
+                    )
+            else:
+                fake_comfy = types.SimpleNamespace(model_prefetch=fake_prefetch)
+                with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_prefetch": fake_prefetch}):
+                    adapter, _, was_cached = scene_lora.get_or_adapt_scene_lora(
+                        patcher, seg2, rank=4, steps=2, lr=5e-3, blocks="24-26"
+                    )
+
+        self.assertFalse(was_cached)
+        self.assertTrue(len(saw_malloc_enabled_during_forward) > 0)
+        self.assertFalse(
+            any(saw_malloc_enabled_during_forward),
+            "malloc_graph_enabled MUST be disabled during TTT forward+backward so aimdo never frees autograd tensors!",
+        )
+        self.assertTrue(
+            fake_prefetch.malloc_graph_enabled(None),
+            "malloc_graph_enabled must be restored after TTT completes!",
+        )
+        self.assertTrue(
+            all(saw_prefetch_vbars),
+            "DynamicVRAM ModelPatcherDynamic must set prefetch_dynamic_vbars=True during TTT!",
+        )
+
+        # Verify inference device_cache population pauses malloc_graph when weights move dtype/device
+        half_layers = {k: (a.to(torch.float16), b.to(torch.float16)) for k, (a, b) in adapter.layers.items()}
+        dev_cache: dict = {}
+        pause_calls[0] = 0
+        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_prefetch}):
+            if "comfy" in sys.modules:
+                with mock.patch.object(sys.modules["comfy"], "model_prefetch", fake_prefetch, create=True):
+                    with scene_lora.attach_lora_hooks(dm, half_layers, alpha=4.0, rank=4, strength=0.85, device_cache=dev_cache):
+                        _ = scene_lora.predict_video_velocity(dm, torch.zeros(1, 24, 2, 4, 4), 0.5)
+            else:
+                fake_comfy = types.SimpleNamespace(model_prefetch=fake_prefetch)
+                with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_prefetch": fake_prefetch}):
+                    with scene_lora.attach_lora_hooks(dm, half_layers, alpha=4.0, rank=4, strength=0.85, device_cache=dev_cache):
+                        _ = scene_lora.predict_video_velocity(dm, torch.zeros(1, 24, 2, 4, 4), 0.5)
+        self.assertGreater(pause_calls[0], 0, "attach_lora_hooks device_cache populate must pause malloc_graph!")
+
 
 if __name__ == "__main__":
     unittest.main()

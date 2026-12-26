@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead} from '../../web/h3c_queue_feed.mjs';
+import {
+  DEFAULT_AHEAD,
+  DirectRunMonitor,
+  QueueFeed,
+  feedNote,
+  formatPromptQueueError,
+  lookupRunOutcome,
+  lookupRunState,
+  queueAhead,
+} from '../../web/h3c_queue_feed.mjs';
 import {idleWatch, progressText, watchEvent} from '../../web/h3c_render_watch.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
 
@@ -507,4 +516,188 @@ test('post receives the 0-based step index and ahead: 1 never posts step 2 after
   assert.equal(ends[0].reason, 'failed');
   assert.equal(ends[0].succeeded, 1);
   assert.equal(ends[0].left, 2);
+});
+
+test('lookupRunState and lookupRunOutcome enforce timeout on hung ComfyUI server and extract history node errors', async () => {
+  // 1) Hung /queue fetch (zombie ComfyUI process holding TCP port open) rejects promptly after timeoutMs!
+  await assert.rejects(
+    lookupRunState('hung-prompt', () => new Promise(() => {}), {timeoutMs: 25}),
+    /timed out|not responding/i,
+  );
+
+  // 2) History execution_error extracts real node_id, node_type, and exception_message.
+  const outcome = await lookupRunOutcome(
+    'err-prompt',
+    async (url) => ({
+      ok: true,
+      status: 200,
+      json: async () => (
+        url === '/queue'
+          ? {queue_running: [], queue_pending: []}
+          : {
+              'err-prompt': {
+                status: {
+                  status_str: 'error',
+                  messages: [
+                    ['execution_start', {prompt_id: 'err-prompt'}],
+                    ['execution_error', {
+                      prompt_id: 'err-prompt',
+                      node_id: '10302',
+                      node_type: 'H3C_ContinuationModel',
+                      exception_message: 'Out of memory on block 28',
+                    }],
+                  ],
+                },
+              },
+            }
+      ),
+    }),
+  );
+  assert.equal(outcome.state, 'error');
+  assert.equal(outcome.detail?.node_id, '10302');
+  assert.equal(outcome.detail?.node_type, 'H3C_ContinuationModel');
+  assert.match(outcome.detail?.exception_message ?? '', /Out of memory/);
+});
+
+test('QueueFeed surfaces unreachable ComfyUI after consecutive lookup failures instead of hanging silently', async () => {
+  const handlers = new Map();
+  const ends = [];
+  let count = 0;
+  let shouldFail = false;
+  const feed = new QueueFeed({
+    total: 3,
+    ahead: 2,
+    goneConfirmMs: 5000,
+    post: async () => `run${++count}`,
+    cancel: async () => {},
+    lookup: async () => {
+      if (shouldFail) throw new Error('ComfyUI request timed out');
+      return 'queued';
+    },
+    listen: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); },
+    onEnd: (outcome) => ends.push(outcome),
+  });
+  await feed.start();
+
+  // Strike 1: transient failure does not immediately kill the feed.
+  shouldFail = true;
+  await feed.reconcile();
+  assert.equal(ends.length, 0, 'single lookup failure must wait for confirmation');
+
+  // Strike 2: persistent server hang/crash stops feed with visible unreachable message!
+  await feed.reconcile();
+  assert.equal(ends.length, 1);
+  assert.equal(ends[0].reason, 'unreachable');
+  assert.match(feedNote(ends[0]) ?? '', /lost connection to ComfyUI/i);
+});
+
+test('DirectRunMonitor surfaces single-clip ComfyUI crash/restart and server hang (never fails silently)', async () => {
+  // Case A: Generation #1 — ComfyUI crashes mid-step and restarts with empty queue/history.
+  const handlersA = new Map();
+  const lostA = [];
+  const resolvedA = [];
+  let stateA = 'queued';
+  const monA = new DirectRunMonitor({
+    goneConfirmMs: 5000,
+    watchdogMs: 60000,
+    lookup: async () => ({state: stateA}),
+    listen: (type, handler) => { handlersA.set(type, handler); return () => handlersA.delete(type); },
+    onLost: (id, info) => lostA.push({id, ...info}),
+    onResolved: (id, info) => resolvedA.push({id, ...info}),
+  });
+  monA.track('gen-1-prompt');
+  stateA = 'gone';
+  await monA.reconcile();
+  assert.equal(lostA.length, 0, 'first gone check schedules confirmation');
+  await monA.reconcile();
+  assert.equal(lostA.length, 1, 'confirmed vanished prompt must notify Studio visibly');
+  assert.equal(lostA[0].id, 'gen-1-prompt');
+  assert.equal(lostA[0].reason, 'cleared');
+  assert.match(lostA[0].message, /restarted|cleared/i);
+  monA.close();
+
+  // Case B: Generation #2 — ComfyUI deadlocks holding TCP open (consecutive lookup timeouts).
+  const handlersB = new Map();
+  const lostB = [];
+  const monB = new DirectRunMonitor({
+    goneConfirmMs: 5000,
+    watchdogMs: 60000,
+    lookup: async () => { throw new Error('ComfyUI /queue timed out after 8000ms'); },
+    listen: (type, handler) => { handlersB.set(type, handler); return () => handlersB.delete(type); },
+    onLost: (id, info) => lostB.push({id, ...info}),
+  });
+  monB.track('gen-2-prompt');
+  await monB.reconcile();
+  assert.equal(lostB.length, 0, 'first timeout schedules confirmation');
+  await monB.reconcile();
+  assert.equal(lostB.length, 1, 'confirmed unresponsive ComfyUI must surface visible connection-lost error');
+  assert.equal(lostB[0].id, 'gen-2-prompt');
+  assert.equal(lostB[0].reason, 'unreachable');
+  assert.match(lostB[0].message, /lost connection to ComfyUI/i);
+  monB.close();
+});
+
+test('formatPromptQueueError surfaces specific node_errors and Studio.refresh highlights watch.failure', () => {
+  const msg = formatPromptQueueError(
+    {
+      error: {message: 'Prompt outputs failed validation'},
+      node_errors: {
+        10302: {
+          class_type: 'H3C_ContinuationModel',
+          errors: [{message: 'Value not in list', details: 'stg_mode: bad'}],
+        },
+      },
+    },
+    (id) => (String(id) === '10302' ? '2. H3 Continuation Model' : ''),
+  );
+  assert.match(msg, /2\. H3 Continuation Model/);
+  assert.match(msg, /Value not in list/);
+  assert.match(msg, /stg_mode: bad/);
+
+  // Studio.refresh must apply h3cx-progress-warn when watch.failure is set even if feedNote is null!
+  const classes = new Set();
+  const progressEl = {
+    textContent: '',
+    classList: {
+      toggle: (name, force) => { force ? classes.add(name) : classes.delete(name); return force; },
+      contains: (name) => classes.has(name),
+    },
+  };
+  const fakeStudio = {
+    root: {hidden: false},
+    inspectorTarget: {kind: 'story'},
+    progressEl,
+    stopButton: {hidden: false},
+    downloadVideo: {disabled: false, title: '', dataset: {}},
+    refreshHistory: () => {},
+    showStory: () => {},
+    syncSaveStatus: () => {},
+    refreshProjectTrigger: () => {},
+    _syncStillBatchActivity: () => {},
+    _syncActivityVisibility: () => {},
+    renderNavigation: () => {},
+    refreshPlayer: () => {},
+    host: {
+      feedNote: null,
+      feedMessage: null,
+      watch: () => ({
+        ...idleWatch(),
+        failure: {node: '10302', type: 'H3C_ContinuationModel', message: 'CUDA error'},
+      }),
+      runningBox: () => 1,
+      titleOf: () => '',
+      progress: () => 'Render failed: H3C_ContinuationModel: CUDA error',
+      editor: {
+        host: {projectAttached: false},
+        box: () => null,
+        fullLink: {hidden: true, getAttribute: () => null},
+        fullDownloadLink: {download: ''},
+        partialVideo: null,
+        previewVideo: null,
+        status: null,
+      },
+    },
+  };
+  Studio.prototype.refresh.call(fakeStudio);
+  assert.equal(progressEl.classList.contains('h3cx-progress-warn'), true);
 });

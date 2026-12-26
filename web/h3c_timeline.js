@@ -24,8 +24,17 @@ import {
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
-import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=40b301b5e93d';
+import {
+  DEFAULT_AHEAD,
+  DirectRunMonitor,
+  QueueFeed,
+  feedNote,
+  formatPromptQueueError,
+  lookupRunOutcome,
+  lookupRunState,
+  queueAhead,
+} from './h3c_queue_feed.mjs?v=8ce7236dad5d';
+import { studio } from './h3c_studio.mjs?v=13bfe2f9d36c';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a59f7be2f2a6';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=1c5f983a3708';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=12bbd457960d';
@@ -239,6 +248,16 @@ export class TimelineHost {
     this.lastEndedPromptId = null;
     this._batchDismissedAt = 0;
     this._batchSyncToken = 0;
+    this.directMonitor = new DirectRunMonitor({
+      lookup: (id) => this.runOutcome(id),
+      listen: (type, handler) => {
+        const listener = (event) => handler(event.detail);
+        api.addEventListener(type, listener);
+        return () => api.removeEventListener(type, listener);
+      },
+      onResolved: (id, {state, detail} = {}) => this._onDirectRunResolved(id, state, detail),
+      onLost: (id, {message} = {}) => this._onDirectRunLost(id, message),
+    });
     this.widget = findWidget(node, 'timeline');
     hide(this.widget);
     this.projectIdWidget = findWidget(node, 'project_id');
@@ -542,6 +561,7 @@ export class TimelineHost {
       this.referenceClient.stopAfterCurrent();
       this.stillBatchClient?.stopAfterCurrent();
       this.feed?.close?.();
+      this.directMonitor?.close?.();
       this.removed = true;
       this.storyAbort?.abort();
       this.checkAbort?.abort();
@@ -636,11 +656,49 @@ export class TimelineHost {
   }
 
   _resetBatchState() {
+    this.directMonitor?.clear?.();
     this.directPromptIds?.clear?.();
     this.sequencePromptIds?.clear?.();
     this.lastEndedPromptId = null;
     this.serverBatch = null;
     this._batchDismissedAt = 0;
+  }
+
+  _onDirectRunResolved(id, state, detail = null) {
+    if (this.removed) return;
+    if (this.directPromptIds?.has?.(id) || this.sequencePromptIds?.has?.(id)) {
+      this.directPromptIds?.delete?.(id);
+      this.sequencePromptIds?.delete?.(id);
+      this.lastEndedPromptId = id;
+    }
+    this.requested = this.requestedBridge = this.activeRendering = null;
+    if (state === 'error') {
+      watch = watchEvent(watch, 'execution_error', {
+        prompt_id: id,
+        node_id: detail?.node_id ?? '',
+        node_type: detail?.node_type ?? '',
+        exception_message: detail?.exception_message ?? 'The run failed.',
+      });
+    } else if (watch.promptId === id) {
+      watch = watchEvent(watch, 'execution_success', {prompt_id: id});
+    }
+    this.recoverImageResult(id);
+    this.schedule(0, {force: true});
+    this.editor?.renderHead?.();
+    this.showProgress();
+  }
+
+  _onDirectRunLost(id, message) {
+    if (this.removed) return;
+    this.directPromptIds?.delete?.(id);
+    this.sequencePromptIds?.delete?.(id);
+    this.requested = this.requestedBridge = this.activeRendering = null;
+    if (watch.running && watch.promptId === id) {
+      watch = {...idleWatch(), turn: Boolean(watch.turn)};
+    }
+    this.feedMessage = message || 'Render failed: ComfyUI restarted or stopped responding before the run finished.';
+    this.editor?.renderHead?.();
+    this.showProgress();
   }
 
   _dismissBatchNotice() {
@@ -2095,6 +2153,7 @@ export class TimelineHost {
       this._refreshBatchUi();
     } else if (result.mode === 'direct') {
       for (const id of result.promptIds) {
+        this.directMonitor?.untrack?.(id);
         if (watch.running && watch.promptId === id) continue;
         this.directPromptIds?.delete?.(id);
         this.sequencePromptIds?.delete?.(id);
@@ -2227,7 +2286,7 @@ export class TimelineHost {
       canRenderAll: !editor.renderButton.disabled,
       batchState: this.serverBatch,
       directRunning: Boolean(scopedWatch.running && !scopedWatch.turn),
-      warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch),
+      warn: Boolean(this.feedMessage || scopedWatch.failure) || isBatchNotice(this.serverBatch),
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
@@ -2448,7 +2507,16 @@ export class TimelineHost {
   async stillRequest(url,body,{signal}={}) {
     const response=await api.fetchApi(url,{method:'POST',headers:{'Content-Type':'application/json'},signal,
       body:stringifyJSON(url==='/prompt'?{...body,client_id:api.clientId}:body)});
-    return parseJSON(await response.text());
+    const raw=await response.text();
+    try {
+      return parseJSON(raw);
+    } catch {
+      const preview=String(raw??'').replace(/\s+/g,' ').trim().slice(0,160);
+      throw Object.assign(
+        new Error(`ComfyUI ${url} failed (HTTP ${response.status})${preview?`: ${preview}`:''}`),
+        {status:response.status},
+      );
+    }
   }
 
   hasUnknownFeatures() {
@@ -3138,14 +3206,17 @@ export class TimelineHost {
       });
       const ahead = queueAhead(app.ui?.settings?.getSettingValue?.(QUEUE_AHEAD_SETTING));
       if (!ahead || count <= ahead) {
-        for (let run = 0; run < count; run++) await post();
+        for (let run = 0; run < count; run++) {
+          const assignedId = await post();
+          this.directMonitor?.track?.(assignedId);
+        }
         return;
       }
       // Each run renders the next box that needs it, so a failure repeats down a long queue. Keep a few in ComfyUI.
       this.feed = new QueueFeed({total: count, ahead, post,
         cancel: ids => api.fetchApi('/queue', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({delete: ids})}),
-        lookup: id => this.runState(id),
+        lookup: id => this.runOutcome(id),
         listen: (type, handler) => {
           const listener = event => handler(event.detail);
           api.addEventListener(type, listener);
@@ -3161,6 +3232,9 @@ export class TimelineHost {
       await this.feed.start();
     } catch (error) {
       this._applyBatchConflict(error);
+      if (error?.code !== 'sequence_batch_active') {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+      }
       this.requested = null;
       this.requestedBridge = null;
       this.feed = null;
@@ -3232,9 +3306,13 @@ export class TimelineHost {
           throw error;
         }
       };
-      await postStep(0);
+      const assignedId = await postStep(0);
+      this.directMonitor?.track?.(assignedId);
     } catch (error) {
       this._applyBatchConflict(error);
+      if (error?.code !== 'sequence_batch_active') {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+      }
       this.requested = null;
       this.requestedBridge = null;
       this.feed = null;
@@ -3263,7 +3341,9 @@ export class TimelineHost {
     const promptId=crypto.randomUUID();
     const queued=await this.stillRequest('/prompt',{prompt_id:promptId,prompt:prompt.output,
       partial_execution_targets:outputs,extra_data:{extra_pnginfo:{workflow:prompt.workflow}}});
-    if(queued.error) throw Object.assign(new Error(queued.error.message??String(queued.error)), {status: 400});
+    if(queued.error || (queued.node_errors && Object.keys(queued.node_errors).length > 0)) {
+      throw Object.assign(new Error(formatPromptQueueError(queued, (nid) => this.titleOf(nid))), {status: 400});
+    }
     const assignedId = queued.prompt_id ?? promptId;
     this.lastEndedPromptId = null;
     this.directPromptIds.add(assignedId);
@@ -3273,6 +3353,10 @@ export class TimelineHost {
   // Where ComfyUI has a run: still in its queue, or finished in its history.
   async runState(id) {
     return lookupRunState(id, (...args) => api.fetchApi(...args));
+  }
+
+  async runOutcome(id) {
+    return lookupRunOutcome(id, (...args) => api.fetchApi(...args));
   }
 
   settingChanged(name) {
@@ -3719,6 +3803,7 @@ app.registerExtension({
         for (const host of mounted) {
           try {
             if (RUN_ENDS.has(type)) {
+              if (endedPromptId) host.directMonitor?.untrack?.(endedPromptId);
               if (endedPromptId && (host.directPromptIds?.has?.(endedPromptId) || host.sequencePromptIds?.has?.(endedPromptId))) {
                 host.directPromptIds?.delete?.(endedPromptId);
                 host.sequencePromptIds?.delete?.(endedPromptId);

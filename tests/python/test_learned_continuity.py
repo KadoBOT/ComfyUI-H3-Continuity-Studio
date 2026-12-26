@@ -723,6 +723,139 @@ class LearnedContinuityTests(unittest.TestCase):
             key_off, _ = disk_cache.describe_key(_DynPrompt(graph_off), "9660", "first_pass", key_values, cont_lazy_list)
             self.assertTrue(len(key_off) == 64)
 
+    def test_seam_scoped_lora_pauses_malloc_graph_fast_paths_fresh_clips_and_supports_chunked_qkv(self) -> None:
+        """Regression for aimdo malloc_graph lifetime, fresh-clip hook fast-path, BlockSparseAttention 4096-row
+        chunked qkv_proj, and CalibratedVAEWrapper.encode_tiled."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        class _ChunkableAttn(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                torch.manual_seed(123)
+                self.qkv_proj = torch.nn.Linear(5376, 21504, bias=False)
+                self.out_proj = torch.nn.Linear(7168, 5376, bias=False)
+
+        class _Block(torch.nn.Module):
+            def __init__(self, active: bool) -> None:
+                super().__init__()
+                self.attn = _ChunkableAttn() if active else None
+
+        class _SparseOrDenseDM(torch.nn.Module):
+            def __init__(self, chunk_size: int | None = None, permute_prefix: bool = False) -> None:
+                super().__init__()
+                self.blocks = torch.nn.ModuleList([_Block(i == 20) for i in range(48)])
+                self.chunk_size = chunk_size
+                self.permute_prefix = permute_prefix
+
+            def forward(self, x: torch.Tensor, timestep: torch.Tensor, context: torch.Tensor, transformer_options=None, **kwargs) -> torch.Tensor:
+                attn = self.blocks[20].attn
+                assert attn is not None
+                n = x.shape[0]
+                if self.chunk_size is None:
+                    qkv = attn.qkv_proj(x)
+                else:
+                    # Simulate BlockSparseAttention sink_plan: prefix rows < va may reorder, target video [va:vb] keeps exact rows!
+                    work = x
+                    layout = (transformer_options or {}).get("minimax_h3_layout")
+                    va = next((a for a, _, k in getattr(layout, "segments", ()) if k == "video"), 0)
+                    if self.permute_prefix and va > 1:
+                        perm = torch.cat([torch.flip(torch.arange(va), dims=(0,)), torch.arange(va, n)])
+                        inv = torch.argsort(perm)
+                        work = x[perm]
+                    parts = [attn.qkv_proj(work[i : i + self.chunk_size]) for i in range(0, n, self.chunk_size)]
+                    qkv = torch.cat(parts, dim=0)
+                    if self.permute_prefix and va > 1:
+                        qkv = qkv[inv]
+                return x + attn.out_proj(qkv[:, :7168])
+
+        torch.manual_seed(77)
+        dm_dense = _SparseOrDenseDM(chunk_size=None)
+        dm_chunk = _SparseOrDenseDM(chunk_size=40, permute_prefix=True)
+        dm_chunk.load_state_dict(dm_dense.state_dict())
+
+        wrapped_dense = lc.apply_seam_continuity_lora(dm_dense, strength=0.65, seam_scoped=True)
+        wrapped_chunk = lc.apply_seam_continuity_lora(dm_chunk, strength=0.65, seam_scoped=True)
+
+        # 1. Fresh clip (denoise_mask=None): must skip registering forward hooks completely!
+        x_seq = torch.randn(130, 5376)
+        layout = SimpleNamespace(
+            seq_len=130,
+            signature=(10, 12, 2, 5, 0),
+            segments=((0, 10, "text"), (10, 130, "video")),
+        )
+        with mock.patch.object(
+            dm_dense.blocks[20].attn.qkv_proj,
+            "register_forward_hook",
+            wraps=dm_dense.blocks[20].attn.qkv_proj.register_forward_hook,
+        ) as spy_hook:
+            _ = wrapped_dense(x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout}, denoise_mask=None)
+            self.assertEqual(spy_hook.call_count, 0, "Fresh clip with denoise_mask=None must fast-path with 0 hooks!")
+
+        # 2. Continuing clip (c_tok=4): pauses malloc_graph on cache populate AND chunked qkv_proj matches dense bit-closely!
+        dmask = torch.ones(1, 1, 12, 2, 5)
+        dmask[:, :, :4] = 0.0
+        pause_count = [0]
+
+        class _PauseCtx:
+            def __enter__(self):
+                pause_count[0] += 1
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        import sys
+        fake_prefetch = SimpleNamespace(pause_malloc_graph=lambda *a, **k: _PauseCtx())
+        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_prefetch}):
+            if "comfy" in sys.modules:
+                with mock.patch.object(sys.modules["comfy"], "model_prefetch", fake_prefetch, create=True):
+                    out_dense = wrapped_dense(
+                        x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout}, denoise_mask=dmask
+                    )
+            else:
+                fake_comfy = SimpleNamespace(model_prefetch=fake_prefetch)
+                with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_prefetch": fake_prefetch}):
+                    out_dense = wrapped_dense(
+                        x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout}, denoise_mask=dmask
+                    )
+        self.assertGreater(pause_count[0], 0, "Sidecar LoRA cache populate must pause malloc_graph!")
+
+        out_chunk = wrapped_chunk(
+            x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout}, denoise_mask=dmask
+        )
+        base_out = dm_dense(x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout})
+        self.assertGreater(float((out_dense - base_out).abs().max().item()), 1e-4)
+        self.assertTrue(
+            torch.allclose(out_chunk, out_dense, rtol=1e-4, atol=1e-5),
+            f"Chunked BlockSparseAttention qkv_proj diverged from dense: max diff={float((out_chunk - out_dense).abs().max().item())}",
+        )
+
+        # 3. CalibratedVAEWrapper.encode_tiled applies identical calibration to encode
+        class _TiledVAE:
+            def encode(self, px: torch.Tensor) -> torch.Tensor:
+                return torch.ones(1, 24, 6, 8, 8, dtype=torch.float32) * 0.25
+
+            def encode_tiled(self, px: torch.Tensor, **kwargs) -> torch.Tensor:
+                return torch.ones(1, 24, 6, 8, 8, dtype=torch.float32) * 0.25
+
+        c_vae = lc.wrap_vae_with_calibrator(_TiledVAE(), strength=1.0)
+        z_enc = c_vae.encode(torch.zeros(1))
+        z_tiled = c_vae.encode_tiled(torch.zeros(1), tile_x=256)
+        self.assertTrue(torch.equal(z_enc, z_tiled))
+        self.assertFalse(torch.equal(z_tiled, _TiledVAE().encode_tiled(torch.zeros(1))))
+
+        # 4. Validate rc1 continuity workflow JSON (when present on local ComfyUI install):
+        # [10302] H3C_ContinuationModel must use stg_mode='context_contrast' so Box 1 / hard cuts pass through at 0 VRAM overhead.
+        rc1_wf = Path(r"D:\Projects\ComfyUI_windows_portable\ComfyUI\user\default\workflows\default_workflow_v3.1.0_rc1_continuity.json")
+        if rc1_wf.is_file():
+            import json
+            wf_data = json.loads(rc1_wf.read_text(encoding="utf-8"))
+            by_id = {n.get("id"): n for n in wf_data.get("nodes", []) if isinstance(n, dict)}
+            self.assertIn(10302, by_id)
+            self.assertEqual(by_id[10302].get("widgets_values"), [0.65, "context_contrast", "28", 0.1, 0.38])
+            self.assertEqual((by_id[10302].get("widgets_values_named") or {}).get("stg_mode"), "context_contrast")
+
 
 if __name__ == "__main__":
     unittest.main()

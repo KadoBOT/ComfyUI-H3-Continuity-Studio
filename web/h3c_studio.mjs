@@ -2840,7 +2840,7 @@ export class Studio {
     this.syncSaveStatus();
     this.refreshProjectTrigger();
     setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
-    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn));
+    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || watch.failure));
     const directRunning = Boolean(watch.running && !watch.turn);
     this.stopButton.hidden = managed || !(batchActive || directRunning);
     this.stopButton.title = (batchPaused && directRunning)

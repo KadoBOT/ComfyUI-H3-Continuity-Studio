@@ -385,6 +385,18 @@ def load_scene_lora(path: str | os.PathLike) -> SceneLoRAAdapter:
     return adapter
 
 
+def _pause_malloc_graph():
+    """Pause ComfyUI's aimdo allocation graph when caching persistent sidecar tensors on CUDA."""
+    try:
+        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
+        pause_fn = getattr(cmp, "pause_malloc_graph", None)
+        if callable(pause_fn):
+            return pause_fn()
+    except Exception:
+        pass
+    return contextlib.nullcontext()
+
+
 @contextlib.contextmanager
 def attach_lora_hooks(
     diffusion_model: nn.Module,
@@ -420,10 +432,11 @@ def attach_lora_hooks(
                     dev_key = (_k, str(x.device))
                     pair = device_cache.get(dev_key) if device_cache is not None else None
                     if pair is None:
-                        pair = (
-                            _a.to(device=x.device, dtype=torch.float32),
-                            _b.to(device=x.device, dtype=torch.float32),
-                        )
+                        with _pause_malloc_graph():
+                            pair = (
+                                _a.to(device=x.device, dtype=torch.float32),
+                                _b.to(device=x.device, dtype=torch.float32),
+                            )
                         if device_cache is not None:
                             device_cache[dev_key] = pair
                     a_dev, b_dev = pair
@@ -445,7 +458,12 @@ def _ttt_autograd_context():
         erope = None
         cmm = None
         cqo = None
+        cmp = None
         saved: dict[str, object] = {}
+        try:
+            import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
+        except ImportError:
+            cmp = None
         try:
             import comfy.ldm.minimax.model as mm_mod  # type: ignore[import-not-found]
             import comfy.model_management as cmm  # type: ignore[import-not-found]
@@ -453,6 +471,17 @@ def _ttt_autograd_context():
             import comfy_kitchen.backends.eager.rope as erope  # type: ignore[import-not-found]
         except ImportError:
             mm_mod = None
+
+        if cmp is not None:
+            # Never record or replay aimdo malloc_graph during autograd forward+backward:
+            # MiniMaxH3Model.forward would copy graph_out into a leaf buffer and pop/free saved activations before .backward()!
+            if callable(getattr(cmp, "malloc_graph_recording", None)) and cmp.malloc_graph_recording():
+                cleanup_fn = getattr(cmp, "cleanup_malloc_graph", None)
+                if callable(cleanup_fn):
+                    cleanup_fn()
+            if hasattr(cmp, "malloc_graph_enabled"):
+                saved["malloc_graph_enabled"] = cmp.malloc_graph_enabled
+                cmp.malloc_graph_enabled = lambda *_a, **_kw: False
 
         if mm_mod is not None:
             orig_ss = mm_mod._mod_scale_shift
@@ -506,6 +535,8 @@ def _ttt_autograd_context():
         try:
             yield
         finally:
+            if cmp is not None and "malloc_graph_enabled" in saved:
+                cmp.malloc_graph_enabled = saved["malloc_graph_enabled"]
             if mm_mod is not None and "ss" in saved:
                 mm_mod._mod_scale_shift = saved["ss"]
                 mm_mod._mod_gate = saved["mg"]
@@ -538,9 +569,16 @@ def _build_default_context(diffusion_model: nn.Module, device: torch.device, dty
     return torch.zeros((1, 1, hidden), device=device, dtype=dtype)
 
 
-def _build_ttt_transformer_options(diffusion_model: nn.Module, device: torch.device) -> dict:
-    """Build clean `transformer_options` for online TTT (supports PDD head banks and skips forward-only custom kernels)."""
+def _build_ttt_transformer_options(
+    diffusion_model: nn.Module,
+    device: torch.device,
+    *,
+    prefetch_dynamic_vbars: bool = False,
+) -> dict:
+    """Build clean `transformer_options` for online TTT (supports PDD head banks and DynamicVRAM VBAR streaming)."""
     opts: dict = {}
+    if prefetch_dynamic_vbars:
+        opts["prefetch_dynamic_vbars"] = True
     final_layer = getattr(diffusion_model, "final_layer", None)
     pdd_steps = int(getattr(final_layer, "pdd_steps", 1) or 1)
     if pdd_steps > 1:
@@ -664,6 +702,7 @@ def adapt_scene_lora(
     seed: int = 0,
     context: torch.Tensor | None = None,
     latent_format: object | None = None,
+    prefetch_dynamic_vbars: bool = False,
     metadata: dict | None = None,
 ) -> SceneLoRAAdapter:
     """Run `K` fast online Rectified-Flow AdamW steps on `x_root` updating strictly FP32 `(A, B)` sidecars."""
@@ -726,7 +765,11 @@ def adapt_scene_lora(
         if context is not None
         else _build_default_context(diffusion_model, device, act_dtype)
     )
-    ttt_topts = _build_ttt_transformer_options(diffusion_model, device)
+    ttt_topts = _build_ttt_transformer_options(
+        diffusion_model,
+        device,
+        prefetch_dynamic_vbars=bool(prefetch_dynamic_vbars),
+    )
 
     orig_grad_flags = [(p, p.requires_grad) for p in diffusion_model.parameters()]
     for p, _ in orig_grad_flags:
@@ -1433,13 +1476,23 @@ def get_or_adapt_scene_lora(
         if diffusion_model is None:
             raise ValueError(f"{WHO}: model has no diffusion_model.")
 
+        cmm = None
         load_dev = getattr(model, "load_device", None)
         if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
             try:
                 import comfy.model_management as cmm  # type: ignore[import-not-found]
                 cmm.load_models_gpu([model])
             except Exception:
-                pass
+                cmm = None
+
+        is_dynamic = bool(
+            (callable(getattr(model, "is_dynamic", None)) and model.is_dynamic())
+            or (
+                getattr(core, "current_patcher", None) is not None
+                and callable(getattr(core.current_patcher, "is_dynamic", None))
+                and core.current_patcher.is_dynamic()
+            )
+        )
 
         x_root = _load_clean_root_video(src_dir, root_entry)
         root_seed = int((root_entry.get("timeline") or {}).get("seed") or seed or 0)
@@ -1451,22 +1504,31 @@ def get_or_adapt_scene_lora(
             "source_stamp": list(stamp),
             "stamp_tag": stamp_tag,
         }
-        adapter = adapt_scene_lora(
-            diffusion_model,
-            x_root,
-            rank=rank,
-            alpha=eff_alpha,
-            steps=steps,
-            lr=lr,
-            weight_decay=weight_decay,
-            blocks=blocks,
-            targets=targets,
-            spatial_crop=spatial_crop,
-            max_tokens=max_tokens,
-            seed=root_seed,
-            latent_format=getattr(core, "latent_format", None),
-            metadata=root_meta,
-        )
+        try:
+            adapter = adapt_scene_lora(
+                diffusion_model,
+                x_root,
+                rank=rank,
+                alpha=eff_alpha,
+                steps=steps,
+                lr=lr,
+                weight_decay=weight_decay,
+                blocks=blocks,
+                targets=targets,
+                spatial_crop=spatial_crop,
+                max_tokens=max_tokens,
+                seed=root_seed,
+                latent_format=getattr(core, "latent_format", None),
+                prefetch_dynamic_vbars=is_dynamic,
+                metadata=root_meta,
+            )
+        finally:
+            del x_root
+            if cmm is not None and callable(getattr(cmm, "soft_empty_cache", None)):
+                try:
+                    cmm.soft_empty_cache()
+                except Exception:
+                    pass
         save_scene_lora(adapter, cache_path)
         _prune_old_anchors(os.path.dirname(cache_path), _sanitize_root_id(root_id), cache_path)
         # Warm in-memory cache with the freshly saved file stamp

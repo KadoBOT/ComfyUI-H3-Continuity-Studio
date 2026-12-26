@@ -7,11 +7,12 @@ NeurIPS 2024 Autoguidance) via ComfyUI's ``patches_replace["dit"][("double_block
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import itertools
 import math
 import threading
 from typing import NamedTuple
+import uuid
 
 import torch
 
@@ -63,6 +64,7 @@ class _StgRuntimeState:
 
     def __init__(self, config: StgConfig):
         self.token = next(_TOKEN_COUNTER)
+        self.pert_uuid = uuid.uuid4()
         self.config = config
         self.clean_passes = 0
         self.perturbed_passes = 0
@@ -268,6 +270,32 @@ def _resolve_video_token_span(
     return None
 
 
+def _pause_malloc_graph():
+    """Pause ComfyUI's aimdo allocation graph so STG temporary buffers never break or bloat block graphs."""
+    try:
+        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
+        pause_fn = getattr(cmp, "pause_malloc_graph", None)
+        if callable(pause_fn):
+            return pause_fn()
+    except Exception:
+        pass
+    return nullcontext()
+
+
+def _blend_span_inplace(dst_span: torch.Tensor, src_orig: torch.Tensor, keep: float, chunk_rows: int = 4096) -> None:
+    """Blend ``dst_span <- src_orig + keep * (dst_span - src_orig)`` in bounded slices without full-sequence FP32 copies."""
+    if keep <= 0.0:
+        dst_span.copy_(src_orig.to(dtype=dst_span.dtype))
+        return
+    total_rows = int(dst_span.shape[-2])
+    step = max(1, int(chunk_rows))
+    for r0 in range(0, total_rows, step):
+        r1 = min(total_rows, r0 + step)
+        d_sub = dst_span[..., r0:r1, :]
+        o_sub = src_orig[..., r0:r1, :].float()
+        d_sub.copy_((o_sub + keep * (d_sub.float() - o_sub)).to(dtype=dst_span.dtype))
+
+
 def _compute_prefix_mean(h_ctx: torch.Tensor) -> torch.Tensor:
     """Compute spatiotemporal mean across inherited prefix video tokens ``[..., N_ctx, D]``."""
     ctx_f = h_ctx.float()
@@ -324,61 +352,75 @@ class _StgDoubleBlockPatch:
         if mode == "temporal_skip":
             if gen_span <= 0:
                 return self._call_inner(args, extra_args)
-            gen_orig = h_in[..., s_gen0:s_gen1, :].clone()
-            res = self._call_inner(dict(args, img=h_in.clone()), extra_args)
-            h_out = res["img"]
-            h_mod = h_out.clone()
-            h_mod[..., s_gen0:s_gen1, :] = gen_orig.to(dtype=h_mod.dtype)
+            with _pause_malloc_graph():
+                gen_orig = h_in[..., s_gen0:s_gen1, :].clone()
+                h_work = h_in.clone()
+            res = self._call_inner(dict(args, img=h_work), extra_args)
+            with _pause_malloc_graph():
+                h_out = res["img"]
+                if h_out.data_ptr() == h_in.data_ptr():
+                    h_out = h_out.clone()
+                h_out[..., s_gen0:s_gen1, :].copy_(gen_orig.to(dtype=h_out.dtype))
+                del gen_orig
             self.state.perturbed_block_calls += 1
-            return dict(res, img=h_mod)
+            return dict(res, img=h_out)
 
         if mode == "context_contrast":
             if ctx_span <= 0:
                 return self._call_inner(args, extra_args)
-            ctx_orig = h_in[..., s_ctx0:s_ctx1, :].clone()
-            ctx_mean = _compute_prefix_mean(ctx_orig)
-            if torch.allclose(ctx_orig.float(), ctx_mean.float(), rtol=1e-5, atol=1e-6):
-                self.state.perturbed_block_calls += 1
-                return self._call_inner(args, extra_args)
-            h_work = h_in.clone()
-            h_work[..., s_ctx0:s_ctx1, :] = ctx_mean
+            with _pause_malloc_graph():
+                ctx_orig = h_in[..., s_ctx0:s_ctx1, :].clone()
+                ctx_mean = _compute_prefix_mean(ctx_orig)
+                if torch.allclose(ctx_orig.float(), ctx_mean.float(), rtol=1e-5, atol=1e-6):
+                    del ctx_orig, ctx_mean
+                    self.state.perturbed_block_calls += 1
+                    return self._call_inner(args, extra_args)
+                h_work = h_in.clone()
+                h_work[..., s_ctx0:s_ctx1, :] = ctx_mean
             res = self._call_inner(dict(args, img=h_work), extra_args)
-            h_out = res["img"]
-            h_mod = h_out.clone()
-            # Keep block b's residual update (against immutable pre-block ctx_mean, since real DiTBlock
-            # mutates args["img"] in place via _mod_gate) while preserving clean prefix highway features.
-            ctx_res = h_out[..., s_ctx0:s_ctx1, :].float() - ctx_mean.float()
-            h_mod[..., s_ctx0:s_ctx1, :] = (ctx_orig.float() + ctx_res).to(dtype=h_mod.dtype)
+            with _pause_malloc_graph():
+                h_out = res["img"]
+                if h_out.data_ptr() == h_in.data_ptr():
+                    h_out = h_out.clone()
+                # Keep block b's residual update (against immutable pre-block ctx_mean, since real DiTBlock
+                # mutates args["img"] in place via _mod_gate) while preserving clean prefix highway features.
+                _blend_ctx = (ctx_orig.float() + (h_out[..., s_ctx0:s_ctx1, :].float() - ctx_mean.float())).to(dtype=h_out.dtype)
+                h_out[..., s_ctx0:s_ctx1, :].copy_(_blend_ctx)
+                del ctx_orig, ctx_mean, _blend_ctx
             self.state.perturbed_block_calls += 1
-            return dict(res, img=h_mod)
+            return dict(res, img=h_out)
 
         # mode == "hybrid": combines prefix-continuity contrast with generated-token residual block damping.
         if ctx_span <= 0 and gen_span <= 0:
             return self._call_inner(args, extra_args)
-        ctx_orig = h_in[..., s_ctx0:s_ctx1, :].clone() if ctx_span > 0 else None
-        ctx_mean = _compute_prefix_mean(ctx_orig) if ctx_orig is not None else None
-        has_ctx_contrast = (
-            ctx_orig is not None
-            and ctx_mean is not None
-            and not torch.allclose(ctx_orig.float(), ctx_mean.float(), rtol=1e-5, atol=1e-6)
-        )
-        gen_orig = h_in[..., s_gen0:s_gen1, :].clone() if gen_span > 0 else None
-        h_work = h_in.clone()
-        if has_ctx_contrast:
-            h_work[..., s_ctx0:s_ctx1, :] = ctx_mean
+        with _pause_malloc_graph():
+            ctx_orig = h_in[..., s_ctx0:s_ctx1, :].clone() if ctx_span > 0 else None
+            ctx_mean = _compute_prefix_mean(ctx_orig) if ctx_orig is not None else None
+            has_ctx_contrast = (
+                ctx_orig is not None
+                and ctx_mean is not None
+                and not torch.allclose(ctx_orig.float(), ctx_mean.float(), rtol=1e-5, atol=1e-6)
+            )
+            gen_orig = h_in[..., s_gen0:s_gen1, :].clone() if gen_span > 0 else None
+            h_work = h_in.clone()
+            if has_ctx_contrast:
+                h_work[..., s_ctx0:s_ctx1, :] = ctx_mean
         res = self._call_inner(dict(args, img=h_work), extra_args)
-        h_out = res["img"]
-        h_mod = h_out.clone()
-        if has_ctx_contrast:
-            ctx_res = h_out[..., s_ctx0:s_ctx1, :].float() - ctx_mean.float()
-            h_mod[..., s_ctx0:s_ctx1, :] = (ctx_orig.float() + ctx_res).to(dtype=h_mod.dtype)
-        if gen_orig is not None:
-            keep = HYBRID_GEN_RESIDUAL_KEEP if ctx_span > 0 else 0.0
-            gen_in_f = gen_orig.float()
-            gen_out_f = h_out[..., s_gen0:s_gen1, :].float()
-            h_mod[..., s_gen0:s_gen1, :] = (gen_in_f + keep * (gen_out_f - gen_in_f)).to(dtype=h_mod.dtype)
+        with _pause_malloc_graph():
+            h_out = res["img"]
+            if h_out.data_ptr() == h_in.data_ptr():
+                h_out = h_out.clone()
+            if has_ctx_contrast and ctx_orig is not None and ctx_mean is not None:
+                _blend_ctx = (ctx_orig.float() + (h_out[..., s_ctx0:s_ctx1, :].float() - ctx_mean.float())).to(dtype=h_out.dtype)
+                h_out[..., s_ctx0:s_ctx1, :].copy_(_blend_ctx)
+                del _blend_ctx
+            del ctx_orig, ctx_mean
+            if gen_orig is not None:
+                keep = HYBRID_GEN_RESIDUAL_KEEP if ctx_span > 0 else 0.0
+                _blend_span_inplace(h_out[..., s_gen0:s_gen1, :], gen_orig, keep)
+                del gen_orig
         self.state.perturbed_block_calls += 1
-        return dict(res, img=h_mod)
+        return dict(res, img=h_out)
 
 
 def combine_guided_velocity(
@@ -609,6 +651,8 @@ def apply_continuity_stg(
 
             c_pert_topts = dict(c_base_topts)
             c_pert_topts[_H3C_STG_PERTURBED_KEY] = state.token
+            base_uuids = tuple(c_base_topts.get("uuids") or ())
+            c_pert_topts["uuids"] = [*base_uuids, state.pert_uuid]
             pert_args = dict(args, c=dict(c_base, transformer_options=c_pert_topts))
 
             with state.enter_perturbed():
