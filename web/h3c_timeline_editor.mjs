@@ -1,7 +1,7 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=e32234c0fbf5';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
