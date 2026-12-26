@@ -62,15 +62,18 @@ def validate(parsed, raw_boxes, requires):
         parsed.switches[box.id] = _switch(raw["switch"], n, [box.id, *(item["id"] for item in found)],
                                           rules.played_frames(parsed, index))
     for index in range(len(parsed.boxes)):
-        following=rules.following_index(parsed,index)
-        if following is not None and stacked(parsed, index) and not rules.is_fresh(parsed, following):
-            raise _error(continue_after(index))
+        following = rules.following_index(parsed, index)
+        if (following is not None and stacked(parsed, index)
+                and closing(parsed, index) != parsed.boxes[index].id
+                and not rules.is_fresh(parsed, following)):
+            raise _error(continue_after(index, following))
 
 
-def continue_after(index):
+def continue_after(index, following=None):
     """Why the clip after stacked clip `index` can't continue it."""
-    return (f"Clip {index + 2} continues from clip {index + 1}. With several videos in clip {index + 1}, "
-            f"clip {index + 2} must start with a Cut.")
+    after = (index + 1) if following is None else following
+    return (f"Clip {after + 1} continues from clip {index + 1}. With several videos in clip {index + 1}, "
+            f"clip {after + 1} must start with a Cut.")
 
 
 def _layer(item, n, number, used, requires=()):

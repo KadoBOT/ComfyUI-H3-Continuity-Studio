@@ -203,7 +203,7 @@ test('the picker edits the picked video', () => {
   const editor = panel();
   assert.equal(picker(editor).hidden, false);
   assert.deepEqual(findAll(picker(editor), (node) => node.tagName === 'BUTTON').map((node) => node.textContent),
-    ['1 · main', '1b', '+ Video']);
+    ['1 · main', '1b', '+ Video', '+ Cutaway / B-Roll…']);
   assert.equal(editor.promptEl.value, 'Wide.');
   buttonNamed(picker(editor), '1b').click();
   assert.equal(editor.video().id, 'b2v1');
