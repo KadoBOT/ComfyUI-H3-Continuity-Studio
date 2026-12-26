@@ -19,8 +19,10 @@ continuation windows:
 
 from __future__ import annotations
 
+import copy
 import math
 import threading
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -156,6 +158,59 @@ def _frame_center_time(token_idx: int) -> float:
     return base + 1.0 + 4.0 * (r - 1) + 2.0
 
 
+_REPLICA_LOCK = threading.Lock()
+_DEVICE_REPLICAS: weakref.WeakKeyDictionary[nn.Module, dict[str, nn.Module]] = weakref.WeakKeyDictionary()
+
+
+def _module_device(mod: nn.Module) -> torch.device:
+    for p in mod.parameters():
+        return p.device
+    for b in mod.buffers():
+        return b.device
+    return torch.device("cpu")
+
+
+def _module_for_device(mod: nn.Module, target_device: torch.device) -> Any:
+    """Return ``mod`` if already on ``target_device``, else a thread-safe ``deepcopy`` replica on ``target_device``.
+
+    Never mutates ``mod`` in-place, keeping cached CPU singletons strictly on CPU across mixed-device callers.
+    """
+    if _module_device(mod) == target_device:
+        return mod
+    dev_key = str(target_device)
+    with _REPLICA_LOCK:
+        per_dev = _DEVICE_REPLICAS.get(mod)
+        if per_dev is None:
+            per_dev = {}
+            _DEVICE_REPLICAS[mod] = per_dev
+        replica = per_dev.get(dev_key)
+        if replica is None:
+            replica = copy.deepcopy(mod).to(target_device)
+            replica.eval()
+            per_dev[dev_key] = replica
+        return replica
+
+
+def _extract_leading_frozen_tokens(denoise_mask: torch.Tensor | None, t_tok: int) -> int:
+    """Return contiguous leading frozen token count ``c_tok`` (``0`` if unmasked or all-frozen) for 3D/4D/5D masks."""
+    if denoise_mask is None or not torch.is_tensor(denoise_mask) or t_tok <= 0:
+        return 0
+    if denoise_mask.ndim == 5:
+        mask3d = denoise_mask[0, 0]
+    elif denoise_mask.ndim == 4:
+        mask3d = denoise_mask[0]
+    elif denoise_mask.ndim == 3:
+        mask3d = denoise_mask
+    else:
+        return 0
+    if int(mask3d.shape[0]) != int(t_tok):
+        return 0
+    per_tok_active = mask3d.float().amax(dim=(-2, -1)) >= 0.5
+    if not bool(per_tok_active.any()):
+        return 0
+    return int(per_tok_active.to(torch.int64).argmax().item())
+
+
 class PhasePhotometricProjector(nn.Module):
     """Learned per-phase 24-ch H3 latent -> RGB/CIELAB projector with 21-D nullspace-safe inverse."""
 
@@ -189,6 +244,9 @@ class PhasePhotometricProjector(nn.Module):
         """Project ``[B, 24, T, H, W]`` H3 video latent into ``[-1, +1]`` RGB ``[B, 3, T, H, W]``."""
         if z.ndim != 5 or int(z.shape[1]) != LATENT_CHANNELS:
             raise ValueError(f"Expected [B, 24, T, H, W] H3 video latent, got {tuple(z.shape)}")
+        impl = _module_for_device(self, z.device)
+        if impl is not self:
+            return impl.project_rgb(z, abs_offset=abs_offset, linear_only=linear_only)
         b, _, t, h, w = z.shape
         zf = z.float()
         ph = token_phases(t, abs_offset, device=zf.device)
@@ -246,33 +304,50 @@ class PhasePhotometricProjector(nn.Module):
         if start >= end:
             return z
 
+        impl = _module_for_device(self, z.device)
+        if impl is not self:
+            return impl.apply_photometric_anchor(
+                z,
+                anchor_z,
+                abs_offset=abs_offset,
+                anchor_offset=anchor_offset,
+                strength=strength,
+                preserve_prefix_tokens=preserve_prefix_tokens,
+                preserve_suffix_tokens=preserve_suffix_tokens,
+                max_rgb_step=max_rgb_step,
+                gate_full=gate_full,
+                gate_zero=gate_zero,
+            )
+
         orig_dtype = z.dtype
         out = z.float().clone()
         sub = out[:, :, start:end]
         sub_t = int(sub.shape[2])
+        anchor_dev = anchor_z.to(device=z.device, dtype=torch.float32)
+        anc_t = int(anchor_dev.shape[2])
 
-        anc_rgb = self.project_rgb(anchor_z.float(), abs_offset=anchor_offset, linear_only=True)
+        anc_rgb = self.project_rgb(anchor_dev, abs_offset=anchor_offset, linear_only=True)
         cur_rgb = self.project_rgb(sub, abs_offset=abs_offset + start, linear_only=True)
-
-        anc_ph = token_phases(int(anchor_z.shape[2]), anchor_offset, device=z.device)
-        sub_ph = token_phases(sub_t, abs_offset + start, device=z.device)
 
         # Group Phase 0 (still 1f) separately from Phases 1..4 (motion 4f) when computing target quantiles,
         # then map back through each token's exact phase pseudoinverse self.rgb_pinv[p].
         for is_p0 in (True, False):
-            sub_mask = (sub_ph == 0) if is_p0 else (sub_ph != 0)
-            idx = torch.nonzero(sub_mask, as_tuple=False).flatten()
-            if idx.numel() == 0:
+            idx_list = [i for i in range(sub_t) if (((int(abs_offset) + start + i) % NUM_PHASES == 0) == is_p0)]
+            if not idx_list:
                 continue
-            anc_mask = (anc_ph == 0) if is_p0 else (anc_ph != 0)
-            anc_idx = torch.nonzero(anc_mask, as_tuple=False).flatten()
-            anc_sel = anc_rgb[:, :, anc_idx] if anc_idx.numel() > 0 else anc_rgb
+            anc_idx_list = [i for i in range(anc_t) if (((int(anchor_offset) + i) % NUM_PHASES == 0) == is_p0)]
+            idx = torch.tensor(idx_list, device=z.device, dtype=torch.long)
+            if anc_idx_list:
+                anc_idx = torch.tensor(anc_idx_list, device=z.device, dtype=torch.long)
+                anc_sel = anc_rgb[:, :, anc_idx]
+            else:
+                anc_sel = anc_rgb
             cur_sel = cur_rgb[:, :, idx]
 
             anc_flat = anc_sel.permute(0, 2, 3, 4, 1).reshape(-1, 3)
             cur_flat = cur_sel.permute(0, 2, 3, 4, 1).reshape(-1, 3)
-            if float(cur_flat.std(dim=0, unbiased=False).mean().item()) < 0.05:
-                continue
+            cur_std = cur_flat.std(dim=0, unbiased=False).mean()
+            valid_contrast = (cur_std >= 0.05).to(dtype=torch.float32)
 
             # Blend p50 midtone + p95 highlight so wall midtones never dim when highlights stay pinned.
             anc_p50 = torch.quantile(anc_flat, 0.50, dim=0)
@@ -280,19 +355,20 @@ class PhasePhotometricProjector(nn.Module):
             anc_p95 = torch.quantile(anc_flat, 0.95, dim=0)
             cur_p95 = torch.quantile(cur_flat, 0.95, dim=0)
             d_rgb = 0.65 * (anc_p50 - cur_p50) + 0.35 * (anc_p95 - cur_p95)
-            norm_d = float(d_rgb.norm().item())
-            if norm_d >= gate_zero or norm_d < 1e-5:
-                continue
-            gate = (
-                1.0
-                if norm_d <= gate_full
-                else max(0.0, 1.0 - (norm_d - gate_full) / max(1e-5, gate_zero - gate_full))
-            )
+            norm_d = d_rgb.norm()
+            ramp = ((gate_zero - norm_d) / max(1e-5, gate_zero - gate_full)).clamp(0.0, 1.0)
+            gate = torch.where(norm_d <= gate_full, torch.ones_like(norm_d), ramp)
+            gate = gate * valid_contrast * ((norm_d >= 1e-5) & (norm_d < gate_zero)).to(dtype=torch.float32)
             d_step = d_rgb.clamp(-max_rgb_step, max_rgb_step) * (alpha * gate)
 
             # Map 3D RGB delta back via exact per-token phase ridge pseudoinverse [K, 3, 24].
-            pinvs = self.rgb_pinv[sub_ph[idx]]  # [K, 3, 24]
-            dz = torch.einsum("d,kdc->kc", d_step, pinvs).T.view(1, LATENT_CHANNELS, idx.numel(), 1, 1)
+            sub_phases = torch.tensor(
+                [(int(abs_offset) + start + i) % NUM_PHASES for i in idx_list],
+                device=z.device,
+                dtype=torch.long,
+            )
+            pinvs = self.rgb_pinv[sub_phases]  # [K, 3, 24]
+            dz = torch.einsum("d,kdc->kc", d_step, pinvs).T.view(1, LATENT_CHANNELS, len(idx_list), 1, 1)
             sub[:, :, idx] = sub[:, :, idx] + dz
 
         out[:, :, start:end] = sub
@@ -337,6 +413,9 @@ class H3LatentRoundtripCalibrator(nn.Module):
 
     def predict_residual(self, z: torch.Tensor, *, abs_offset: int = 0) -> torch.Tensor:
         """Predict bounded 24-ch inverse round-trip residual ``Delta_z`` for ``[B, 24, T, H, W]``."""
+        impl = _module_for_device(self, z.device)
+        if impl is not self:
+            return impl.predict_residual(z, abs_offset=abs_offset)
         b, c, t, h, w = z.shape
         zf = z.float()
         ph = token_phases(t, abs_offset, device=zf.device)
@@ -417,8 +496,7 @@ class CalibratedVAEWrapper:
     def encode(self, pixels: torch.Tensor, *args: Any, **kwargs: Any) -> torch.Tensor:
         encoded = self._vae.encode(pixels, *args, **kwargs)
         z5 = encoded.unsqueeze(0) if encoded.ndim == 4 else encoded
-        dev = z5.device
-        cal = self._calibrator.to(dev)
+        cal = _module_for_device(self._calibrator, z5.device)
         with torch.no_grad():
             corrected = cal(z5, abs_offset=self.abs_offset, strength=self.strength)
         return corrected.squeeze(0) if encoded.ndim == 4 else corrected
@@ -479,25 +557,33 @@ class H3SeamTransitionAdapter(nn.Module):
         if c_tok < 2 or win <= 0:
             return video_latent
 
+        impl = _module_for_device(self, video_latent.device)
+        if impl is not self:
+            return impl(
+                video_latent,
+                c_tok,
+                ending_tokens=end_tok,
+                strength=alpha,
+                abs_offset=abs_offset,
+            )
+
         orig_dtype = video_latent.dtype
         zf = video_latent.float()
         prefix = zf[:, :, :c_tok]
         post = zf[:, :, c_tok : c_tok + win]  # [B, 24, win, H, W]
 
         # 1. Phase-matched reference token from the carried prefix for each post-seam token k in 0..win-1
-        prefix_phases = token_phases(c_tok, abs_offset, device=zf.device)
+        # Pure integer phase math avoids any per-token GPU->CPU .item() / torch.nonzero stream syncs.
         post_phases = token_phases(win, abs_offset + c_tok, device=zf.device)
-
-        ref_tokens = []
+        last_prefix_phase = (int(abs_offset) + c_tok - 1) % NUM_PHASES
+        ref_indices = []
         for k in range(win):
-            p_k = int(post_phases[k].item())
-            matches = torch.nonzero(prefix_phases == p_k, as_tuple=False).flatten()
-            if matches.numel() > 0:
-                ref_idx = int(matches[-1].item())
-            else:
-                ref_idx = c_tok - 1
-            ref_tokens.append(prefix[:, :, ref_idx])
-        z_phase_ref = torch.stack(ref_tokens, dim=2)  # [B, 24, win, H, W]
+            p_k = (int(abs_offset) + c_tok + k) % NUM_PHASES
+            back = (last_prefix_phase - p_k) % NUM_PHASES
+            cand_idx = c_tok - 1 - back
+            ref_indices.append(cand_idx if cand_idx >= 0 else (c_tok - 1))
+        ref_idx_t = torch.tensor(ref_indices, device=zf.device, dtype=torch.long)
+        z_phase_ref = prefix[:, :, ref_idx_t]  # [B, 24, win, H, W]
 
         # 2. Phase-grid kinematic velocity across the end of the carried prefix (normalized per frame)
         dt_pre = max(1.0, _frame_center_time(abs_offset + c_tok - 1) - _frame_center_time(abs_offset + c_tok - 2))
@@ -688,7 +774,8 @@ def smooth_continuation_seam(
     """Apply the trained ``H3SeamTransitionAdapter`` to smooth ``ctx_tok -> ctx_tok + 6`` while keeping ``:ctx_tok`` exact."""
     if float(strength) <= 0.0 or int(ctx_tok) < 2:
         return video_latent
-    adapter = load_seam_transition_adapter(path=path).to(video_latent.device)
+    base_adapter = load_seam_transition_adapter(path=path)
+    adapter = _module_for_device(base_adapter, video_latent.device)
     with torch.no_grad():
         return adapter(
             video_latent,
@@ -787,47 +874,45 @@ def apply_seam_continuity_lora(
                 if not inputs or not torch.is_tensor(inputs[0]) or not torch.is_tensor(output):
                     return output
                 x_in = inputs[0]
+
+                weights: torch.Tensor | None = None
+                if seam_scoped:
+                    if seam_window_tokens <= 0 or transformer_options is None:
+                        return output
+                    layout = transformer_options.get("minimax_h3_layout")
+                    v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
+                    sig = getattr(layout, "signature", None)
+                    if v_span is None or not sig or len(sig) < 4 or x_in.shape[0] != getattr(layout, "seq_len", -1):
+                        return output
+                    va, vb = v_span
+                    t_tok = int(sig[1])
+                    frame_rows = (vb - va) // max(1, t_tok)
+                    if frame_rows <= 0 or va + t_tok * frame_rows != vb:
+                        return output
+                    c_tok = _extract_leading_frozen_tokens(denoise_mask, t_tok)
+                    # Clip 1 (unmasked t2va / all-1s -> c_tok == 0) or fully frozen clips have no continuation seam:
+                    # seam_scoped=True must be a strict no-op (0.0 weight) rather than applying full LoRA globally.
+                    if c_tok <= 0:
+                        return output
+                    weights = torch.zeros(x_in.shape[0], 1, device=x_in.device, dtype=torch.float32)
+                    t_weights = torch.zeros(t_tok, device=x_in.device, dtype=torch.float32)
+                    lo = max(0, c_tok - 2)
+                    hi = min(t_tok, c_tok + int(seam_window_tokens))
+                    for ti in range(lo, hi):
+                        if ti < c_tok:
+                            t_weights[ti] = 0.5 * (ti - lo + 1) / max(1, c_tok - lo)
+                        else:
+                            u = (ti - c_tok) / float(max(1, seam_window_tokens))
+                            t_weights[ti] = 0.5 * (1.0 + math.cos(math.pi * min(1.0, u)))
+                    weights[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
+
                 ck = (b_idx, proj_name, str(x_in.device))
                 if ck not in dev_cache:
                     dev_cache[ck] = (down_cpu.to(device=x_in.device), up_cpu.to(device=x_in.device))
                 d_w, u_w = dev_cache[ck]
                 delta = ((x_in.float() @ d_w.T) @ u_w.T) * sc
-
-                if seam_scoped and transformer_options is not None:
-                    layout = transformer_options.get("minimax_h3_layout")
-                    v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
-                    sig = getattr(layout, "signature", None)
-                    if v_span is not None and sig and len(sig) >= 4 and x_in.shape[0] == getattr(layout, "seq_len", -1):
-                        va, vb = v_span
-                        t_tok = int(sig[1])
-                        frame_rows = (vb - va) // max(1, t_tok)
-                        if frame_rows > 0 and va + t_tok * frame_rows == vb:
-                            # Identify ctx_tok from denoise_mask if partial mask is active
-                            c_tok = 0
-                            if denoise_mask is not None and denoise_mask.ndim >= 3 and denoise_mask.shape[2] == t_tok:
-                                frozen = (denoise_mask[0, 0].amax(dim=(-2, -1)) < 0.5).nonzero(as_tuple=False).flatten()
-                                if frozen.numel() > 0:
-                                    # Contiguous leading prefix length
-                                    for k_i in range(t_tok):
-                                        if float(denoise_mask[0, 0, k_i].max().item()) < 0.5:
-                                            c_tok = k_i + 1
-                                        else:
-                                            break
-                            weights = torch.zeros(x_in.shape[0], 1, device=x_in.device, dtype=torch.float32)
-                            if c_tok > 0 and seam_window_tokens > 0:
-                                t_weights = torch.zeros(t_tok, device=x_in.device, dtype=torch.float32)
-                                lo = max(0, c_tok - 2)
-                                hi = min(t_tok, c_tok + int(seam_window_tokens))
-                                for ti in range(lo, hi):
-                                    if ti < c_tok:
-                                        t_weights[ti] = 0.5 * (ti - lo + 1) / max(1, c_tok - lo)
-                                    else:
-                                        u = (ti - c_tok) / float(max(1, seam_window_tokens))
-                                        t_weights[ti] = 0.5 * (1.0 + math.cos(math.pi * min(1.0, u)))
-                                weights[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
-                            else:
-                                weights[va:vb, 0] = 1.0
-                            delta = delta * weights
+                if weights is not None:
+                    delta = delta * weights
                 return output + delta.to(dtype=output.dtype)
 
             return _hook
