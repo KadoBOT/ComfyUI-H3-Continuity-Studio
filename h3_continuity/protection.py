@@ -9,7 +9,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from . import latents, store, timeline, timing
+from . import anchor_bank, latents, store, timeline, timing
 
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
@@ -163,16 +163,32 @@ def attention_override(previous, receipt, tokens, held, balance, blocks):
     return override
 
 
+def effective_protection_source(segment):
+    return anchor_bank.resolve_segment_protection_source(segment)
+
+
+def effective_protection_mode(segment, mode='full'):
+    info = effective_protection_source(segment) or {}
+    if mode == 'full' and info.get('cross_scene'):
+        return 'photometric'
+    return mode
+
+
 def passthrough_reason(segment):
-    info = getattr(segment, 'protection_source', None) or {}
     record = getattr(segment, 'timeline', None) or {}
     if 'flatten' in record:
         return 'GPU flatten: latents already encoded.'
     if record.get('audio_only') or record.get('patch_kind') == 'audio_patch':
         return 'Audio-only patch: video tokens are frozen.'
-    # Chunk patches (`"patch" in record`) intentionally stay protected and root at their base clip's seg_NNNN latent.
-    if any(kind in record for kind in ('bridge', 'replacement', 'layer')):
+    if 'replacement' in record:
         return 'Bridge, replacement or layer: no protected continuing chain.'
+    info = effective_protection_source(segment) or {}
+    # Chunk patches (`"patch" in record`), bridges (`"bridge" in record`), and layers (`"layer" in record`)
+    # stay protected whenever a clean native scene/clip anchor is resolved.
+    if 'bridge' in record or 'layer' in record:
+        if info.get('status') == 'skip' or not info:
+            return info.get('reason') or 'Bridge, replacement or layer: no protected continuing chain.'
+        return None
     if getattr(segment, 'carried_video', False) is None and info.get('mode') != 'cut_memory':
         return 'Fresh clip: no carried chain.'
     if info.get('status') == 'skip':
@@ -184,59 +200,45 @@ def _is_appearance_reset(box):
     return bool(box.plate_changes or (box.new_scene and not box.cut))
 
 
-def _resolve_root(parsed, index, seen=None):
-    """Find the earliest clean scene root index whose visual tone/lighting owns box `index`, or None.
+def _resolve_root(parsed, index, seen=None, *, entries=None):
+    """Find the earliest clean scene/location root index whose visual tone/lighting owns box `index`, or None.
 
-    A `new_scene=True` cut always starts a fresh lighting/exposure root (never inheriting mean/color
-    across scene/lighting changes via `cast`, `selected`, or `scene` visual memory). An in-chain
-    `plate_changes` (or `new_scene` without `cut`) resets the root to that box for subsequent clips.
+    Uses `anchor_bank.LocationAnchorBank` so `Scene A -> Scene B -> Scene A` (`box.cut and box.new_scene`)
+    returns anchor back to Scene A's canonical first clean establishment take when matched by `schedule.place`
+    (within active/compatible `look_at`), shared environment/location `@imageN` plate reference, or explicit
+    cross-scene memory pin, while brand-new unseen locations still return `None` (`passthrough`).
     """
-    seen = set() if seen is None else set(seen)
-    if index in seen:
+    if seen is not None and index in seen:
         return None
-    seen.add(index)
-    box = parsed.boxes[index]
-    chain = timeline.continuation_chain(parsed, index)
-    if len(chain) >= 2:
-        resets = [i for i in chain if _is_appearance_reset(parsed.boxes[i])]
-        if resets:
-            latest = resets[-1]
-            return None if latest == index else latest
-        root = _resolve_root(parsed, chain[0], seen)
-        return chain[0] if root is None else root
-    if not box.cut or box.memory == 'off' or box.new_scene:
-        return None
-    indices = timeline.track_indices(parsed, index)
-    pos = indices.index(index)
-    start_pos = max(p for p, i in enumerate(indices[:pos + 1])
-                    if p == 0 or (parsed.boxes[i].cut and parsed.boxes[i].new_scene)
-                    or _is_appearance_reset(parsed.boxes[i]))
-    start = indices[start_pos]
-    if start == index:
-        return None
-    if _is_appearance_reset(parsed.boxes[start]):
-        return start
-    root = _resolve_root(parsed, start, seen)
-    return start if root is None else root
+    return anchor_bank.resolve_location_root(parsed, index, entries=entries)
 
 
 def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None):
     """Defer optional source failures: ordinary Timeline graphs need no protection anchor."""
-    if _is_appearance_reset(parsed.boxes[index]):
+    if anchor_bank.is_in_chain_appearance_reset(parsed, index):
         return dict(status='skip', reason='Appearance change: resets protection root for subsequent clips.')
     chain = timeline.continuation_chain(parsed, index)
     is_cut = len(chain) < 2
-    root = _resolve_root(parsed, index)
+    root = _resolve_root(parsed, index, entries=entries)
     if root is None:
+        if _is_appearance_reset(parsed.boxes[index]):
+            return dict(status='skip', reason='Appearance change: resets protection root for subsequent clips.')
         return dict(status='skip', reason='Fresh clip or track gap: no carried chain.')
     source = entries.get(root + 1)
     is_imported = bool(
         source and (source.get('imported') or (source.get('timeline') or {}).get('imported')
                     or source.get('has_latents') is False)
     )
+    same_shot = (not is_cut and root in chain)
+    cross_cut_ready = (not is_cut and is_done(root, source)) or (
+        is_cut or (folder is not None and store.has_segment_latents(folder, source))
+    )
     if (not source or store.box_of(source) != parsed.boxes[root].id
-            or (not is_cut and not is_done(root, source))
-            or (is_cut and not is_imported and folder is not None and not store.has_segment_latents(folder, source))):
+            or (same_shot and not is_done(root, source))
+            or (not same_shot and not is_imported and (
+                not cross_cut_ready
+                or (folder is not None and not store.has_segment_latents(folder, source))
+            ))):
         return dict(status='error', reason='The chain source needs rendering before protection can run.')
     if is_imported or (folder is not None and not store.has_segment_latents(folder, source)):
         return dict(status='skip', reason='Imported clip root has no native H3 latents; protection skipped.')
@@ -251,8 +253,22 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None)
         reason = 'An authored frame guide owns the target pose.'
     else:
         reason = ''
-    return dict(status='ready', mode=mode, same_shot=(not is_cut and root in chain),
+    return dict(status='ready', mode=mode, same_shot=same_shot,
                 source=copy.deepcopy(source), context_noise=parsed.context_noise, capstone_suppressed=reason)
+
+
+def layer_source_info(parsed, index, entries, is_done=None, *, folder=None, manifest=None):
+    """Build `protection_source` for a Video Layer rooted at its host clip's canonical scene root."""
+    return anchor_bank.layer_source_info(parsed, index, entries, is_done=is_done, folder=folder, manifest=manifest)
+
+
+def bridge_source_info(parsed, bridge_or_after, entries, is_done=None, *, folder=None, manifest=None,
+                       has_carried_video=None):
+    """Build `protection_source` for a Bridge (`insert`, `flf2va`, `edit`) rooted at `before`'s canonical scene root."""
+    return anchor_bank.bridge_source_info(
+        parsed, bridge_or_after, entries, is_done=is_done,
+        folder=folder, manifest=manifest, has_carried_video=has_carried_video,
+    )
 
 
 def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, has_prefix_pin=True, has_suffix_pin=False):
@@ -427,6 +443,30 @@ def prepare_latent(latent, segment, front=None):
     if segment.carried_video is None:
         if (segment.protection_source or {}).get('mode') != 'cut_memory':
             raise ValueError(f'{WHO}: carried video does not match the native segment.')
+        masks = latent.get('noise_mask')
+        if masks is not None:
+            if not getattr(masks, 'is_nested', False) or len(masks.tensors) != 2:
+                raise ValueError(f'{WHO}: expected the native Timeline AV noise mask.')
+            vm, am = masks.tensors
+            end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
+            end_start = video.shape[2] - end_tok
+            if (tuple(vm.shape[2:]) != tuple(video.shape[2:]) or vm.shape[0] != video.shape[0]
+                    or vm.shape[1] not in (1, 24) or not bool((vm[:, :, :end_start] == 1).all())
+                    or (end_start < video.shape[2] and not bool((vm[:, :, end_start:] == 0).all()))):
+                raise ValueError(f'{WHO}: expected the native Timeline video noise mask.')
+            if segment.ending_video is not None:
+                try:
+                    matches_end = torch.equal(
+                        video[:, :, -end_tok:],
+                        segment.ending_video.to(video).expand_as(video[:, :, -end_tok:]),
+                    )
+                except RuntimeError:
+                    matches_end = False
+                if not matches_end:
+                    raise ValueError(f'{WHO}: ending video does not match the native segment.')
+            prepared = dict(latent, samples=NestedTensor((video.clone(), audio.clone())),
+                            noise_mask=NestedTensor((vm.clone(), am.clone())))
+            return prepared, None
         prepared = dict(latent, samples=NestedTensor((video.clone(), audio.clone())))
         return prepared, None
 
@@ -975,6 +1015,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         raise ValueError(f'{WHO}: this model is already protected; connect only one protection node.')
     if mode not in MODES:
         raise ValueError(f'{WHO}: unsupported protection mode {mode!r}; expected one of {MODES}.')
+    mode = effective_protection_mode(segment, mode)
     strength = float(strength)
     if not math.isfinite(strength) or not 0.0 <= strength <= 1.0:
         raise ValueError(f'{WHO}: strength must be between 0.0 and 1.0.')
@@ -1332,8 +1373,10 @@ class H3C_ContinuityProtection(io.ComfyNode):
         if reason:
             return io.NodeOutput(model, latent, segment, f'{WHO}: passed through. {reason}')
         blocks = parse_blocks(attention_blocks)
+        resolved_source = effective_protection_source(segment)
         owned = replace(segment, timeline=copy.deepcopy(segment.timeline),
-                        protection_source=copy.deepcopy(segment.protection_source))
+                        protection_source=copy.deepcopy(resolved_source))
+        eff_mode = effective_protection_mode(owned, mode)
         front, capstone, descriptor = load_anchors(owned)
         if 'source' in (owned.protection_source or {}):
             anchor_video, anchor_offset = load_anchor_clip(owned, descriptor)
@@ -1344,15 +1387,21 @@ class H3C_ContinuityProtection(io.ComfyNode):
             model, prepared, owned, originals, capstone, descriptor,
             attention_balance, blocks,
             anchor_video=anchor_video, anchor_offset=anchor_offset,
-            strength=strength, mode=mode,
+            strength=strength, mode=eff_mode,
             feature_guard=feature_guard, tail_noise_aug=tail_noise_aug)
         prepared[RECEIPT_KEY] = owned.protection_receipt
-        mode_note = 'cut memory' if descriptor.get('mode') == 'cut_memory' else 'continuation'
+        record = owned.timeline or {}
+        if 'bridge' in record:
+            mode_note = 'cross-scene bridge' if (owned.protection_source or {}).get('cross_scene') else 'bridge'
+        elif 'layer' in record:
+            mode_note = 'video layer'
+        else:
+            mode_note = 'cut memory' if descriptor.get('mode') == 'cut_memory' else 'continuation'
         source_label = descriptor.get('source_index')
         if source_label is None:
             source_label = descriptor.get('source_box') or 'anchor'
         message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '
-                   f'mode {mode}, strength {float(strength):.2f}); sampler-level stabilization active. '
+                   f'mode {eff_mode}, strength {float(strength):.2f}); sampler-level stabilization active. '
                    f'Disk sampling cache bypassed.')
         t_opts = model.model_options.get('transformer_options', {})
         if hasattr(t_opts.get('optimized_attention_override'), 'h3c_balance'):
