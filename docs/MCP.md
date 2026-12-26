@@ -46,7 +46,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `node?`, `prefix` (default `"H3C_"`), `search?`, `names_only` (default `true`), `limit` (1–200, default `50`), `cursor?`
 - **Routes**: `GET /object_info`
-- **Behavior**: Inspects ComfyUI node schemas with prefix/substring filtering and cursor pagination. Pass `node` to retrieve one node's full schema, including graph-only nodes such as `H3C_ContinuityProtection`, `H3C_ContextWindows`, `H3C_DiskCache`, and `H3C_SceneMap`.
+- **Behavior**: Inspects ComfyUI node schemas with prefix/substring filtering and cursor pagination. Pass `node` to retrieve one node's full schema, including graph-only nodes such as `H3C_ContinuityProtection`, `H3C_SceneMemoryLoRA`, `H3C_ContextWindows`, `H3C_DiskCache`, and `H3C_SceneMap`.
 
 #### `h3_list_refmods`
 - **Safety**: `RO`, `IDEM`

@@ -15,6 +15,7 @@
     "H3C_Continue",
     "H3C_ContinuationModel",
     "H3C_ContinuityProtection",
+    "H3C_SceneMemoryLoRA",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
     "H3C_Timeline",

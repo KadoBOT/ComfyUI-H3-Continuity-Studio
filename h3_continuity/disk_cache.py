@@ -219,7 +219,43 @@ class GraphHasher:
             inputs = {key: value for key, value in inputs.items()
                       if key not in ('segment', 'strength', 'mode', 'attention_balance', 'attention_blocks',
                                      'feature_guard', 'tail_noise_aug')}
+        scene_lora_desc = None
+        if class_type == 'H3C_SceneMemoryLoRA':
+            from . import scene_lora
+            enabled_flag = inputs.get('enabled', True) is not False
+            strength_val = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
+            if is_link(inputs.get('enabled')) or is_link(strength_val) or is_link(inputs.get('lora_path')):
+                raise Uncacheable('scene memory LoRA dynamic link inputs cannot be pre-hashed')
+            segment = None
+            segment_link = inputs.get('segment')
+            if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
+                values = self.outputs(str(segment_link[0]))
+                if values is None or int(segment_link[1]) >= len(values):
+                    raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
+                segment = values[int(segment_link[1])]
+                if isinstance(segment, (tuple, list)) and len(segment) == 1:
+                    segment = segment[0]
+            if enabled_flag:
+                try:
+                    scene_lora_desc = scene_lora.cache_descriptor(
+                        segment,
+                        strength=float(strength_val),
+                        rank=int(inputs.get('rank', scene_lora.DEFAULT_RANK)),
+                        steps=int(inputs.get('steps', scene_lora.DEFAULT_STEPS)),
+                        lr=float(inputs.get('lr', scene_lora.DEFAULT_LR)),
+                        blocks=str(inputs.get('blocks', scene_lora.DEFAULT_BLOCKS)),
+                        targets=str(inputs.get('targets', 'attn')),
+                        spatial_crop=int(inputs.get('spatial_crop', scene_lora.DEFAULT_SPATIAL_CROP)),
+                        lora_path=str(inputs.get('lora_path', '')),
+                    )
+                except (TypeError, ValueError, OSError) as err:
+                    raise Uncacheable(f'scene memory LoRA uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enabled', 'strength', 'rank', 'steps', 'lr',
+                                     'blocks', 'targets', 'spatial_crop', 'lora_path')}
         h = hashlib.sha256(b"class" + class_type.encode())
+        if scene_lora_desc is not None:
+            h.update(b"scene_lora" + _literal(scene_lora_desc).encode())
         if _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
             if changed is None or _is_nan(changed):

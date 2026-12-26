@@ -1,6 +1,6 @@
 # Nodes
 
-All **22 registered nodes** appear under the **H3 Continuity** category.
+All **26 registered nodes** appear under the **H3 Continuity** category.
 
 ## H3 Timeline
 
@@ -82,6 +82,28 @@ Optional sampling protection (`H3C_ContinuityProtection`) against progressive da
 Protection resolves each clip back to its clean scene root—matching continuing clips via a zero-VAE 8×8 RGB framing window and anchoring visual chunk patches (`ai_chunk` and `keyframe_chunk`) directly to the host clip's base segment—stabilizing generated `x0` latents plus carried `video` / `video_audio` references (leaving keyframes and still `@image*` plates unchanged) separately on H3's 1-frame and 4-frame latent phases using upper-clamped channel std and gradient-masked (`flat_mask`) dual-scale 3×3 + 5×5 soft-knee high-frequency damping. `strength` (default `0.70`, `0` disables latent stabilization) scales the correction tapering cleanly over the final quarter of sampling; `mode` selects `"full"` (default: 24-channel mean + std + dual-scale HF), `"photometric"` (3D linear RGB `p95`/`y_p15` subspace only, auto-gating on scene shifts and leaving 21 orthogonal geometry/motion channels untouched), or `"contrast_only"` (free exposure for dark-into-bright pans). `feature_guard` (default `0.55`, `0` disables) adds Veda-compatible mid-late DiT `double_block` spatial HF damping strictly on carried prefix hidden tokens (`~0%` latency overhead); opt-in `tail_noise_aug` (default `0.0`, `0.0–0.30`) injects tapered in-loop Flow-Matching prefix noise with an honest timestep mask when long chains need extra motion vitality. Both normal and denoised outputs restore original carried video and held audio/ending regions bit-identically (`carryErr = 0.0`). Turn off old **Context noise**; Context Windows are unsupported. Protected continuations, visual chunk patches, and `cut_memory` clips bypass disk cache; **Arm D audio-only patches** (`audio_patch`), **GPU Flatten** passes, fresh `new_scene` + `memory='off'` clips, appearance changes, bridges, replacements, and layers pass through cleanly (ignoring `strength`, `mode`, `attention_balance`, `attention_blocks`, `feature_guard`, and `tail_noise_aug` for disk-cache keys). See [wiring, verified results, and limits](../continuity/long-chains.md#h3-continuity-protection).
 
 Optional `attention_balance` (default 1 = unchanged) and `attention_blocks` (default `31-33, 36-44, 47`) remain available only as an experimental native-attention path (incompatible with Veda sparse attention). See [attention balance](../continuity/long-chains.md#attention-balance).
+
+## H3 Scene Memory LoRA
+
+Opt-in test-time low-rank scene memory adapter (`H3C_SceneMemoryLoRA`). Compresses each scene root's clean rendered H3 video latent into a tiny rank-`r` (`2`–`16`, default `4`) zero-initialized LoRA sidecar on mid-deep H3 DiT transformer blocks (`blocks` default `"24-44"`) in `K` (`4`–`8`, default `6`) fast online Rectified-Flow AdamW steps (`sigma in [0.25, 0.75]` with stratified spatial token cropping), while keeping every base DiT parameter frozen (`requires_grad = False`, compatible with FP8, INT8, BF16, and PDD-distilled base weights via scoped FP32 forward hooks on an isolated `ModelPatcher` clone).
+
+Adapters are cached atomically under `<seq_folder>/scene_anchors/scene_<root_id>_<stamp>_r<rank>.safetensors` as standard ComfyUI-compatible LoRA files (`diffusion_model.blocks.<idx>.*.lora_{down,up}.weight` + `alpha`) keyed by the root segment's `latent_stamp`. Across multi-scene timelines (`Scene A -> Scene B -> Scene A`), `H3C_SceneMemoryLoRA` automatically resolves the active scene root—supporting continuations, same-scene cuts (even with `memory = "off"`, adding zero reference context tokens and `O(1)` VRAM), Story Bible `schedule.place` returns across `new_scene: true` cuts, and explicit `memory = "selected"` callbacks—passing through cleanly (`strength = 0` / unpatched clone) on Clip 1 and brand-new unrendered scene roots with zero cross-scene bleed. Set `lora_path` to load an exported `.safetensors` Scene LoRA directly across projects.
+
+| Input | Type | Notes |
+| --- | --- | --- |
+| `model` | MODEL | MiniMax H3 diffusion model (`ModelPatcher`). |
+| `segment` | H3C_SEGMENT, optional | From H3 Timeline or H3 Continue; drives automatic scene-root resolution and bank switching. |
+| `enabled` | boolean | Default `true`; `false` returns an unpatched model clone. |
+| `strength` | float, optional | Inference LoRA multiplier (`0.0`–`2.0`, default `0.85`; `0.0` is exact identity). |
+| `rank` | int, optional | Low-rank dimension `r` (`2`–`16`, default `4`). |
+| `steps` | int, optional | Online Rectified-Flow AdamW steps `K` on a newly rendered scene root (`1`–`16`, default `6`). |
+| `lr` | float, optional | Online AdamW step size (default `0.002`). |
+| `blocks` | string, optional | Mid-deep DiT block indices/ranges to adapt (default `"24-44"`). |
+| `targets` | combo, optional | `"attn"` (`qkv_proj` + `out_proj`, default), `"attn_mlp"` (`+ mlp.fc1/fc2`), or `"qkv_only"`. |
+| `spatial_crop` | int, optional | Latent spatial crop window (in latent cells, multiple of `2`, default `24`; `0` = full frame). |
+| `lora_path` | string, optional | Optional path to load a saved ComfyUI `.safetensors` Scene LoRA directly (skips online TTT). |
+
+Outputs: `model` (`MODEL`), `lora_file` (`STRING`, saved `.safetensors` path or `""` on passthrough), `info` (`STRING`).
 
 ## H3 Sigmas Tail
 
