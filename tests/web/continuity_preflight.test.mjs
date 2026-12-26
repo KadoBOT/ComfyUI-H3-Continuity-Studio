@@ -15,7 +15,22 @@ function setupDialogDom() {
   installDom();
   const body = document.createElement('body');
   document.body = body;
+  const winListeners = new Map();
   const docListeners = new Map();
+  globalThis.window = {
+    addEventListener(type, fn, capture = false) {
+      const key = `${type}:${Boolean(capture)}`;
+      if (!winListeners.has(key)) winListeners.set(key, []);
+      winListeners.get(key).push(fn);
+    },
+    removeEventListener(type, fn, capture = false) {
+      const key = `${type}:${Boolean(capture)}`;
+      winListeners.set(key, (winListeners.get(key) ?? []).filter((item) => item !== fn));
+    },
+    _listenerCount(type, capture = false) {
+      return (winListeners.get(`${type}:${Boolean(capture)}`) ?? []).length;
+    },
+  };
   document.addEventListener = (type, fn, capture = false) => {
     const key = `${type}:${Boolean(capture)}`;
     if (!docListeners.has(key)) docListeners.set(key, []);
@@ -25,8 +40,10 @@ function setupDialogDom() {
     const key = `${type}:${Boolean(capture)}`;
     docListeners.set(key, (docListeners.get(key) ?? []).filter((item) => item !== fn));
   };
+  // Simulates real W3C DOM propagation: window (capture) -> document (capture, in registration order) -> document (bubble) -> window (bubble).
   document.dispatchCaptureKey = (event) => {
     let stopped = false;
+    let immediateStopped = false;
     let prevented = false;
     const wrapped = {
       ...event,
@@ -38,16 +55,23 @@ function setupDialogDom() {
         stopped = true;
         event.stopPropagation?.();
       },
+      stopImmediatePropagation() {
+        stopped = true;
+        immediateStopped = true;
+        event.stopImmediatePropagation?.();
+      },
     };
-    for (const fn of [...(docListeners.get('keydown:true') ?? [])]) {
-      fn(wrapped);
-    }
-    if (!stopped) {
-      for (const fn of [...(docListeners.get('keydown:false') ?? [])]) {
+    const runPhase = (list) => {
+      for (const fn of [...(list ?? [])]) {
         fn(wrapped);
+        if (immediateStopped) break;
       }
-    }
-    return {stopped, prevented};
+    };
+    runPhase(winListeners.get('keydown:true'));
+    if (!stopped) runPhase(docListeners.get('keydown:true'));
+    if (!stopped) runPhase(docListeners.get('keydown:false'));
+    if (!stopped) runPhase(winListeners.get('keydown:false'));
+    return {stopped, immediateStopped, prevented};
   };
   document._listenerCount = (type, capture = false) => (docListeners.get(`${type}:${Boolean(capture)}`) ?? []).length;
 
@@ -436,6 +460,14 @@ test('openBatchRenderDialog mounts preflight guard, 1-click Auto-Fix, Undo, Queu
     ],
   });
 
+  // Register Studio's pre-existing document capture-phase listener BEFORE openBatchRenderDialog() is ever called
+  // (mirroring web/h3c_studio.mjs:700 module-load registration order).
+  let preExistingStudioCaptureCalls = 0;
+  const studioCaptureListener = () => {
+    preExistingStudioCaptureCalls += 1;
+  };
+  document.addEventListener('keydown', studioCaptureListener, true);
+
   const dialogPromise = openBatchRenderDialog({
     plan,
     state,
@@ -494,12 +526,21 @@ test('openBatchRenderDialog mounts preflight guard, 1-click Auto-Fix, Undo, Queu
   assert.equal(state.boxes[1].memory, 'cast');
   assert.equal(state.boxes[1].schedule.place, 'e3');
 
-  // Background Studio shortcuts fired on document.body while modal is open must be stopped!
+  // Background Studio shortcuts fired on document.body while modal is open must be intercepted at window capture
+  // BEFORE Studio's earlier-registered document capture listener runs!
   let leakedToStudio = false;
   document.addEventListener('keydown', () => { leakedToStudio = true; }, false);
-  const bgKey = document.dispatchCaptureKey({type: 'keydown', key: ' ', target: body});
-  assert.equal(bgKey.stopped, true);
+  const bgSpace = document.dispatchCaptureKey({type: 'keydown', key: ' ', target: body});
+  assert.equal(bgSpace.stopped, true);
+  assert.equal(bgSpace.immediateStopped, true);
+  assert.equal(bgSpace.prevented, true);
+  assert.equal(preExistingStudioCaptureCalls, 0, 'window capture must preempt pre-registered Studio document capture listener');
   assert.equal(leakedToStudio, false);
+
+  const bgUndo = document.dispatchCaptureKey({type: 'keydown', key: 'z', ctrlKey: true, target: body});
+  assert.equal(bgUndo.stopped, true);
+  assert.equal(bgUndo.prevented, true);
+  assert.equal(preExistingStudioCaptureCalls, 0);
 
   // Power user clicks "Queue Render Anyway" despite remaining manual pop-in warning -> never blocked!
   const queueAnywayBtn = buttonNamed(dialog, 'Queue Render Anyway');
@@ -511,16 +552,21 @@ test('openBatchRenderDialog mounts preflight guard, 1-click Auto-Fix, Undo, Queu
   assert.equal(result.autoFixed, true);
   assert.equal(result.appliedFixes.length, 3);
   assert.deepEqual(result.steps.map((s) => s.id), ['b1', 'b2']);
-  assert.equal(document._listenerCount('keydown', true), 0, 'capture keydown listener must be cleaned up on close');
+  assert.equal(globalThis.window._listenerCount('keydown', true), 0, 'window capture keydown listener must be cleaned up on close');
+  assert.equal(document._listenerCount('keydown', true), 1, 'only pre-existing Studio document capture listener remains after close');
   assert.equal(document.activeElement, opener);
 
-  // Verify Escape capture-phase closes ONLY the batch dialog without propagating to Studio underneath!
+  // Verify Escape capture-phase with target: document.body closes ONLY the batch dialog while Studio's earlier document capture listener never fires!
   const pEsc = openBatchRenderDialog({plan, state, mount: body, opener});
   const escRes = document.dispatchCaptureKey({type: 'keydown', key: 'Escape', target: body});
   assert.equal(escRes.stopped, true);
+  assert.equal(escRes.immediateStopped, true);
   assert.equal(escRes.prevented, true);
+  assert.equal(preExistingStudioCaptureCalls, 0, 'Escape on document.body must not fire Studio document capture listener');
   assert.equal(leakedToStudio, false);
   assert.deepEqual(await pEsc, {action: 'cancel'});
+  assert.equal(globalThis.window._listenerCount('keydown', true), 0);
+  document.removeEventListener('keydown', studioCaptureListener, true);
 
   // Read-only plan.preflight_timeline mode (when openBatchRenderDialog is invoked with {plan} only):
   // displays preflight warnings, expands upstream selection safely, and never claims detached timeline mutations!

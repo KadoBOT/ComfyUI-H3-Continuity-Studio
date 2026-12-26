@@ -994,28 +994,55 @@ export function openBatchRenderDialog({
 
   return new Promise((resolve) => {
     let settled = false;
-    const hasDocEvents = typeof document !== 'undefined'
-      && typeof document.addEventListener === 'function'
-      && typeof document.removeEventListener === 'function';
+    const docRef = typeof document !== 'undefined' ? document : null;
+    const winRef = typeof globalThis.window !== 'undefined' && globalThis.window !== docRef
+      ? globalThis.window
+      : null;
+    const hasWinEvents = Boolean(
+      winRef
+      && typeof winRef.addEventListener === 'function'
+      && typeof winRef.removeEventListener === 'function',
+    );
+    const hasDocEvents = Boolean(
+      docRef
+      && typeof docRef.addEventListener === 'function'
+      && typeof docRef.removeEventListener === 'function',
+    );
 
-    const onDocKeyDown = (event) => {
+    const onCaptureKeyDown = (event) => {
       if (settled || !dialog.open) return;
       if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
         finish({action: 'cancel'});
         return;
       }
       if (!dialog.contains(event.target)) {
-        event.stopPropagation();
+        const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        if (
+          event.key === ' '
+          || event.key === 'Spacebar'
+          || event.key === 'Backspace'
+          || event.key === 'Delete'
+          || ((event.ctrlKey || event.metaKey) && ['z', 'y', 'k', 's'].includes(keyLower))
+        ) {
+          event.preventDefault?.();
+        }
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        dialog.focus?.({preventScroll: true});
       }
     };
 
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (hasWinEvents) {
+        winRef.removeEventListener('keydown', onCaptureKeyDown, true);
+      }
       if (hasDocEvents) {
-        document.removeEventListener('keydown', onDocKeyDown, true);
+        docRef.removeEventListener('keydown', onCaptureKeyDown, true);
       }
       if (dialog.open) {
         if (typeof dialog.close === 'function') dialog.close();
@@ -1066,16 +1093,22 @@ export function openBatchRenderDialog({
       confirmRender();
     });
 
+    if (hasWinEvents) {
+      winRef.addEventListener('keydown', onCaptureKeyDown, true);
+    }
     if (hasDocEvents) {
-      document.addEventListener('keydown', onDocKeyDown, true);
+      docRef.addEventListener('keydown', onCaptureKeyDown, true);
     }
 
     dialog.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation?.();
         finish({action: 'cancel'});
+        return;
       }
+      event.stopPropagation();
     });
     dialog.addEventListener('cancel', (event) => {
       event.preventDefault();
