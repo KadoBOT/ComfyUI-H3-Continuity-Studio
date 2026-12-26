@@ -432,16 +432,28 @@ def _project_items_with_clock(
             })
 
     if audio_clip is not None and _is_record(audio_clip.get("box_windows")):
-        bw_map = audio_clip["box_windows"]
+        bw_raw = audio_clip["box_windows"]
+        bw_map = bw_raw["by_box"] if _is_record(bw_raw.get("by_box")) else bw_raw
         for bi, box in enumerate(topo["boxes"]):
             box_id = str(box.get("id") or "")
             win = bw_map.get(box_id)
             if not _is_record(win):
                 continue
+            first = topo["trim_in"][bi] / float(fps)
+            last = topo["trim_out"][bi] / float(fps)
+            w_off = float(win["offset"]) if _is_num(win.get("offset")) else 0.0
             w_src = float(win["source_start"]) if _is_num(win.get("source_start")) else 0.0
-            w_dur = float(win["duration"]) if _is_num(win.get("duration")) else (topo["visible"][bi] / float(fps))
-            mov_s = topo["movie_starts"][bi] / float(fps)
-            add_projected(items, mov_s, w_src, w_dur)
+            w_dur = (
+                float(win["duration"])
+                if _is_num(win.get("duration"))
+                else max(0.0, topo["rendered"][bi] / float(fps) - w_off)
+            )
+            left = max(first, w_off)
+            right = min(last, w_off + max(0.0, w_dur))
+            if right - left <= EPSILON:
+                continue
+            tl_s = topo["placements"][bi]["start"] / float(fps) + (left - first)
+            add_projected(items, tl_s, w_src + (left - w_off), right - left)
         return spans
 
     source = audio_clip if audio_clip is not None else clock_holder
@@ -768,8 +780,8 @@ def analyze_sequence_pacing(
         cur_vis = topo["visible"][i]
         m_start = topo["movie_starts"][i]
         m_end = topo["movie_ends"][i]
-        m_start_sec = m_start / float(fps_val)
-        m_end_sec = m_end / float(fps_val)
+        tl_start_sec = topo["placements"][i]["start"] / float(fps_val)
+        tl_end_sec = topo["placements"][i]["end"] / float(fps_val)
 
         join_kind = "new_scene" if (fresh and (i == 0 or box.get("new_scene"))) else ("cut" if fresh else "continue")
         s_idx = clip_scene_idx[i]
@@ -785,13 +797,13 @@ def analyze_sequence_pacing(
         b_status = box_status_by_id.get(box_id) or {}
         chk = _parse_box_check(b_status.get("check"), cur_vis, fps_val)
 
-        # Speech word boundaries in clip-local frames [cur_in, cur_out].
+        # Speech word boundaries in clip-local frames [cur_in, cur_out] (projected on pre-bridge Timeline clock).
         local_words: list[tuple[int, int, str]] = []
         if cur_vis > 0:
             for sp in speech_spans:
-                if sp["end"] > m_start_sec + EPSILON and sp["start"] < m_end_sec - EPSILON:
-                    rel_s = int(math.floor(max(0.0, sp["start"] - m_start_sec) * fps_val + EPSILON))
-                    rel_e = int(math.ceil(min(cur_vis / float(fps_val), sp["end"] - m_start_sec) * fps_val - EPSILON))
+                if sp["end"] > tl_start_sec + EPSILON and sp["start"] < tl_end_sec - EPSILON:
+                    rel_s = int(math.floor(max(0.0, sp["start"] - tl_start_sec) * fps_val + EPSILON))
+                    rel_e = int(math.ceil(min(cur_vis / float(fps_val), sp["end"] - tl_start_sec) * fps_val - EPSILON))
                     w_start = max(cur_in, min(cur_out, cur_in + rel_s))
                     w_end = max(w_start, min(cur_out, cur_in + max(rel_s + 1, rel_e)))
                     if w_end > w_start:
@@ -870,6 +882,8 @@ def analyze_sequence_pacing(
             tail_blocked_reason = "active_outgoing_bridge"
         elif continuing_follower is not None and follower_rendered and not allow_rendered_continue_tail_trim:
             tail_blocked_reason = "rendered_downstream_continuation"
+        elif topo["is_tracks"] and continuing_follower is not None:
+            tail_blocked_reason = "tracks_downstream_continuation"
         elif is_loop_closing:
             tail_blocked_reason = "loop_to_start_anchor"
 
@@ -888,6 +902,10 @@ def analyze_sequence_pacing(
             if follower_rendered and not allow_rendered_continue_tail_trim:
                 safety_notes.append(
                     f"Downstream Clip {continuing_follower + 1} continues from rendered tail (17f/{ctx_frames}f carry locked)"
+                )
+            elif topo["is_tracks"]:
+                safety_notes.append(
+                    f"Downstream Clip {continuing_follower + 1} continues on track (non-ripple tail locked; {carry_floor}f carry floor enforced)"
                 )
             else:
                 safety_notes.append(
@@ -1069,6 +1087,10 @@ def analyze_sequence_pacing(
             elif tail_blocked_reason == "rendered_downstream_continuation":
                 summary_parts.append(
                     f"Dragging shot ({pacing_ratio:.1f}x {outlier_ref_name.replace('_', ' ')}) — tail locked by rendered continuation"
+                )
+            elif tail_blocked_reason == "tracks_downstream_continuation":
+                summary_parts.append(
+                    f"Dragging shot ({pacing_ratio:.1f}x {outlier_ref_name.replace('_', ' ')}) — tail locked by track continuation"
                 )
             else:
                 summary_parts.append(
@@ -1370,14 +1392,14 @@ def apply_rough_cut_trims(
     if not _is_record(timeline_or_state):
         raise ValueError("timeline_or_state must be a Timeline dict")
     target = timeline_or_state if in_place else copy.deepcopy(timeline_or_state)
-    topo = _compute_clip_topology(target)
-    boxes = topo["boxes"]
-    is_tracks = topo["is_tracks"]
     applied: list[dict[str, Any]] = []
 
     for item in trims or ():
         if not _is_record(item):
             continue
+        topo = _compute_clip_topology(target)
+        boxes = topo["boxes"]
+        is_tracks = topo["is_tracks"]
         idx: int | None = None
         if isinstance(item.get("box_id"), str) and item["box_id"] in topo["index_by_id"]:
             idx = topo["index_by_id"][item["box_id"]]
@@ -1392,11 +1414,29 @@ def apply_rough_cut_trims(
             continue
         prev_in, prev_out, _ = _box_trim_bounds(box, rendered)
 
+        has_in = ("suggested_trim_in" in item) or ("trim_in" in item)
+        has_out = ("suggested_trim_out" in item) or ("trim_out" in item)
         raw_in = item.get("suggested_trim_in") if "suggested_trim_in" in item else item.get("trim_in")
         raw_out = item.get("suggested_trim_out") if "suggested_trim_out" in item else item.get("trim_out")
 
-        next_in = prev_in if raw_in is None else max(0, min(rendered - 1, _half_up_round(float(raw_in))))
-        next_out = prev_out if raw_out is None else max(next_in + 1, min(rendered, _half_up_round(float(raw_out))))
+        next_in = (
+            prev_in
+            if not has_in
+            else (0 if raw_in is None else (_half_up_round(float(raw_in)) if _is_num(raw_in) else prev_in))
+        )
+        next_out = (
+            prev_out
+            if not has_out
+            else (rendered if raw_out is None else (_half_up_round(float(raw_out)) if _is_num(raw_out) else prev_out))
+        )
+
+        if has_in and not has_out:
+            next_in = max(0, min(prev_out - 1, next_in))
+        elif has_out and not has_in:
+            next_out = max(prev_in + 1, min(rendered, next_out))
+        else:
+            next_in = max(0, min(rendered - 1, next_in))
+            next_out = max(next_in + 1, min(rendered, next_out))
 
         if is_tracks:
             cur_start = int(box.get("start") or 0) if _is_num(box.get("start")) else 0

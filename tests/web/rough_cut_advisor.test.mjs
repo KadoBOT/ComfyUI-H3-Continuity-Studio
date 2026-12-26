@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { findAll, installDom } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=417ffedd42c8';
 import { EditHistory } from '../../web/h3c_history.mjs?v=1538fcf50250';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=92f2f0db11b5';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=83c3c198ac9d';
 import { Studio } from '../../web/h3c_studio.mjs?v=e8a7abdddcfe';
 import {
   STYLE_ID,
@@ -16,7 +16,7 @@ import {
   applyRoughCutTrims,
   openRoughCutAdvisorModal,
   summarizeSelectedTrims,
-} from '../../web/h3c_rough_cut_advisor.mjs?v=5a2d6150655c';
+} from '../../web/h3c_rough_cut_advisor.mjs?v=0ec939430325';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -670,6 +670,211 @@ test('Modal live Speech Pad input recalculation, Clear/Select all, protected out
   assert.equal(res.action, 'cancel');
   assert.equal(winStore.count('keydown'), winBefore);
   assert.equal(docStore.count('keydown'), docBefore);
+});
+
+test('1:1 Python <-> JS parity on box_windows.by_box, inserted bridge speech clock & tracks unrendered continuation', () => {
+  const tracksAndWindowsState = {
+    version: 1,
+    requires: ['timeline-tracks-1', 'box-audio-windows-1', 'clip-edits-1'],
+    tracks: [{ id: 'v1', type: 'video', name: 'V1' }],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        start: 0.0,
+        source_start: 10.0,
+        duration: 12.0,
+        box_windows: {
+          version: 1,
+          source: { source: 'audio1' },
+          placement: { start: 0.0, source_start: 10.0, duration: 12.0 },
+          by_box: {
+            k1: { offset: 0.25, source_start: 10.25, duration: 3.5 },
+            k3: { offset: 0.0, source_start: 15.0, duration: 3.75 },
+          },
+        },
+      },
+    ],
+    timed_text: {
+      version: 1,
+      enabled: true,
+      sync_audio: true,
+      audio_slot: 'audio1',
+      start: 0.0,
+      source_start: 0.0,
+      duration: 12.0,
+      cues: [],
+      words: [
+        // k1 (trim_in=12 -> 0.50s, visible [0..78f = 3.25s]): source 11.25..12.25 -> 0.75s..1.75s into visible -> local [30..54]
+        { id: 'w1', start: 11.25, end: 12.25, text: 'TrackLead' },
+        // k3 (after 24f insert bridge, Timeline start 158f = 6.5833s, Movie start 182f): source 15.75..17.00 -> local [18..48]
+        { id: 'w2', start: 15.75, end: 17.0, text: 'AfterInsertBridge' },
+      ],
+    },
+    bridges: [
+      { before: 'k3', mode: 'insert', frames: 24, bypass: false },
+    ],
+    boxes: [
+      // k1 -> k2 is an unrendered continue chain on track v1!
+      { id: 'k1', track: 'v1', start: 12, trim_in: 12, frames: 90, exact: true, cut: true, new_scene: true },
+      { id: 'k2', track: 'v1', start: 90, frames: 68, cut: false },
+      { id: 'k3', track: 'v1', start: 158, frames: 90, exact: true, cut: true },
+    ],
+  };
+
+  const tracksStatus = {
+    ok: true,
+    boxes: [
+      { id: 'k1', status: 'done', check: { seam_freeze: true, holds: [{ start_frame: 0, frames: 24 }, { start_frame: 50, frames: 28 }] } },
+      { id: 'k2', status: 'pending' },
+      { id: 'k3', status: 'done', check: { holds: [{ start_frame: 44, frames: 46 }] } },
+    ],
+  };
+
+  const jsAnalysis = analyzeSequencePacing(tracksAndWindowsState, tracksStatus, { contextFrames: 22, speechPadFrames: 4 });
+  const jsApplied = applyRoughCutTrims(tracksAndWindowsState, jsAnalysis.opportunities);
+  // Also test sequential manual trims where step 1 severs track adjacency before step 2!
+  const manualSeqTrims = [
+    { box_id: 'k1', trim_out: 70 },
+    { box_id: 'k2', trim_out: 55 },
+  ];
+  const jsManualSeq = applyRoughCutTrims(tracksAndWindowsState, manualSeqTrims);
+
+  const pyScript = [
+    'import importlib.util, json, os, sys',
+    'mod_path = os.path.join(os.getcwd(), "h3_continuity", "pacing_rough_cut.py")',
+    'spec = importlib.util.spec_from_file_location("pacing_rough_cut", mod_path)',
+    'mod = importlib.util.module_from_spec(spec)',
+    'sys.modules["pacing_rough_cut"] = mod',
+    'spec.loader.exec_module(mod)',
+    'payload = json.loads(sys.stdin.read())',
+    'a = mod.analyze_sequence_pacing(payload["state"], payload["status"], context_frames=22, speech_pad_frames=4)',
+    'ap = mod.apply_rough_cut_trims(payload["state"], a["opportunities"])',
+    'ms = mod.apply_rough_cut_trims(payload["state"], payload["manual"])',
+    'print(json.dumps({"analysis": a, "applied": ap, "manual": ms}))',
+  ].join('\n');
+
+  const pyRes = spawnSync(resolvePythonBin(), ['-c', pyScript], {
+    cwd: ROOT,
+    input: JSON.stringify({ state: tracksAndWindowsState, status: tracksStatus, manual: manualSeqTrims }),
+    encoding: 'utf8',
+  });
+  assert.equal(pyRes.status, 0, `Python parity check failed: ${pyRes.stderr}`);
+  const pyOut = JSON.parse(pyRes.stdout);
+
+  assert.deepEqual(jsAnalysis, pyOut.analysis, 'JS and Python analyzeSequencePacing match 1:1 on box_windows.by_box + tracks + insert bridge');
+  assert.deepEqual(jsApplied, pyOut.applied, 'JS and Python applyRoughCutTrims match 1:1 on tracks opportunities');
+  assert.deepEqual(jsManualSeq, pyOut.manual, 'JS and Python applyRoughCutTrims match 1:1 on sequential adjacency-changing track edits');
+
+  const k1 = jsAnalysis.clips[0];
+  assert.equal(k1.first_speech_frame, 30);
+  assert.equal(k1.suggested_trim_in, 26);
+  assert.equal(k1.tail_blocked_reason, 'tracks_downstream_continuation', 'k1 tail locked so non-ripple track trim never breaks k2 continue');
+  assert.equal(k1.tail_trim_frames, 0);
+  assert.equal(model.isFresh(jsApplied.timeline, 1), false, 'k2 remains seamlessly continuing after applying k1 head trim');
+
+  const k3 = jsAnalysis.clips[2];
+  assert.equal(k3.first_speech_frame, 18, 'k3 speech not shifted by 24f inserted bridge');
+  assert.equal(k3.last_speech_frame, 48);
+  assert.equal(k3.suggested_trim_out, 52);
+});
+
+test('Real-browser Studio + ExpandedTimeline audition on unrendered clip keeps ExpandedTimeline open; compact Studio avoids duplicate playback', async () => {
+  const { body } = setupModalDom();
+
+  const state = {
+    version: 1,
+    prompt: 'Two cuts.',
+    timed_text: [
+      { start: 0.6, end: 1.4, text: 'Hello world' },
+    ],
+    boxes: [
+      // c1 is unrendered (no video.file -> canInline === false), has pre/post speech dead air!
+      { id: 'c1', frames: 90, exact: true, cut: true, new_scene: true, prompt: 'Unrendered cut', seed: 1 },
+      { id: 'c2', frames: 73, cut: true, prompt: 'Rendered cut', seed: 2 },
+    ],
+  };
+  let editor;
+  const editorHost = {
+    text: JSON.stringify(state),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    viewUrl: (f) => `/view?filename=${encodeURIComponent(f?.filename || 'c2.mp4')}`,
+    changed() { if (editor) editor.stale = false; },
+    undoStep() {},
+    async queue() {},
+  };
+  editor = new TimelineEditor(editorHost);
+  const studioHost = {
+    editor,
+    savedBar: document.createElement('div'),
+    watch: () => ({ running: false }),
+    runningBox: () => null,
+    titleOf: () => '',
+  };
+  const studio = new Studio();
+  body.append(studio.root);
+  studio.host = studioHost;
+  studio.root.hidden = false;
+  studio.borrow();
+  studio.expandTrackBtn.click();
+  assert.equal(editor.expandedTimeline.active, true);
+
+  const studioRegions = [];
+  studio.root.addEventListener('h3c-play-region', (ev) => studioRegions.push(ev.detail));
+
+  // 1. Open modal from ExpandedTimeline and click Audition Before & Tightened on UNRENDERED clip c1 (canInline === false)
+  const modalPromise = editor.expandedTimeline.openRoughCutAdvisor();
+  const dialog = findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3crc-dialog'))[0];
+  assert.ok(dialog && dialog.open);
+
+  const beforeBtn = findAll(dialog, (n) => n.dataset?.action === 'audition-before' && n.dataset?.boxId === 'c1')[0];
+  const tightBtn = findAll(dialog, (n) => n.dataset?.action === 'audition-tightened' && n.dataset?.boxId === 'c1')[0];
+  beforeBtn.click();
+  tightBtn.click();
+
+  assert.equal(studioRegions.length, 2);
+  assert.equal(studioRegions[0].inline, true, 'detail.inline is true while ExpandedTimeline is active even when canInline is false');
+  assert.equal(studioRegions[1].inline, true);
+  assert.equal(editor.expandedTimeline.active, true, 'ExpandedTimeline stays active behind modal during unrendered clip audition');
+  assert.equal(studio.root.classList.contains('h3cx-timeline-expanded'), true);
+
+  findAll(dialog, (n) => n.dataset?.action === 'close-rough-cut')[0].click();
+  await modalPromise;
+
+  // 2. Compact Studio (!expandedTimeline.active) with explicit status prop (no editor.statusById) & canInline === true:
+  // resolves video.file via status fallback and does NOT bubble duplicate h3c-play-region into studio.root!
+  studio.setTimelineExpanded(false);
+  assert.equal(editor.expandedTimeline.active, false);
+  let studioPlayCalls = 0;
+  const origPlayRegion = studio.playRegion.bind(studio);
+  studio.playRegion = (...args) => { studioPlayCalls += 1; return origPlayRegion(...args); };
+
+  const compactStatus = {
+    ok: true,
+    boxes: [
+      { id: 'c1', status: 'done', video: { file: { filename: 'c1_from_status_prop.mp4' } } },
+      { id: 'c2', status: 'done' },
+    ],
+  };
+  const compactAuditions = [];
+  const compactPromise = openRoughCutAdvisorModal({
+    editor,
+    status: compactStatus,
+    mount: studio.root,
+    onAudition: (d) => compactAuditions.push(d),
+  });
+  const compactDialog = findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3crc-dialog'))[0];
+  findAll(compactDialog, (n) => n.dataset?.action === 'audition-tightened' && n.dataset?.boxId === 'c1')[0].click();
+
+  const vid = findAll(compactDialog, (n) => n.tagName === 'VIDEO')[0];
+  assert.ok(vid && vid.src.includes('c1_from_status_prop.mp4'), 'Fallback status resolves video.file for inline preview');
+  assert.equal(compactAuditions.length, 1);
+  assert.equal(studioPlayCalls, 0, 'Compact Studio background playRegion is not triggered alongside inline modal video');
+
+  findAll(compactDialog, (n) => n.dataset?.action === 'cancel-rough-cut')[0].click();
+  await compactPromise;
 });
 
 test('Source hygiene: zero innerHTML usage and zero forbidden legacy strings', () => {

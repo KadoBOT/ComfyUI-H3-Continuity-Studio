@@ -381,15 +381,22 @@ function projectItemsWithClock(items, clockHolder, audioBySlot, disabledRefs, to
   };
 
   if (audioClip && isRecord(audioClip.box_windows)) {
-    const bwMap = audioClip.box_windows;
+    const bwRaw = audioClip.box_windows;
+    const bwMap = isRecord(bwRaw.by_box) ? bwRaw.by_box : bwRaw;
     for (let bi = 0; bi < topo.boxes.length; bi += 1) {
       const boxId = String(topo.boxes[bi].id || '');
       const win = bwMap[boxId];
       if (!isRecord(win)) continue;
+      const first = topo.trimIn[bi] / fps;
+      const last = topo.trimOut[bi] / fps;
+      const wOff = isNum(win.offset) ? win.offset : 0;
       const wSrc = isNum(win.source_start) ? win.source_start : 0;
-      const wDur = isNum(win.duration) ? win.duration : (topo.visible[bi] / fps);
-      const movS = topo.movieStarts[bi] / fps;
-      addProjected(items, movS, wSrc, wDur);
+      const wDur = isNum(win.duration) ? win.duration : Math.max(0, topo.rendered[bi] / fps - wOff);
+      const left = Math.max(first, wOff);
+      const right = Math.min(last, wOff + Math.max(0, wDur));
+      if (right - left <= EPSILON) continue;
+      const tlS = (topo.placements[bi].start / fps) + (left - first);
+      addProjected(items, tlS, wSrc + (left - wOff), right - left);
     }
     return spans;
   }
@@ -700,8 +707,8 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     const curVis = topo.visible[i];
     const mStart = topo.movieStarts[i];
     const mEnd = topo.movieEnds[i];
-    const mStartSec = mStart / fpsVal;
-    const mEndSec = mEnd / fpsVal;
+    const tlStartSec = topo.placements[i].start / fpsVal;
+    const tlEndSec = topo.placements[i].end / fpsVal;
 
     const joinKind = fresh && (i === 0 || box.new_scene) ? 'new_scene' : (fresh ? 'cut' : 'continue');
     const sIdx = clipSceneIdx[i];
@@ -720,9 +727,9 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     const localWords = [];
     if (curVis > 0) {
       for (const sp of speechSpans) {
-        if (sp.end > mStartSec + EPSILON && sp.start < mEndSec - EPSILON) {
-          const relS = Math.floor(Math.max(0, sp.start - mStartSec) * fpsVal + EPSILON);
-          const relE = Math.ceil(Math.min(curVis / fpsVal, sp.end - mStartSec) * fpsVal - EPSILON);
+        if (sp.end > tlStartSec + EPSILON && sp.start < tlEndSec - EPSILON) {
+          const relS = Math.floor(Math.max(0, sp.start - tlStartSec) * fpsVal + EPSILON);
+          const relE = Math.ceil(Math.min(curVis / fpsVal, sp.end - tlStartSec) * fpsVal - EPSILON);
           const wStart = Math.max(curIn, Math.min(curOut, curIn + relS));
           const wEnd = Math.max(wStart, Math.min(curOut, curIn + Math.max(relS + 1, relE)));
           if (wEnd > wStart) localWords.push([wStart, wEnd, sp.text]);
@@ -807,6 +814,8 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     else if (hasActiveOutBridge) tailBlockedReason = 'active_outgoing_bridge';
     else if (continuingFollower !== null && followerRendered && !allowRenderedContinueTailTrim) {
       tailBlockedReason = 'rendered_downstream_continuation';
+    } else if (topo.isTracks && continuingFollower !== null) {
+      tailBlockedReason = 'tracks_downstream_continuation';
     } else if (isLoopClosing) {
       tailBlockedReason = 'loop_to_start_anchor';
     }
@@ -820,6 +829,8 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
     if (continuingFollower !== null) {
       if (followerRendered && !allowRenderedContinueTailTrim) {
         safetyNotes.push(`Downstream Clip ${continuingFollower + 1} continues from rendered tail (17f/${ctxFrames}f carry locked)`);
+      } else if (topo.isTracks) {
+        safetyNotes.push(`Downstream Clip ${continuingFollower + 1} continues on track (non-ripple tail locked; ${carryFloor}f carry floor enforced)`);
       } else {
         safetyNotes.push(`Downstream Clip ${continuingFollower + 1} continue carry floor (${carryFloor}f) enforced`);
       }
@@ -988,6 +999,8 @@ export function analyzeSequencePacing(stateOrJson, status = null, options = {}) 
         summaryParts.push(`Dragging shot (${pacingRatio.toFixed(1)}x ${refLabel}) — active dialogue spans clip`);
       } else if (tailBlockedReason === 'rendered_downstream_continuation') {
         summaryParts.push(`Dragging shot (${pacingRatio.toFixed(1)}x ${refLabel}) — tail locked by rendered continuation`);
+      } else if (tailBlockedReason === 'tracks_downstream_continuation') {
+        summaryParts.push(`Dragging shot (${pacingRatio.toFixed(1)}x ${refLabel}) — tail locked by track continuation`);
       } else {
         summaryParts.push(`Dragging shot (${pacingRatio.toFixed(1)}x ${refLabel})`);
       }
@@ -2043,7 +2056,10 @@ export function openRoughCutAdvisorModal({
     const tOut = mode === 'tightened' ? opp.suggested_trim_out : opp.current_trim_out;
     const liveState = getLiveState();
     const box = liveState?.boxes?.[opp.clip_index];
-    const boxSt = box && typeof editor?.statusOf === 'function' ? editor.statusOf(box) : null;
+    const directSt = box && typeof editor?.statusOf === 'function' ? editor.statusOf(box) : null;
+    const boxSt = isRecord(directSt)
+      ? directSt
+      : (resolveStatusMaps(liveState?.boxes ?? [], getLiveStatus(), getStatusOf()).boxStatusById.get(opp.box_id) ?? null);
     const videoFile = boxSt?.video?.file ?? null;
     const canInline = Boolean(videoFile && typeof editor?.host?.viewUrl === 'function' && previewSlot);
 
@@ -2071,12 +2087,14 @@ export function openRoughCutAdvisorModal({
       activeInlineSlot = previewSlot;
     }
 
+    const isExpandedActive = Boolean(editor?.expandedTimeline?.active);
+    const insideStudio = Boolean(dialog.closest?.('.h3cx-studio'));
     const detail = {
       start: region.start,
       end: region.end,
       view: 'full',
       loop: false,
-      inline: Boolean(canInline && editor?.expandedTimeline?.active),
+      inline: Boolean(canInline || isExpandedActive),
       mode,
       boxId: opp.box_id,
       clipIndex: opp.clip_index,
@@ -2085,9 +2103,10 @@ export function openRoughCutAdvisorModal({
     };
 
     onAudition?.(detail);
-    const makeEv = () => new CustomEvent('h3c-play-region', { bubbles: true, detail });
+    const shouldBubble = !(canInline && insideStudio && !isExpandedActive);
+    const makeEv = () => new CustomEvent('h3c-play-region', { bubbles: shouldBubble, detail });
     dialog.dispatchEvent(makeEv());
-    if (dispatcher && dispatcher !== dialog && rootAncestorOf(dispatcher) !== rootAncestorOf(dialog)) {
+    if (shouldBubble && dispatcher && dispatcher !== dialog && rootAncestorOf(dispatcher) !== rootAncestorOf(dialog)) {
       dispatcher.dispatchEvent(makeEv());
     }
   };

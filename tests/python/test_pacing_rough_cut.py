@@ -375,6 +375,141 @@ class PacingRoughCutTest(unittest.TestCase):
         t1a_after = applied["timeline"]["boxes"][0]
         self.assertEqual(t1a_after["start"], t1a_after["trim_in"])
 
+    def test_box_audio_windows_by_box_and_inserted_bridge_speech_clock(self):
+        # Clip 1: 72f exact (3.0s) pre-trimmed [12..72) -> 60f visible (Timeline [0..2.5s]).
+        # Inserted bridge before Clip 2: 24f (1.0s) -> shifts Movie clock of Clip 2 to 3.5s,
+        # while Timeline clock of Clip 2 stays at 2.5s!
+        # Clip 2: 90f exact (Timeline [2.5s..6.25s], Movie [3.5s..7.25s]).
+        state = {
+            "requires": ["box-audio-windows-1", "clip-edits-1"],
+            "boxes": [
+                {"id": "c1", "frames": 72, "exact": True, "trim_in": 12, "cut": True, "new_scene": True},
+                {"id": "c2", "frames": 90, "exact": True, "cut": True},
+            ],
+            "bridges": [
+                {"before": "c2", "mode": "insert", "frames": 24, "bypass": False},
+            ],
+            "audio_clips": [
+                {
+                    "slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 20.0,
+                    "duration": 10.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"source": "audio1"},
+                        "placement": {"start": 0.0, "source_start": 20.0, "duration": 10.0},
+                        "by_box": {
+                            # Base-take offset 0.25s (6f); c1 has trim_in=12 (0.50s), so visible starts at source 20.50s!
+                            "c1": {"offset": 0.25, "source_start": 20.25, "duration": 2.75},
+                            # c2 starts at base-take offset 0.0s, source_start 23.00s for 3.75s
+                            "c2": {"offset": 0.0, "source_start": 23.0, "duration": 3.75},
+                        },
+                    },
+                },
+                {
+                    "slot": "audio2",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 10.0,
+                },
+            ],
+            "timed_text": {
+                "version": 1,
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 10.0,
+                "cues": [],
+                "words": [
+                    # On c1: source [21.25..22.00] -> 0.75s..1.50s into visible c1 -> local [12+18=30 .. 12+36=48]
+                    {"id": "w1", "start": 21.25, "end": 22.0, "text": "Locked"},
+                    # On c2 (after 24f insert bridge!): source [23.75..25.00] -> 0.75s..2.00s into c2 -> local [18..48]
+                    {"id": "w2", "start": 23.75, "end": 25.0, "text": "Unshifted"},
+                ],
+            },
+            "text_lanes": [
+                {
+                    "id": "tl1",
+                    "name": "Unlocked lane",
+                    "attachment": {
+                        "version": 1,
+                        "enabled": True,
+                        "sync_audio": True,
+                        "audio_slot": "audio2",
+                        "start": 0.0,
+                        "source_start": 0.0,
+                        "duration": 10.0,
+                        "cues": [],
+                        # Timeline clock for c2 is [2.50s..6.25s]; word at Timeline [3.25s..4.50s] -> local [18..48]
+                        "words": [{"id": "lw1", "start": 3.25, "end": 4.50, "text": "TimelineClock"}],
+                    },
+                }
+            ],
+        }
+        status = {
+            "ok": True,
+            "boxes": [
+                {"id": "c1", "status": "done", "check": {"seam_freeze": True, "holds": [{"start_frame": 0, "frames": 25}]}},
+                {"id": "c2", "status": "done", "check": {"holds": [{"start_frame": 42, "frames": 48}]}},
+            ],
+        }
+        res = analyze_sequence_pacing(state, status, speech_pad_frames=4)
+        by_id = {c["box_id"]: c for c in res["clips"]}
+
+        # c1: first_speech_frame == 30 (protected with 4f pad -> suggested_trim_in == 26)
+        self.assertEqual(by_id["c1"]["first_speech_frame"], 30)
+        self.assertEqual(by_id["c1"]["last_speech_frame"], 48)
+        self.assertEqual(by_id["c1"]["suggested_trim_in"], 26)
+
+        # c2: after 24f insert bridge, word boundaries stay exact [18..48] (zero -24f bridge shift!),
+        # while movie_start_frame is 60 + 24 = 84 (3.50s) for playback region!
+        self.assertEqual(by_id["c2"]["first_speech_frame"], 18)
+        self.assertEqual(by_id["c2"]["last_speech_frame"], 48)
+        self.assertEqual(by_id["c2"]["suggested_trim_out"], 52)
+        self.assertEqual(by_id["c2"]["movie_start_frame"], 84)
+        self.assertEqual(by_id["c2"]["before_region"], {"start": 3.5, "end": 7.25})
+        self.assertEqual(by_id["c2"]["tightened_region"], {"start": 3.5, "end": 5.667})
+
+    def test_tracks_unrendered_continue_locks_non_ripple_tail_and_sequential_apply_refreshes_topo(self):
+        state = {
+            "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+            "boxes": [
+                {"id": "tr1", "track": "v1", "start": 0, "frames": 90, "cut": True, "new_scene": True},
+                {"id": "tr2", "track": "v1", "start": 90, "frames": 68, "cut": False},
+            ],
+        }
+        status = {
+            "ok": True,
+            "boxes": [
+                {
+                    "id": "tr1",
+                    "status": "done",
+                    "check": {"seam_freeze": True, "holds": [{"start_frame": 0, "frames": 8}, {"start_frame": 45, "frames": 45}]},
+                },
+                {"id": "tr2", "status": "pending"},
+            ],
+        }
+        res = analyze_sequence_pacing(state, status, context_frames=22)
+        tr1 = res["clips"][0]
+        # Head trim is safe (start advances to 8, end remains 8 + 82 = 90 == tr2.start!),
+        # while tail trim is blocked so non-ripple track end never separates from tr2.start!
+        self.assertEqual(tr1["tail_blocked_reason"], "tracks_downstream_continuation")
+        self.assertEqual(tr1["tail_trim_frames"], 0)
+        self.assertEqual(tr1["head_trim_frames"], 8)
+
+        applied = apply_rough_cut_trims(state, res["opportunities"])
+        b1, b2 = applied["timeline"]["boxes"]
+        self.assertEqual(b1["start"] + (90 - b1["trim_in"]), b2["start"])
+        parsed_tl = timeline_rules.parse(json.dumps({
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            **applied["timeline"],
+        }))
+        self.assertFalse(timeline_rules.is_fresh(parsed_tl, 1))
+        self.assertEqual(timeline_rules.carry_conflict(parsed_tl, 1, 22), "")
+
 
 if __name__ == "__main__":
     unittest.main()

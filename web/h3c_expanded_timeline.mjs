@@ -25,7 +25,7 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=b4db572dc237';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=5a2d6150655c';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=0ec939430325';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
