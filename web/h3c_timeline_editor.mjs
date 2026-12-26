@@ -1,19 +1,19 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
-import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
+import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=d75c80b98dba';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=8fc01c28262f';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=2727ec5a4b3b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3b659e50a27a';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=2e6a6f02b45c';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import * as videoLayers from './h3c_layers.mjs?v=417ffedd42c8';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=2a7f2803561a';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=417ffedd42c8';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f02019dbc8ca';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=ca14e983f3c8';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=5f14350da057';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=8494d0224ce5';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f0f1118c7aa6';

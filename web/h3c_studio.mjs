@@ -1,6 +1,6 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
+import {LibraryManager} from './h3c_library_manager.mjs?v=1a35da8298b8';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=d75c80b98dba';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
@@ -855,7 +855,8 @@ export class Studio {
     this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
-    this.projectButton = button('Project settings', 'Shared prompt and graph settings', () => this.openFocus('project'));
+    this.projectButton = button('Project settings', 'Shared prompt and graph settings', () => this.toggleProjectSettings());
+    this.projectButton.setAttribute('aria-pressed', 'false');
     this.undoButton = button('Undo', 'Undo the last Timeline edit (Ctrl/Cmd+Z outside text fields)', () => this.host?.undo());
     this.redoButton = button('Redo', 'Redo the last undone edit (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)', () => this.host?.redo());
     this.historyButton = button('History', 'Jump to an earlier or later Timeline state', () => this.openHistory());
@@ -1778,18 +1779,26 @@ export class Studio {
     if (this.nameChevron) this.nameChevron.hidden = attached;
     if (attached) {
       this.nameEl.removeAttribute('aria-haspopup');
+      this.nameEl.removeAttribute('aria-expanded');
       this.nameEl.title = host.sequenceName?.() ?? '';
     } else {
       this.nameEl.setAttribute('aria-haspopup', 'dialog');
+      this.nameEl.setAttribute('aria-expanded', String(Boolean(this.libraryManager?.isOpen)));
       this.nameEl.title = 'Open project library (Ctrl/Cmd+K)';
     }
   }
 
   openLibrary() {
     if (!this.host || this.host.project || this.host.editor?.host?.projectAttached === true) return;
+    if (this.libraryManager?.isOpen) {
+      this.libraryManager.close();
+      this.refreshProjectTrigger();
+      return;
+    }
     if (!this.libraryManager) {
       this.libraryManager = new LibraryManager({
         mount: this.root,
+        onOpenChange: () => this.refreshProjectTrigger(),
         request: (path, body) => this.host?.libraryRequest?.(path, body),
         currentId: () => {
           const host = this.host;
@@ -2458,6 +2467,15 @@ export class Studio {
     if (this.root.contains(field) && field.matches('input, textarea, select')) field.scrollIntoView({block:'nearest'});
   }
 
+  toggleProjectSettings() {
+    if (this.focusPage === 'project') {
+      if (this.layout?.expanded && !this.mobileMedia?.matches) this.setTimelineExpanded(true);
+      else this.backToViewer();
+      return;
+    }
+    this.openFocus('project');
+  }
+
   openFocus(page, {link = true, refreshCast = true} = {}) {
     const referenceSection=page==='pictures'||page==='refmods'?page:null;
     if(referenceSection)page='assets';
@@ -2537,6 +2555,7 @@ export class Studio {
       control.tabIndex = selected ? 0 : -1;
     }
     if (this.storyQuickButton) this.storyQuickButton.setAttribute('aria-pressed', String(this.focusPage === 'story'));
+    if (this.projectButton) this.projectButton.setAttribute('aria-pressed', String(this.focusPage === 'project'));
     for (const name of FOCUS) this.pages[name].hidden = name !== this.focusPage;
     const target = this.inspectorTarget.kind;
     this.pages.box.hidden = target !== 'clip';

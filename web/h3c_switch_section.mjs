@@ -10,7 +10,7 @@ const CSS = `
   border-radius: 0; cursor: pointer; }
 .h3sw-head:disabled { cursor: default; }
 .h3sw-head:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
-.h3sw-track, .h3cx-studio details > summary::before { flex: 0 0 26px; height: 14px; border-radius: 7px; background: #3a404c;
+.h3sw-track, .h3cx-studio details:not(.h3cl-folder-group):not([data-managed-disclosure]) > summary::before { flex: 0 0 26px; height: 14px; border-radius: 7px; background: #3a404c;
   box-shadow: inset 0 0 0 1px #4a5160; position: relative; transition: background .15s; }
 .h3sw-track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%;
   background: #8b93a1; transition: transform .15s, background .15s; }
@@ -25,12 +25,12 @@ const CSS = `
 .h3sw-body { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px 34px; min-width: 0; }
 .h3sw-section:not(.on) > .h3sw-body { display: none; }
 .h3sw-subhead { margin: 6px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #aab1bd; }
-.h3cx-studio details > summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; }
-.h3cx-studio details > summary::-webkit-details-marker { display: none; }
-.h3cx-studio details > summary::marker { content: ''; }
-.h3cx-studio details > summary::before { content: ''; background: #3a404c radial-gradient(circle at 7px 50%, #8b93a1 5px, transparent 5.5px); }
-.h3cx-studio details[open] > summary::before { background: #3f6fbf radial-gradient(circle at 19px 50%, #fff 5px, transparent 5.5px); box-shadow: none; }
-.h3cx-studio details:not([open]) > summary { color: #858c99; }
+.h3cx-studio details:not(.h3cl-folder-group):not([data-managed-disclosure]) > summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; }
+.h3cx-studio details:not(.h3cl-folder-group):not([data-managed-disclosure]) > summary::-webkit-details-marker { display: none; }
+.h3cx-studio details:not(.h3cl-folder-group):not([data-managed-disclosure]) > summary::marker { content: ''; }
+.h3cx-studio details:not(.h3cl-folder-group):not([data-managed-disclosure]) > summary::before { content: ''; background: #3a404c radial-gradient(circle at 7px 50%, #8b93a1 5px, transparent 5.5px); }
+.h3cx-studio details:not(.h3cl-folder-group):not([data-managed-disclosure])[open] > summary::before { background: #3f6fbf radial-gradient(circle at 19px 50%, #fff 5px, transparent 5.5px); box-shadow: none; }
+.h3cx-studio details:not(.h3cl-folder-group):not([data-managed-disclosure]):not([open]) > summary { color: #858c99; }
 @media (pointer: coarse) { .h3sw-head { min-height: 44px; } }
 @media (max-width:600px) { .h3sw-body { padding: 0 0 10px 12px; } }
 `;
@@ -115,6 +115,12 @@ export function rememberDisclosures(root, storage = globalThis.localStorage) {
   const KEY = 'h3sw-disclosures';
   let saved = {};
   try { saved = JSON.parse(storage?.getItem(KEY) ?? '{}') ?? {}; } catch { saved = {}; }
+  const isManaged = (details) => Boolean(
+    details?.classList?.contains?.('h3cl-folder-group')
+    || details?.dataset?.managedDisclosure
+    || details?.getAttribute?.('data-managed-disclosure') != null
+    || details?.closest?.('dialog.h3cl-dialog, [data-managed-disclosure]'),
+  );
   const keyOf = (details) => {
     const summary = [...details.children].find((child) => child.tagName === 'SUMMARY');
     const title = summary?.firstChild?.nodeType === 3 ? summary.firstChild.data : summary?.textContent ?? '';
@@ -123,10 +129,11 @@ export function rememberDisclosures(root, storage = globalThis.localStorage) {
   };
   root.addEventListener('click', (event) => {
     const summary = event.target.closest?.('summary');
-    const details = summary?.parentElement;
-    if (!details || details.tagName !== 'DETAILS' || !root.contains(details)) return;
-    // The click toggles after this listener; read the state once it has.
+    const details = summary?.parentElement ?? summary?.parentNode;
+    if (!details || details.tagName !== 'DETAILS' || !root.contains(details) || isManaged(details)) return;
+    // The click toggles after this listener unless a controlled widget calls preventDefault() or replaces the node.
     setTimeout(() => {
+      if (event.defaultPrevented || !details.isConnected || !root.contains(details) || isManaged(details)) return;
       saved[keyOf(details)] = details.open;
       try { storage?.setItem(KEY, JSON.stringify(saved)); } catch {}
     }, 0);
@@ -135,6 +142,7 @@ export function rememberDisclosures(root, storage = globalThis.localStorage) {
     if (node.nodeType !== 1) return;
     const found = node.tagName === 'DETAILS' ? [node] : [...node.querySelectorAll('details')];
     for (const details of found) {
+      if (isManaged(details)) continue;
       const want = saved[keyOf(details)];
       if (want !== undefined && details.open !== want) details.open = want;
     }

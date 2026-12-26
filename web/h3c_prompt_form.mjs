@@ -1,6 +1,6 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
+import {SwitchSection} from './h3c_switch_section.mjs?v=d75c80b98dba';
 import {MentionLayer} from './h3c_mentions.mjs?v=2727ec5a4b3b';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=c9c59e310f88';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';

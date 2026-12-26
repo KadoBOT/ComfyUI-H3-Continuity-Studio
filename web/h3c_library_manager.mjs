@@ -149,6 +149,8 @@ const CSS = `
   transition: background-color 0.1s;
 }
 .h3cl-folder-summary::-webkit-details-marker { display: none; }
+.h3cl-folder-summary::marker { content: ''; }
+.h3cl-folder-summary::before { display: none; content: none; }
 .h3cl-folder-summary:hover { background: #222630; }
 .h3cl-folder-summary:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cl-folder-chevron {
@@ -446,6 +448,9 @@ export class LibraryManager {
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) this.close();
     });
+    dialog.addEventListener('close', () => {
+      this.adapter.onOpenChange?.(false);
+    });
 
     // Header: search + New project + Close
     const head = el('div', 'h3cl-head');
@@ -657,6 +662,7 @@ export class LibraryManager {
       if (typeof this.dialog.showModal === 'function') this.dialog.showModal();
       else this.dialog.open = true;
     }
+    this.adapter.onOpenChange?.(true);
     this.searchInput.focus?.();
     return this.refresh();
   }
@@ -679,7 +685,10 @@ export class LibraryManager {
     }
     if (this.dialog.open) {
       if (typeof this.dialog.close === 'function') this.dialog.close();
-      else this.dialog.open = false;
+      else {
+        this.dialog.open = false;
+        this.adapter.onOpenChange?.(false);
+      }
     }
   }
 
@@ -1139,6 +1148,7 @@ export class LibraryManager {
       const isExpanded = this.expandedFolder === folder.name;
       const details = el('details', 'h3cl-folder-group');
       details.dataset.folder = folder.name;
+      details.dataset.managedDisclosure = 'true';
       if (isExpanded) {
         details.open = true;
         details.setAttribute('open', '');
@@ -1628,6 +1638,11 @@ export class LibraryManager {
       event.preventDefault();
       if (this.hasSubState()) this.dismissSubState();
       else this.close();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && String(event.key ?? '').toLowerCase() === 'k') {
+      event.preventDefault();
+      this.close();
       return;
     }
 
