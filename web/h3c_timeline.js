@@ -5,7 +5,7 @@ import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=c680e4bc103c';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=9fa859312522';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
 import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
@@ -25,7 +25,7 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=e8a7abdddcfe';
+import { studio } from './h3c_studio.mjs?v=0d54eb2b5b00';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a07d0d204ebf';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=bca45e04da27';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=417ffedd42c8';

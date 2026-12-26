@@ -1103,6 +1103,27 @@ def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
         }
 
 
+def get_checkpoint(project_id, checkpoint_id) -> dict:
+    """Load a single saved checkpoint for `project_id` with its full timeline and active_takes."""
+    pid = _validate_id(project_id, "project_id")
+    cid = _validate_id(checkpoint_id, "checkpoint_id")
+    with LOCK:
+        cp = _load_checkpoint_row(pid, cid)
+    if not isinstance(cp, dict):
+        raise KeyError(f"Checkpoint {cid!r} not found.")
+    raw_tl = cp.get("timeline")
+    timeline = copy.deepcopy(raw_tl) if isinstance(raw_tl, dict) else {}
+    return {
+        "id": cp["id"],
+        "project_id": cp["project_id"],
+        "name": cp.get("name") or "Checkpoint",
+        "sequence": cp.get("sequence") or "",
+        "timeline": timeline,
+        "active_takes": copy.deepcopy(cp.get("active_takes")),
+        "created": cp.get("created") or "",
+    }
+
+
 def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dict:
     """Restore a lightweight checkpoint atomically after auto-saving a 'Before restore' safety checkpoint."""
     pid = _validate_id(project_id, "project_id")

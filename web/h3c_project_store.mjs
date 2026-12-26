@@ -401,6 +401,16 @@ export class ProjectStoreClient {
     });
   }
 
+  async loadCheckpoint(cid) {
+    const pid = this._requireProjectId();
+    const cleanCid = String(cid ?? '').trim();
+    if (!cleanCid) throw new Error('ProjectStoreClient: checkpoint_id is required.');
+    const res = await this._request(
+      `/${encodeURIComponent(pid)}?checkpoint_id=${encodeURIComponent(cleanCid)}`,
+    );
+    return res?.checkpoint ?? null;
+  }
+
   async restoreCheckpoint(cid) {
     const pid = this._requireProjectId();
     const gen = this._bindGen;
