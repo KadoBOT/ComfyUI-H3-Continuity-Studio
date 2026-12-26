@@ -1,0 +1,947 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { buttonNamed, findAll, installDom } from './fake_dom.mjs';
+
+function setupContinuityDom() {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  document.body = body;
+  document.documentElement = docEl;
+
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head || cur === document.documentElement) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+
+  proto.showModal = function showModal() {
+    this.open = true;
+  };
+  proto.close = function close(returnValue) {
+    if (returnValue !== undefined) this.returnValue = String(returnValue);
+    if (!this.open) return;
+    this.open = false;
+    this.dispatchEvent({ type: 'close', bubbles: false, preventDefault() {}, stopPropagation() {} });
+  };
+  proto.focus = function focus() {
+    document.activeElement = this;
+  };
+  proto.blur = function blur() {
+    if (document.activeElement === this) document.activeElement = document.body;
+  };
+  proto.getBoundingClientRect = () => ({ left: 0, top: 0, right: 960, bottom: 120, width: 960, height: 120 });
+  proto.getClientRects = () => [proto.getBoundingClientRect()];
+  proto.setCustomValidity = () => {};
+  proto.checkValidity = () => true;
+  proto.scrollIntoView = () => {};
+  proto.pause = () => {};
+  proto.load = () => {};
+  proto.play = () => Promise.resolve();
+  if (!('validity' in proto)) {
+    Object.defineProperty(proto, 'validity', { configurable: true, get: () => ({ valid: true }) });
+  }
+  proto.querySelectorAll = function querySelectorAll(selector) {
+    return findAll(this, (node) => node !== this && Boolean(node.matches?.(selector)));
+  };
+  proto.querySelector = function querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  };
+  proto.matches = function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return String(selector || '').split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      if (s === 'dialog.h3cr-lightbox[open]') {
+        return tag === 'dialog' && this.classList?.contains('h3cr-lightbox') && Boolean(this.open);
+      }
+      if (s === 'video:not(.h3cx-live)') {
+        return tag === 'video' && !this.classList?.contains('h3cx-live');
+      }
+      if (s.startsWith('[data-key="') && s.endsWith('"]')) {
+        return this.dataset?.key === s.slice(11, -2);
+      }
+      if (s.startsWith('.')) return Boolean(this.classList?.contains(s.slice(1)));
+      return s === tag;
+    });
+  };
+  proto.closest = function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+
+  // Full W3C capture -> target -> bubble event dispatch across window, document, html, body, and elements.
+  const attachEventRegistry = (target) => {
+    target._typedListeners = new Map();
+    target.addEventListener = function addEventListener(type, listener, options = false) {
+      const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+      if (!this._typedListeners.has(type)) this._typedListeners.set(type, []);
+      const list = this._typedListeners.get(type);
+      if (!list.some((entry) => entry.listener === listener && entry.capture === capture)) {
+        list.push({ listener, capture });
+      }
+    };
+    target.removeEventListener = function removeEventListener(type, listener, options = false) {
+      if (!this._typedListeners?.has(type)) return;
+      const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+      this._typedListeners.set(
+        type,
+        this._typedListeners.get(type).filter((entry) => !(entry.listener === listener && entry.capture === capture)),
+      );
+    };
+  };
+
+  proto.addEventListener = function addEventListener(type, listener, options = false) {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    this._typedListeners ??= new Map();
+    if (!this._typedListeners.has(type)) this._typedListeners.set(type, []);
+    const list = this._typedListeners.get(type);
+    if (!list.some((entry) => entry.listener === listener && entry.capture === capture)) {
+      list.push({ listener, capture });
+    }
+  };
+  proto.removeEventListener = function removeEventListener(type, listener, options = false) {
+    if (!this._typedListeners?.has(type)) return;
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    this._typedListeners.set(
+      type,
+      this._typedListeners.get(type).filter((entry) => !(entry.listener === listener && entry.capture === capture)),
+    );
+  };
+
+  const runDispatch = (dispatchTarget, rawEvent) => {
+    let stopped = false;
+    let immediateStopped = false;
+    let defaultPrevented = Boolean(rawEvent.defaultPrevented);
+    const origPrevent = rawEvent.preventDefault?.bind(rawEvent);
+    const origStop = rawEvent.stopPropagation?.bind(rawEvent);
+    const origImmediate = rawEvent.stopImmediatePropagation?.bind(rawEvent);
+
+    const targetNode = rawEvent.target ?? dispatchTarget;
+    Object.defineProperty(rawEvent, 'target', { configurable: true, value: targetNode });
+    Object.defineProperty(rawEvent, 'defaultPrevented', {
+      configurable: true,
+      get: () => defaultPrevented,
+    });
+    rawEvent.preventDefault = () => {
+      defaultPrevented = true;
+      origPrevent?.();
+    };
+    rawEvent.stopPropagation = () => {
+      stopped = true;
+      origStop?.();
+    };
+    rawEvent.stopImmediatePropagation = () => {
+      stopped = true;
+      immediateStopped = true;
+      origImmediate?.();
+    };
+
+    const chain = [];
+    if (dispatchTarget === globalThis.window) {
+      chain.push(globalThis.window, document);
+      const ancestors = [];
+      for (let cur = targetNode; cur && cur !== document && cur !== globalThis.window; cur = cur.parentNode) {
+        ancestors.unshift(cur);
+      }
+      chain.push(...ancestors);
+    } else if (dispatchTarget === document) {
+      chain.push(document);
+      const ancestors = [];
+      for (let cur = targetNode; cur && cur !== document && cur !== globalThis.window; cur = cur.parentNode) {
+        ancestors.unshift(cur);
+      }
+      chain.push(...ancestors);
+    } else {
+      const ancestors = [];
+      for (let cur = targetNode; cur; cur = cur.parentNode) {
+        ancestors.unshift(cur);
+      }
+      if (targetNode?.isConnected) {
+        chain.push(globalThis.window, document, ...ancestors);
+      } else {
+        chain.push(...ancestors);
+      }
+    }
+
+    const invoke = (node, phaseCapture) => {
+      const list = [...(node?._typedListeners?.get(rawEvent.type) ?? [])];
+      for (const entry of list) {
+        if (Boolean(entry.capture) !== phaseCapture) continue;
+        Object.defineProperty(rawEvent, 'currentTarget', { configurable: true, value: node });
+        entry.listener.call(node, rawEvent);
+        if (immediateStopped) break;
+      }
+    };
+
+    const targetIndex = chain.lastIndexOf(targetNode);
+    const captureEnd = targetIndex >= 0 ? targetIndex : chain.length;
+    for (let i = 0; i < captureEnd && !stopped; i += 1) {
+      invoke(chain[i], true);
+    }
+    if (!stopped && targetIndex >= 0) {
+      invoke(targetNode, true);
+      if (!immediateStopped) invoke(targetNode, false);
+    }
+    if (rawEvent.bubbles && !stopped && targetIndex > 0) {
+      for (let i = targetIndex - 1; i >= 0 && !stopped; i -= 1) {
+        invoke(chain[i], false);
+      }
+    }
+    return !defaultPrevented;
+  };
+
+  proto.dispatchEvent = function dispatchEvent(event) {
+    return runDispatch(this, event);
+  };
+
+  const patchStyle = (node) => {
+    if (node.style) {
+      node.style.setProperty = function setProperty(k, v) { this[k] = v; };
+      node.style.removeProperty = function removeProperty(k) { delete this[k]; };
+    }
+    return node;
+  };
+  patchStyle(body);
+  patchStyle(docEl);
+  docEl.append(document.head, body);
+
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = patchStyle(origCreate(tag));
+    if (String(tag).toLowerCase() === 'video') {
+      node.paused = true;
+      node.currentTime = 0;
+      node.duration = 20;
+      node.readyState = 2;
+      node.playbackRate = 1;
+    }
+    return node;
+  };
+
+  attachEventRegistry(document);
+  document.dispatchEvent = (event) => runDispatch(document, event);
+  document.querySelector = (sel) => docEl.querySelector(sel);
+  document.querySelectorAll = (sel) => docEl.querySelectorAll(sel);
+
+  const win = {
+    document,
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+  };
+  attachEventRegistry(win);
+  win.dispatchEvent = (event) => runDispatch(win, event);
+  globalThis.window = win;
+  globalThis.matchMedia = win.matchMedia;
+  globalThis.innerWidth = 1440;
+  globalThis.innerHeight = 900;
+  globalThis.requestAnimationFrame = win.requestAnimationFrame;
+  globalThis.cancelAnimationFrame = win.cancelAnimationFrame;
+  globalThis.getComputedStyle = win.getComputedStyle;
+  globalThis.MutationObserver ??= class {
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    disconnect() {}
+  };
+
+  return { body, docEl, win };
+}
+
+setupContinuityDom();
+
+const {
+  STYLE_ID,
+  ContinuitySheetModal,
+  buildContinuitySheetModel,
+  escapeHtml,
+  exportStoryboardReportHtml,
+  filterContinuitySheetModel,
+  formatSequenceTimecode,
+  renderStoryboardReportHtml,
+  sanitizeReportImageSrc,
+} = await import('../../web/h3c_continuity_sheet.mjs?v=e5e0b855f8de');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=1a392563b2af');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=a99cd86073cd');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=e8a7abdddcfe');
+
+const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
+  filename,
+  subfolder: 'h3_continuity/seq_demo',
+  type: 'output',
+  v,
+});
+
+function sampleMultiSceneDoc() {
+  return {
+    version: 1,
+    story: { title: 'Neon Rain Cut' },
+    bible: {
+      next: 5,
+      style: 'Anamorphic 35mm night thriller.',
+      entities: [
+        {
+          id: 'e1',
+          name: 'Mara',
+          kind: 'character',
+          pictures: ['image1'],
+          looks: [{ name: 'Raincoat soaked', from: 'c5', pictures: ['image5'] }],
+        },
+        { id: 'e2', name: 'Kira', kind: 'character', pictures: ['image2'] },
+        { id: 'e3', name: 'Diner Booth', kind: 'place', pictures: ['image3'] },
+        { id: 'e4', name: 'Alley Rooftop', kind: 'place', pictures: ['image4'] },
+      ],
+    },
+    bridges: [
+      { before: 'c4', mode: 'edit', left: 14, right: 15, prompt: 'Whip-pan across neon window.' },
+    ],
+    boxes: [
+      {
+        id: 'c1',
+        frames: 73,
+        cut: true,
+        memory: 'off',
+        schedule: { place: 'e3', entities: ['e1'] },
+        prompt: 'detailed_description:\n[Shot 1] Mara sits at the neon diner counter stirring coffee.',
+      },
+      {
+        id: 'c2',
+        frames: 68,
+        cut: false,
+        memory: 'off',
+        schedule: { place: 'e3', entities: ['e1', 'e2'] },
+        prompt: '[Shot 1] Kira slides into the opposite booth seat.',
+      },
+      {
+        id: 'c3',
+        frames: 90,
+        trim_in: 10,
+        trim_out: 70, // visible: 60f
+        cut: true,
+        memory: 'off', // Disconnected same-scene cut!
+        schedule: { place: 'e3', entities: ['e2'] },
+        prompt: '[Shot 1] Close-up on Kira glancing toward the street.',
+      },
+      {
+        id: 'c4',
+        frames: 56,
+        cut: true,
+        memory: 'cast',
+        schedule: { place: 'e3', entities: ['e1'] },
+        prompt: '[Shot 1] Whip-pan to Mara standing up from the booth.',
+      },
+      {
+        id: 'c5',
+        frames: 73,
+        cut: true,
+        new_scene: true,
+        memory: 'cast',
+        schedule: { place: 'e4', entities: ['e1'] },
+        prompt: '[Shot 1] Exterior rooftop in heavy rain; Mara steps onto gravel.',
+      },
+      {
+        id: 'c6',
+        frames: 85,
+        cut: false,
+        memory: 'scene',
+        previews: [
+          { target: { kind: 'first' }, frame: 0, guide: thumbFile('guide_c6_first.png') },
+        ],
+        schedule: { place: 'e4', entities: ['e1', 'e2'] },
+        prompt: '',
+      },
+    ],
+  };
+}
+
+function sampleMultiSceneStatus() {
+  return {
+    ok: true,
+    boxes: [
+      {
+        id: 'c1',
+        status: 'done',
+        video: { file: thumbFile('seg_001.mp4'), frames: 73, fps: 24 },
+        first_thumb: thumbFile('seg_001_first.png'),
+        thumb: thumbFile('seg_001_last.png'),
+        check: {
+          checked: '2026-12-26T05:10:00',
+          model: 'qwen-vl',
+          problems: [],
+          drift: null,
+          continuity: { vignette: 0.04, crackle: 0.001, warnings: [] },
+        },
+      },
+      {
+        id: 'c2',
+        status: 'done',
+        video: { file: thumbFile('seg_002.mp4'), frames: 68, fps: 24 },
+        first_thumb: thumbFile('seg_002_first.png'),
+        thumb: thumbFile('seg_002_last.png'),
+        seam_warnings: [
+          { kind: 'mixed_protection', message: 'Box 2 was rendered without continuity protection.' },
+        ],
+        check: {
+          checked: '2026-12-26T05:11:00',
+          model: 'qwen-vl',
+          problems: [{ about: 'e1', shot: 1, what: 'Collar flipped inward' }],
+          holds: [{ start_ms: 0, frames: 3, join: true }],
+          drift: { box: 'c1', words: 'warmer and 14% darker', delta_e: 9.6 },
+          continuity: {
+            adjacent_luma_step: -5.4,
+            vignette: 0.19,
+            vignette_step: 0.09,
+            warnings: ['exposure jumped 5.4 L* darker from box 1'],
+          },
+        },
+      },
+      {
+        id: 'c3',
+        status: 'done',
+        video: { file: thumbFile('seg_003.mp4'), frames: 90, fps: 24 },
+        first_thumb: thumbFile('seg_003_first.png'),
+        thumb: thumbFile('seg_003_last.png'),
+      },
+      {
+        id: 'c4',
+        status: 'done',
+        video: { file: thumbFile('seg_004.mp4'), frames: 56, fps: 24 },
+        first_thumb: thumbFile('seg_004_first.png'),
+        thumb: thumbFile('seg_004_last.png'),
+        check: {
+          checked: '2026-12-26T05:12:00',
+          model: 'qwen-vl',
+          problems: [],
+          drift: { box: 'c1', words: '' },
+          continuity: { adjacent_luma_step: 0.6, vignette: 0.05, vignette_step: 0.01, warnings: [] },
+        },
+      },
+      {
+        id: 'c5',
+        status: 'done',
+        video: { file: thumbFile('seg_005.mp4'), frames: 73, fps: 24 },
+        first_thumb: thumbFile('seg_005_first.png'),
+        thumb: thumbFile('seg_005_last.png'),
+      },
+      {
+        id: 'c6',
+        status: 'pending',
+      },
+    ],
+    bridges: [
+      { box: 'c4', mode: 'edit', status: 'done', video: { file: thumbFile('bridge_c4.mp4'), frames: 29, fps: 24 } },
+    ],
+  };
+}
+
+function makeEditorHarness(doc = sampleMultiSceneDoc(), status = sampleMultiSceneStatus()) {
+  const seeks = [];
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${encodeURIComponent(file.filename)}`,
+    changed() {},
+    hasVideo: () => true,
+    feeding: () => false,
+    undoStep() {},
+    runStoryCheck: async () => {},
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  if (status) editor.setStatus(status);
+  editor.root.addEventListener('h3c-seek', (ev) => {
+    seeks.push(ev.detail?.frame);
+  });
+  return { editor, host, seeks };
+}
+
+test('formatSequenceTimecode formats exact 24fps and custom-fps HH:MM:SS:FF sequence timecodes', () => {
+  assert.equal(formatSequenceTimecode(0, 24), '00:00:00:00');
+  assert.equal(formatSequenceTimecode(23, 24), '00:00:00:23');
+  assert.equal(formatSequenceTimecode(24, 24), '00:00:01:00');
+  assert.equal(formatSequenceTimecode(73, 24), '00:00:03:01');
+  assert.equal(formatSequenceTimecode(1445, 24), '00:01:00:05');
+  assert.equal(formatSequenceTimecode(86400, 24), '01:00:00:00');
+  assert.equal(formatSequenceTimecode(-15, 24), '00:00:00:00');
+  assert.equal(formatSequenceTimecode(90, 30), '00:00:03:00');
+});
+
+test('buildContinuitySheetModel groups Scene Chapters, resolves _first/_last thumbnails + fallbacks, timecodes, Join/Memory/Cast, and Continuity Health telemetry', () => {
+  setupContinuityDom();
+  const { editor } = makeEditorHarness();
+  editor.select(4); // Clip 5 (Scene 2 root)
+
+  const sheet = buildContinuitySheetModel(editor);
+  assert.equal(sheet.projectTitle, 'Neon Rain Cut');
+  assert.equal(sheet.totalClips, 6);
+  assert.equal(sheet.totalScenes, 2);
+  assert.equal(sheet.currentSceneNumber, 2);
+  // Total frames: 73 + 68 + 60 (trimmed 10..70) + 56 + 73 + 85 = 415f -> 17s 7f -> 00:00:17:07
+  assert.equal(sheet.totalFrames, 415);
+  assert.equal(sheet.totalTimecode, '00:00:17:07');
+
+  const [scene1, scene2] = sheet.scenes;
+  assert.equal(scene1.title, 'Scene 1 · Diner Booth');
+  assert.equal(scene1.clips.length, 4);
+  assert.equal(scene1.rootClip.id, 'c1');
+  assert.equal(scene1.startTimecode, '00:00:00:00');
+  assert.equal(scene1.endTimecode, '00:00:10:17'); // 73+68+60+56 = 257f = 10*24 + 17
+
+  // Clip 1: New scene, rendered _first.png & _last.png, Clean
+  const c1 = scene1.clips[0];
+  assert.equal(c1.join.label, 'New scene');
+  assert.equal(c1.incomingThumb.kind, 'rendered');
+  assert.equal(c1.incomingThumb.url, '/view?filename=seg_001_first.png');
+  assert.equal(c1.outgoingThumb.url, '/view?filename=seg_001_last.png');
+  assert.equal(c1.isFlagged, false);
+  assert.deepEqual(c1.castPills.map((p) => p.name), ['Diner Booth', 'Mara']);
+
+  // Clip 2: Continue, carried memory, flagged ΔL*, ΔE/drift, vignette, seam warning, vision problem, hold
+  const c2 = scene1.clips[1];
+  assert.equal(c2.startTimecode, '00:00:03:01');
+  assert.equal(c2.join.label, 'Continue');
+  assert.equal(c2.memory.label, 'Off · carried');
+  assert.equal(c2.isFlagged, true);
+  assert.equal(c2.telemetry.deltaL, -5.4);
+  assert.equal(c2.telemetry.deltaLFlagged, true);
+  assert.equal(c2.telemetry.deltaLText, 'ΔL* -5.4');
+  assert.equal(c2.telemetry.deltaE, 9.6);
+  assert.equal(c2.telemetry.driftFlagged, true);
+  assert.match(c2.telemetry.driftText, /ΔE 9\.6 · warmer and 14% darker/);
+  assert.equal(c2.telemetry.vignetteFlagged, true);
+  assert.equal(c2.telemetry.vignetteText, 'Vignette 19% (+9%)');
+  assert.ok(c2.telemetry.seamWarnings.some((w) => /without continuity protection/.test(w)));
+  assert.ok(c2.telemetry.visionProblems.some((w) => /Mara: Collar flipped inward \(shot 1\)\./.test(w)));
+  assert.ok(c2.telemetry.holdWarnings.some((w) => /3 frames at the join/.test(w)));
+
+  // Clip 3: Trimmed 60f, same-scene Cut with memory Off -> flagged disconnected join even before Vision QC!
+  const c3 = scene1.clips[2];
+  assert.equal(c3.visibleFrames, 60);
+  assert.equal(c3.startFrame, 141); // 73 + 68
+  assert.equal(c3.startTimecode, '00:00:05:21');
+  assert.equal(c3.join.label, 'Cut');
+  assert.equal(c3.join.disconnected, true);
+  assert.equal(c3.isFlagged, true);
+  assert.ok(c3.telemetry.allWarnings.some((w) => /Disconnected same-scene cut/i.test(w)));
+
+  // Clip 4: Active edit Join Bridge + memory Cast -> clean!
+  const c4 = scene1.clips[3];
+  assert.equal(c4.join.label, 'Bridge');
+  assert.equal(c4.memory.label, 'Cast');
+  assert.equal(c4.isFlagged, false);
+  assert.match(c4.promptSummary, /\[Shot 1\] Whip-pan to Mara standing up/);
+
+  // Scene 2: Clip 5 (New scene + mid-film Look "Raincoat soaked") & Clip 6 (unrendered guide + placeholder fallback)
+  assert.equal(scene2.title, 'Scene 2 · Alley Rooftop');
+  assert.equal(scene2.rootClip.id, 'c5');
+  const c5 = scene2.clips[0];
+  assert.equal(c5.join.label, 'New scene');
+  assert.ok(c5.castPills.some((p) => p.name === 'Mara' && p.lookLabel === 'Raincoat soaked'));
+
+  const c6 = scene2.clips[1];
+  assert.equal(c6.isRendered, false);
+  assert.equal(c6.incomingThumb.kind, 'guide');
+  assert.equal(c6.incomingThumb.url, '/view?filename=guide_c6_first.png');
+  assert.equal(c6.outgoingThumb.kind, 'unrendered');
+  assert.equal(c6.outgoingThumb.url, '');
+  assert.match(c6.outgoingThumb.fallbackText, /Unrendered outgoing frame/);
+});
+
+test('CheckPanel mounts Continuity sheet button cleanly away from Retake and opens modal with Filter Pills, Pinned Scene Root Rail, and 1-Click Jump to Clip', () => {
+  setupContinuityDom();
+  const { editor, seeks } = makeEditorHarness();
+  editor.select(1); // Select Clip 2 (rendered, has check issues -> CheckPanel visible with Retake)
+  editor.checks.render();
+
+  const checkHeadButtons = findAll(editor.checks.root.firstElementChild, (n) => n.tagName === 'BUTTON');
+  assert.deepEqual(checkHeadButtons.map((b) => b.textContent), ['Continuity sheet', 'Check']);
+  assert.equal(editor.checks.retakeButton.hidden, false);
+
+  // Open Continuity Contact Sheet via CheckPanel button
+  editor.checks.sheetButton.click();
+  const modal = editor.checks.continuitySheet;
+  assert.equal(modal.isOpen, true);
+  assert.equal(modal.dialog.open, true);
+  assert.ok(document.getElementById(STYLE_ID), 'injects unique h3c-continuity-sheet-style');
+
+  // All 6 clips rendered initially across 2 Scene Chapters
+  let cards = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-card'));
+  assert.equal(cards.length, 6);
+  assert.equal(findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-root-rail')).length, 0);
+
+  // Toggle "Pin Scene Root Anchor" ON: mounts 2 sticky scene-root rails + 4 inline downstream drift strips (c2,c3,c4,c6)
+  const pinBtn = buttonNamed(modal.dialog, 'Pin Scene Root Anchor');
+  assert.equal(pinBtn.getAttribute('aria-pressed'), 'false');
+  pinBtn.click();
+  assert.equal(pinBtn.getAttribute('aria-pressed'), 'true');
+
+  const rails = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-root-rail'));
+  assert.equal(rails.length, 2);
+  assert.equal(rails[0].dataset.rootClipId, 'c1');
+  assert.equal(rails[1].dataset.rootClipId, 'c5');
+
+  const strips = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-drift-strip'));
+  assert.equal(strips.length, 4);
+  assert.deepEqual(strips.map((s) => s.dataset.anchorClipNumber), ['1', '1', '1', '5']);
+
+  // Filter: Flagged / Disconnected Joins Only (Clips 2 and 3 in Scene 1) — still pins Scene 1 Root Clip 1!
+  const flaggedPill = buttonNamed(modal.dialog, 'Flagged / Disconnected Joins Only');
+  flaggedPill.click();
+  assert.equal(flaggedPill.getAttribute('aria-pressed'), 'true');
+  cards = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-card'));
+  assert.deepEqual(cards.map((c) => c.dataset.boxId), ['c2', 'c3']);
+  const pinnedRailsWhileFiltered = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-root-rail'));
+  assert.equal(pinnedRailsWhileFiltered.length, 1);
+  assert.equal(pinnedRailsWhileFiltered[0].dataset.rootClipId, 'c1');
+
+  // Filter: Current Scene Only (Clip 2 is selected -> Scene 1's 4 clips)
+  buttonNamed(modal.dialog, 'Current Scene Only').click();
+  cards = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-card'));
+  assert.deepEqual(cards.map((c) => c.dataset.boxId), ['c1', 'c2', 'c3', 'c4']);
+
+  // Filter back to All Clips and test runtime <img> error fallback + 1-Click Jump to Clip on Clip 5 (startFrame 257)
+  buttonNamed(modal.dialog, 'All Clips').click();
+  const anyImg = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-thumb-img'))[0];
+  assert.ok(anyImg);
+  const imgStage = anyImg.parentNode;
+  anyImg.dispatchEvent({ type: 'error', bubbles: false });
+  assert.ok(imgStage.firstElementChild?.classList?.contains('h3ccs-thumb-fallback'));
+
+  const c5Card = findAll(modal.dialog, (n) => n.dataset?.boxId === 'c5')[0];
+  const jumpBtn = buttonNamed(c5Card, 'Jump to Clip');
+  jumpBtn.click();
+
+  assert.equal(modal.isOpen, false);
+  assert.equal(modal.dialog.open, false);
+  assert.equal(editor.selected, 4);
+  assert.equal(editor.playheadFrame, 257);
+  assert.deepEqual(seeks, [257]);
+});
+
+test('40-clip long-chain scene pins Root Clip 1 beside downstream Clip 40 cleanly', () => {
+  const boxes = Array.from({ length: 40 }, (_, idx) => ({
+    id: `long_${idx + 1}`,
+    frames: idx === 0 ? 73 : 68,
+    cut: idx === 0,
+    prompt: `Long take segment ${idx + 1}.`,
+  }));
+  const status = {
+    ok: true,
+    boxes: boxes.map((b, idx) => ({
+      id: b.id,
+      status: 'done',
+      first_thumb: thumbFile(`seg_${idx + 1}_first.png`),
+      thumb: thumbFile(`seg_${idx + 1}_last.png`),
+      ...(idx === 39 ? {
+        check: {
+          checked: '2026-12-26T06:00:00',
+          model: 'qwen-vl',
+          problems: [],
+          drift: { box: 'long_1', words: 'cooler and 18% darker', delta_e: 11.2 },
+          continuity: { adjacent_luma_step: -4.9, vignette: 0.21, warnings: ['exposure jumped 4.9 L* darker from box 39'] },
+        },
+      } : {}),
+    })),
+  };
+
+  const sheet = buildContinuitySheetModel({ state: { boxes }, status });
+  assert.equal(sheet.totalScenes, 1);
+  assert.equal(sheet.totalClips, 40);
+  assert.equal(sheet.scenes[0].rootClip.clipNumber, 1);
+  assert.equal(sheet.clips[39].sceneRootClipNumber, 1);
+  assert.equal(sheet.clips[39].isFlagged, true);
+
+  const filtered = filterContinuitySheetModel(sheet, { filter: 'flagged' });
+  assert.equal(filtered.shownClips, 1);
+  assert.equal(filtered.scenes[0].clips[0].clipNumber, 40);
+  assert.equal(filtered.scenes[0].rootClip.clipNumber, 1);
+});
+
+test('independent timeline-tracks-1 timecodes, @image reference endpoint fallbacks, and clean zero-flagged empty state', () => {
+  setupContinuityDom();
+  const state = {
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }, { id: 'v2', name: 'V2', type: 'video' }],
+    boxes: [
+      { id: 't1', track: 'v1', start: 0, frames: 73, cut: true, first: 'image1', prompt: 'Base shot @image1.' },
+      { id: 't2', track: 'v2', start: 48, frames: 56, cut: true, memory: 'scene', prompt: 'Cutaway shot at 2 seconds.' },
+    ],
+  };
+  const connectedImages = [{ name: 'image1', preview: '/view?filename=ref_hero.png' }];
+  const status = {
+    ok: true,
+    boxes: [
+      { id: 't1', status: 'pending' },
+      { id: 't2', status: 'done', first_thumb: thumbFile('t2_first.png'), thumb: thumbFile('t2_last.png') },
+    ],
+  };
+
+  const sheet = buildContinuitySheetModel({ state, status, connectedImages });
+  assert.equal(sheet.clips[0].incomingThumb.kind, 'reference');
+  assert.equal(sheet.clips[0].incomingThumb.url, '/view?filename=ref_hero.png');
+  assert.equal(sheet.clips[1].startFrame, 48);
+  assert.equal(sheet.clips[1].startTimecode, '00:00:02:00');
+  assert.equal(sheet.flaggedCount, 0);
+
+  const modal = new ContinuitySheetModal({
+    state,
+    status,
+    selected: 0,
+    stale: false,
+    statusOf: (b) => status.boxes.find((item) => item.id === b.id),
+    host: { connected: () => ({ images: connectedImages, audios: [] }), context: () => 22, viewUrl: (f) => `/view?filename=${f.filename}` },
+  });
+  modal.open();
+  buttonNamed(modal.dialog, 'Flagged / Disconnected Joins Only').click();
+  const emptyEl = findAll(modal.dialog, (n) => n.classList?.contains('h3ccs-empty'))[0];
+  assert.ok(emptyEl);
+  assert.match(emptyEl.textContent, /No flagged clips or disconnected joins/);
+  modal.close();
+});
+
+test('Export Storyboard & Continuity Report (.html) embeds base64 thumbnails, includes @media print CSS, restores button focus, and blocks all XSS vectors', async () => {
+  setupContinuityDom();
+  const xssDoc = {
+    version: 1,
+    story: { title: '"><script>alert("title")</script>' },
+    bible: {
+      entities: [
+        { id: 'e_xss', name: '<img src=x onerror=alert("cast")>', kind: 'character', pictures: ['image1'] },
+      ],
+    },
+    boxes: [
+      {
+        id: 'b"><svg onload=alert(1)>',
+        frames: 73,
+        cut: true,
+        schedule: { entities: ['e_xss'] },
+        prompt: '</style><script>alert("prompt")</script>',
+      },
+      {
+        id: 'b2',
+        frames: 68,
+        cut: false,
+        prompt: 'Downstream shot.',
+      },
+    ],
+  };
+  const xssStatus = {
+    ok: true,
+    boxes: [
+      {
+        id: xssDoc.boxes[0].id,
+        status: 'done',
+        first_thumb: 'javascript:alert("xss_url")',
+        thumb: thumbFile('valid_root_last.png'),
+        seam_warnings: [{ message: '<script>alert("seam")</script>' }],
+        check: {
+          checked: '2026-12-26T05:30:00',
+          model: 'qwen-vl',
+          problems: [{ about: 'e_xss', shot: 1, what: '<b onmouseover=alert(2)>bad</b>' }],
+          drift: { box: xssDoc.boxes[0].id, words: '"><script>alert("drift")</script>' },
+          continuity: { warnings: ['<iframe src="javascript:alert(3)"></iframe>'] },
+        },
+      },
+      {
+        id: 'b2',
+        status: 'pending',
+      },
+    ],
+  };
+
+  assert.equal(sanitizeReportImageSrc('javascript:alert(1)'), '');
+  assert.equal(sanitizeReportImageSrc('data:text/html;base64,PHNjcmlwdD4='), '');
+  assert.equal(sanitizeReportImageSrc('//evil.example/x.png'), '');
+  assert.equal(sanitizeReportImageSrc('/view?filename=ok.png'), '/view?filename=ok.png');
+  assert.equal(escapeHtml('<script>"\'&'), '&lt;script&gt;&quot;&#39;&amp;');
+
+  const { editor } = makeEditorHarness(xssDoc, xssStatus);
+  // Override viewUrl so raw string passes through to test URL sanitizer directly
+  editor.host.viewUrl = (f) => (typeof f === 'string' ? f : `/view?filename=${encodeURIComponent(f.filename)}`);
+
+  const modal = editor.checks.continuitySheet;
+  modal.open(editor.checks.sheetButton);
+  modal.setPinSceneRoot(true);
+
+  const clickedDownloads = [];
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    if (String(tag).toLowerCase() === 'a') {
+      node.click = function recordClick() {
+        clickedDownloads.push({ download: this.download, href: this.href });
+      };
+    }
+    return node;
+  };
+
+  const fakePngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  modal.exportBtn.focus();
+  const exported = await modal.exportReport({
+    generatedAt: '2026-12-26 06:30:00',
+    fetchImpl: async (url) => {
+      if (String(url).includes('valid_root_last.png')) {
+        return {
+          ok: true,
+          headers: { get: () => 'image/png' },
+          arrayBuffer: async () => fakePngBytes.buffer,
+        };
+      }
+      throw new Error('offline');
+    },
+  });
+
+  document.createElement = origCreate;
+
+  assert.ok(exported);
+  assert.equal(exported.embeddedCount, 1);
+  assert.equal(clickedDownloads.length, 1);
+  assert.match(clickedDownloads[0].download, /-storyboard-continuity-report\.html$/);
+  // Focus restored cleanly to exportBtn (not dropped to document.body!)
+  assert.equal(document.activeElement, modal.exportBtn);
+  assert.equal(modal.exportBtn.disabled, false);
+
+  const { html } = exported;
+  assert.match(html, /<!DOCTYPE html>/);
+  assert.match(html, /@media print/);
+  assert.match(html, /page-break-inside:\s*avoid/);
+  assert.match(html, /data:image\/png;base64,iVBORw0KGgo=/);
+  assert.match(html, /Pinned Scene Root Anchor/);
+
+  // Zero unescaped XSS tags or executable javascript: attributes
+  assert.equal(html.includes('<script>'), false);
+  assert.equal(html.includes('<svg onload'), false);
+  assert.equal(html.includes('<img src=x onerror'), false);
+  assert.equal(html.includes('<iframe'), false);
+  assert.equal(/src\s*=\s*["']?javascript:/i.test(html), false);
+  assert.equal(html.includes('xss_url'), false);
+  assert.ok(html.includes('&lt;script&gt;alert(&quot;prompt&quot;)&lt;/script&gt;'));
+});
+
+test('window and document capture-phase Escape & document.body shortcut isolation closes ONLY Contact Sheet and never closes H3 Studio underneath', () => {
+  setupContinuityDom();
+  const doc = sampleMultiSceneDoc();
+  const status = sampleMultiSceneStatus();
+  let undoCount = 0;
+
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    hasVideo: () => true,
+    feeding: () => false,
+    undoStep() {},
+    undo: () => { undoCount += 1; },
+    redo: () => {},
+    history: { entries: [], index: 0, endGroup() {}, canUndo: () => true, canRedo: () => false },
+    savedBar: document.createElement('div'),
+    title: () => 'Neon Rain Cut',
+    watch: () => ({ running: false, turn: false }),
+    runningBox: () => null,
+    titleOf: (id) => String(id),
+    progress: () => '',
+    story: () => null,
+    takes: async () => ({ ok: true, busy: false, box: { in_use: null, takes: [] }, bridge: null, patch: { in_use: null, takes: [] } }),
+    bible: async () => ({ ok: true, entities: doc.bible.entities, subjects: [] }),
+    runStoryCheck: async () => {},
+  };
+
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  editor.setStatus(status);
+
+  const studio = new Studio();
+  studio.host = host;
+  studio.root.hidden = false;
+  document.body.append(studio.root);
+  studio.borrow();
+
+  const sheet = editor.checks.continuitySheet;
+  sheet.open(editor.checks.sheetButton);
+  assert.equal(sheet.isOpen, true);
+  assert.equal(studio.root.hidden, false);
+
+  // Simulate user clicking non-focusable area dropping activeElement/target to document.body (#106)
+  document.activeElement = document.body;
+
+  // 1) Ctrl+Z and Space on document.body while Contact Sheet is open MUST NOT trigger Studio undo or playback
+  document.dispatchEvent({
+    type: 'keydown',
+    key: 'z',
+    ctrlKey: true,
+    bubbles: true,
+    target: document.body,
+  });
+  document.dispatchEvent({
+    type: 'keydown',
+    key: ' ',
+    code: 'Space',
+    bubbles: true,
+    target: document.body,
+  });
+  assert.equal(undoCount, 0);
+  assert.equal(sheet.isOpen, true);
+  assert.equal(studio.root.hidden, false);
+
+  // 2) Escape dispatched on document with target: document.body closes ONLY Contact Sheet, leaving Studio open!
+  document.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    bubbles: true,
+    target: document.body,
+  });
+  assert.equal(sheet.isOpen, false);
+  assert.equal(sheet.dialog.open, false);
+  assert.equal(studio.root.hidden, false, 'Studio workspace must remain open underneath');
+
+  // 3) Re-open and verify window capture-phase Escape AND native <dialog> cancel event also isolate cleanly
+  sheet.open(editor.checks.sheetButton);
+  assert.equal(sheet.isOpen, true);
+  window.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    bubbles: true,
+    target: document.body,
+  });
+  assert.equal(sheet.isOpen, false);
+  assert.equal(studio.root.hidden, false);
+
+  sheet.open(editor.checks.sheetButton);
+  assert.equal(sheet.isOpen, true);
+  sheet.dialog.dispatchEvent({
+    type: 'cancel',
+    bubbles: false,
+    target: sheet.dialog,
+  });
+  assert.equal(sheet.isOpen, false);
+  assert.equal(studio.root.hidden, false);
+});
+
+test('source guardrails: zero innerHTML assignments and zero forbidden legacy view strings', () => {
+  const srcPath = fileURLToPath(new URL('../../web/h3c_continuity_sheet.mjs', import.meta.url));
+  const source = fs.readFileSync(srcPath, 'utf8');
+  const forbidden = new RegExp(`${['Canvas', 'view'].join('\\s+')}|${['H3', 'Canvas'].join('\\s+')}`, 'i');
+  assert.equal(/\.innerHTML\b/.test(source), false, 'must not use innerHTML');
+  assert.equal(forbidden.test(source), false, 'must remain free of legacy view strings');
+});
