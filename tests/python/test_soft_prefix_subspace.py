@@ -1,0 +1,810 @@
+"""Rigorous CPU unit tests for CausVid / Diffusion-Forcing Asymmetric Soft-Prefix
+Uncertainty Conditioning and Veda-Safe `double_block` Rank-r Subspace Drift Damper.
+
+Tests exercise real `comfy.ldm.minimax.model.MiniMaxH3Model` (`DiTBlock.forward` /
+`_mod_gate` in-place `addcmul_` mutation), `MiniMaxH3._denoise_mask_values`,
+`ModelPatcher.clone()` immutability, `SamplerCustomAdvanced`, `H3C_Continue`, and
+`H3C_SaveSegment`.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+import torch
+
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+
+import comfy.latent_formats
+import comfy.model_base
+import comfy.model_patcher
+import comfy.ops
+import comfy.sampler_helpers
+import comfy.samplers
+import comfy.utils
+from comfy.ldm.minimax.model import MiniMaxH3Model, PackedLayout
+from comfy.nested_tensor import NestedTensor
+from comfy_extras.nodes_custom_sampler import SamplerCustomAdvanced
+
+from h3_continuity import latents, nodes, soft_prefix_subspace as sps, store, timing
+
+
+def make_tiny_h3_model(*, num_layers: int = 3, hidden_size: int = 256) -> MiniMaxH3Model:
+    torch.manual_seed(0)
+    model = MiniMaxH3Model(
+        hidden_size=hidden_size,
+        num_layers=num_layers,
+        token_refiner_num_layers=1,
+        num_attention_heads=2,
+        attention_head_dim=128,
+        ffn_hidden_size=64,
+        text_dim=64,
+        timestep_input_dim=32,
+        time_embed_hidden_size=64,
+        time_embed_dim=32,
+        dtype=torch.float32,
+        operations=comfy.ops.disable_weight_init,
+    )
+    for param in model.parameters():
+        torch.nn.init.normal_(param, std=0.15)
+    model.rope.inv_freq.copy_(torch.linspace(0.05, 0.95, steps=16))
+    return model.requires_grad_(False)
+
+
+def make_tiny_patcher(*, num_layers: int = 3, hidden_size: int = 256):
+    core = comfy.model_base.MiniMaxH3.__new__(comfy.model_base.MiniMaxH3)
+    torch.nn.Module.__init__(core)
+    core.diffusion_model = make_tiny_h3_model(num_layers=num_layers, hidden_size=hidden_size)
+    core.latent_format = comfy.latent_formats.MiniMaxH3AV()
+    core.model_sampling = types.SimpleNamespace(
+        audio_scale=3.0,
+        shift=12.0,
+        audio_shift=3.0,
+        noise_scaling=lambda sigma, noise, latent_image, max_denoise=False: (
+            sigma * noise + (1.0 - sigma) * latent_image
+        ),
+        inverse_noise_scaling=lambda sigma, latent: latent,
+    )
+    core.latent_shapes = None
+    return comfy.model_patcher.ModelPatcher(core, torch.device("cpu"), torch.device("cpu"))
+
+
+def make_h3_av_latent(tokens: int = 17, h: int = 4, w: int = 6, *, seed: int = 11) -> dict:
+    frames = timing.frames_for_tokens(tokens)
+    ticks = timing.ticks_for_frames(frames)
+    gen = torch.Generator("cpu").manual_seed(seed)
+    video = torch.randn((1, 24, tokens, h, w), generator=gen, dtype=torch.float32)
+    audio = torch.randn((1, 32, 2, ticks), generator=gen, dtype=torch.float32)
+    return {"samples": NestedTensor((video, audio))}
+
+
+class RealTinyGuider(comfy.samplers.CFGGuider):
+    """Runs real `MiniMaxH3Model.forward` + `OUTER_SAMPLE` wrappers over a multi-step Euler schedule."""
+
+    def __init__(self, model_patcher, text_embeds: torch.Tensor, payload: dict | None = None):
+        super().__init__(model_patcher)
+        self.text_embeds = text_embeds
+        self.extra_payload = payload or {}
+        self.step_sigmas: list[float] = []
+
+    def outer_sample(
+        self,
+        noise,
+        latent_image,
+        sampler,
+        sigmas,
+        denoise_mask=None,
+        callback=None,
+        disable_pbar=False,
+        seed=None,
+        latent_shapes=None,
+    ):
+        core = self.model_patcher.model
+        core.latent_shapes = latent_shapes
+        mask_conds = core._denoise_mask_values(denoise_mask, latent_shapes) if denoise_mask is not None else {}
+        v_mask = mask_conds.get("denoise_mask")
+        a_mask = mask_conds.get("audio_denoise_mask")
+
+        x_packed = core.process_latent_in(latent_image)
+        n_packed = core.process_latent_in(noise)
+        if denoise_mask is not None:
+            x = x_packed * (1.0 - denoise_mask) + n_packed * denoise_mask
+        else:
+            x = n_packed.clone()
+
+        topts_base = self.model_options.get("transformer_options", {})
+        payload = dict(self.extra_payload, audio_scale=core.audio_scale())
+
+        for step_i in range(len(sigmas) - 1):
+            s_cur = float(sigmas[step_i].item())
+            s_next = float(sigmas[step_i + 1].item())
+            self.step_sigmas.append(s_cur)
+
+            v_cur, a_cur = comfy.utils.unpack_latents(x, latent_shapes)
+            topts = dict(topts_base, sample_sigmas=sigmas)
+            with torch.no_grad():
+                vel_v, vel_a = core.diffusion_model.forward(
+                    [v_cur, a_cur],
+                    torch.tensor([s_cur * 1000.0]),
+                    self.text_embeds,
+                    transformer_options=topts,
+                    minimax_payload=payload,
+                    denoise_mask=v_mask,
+                    audio_denoise_mask=a_mask,
+                )
+            vel_packed = comfy.utils.pack_latents((vel_v, vel_a))[0]
+            x0_est = x - s_cur * vel_packed
+            if denoise_mask is not None:
+                x0_est = x0_est * denoise_mask + x_packed * (1.0 - denoise_mask)
+            if callback is not None:
+                callback(step_i, x0_est, x, len(sigmas) - 1)
+            dt = s_next - s_cur
+            x = x + dt * vel_packed
+            if denoise_mask is not None:
+                x = x * denoise_mask + x_packed * (1.0 - denoise_mask)
+
+        return core.process_latent_out(x)
+
+
+class SoftPrefixConditioningTests(unittest.TestCase):
+    def test_zero_sigma_is_exact_identity_passthrough(self):
+        sched = sps.soft_prefix_schedule(12, soft_prefix_sigma=0.0, tail_tokens=3)
+        self.assertEqual(tuple(sched.shape), (12,))
+        self.assertEqual(float(sched.abs().max().item()), 0.0)
+
+        src = make_h3_av_latent(tokens=17, seed=3)
+        tgt = make_h3_av_latent(tokens=22, seed=4)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+        cont, carried_v, carried_a, _ = latents.build_continuation(tgt, src_v, src_a, 39, True)
+
+        out, cfg = sps.build_soft_prefix_latent(cont, carried_v, soft_prefix_sigma=0.0, tail_tokens=3)
+        self.assertIs(out, cont)
+        self.assertIsNone(cfg)
+        self.assertNotIn(sps.SOFT_PREFIX_META_KEY, cont)
+
+        # H3C_Continue default soft_prefix_sigma=0.0 matches legacy output bit-for-bit.
+        seq = nodes.SequenceRef("seq", "/tmp/seq", 2, {"index": 1}, src_v, src_a)
+        res_default = nodes.H3C_Continue.execute(seq, tgt, "39", True)
+        res_zero = nodes.H3C_Continue.execute(
+            seq, tgt, "39", True, soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3
+        )
+        for idx in (0, 1):
+            self.assertTrue(torch.equal(res_default.args[0]["samples"].tensors[idx], res_zero.args[0]["samples"].tensors[idx]))
+            self.assertTrue(torch.equal(res_default.args[0]["noise_mask"].tensors[idx], res_zero.args[0]["noise_mask"].tensors[idx]))
+        self.assertIsNone(res_default.args[3].soft_prefix)
+        self.assertIsNone(res_zero.args[3].soft_prefix)
+        self.assertEqual(res_default.args[4], res_zero.args[4])
+
+    def test_monotone_tail_ramp_and_leading_anchor_preservation(self):
+        sched = sps.soft_prefix_schedule(12, soft_prefix_sigma=0.06, tail_tokens=3)
+        self.assertEqual(tuple(sched.shape), (12,))
+        # Leading 9 anchor tokens stay strictly frozen at 0.0
+        self.assertTrue(torch.equal(sched[:9], torch.zeros(9)))
+        # Trailing 3 tokens follow raised-cosine ramp 0.25, 0.75, 1.0 * sigma
+        self.assertAlmostEqual(float(sched[9].item()), 0.015, places=6)
+        self.assertAlmostEqual(float(sched[10].item()), 0.045, places=6)
+        self.assertAlmostEqual(float(sched[11].item()), 0.060, places=6)
+        self.assertLess(float(sched[9].item()), float(sched[10].item()))
+        self.assertLess(float(sched[10].item()), float(sched[11].item()))
+
+        # When tail_tokens >= prefix_tokens (> 1), at least token 0 remains a clean 0.0 anchor.
+        clamped = sps.soft_prefix_schedule(4, soft_prefix_sigma=0.05, tail_tokens=10)
+        self.assertEqual(float(clamped[0].item()), 0.0)
+        self.assertTrue(all(clamped[i] < clamped[i + 1] for i in range(3)))
+        self.assertAlmostEqual(float(clamped[3].item()), 0.05, places=6)
+
+        # Single-token prefix (ctx_tok == 1) assigns soft_prefix_sigma to slot 0.
+        single = sps.soft_prefix_schedule(1, soft_prefix_sigma=0.04, tail_tokens=3)
+        self.assertAlmostEqual(float(single[0].item()), 0.04, places=6)
+
+        # Empty prefix returns empty schedule.
+        empty = sps.soft_prefix_schedule(0, soft_prefix_sigma=0.04, tail_tokens=3)
+        self.assertEqual(empty.numel(), 0)
+
+    def test_parameter_validation_rejects_out_of_range_inputs(self):
+        for bad_sigma in (-0.001, 0.081, 0.5, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError):
+                sps.soft_prefix_schedule(12, soft_prefix_sigma=bad_sigma, tail_tokens=3)
+        for bad_tail in (0, -2, 17, False, 2.5):
+            with self.assertRaises(ValueError):
+                sps.soft_prefix_schedule(12, soft_prefix_sigma=0.04, tail_tokens=bad_tail)
+
+        # Validation fires even on Segment 1 (no carried video yet) so bad widget configs fail fast.
+        tgt = make_h3_av_latent(tokens=12, seed=5)
+        seq_first = nodes.SequenceRef("seq", "/tmp/seq", 1, None, None, None)
+        with self.assertRaises(ValueError):
+            nodes.H3C_Continue.execute(seq_first, tgt, "39", True, soft_prefix_sigma=0.2)
+
+    def test_variance_preserving_micro_reg_and_exact_prefix_restoration(self):
+        src = make_h3_av_latent(tokens=17, h=8, w=8, seed=21)
+        tgt = make_h3_av_latent(tokens=22, h=8, w=8, seed=22)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+        cont, carried_v, carried_a, _ = latents.build_continuation(tgt, src_v, src_a, 39, True)
+        carried_v_orig = carried_v.clone()
+        carried_a_orig = carried_a.clone()
+
+        soft_lat, cfg = sps.build_soft_prefix_latent(
+            cont,
+            carried_v,
+            soft_prefix_sigma=0.05,
+            tail_tokens=3,
+            micro_reg_noise=0.06,
+            seed=42,
+        )
+        self.assertIsNotNone(cfg)
+        self.assertEqual(cfg.clean_anchor_tokens, 9)
+        self.assertEqual(cfg.effective_tail_tokens, 3)
+        # Caller's carried_video was never mutated.
+        self.assertTrue(torch.equal(carried_v, carried_v_orig))
+
+        soft_v, soft_a = soft_lat["samples"].tensors
+        v_mask, a_mask = soft_lat["noise_mask"].tensors
+        # Leading 9 prefix tokens remain bit-identical in samples and 0.0 in video_mask.
+        self.assertTrue(torch.equal(soft_v[:, :, :9], carried_v_orig[:, :, :9]))
+        self.assertEqual(float(v_mask[:, :, :9].abs().max().item()), 0.0)
+        # Tail 3 prefix tokens preserve per-(channel, token) spatial mean & variance while perturbing HF.
+        self.assertFalse(torch.equal(soft_v[:, :, 9:12], carried_v_orig[:, :, 9:12]))
+        mu_before = carried_v_orig[:, :, 9:12].mean(dim=(-2, -1))
+        mu_after = soft_v[:, :, 9:12].mean(dim=(-2, -1))
+        std_before = carried_v_orig[:, :, 9:12].std(dim=(-2, -1), unbiased=False)
+        std_after = soft_v[:, :, 9:12].std(dim=(-2, -1), unbiased=False)
+        self.assertTrue(torch.allclose(mu_after, mu_before, atol=1e-5))
+        self.assertTrue(torch.allclose(std_after, std_before, atol=1e-4))
+        # Generated tokens 12.. remain free (mask == 1.0) and audio mask stays untouched.
+        self.assertTrue(torch.equal(v_mask[:, :, 12:], torch.ones_like(v_mask[:, :, 12:])))
+        self.assertEqual(float(a_mask[..., : carried_a.shape[-1]].abs().max().item()), 0.0)
+
+        # Simulate post-sample drift across all prefix & audio slots, then restore exact carried prefix.
+        drifted_v = soft_v + 0.35 * torch.randn_like(soft_v)
+        drifted_a = soft_a + 0.25 * torch.randn_like(soft_a)
+        drifted_dict = {"samples": NestedTensor((drifted_v.clone(), drifted_a.clone()))}
+        restored_dict = sps.restore_exact_carried_prefix(drifted_dict, carried_v_orig, carried_a_orig)
+        rv, ra = restored_dict["samples"].tensors
+        self.assertEqual(latents.carried_difference(rv, ra, carried_v_orig, carried_a_orig), 0.0)
+        # Generated suffix (12:) preserved untouched from drifted sampler output!
+        self.assertTrue(torch.equal(rv[:, :, 12:], drifted_v[:, :, 12:]))
+        self.assertTrue(torch.equal(ra[..., carried_a_orig.shape[-1] :], drifted_a[..., carried_a_orig.shape[-1] :]))
+
+        # Also test packed sampler representation with internal=True audio_scale=3.0.
+        patcher = make_tiny_patcher()
+        core = patcher.model
+        shapes = [drifted_v.shape, drifted_a.shape]
+        core.latent_shapes = shapes
+        packed_drifted = comfy.utils.pack_latents((drifted_v, drifted_a * 3.0))[0]
+        packed_restored = sps.restore_exact_carried_prefix(
+            packed_drifted,
+            carried_v_orig,
+            carried_a_orig,
+            latent_shapes=shapes,
+            core=core,
+            internal=True,
+        )
+        unpacked_v, unpacked_a = comfy.utils.unpack_latents(packed_restored, shapes)
+        self.assertTrue(torch.equal(unpacked_v[:, :, :12], carried_v_orig))
+        self.assertTrue(torch.equal(unpacked_a[..., : carried_a_orig.shape[-1]], carried_a_orig * 3.0))
+
+    def test_real_minimax_h3_forward_and_save_segment_end_to_end_zero_carry_err(self):
+        patcher = make_tiny_patcher()
+        core = patcher.model
+        src = make_h3_av_latent(tokens=7, h=4, w=6, seed=30)
+        tgt = make_h3_av_latent(tokens=12, h=4, w=6, seed=31)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "soft_seq")
+            os.makedirs(folder, exist_ok=True)
+            seq = nodes.SequenceRef("soft_seq", folder, 2, {"index": 1, "created": "2026-12-26T00:00:00"}, src_v, src_a)
+
+            frozen_lat, _, _, frozen_plan, _ = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.0
+            ).args
+            soft_lat, _, _, soft_plan, soft_info = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.06, soft_prefix_tail_tokens=3
+            ).args
+            self.assertIn("Soft-prefix micro-uncertainty 0.060 on last 3 prefix tokens.", soft_info)
+            self.assertIsNotNone(soft_plan.soft_prefix)
+
+            # Verify MiniMaxH3._denoise_mask_values preserves the 3 distinct tail levels on 1/256 grid
+            # and changes real MiniMaxH3Model velocity predictions on generated frames.
+            shapes = [t.shape for t in soft_lat["samples"].tensors]
+            packed_frozen_mask = comfy.utils.pack_latents([
+                comfy.sampler_helpers.prepare_mask(m, s, torch.device("cpu"))
+                for m, s in zip(frozen_lat["noise_mask"].tensors, shapes)
+            ])[0]
+            packed_soft_mask = comfy.utils.pack_latents([
+                comfy.sampler_helpers.prepare_mask(m, s, torch.device("cpu"))
+                for m, s in zip(soft_lat["noise_mask"].tensors, shapes)
+            ])[0]
+            cond_frozen = core._denoise_mask_values(packed_frozen_mask, shapes)
+            cond_soft = core._denoise_mask_values(packed_soft_mask, shapes)
+
+            soft_dm = cond_soft["denoise_mask"][0, 0, :7, 0, 0]
+            self.assertTrue(torch.equal(soft_dm[:4], torch.zeros(4)))
+            self.assertGreater(float(soft_dm[4].item()), 0.0)
+            self.assertLess(float(soft_dm[4].item()), float(soft_dm[5].item()))
+            self.assertLess(float(soft_dm[5].item()), float(soft_dm[6].item()))
+
+            text = torch.randn(1, 5, 64)
+            v_in, a_in = soft_lat["samples"].tensors
+            with torch.no_grad():
+                vel_frozen = core.diffusion_model.forward(
+                    [v_in.clone(), a_in.clone()],
+                    torch.tensor([800.0]),
+                    text,
+                    denoise_mask=cond_frozen["denoise_mask"],
+                    audio_denoise_mask=cond_frozen["audio_denoise_mask"],
+                )[0]
+                vel_soft = core.diffusion_model.forward(
+                    [v_in.clone(), a_in.clone()],
+                    torch.tensor([800.0]),
+                    text,
+                    denoise_mask=cond_soft["denoise_mask"],
+                    audio_denoise_mask=cond_soft["audio_denoise_mask"],
+                )[0]
+            # Generated tokens (7:) receive altered AdaLN/attention conditioning from soft tail uncertainty!
+            self.assertGreater(float((vel_soft[:, :, 7:] - vel_frozen[:, :, 7:]).abs().max().item()), 1e-5)
+
+            # Simulate sampler perturbation on tail prefix tokens and save via H3C_SaveSegment:
+            # verify H3C_SaveSegment restores bit-exact carried_video (carryErr == 0.0, no drift warning).
+            sampled_v = v_in.clone()
+            sampled_v[:, :, 4:7] += 0.04  # would trigger > 1e-3 drift warning without restoration!
+            sampled_v[:, :, 7:] = torch.randn_like(sampled_v[:, :, 7:])
+            sampled_lat = {"samples": NestedTensor((sampled_v, a_in.clone()))}
+
+            with mock.patch("h3_continuity.timeline_api.service.authorize_sequence"):
+                save_out = nodes.H3C_SaveSegment.execute(
+                    soft_plan, sampled_lat, 24.0, False, 16, images=None, audio=None
+                )
+            save_msg = save_out.args[0]
+            self.assertNotIn("Warning: the carried frames changed", save_msg)
+
+            manifest = store.load_manifest(folder)
+            saved_v, saved_a = store.load_segment_latents(folder, manifest["segments"][-1])
+            self.assertEqual(
+                latents.carried_difference(saved_v, saved_a, soft_plan.carried_video, soft_plan.carried_audio),
+                0.0,
+            )
+
+
+class SubspaceDriftDamperTests(unittest.TestCase):
+    def test_anchor_subspace_orthonormality_and_rng_isolation(self):
+        # Small exact-SVD path AND large power-iteration+QR path
+        for n_rows, d_dim, max_sub in ((48, 96, 512), (320, 256, 180)):
+            torch.manual_seed(123)
+            rng_before = torch.get_rng_state()
+            true_basis = torch.linalg.qr(torch.randn(d_dim, 8))[0]
+            coeffs = torch.randn(n_rows, 8) * torch.linspace(5.0, 1.0, 8)
+            anchors = coeffs @ true_basis.T + 0.5 + 0.01 * torch.randn(n_rows, d_dim)
+
+            rng_mid = torch.get_rng_state()
+            sub = sps.compute_anchor_subspace(anchors, rank=16, max_sample_tokens=max_sub)
+            rng_after = torch.get_rng_state()
+            # Deterministic sketch must NEVER touch PyTorch's global RNG stream.
+            self.assertTrue(torch.equal(rng_mid, rng_after))
+            self.assertIsNotNone(sub)
+            self.assertEqual(sub.dim, d_dim)
+            self.assertEqual(sub.rank, 16)
+            self.assertEqual(sub.basis.dtype, torch.float32)
+
+            gram = sub.basis.T @ sub.basis
+            eye = torch.eye(sub.rank, dtype=torch.float32)
+            self.assertLess(float((gram - eye).abs().max().item()), 1e-5)
+
+        # Single-token anchor (N == 1) yields rank-1 unit vector; zero tensor returns None.
+        one = sps.compute_anchor_subspace(torch.arange(1, 33, dtype=torch.float32).unsqueeze(0), rank=16)
+        self.assertIsNotNone(one)
+        self.assertEqual(one.rank, 1)
+        self.assertAlmostEqual(float(one.basis.norm().item()), 1.0, places=5)
+        self.assertIsNone(sps.compute_anchor_subspace(torch.zeros(10, 32), rank=8))
+
+    def test_orthogonal_projection_and_out_of_subspace_hf_suppression(self):
+        torch.manual_seed(77)
+        d_dim, rank = 128, 16
+        anchors = torch.randn(64, d_dim)
+        sub = sps.compute_anchor_subspace(anchors, rank=rank)
+        assert sub is not None
+        u_r = sub.basis  # [D, 16]
+
+        # Build generated residuals on a [T=3, hp=4, wp=4, D=128] spatial-temporal patch grid:
+        # combine strong in-subspace motion + smooth LF orthogonal drift + sharp HF checkerboard orthogonal spikes.
+        t_gen, hp, wp = 3, 4, 4
+        m_tok = t_gen * hp * wp
+        in_sub_signal = (torch.randn(m_tok, rank) * 2.5) @ u_r.T
+
+        raw_lf = torch.ones(t_gen, hp, wp, d_dim) * torch.randn(1, 1, 1, d_dim)
+        _, lf_perp = sps.project_subspace_residual(raw_lf.reshape(m_tok, d_dim), sub)
+
+        checker = torch.zeros(t_gen, hp, wp, d_dim)
+        checker[:, ::2, ::2, :] = 3.0
+        checker[:, 1::2, 1::2, :] = -3.0
+        checker[:, ::2, 1::2, :] = -3.0
+        checker[:, 1::2, ::2, :] = 3.0
+        _, hf_perp = sps.project_subspace_residual(checker.reshape(m_tok, d_dim), sub)
+
+        delta_h = in_sub_signal + 0.5 * lf_perp + hf_perp
+
+        # 1. Verify exact projection orthogonality U_r^T (P_{U_r^perp} delta_h)^T == 0 and Pythagoras
+        par, perp = sps.project_subspace_residual(delta_h, sub)
+        self.assertTrue(torch.allclose(par + perp, delta_h, atol=1e-5))
+        ortho_err = float((u_r.T @ perp.T).abs().max().item())
+        self.assertLess(ortho_err, 1e-5)
+        self.assertAlmostEqual(
+            float(delta_h.pow(2).sum().item()),
+            float((par.pow(2).sum() + perp.pow(2).sum()).item()),
+            places=2,
+        )
+
+        # 2. Verify damping=0.0 is exact identity
+        self.assertTrue(torch.equal(sps.damp_orthogonal_residual(delta_h, sub, damping=0.0, hp=hp, wp=wp), delta_h))
+
+        # 3. Verify damping > 0 preserves 100% of in-subspace signal while suppressing perp (HF more than LF)
+        damped = sps.damp_orthogonal_residual(delta_h, sub, damping=0.55, hp=hp, wp=wp, lf_ratio=0.4)
+        in_sub_diff = float(((damped - delta_h) @ u_r).abs().max().item())
+        self.assertLess(in_sub_diff, 1e-5)
+
+        _, damped_perp = sps.project_subspace_residual(damped, sub)
+        self.assertLess(float(damped_perp.norm().item()), float(perp.norm().item()) * 0.65)
+
+        # Compare pure-HF vs pure-LF suppression factor at identical initial norm
+        lf_unit = lf_perp / lf_perp.norm() * 10.0
+        hf_unit = hf_perp / hf_perp.norm() * 10.0
+        lf_out = sps.damp_orthogonal_residual(lf_unit, sub, damping=0.50, hp=hp, wp=wp, lf_ratio=0.35)
+        hf_out = sps.damp_orthogonal_residual(hf_unit, sub, damping=0.50, hp=hp, wp=wp, lf_ratio=0.35)
+        self.assertLess(float(hf_out.norm().item()), float(lf_out.norm().item()))
+
+    def test_real_minimax_h3_inplace_mod_gate_safety_prefix_bit_identity_and_clone_isolation(self):
+        """Regression guard for #82: real `MiniMaxH3Model.DiTBlock.forward` mutates `args['img']` in place via
+        `_mod_gate` (`x[a:b].addcmul_`). Verify `SubspaceDriftDamper` produces non-zero damping on generated
+        tokens while leaving `:ctx_tok` / `ref_img` / `audio` / `text` 100% bit-identical and `base` immutable.
+        """
+        base = make_tiny_patcher(num_layers=3, hidden_size=256)
+        spy_blocks: list[int] = []
+
+        def third_party_patch(args, extra_args):
+            spy_blocks.append(int(args["transformer_options"].get("block_index", -1)))
+            return extra_args["original_block"](args)
+
+        # Install a third-party patch on block 1 and a Veda-like optimized_attention_override on a working base.
+        veda_calls: list[int] = []
+
+        def fake_veda_override(func, q, k, v, heads, **kwargs):
+            veda_calls.append(int(q.shape[-2]))
+            return func(q, k, v, heads, **kwargs)
+
+        clean_base = base.clone()
+        work_base = base.clone()
+        work_base.set_model_patch_replace(third_party_patch, "dit", "double_block", 1)
+        work_base.model_options.setdefault("transformer_options", {})["optimized_attention_override"] = fake_veda_override
+
+        # Snapshot work_base options before patching to verify strict ModelPatcher.clone() immutability.
+        work_dit_before = dict(work_base.model_options["transformer_options"]["patches_replace"]["dit"])
+        work_wrappers_before = dict(work_base.model_options["transformer_options"].get("wrappers", {}))
+
+        patched, receipt = sps.apply_subspace_drift_damper(
+            work_base,
+            rank=8,
+            damping=0.60,
+            blocks=(1, 2, 47),  # 47 safely ignored on 3-layer tiny_model
+        )
+
+        # Base patchers are 100% untouched.
+        self.assertEqual(clean_base.model_options.get("transformer_options", {}), {})
+        self.assertEqual(work_base.model_options["transformer_options"]["patches_replace"]["dit"], work_dit_before)
+        self.assertEqual(work_base.model_options["transformer_options"].get("wrappers", {}), work_wrappers_before)
+
+        # Re-applying apply_subspace_drift_damper unwraps prior _h3c_subspace_damper without stacking duplicates.
+        repatched, receipt2 = sps.apply_subspace_drift_damper(patched, rank=10, damping=0.65, blocks=(1, 2))
+        dit_rep = repatched.model_options["transformer_options"]["patches_replace"]["dit"]
+        self.assertIs(dit_rep[("double_block", 1)].previous, third_party_patch)
+        self.assertIsNone(dit_rep[("double_block", 2)].previous)
+        self.assertEqual(
+            len(repatched.model_options["transformer_options"]["wrappers"]["diffusion_model"][sps.METHOD]),
+            1,
+        )
+
+        # Run real MiniMaxH3Model forward with ctx_tok = 3 carried prefix tokens out of 6 total video tokens.
+        torch.manual_seed(99)
+        video = torch.randn(1, 24, 6, 4, 6)
+        audio = torch.randn(1, 32, 2, 10)
+        text = torch.randn(1, 5, 64)
+        mask = torch.ones(1, 1, 6, 4, 6)
+        mask[:, :, :3] = 0.0
+
+        # Capture exact post-block-2 hidden states on unpatched vs damped model to prove `:ctx_tok` bit-identity!
+        captured_h: dict[str, torch.Tensor] = {}
+
+        def make_observer(tag: str, inner_patch=None):
+            def _observe(args, extra_args):
+                res = inner_patch(args, extra_args) if inner_patch is not None else extra_args["original_block"](args)
+                captured_h[tag] = res["img"].detach().clone()
+                return res
+            return _observe
+
+        obs_clean = work_base.clone()
+        obs_clean.set_model_patch_replace(make_observer("clean"), "dit", "double_block", 2)
+
+        obs_damped = repatched.clone()
+        damper_b2 = obs_damped.model_options["transformer_options"]["patches_replace"]["dit"][("double_block", 2)]
+        obs_damped.set_model_patch_replace(make_observer("damped", damper_b2), "dit", "double_block", 2)
+
+        with torch.no_grad():
+            v_clean, a_clean = obs_clean.model.diffusion_model.forward(
+                [video.clone(), audio.clone()],
+                torch.tensor([600.0]),
+                text,
+                transformer_options=dict(obs_clean.model_options["transformer_options"]),
+                denoise_mask=mask,
+            )
+            spy_blocks.clear()
+            veda_calls.clear()
+            v_damped, a_damped = obs_damped.model.diffusion_model.forward(
+                [video.clone(), audio.clone()],
+                torch.tensor([600.0]),
+                text,
+                transformer_options=dict(obs_damped.model_options["transformer_options"]),
+                denoise_mask=mask,
+            )
+
+        # Third-party double_block patch AND Veda attention override both ran unimpeded!
+        self.assertEqual(spy_blocks, [1])
+        self.assertGreater(len(veda_calls), 0)
+        self.assertEqual(receipt2.block_calls, 2)
+        self.assertEqual(receipt2.damped_blocks, {1, 2})
+        self.assertLess(receipt2.last_in_subspace_error, 1e-5)
+        self.assertLess(receipt2.last_perp_ratio, 1.0)
+
+        # CRITICAL (#82): Generated frames (3:) MUST differ from clean baseline (not zeroed by _mod_gate!).
+        gen_diff = float((v_damped[:, :, 3:] - v_clean[:, :, 3:]).abs().max().item())
+        self.assertGreater(gen_diff, 1e-4)
+
+        # Inside block 2, ALL non-generated rows (text, audio, and carried prefix :ctx_tok) after block 1==clean?
+        # Wait: block 1 modified generated tokens, which attend into block 2; check isolated single-block hook!
+        single_damped, single_rec = sps.apply_subspace_drift_damper(clean_base, rank=8, damping=0.65, blocks=(2,))
+        obs_single_clean = clean_base.clone()
+        obs_single_clean.set_model_patch_replace(make_observer("s_clean"), "dit", "double_block", 2)
+        obs_single_damp = single_damped.clone()
+        b2_patch = obs_single_damp.model_options["transformer_options"]["patches_replace"]["dit"][("double_block", 2)]
+        obs_single_damp.set_model_patch_replace(make_observer("s_damp", b2_patch), "dit", "double_block", 2)
+
+        with torch.no_grad():
+            obs_single_clean.model.diffusion_model.forward(
+                [video.clone(), audio.clone()], torch.tensor([600.0]), text,
+                transformer_options=dict(obs_single_clean.model_options["transformer_options"]),
+                denoise_mask=mask,
+            )
+            obs_single_damp.model.diffusion_model.forward(
+                [video.clone(), audio.clone()], torch.tensor([600.0]), text,
+                transformer_options=dict(obs_single_damp.model_options["transformer_options"]),
+                denoise_mask=mask,
+            )
+        layout = PackedLayout(5, 6, 4, 6, 10)
+        va, vb, _ = next(s for s in layout.segments if s[2] == "video")
+        frame_tokens = (4 // 2) * (6 // 2)
+        s_gen0 = va + 3 * frame_tokens
+        # Bit-identical on text, audio, AND carried `:ctx_tok` prefix tokens; modified strictly on [s_gen0:vb]!
+        self.assertTrue(torch.equal(captured_h["s_damp"][:s_gen0], captured_h["s_clean"][:s_gen0]))
+        self.assertFalse(torch.equal(captured_h["s_damp"][s_gen0:vb], captured_h["s_clean"][s_gen0:vb]))
+        self.assertEqual(single_rec.block_calls, 1)
+
+    def test_ref_img_cut_mode_and_full_sampler_loop_with_step0_cache_and_zero_carry_err(self):
+        base = make_tiny_patcher(num_layers=3, hidden_size=256)
+        text = torch.randn(1, 5, 64)
+
+        # 1. Cut-memory / Ref2VA mode (ctx_tok == 0, anchor comes strictly from ref_img block in PackedLayout!)
+        ref_lat = torch.randn(1, 24, 2, 4, 6)
+        payload = {
+            "refs": [{"kind": "video", "latent": ref_lat, "latent_t": 2, "latent_h": 4, "latent_w": 6, "ref_audio_t": 0}],
+            "cond_video_latents": [ref_lat],
+        }
+        patched_ref, rec_ref = sps.apply_subspace_drift_damper(base, rank=8, damping=0.55, blocks="1-2")
+        video_cut = torch.randn(1, 24, 5, 4, 6)
+        audio_cut = torch.randn(1, 32, 2, 8)
+        with torch.no_grad():
+            v_cut_base = base.model.diffusion_model.forward(
+                [video_cut.clone(), audio_cut.clone()], torch.tensor([700.0]), text,
+                minimax_payload=dict(payload),
+            )[0]
+            v_cut_damp = patched_ref.model.diffusion_model.forward(
+                [video_cut.clone(), audio_cut.clone()], torch.tensor([700.0]), text,
+                transformer_options=dict(patched_ref.model_options["transformer_options"]),
+                minimax_payload=dict(payload),
+            )[0]
+        self.assertEqual(rec_ref.block_calls, 2)
+        self.assertGreater(float((v_cut_damp - v_cut_base).abs().max().item()), 1e-4)
+
+        # 2. Full multi-step SamplerCustomAdvanced run combining Mechanism 1 (Soft-Prefix) + Mechanism 2 (Subspace Damper)
+        src = make_h3_av_latent(tokens=7, h=4, w=6, seed=51)
+        tgt = make_h3_av_latent(tokens=12, h=4, w=6, seed=52)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+        cont, carried_v, carried_a, _ = latents.build_continuation(tgt, src_v, src_a, 22, True)
+        soft_lat, soft_cfg = sps.build_soft_prefix_latent(
+            cont, carried_v, soft_prefix_sigma=0.05, tail_tokens=3, micro_reg_noise=0.03, seed=9
+        )
+        assert soft_cfg is not None
+
+        patched_full, rec_full = sps.apply_subspace_drift_damper(
+            base,
+            rank=8,
+            damping=0.50,
+            blocks=(1, 2),
+            carried_video=carried_v,
+            carried_audio=carried_a,
+        )
+
+        cb_carry_errs: list[float] = []
+
+        def check_cb(step, x0, x, total):
+            # Inside preview callback, x0 is already restored in internal coordinates (scale_factor=1, audio_scale=3)
+            cb_v, cb_a = x0.tensors
+            err_v = float((cb_v[:, :, :7] - carried_v).abs().max().item())
+            err_a = float((cb_a[..., : carried_a.shape[-1]] - carried_a * 3.0).abs().max().item())
+            cb_carry_errs.append(max(err_v, err_a))
+
+        guider = RealTinyGuider(patched_full, text)
+        noise = types.SimpleNamespace(
+            seed=7,
+            generate_noise=lambda lat: NestedTensor([torch.randn_like(t) for t in lat["samples"].tensors]),
+        )
+        sigmas = torch.linspace(1.0, 0.0, 5)  # 4 sampling steps
+
+        def prep_cb(model, steps, output):
+            def _cap(i, x0, x, total):
+                output["x0"] = x0
+                check_cb(i, x0, x, total)
+            return _cap
+
+        with mock.patch("latent_preview.prepare_callback", side_effect=prep_cb):
+            out_res = SamplerCustomAdvanced.execute(noise, guider, object(), sigmas, soft_lat)
+
+        normal_lat, denoised_lat = out_res.args
+        # Across 4 steps on 2 blocks: 8 block_calls, but Step-0 cache builds subspace ONLY once per block (2 total)!
+        self.assertEqual(rec_full.block_calls, 8)
+        self.assertEqual(rec_full.subspace_builds, 2)
+        self.assertEqual(rec_full.restored_samples, 1)
+        self.assertEqual(len(cb_carry_errs), 4)
+        self.assertEqual(max(cb_carry_errs), 0.0)
+
+        out_v, out_a = normal_lat["samples"].tensors
+        self.assertEqual(latents.carried_difference(out_v, out_a, carried_v, carried_a), 0.0)
+        den_v, _ = denoised_lat["samples"].tensors
+        self.assertTrue(torch.equal(den_v[:, :, :7], carried_v))
+
+    def test_20_hop_autoregressive_chain_bounds_orthogonal_drift(self):
+        """Simulate a 20-hop autoregressive feature chain where each hop amplifies tail defects + injects
+        out-of-subspace HF residual noise; verify Mechanism 1 + Mechanism 2 tightly bound drift with carryErr == 0.
+        """
+        torch.manual_seed(2026)
+        d_dim, rank, hp, wp = 64, 8, 4, 4
+        ft = hp * wp
+        root_tokens = torch.randn(5 * ft, d_dim) * 0.6
+        root_sub = sps.compute_anchor_subspace(root_tokens, rank=rank)
+        assert root_sub is not None
+        u_r = root_sub.basis
+        # Clean signal lives strictly inside the scene's rank-8 subspace
+        clean_scene = (root_tokens @ u_r) @ u_r.T
+
+        unprotected_cur = clean_scene.clone()
+        protected_cur = clean_scene.clone()
+
+        for hop in range(20):
+            gen = torch.Generator("cpu").manual_seed(500 + hop)
+            step_noise = torch.randn((5 * ft, d_dim), generator=gen) * 0.18
+            _, orth_noise = sps.project_subspace_residual(step_noise, root_sub)
+            in_sub_motion = ((torch.randn((5 * ft, rank), generator=gen) * 0.05) @ u_r.T)
+
+            # Each hop starts from baseline in-subspace state and receives a DiT block residual composed of:
+            # prompt in-subspace motion + amplified carried orthogonal defect from hop-1 + fresh orthogonal HF noise.
+            _, prev_unprot_orth = sps.project_subspace_residual(unprotected_cur, root_sub)
+            unprot_base = (unprotected_cur @ u_r) @ u_r.T
+            unprot_block_delta = in_sub_motion + 1.08 * prev_unprot_orth + orth_noise
+            unprotected_cur = unprot_base + unprot_block_delta
+
+            # Protected hop: soft-prefix tail ramp reduces HF error copying across the boundary, and
+            # SubspaceDriftDamper damps the block residual's orthogonal component while keeping 100% of in_sub_motion.
+            soft_sched = sps.soft_prefix_schedule(5, soft_prefix_sigma=0.06, tail_tokens=3)
+            feedback_gain = (1.0 - 2.5 * soft_sched).view(5, 1, 1).expand(5, ft, 1).reshape(5 * ft, 1)
+            _, prev_prot_orth = sps.project_subspace_residual(protected_cur, root_sub)
+            prot_base = (protected_cur @ u_r) @ u_r.T
+            prot_block_delta = in_sub_motion + (1.08 * feedback_gain) * prev_prot_orth + orth_noise
+            damped_delta = sps.damp_orthogonal_residual(
+                prot_block_delta, root_sub, damping=0.60, hp=hp, wp=wp, h_in_gen=prot_base
+            )
+            protected_cur = prot_base + damped_delta
+
+        # 100% of cumulative in-subspace motion trajectory matches bit-for-bit up to FP32 tolerance!
+        self.assertTrue(torch.allclose(protected_cur @ u_r, unprotected_cur @ u_r, atol=1e-4))
+        _, final_unprot_perp = sps.project_subspace_residual(unprotected_cur, root_sub)
+        _, final_prot_perp = sps.project_subspace_residual(protected_cur, root_sub)
+        self.assertLess(float(final_prot_perp.norm().item()), float(final_unprot_perp.norm().item()) * 0.15)
+
+    def test_bfloat16_autograd_and_standalone_mod_segments_with_ending_pin(self):
+        """Verify bfloat16 `:ctx_tok` + `:end_tok` bit-identity, autograd out-of-place safety,
+        standalone `mod_segments` span inference, and fresh-clip zero-anchor safe pass-through.
+        """
+        base = make_tiny_patcher(num_layers=3, hidden_size=256)
+
+        # 1. Fresh T2VA clip (no prefix mask, no ref_img, no cond) safely passes through with 0 damped calls.
+        patched_fresh, rec_fresh = sps.apply_subspace_drift_damper(base, rank=8, damping=0.55, blocks=(1, 2))
+        v_fresh = torch.randn(1, 24, 5, 4, 6)
+        a_fresh = torch.randn(1, 32, 2, 8)
+        text = torch.randn(1, 5, 64)
+        with torch.no_grad():
+            out_fresh_base = base.model.diffusion_model.forward([v_fresh.clone(), a_fresh.clone()], torch.tensor([500.0]), text)[0]
+            out_fresh_pat = patched_fresh.model.diffusion_model.forward(
+                [v_fresh.clone(), a_fresh.clone()],
+                torch.tensor([500.0]),
+                text,
+                transformer_options=dict(patched_fresh.model_options["transformer_options"]),
+            )[0]
+        self.assertEqual(rec_fresh.block_calls, 0)
+        self.assertTrue(torch.equal(out_fresh_pat, out_fresh_base))
+
+        # 2. Standalone SubspaceDriftDamper (no DIFFUSION_MODEL wrapper) infers prefix + ending spans from mod_segments
+        standalone_patcher = base.clone()
+        standalone_rec = sps.SubspaceDamperReceipt()
+        standalone_patch = sps.SubspaceDriftDamper(2, rank=8, damping=0.60, receipt=standalone_rec)
+        standalone_patcher.set_model_patch_replace(standalone_patch, "dit", "double_block", 2)
+
+        mask_bridge = torch.ones(1, 1, 6, 4, 6)
+        mask_bridge[:, :, :2] = 0.0   # 2 prefix tokens
+        mask_bridge[:, :, -1:] = 0.0  # 1 ending token
+        v6 = torch.randn(1, 24, 6, 4, 6)
+        a6 = torch.randn(1, 32, 2, 10)
+        with torch.no_grad():
+            out_br_base = base.model.diffusion_model.forward(
+                [v6.clone(), a6.clone()], torch.tensor([600.0]), text, denoise_mask=mask_bridge
+            )[0]
+            out_br_damp = standalone_patcher.model.diffusion_model.forward(
+                [v6.clone(), a6.clone()],
+                torch.tensor([600.0]),
+                text,
+                transformer_options=dict(standalone_patcher.model_options["transformer_options"]),
+                denoise_mask=mask_bridge,
+            )[0]
+        self.assertEqual(standalone_rec.block_calls, 1)
+        self.assertGreater(float((out_br_damp[:, :, 2:5] - out_br_base[:, :, 2:5]).abs().max().item()), 1e-4)
+
+        # 3. Direct bfloat16 + requires_grad=True block invocation preserves prefix & ending bit-identically
+        layout = PackedLayout(4, 5, 4, 6, 6)
+        va, vb, _ = next(s for s in layout.segments if s[2] == "video")
+        ft = (4 // 2) * (6 // 2)
+        h_bf16 = torch.randn(layout.seq_len, 128, dtype=torch.bfloat16)
+        h_orig_bf16 = h_bf16.clone()
+
+        def inplace_bf16_block(args):
+            # Simulates DiTBlock._mod_gate in-place mutation in bfloat16
+            x = args["img"]
+            x.add_(torch.sin(x) * 0.5)
+            return {"img": x}
+
+        bf16_rec = sps.SubspaceDamperReceipt()
+        bf16_damper = sps.SubspaceDriftDamper(
+            0, rank=6, damping=0.65, prefix_tokens=2, ending_tokens=1, receipt=bf16_rec
+        )
+        res_bf16 = bf16_damper({"img": h_bf16.clone(), "layout": layout}, {"original_block": inplace_bf16_block})
+        ref_bf16 = inplace_bf16_block({"img": h_orig_bf16.clone()})["img"]
+
+        s_gen0 = va + 2 * ft
+        s_gen1 = vb - 1 * ft
+        self.assertTrue(torch.equal(res_bf16["img"][:s_gen0], ref_bf16[:s_gen0]))
+        self.assertTrue(torch.equal(res_bf16["img"][s_gen1:], ref_bf16[s_gen1:]))
+        self.assertFalse(torch.equal(res_bf16["img"][s_gen0:s_gen1], ref_bf16[s_gen0:s_gen1]))
+        self.assertLess(bf16_rec.last_in_subspace_error, 1e-5)
+
+        # Autograd-tracked input is returned out-of-place without in-place autograd error
+        h_grad = torch.randn(layout.seq_len, 128, dtype=torch.float32, requires_grad=True)
+        res_grad = bf16_damper(
+            {"img": h_grad, "layout": layout},
+            {"original_block": lambda a: {"img": a["img"] + 0.3 * torch.tanh(a["img"])}},
+        )
+        self.assertIsNot(res_grad["img"], h_grad)
+
+
+if __name__ == "__main__":
+    unittest.main()
