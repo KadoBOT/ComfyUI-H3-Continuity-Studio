@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (65 tools)
+## Tool catalog (66 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -214,6 +214,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `target` (native), `expected_revision`, `box`, `dry_run` (default `false`), `submit_gpu` (default `false`), `request_key?`, `defer_full_video` (default `false`)
 - **Routes**: `POST /h3c/timeline/flatten`, `POST /prompt`
 - **Behavior**: Flattens a clip's non-destructive comp/layers into a first-class take: Tier 1 runs instant lossless CPU latent stitching when all active spans are on-grid and unfaded; Tier 2 returns a GPU flatten plan and optionally submits `render_flatten` when `submit_gpu=true` with a `request_key`.
+
+#### `h3_timeline_export_nle`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (`native` | `managed`), `expected_revision?`, `format` (`fcpxml` | `otio` | `edl` | `zip`, default `fcpxml`), `include_media` (default `false`), `output_path?` (allowed local path)
+- **Routes**: `POST /h3c/timeline/export-nle`
+- **Behavior**: Exports a non-destructive Studio timeline into DaVinci Resolve / Final Cut Pro FCPXML 1.10 (`fcpxml` with exact `1/24s` rational source trims), OpenTimelineIO `Timeline.1` JSON (`otio` with `RationalTime.1` at `24.0` fps), Premiere Pro / Avid CMX 3600 24fps NDF EDL (`edl` with `HH:MM:SS:FF` timecodes and dissolves), or a self-contained portable NLE package (`zip` bundling `.fcpxml`, `.otio`, `.edl`, `.srt` subtitles, and `media/manifest.json`, plus active rendered clip/bridge/soundtrack files inside `media/` when `include_media=true`). Models `trim_in`/`trim_out` source handles, active comp stacks and flattened takes, inserted `insert`/`flf2va` and zero-time `edit` bridges, multi-track video lanes (`V1`, `V2`, ...) with `overlap_switches` cross-dissolves, `audio_clips` windows, timeline `markers`, and `timed_text` captions. When `output_path` is supplied, validates `--workspace-root` containment, writes atomically (streaming binary archives for `zip`), verifies SHA-256 integrity, and returns `saved_path`.
 
 ### Media tools
 

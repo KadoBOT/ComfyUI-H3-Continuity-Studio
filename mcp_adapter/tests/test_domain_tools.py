@@ -45,7 +45,7 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 65)
+        self.assertEqual(len(defs), 66)
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
         self.assertTrue(defs['h3_takes_delete'].annotations.destructive_hint)
@@ -58,6 +58,7 @@ class DomainTest(unittest.TestCase):
         self.assertIn('GET /h3c/library/projects', routes)
         self.assertIn('POST /h3c/timeline/import-video', routes)
         self.assertIn('POST /h3c/timeline/flatten', routes)
+        self.assertIn('POST /h3c/timeline/export-nle', routes)
         self.assertIn('POST /h3c/prompt/field-assist', routes)
         self.assertIn('POST /h3c/prompts/convert', routes)
 

@@ -595,6 +595,12 @@
         "h3_story_bible_update"
       ]
     },
+    "POST /h3c/timeline/export-nle": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_timeline_export_nle"
+      ]
+    },
     "POST /h3c/timeline/flatten": {
       "status": "mcp_covered",
       "tools": [
@@ -760,6 +766,7 @@
         "h3_save_project",
         "h3_timeline_edit",
         "h3_timeline_flatten",
+        "h3_timeline_export_nle",
         "h3_extract_frame",
         "h3_story_draft"
       ],
