@@ -135,6 +135,8 @@ A node for your graph (`BasicScheduler → H3 Sigmas Tail → the sampler's sigm
 
 Routes continuing clips (and bridges) to a different model, for a LoRA trained for continuations. The public H3 Anti-Burn LoRA did not help on FastH3 int8 and cut to a close-up at 0.5 ([first table](#what-was-measured)). On MiniMax's REF2VA model with the turbo LoRA, the base its authors tested it on, 0.5 caused no cut and kept later clips from climbing ([The model matters most](#the-model-matters-most)), though that model burns little without it. On FastH3 v2 it did not change that model's cut at the first join.
 
+It also offers opt-in Veda-compatible **Context-Contrastive Spatio-Temporal Guidance (STG)** (`stg_scale > 0`, default `0.0` off) for CFG=1 distilled H3: during early structural steps (`stg_start = 0.10` to `stg_end = 0.38`, ~2 of 8 steps on DiT `double_block` `stg_blocks = "28"`), `stg_mode = "context_contrast"` contrasts the clean prediction against a sub-pass whose inherited prefix hidden tokens are pooled to their spatiotemporal mean (plus `"temporal_skip"` and `"hybrid"` modes), rescaling velocity variance per phase/channel and leaving frozen carried prefix tokens untouched (`carryErr = 0.0`). See [Nodes](../reference/nodes.md#h3-continuation-model).
+
 ## In the Studio
 
 **Project settings → Long continuing chains** holds these Timeline settings.
