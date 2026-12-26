@@ -1,0 +1,477 @@
+import copy
+import json
+import unittest
+from types import SimpleNamespace
+
+import torch
+
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+import comfy.nested_tensor
+from h3_continuity import generative_extend as ge
+from h3_continuity import latents, timeline, timing
+from h3_continuity.timeline_api import contracts, operations, service
+
+
+def _make_av_latent(frames: int = 73, h: int = 6, w: int = 8, seed: int = 1):
+    gen = torch.Generator().manual_seed(seed)
+    tokens = timing.tokens_for_frames(frames)
+    ticks = timing.ticks_for_frames(frames)
+    video = torch.randn((1, 24, tokens, h, w), generator=gen)
+    audio = torch.randn((1, 32, 2, ticks), generator=gen)
+    return {"samples": comfy.nested_tensor.NestedTensor((video, audio))}, video, audio
+
+
+def _empty_cond():
+    return [[torch.zeros((1, 4, 8)), {"pooled_output": None}]]
+
+
+class _StubBigVGANAuxVAE:
+    audio_sample_rate = 32000
+    upscale_ratio = 800
+
+    def decode(self, z: torch.Tensor) -> torch.Tensor:
+        # Linear deterministic synthesis [B, L, 2] proportional to 40 Hz latent channel 0
+        b, _c, _s, ticks = z.shape
+        expanded = z[:, 0, :2, :].repeat_interleave(self.upscale_ratio, dim=-1)  # [B, 2, L]
+        return torch.tanh(expanded.movedim(1, -1))
+
+
+class GenerativeExtendPlanTest(unittest.TestCase):
+    def test_tail_handle_reveal_partial_and_full_without_generation(self):
+        partial = ge.plan_generative_extend(90, "tail", 12, trim_in=5, trim_out=60)
+        self.assertEqual(partial.mode, "handle_reveal")
+        self.assertFalse(partial.needs_generation)
+        self.assertEqual(partial.revealed_handle_frames, 12)
+        self.assertEqual(partial.generated_new_frames, 0)
+        self.assertEqual(partial.new_trim_in, 5)
+        self.assertEqual(partial.new_trim_out, 72)
+        self.assertEqual(partial.visible_frames_before, 55)
+        self.assertEqual(partial.visible_frames_after, 67)
+        self.assertEqual(partial.effective_added_frames, 12)
+        self.assertIsNone(partial.to_box_spec())
+
+        full = ge.plan_generative_extend(90, "tail", 30, trim_in=5, trim_out=60)
+        self.assertEqual(full.mode, "handle_reveal")
+        self.assertFalse(full.needs_generation)
+        self.assertEqual(full.revealed_handle_frames, 30)
+        self.assertIsNone(full.new_trim_out)
+        self.assertEqual(full.visible_frames_after, 85)
+        self.assertEqual(full.effective_added_frames, 30)
+
+    def test_head_handle_reveal_partial_and_full_including_continuing_clip(self):
+        partial = ge.plan_generative_extend(90, "head", 10, trim_in=25, trim_out=80, fresh=False)
+        self.assertEqual(partial.mode, "handle_reveal")
+        self.assertFalse(partial.needs_generation)
+        self.assertEqual(partial.revealed_handle_frames, 10)
+        self.assertEqual(partial.new_trim_in, 15)
+        self.assertEqual(partial.new_trim_out, 80)
+        self.assertEqual(partial.effective_added_frames, 10)
+
+        full = ge.plan_generative_extend(90, "head", 25, trim_in=25, trim_out=80, fresh=False)
+        self.assertFalse(full.needs_generation)
+        self.assertEqual(full.new_trim_in, 0)
+        self.assertEqual(full.new_trim_out, 80)
+        self.assertEqual(full.effective_added_frames, 25)
+
+    def test_tail_combined_reveal_and_generative_snapping_grid_vs_exact(self):
+        # 73f rendered, trim_out=63 -> 10f tail handle; delta=20 -> 10f revealed + 10f generative -> 17f generated
+        grid_plan = ge.plan_generative_extend(73, "tail", 20, trim_in=3, trim_out=63, snap_mode="grid")
+        self.assertEqual(grid_plan.mode, "tail_continuation")
+        self.assertTrue(grid_plan.needs_generation)
+        self.assertEqual(grid_plan.revealed_handle_frames, 10)
+        self.assertEqual(grid_plan.generative_requested_frames, 10)
+        self.assertEqual(grid_plan.generated_new_frames, 17)
+        self.assertEqual(grid_plan.generated_new_tokens, 5)
+        self.assertEqual(grid_plan.new_box_frames, 90)
+        self.assertIsNone(grid_plan.new_trim_out)
+        self.assertEqual(grid_plan.effective_added_frames, 27)
+        self.assertEqual(grid_plan.anchor_context_frames, 39)
+        self.assertEqual(grid_plan.run_total_frames, 56)
+
+        exact_plan = ge.plan_generative_extend(73, "tail", 20, trim_in=3, trim_out=63, snap_mode="exact")
+        self.assertTrue(exact_plan.needs_generation)
+        self.assertEqual(exact_plan.generated_new_frames, 17)
+        self.assertEqual(exact_plan.new_box_frames, 90)
+        self.assertEqual(exact_plan.new_trim_out, 83)
+        self.assertEqual(exact_plan.visible_frames_before, 60)
+        self.assertEqual(exact_plan.visible_frames_after, 80)
+        self.assertEqual(exact_plan.effective_added_frames, 20)
+
+        # Continuing clip (17k grid: 68f -> 85f / 102f)
+        cont_plan = ge.plan_generative_extend(68, "tail", 20, fresh=False, snap_mode="grid")
+        self.assertEqual(cont_plan.generated_new_frames, 34)
+        self.assertEqual(cont_plan.new_box_frames, 102)
+        self.assertEqual(cont_plan.effective_added_frames, 34)
+
+    def test_head_combined_reveal_and_precursor_snapping_grid_vs_exact(self):
+        # 73f rendered, trim_in=8, trim_out=65 (visible=57); delta=18 -> 8f revealed + 10f precursor -> 17f generated
+        grid_plan = ge.plan_generative_extend(73, "head", 18, trim_in=8, trim_out=65, snap_mode="grid")
+        self.assertEqual(grid_plan.mode, "head_precursor")
+        self.assertTrue(grid_plan.needs_generation)
+        self.assertEqual(grid_plan.revealed_handle_frames, 8)
+        self.assertEqual(grid_plan.generated_new_frames, 17)
+        self.assertEqual(grid_plan.head_frame_shift, 17)
+        self.assertEqual(grid_plan.new_box_frames, 90)
+        self.assertEqual(grid_plan.new_trim_in, 0)
+        self.assertEqual(grid_plan.new_trim_out, 82)
+        self.assertEqual(grid_plan.effective_added_frames, 25)
+
+        exact_plan = ge.plan_generative_extend(73, "head", 18, trim_in=8, trim_out=65, snap_mode="exact")
+        self.assertTrue(exact_plan.needs_generation)
+        self.assertEqual(exact_plan.generated_new_frames, 17)
+        self.assertEqual(exact_plan.head_frame_shift, 17)
+        self.assertEqual(exact_plan.new_box_frames, 90)
+        self.assertEqual(exact_plan.new_trim_in, 7)
+        self.assertEqual(exact_plan.new_trim_out, 82)
+        self.assertEqual(exact_plan.visible_frames_after, 75)
+        self.assertEqual(exact_plan.effective_added_frames, 18)
+
+    def test_anchor_clamping_and_validation_guards(self):
+        # Short 22f clip clamps default 39f context down to 22f automatically
+        short_plan = ge.plan_generative_extend(22, "head", 17, context_frames=39)
+        self.assertEqual(short_plan.anchor_context_frames, 22)
+        self.assertEqual(short_plan.anchor_tokens, 7)
+        self.assertEqual(short_plan.run_total_frames, 39)
+
+        # Near-ceiling extension shrinks anchor 39 -> 22 to fit max_frames=362 (22 + 340 = 362)
+        near_max = ge.plan_generative_extend(22, "tail", 340, context_frames=39, max_frames=362)
+        self.assertEqual(near_max.anchor_context_frames, 22)
+        self.assertEqual(near_max.run_total_frames, 362)
+
+        # Reject generative head extend before frame 0 on non-fresh continuing clip
+        with self.assertRaisesRegex(ValueError, "fresh clip"):
+            ge.plan_generative_extend(68, "head", 17, fresh=False)
+
+        # Reject imported / freeze beyond handle, while allowing pure handle reveal
+        reveal_imp = ge.plan_generative_extend(48, "tail", 5, trim_out=40, imported=True)
+        self.assertFalse(reveal_imp.needs_generation)
+        with self.assertRaisesRegex(ValueError, "imported or freeze-frame"):
+            ge.plan_generative_extend(48, "tail", 10, trim_out=45, imported=True)
+        with self.assertRaisesRegex(ValueError, "imported or freeze-frame"):
+            ge.plan_generative_extend(24, "head", 5, has_freeze=True)
+
+        # Reject off-grid context_frames and ceiling overflow
+        with self.assertRaisesRegex(ValueError, "17k\\+5"):
+            ge.plan_generative_extend(73, "tail", 17, context_frames=24)
+        with self.assertRaisesRegex(ValueError, "exceeds H3 box limit"):
+            ge.plan_generative_extend(345, "tail", 34, max_frames=362)
+
+
+class GenerativeExtendLatentBuildersTest(unittest.TestCase):
+    def test_build_head_pre_extend_latent_suffix_mask_zero_and_guide_audio(self):
+        _, base_v, base_a = _make_av_latent(73, seed=11)
+        res = ge.build_head_pre_extend_latent(base_v, base_a, 25, context_frames=39, carry_audio=True)
+        v_out, a_out = res["samples"].tensors
+        v_mask, a_mask = res["noise_mask"].tensors
+
+        # 25f -> generated_new_frames=34 (10 tokens), anchor=39 (12 tokens), run_total=73 (22 tokens)
+        self.assertEqual(res["generated_new_frames"], 34)
+        self.assertEqual(res["generated_new_tokens"], 10)
+        self.assertEqual(res["anchor_tokens"], 12)
+        self.assertEqual(v_out.shape[2], 22)
+
+        # Suffix tokens [-12:] are frozen to opening 12 tokens of base_v with strictly binary mask 0.0
+        self.assertTrue(torch.equal(v_out[:, :, -12:], base_v[:, :, :12]))
+        self.assertEqual(float(v_mask[:, :, -12:].max()), 0.0)
+        self.assertEqual(float(v_mask[:, :, :10].min()), 1.0)
+        unique_mask_vals = set(v_mask.unique().tolist())
+        self.assertEqual(unique_mask_vals, {0.0, 1.0})
+
+        # Frozen suffix audio check + BigVGAN lookahead halo
+        a_start = res["audio_anchor_start_tick"]
+        anchor_ticks = timing.ticks_for_frames(39)
+        self.assertTrue(torch.equal(a_out[..., a_start : a_start + anchor_ticks], base_a[..., :anchor_ticks]))
+        self.assertEqual(float(a_mask[..., a_start : a_start + anchor_ticks].max()), 0.0)
+        self.assertEqual(float(a_mask[..., :a_start].min()), 1.0)
+        self.assertEqual(res["halo_append_audio"].shape[-1], 40)
+        self.assertTrue(torch.equal(res["halo_append_audio"], base_a[..., :40]))
+
+        # Guide audio continuation mode injects cond_audio keyframe at audio_anchor_start * (24/40) and keeps audio free
+        res_guide = ge.build_head_pre_extend_latent(
+            base_v, base_a, 17, context_frames=22, audio_continuation="guide", positive=_empty_cond()
+        )
+        _, a_mask_g = res_guide["noise_mask"].tensors
+        self.assertEqual(float(a_mask_g.min()), 1.0)
+        kfs = res_guide["positive"][0][1]["minimax_keyframes"]
+        self.assertEqual(len(kfs), 1)
+        expected_rfi = res_guide["audio_anchor_start_tick"] * (timing.FPS / timing.AUDIO_TICKS_PER_SECOND)
+        self.assertAlmostEqual(kfs[0]["resolved_frame_index"], expected_rfi, places=6)
+        self.assertEqual(kfs[0]["audio_latent"].shape[-1], timing.ticks_for_frames(22))
+
+    def test_build_tail_extend_latent_prefix_mask_feather_guide_and_halo(self):
+        base_dict, base_v, base_a = _make_av_latent(90, seed=22)
+        res = ge.build_tail_extend_latent(base_dict, None, 17, context_frames=39, audio_feather=4)
+        v_out, a_out = res["samples"].tensors
+        v_mask, a_mask = res["noise_mask"].tensors
+
+        self.assertEqual(res["generated_new_frames"], 17)
+        self.assertEqual(res["run_total_frames"], 56)
+        self.assertTrue(torch.equal(v_out[:, :, :12], base_v[:, :, -12:]))
+        self.assertEqual(float(v_mask[:, :, :12].max()), 0.0)
+        self.assertEqual(float(v_mask[:, :, 12:].min()), 1.0)
+        self.assertEqual(res["halo_prepend_audio"].shape[-1], 40)
+        self.assertTrue(torch.equal(res["halo_prepend_audio"], base_a[..., -40:]))
+        # Cosine feather ramp at end of carried audio ticks
+        ov_ticks = timing.ticks_for_frames(39)
+        self.assertEqual(float(a_mask[..., : ov_ticks - 4].max()), 0.0)
+        self.assertGreater(float(a_mask[..., ov_ticks - 1].min()), 0.0)
+        self.assertEqual(float(a_mask[..., ov_ticks:].min()), 1.0)
+
+        res_guide = ge.build_tail_extend_latent(
+            base_v, base_a, 17, context_frames=22, audio_continuation="guide", positive=_empty_cond()
+        )
+        kfs = res_guide["positive"][0][1]["minimax_keyframes"]
+        self.assertEqual(kfs[0]["resolved_frame_index"], 0)
+        self.assertEqual(kfs[0]["audio_latent"].shape[-1], timing.ticks_for_frames(22))
+
+    def test_lossless_token_stitch_identity_across_phase_combinations_and_halo_decode(self):
+        # Covers all 40 Hz tick rounding residues (including 56f + 17f = 73f -> 122 ticks)
+        cases = [
+            (56, 17, 39),
+            (73, 17, 39),
+            (73, 34, 22),
+            (90, 51, 39),
+            (22, 17, 22),
+        ]
+        stub_vae = _StubBigVGANAuxVAE()
+        for base_f, ext_f, ctx_f in cases:
+            with self.subTest(base_f=base_f, ext_f=ext_f, ctx_f=ctx_f):
+                _, base_v, base_a = _make_av_latent(base_f, seed=base_f + ext_f)
+
+                # 1. Head Pre-Extend + build_headless_stitch_latents
+                head_prep = ge.build_head_pre_extend_latent(base_v, base_a, ext_f, context_frames=ctx_f)
+                hv, ha = head_prep["samples"].tensors
+                hvm, ham = head_prep["noise_mask"].tensors
+                gen = torch.Generator().manual_seed(900 + base_f)
+                sampled_hv = hv * (1.0 - hvm) + torch.randn_like(hv).normal_(generator=gen) * hvm
+                sampled_ha = ha * (1.0 - ham) + torch.randn_like(ha).normal_(generator=gen) * ham
+
+                head_stitched = ge.build_headless_stitch_latents(
+                    base_v, base_a, sampled_hv, sampled_ha, context_frames=ctx_f
+                )
+                sv_h, sa_h = latents.split_h3_latent(head_stitched, "test")
+                new_toks = head_prep["generated_new_tokens"]
+                self.assertEqual(head_stitched["stitched_frames"], base_f + ext_f)
+                self.assertEqual(head_stitched["added_tokens"], new_toks)
+                self.assertEqual(head_stitched["anchor_max_diff"], 0.0)
+                self.assertFalse(head_stitched["audio_crossfaded"])
+                # Lossless bit-exact token identity on both precursor lead-in and entire original clip
+                self.assertTrue(torch.equal(sv_h[:, :, :new_toks], sampled_hv[:, :, :new_toks]))
+                self.assertTrue(torch.equal(sv_h[:, :, new_toks:], base_v))
+                # Valid 17k+5 & 40 Hz windowing across the entire stitched latent
+                self.assertEqual(sa_h.shape[-1], timing.ticks_for_frames(base_f + ext_f))
+                w_v, w_a = latents.window(sv_h, sa_h, 0, base_f + ext_f)
+                self.assertEqual(w_v.shape[2], sv_h.shape[2])
+                self.assertEqual(w_a.shape[-1], sa_h.shape[-1])
+
+                # BigVGAN Halo audio decode
+                wave, sr = ge.decode_extended_audio_halo(
+                    stub_vae, sa_h, core_ticks=64, halo_ticks=40, append_latent=head_prep["halo_append_audio"]
+                )
+                self.assertEqual(sr, 32000)
+                self.assertEqual(wave.shape, (2, sa_h.shape[-1] * 800))
+
+                # 2. Tail Extend + stitch_extended_latents (including 2-dict convenience call & diverged audio)
+                tail_prep = ge.build_tail_extend_latent(
+                    base_v, base_a, ext_f, context_frames=ctx_f, audio_continuation="guide"
+                )
+                tv, ta = tail_prep["samples"].tensors
+                tvm, _ = tail_prep["noise_mask"].tensors
+                sampled_tv = tv * (1.0 - tvm) + torch.randn_like(tv) * tvm
+                sampled_ta = torch.ones_like(ta) * 3.0  # diverged from base_a -> triggers 4-tick cosine crossfade
+
+                tail_stitched = ge.stitch_extended_latents(
+                    {"samples": comfy.nested_tensor.NestedTensor((base_v, base_a))},
+                    {"samples": comfy.nested_tensor.NestedTensor((sampled_tv, sampled_ta))},
+                    direction="tail",
+                    context_frames=ctx_f,
+                )
+                sv_t, sa_t = latents.split_h3_latent(tail_stitched, "test")
+                anchor_toks = tail_prep["anchor_tokens"]
+                self.assertEqual(tail_stitched["stitched_frames"], base_f + ext_f)
+                self.assertTrue(tail_stitched["audio_crossfaded"])
+                self.assertTrue(torch.equal(sv_t[:, :, : base_v.shape[2]], base_v))
+                self.assertTrue(torch.equal(sv_t[:, :, base_v.shape[2] :], sampled_tv[:, :, anchor_toks:]))
+                self.assertEqual(sa_t.shape[-1], timing.ticks_for_frames(base_f + ext_f))
+
+
+class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
+    def test_linear_and_multitrack_ripple_coordinate_shifts_and_timeline_parse(self):
+        # 1. Linear timeline: head pre-extend on b1 shifts patches/plate_changes/memories by +17 and ripples markers;
+        #    exact tail extend on b1 leaves zero dropped_frames conflict with continuing b2!
+        doc = {
+            "settings": {"context_frames": 39, "carry_audio": True},
+            "timeline": {
+                "version": 1,
+                "plates": [
+                    {
+                        "id": "rev1",
+                        "slot": "image1",
+                        "image": {"type": "output", "subfolder": "h3_previews", "filename": "plate_a.png"},
+                    }
+                ],
+                "markers": [
+                    {"id": "m_inside_b1", "frame": 20, "label": "Action"},
+                    {"id": "m_in_b2", "frame": 90, "label": "Follow"},
+                ],
+                "boxes": [
+                    {
+                        "id": "b1",
+                        "frames": 73,
+                        "seed": 42,
+                        "prompt": "Opening @image1",
+                        "patches": [
+                            {"id": "p1", "kind": "ai_chunk", "in_frame": 17, "out_frame": 39, "snapped_start": 17, "snapped_end": 39}
+                        ],
+                        "plate_changes": [{"slot": "image1", "frame": 12, "revision": "rev1"}],
+                    },
+                    {
+                        "id": "b2",
+                        "frames": 68,
+                        "seed": 43,
+                        "cut": False,
+                        "prompt": "Continues seamlessly",
+                    },
+                    {
+                        "id": "b3",
+                        "frames": 73,
+                        "seed": 44,
+                        "cut": True,
+                        "memory": "selected",
+                        "memories": [{"box": "b1", "frame": 10, "label": "opening callback"}],
+                        "prompt": "Cutaway",
+                    },
+                ],
+            },
+        }
+        head_plan = operations.extend_clip(doc, box_id="b1", direction="head", delta_frames=12, snap_mode="exact")
+        self.assertEqual(head_plan.head_frame_shift, 17)
+        self.assertEqual(head_plan.effective_added_frames, 12)
+        b1 = doc["timeline"]["boxes"][0]
+        self.assertEqual(b1["frames"], 90)
+        self.assertEqual(b1["trim_in"], 5)
+        self.assertEqual(b1["patches"][0]["in_frame"], 34)
+        self.assertEqual(b1["patches"][0]["out_frame"], 56)
+        self.assertEqual(b1["plate_changes"][0]["frame"], 29)
+        self.assertEqual(doc["timeline"]["boxes"][2]["memories"][0]["frame"], 27)
+        self.assertEqual([m["frame"] for m in doc["timeline"]["markers"]], [32, 102])
+
+        # Exact tail extend on b1 followed by continuing b2: parses & computes box_length with zero drop_conflict!
+        tail_plan = operations.extend_clip(doc, box_id="b1", direction="tail", delta_frames=10, snap_mode="exact")
+        self.assertEqual(tail_plan.effective_added_frames, 10)
+        self.assertEqual(b1["frames"], 107)
+        self.assertEqual(b1["trim_out"], 100)
+        parsed = timeline.parse(json.dumps(doc["timeline"]))
+        self.assertEqual(timeline.visible_frames(parsed, 0), 95)  # 73 + 12 + 10
+        self.assertEqual(timeline.box_length(parsed, 1, 39), (68, 39))
+        # Contract schema validates box.generative_extend
+        self.assertEqual(list(contracts._VALIDATORS["timeline"].iter_errors(doc["timeline"])), [])
+
+    def test_multitrack_ripple_vs_non_ripple_gap_and_collision(self):
+        doc = {
+            "settings": {"context_frames": 39},
+            "timeline": {
+                "version": 1,
+                "requires": ["timeline-tracks-1"],
+                "tracks": [
+                    {"id": "v1", "type": "video", "name": "Video 1"},
+                    {"id": "v2", "type": "video", "name": "Video 2"},
+                ],
+                "boxes": [
+                    {"id": "a1", "track": "v1", "start": 0, "frames": 73, "cut": True, "prompt": "A1"},
+                    {"id": "a2", "track": "v1", "start": 73, "frames": 68, "cut": False, "prompt": "A2"},
+                    {"id": "a3", "track": "v1", "start": 180, "frames": 73, "cut": True, "prompt": "A3 after gap"},
+                    {"id": "b_parallel", "track": "v2", "start": 100, "frames": 73, "cut": True, "prompt": "V2"},
+                ],
+            },
+        }
+        # ripple=False on a1 collides with adjacent a2
+        with self.assertRaises(contracts.APIError) as err:
+            operations.extend_clip(copy.deepcopy(doc), box_id="a1", direction="tail", delta_frames=17, ripple=False)
+        self.assertEqual(err.exception.code, "invalid_arguments")
+
+        # ripple=True on a1 shifts a2 and a3 on v1 by +17 while leaving parallel track v2 untouched
+        operations.extend_clip(doc, box_id="a1", direction="tail", delta_frames=17, ripple=True)
+        by_id = {b["id"]: b for b in doc["timeline"]["boxes"]}
+        self.assertEqual(by_id["a2"]["start"], 90)
+        self.assertEqual(by_id["a3"]["start"], 197)
+        self.assertEqual(by_id["b_parallel"]["start"], 100)
+
+        # Head pre-extend on a3 with ripple=False rolls a3.start leftward into the [158, 197) gap!
+        operations.extend_clip(doc, box_id="a3", direction="head", delta_frames=17, ripple=False)
+        self.assertEqual(by_id["a3"]["start"], 180)
+        self.assertEqual(by_id["a3"]["frames"], 90)
+        parsed = timeline.parse(json.dumps(doc["timeline"]))
+        self.assertEqual(parsed.placements["a3"]["end"], 270)
+
+        # Capabilities advertise generative_extend limits
+        api = service.TimelineAPI(None, SimpleNamespace(list=lambda: []), None)
+        limits = api.capabilities()["limits"]
+        self.assertEqual(limits["generative_extend_directions"], ["head", "tail"])
+        self.assertEqual(limits["generative_extend_snap_modes"], ["grid", "exact"])
+
+    def test_timeline_api_service_extend_clip_end_to_end_with_records(self):
+        import tempfile
+        from h3_continuity.timeline_api.records import Records
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = Records(tmp)
+            fake_profile = {"id": "p_default", "sha256": "0" * 64}
+            fake_profiles = SimpleNamespace(
+                list=lambda: [fake_profile],
+                get=lambda pid, sha=None: fake_profile,
+                prepare=lambda prof, seq, body, resolved: {
+                    "name": seq,
+                    "timeline": copy.deepcopy(body["timeline"]),
+                    "settings": copy.deepcopy(body.get("settings") or {"context_frames": 39}),
+                    "boxes": [],
+                    "fingerprint": "f" * 64,
+                },
+            )
+            fake_assets = SimpleNamespace(resolve=lambda assets, tl, prof: [])
+            api = service.TimelineAPI(rec, fake_profiles, fake_assets)
+
+            created = api.create_project(
+                {
+                    "name": "Extend Demo",
+                    "profile": "p_default",
+                    "settings": {"context_frames": 39, "carry_audio": True},
+                    "timeline": {
+                        "version": 1,
+                        "boxes": [{"id": "b1", "frames": 73, "seed": 99, "prompt": "Hero stands on rooftop"}],
+                    },
+                },
+                "idem_key_1",
+            )
+            self.assertEqual(created["revision"], 1)
+
+            extended = api.extend_clip(
+                created["id"],
+                {
+                    "expected_revision": 1,
+                    "box_id": "b1",
+                    "direction": "head",
+                    "delta_frames": 17,
+                    "snap_mode": "grid",
+                    "extend_prompt": "Wind blows coat before hero turns",
+                },
+            )
+            self.assertEqual(extended["revision"], 2)
+            self.assertEqual(extended["extend_plan"]["mode"], "head_precursor")
+            self.assertEqual(extended["extend_plan"]["generated_new_frames"], 17)
+            self.assertEqual(extended["timeline"]["boxes"][0]["frames"], 90)
+            self.assertEqual(extended["timeline"]["boxes"][0]["generative_extend"]["mode"], "head_precursor")
+
+            # Stale revision rejected with 409 revision_conflict
+            with self.assertRaises(contracts.APIError) as stale_err:
+                api.extend_clip(
+                    created["id"],
+                    {"expected_revision": 1, "box_id": "b1", "direction": "tail", "delta_frames": 17},
+                )
+            self.assertEqual(stale_err.exception.status, 409)
+
+
+if __name__ == "__main__":
+    unittest.main()

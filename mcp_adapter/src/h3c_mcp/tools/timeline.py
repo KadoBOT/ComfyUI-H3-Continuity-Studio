@@ -1,5 +1,6 @@
 """Timeline status, regeneration preflight, high-level NLE/document edit, video plan/render, build, and flatten."""
 import copy
+import math
 import re
 from typing import Any, Literal
 
@@ -37,6 +38,7 @@ class TimelineOperation(BaseModel):
         'upsert_box',
         'delete_box',
         'trim_box',
+        'extend_clip',
         'split_box',
         'freeze_frame',
         'add_patch',
@@ -76,10 +78,20 @@ class TimelineOperation(BaseModel):
     new_box_id: str | None = None
     frame: int | None = None
     source_take: str | None = None
-    # trim_box
+    # trim_box / extend_clip
     trim_in: int | None = None
     trim_out: int | None = None
     clear_trim_out: bool = False
+    direction: Literal['head', 'tail'] | None = None
+    delta_frames: StrictInt | None = None
+    snap_mode: Literal['grid', 'exact'] | None = None
+    context_frames: StrictInt | None = None
+    ripple: bool | None = None
+    carry_audio: bool | None = None
+    audio_continuation: Literal['freeze', 'guide'] | None = None
+    audio_feather: StrictInt | None = None
+    halo_ticks: StrictInt | None = None
+    extend_prompt: str | None = None
     # freeze_frame
     freeze: dict[str, Any] | None = None
     # patches
@@ -780,6 +792,395 @@ def _check_prompt_spec_write_conflict(existing: dict[str, Any], payload: dict[st
         )
 
 
+_EXTEND_GRID_BASE = 5
+_EXTEND_GRID_STEP = 17
+_EXTEND_MAX_FRAMES = 362
+_EXTEND_DEFAULT_CONTEXT = 39
+_EXTEND_DEFAULT_HALO_TICKS = 40
+
+
+def _snap_h3_frames(frames: int, fresh: bool) -> int:
+    offset = _EXTEND_GRID_BASE if fresh else 0
+    return _EXTEND_GRID_STEP * max(1, round((frames - offset) / _EXTEND_GRID_STEP)) + offset
+
+
+def _ceil_h3_frames(frames: int, fresh: bool) -> int:
+    offset = _EXTEND_GRID_BASE if fresh else 0
+    return _EXTEND_GRID_STEP * max(1, math.ceil((frames - offset) / _EXTEND_GRID_STEP)) + offset
+
+
+def _tokens_for_grid_frames(frames: int) -> int:
+    return (frames - _EXTEND_GRID_BASE) // _EXTEND_GRID_STEP * 5 + 2
+
+
+def _ticks_for_h3_frames(frames: int) -> int:
+    return round(frames * 40 / 24)
+
+
+def _raw_box_frame_count(box: dict[str, Any]) -> int:
+    if box.get('frames') is not None:
+        raw = box['frames']
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+            raise StudioError('Box frames must be a finite number.', code='invalid_arguments')
+        val = round(raw)
+    elif box.get('seconds') is not None:
+        raw = box['seconds']
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+            raise StudioError('Box seconds must be a finite number.', code='invalid_arguments')
+        val = round(raw * 24)
+    else:
+        raise StudioError(f"Box {box.get('id')!r} requires frames or seconds.", code='invalid_arguments')
+    if val < 1:
+        raise StudioError(f"Box {box.get('id')!r} must have at least 1 frame.", code='invalid_arguments')
+    return int(val)
+
+
+def _extend_box_geometry(tl: dict[str, Any], index: int) -> tuple[int, int, int | None, int, bool]:
+    box = tl['boxes'][index]
+    fresh = _is_fresh(tl, index)
+    freeze = box.get('freeze')
+    if isinstance(freeze, dict) and type(freeze.get('frames')) is int:
+        rendered = freeze['frames']
+    else:
+        raw_f = _raw_box_frame_count(box)
+        if box.get('exact') is True or box.get('imported') is True:
+            rendered = raw_f
+        else:
+            rendered = _snap_h3_frames(raw_f, fresh)
+    raw_ti = box.get('trim_in')
+    if raw_ti is None:
+        ti = 0
+    elif type(raw_ti) is int and 0 <= raw_ti < rendered:
+        ti = raw_ti
+    else:
+        raise StudioError(f"Box {box.get('id')!r} trim_in ({raw_ti!r}) is out of range.", code='invalid_arguments')
+    raw_to = box.get('trim_out')
+    if raw_to is not None and (type(raw_to) is not int or not ti < raw_to <= rendered):
+        raise StudioError(f"Box {box.get('id')!r} trim_out ({raw_to!r}) is out of range.", code='invalid_arguments')
+    eff_to = rendered if raw_to is None else raw_to
+    return rendered, ti, raw_to, max(0, eff_to - ti), fresh
+
+
+def _resolve_extend_anchor(req_ctx: int, avail_latent: int, gen_new: int, max_frames: int) -> int:
+    if type(req_ctx) is not int or req_ctx < _EXTEND_GRID_BASE or (req_ctx - _EXTEND_GRID_BASE) % _EXTEND_GRID_STEP != 0:
+        raise StudioError(
+            f'context_frames ({req_ctx!r}) must be on the H3 17k+5 grid (>= 5, e.g. 22 or 39).',
+            code='invalid_arguments',
+        )
+    if avail_latent < _EXTEND_GRID_BASE:
+        raise StudioError(f'Source clip latent ({avail_latent}f) must be at least 5 frames.', code='invalid_arguments')
+    max_avail = _EXTEND_GRID_BASE + _EXTEND_GRID_STEP * ((avail_latent - _EXTEND_GRID_BASE) // _EXTEND_GRID_STEP)
+    anchor = min(req_ctx, max_avail)
+    while anchor + gen_new > max_frames and anchor >= _EXTEND_GRID_BASE + _EXTEND_GRID_STEP:
+        anchor -= _EXTEND_GRID_STEP
+    if anchor + gen_new > max_frames:
+        raise StudioError(
+            f'Generative extend run ({anchor + gen_new} frames) exceeds max_frames ({max_frames}).',
+            code='invalid_arguments',
+        )
+    return anchor
+
+
+def _shift_head_extend_coords(tl: dict[str, Any], box: dict[str, Any], shift: int) -> None:
+    if shift <= 0:
+        return
+    for patch in box.get('patches') or ():
+        if not isinstance(patch, dict):
+            continue
+        for key in ('in_frame', 'out_frame', 'snapped_start', 'snapped_end', 'guide_frame'):
+            if type(patch.get(key)) is int:
+                patch[key] += shift
+    for change in box.get('plate_changes') or ():
+        if isinstance(change, dict) and type(change.get('frame')) is int:
+            change['frame'] += shift
+    for preview in box.get('previews') or ():
+        if not isinstance(preview, dict) or type(preview.get('frame')) is not int:
+            continue
+        target = preview.get('target') if isinstance(preview.get('target'), dict) else None
+        is_first = (target is not None and target.get('kind') == 'first') or (target is None and preview.get('shot') == 1)
+        if not is_first:
+            preview['frame'] += shift
+    box_id = box.get('id')
+    if isinstance(box_id, str) and box_id:
+        for other in tl.get('boxes') or ():
+            if not isinstance(other, dict):
+                continue
+            for mem in other.get('memories') or ():
+                if isinstance(mem, dict) and mem.get('box') == box_id and type(mem.get('frame')) is int:
+                    mem['frame'] += shift
+
+
+def _apply_extend_clip_op(document: dict[str, Any], tl: dict[str, Any], item: TimelineOperation) -> str:
+    boxes = tl.get('boxes') or []
+    if not boxes:
+        raise StudioError('Timeline has no clips to extend.', code='invalid_arguments')
+    if item.box_id is not None:
+        if not isinstance(item.box_id, str) or not item.box_id.strip():
+            raise StudioError('box_id must be a non-empty string.', code='invalid_arguments')
+        idx, box = _find_box(tl, item.box_id)
+    else:
+        explicit_idx = item.box_index if item.box_index is not None else item.index
+        if explicit_idx is None:
+            raise StudioError('extend_clip requires box_id or box_index.', code='invalid_arguments')
+        if type(explicit_idx) is not int or not 0 <= explicit_idx < len(boxes):
+            raise StudioError(f'Timeline box index {explicit_idx!r} out of range.', code='invalid_arguments')
+        idx = explicit_idx
+        box = boxes[idx]
+        if not isinstance(box, dict) or not isinstance(box.get('id'), str) or not box['id']:
+            raise StudioError(f'Timeline box at index {idx} has no valid id.', code='invalid_arguments')
+
+    direction = item.direction
+    if direction not in ('head', 'tail'):
+        raise StudioError("extend_clip requires direction ('head' or 'tail').", code='invalid_arguments')
+    delta_frames = item.delta_frames
+    if type(delta_frames) is not int or delta_frames < 1:
+        raise StudioError('extend_clip requires a positive integer delta_frames (>= 1).', code='invalid_arguments')
+    snap_mode = 'grid' if item.snap_mode is None else item.snap_mode
+    if snap_mode not in ('grid', 'exact'):
+        raise StudioError("extend_clip snap_mode must be 'grid' or 'exact'.", code='invalid_arguments')
+    ripple = True if item.ripple is None else item.ripple
+    if type(ripple) is not bool:
+        raise StudioError('extend_clip ripple must be a boolean.', code='invalid_arguments')
+
+    doc_settings = document.get('settings') if isinstance(document.get('settings'), dict) else {}
+    raw_tl_ctx = doc_settings.get('context_frames', _EXTEND_DEFAULT_CONTEXT)
+    tl_ctx = (
+        raw_tl_ctx
+        if type(raw_tl_ctx) is int and raw_tl_ctx >= _EXTEND_GRID_BASE and (raw_tl_ctx - _EXTEND_GRID_BASE) % _EXTEND_GRID_STEP == 0
+        else _EXTEND_DEFAULT_CONTEXT
+    )
+    eff_ctx = tl_ctx if item.context_frames is None else item.context_frames
+    if type(eff_ctx) is not int or eff_ctx < _EXTEND_GRID_BASE or (eff_ctx - _EXTEND_GRID_BASE) % _EXTEND_GRID_STEP != 0:
+        raise StudioError(
+            f'extend_clip context_frames ({eff_ctx!r}) must be on the H3 17k+5 grid (>= 5, e.g. 22 or 39).',
+            code='invalid_arguments',
+        )
+    carry_audio = bool(doc_settings.get('carry_audio', True)) if item.carry_audio is None else item.carry_audio
+    if type(carry_audio) is not bool:
+        raise StudioError('extend_clip carry_audio must be a boolean.', code='invalid_arguments')
+    audio_cont = tl.get('audio_continuation', 'freeze') if item.audio_continuation is None else item.audio_continuation
+    if audio_cont not in ('freeze', 'guide'):
+        raise StudioError("extend_clip audio_continuation must be 'freeze' or 'guide'.", code='invalid_arguments')
+    audio_feather = tl.get('audio_feather', 0) if item.audio_feather is None else item.audio_feather
+    if type(audio_feather) is not int or not 0 <= audio_feather <= 16:
+        raise StudioError('extend_clip audio_feather must be an integer from 0 to 16.', code='invalid_arguments')
+    halo_ticks = _EXTEND_DEFAULT_HALO_TICKS if item.halo_ticks is None else item.halo_ticks
+    if type(halo_ticks) is not int or not 0 <= halo_ticks <= 128:
+        raise StudioError('extend_clip halo_ticks must be an integer from 0 to 128.', code='invalid_arguments')
+    extend_prompt = '' if item.extend_prompt is None else item.extend_prompt
+    if not isinstance(extend_prompt, str):
+        raise StudioError('extend_clip extend_prompt must be a string.', code='invalid_arguments')
+    ext_seed = parse_uint64_seed(item.seed) if item.seed is not None else None
+
+    max_frames = tl.get('max_frames', _EXTEND_MAX_FRAMES) if type(tl.get('max_frames')) is int else _EXTEND_MAX_FRAMES
+    rendered, trim_in, raw_trim_out, visible_before, fresh = _extend_box_geometry(tl, idx)
+    eff_trim_out = rendered if raw_trim_out is None else raw_trim_out
+    has_freeze = isinstance(box.get('freeze'), dict)
+    imported = box.get('imported') is True
+
+    if _tracks_enabled(tl):
+        clip_start_before = int(box.get('start', 0))
+    else:
+        clip_start_before = sum(_extend_box_geometry(tl, i)[3] for i in range(idx))
+    clip_end_before = clip_start_before + visible_before
+
+    needs_generation = False
+    mode = 'handle_reveal'
+    head_shift = 0
+    gen_new_frames = 0
+    gen_new_tokens = 0
+    anchor_ctx = 0
+    anchor_toks = 0
+    run_total = 0
+    run_toks = 0
+    run_ticks = 0
+    new_box_frames = rendered if has_freeze else _raw_box_frame_count(box)
+
+    if direction == 'tail':
+        avail_tail = max(0, rendered - eff_trim_out)
+        revealed = min(delta_frames, avail_tail)
+        rem = delta_frames - revealed
+        if rem == 0:
+            uncovered_end = eff_trim_out + revealed
+            new_trim_out = None if uncovered_end >= rendered else uncovered_end
+            new_trim_in = trim_in
+            added = revealed
+        else:
+            if imported or has_freeze:
+                raise StudioError(
+                    'Cannot generatively extend an imported or freeze-frame clip beyond its rendered media handle.',
+                    code='invalid_arguments',
+                )
+            needs_generation = True
+            mode = 'tail_continuation'
+            target_raw = rendered + rem
+            base_grid = _ceil_h3_frames(rendered, fresh)
+            grid_target = max(_ceil_h3_frames(target_raw, fresh), base_grid + _EXTEND_GRID_STEP)
+            max_box_frames = max_frames if fresh else (max_frames - tl_ctx)
+            if grid_target > max_box_frames:
+                raise StudioError(
+                    f'Tail-extended clip length ({grid_target} frames) exceeds H3 box limit ({max_box_frames} frames).',
+                    code='invalid_arguments',
+                )
+            gen_new_frames = grid_target - base_grid
+            gen_new_tokens = (gen_new_frames // _EXTEND_GRID_STEP) * 5
+            avail_latent = base_grid if fresh else (tl_ctx + base_grid)
+            anchor_ctx = _resolve_extend_anchor(eff_ctx, avail_latent, gen_new_frames, max_frames)
+            anchor_toks = _tokens_for_grid_frames(anchor_ctx)
+            run_total = anchor_ctx + gen_new_frames
+            run_toks = _tokens_for_grid_frames(run_total)
+            run_ticks = _ticks_for_h3_frames(run_total)
+            new_box_frames = grid_target
+            new_trim_in = trim_in
+            new_trim_out = target_raw if (snap_mode == 'exact' and target_raw < grid_target) else None
+            visible_after = (grid_target if new_trim_out is None else new_trim_out) - new_trim_in
+            added = visible_after - visible_before
+    else:
+        avail_head = max(0, trim_in)
+        revealed = min(delta_frames, avail_head)
+        rem = delta_frames - revealed
+        if rem == 0:
+            new_trim_in = trim_in - revealed
+            new_trim_out = raw_trim_out
+            added = revealed
+        else:
+            if imported or has_freeze:
+                raise StudioError(
+                    'Cannot generatively pre-extend an imported or freeze-frame clip before frame 0.',
+                    code='invalid_arguments',
+                )
+            if not fresh:
+                raise StudioError(
+                    'Generative head pre-extend before frame 0 requires a fresh clip (first clip or cut=True); '
+                    'reveal within trim_in or extend the preceding clip tail instead.',
+                    code='invalid_arguments',
+                )
+            needs_generation = True
+            mode = 'head_precursor'
+            gen_new_frames = _EXTEND_GRID_STEP * max(1, math.ceil(rem / _EXTEND_GRID_STEP))
+            gen_new_tokens = (gen_new_frames // _EXTEND_GRID_STEP) * 5
+            base_grid = _ceil_h3_frames(rendered, True)
+            new_box_frames = gen_new_frames + base_grid
+            if new_box_frames > max_frames:
+                raise StudioError(
+                    f'Head-extended clip length ({new_box_frames} frames) exceeds H3 box limit ({max_frames} frames).',
+                    code='invalid_arguments',
+                )
+            anchor_ctx = _resolve_extend_anchor(eff_ctx, base_grid, gen_new_frames, max_frames)
+            anchor_toks = _tokens_for_grid_frames(anchor_ctx)
+            run_total = anchor_ctx + gen_new_frames
+            run_toks = _tokens_for_grid_frames(run_total)
+            run_ticks = _ticks_for_h3_frames(run_total)
+            head_shift = gen_new_frames
+            shifted_end = eff_trim_out + head_shift
+            new_trim_out = None if shifted_end >= new_box_frames else shifted_end
+            new_trim_in = (gen_new_frames - rem) if snap_mode == 'exact' else 0
+            visible_after = (new_box_frames if new_trim_out is None else new_trim_out) - new_trim_in
+            added = visible_after - visible_before
+
+    if _tracks_enabled(tl):
+        track_id = box.get('track')
+        if not ripple:
+            if direction == 'tail':
+                next_starts = [
+                    int(other.get('start', 0))
+                    for i, other in enumerate(boxes)
+                    if i != idx and isinstance(other, dict) and other.get('track') == track_id
+                    and int(other.get('start', 0)) >= clip_end_before
+                ]
+                if next_starts and clip_end_before + added > min(next_starts):
+                    raise StudioError(
+                        f"Tail extend of {box['id']!r} by {added} frames overlaps clip starting at frame "
+                        f'{min(next_starts)} on track {track_id!r}; set ripple=True or shorten delta_frames.',
+                        code='invalid_arguments',
+                    )
+            else:
+                new_start = clip_start_before - added
+                if new_start < 0:
+                    raise StudioError(
+                        f"Head extend of {box['id']!r} by {added} frames with ripple=False would place start "
+                        f'at {new_start} (< 0); set ripple=True.',
+                        code='invalid_arguments',
+                    )
+                prev_ends = [
+                    int(other.get('start', 0)) + _extend_box_geometry(tl, i)[3]
+                    for i, other in enumerate(boxes)
+                    if i != idx and isinstance(other, dict) and other.get('track') == track_id
+                    and int(other.get('start', 0)) < clip_start_before
+                ]
+                if prev_ends and new_start < max(prev_ends):
+                    raise StudioError(
+                        f"Head extend of {box['id']!r} by {added} frames with ripple=False overlaps preceding "
+                        f'clip ending at frame {max(prev_ends)} on track {track_id!r}; set ripple=True.',
+                        code='invalid_arguments',
+                    )
+
+    if needs_generation:
+        box['frames'] = new_box_frames
+        box.pop('seconds', None)
+        box.pop('exact', None)
+    if new_trim_in > 0:
+        box['trim_in'] = new_trim_in
+    else:
+        box.pop('trim_in', None)
+    if new_trim_out is not None:
+        box['trim_out'] = new_trim_out
+    else:
+        box.pop('trim_out', None)
+
+    if head_shift > 0:
+        _shift_head_extend_coords(tl, box, head_shift)
+
+    if needs_generation:
+        spec: dict[str, Any] = {
+            'direction': direction,
+            'mode': mode,
+            'snap_mode': snap_mode,
+            'requested_delta_frames': delta_frames,
+            'effective_added_frames': added,
+            'revealed_handle_frames': revealed,
+            'generated_new_frames': gen_new_frames,
+            'generated_new_tokens': gen_new_tokens,
+            'anchor_context_frames': anchor_ctx,
+            'anchor_tokens': anchor_toks,
+            'run_total_frames': run_total,
+            'run_total_tokens': run_toks,
+            'run_audio_ticks': run_ticks,
+            'previous_rendered_frames': rendered,
+            'head_frame_shift': head_shift,
+            'carry_audio': carry_audio,
+            'audio_continuation': audio_cont,
+            'audio_feather': audio_feather,
+            'halo_ticks': halo_ticks,
+        }
+        if extend_prompt:
+            spec['prompt'] = extend_prompt
+        if ext_seed is not None:
+            spec['seed'] = ext_seed
+        box['generative_extend'] = spec
+
+    if _tracks_enabled(tl):
+        track_id = box.get('track')
+        if ripple:
+            for i, other in enumerate(boxes):
+                if i == idx or not isinstance(other, dict) or other.get('track') != track_id:
+                    continue
+                if int(other.get('start', 0)) >= clip_end_before:
+                    other['start'] = int(other.get('start', 0)) + added
+        elif direction == 'head':
+            box['start'] = clip_start_before - added
+
+    if ripple:
+        marker_origin = clip_start_before if direction == 'head' else clip_end_before
+        for marker in tl.get('markers') or ():
+            if isinstance(marker, dict) and type(marker.get('frame')) is int and marker['frame'] >= marker_origin:
+                marker['frame'] += added
+
+    _cleanup_loop_flags(tl)
+    _ensure_requires(tl, 'clip-edits-1')
+    return f"extend_clip:{box['id']}:{direction}+{added}"
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -962,6 +1363,9 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'trim_box:{item.box_id}')
+
+        elif op == 'extend_clip':
+            applied.append(_apply_extend_clip_op(document, tl, item))
 
         elif op == 'split_box':
             if not item.box_id or not item.new_box_id or item.frame is None or item.frame <= 0:
@@ -1689,7 +2093,7 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)

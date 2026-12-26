@@ -120,6 +120,8 @@ class TimelineAPI:
                            "bridge_frames": [12, 29, 46], "bridge_modes": ["insert", "flf2va", "edit"],
                            "flf2va_bridge_presets": list(rules.FLF2VA_BRIDGE_PRESETS),
                            "edit_bridge_presets": list(rules.EDIT_BRIDGE_PRESETS),
+                           "generative_extend_directions": ["head", "tail"],
+                           "generative_extend_snap_modes": ["grid", "exact"],
                            "reference_images_per_box": 9, "reference_audios_per_box": 3,
                            "reference_videos_per_box": 3, "reference_video_audios_per_box": 3,
                            "max_upload_bytes": 2 * 1024**3, "project_page_size": {"default": 50, "max": 100}},
@@ -241,6 +243,40 @@ class TimelineAPI:
         result = self._project_dto(updated)
         if self.planner: result["invalidation"] = self.planner.invalidation(current, updated)
         return result
+
+    def extend_clip(self, project_id, body):
+        from . import operations
+
+        if not isinstance(body, dict):
+            raise APIError("invalid_request", "Request must be a JSON object.", status=400)
+        expected_revision = body.get("expected_revision")
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise APIError("invalid_request", "expected_revision must be a positive integer.", status=400, path="/expected_revision")
+        current = self.records.get_project(project_id)
+        self.records._check_edit(current, expected_revision)
+        doc = {
+            key: copy.deepcopy(current[key])
+            for key in ("name", "timeline", "settings", "assets", "consumer", "semantic_boxes")
+            if key in current
+        }
+        plan = operations.extend_clip(
+            doc,
+            box_id=body.get("box_id"),
+            box_index=body.get("box_index", body.get("index")),
+            direction=body.get("direction"),
+            delta_frames=body.get("delta_frames"),
+            snap_mode=body.get("snap_mode", "grid"),
+            context_frames=body.get("context_frames"),
+            ripple=body.get("ripple", True),
+            carry_audio=body.get("carry_audio"),
+            audio_continuation=body.get("audio_continuation"),
+            audio_feather=body.get("audio_feather"),
+            halo_ticks=body.get("halo_ticks", 40),
+            extend_prompt=body.get("extend_prompt", body.get("prompt") or ""),
+            seed=body.get("seed"),
+        )
+        updated = self.update_project(project_id, {**doc, "expected_revision": expected_revision})
+        return {**updated, "extend_plan": plan.to_dict()}
 
     def plan_project(self, project_id, body):
         body = validate("plan_create", body)
