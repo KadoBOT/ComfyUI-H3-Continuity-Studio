@@ -156,7 +156,7 @@ def _schemas():
                    "prompt_spec": ps_schema,
                    "cut": BOOL, "new_scene": BOOL, "exact": BOOL, "loop_to_start": BOOL, "first": {"anyOf": [IMAGE, {"const": ""}]},
                    "last": {"anyOf": [IMAGE, {"const": ""}]}, "previews": _array(preview),
-                   "plate_changes": _array(change), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast"]},
+                   "plate_changes": _array(change), "memory": {"enum": ["off", "scene", "scene_tail", "selected", "cast", "framepack"]},
                    "memories": _array(moment, maxItems=3), "schedule": {}, "source": {}, "cast": {"type": "object"},
                    "dialogue": {"enum": ["cues", "manual"]}, "layers": _array(layer, maxItems=3), "switch": switch},
                   extra=True)

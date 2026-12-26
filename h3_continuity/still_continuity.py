@@ -14,7 +14,7 @@ from . import cast_memory, layers, media, prompt_fields, store, story_bible
 from . import timeline as rules
 from .timing import FPS
 
-MODES = ("off", "continue", "scene", "scene_tail", "selected", "cast")
+MODES = ("off", "continue", "scene", "scene_tail", "selected", "cast", "framepack")
 MID_ACTION_MIN_FRAMES = 15
 MID_ACTION_RATIO = 0.40
 MID_ACTION_LABEL = "mid-action view from previous clip"
@@ -407,6 +407,9 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
         elif box.memory == "cast":
             for src_idx, frame, label in cast_memory.windows(parsed, index):
                 add(src_idx, frame, False, label, "full")
+        elif box.memory == "framepack":
+            for src_idx, frame, label in rules.memory_sources(parsed, index):
+                add(src_idx, frame, False, label, "full")
         return candidates
 
     # Cut / fresh clip
@@ -464,6 +467,17 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
             if label == "the moment before this cut" and src_idx == prev_idx:
                 continue
             add(src_idx, frame, False, label, "full")
+        return candidates
+
+    if box.memory == "framepack":
+        default_scope = "subject_only" if new_scene else "full"
+        if not new_scene and prev_idx is not None:
+            add_predecessor_pair(prev_idx, "moment before this cut", "full")
+        for src_idx, frame, label in rules.memory_sources(parsed, index):
+            if not new_scene and src_idx == prev_idx and label in ("the moment before this cut", "recent pre-seam scene state"):
+                continue
+            item_scope = "full" if (not new_scene or "environment" in label or "establishing" in label) else default_scope
+            add(src_idx, frame, False, label, item_scope)
         return candidates
 
     return []
@@ -560,6 +574,7 @@ def _mode_label(mode, reason):
         "scene_tail": "Scene tail",
         "selected": "Selected",
         "cast": "Cast",
+        "framepack": "FramePack",
         "off": "Off",
     }
     if reason == "continue" and mode == "continue":

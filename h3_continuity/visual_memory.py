@@ -24,6 +24,11 @@ def window_frame(entry, moment):
 def records(timeline, index, folder, entries, is_done, width=None, height=None, layer_entries=None):
     """The memory windows of box `index`. A moment of a clip with several videos reads the video on screen then, and
     the whole-video replay reads the closing one, from `layer_entries` (the up-to-date layer renders, by layer id)."""
+    if timeline.boxes[index].memory == "framepack":
+        from . import framepack_memory
+        return framepack_memory.build_records(
+            timeline, index, folder, entries, is_done, width=width, height=height, layer_entries=layer_entries
+        )
     from . import stacks
     result = []
     manifest = None
@@ -124,6 +129,11 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
 
 def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, height=None):
     """Read just the selected slices; lazily VAE-encode 5-frame or capped-whole windows for imported clips."""
+    if any("framepack_tier" in record for record in records):
+        from . import framepack_memory
+        return framepack_memory.load_packed_latents(
+            folder, entries, records, layer_entries=layer_entries, vae=vae, width=width, height=height
+        )
     from . import imported_videos, stacks
     windows = []
     manifest = None
@@ -246,6 +256,12 @@ def load_pixels(folder, entries, records, layer_entries=None):
                     pass
 
         results.append(None)
+    if any(record.get("spatial_scale", 1) > 1 for record in records):
+        from . import framepack_memory
+        results = [
+            framepack_memory.downsample_pixels_for_record(rec, item)
+            for rec, item in zip(records, results)
+        ]
     return results
 
 
@@ -323,10 +339,17 @@ def box_prompt(timeline, index, context, plan, records):
     slots = plan.slots
     box = timeline.boxes[index]
     prose = rules.rewrite(rules.assemble_prompt(timeline, index), slots.tags)
+    first_video = 1 + len(slots.video_inputs) + sum(ref["kind"] == "video" for ref in slots.refmods)
+    if box.memory == "framepack":
+        from . import framepack_memory
+        prose = framepack_memory.format_prompt_note(
+            prose, records, first_video, continuing=not rules.is_fresh(timeline, index), new_scene=bool(box.cut and box.new_scene)
+        )
+        return rules.timed_prompt(timeline, index, context, prose, slots.mode, plan.text_window)
     prose = with_note(
         prose,
         records,
-        1 + len(slots.video_inputs) + sum(ref["kind"] == "video" for ref in slots.refmods),
+        first_video,
         cast=box.memory == "cast",
         continuing=not plan.fresh,
         same_scene_cut=bool(box.cut and not box.new_scene),
