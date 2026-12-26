@@ -51,7 +51,8 @@ Report only differences a viewer would notice:
 - a character, prop or place that doesn't match its pictures or its wording: another face, hair, build, outfit, \
 colour, shape or material, or a missing or extra detail that the wording names;
 - a broken join or same-scene exposure jump: a box that continues from the box before (or cuts within the same \
-scene) but shifts exposure, brightness, colour temperature, or lighting, or breaks place, positions, framing scale, \
+scene) but shifts exposure, brightness, colour temperature, or lighting, resets camera framing immediately after \
+frame 0, pops an unannounced person or object into view from nowhere, or breaks place, positions, framing scale, \
 or props across a continuation;
 - unrequested screen FX or overlays: visible vignette or darkened corners, heavy film grain, crackle, dust, \
 scratches, lens flares, light leaks, borders, letterboxing, or overlays that the style or wording did not ask for.
@@ -578,27 +579,35 @@ def _continuity_metrics(ctx, index, entry, frames):
         return metrics
     same_scene = not (ctx.timeline.boxes[index].cut and ctx.timeline.boxes[index].new_scene)
     continuous = not rules.is_fresh(ctx.timeline, index)
+    fps_b = before["video"].get("fps") or rules.FPS
+    fps_a = entry["video"].get("fps") or rules.FPS
+    edge_count = max(12, round(10 * max(float(fps_b), float(fps_a), float(rules.FPS)) / rules.FPS))
     try:
-        before_tail = _native_edge_frames(ctx, before, tail=True, count=10, index=prev_index)
-        after_head = _native_edge_frames(ctx, entry, tail=False, count=10, index=index)
+        before_tail = _native_edge_frames(ctx, before, tail=True, count=edge_count, index=prev_index)
+        after_head = _native_edge_frames(ctx, entry, tail=False, count=edge_count, index=index)
     except (ValueError, OSError, av.error.FFmpegError):
         return metrics
     if not before_tail or not after_head:
         return metrics
     prev_id = ctx.timeline.boxes[prev_index].id
     metrics["previous_box"] = prev_id
+    seam_warns = []
+    join_problems = []
     if same_scene:
-        fps_b = before["video"].get("fps") or rules.FPS
-        fps_a = entry["video"].get("fps") or rules.FPS
         wb = max(2, min(len(before_tail), round(fps_b / 12)))
+        wa = max(2, min(len(after_head), round(fps_a / 12)))
         adj_luma = round(check_frames.adjacent_luma_step(before_tail[-wb:], after_head, fps=fps_a), 2)
+        adj_color = round(check_frames.adjacent_color_step(before_tail[-wb:], after_head[:wa]), 2)
         vig_step = round(check_frames.vignette_step(before_tail[-wb:], frames), 4)
         prev_crackle = check_frames.crackle_mean(before_tail[-wb:])
         metrics["adjacent_luma_step"] = adj_luma
+        metrics["adjacent_color_step"] = adj_color
         metrics["vignette_step"] = vig_step
         if abs(adj_luma) >= check_frames.LIGHTNESS_STEP:
             direction = "brighter" if adj_luma > 0 else "darker"
             warnings.append(f"exposure jumped {abs(adj_luma):.1f} L* {direction} from box {prev_index + 1}")
+        if adj_color >= check_frames.COLOR_STEP:
+            warnings.append(f"color cast shifted {adj_color:.1f} C* from box {prev_index + 1}")
         if abs(vig_step) >= check_frames.VIGNETTE_STEP:
             sign = "+" if vig_step > 0 else "-"
             warnings.append(f"vignette shifted {sign}{round(abs(vig_step) * 100)}% from box {prev_index + 1}")
@@ -608,8 +617,6 @@ def _continuity_metrics(ctx, index, entry, frames):
             if ratio >= check_frames.CRACKLE_RATIO:
                 warnings.append(f"smooth-area grain/crackle jumped {ratio:.2f}x from box {prev_index + 1}")
     if continuous:
-        fps_b = before["video"].get("fps") or rules.FPS
-        fps_a = entry["video"].get("fps") or rules.FPS
         freeze = check_frames.seam_freeze(before_tail, after_head, before_fps=fps_b, after_fps=fps_a)
         speed = check_frames.motion_speed_ratio(
             before_tail, after_head,
@@ -628,6 +635,90 @@ def _continuity_metrics(ctx, index, entry, frames):
         if v_join.get("seam_flash"):
             pct = round((1.0 - float(v_join["contrast_drop_ratio"])) * 100)
             warnings.append(f"contrast flash (-{pct}% std) at join from box {prev_index + 1}")
+
+        if v_join.get("status") == "ok":
+            reset_flag = bool(v_join.get("post_guide_reset"))
+            jump_ratio = v_join.get("post_seam_jump_ratio")
+            reset_frame = v_join.get("post_reset_frame")
+            pop_flag = bool(v_join.get("localized_pop"))
+            pop_ratio = v_join.get("localized_pop_ratio")
+            pop_cell = v_join.get("pop_cell")
+        else:
+            fallback_reset = check_frames.post_guide_reset(
+                before_tail, after_head, before_fps=fps_b, after_fps=fps_a
+            )
+            reset_flag = bool(fallback_reset["post_guide_reset"])
+            jump_ratio = fallback_reset["post_seam_jump_ratio"]
+            reset_frame = fallback_reset["post_reset_frame"]
+            pop_flag = False
+            pop_ratio = None
+            pop_cell = None
+
+        metrics["post_guide_reset"] = reset_flag
+        if jump_ratio is not None:
+            metrics["post_seam_jump_ratio"] = round(float(jump_ratio), 3)
+        if reset_frame is not None:
+            metrics["post_reset_frame"] = int(reset_frame)
+        metrics["localized_pop"] = pop_flag
+        if pop_ratio is not None:
+            metrics["localized_pop_ratio"] = round(float(pop_ratio), 3)
+        if pop_cell is not None:
+            metrics["pop_cell"] = [int(pop_cell[0]), int(pop_cell[1])]
+
+        if reset_flag:
+            rf = int(reset_frame or 1)
+            jr = float(jump_ratio or 0.0)
+            msg = f"delayed post-guide camera reset at frame +{rf} ({jr:.1f}x interior motion) from box {prev_index + 1}"
+            warnings.append(msg)
+            seam_warns.append({
+                "kind": "post_guide_reset",
+                "previous": prev_id,
+                "previous_index": prev_index + 1,
+                "post_reset_frame": rf,
+                "post_seam_jump_ratio": round(jr, 3),
+                "message": (
+                    f"Box {index + 1} matches box {prev_index + 1} at frame 0 but abruptly resets camera/scene "
+                    f"at frame +{rf} ({jr:.1f}x interior motion)."
+                ),
+            })
+            join_problems.append({
+                "about": "join",
+                "what": (
+                    f"Camera or scene composition resets abruptly at frame +{rf} ({jr:.1f}x normal motion) "
+                    f"immediately after the continuation guide from box {prev_index + 1}."
+                ),
+                "shot": 0,
+            })
+
+        if pop_flag and pop_cell is not None:
+            cx, cy = int(pop_cell[0]), int(pop_cell[1])
+            pr = float(pop_ratio or 0.0)
+            msg = f"localized subject/object pop-in at cell ({cx}, {cy}) ({pr:.1f}x background residual) from box {prev_index + 1}"
+            warnings.append(msg)
+            seam_warns.append({
+                "kind": "localized_pop",
+                "previous": prev_id,
+                "previous_index": prev_index + 1,
+                "pop_cell": [cx, cy],
+                "localized_pop_ratio": round(pr, 3),
+                "message": (
+                    f"Box {index + 1} has a localized subject or object popping in at 16x9 cell ({cx}, {cy}) "
+                    f"({pr:.1f}x motion-compensated background residual) across the continuation from box {prev_index + 1}."
+                ),
+            })
+            join_problems.append({
+                "about": "join",
+                "what": (
+                    f"A localized subject or object pops into view at 16x9 cell ({cx}, {cy}) ({pr:.1f}x background "
+                    f"residual) across the continuation from box {prev_index + 1}."
+                ),
+                "shot": 0,
+            })
+
+    if seam_warns:
+        metrics["seam_warnings"] = seam_warns
+    if join_problems:
+        metrics["join_problems"] = join_problems
     return metrics
 
 
@@ -755,6 +846,7 @@ async def _check(job, tally):
         drift = await asyncio.to_thread(_drift, ctx, index, frames, firsts)
         held = await asyncio.to_thread(_holds, ctx, index, entry)
         metrics = await asyncio.to_thread(_continuity_metrics, ctx, index, entry, frames)
+        join_problems = metrics.pop("join_problems", None) if isinstance(metrics, dict) else None
         problems = error = None
         if ctx.vision_model:
             prev_index = rules.previous_index(ctx.timeline, index)
@@ -766,6 +858,16 @@ async def _check(job, tally):
                 problems = parse(reply, allowed, shots)
             except ValueError:
                 error = UNREADABLE
+        if error is None and join_problems:
+            if problems is None:
+                problems = list(join_problems[:MAX_PROBLEMS])
+            else:
+                existing_whats = {item.get("what") for item in problems}
+                for item in join_problems:
+                    if len(problems) >= MAX_PROBLEMS:
+                        break
+                    if item.get("what") not in existing_whats:
+                        problems.append(item)
         saved_record = box_checks.record(entry, ctx.vision_model, problems, drift, error, held)
         if metrics:
             saved_record["continuity"] = metrics

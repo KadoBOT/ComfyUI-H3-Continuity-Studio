@@ -28,6 +28,9 @@ SPEED_MOTION_FLOOR = 1.0
 SEAM_MOTION_FLOOR = 0.5
 SEAM_FREEZE_FLOOR = 0.25
 SEAM_FREEZE_RATIO = 0.20
+POST_GUIDE_RESET_RATIO = 3.5
+POST_GUIDE_RESET_MIN_MAE = 12.0
+LOCALIZED_POP_RATIO = 4.5
 MAX_SHOTS = 5
 _SRGB_TO_XYZ = np.array([[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750],
                          [0.0193339, 0.1191920, 0.9503041]])
@@ -247,6 +250,15 @@ def adjacent_luma_step(before_frames, after_frames, *, fps=None):
     return max(deltas, key=abs)
 
 
+def adjacent_color_step(before_frames, after_frames):
+    """CIELAB a*b* chroma step between the end of `before_frames` and start of `after_frames`."""
+    if not before_frames or not after_frames:
+        return 0.0
+    base_lab = lab_mean(before_frames[-min(len(before_frames), 2):])
+    head_lab = lab_mean(after_frames[:min(len(after_frames), 2)])
+    return float(np.hypot(head_lab[1] - base_lab[1], head_lab[2] - base_lab[2]))
+
+
 def _to_common_grid(frame, gh, gw):
     """Area-average RGB(A) `frame` to grayscale `(gh, gw)` via integral image (handles mixed resolutions without cropping)."""
     return _area_resize_2d(frame[..., :3].astype(np.float64).mean(axis=2), gh, gw)
@@ -364,6 +376,64 @@ def motion_speed_ratio(before_tail, after_head, *, before_fps=None, after_fps=No
     flagged = bool(ratio >= SPEED_RATIO_HIGH or ratio <= SPEED_RATIO_LOW)
     return {"v_before": round(v_before, 3), "v_after": round(v_after, 3),
             "ratio": round(float(ratio), 3), "flagged": flagged}
+
+
+def post_guide_reset(before_tail, after_head, *, fps=None, before_fps=None, after_fps=None):
+    """Detect a delayed post-guide camera or composition reset on `after_head[0..4]` (resolution-normalized).
+
+    Handles both matching-resolution clips and mixed Pass-2/Pass-1 resolutions where `seam_checks.video_join`
+    is unavailable, normalizing step magnitudes to 24 fps equivalents.
+    """
+    if not before_tail or len(after_head) < 2:
+        return {
+            "post_guide_reset": False,
+            "post_seam_jump_ratio": None,
+            "post_reset_frame": None,
+            "peak_step": 0.0,
+            "interior_motion": 0.0,
+        }
+    if fps is not None:
+        before_fps = before_fps or fps
+        after_fps = after_fps or fps
+    eff_after_fps = float(after_fps or rules.FPS)
+    scale_b = float(before_fps or rules.FPS) / rules.FPS
+    scale_a = eff_after_fps / rules.FPS
+    scale_seam = 0.5 * (scale_b + scale_a)
+
+    before_steps = _block_steps(before_tail) * scale_b
+    after_steps = _block_steps(after_head) * scale_a
+    join_step = float(_block_steps([before_tail[-1], after_head[0]])[0]) * scale_seam
+
+    fps_scale = max(1.0, eff_after_fps / rules.FPS)
+    scan_steps = min(len(after_steps), max(4, round(4 * fps_scale)))
+    early_steps = after_steps[:scan_steps]
+    peak_idx = int(np.argmax(early_steps))
+    peak_step = float(early_steps[peak_idx])
+    med_before = float(np.median(before_steps)) if len(before_steps) else 0.0
+
+    if len(after_steps) > scan_steps:
+        interior_after = float(np.median(after_steps[scan_steps:]))
+    elif len(after_steps) >= 2:
+        other = np.delete(early_steps, peak_idx)
+        interior_after = float(np.median(other))
+    else:
+        interior_after = med_before
+
+    denom = max(interior_after, 1.0)
+    jump_ratio = float(peak_step / denom)
+    flagged = bool(
+        jump_ratio >= POST_GUIDE_RESET_RATIO
+        and peak_step >= POST_GUIDE_RESET_MIN_MAE
+        and peak_step >= 1.8 * join_step
+        and peak_step >= 2.0 * med_before
+    )
+    return {
+        "post_guide_reset": flagged,
+        "post_seam_jump_ratio": round(jump_ratio, 3),
+        "post_reset_frame": int(peak_idx + 1) if flagged else None,
+        "peak_step": round(peak_step, 3),
+        "interior_motion": round(interior_after, 3),
+    }
 
 
 def hold_records(found, joined):
