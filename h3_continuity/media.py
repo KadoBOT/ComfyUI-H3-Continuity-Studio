@@ -162,6 +162,9 @@ def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", co
         x265_params = "log-level=error:bframes=0"
         if threads is not None:
             x265_params += f":pools={max(1, int(threads))}"
+        if min(width, height) < 64 and color_space in ("HDR", "HDR PQ"):
+            # libx265 10-bit AVX2 CTU-64 plane-copy kernels overrun sub-64px buffers on Windows.
+            x265_params += ":asm=0"
         stream.options["x265-params"] = x265_params
     # decode order must equal presentation order so segments can be joined by packet copy
     stream.codec_context.max_b_frames = 0
@@ -868,7 +871,8 @@ def _active_seams(windows, signatures, rate, seams):
     return result
 
 
-def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, preset="medium", report=None):
+def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, preset="medium", report=None,
+                     color_match="off", window_scenes=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -892,10 +896,23 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     width, height = size or min((signature[2:4] for signature in signatures), key=lambda pair: pair[0] * pair[1])
     active_seams = _active_seams(windows, signatures, rate, seams)
     has_seams = any(item is not None for item in active_seams)
+    window_graders = None
+    graded_clips = 0
+    if color_match != "off":
+        from . import sequence_mastering
+        if color_match not in sequence_mastering.COLOR_MATCH_MODES:
+            raise ValueError(
+                f"H3 Timeline: color_match must be one of {', '.join(repr(m) for m in sequence_mastering.COLOR_MATCH_MODES)}"
+            )
+        window_graders = sequence_mastering.prepare_window_graders(
+            windows, signatures, width, height, color, color_match=color_match, window_scenes=window_scenes
+        )
+        graded_clips = sum(1 for g in window_graders if not g.is_identity or g.boundary_ramp_frames > 0)
+    has_color_grade = graded_clips > 0
     formats_match = (all(signature[:2] == first[:2] and signature[2:4] == (width, height) and signature[4:] == first[4:]
                          for signature in signatures)
                      and all(start == 0 for _, start, _ in windows))
-    copy = formats_match and not has_seams
+    copy = formats_match and not has_seams and not has_color_grade
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
     if temporary is None:
@@ -933,6 +950,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         if convert:
                             converted.add(os.path.basename(video))
                         next_seam = active_seams[idx + 1] if idx + 1 < len(active_seams) else None
+                        grader = window_graders[idx] if window_graders is not None else None
                         tail_keep = min(len(picks), 3 * k_mult + max(0, k_mult - 1)) if next_seam is not None else 0
                         tail_start = len(picks) - tail_keep
                         tail_buf = []
@@ -945,12 +963,20 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                             rgb_cached = None
                             base_frame = None
                             while position < len(picks) and picks[position] == number:
+                                needs_grade = grader is not None and (
+                                    not grader.is_identity
+                                    or (grader.boundary_ramp_frames > 0 and position < grader.boundary_ramp_frames)
+                                )
                                 needs_gain = incoming_gain != 1.0 and position < decay_len
                                 in_tail = tail_keep > 0 and position >= tail_start
-                                if needs_gain or in_tail:
+                                if needs_grade or needs_gain or in_tail:
                                     if rgb_cached is None:
                                         rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
                                     rgb = rgb_cached
+                                    if needs_grade:
+                                        rgb = grader.grade_in_space(
+                                            rgb, space, color, frame_idx=position, total_frames=len(picks)
+                                        )
                                     if needs_gain:
                                         w_decay = 0.5 * (1.0 + math.cos(math.pi * (position + 1) / (decay_len + 1)))
                                         frame_gain = 1.0 + (incoming_gain - 1.0) * w_decay
@@ -988,6 +1014,22 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         incoming_gain = 1.0
                         if next_seam is not None and tail_buf:
                             overlap_rgb = _decode_overlap(next_seam["overlap"], space, width, height, rate, color)
+                            next_grader = (
+                                window_graders[idx + 1]
+                                if (window_graders is not None and idx + 1 < len(window_graders))
+                                else None
+                            )
+                            if overlap_rgb is not None and next_grader is not None and not next_grader.is_identity:
+                                steady_idx = max(0, int(next_grader.boundary_ramp_frames))
+                                overlap_rgb = np.stack(
+                                    [
+                                        next_grader.grade_in_space(
+                                            o_frame, space, color, frame_idx=steady_idx, total_frames=steady_idx + 1
+                                        )
+                                        for o_frame in overlap_rgb
+                                    ],
+                                    axis=0,
+                                )
                             blended, incoming_gain, applied = _blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
                             if applied:
                                 blended_seams += 1
@@ -1025,6 +1067,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     if isinstance(report, dict):
         report["copy"] = bool(copy)
         report["blended_seams"] = int(blended_seams)
+        if color_match != "off":
+            report["color_graded_clips"] = int(graded_clips)
     if not copy:
         details = []
         if len({signature[4] for signature in signatures}) > 1:
@@ -1035,7 +1079,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             details.append(f"scaled to {width}x{height}")
         if blended_seams:
             details.append(f"blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''}")
-        if formats_match and blended_seams:
+        if graded_clips:
+            details.append(f"color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})")
+        if formats_match and blended_seams and graded_clips:
+            joined = (
+                f"Blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''} and "
+                f"color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})."
+            )
+        elif formats_match and graded_clips:
+            joined = f"Color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})."
+        elif formats_match and blended_seams:
             joined = f"Blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''}."
         elif formats_match:
             joined = "Skipped mismatched continuation seam overlap; re-encoded full video."
