@@ -25,6 +25,27 @@ function setupStudioDom() {
   if (!('validity' in proto)) Object.defineProperty(proto, 'validity', {get: () => ({valid: true})});
   proto.focus ??= function focus() { document.activeElement = this; };
   proto.blur ??= function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return selector.split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      if (s === tag) return true;
+      if (s.startsWith('.') && this.classList?.contains(s.slice(1))) return true;
+      return false;
+    });
+  };
+  proto.closest ??= function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.querySelectorAll ??= function querySelectorAll(selector) {
+    const parts = selector.split(',').map((p) => p.trim()).filter(Boolean);
+    return findAll(this, (node) => node !== this && parts.some((p) => node.matches?.(p)));
+  };
+  proto.querySelector ??= function querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; };
   proto.showModal ??= function showModal() { this.open = true; };
   proto.close ??= function close() { this.open = false; };
   proto.scrollIntoView ??= () => {};
@@ -37,8 +58,19 @@ function setupStudioDom() {
   patchStyle(docEl);
   const origCreate = document.createElement.bind(document);
   document.createElement = (tag) => patchStyle(origCreate(tag));
-  document.addEventListener ??= () => {};
-  document.removeEventListener ??= () => {};
+  const docListeners = new Map();
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.set(type, (docListeners.get(type) ?? []).filter((item) => item !== fn));
+  };
+  document.dispatchEvent = (event) => {
+    for (const fn of [...(docListeners.get(event.type) ?? [])]) fn(event);
+    return true;
+  };
+  document.querySelector = () => null;
   globalThis.window = globalThis;
   globalThis.addEventListener ??= () => {};
   globalThis.removeEventListener ??= () => {};
@@ -211,7 +243,7 @@ test('NleExportModal opens, switches all 4 formats, downloads 1-click payload, i
   assert.equal(modal.isOpen, false);
 });
 
-test('Studio mounts exportNleButton beside downloadVideo and closes NLE modal on Studio.close()', () => {
+test('Studio mounts exportNleButton beside downloadVideo, isolates Studio.key/body Escape & shortcuts while open, and avoids disabled lock', async () => {
   const studio = new Studio();
   assert.ok(studio.exportNleButton, 'Studio exposes exportNleButton');
   assert.ok(studio.nleExport, 'Studio exposes NleExportModal controller');
@@ -220,16 +252,93 @@ test('Studio mounts exportNleButton beside downloadVideo and closes NLE modal on
   const nleIdx = barChildren.indexOf(studio.exportNleButton);
   assert.equal(studio.projectActions.children.at(-1), studio.downloadVideo);
   assert.ok(paIdx >= 0 && nleIdx === paIdx + 1, 'exportNleButton is mounted immediately beside projectActions/downloadVideo');
+  assert.equal(studio.nleExport.dialog.tabIndex, -1, 'dialog is programmatically focusable');
 
-  // Open NLE dialog on active Studio and verify Studio.close() closes it cleanly
+  // Calling refreshSummary() while studio.host is null must NOT lock exportNleButton.disabled
+  studio.host = null;
+  studio.nleExport.refreshSummary();
+  assert.equal(studio.exportNleButton.disabled, false, 'refreshSummary without host must not permanently disable exportNleButton');
+
+  // Attach host and open NLE dialog via button click
+  let undoCount = 0;
   studio.root.hidden = false;
   studio.host = {
     editor: {state: {version: 1, boxes: []}},
     history: {endGroup: () => {}},
+    undo: () => { undoCount += 1; },
     requestBody: () => ({name: 'seq', timeline: '{}', settings: {}}),
   };
   studio.giveBack = () => {};
   studio.snapshot = () => ({});
+  studio.exportNleButton.dispatchEvent({
+    type: 'click',
+    target: studio.exportNleButton,
+    bubbles: true,
+    button: 0,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(studio.nleExport.isOpen, true);
+
+  // Clicking Download restores focus to downloadBtn when re-enabled instead of dropping to document.body
+  studio.nleExport.fetchFn = async () => ({
+    ok: true,
+    status: 200,
+    headers: {get: () => 'seq.fcpxml'},
+    blob: async () => ({size: 64}),
+  });
+  studio.nleExport.onTriggerDownload = () => {};
+  studio.nleExport.downloadBtn.focus();
+  await studio.nleExport.downloadSelected();
+  assert.equal(document.activeElement, studio.nleExport.downloadBtn, 'focus restored to downloadBtn after download completes');
+
+  // Even when focus/target drops to document.body, document capture-phase keydown (shortcuts & Escape) must NOT yank root focus or close Studio!
+  document.activeElement = document.body;
+  let ctrlZStopped = false;
+  document.dispatchEvent({
+    type: 'keydown',
+    key: 'z',
+    ctrlKey: true,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    target: document.body,
+    preventDefault() {},
+    stopPropagation() { ctrlZStopped = true; },
+  });
+  assert.equal(ctrlZStopped, true);
+  assert.notEqual(document.activeElement, studio.root, 'document keydown capture must not yank focus onto studio.root while NLE modal is open');
+  assert.equal(undoCount, 0, 'Ctrl+Z must not undo Studio history behind open NLE modal');
+  assert.equal(studio.nleExport.isOpen, true);
+
+  let escPrevented = false;
+  let escStopped = false;
+  document.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    target: document.body,
+    preventDefault() { escPrevented = true; },
+    stopPropagation() { escStopped = true; },
+  });
+  assert.equal(escPrevented, true);
+  assert.equal(escStopped, true);
+  assert.equal(studio.nleExport.isOpen, false, 'document Escape closes NLE modal');
+  assert.equal(studio.root.hidden, false, 'Studio workspace must remain open underneath');
+
+  // Native <dialog> cancel event also closes cleanly without closing Studio
+  studio.nleExport.open();
+  assert.equal(studio.nleExport.isOpen, true);
+  let cancelPrevented = false;
+  studio.nleExport.dialog.dispatchEvent({
+    type: 'cancel',
+    bubbles: false,
+    preventDefault() { cancelPrevented = true; },
+  });
+  assert.equal(cancelPrevented, true);
+  assert.equal(studio.nleExport.isOpen, false);
+  assert.equal(studio.root.hidden, false);
+
+  // Finally, Studio.close() closes an open NLE dialog cleanly
   studio.nleExport.open();
   assert.equal(studio.nleExport.isOpen, true);
   studio.close();

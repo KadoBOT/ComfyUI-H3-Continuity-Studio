@@ -262,6 +262,7 @@ export class NleExportModal {
 
   _buildDialog() {
     const dialog = this.dialog = makeEl('dialog', 'h3cx-nle-dialog');
+    dialog.tabIndex = -1;
     dialog.setAttribute('aria-label', 'Export NLE timeline');
 
     const head = makeEl('div', 'h3cx-nle-head');
@@ -319,6 +320,10 @@ export class NleExportModal {
 
     dialog.append(head, this.summaryEl, this.listEl, this.mediaRow, this.statusEl, foot);
 
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      this.close();
+    });
     dialog.addEventListener('keydown', (event) => {
       event.stopPropagation();
       if (event.key === 'Escape') {
@@ -355,6 +360,9 @@ export class NleExportModal {
   }
 
   _syncDownloadLabel(spec = NLE_FORMATS.find((f) => f.id === this.selectedFormat) ?? NLE_FORMATS[0]) {
+    if (this.busy && typeof document !== 'undefined' && document.activeElement === this.downloadBtn && this.isOpen) {
+      this.dialog.focus?.({preventScroll: true});
+    }
     setText(this.downloadBtn, this.busy ? `Exporting ${spec.ext}…` : `Download ${spec.ext}`);
     this.downloadBtn.disabled = this.busy;
   }
@@ -371,7 +379,6 @@ export class NleExportModal {
     if (stats.markers > 0) parts.push(`${stats.markers} ${stats.markers === 1 ? 'marker' : 'markers'}`);
     if (stats.captions > 0) parts.push(`${stats.captions} ${stats.captions === 1 ? 'caption' : 'captions'}`);
     setText(this.summaryEl, parts.join(' · '));
-    this.button.disabled = !this.studio?.host;
   }
 
   open() {
@@ -454,6 +461,7 @@ export class NleExportModal {
     } finally {
       this.busy = false;
       this._syncDownloadLabel(spec);
+      if (this.isOpen) this.downloadBtn.focus?.({preventScroll: true});
     }
   }
 

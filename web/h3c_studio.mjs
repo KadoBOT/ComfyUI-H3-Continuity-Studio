@@ -20,7 +20,7 @@ import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=47070fc1095d';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
-import {NleExportModal} from './h3c_nle_export.mjs?v=d3e055fd111d';
+import {NleExportModal} from './h3c_nle_export.mjs?v=97de635ec7f6';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -700,7 +700,7 @@ export class Studio {
     document.addEventListener('keydown', (event) => {
       if (root.hidden || this.libraryManager?.isOpen || document.querySelector?.('dialog.h3cr-lightbox[open]')
         || (event.target !== document.body && event.target !== document.documentElement)) return;
-      root.focus({preventScroll: true});
+      if (!this.nleExport?.isOpen) root.focus({preventScroll: true});
       this.key(event);
     }, true);
     root.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -4406,9 +4406,14 @@ export class Studio {
       if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
       return;
     }
+    if (this.nleExport?.isOpen) {
+      event.stopPropagation();
+      if (event.key === 'Escape') { event.preventDefault(); this.nleExport.close(); }
+      return;
+    }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
-    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
+    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.nleExport?.isOpen || this.host?.editor?.stillBatch?.dialog?.open);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
