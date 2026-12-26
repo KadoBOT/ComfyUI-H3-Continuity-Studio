@@ -21,6 +21,7 @@ from PIL import Image
 
 from . import (
     camera_catalog,
+    entity_continuity,
     media,
     nodes,
     patches,
@@ -1280,8 +1281,15 @@ def _entity_look_for_box(entity: dict, boxes: list[dict], box_index: int) -> tup
     return desc, pics
 
 
-def _promote_box_memory_to_cast(timeline_dict: dict, box: dict) -> None:
-    """Promote default/scene box memory to `cast` when a bible has entities and this clip binds Cast, preserving off/selected."""
+def _promote_box_memory_to_cast(timeline_dict: dict, box: dict, *, has_preceding_clip: bool = False) -> None:
+    """Promote default/scene box memory to `cast` when a bible has entities and this clip binds Cast,
+    and upgrade same-scene cuts (`cut=True, new_scene=False`) whose memory is `'off'` to `'cast'` or `'scene'`."""
+    if has_preceding_clip:
+        entity_continuity.upgrade_same_scene_cut_memory(
+            timeline_dict,
+            box,
+            has_preceding_clip=True,
+        )
     if not _cast_entities(timeline_dict):
         return
     has_binding = bool(box.get("cast")) or bool(
@@ -2641,6 +2649,13 @@ async def outline(
     tt_block = _format_timed_text_block(working)
     if tt_block:
         user_parts.append(tt_block)
+    outline_contract = entity_continuity.build_continuity_contract_block(
+        working,
+        for_outline=True,
+        seed_boxes=protected_rendered if creating and protected_rendered else None,
+    )
+    if outline_contract:
+        user_parts.append(outline_contract)
 
     if creating:
         plan_reqs = []
@@ -2943,7 +2958,9 @@ async def outline(
             sched = _schedule_for_beat(item)
             if sched is not None and (not box.get("schedule") or update_cast):
                 box["schedule"] = sched
-                _promote_box_memory_to_cast(working, box)
+            order_idx = _track_order(working, idx, parsed=_parse_timeline_safe(working))
+            has_prev = (order_idx.index(idx) > 0) if idx in order_idx else (idx > 0)
+            _promote_box_memory_to_cast(working, box, has_preceding_clip=has_prev)
 
     return _outline_result(parsed_outline.get("suggestions") or [], cast_changes)
 
@@ -3900,6 +3917,10 @@ async def expand_clip(
             p_box = boxes[p_idx]
             p_beat = str(p_box.get("beat") or "").strip()
             p_end = str(p_box.get("ending_summary") or "").strip()
+            if not p_end:
+                p_end, p_src = entity_continuity.synthesize_ending_state(p_box, timeline_dict=working)
+                if p_src == "beat":
+                    p_end = ""
             p_prompt = str(p_box.get("prompt") or "").strip()
             if len(p_prompt) > 400:
                 p_prompt = p_prompt[:400].rstrip() + "..."
@@ -3912,6 +3933,10 @@ async def expand_clip(
                 pieces.append(f"prompt: {p_prompt}")
             prev_lines.append(" | ".join(pieces))
         user_parts.append("\n".join(prev_lines))
+
+    continuity_contract = entity_continuity.build_continuity_contract_block(working, box_index=idx)
+    if continuity_contract:
+        user_parts.append(continuity_contract)
 
     frames = _box_visible_frames(box)
     dur_s = round(frames / FPS, 2)
@@ -4141,7 +4166,11 @@ async def expand_clip(
         box.pop("cast", None)
     if schedule is not None:
         box["schedule"] = schedule
-    _promote_box_memory_to_cast(working, box)
+    _promote_box_memory_to_cast(
+        working,
+        box,
+        has_preceding_clip=(immediate_prev_idx is not None),
+    )
 
     result_payload = {
         "timeline": working,
