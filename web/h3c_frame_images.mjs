@@ -15,6 +15,7 @@ const key = target => target?.kind === 'shot' ? `shot:${target.shot}` : (target?
 export const targetLabel = target => target?.kind === 'shot' ? `Shot ${target.shot}` : target?.kind === 'last' ? 'Last' : target?.kind === 'patch_frame' ? `Patch f${target.frame ?? 0}` : 'First';
 const itemTarget = item => item.target ?? (item.shot === 1 ? {kind:'first'} : {kind:'shot',shot:item.shot});
 import {acceptSceneAnchor,selectSceneAnchor,sceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
+import {registerEditorForCapture} from './h3c_frame_capture.mjs?v=070889924ae0';
 
 const guideLabel = (state, guide) => {
   const index=state.boxes.findIndex(box=>box.id===guide.box);
@@ -63,6 +64,7 @@ export function imageDrop(node, onFile) {
 export class FrameImages {
   constructor(editor, {isStillBatchBusy = null} = {}) {
     this.editor=editor;this.host=editor.host;this.target={kind:'first'};this.boxId=null;
+    registerEditorForCapture(editor);
     this.isStillBatchBusy=isStillBatchBusy;
     this.root=el('div',null,'h3ct-frame-images');
     this.root.addEventListener('h3c-image-error',event=>this.note(event.detail));

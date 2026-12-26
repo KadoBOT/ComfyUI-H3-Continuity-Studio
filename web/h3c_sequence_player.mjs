@@ -5,6 +5,7 @@ import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {icon} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=070889924ae0';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -805,6 +806,18 @@ export class SequencePlayer {
     this._clipEl = document.createElement('span');
     this._clipEl.className = 'h3csp-clip';
 
+    this._captureBtn = document.createElement('button');
+    this._captureBtn.type = 'button';
+    this._captureBtn.className = 'h3csp-btn h3csp-capture';
+    this._captureBtn.setAttribute('aria-label', 'Match and capture frame');
+    this._captureBtn.title = 'Match Frame & Playhead Capture (F)';
+    this._captureBtn.append(icon('camera'));
+    this._captureBtn.addEventListener('click', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      openSequencePlayerFrameCapture(this, this._captureBtn);
+    });
+
     this._muteBtn = document.createElement('button');
     this._muteBtn.type = 'button';
     this._muteBtn.className = 'h3csp-btn h3csp-mute';
@@ -833,6 +846,7 @@ export class SequencePlayer {
       this._scrubberWrap,
       this._timeEl,
       this._clipEl,
+      this._captureBtn,
       this._muteBtn,
       this._fullscreenBtn,
     );
@@ -842,6 +856,7 @@ export class SequencePlayer {
     this._audioBin.hidden = true;
 
     this.root.append(this._stage, this._controls, this._audioBin);
+    registerSequencePlayer(this);
 
     this._syncAudioElements();
     this._renderTicks();
@@ -1617,6 +1632,7 @@ export class SequencePlayer {
   }
 
   release() {
+    closeSequencePlayerFrameCapture(this);
     const wasPlaying = this._playing;
     this._playing = false;
     this._stopTick();

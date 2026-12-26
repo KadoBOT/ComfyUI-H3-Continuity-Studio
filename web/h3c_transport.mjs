@@ -3,6 +3,7 @@
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
 import { setText } from './h3c_dom.mjs?v=584a9bf55653';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=1f61067cfb6a';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=070889924ae0';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -262,6 +263,20 @@ export class StageTransport {
     actionsGroup.append(this.splitButton, this.branchButton, this.freezeButton, this.toolsSlot, toolSep, this.editChunkButton, this.extraActionsSlot);
 
     root.append(playbackGroup, rangeGroup, actionsGroup);
+
+    this.hasClip = true;
+    this.hasVideo = true;
+    this.frameCapture = new FrameCaptureController({ transport: this, fps: this.fps });
+    this.frameCaptureButton = this.registerAction({
+      id: 'frame-capture',
+      label: 'Capture',
+      icon: 'camera',
+      title: 'Match Frame & Playhead Capture (F · Shift+F jump to source)',
+      className: 'h3c-tr-frame-capture',
+      event: 'h3c-frame-capture-open',
+      onClick: (_detail, ev) => this.frameCapture.toggle(ev?.currentTarget ?? this.frameCaptureButton),
+      isEnabled: (snap) => snap.hasClip !== false,
+    });
   }
 
   snapshot() {
@@ -274,6 +289,8 @@ export class StageTransport {
       rangeOut: this.rangeOut,
       loop: this.loop,
       readOnly: this.readOnly,
+      hasClip: this.hasClip,
+      hasVideo: this.hasVideo,
     };
   }
 
@@ -321,6 +338,8 @@ export class StageTransport {
 
     const hasClip = state.hasClip ?? true;
     const hasMedia = state.hasVideo ?? true;
+    this.hasClip = Boolean(hasClip);
+    this.hasVideo = Boolean(hasMedia);
     const locked = this.readOnly;
 
     setText(this.timecodeEl, formatTimecode(this.frame ?? 0, this.fps));
@@ -377,5 +396,6 @@ export class StageTransport {
     for (const { button, isEnabled } of this.extraActions.values()) {
       button.disabled = typeof isEnabled === 'function' ? !isEnabled(snap) : (locked || !hasClip);
     }
+    this.frameCapture?.sync();
   }
 }
