@@ -2,11 +2,12 @@
 
 from comfy_api.latest import io
 
-from . import latents, store, timing
+from . import latents, riflex, seam_refiner, store, timing
 
 CATEGORY = "H3 Continuity"
 NEEDS_CORE = ("This ComfyUI has no MiniMax H3 context windows (Comfy-Org/ComfyUI pull request 17425); update ComfyUI "
               "to use H3 Context Windows.")
+REFINE_MODES = ("full_chain", "seams_only")
 
 
 def _core():
@@ -17,14 +18,35 @@ def _core():
     return MiniMaxH3ContextWindowsNode
 
 
-def apply(model, context_length, context_overlap, fuse_method, freenoise, split_conds_to_windows, core=None):
+def apply(
+    model,
+    context_length,
+    context_overlap,
+    fuse_method,
+    freenoise,
+    split_conds_to_windows,
+    core=None,
+    *,
+    riflex_extrapolation=False,
+    riflex_safety_gamma=riflex.DEFAULT_SAFETY_GAMMA,
+):
     """(model with windows, settings used); raises RuntimeError when ComfyUI lacks the core node."""
     core = core or _core()
     if core is None:
         raise RuntimeError(NEEDS_CORE)
+    riflex_mode = riflex.normalize_riflex_mode(riflex_extrapolation)
     length, overlap = timing.window_settings(context_length, context_overlap)
     out = core.execute(model, length, overlap, fuse_method, freenoise, split_conds_to_windows=split_conds_to_windows)
-    return out.args[0], {"context_length": length, "context_overlap": overlap}
+    patched = out.args[0]
+    used = {"context_length": length, "context_overlap": overlap, "riflex_mode": riflex_mode}
+    if riflex_mode != "off":
+        patched, receipt = riflex.patch_model(
+            patched,
+            mode=riflex_mode,
+            safety_gamma=riflex_safety_gamma,
+        )
+        used["riflex_receipt"] = receipt
+    return patched, used
 
 
 class H3C_ContextWindows(io.ComfyNode):
@@ -49,19 +71,54 @@ class H3C_ContextWindows(io.ComfyNode):
                 io.Boolean.Input("freenoise", default=True, advanced=True,
                                  tooltip="Shuffle noise per window so neighbors blend better."),
                 io.Boolean.Input("split_conds_to_windows", default=False, advanced=True),
+                io.Combo.Input("riflex_extrapolation", options=list(riflex.RIFLEX_COMBO_OPTIONS),
+                               default="off", optional=True, advanced=True,
+                               tooltip="Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation when window "
+                                       "duration exceeds H3's 362-frame native training horizon."),
             ],
             outputs=[io.Model.Output(), io.String.Output(display_name="info")],
         )
 
     @classmethod
-    def execute(cls, model, context_length, context_overlap, fuse_method, freenoise, split_conds_to_windows=False):
-        model, used = apply(model, context_length, context_overlap, fuse_method, freenoise, split_conds_to_windows)
-        return io.NodeOutput(model, f"H3 context windows: {used['context_length']} frames, "
-                                    f"{used['context_overlap']} overlap")
+    def execute(
+        cls,
+        model,
+        context_length,
+        context_overlap,
+        fuse_method,
+        freenoise,
+        split_conds_to_windows=False,
+        riflex_extrapolation=False,
+    ):
+        model, used = apply(
+            model,
+            context_length,
+            context_overlap,
+            fuse_method,
+            freenoise,
+            split_conds_to_windows,
+            riflex_extrapolation=riflex_extrapolation,
+        )
+        info = f"H3 context windows: {used['context_length']} frames, {used['context_overlap']} overlap"
+        if used["riflex_mode"] != "off":
+            info += f", RIFLEx={used['riflex_mode']}"
+        return io.NodeOutput(model, info)
 
 
-def chain_latent(folder, manifest, first, last):
+def chain_latent(
+    folder,
+    manifest,
+    first,
+    last,
+    *,
+    refine_mode="full_chain",
+    seam_denoise=seam_refiner.DEFAULT_SEAM_DENOISE,
+    seam_window_frames=seam_refiner.DEFAULT_WINDOW_FRAMES,
+    refine_audio=True,
+):
     """(nested latent, info) joining saved segments `first`..`last` (0 = the last saved one) of one continuing chain."""
+    if refine_mode not in REFINE_MODES:
+        raise ValueError(f"H3 Join Chain: refine_mode must be one of {REFINE_MODES}, got {refine_mode!r}")
     entries = {entry["index"]: entry for entry in manifest["segments"]}
     last = last or max(entries, default=0)
     if first not in entries or last not in entries or first > last:
@@ -78,7 +135,23 @@ def chain_latent(folder, manifest, first, last):
         parts.append((video, audio, entry.get("context_frames", 0) if index > first else 0))
         played += store.played_frames(entry)
     joined = latents.join_chain(parts)
-    return {"samples": joined}, f"H3 Join Chain: segments {first}-{last}, {played} frames"
+    info = f"H3 Join Chain: segments {first}-{last}, {played} frames"
+    if refine_mode == "full_chain":
+        return {"samples": joined}, info
+
+    seams = seam_refiner.resolve_part_seams(parts)
+    seam_tokens = [s.token_index for s in seams]
+    w_frames = int(seam_window_frames)
+    noise_mask = seam_refiner.build_chain_seam_mask(
+        joined,
+        seam_tokens,
+        window_frames=w_frames,
+        seam_denoise=seam_denoise,
+        refine_audio=refine_audio,
+    )
+    noun = "seam" if len(seam_tokens) == 1 else "seams"
+    info += f" (seams_only: {len(seam_tokens)} {noun}, {w_frames}f windows, denoise {float(seam_denoise):.2f})"
+    return {"samples": joined, "noise_mask": noise_mask}, info
 
 
 class H3C_JoinChain(io.ComfyNode):
@@ -89,18 +162,47 @@ class H3C_JoinChain(io.ComfyNode):
             display_name="H3 Join Chain",
             category=CATEGORY,
             description="Join saved continuing segments into one H3 audio+video latent, each carried context kept "
-                        "once. Refine it by noising it (denoise below 1) and sampling it with H3 Context Windows.",
+                        "once. Refine the full chain with H3 Context Windows, or choose seams_only to attach a "
+                        "surgical raised-cosine partial denoise mask across segment boundaries only.",
             inputs=[
                 io.String.Input("name", default="timeline", tooltip="Folder under output/h3_sequences."),
                 io.Int.Input("first_segment", default=1, min=1),
                 io.Int.Input("last_segment", default=0, min=0, tooltip="0 joins through the last saved segment."),
+                io.Combo.Input("refine_mode", options=list(REFINE_MODES), default="full_chain", optional=True,
+                               tooltip="full_chain: unmasked joined latent. seams_only: raised-cosine partial "
+                                       "noise_mask unlocking only segment seams while freezing outer >=5-token anchors."),
+                io.Float.Input("seam_denoise", default=seam_refiner.DEFAULT_SEAM_DENOISE, min=0.05, max=1.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Peak partial denoise strength at segment seams in seams_only mode."),
+                io.Combo.Input("seam_window_frames", options=["39", "56"], default="56", optional=True, advanced=True,
+                               tooltip="H3-phase-aligned seam window span in frames (39 = 12 tokens, 56 = 17 tokens)."),
+                io.Boolean.Input("refine_audio", default=True, optional=True, advanced=True,
+                                 tooltip="Include matching 40 Hz raised-cosine audio seam mask in seams_only mode."),
             ],
             outputs=[io.Latent.Output(), io.String.Output(display_name="info")],
         )
 
     @classmethod
-    def execute(cls, name, first_segment, last_segment):
+    def execute(
+        cls,
+        name,
+        first_segment,
+        last_segment,
+        refine_mode="full_chain",
+        seam_denoise=seam_refiner.DEFAULT_SEAM_DENOISE,
+        seam_window_frames=seam_refiner.DEFAULT_WINDOW_FRAMES,
+        refine_audio=True,
+    ):
         from .nodes import sequences_root
         folder = store.sequence_dir(sequences_root(), name)
-        latent, info = chain_latent(folder, store.load_manifest(folder), first_segment, last_segment)
+        latent, info = chain_latent(
+            folder,
+            store.load_manifest(folder),
+            first_segment,
+            last_segment,
+            refine_mode=refine_mode,
+            seam_denoise=seam_denoise,
+            seam_window_frames=int(seam_window_frames),
+            refine_audio=refine_audio,
+        )
         return io.NodeOutput(latent, info)
