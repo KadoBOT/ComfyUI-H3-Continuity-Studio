@@ -1441,11 +1441,21 @@ async def project_load(request):
         project = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
         if project is None:
             return web.json_response({"error": f"Project {pid!r} not found."}, status=404)
+        checkpoint_payload = None
+        if "checkpoint_id" in query:
+            raw_cid = str(query.get("checkpoint_id") or "").strip()
+            try:
+                checkpoint_payload = await _run(_FAST_EXECUTOR, project_store.get_checkpoint, pid, raw_cid)
+            except KeyError as missing:
+                msg = missing.args[0] if missing.args else f"Checkpoint {raw_cid!r} not found."
+                return web.json_response({"error": msg}, status=404)
         checkpoints = await _run(_FAST_EXECUTOR, project_store.list_checkpoints, pid)
         snapshot = await _run(_FAST_EXECUTOR, project_store.load_workflow_snapshot, pid)
         payload = {"project": project, "checkpoints": checkpoints}
         if snapshot is not None:
             payload["workflow_snapshot"] = snapshot
+        if checkpoint_payload is not None:
+            payload["checkpoint"] = checkpoint_payload
         return web.json_response(payload)
     except (ValueError, OSError, KeyError) as error:
         return web.json_response({"error": str(error)}, status=400)

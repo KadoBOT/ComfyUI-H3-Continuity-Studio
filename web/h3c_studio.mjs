@@ -2123,11 +2123,29 @@ export class Studio {
         container.replaceChildren();
         if (!list.length) {
           container.append(el('p', 'h3cx-note', 'No checkpoints saved yet.'));
-          return;
         }
         for (const cp of list) {
           const row = el('div', 'h3ct-row');
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
+          row.append(button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
+            try {
+              const [loaded, {openCheckpointDiffModal}] = await Promise.all([
+                host.projectStore.loadCheckpoint(cp.id),
+                import('./h3c_checkpoint_diff.mjs?v=1261a9d9c5f3'),
+              ]);
+              if (!loaded) throw new Error('Checkpoint not found.');
+              openCheckpointDiffModal({
+                studio: this,
+                host,
+                snapshotLabel: loaded.name || cp.name || 'Checkpoint',
+                snapshotTimeline: loaded.timeline || {},
+                snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
+                checkpointId: cp.id,
+              });
+            } catch (err) {
+              if (this.projectActionNote) this.projectActionNote.textContent = err.message;
+            }
+          }));
           row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
             try {
               const res = await host.projectStore.restoreCheckpoint(cp.id);
@@ -2144,6 +2162,30 @@ export class Studio {
           }));
           container.append(row);
         }
+        const fileRow = el('div', 'h3ct-row');
+        fileRow.append(button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', async () => {
+          try {
+            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=1261a9d9c5f3');
+            pickAndCompareSnapshotFile({
+              onLoaded: ({label, timeline, activeTakes}) => {
+                openCheckpointDiffModal({
+                  studio: this,
+                  host,
+                  snapshotLabel: label,
+                  snapshotTimeline: timeline,
+                  snapshotActiveTakes: activeTakes,
+                  checkpointId: null,
+                });
+              },
+              onError: (err) => {
+                if (this.projectActionNote) this.projectActionNote.textContent = err.message;
+              },
+            });
+          } catch (err) {
+            if (this.projectActionNote) this.projectActionNote.textContent = err.message;
+          }
+        }));
+        container.append(fileRow);
       };
       renderInto(this.checkpointList);
       if (this.storySavedList) renderInto(this.storySavedList);
