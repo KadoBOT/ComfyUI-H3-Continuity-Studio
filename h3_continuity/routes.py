@@ -152,6 +152,7 @@ BATCH_PAUSE_ROUTE = "/h3c/timeline/batches/{id}/pause"
 BATCH_RESUME_ROUTE = "/h3c/timeline/batches/{id}/resume"
 BATCH_CANCEL_ROUTE = "/h3c/timeline/batches/{id}/cancel"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
+EXPORT_NLE_ROUTE = "/h3c/timeline/export-nle"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
 CLEAR_TAKE_ROUTE = "/h3c/timeline/takes/clear"
@@ -551,6 +552,31 @@ async def timeline_flatten(request):
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: flatten requires a JSON object"}, status=400)
     return web.json_response(await _run(_SEQUENCE_EXECUTOR, flatten.request, body))
+
+
+async def timeline_export_nle(request):
+    from . import nle_export
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "H3 Timeline: NLE export requires a JSON object"}, status=400)
+    query = getattr(request, "query", None) or {}
+    want_download = bool(body.get("download", False)) or str(query.get("download", "")).strip().lower() in ("1", "true", "yes")
+    try:
+        result = await _run(_SEQUENCE_EXECUTOR, nle_export.handle_export_request, body, download=want_download)
+    except APIError as error:
+        return web.json_response(error.response(), status=error.status)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+    if want_download and isinstance(result.get("raw_bytes"), bytes):
+        raw_bytes = result["raw_bytes"]
+        headers = {
+            "Content-Disposition": f'attachment; filename="{result["filename"]}"',
+            "X-H3C-Export-Filename": result["filename"],
+            "X-H3C-Export-SHA256": result["sha256"],
+        }
+        return web.Response(body=raw_bytes, content_type=result["mime_type"], headers=headers)
+    result.pop("raw_bytes", None)
+    return web.json_response(result)
 
 
 async def _takes_request(request, action):
@@ -1748,6 +1774,7 @@ def register():
     routes.post(BATCH_RESUME_ROUTE)(timeline_batch_resume)
     routes.post(BATCH_CANCEL_ROUTE)(timeline_batch_cancel)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
+    routes.post(EXPORT_NLE_ROUTE)(timeline_export_nle)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
     routes.post(CLEAR_TAKE_ROUTE)(timeline_clear_take)

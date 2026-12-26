@@ -136,14 +136,14 @@ python "C:\AI Tools\Continuity Studio\skills\install.py" --target "$env:USERPROF
 
 It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Detailed per-tool parameter contracts and verification evidence are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
 
-## Tool reference (65 tools)
+## Tool reference (66 tools)
 
 | Category | Tools |
 | --- | --- |
 | **Host & discovery** | `h3_capabilities`, `h3_read_guidance`, `h3_inspect_nodes`, `h3_list_refmods`, `h3_inspect_audio` |
 | **Projects & checkpoints** | `h3_list_projects`, `h3_get_project`, `h3_create_project`, `h3_save_project`, `h3_register_workflow`, `h3_export_workflow`, `h3_project_export_json`, `h3_project_import_json`, `h3_project_manage`, `h3_checkpoints` |
 | **Library Manager** | `h3_library_search`, `h3_library_update_meta`, `h3_library_lifecycle`, `h3_library_folders` |
-| **Timeline & render** | `h3_timeline_status`, `h3_timeline_regeneration`, `h3_timeline_edit`, `h3_plan_video`, `h3_render_video`, `h3_timeline_build_video`, `h3_timeline_flatten` |
+| **Timeline & render** | `h3_timeline_status`, `h3_timeline_regeneration`, `h3_timeline_edit`, `h3_plan_video`, `h3_render_video`, `h3_timeline_build_video`, `h3_timeline_flatten`, `h3_timeline_export_nle` |
 | **Media & visual review** | `h3_upload_media`, `h3_import_video`, `h3_extract_frame`, `h3_download_media`, `h3_view_image` |
 | **Takes** | `h3_takes_list`, `h3_takes_use`, `h3_takes_clear`, `h3_takes_rate`, `h3_takes_delete` |
 | **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run`, `h3_story_draft`, `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_convert`, `h3_prompt_assist` |

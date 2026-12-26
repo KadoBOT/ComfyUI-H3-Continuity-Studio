@@ -21,6 +21,7 @@ import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=9802d9822d6d';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
 import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=cd89cb8b7274';
+import {NleExportModal} from './h3c_nle_export.mjs?v=97de635ec7f6';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -703,7 +704,7 @@ export class Studio {
     document.addEventListener('keydown', (event) => {
       if (root.hidden || this.shortcutsModal?.isOpen || this.libraryManager?.isOpen || hasOpenOverlayModal(this, event)
         || (event.target !== document.body && event.target !== document.documentElement)) return;
-      root.focus({preventScroll: true});
+      if (!this.nleExport?.isOpen) root.focus({preventScroll: true});
       this.key(event);
     }, true);
     root.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -868,6 +869,8 @@ export class Studio {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
+    this.nleExport = new NleExportModal(this);
+    this.exportNleButton = this.nleExport.button;
     this.referencesVisible = innerWidth >= 900;
     this.libraryToggle = button('References', 'Show or hide References', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
     this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
@@ -884,9 +887,10 @@ export class Studio {
     this.shortcutsButton.setAttribute('aria-label', 'Keyboard shortcuts and command palette');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     bar.append(close, this.libraryToggle, this.inspectorToggle, this.nameEl, this.summarySlot, this.savedSlot,
-      el('span', 'h3cx-grow'), this.projectActions, this.shortcutsButton);
+      el('span', 'h3cx-grow'), this.projectActions, this.exportNleButton, this.shortcutsButton);
     this.bar = bar;
     this.buildHistory();
+    this.nleExport.mount(this.root);
     this.conflictBanner = el('div', 'h3cx-conflict-banner');
     this.conflictBanner.setAttribute('role', 'alert');
     this.conflictBanner.hidden = true;
@@ -2378,6 +2382,7 @@ export class Studio {
     this.shortcutsModal?.close?.({restoreFocus: false});
     this.libraryManager?.close();
     this.historyDialog.close();
+    this.nleExport?.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
     this.hideSyncNotice();
@@ -2468,7 +2473,10 @@ export class Studio {
     this.mobileMore.hidden = !mobile || this.mobilePage !== 'more';
     this._syncActivityVisibility();
     const actionParent = mobile ? this.mobileMore : this.bar;
-    if (this.projectActions.parentNode !== actionParent) actionParent.append(this.projectActions);
+    if (this.projectActions.parentNode !== actionParent) {
+      actionParent.append(this.projectActions);
+      if (!mobile && this.exportNleButton?.parentNode === this.bar) this.bar.append(this.exportNleButton);
+    }
     for (const [page, control] of Object.entries(this.mobileButtons))
       control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
     this.root.style.setProperty('--h3cx-track-width', `${Math.max(480, (this.host?.editor.state.boxes.length ?? 0) * 124)}px`);
@@ -4444,11 +4452,17 @@ export class Studio {
       if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
       return;
     }
+    if (this.nleExport?.isOpen) {
+      event.stopPropagation();
+      if (event.key === 'Escape') { event.preventDefault(); this.nleExport.close(); }
+      return;
+    }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
     const inModal = Boolean(
       this.historyDialog?.open
       || this.projectErrorDialog?.open
+      || this.nleExport?.isOpen
       || this.host?.editor?.stillBatch?.dialog?.open
       || hasOpenOverlayModal(this, event),
     );
