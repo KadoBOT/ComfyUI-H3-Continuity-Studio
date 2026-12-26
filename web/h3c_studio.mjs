@@ -2519,6 +2519,7 @@ export class Studio {
     if (this.projectActions.parentNode !== actionParent) {
       actionParent.append(this.projectActions);
       if (!mobile && this.exportNleButton?.parentNode === this.bar) this.bar.append(this.exportNleButton);
+      if (!mobile && this.shortcutsButton?.parentNode === this.bar) this.bar.append(this.shortcutsButton);
     }
     for (const [page, control] of Object.entries(this.mobileButtons))
       control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));

@@ -194,6 +194,41 @@ class GraphHasher:
                     pass
         return f"node:{self.node(source)}:{slot}"
 
+    def _resolve_segment(self, segment_link):
+        """Resolve an `H3C_SEGMENT` link from evaluated `outputs`, transparently traversing unevaluated
+        pass-through `H3C_ContinuityProtection` (`slot == 2`) nodes during `check_lazy_status`."""
+        seen = set()
+        cur = segment_link
+        require_passthrough = False
+        while is_link(cur):
+            src_id, slot = str(cur[0]), int(cur[1])
+            if (src_id, slot) in seen:
+                return None
+            seen.add((src_id, slot))
+            values = self.outputs(src_id)
+            if values is not None and 0 <= slot < len(values):
+                segment = values[slot]
+                if isinstance(segment, (tuple, list)) and len(segment) == 1:
+                    segment = segment[0]
+                if require_passthrough:
+                    from .protection import passthrough_reason
+                    if not passthrough_reason(segment):
+                        return None
+                return segment
+            if not self.dynprompt.has_node(src_id):
+                return None
+            src_node = self.dynprompt.get_node(src_id)
+            if src_node.get("class_type") == "H3C_ContinuityProtection" and slot == 2:
+                src_inputs = src_node.get("inputs") or {}
+                if is_link(src_inputs.get("enabled")):
+                    return None
+                if src_inputs.get("enabled", True) is not False:
+                    require_passthrough = True
+                cur = src_inputs.get("segment")
+                continue
+            return None
+        return None
+
     def node(self, node_id):
         if node_id in self.memo:
             return self.memo[node_id]
@@ -206,11 +241,8 @@ class GraphHasher:
             passed = inputs.get('enabled', True) is False
             segment_link = inputs.get('segment')
             if not passed and is_link(segment_link):
-                values = self.outputs(str(segment_link[0]))
-                if values is not None and int(segment_link[1]) < len(values):
-                    segment = values[int(segment_link[1])]
-                    if isinstance(segment, (tuple, list)) and len(segment) == 1:
-                        segment = segment[0]
+                segment = self._resolve_segment(segment_link)
+                if segment is not None:
                     from .protection import passthrough_reason
                     passed = bool(passthrough_reason(segment))
             if not passed:
@@ -229,12 +261,9 @@ class GraphHasher:
             segment = None
             segment_link = inputs.get('segment')
             if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
-                values = self.outputs(str(segment_link[0]))
-                if values is None or int(segment_link[1]) >= len(values):
+                segment = self._resolve_segment(segment_link)
+                if segment is None:
                     raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
-                segment = values[int(segment_link[1])]
-                if isinstance(segment, (tuple, list)) and len(segment) == 1:
-                    segment = segment[0]
             if enabled_flag:
                 try:
                     scene_lora_desc = scene_lora.cache_descriptor(
@@ -258,12 +287,9 @@ class GraphHasher:
             segment = None
             segment_link = inputs.get('segment')
             if is_link(segment_link):
-                values = self.outputs(str(segment_link[0]))
-                if values is None or int(segment_link[1]) >= len(values):
+                segment = self._resolve_segment(segment_link)
+                if segment is None:
                     raise Uncacheable('continuation model requires evaluated Timeline segment')
-                segment = values[int(segment_link[1])]
-                if isinstance(segment, (tuple, list)) and len(segment) == 1:
-                    segment = segment[0]
             continues = bool(getattr(segment, 'carried_video', None) is not None)
             fn_win = int(getattr(segment, 'freenoise_window', 0) or 0)
             extra_desc = {'continues': continues, 'freenoise_window': fn_win}
@@ -301,12 +327,9 @@ class GraphHasher:
             segment = None
             segment_link = inputs.get('segment')
             if is_link(segment_link):
-                values = self.outputs(str(segment_link[0]))
-                if values is None or int(segment_link[1]) >= len(values):
+                segment = self._resolve_segment(segment_link)
+                if segment is None:
                     raise Uncacheable('seam latent polish requires evaluated Timeline segment')
-                segment = values[int(segment_link[1])]
-                if isinstance(segment, (tuple, list)) and len(segment) == 1:
-                    segment = segment[0]
             try:
                 extra_desc = learned_continuity.seam_polish_cache_descriptor(
                     segment,

@@ -7,8 +7,8 @@ import {analyse, beatTimes} from '../../web/h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows, sourceOrigin} from '../../web/h3c_audio_windows.mjs?v=5464653c452f';
 import {TimelineHistory} from '../../web/h3c_history.mjs?v=1538fcf50250';
 import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=2498288edc11';
-import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=a983a1de5c02';
-import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=f7115d6267d0';
+import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=164f3ccd5534';
+import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=f061d5d1ce15';
 import {
   STYLE_ID,
   BEAT_MARKER_PREFIX,
@@ -560,6 +560,21 @@ test('AudioLanes BeatEditControls and OverlapInspector presets execute in 1-step
 
   // 5. OverlapInspector 1-click L-Cut & Straight presets (including from an initially un-switched overlap)!
   const inspector = new OverlapInspector(editor);
+  // Wrap inspector.root.children in a real-browser HTMLCollection-like object (live iterable + length/index, NO Array.prototype.some)!
+  Object.defineProperty(inspector.root, 'children', {
+    configurable: true,
+    get() {
+      const live = inspector.root.childNodes.filter((node) => node.tagName !== '#TEXT');
+      const collection = {
+        get length() { return live.length; },
+        item(i) { return live[i] ?? null; },
+        [Symbol.iterator]() { return live[Symbol.iterator](); },
+      };
+      for (let i = 0; i < live.length; i++) collection[i] = live[i];
+      return collection;
+    },
+  });
+  assert.equal(typeof inspector.root.children.some, 'undefined', 'HTMLCollection has no .some() method');
   // First clear overlap_switches to verify 1-click activation when `Use switch` is initially OFF (`!draft.existing`)!
   editor.trackEditor.mutate((next) => {
     clearSplitEditPatches(next, ['clip1', 'clip2']);

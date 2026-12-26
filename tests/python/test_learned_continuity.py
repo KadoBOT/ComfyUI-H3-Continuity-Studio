@@ -581,6 +581,148 @@ class LearnedContinuityTests(unittest.TestCase):
         self.assertTrue(torch.equal(m_aud[..., :9], aud[..., :9]))
         self.assertTrue(torch.equal(m_aud[..., -9:], aud[..., -9:]))
 
+    def test_disk_cache_lazy_status_resolves_segment_through_unevaluated_continuity_protection(self) -> None:
+        """At H3C_DiskCache.check_lazy_status time on Clip 1, H3C_Timeline is evaluated for cache keys
+        while H3C_ContinuityProtection (behind the lazy result branch) has NOT executed yet.
+        describe_key must resolve H3C_SeamLatentPolish.segment upstream through H3C_ContinuityProtection
+        and match the post-execution cache key identically."""
+        from types import SimpleNamespace
+        from h3_continuity import disk_cache, nodes
+
+        class _DynPrompt:
+            def __init__(self, graph: dict[str, dict]) -> None:
+                self._graph = graph
+
+            def has_node(self, nid: str) -> bool:
+                return str(nid) in self._graph
+
+            def get_node(self, nid: str) -> dict:
+                return self._graph[str(nid)]
+
+        class _OutputCache:
+            def __init__(self, entries: dict[str, tuple]) -> None:
+                self._entries = entries
+
+            def get_local(self, nid: str):
+                val = self._entries.get(str(nid))
+                return SimpleNamespace(outputs=val) if val is not None else None
+
+        graph = {
+            "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+            "1672": {"class_type": "H3C_Timeline", "inputs": {"name": "seq_rc1"}},
+            "10301": {
+                "class_type": "H3C_LearnedContinuity",
+                "inputs": {
+                    "model": ["10", 0],
+                    "enable_vae_calibrator": True,
+                    "calibrator_weights": lc.VAE_CALIBRATOR_FILENAME,
+                    "calibrator_blend": 1.0,
+                    "enable_seam_lora": True,
+                    "lora_weights": lc.SEAM_LORA_FILENAME,
+                    "seam_lora_strength": 0.65,
+                    "seam_scoped": True,
+                },
+            },
+            "10302": {
+                "class_type": "H3C_ContinuationModel",
+                "inputs": {"model": ["10301", 0], "segment": ["1672", 3], "stg_scale": 0.65, "stg_mode": "hybrid"},
+            },
+            "10303": {
+                "class_type": "H3C_SceneMemoryLoRA",
+                "inputs": {"model": ["10302", 0], "segment": ["1672", 3], "enabled": True, "strength": 0.85},
+            },
+            "9858": {
+                "class_type": "H3C_ContinuityProtection",
+                "inputs": {
+                    "model": ["10303", 0],
+                    "latent": ["1672", 1],
+                    "segment": ["1672", 3],
+                    "enabled": True,
+                    "mode": "wavelet_ot",
+                    "strength": 0.70,
+                },
+            },
+            "116": {
+                "class_type": "SamplerCustomAdvanced",
+                "inputs": {"model": ["9858", 0], "positive": ["1672", 0], "latent_image": ["9858", 1], "seed": ["1672", 2]},
+            },
+            "10304": {
+                "class_type": "H3C_SeamLatentPolish",
+                "inputs": {
+                    "latent": ["116", 0],
+                    "segment": ["9858", 2],
+                    "enable_seam_adapter": True,
+                    "adapter_weights": lc.SEAM_ADAPTER_FILENAME,
+                    "seam_adapter_strength": 0.60,
+                    "enable_phase_deflicker": True,
+                    "deflicker_strength": 0.35,
+                    "enable_audio_stabilizer": True,
+                    "audio_stabilizer_strength": 0.50,
+                },
+            },
+            "9660": {
+                "class_type": "H3C_DiskCache",
+                "inputs": {
+                    "result": ["10304", 0],
+                    "keys.key0": ["1672", 0],
+                    "keys.key1": ["1672", 1],
+                    "keys.key2": ["1672", 2],
+                    "mode": "use",
+                    "namespace": "first_pass",
+                },
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_ref = nodes.SequenceRef("seq_rc1", tmp, 1, None, None, None)
+            fresh_seg = nodes.SegmentPlan(seq_ref, 0, 0, 56, (8, 10), None, None)
+            pos_val = "pos_cond_stub"
+            lat_val = {"samples": torch.zeros(1, 24, 15, 8, 10)}
+            seed_val = 1234567
+            key_values = {"key0": pos_val, "key1": lat_val, "key2": seed_val}
+
+            # 1. check_lazy_status phase on Clip 1: ONLY H3C_Timeline ("1672") is in output_cache; "9858" has NOT run!
+            lazy_exec_list = SimpleNamespace(
+                output_cache=_OutputCache({"1672": (pos_val, lat_val, seed_val, fresh_seg)})
+            )
+            key_lazy, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, lazy_exec_list)
+
+            # 2. execute() phase after sampling on Clip 1: "9858" has ALSO run -> cache key MUST match key_lazy!
+            post_exec_list = SimpleNamespace(
+                output_cache=_OutputCache(
+                    {
+                        "1672": (pos_val, lat_val, seed_val, fresh_seg),
+                        "9858": ("model_stub", lat_val, fresh_seg, "passthrough"),
+                    }
+                )
+            )
+            key_post, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, post_exec_list)
+            self.assertEqual(key_lazy, key_post)
+
+            # 3. Clip 2 active continuation (protection_source ready, enabled=True): MUST raise Uncacheable for live receipt!
+            cont_seg = nodes.SegmentPlan(
+                seq_ref,
+                39,
+                65,
+                124,
+                (8, 10),
+                torch.zeros(1, 24, 12, 8, 10),
+                torch.zeros(1, 32, 2, 65),
+                protection_source={"status": "ready", "source": {"index": 1, "stem": "seg_0001"}},
+            )
+            cont_lazy_list = SimpleNamespace(
+                output_cache=_OutputCache({"1672": (pos_val, lat_val, seed_val, cont_seg)})
+            )
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, cont_lazy_list)
+
+            # 4. Clip 2 when H3C_ContinuityProtection is explicitly disabled (enabled=False): resolves cleanly!
+            import copy
+            graph_off = copy.deepcopy(graph)
+            graph_off["9858"]["inputs"]["enabled"] = False
+            key_off, _ = disk_cache.describe_key(_DynPrompt(graph_off), "9660", "first_pass", key_values, cont_lazy_list)
+            self.assertTrue(len(key_off) == 64)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -912,3 +912,29 @@ test('Inserted bridge seam loop, exported full_video MP4 seam loop fallback, and
   studio.giveBack();
   editor.destroy();
 });
+
+test('Studio mobile -> desktop resize preserves shortcutsButton (?) at the far right end of top bar', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 73, cut: true, prompt: 'Clip A.', seed: 1 }],
+  };
+  const { studio, editor } = await makeStudioHarness(doc);
+
+  // Initial desktop order: [..., projectActions, exportNleButton, shortcutsButton]
+  assert.equal(studio.bar.children.at(-1), studio.shortcutsButton);
+  assert.equal(studio.bar.children.at(-2), studio.exportNleButton);
+
+  // Switch to mobile (`projectActions` moves into `mobileMore`), then back to desktop (`bar`)
+  studio.mobileMedia.matches = true;
+  studio.renderMobile();
+  assert.equal(studio.projectActions.parentNode, studio.mobileMore);
+
+  studio.mobileMedia.matches = false;
+  studio.renderMobile();
+  assert.equal(studio.projectActions.parentNode, studio.bar);
+  assert.equal(studio.bar.children.at(-2), studio.exportNleButton);
+  assert.equal(studio.bar.children.at(-1), studio.shortcutsButton, '? button remains at far right after mobile->desktop resize');
+
+  studio.giveBack();
+  editor.destroy();
+});

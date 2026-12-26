@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=a983a1de5c02';
+import {TrackEditor} from './h3c_track_editor.mjs?v=164f3ccd5534';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=d75c80b98dba';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=f3b90ebc63be';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';

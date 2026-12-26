@@ -93,13 +93,13 @@ All notable changes to H3 Continuity Studio are recorded here. Versions follow [
 1. **Live On-Set Presence Pillbar (`#199`)**: Select Clip 2 (`continue` or `cut` in the same scene). Check the Presence Pillbar above the prompt composer—remove a present cast member's mention or add an unanchored character and confirm the live same-scene teleport/drop warning pill appears with a 1-click fix.
 2. **180° Axis & Eyeline Director (`#215`)**: Open **Scene Map** on a two-character dialogue scene, toggle the **180° Line of Action** overlay, try placing Clip 2's camera across the axis (confirm the axis-crossing warning), and click **Pair Reverse-Shot** to auto-align eyelines.
 3. **Batch Continuity Preflight (`#223`)**: Click **Render all** on a multi-clip timeline with an intentional issue (e.g., missing cast reference on a `cut` clip) and verify the **Continuity Preflight** guard flags the issue and repairs it via **Auto-fix**.
-4. **Seam A/B Frame Inspector (`#198`) & 1-Click Fix Disconnected Join (`#197`)**: Click any rendered join badge -> **Inspect Seam A/B** to scrub the split-wipe, onion-skin, and ΔLuma heatmap across outgoing/incoming frames; open **Check -> Fix Disconnected Join** to apply a 1-click bridge or surgical seam repair.
-5. **Motivated Cutaway / B-Roll Assistant (`#228`)**: Right-click a dialogue cut or seam -> **Add Motivated Cutaway / B-Roll** to generate a reaction or insert cover layer over the join while keeping base dialogue sync intact.
+4. **Seam A/B Frame Inspector (`#198`) & 1-Click Fix Disconnected Join (`#197`)**: Click any rendered join or overlap -> **Inspect A/B seam** to scrub the split-wipe, onion-skin, and ΔLuma heatmap across outgoing/incoming frames; open **Continuity check -> Fix join…** to apply a 1-click bridge or surgical seam repair.
+5. **Motivated Cutaway / B-Roll Assistant (`#228`)**: Open a clip's **Videos** panel and click **`+ Cutaway / B-Roll…`** to generate a reaction or insert cover layer over a dialogue edit or seam while keeping base dialogue sync intact.
 
 #### 3. Test 20+ Clip `Scene A -> Scene B -> Scene A` Anti-Degradation
 1. Create or open a 20+ clip timeline that alternates locations (e.g., Clips 1–6 in *Scene A: Neon Diner*, Clips 7–12 in *Scene B: Rainy Alley*, Clips 13–20 returning to *Scene A: Neon Diner*).
 2. Set clip Visual Memory to **`framepack`** (`#211`) and render with `default_workflow_v3.1.0_rc1_continuity.json` (`wavelet_ot` `#217` + Location Anchor Bank `#210` + `H3C_SceneMemoryLoRA` `#206` + `H3C_LearnedContinuity` / `H3C_SeamLatentPolish` `#231`).
-3. Open **Check -> Continuity Contact Sheet** (`#221`) and **Identity Consistency Matrix** (`#230`):
+3. Open **Continuity check -> Continuity sheet** (`#221`) and **Identity Consistency Matrix** (`#230`):
    - Pin Clip 1 (*Scene A* root) on the **Scene-Root Drift Rail** and confirm Clips 13–20 maintain stable CIELAB `ΔE`, crisp micro-contrast, zero corner vignette darkening, and flat CUSUM drift curves.
    - Click **Export Storyboard HTML** to verify the standalone visual report.
 4. Open **Full Video -> Mastering** (`#222`), enable **Scene-Locked CIELAB Color Match** + **`-14 LUFS` Streaming Mastering** + **Seam De-click**, build master MP4, and verify uniform scene color and seamless room-tone/dialogue loudness across all 20+ clips.
@@ -110,7 +110,7 @@ All notable changes to H3 Continuity Studio are recorded here. Versions follow [
 3. **Transcript Paper-Edit (`#209`)**: Open a dialogue/Whisper timed-text lane -> **Transcript Paper-Edit**, click words to seek, highlight a phrase to trim or patch, and export `.srt` / `.vtt`.
 4. **Beat-Grid & J/L-Cuts (`#214`) + Rough-Cut Pacing Advisor (`#226`)**: Enable beat markers on an audio soundtrack lane, test **J/L-cut** audio lead/trail handles across a join, and run **Pacing Advisor** in Expanded Timeline to preview and apply zero-GPU trim suggestions.
 5. **Bidirectional Generative Extend (`#212`)**: Select a rendered clip and run **Generative Extend** (`+Head` or `+Tail`) to add frames non-destructively.
-6. **Checkpoint Visual Diff (`#229`) & NLE Export (`#216`)**: Save a checkpoint, modify two clips, open **Checkpoints -> Visual Diff** to cherry-pick restore just one clip, then open **Export -> NLE Interchange** to export `.fcpxml`, `.otio`, `.edl`, or a `.zip` bundle for DaVinci Resolve / Premiere / Final Cut Pro.
+6. **Checkpoint Visual Diff (`#229`) & NLE Export (`#216`)**: Save a checkpoint, modify two clips, open **Saved checkpoints -> Compare…** (or **Compare `.h3c` file…**) to cherry-pick restore just one clip, then click top-bar **`Export NLE`** to export `.fcpxml`, `.otio`, `.edl`, or a `.zip` bundle for DaVinci Resolve / Premiere / Final Cut Pro.
 
 #### 5. Automated Verification Suite
 ```powershell

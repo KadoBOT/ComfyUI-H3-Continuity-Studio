@@ -26,7 +26,7 @@ export class OverlapInspector {
   this.rendering=true;
   try{
    this.draw();
-   if(this.target&&!this.root.children.some(c=>c.classList?.contains('h3cbe-split-bar'))){
+   if(this.target&&!Array.from(this.root.children).some(c=>c.classList?.contains('h3cbe-split-bar'))){
     try{
      overlapDraft(this.editor.state,this.target.from,this.target.to);
      const status=el('p','h3ct-hint');status.setAttribute('role','status');
