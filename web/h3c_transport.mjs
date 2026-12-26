@@ -166,7 +166,7 @@ export class StageTransport {
     };
 
     // 1. Playback & frame-stepping controls
-    this.revButton = iconBtn('rewind', 'Rewind (J)', 'Rewind (J)', () => emit('h3c-transport-shuttle', { dir: -1 }), 'h3c-tr-rev');
+    this.revButton = iconBtn('rewind', 'Rewind (J)', 'Rewind shuttle (J · K to pause)', () => emit('h3c-transport-shuttle', { dir: -1 }), 'h3c-tr-rev');
     this.revSpeedEl = el('span', 'h3c-tr-speed', '');
     this.revSpeedEl.hidden = true;
     this.revButton.append(this.revSpeedEl);
@@ -175,7 +175,7 @@ export class StageTransport {
     this.stepBackButton = iconBtn(
       'stepBack',
       'Previous frame',
-      'Previous frame (← · Shift+← −17f)',
+      'Previous frame (, or ← · < or Shift+← −17f)',
       () => emit('h3c-transport-step', { frames: -1 }),
       'h3c-tr-step-back',
     );
@@ -187,12 +187,12 @@ export class StageTransport {
     this.stepFwdButton = iconBtn(
       'stepFwd',
       'Next frame',
-      'Next frame (→ · Shift+→ +17f)',
+      'Next frame (. or → · > or Shift+→ +17f)',
       () => emit('h3c-transport-step', { frames: 1 }),
       'h3c-tr-step-fwd',
     );
 
-    this.fwdButton = iconBtn('fastForward', 'Fast forward (L)', 'Fast forward (L)', () => emit('h3c-transport-shuttle', { dir: 1 }), 'h3c-tr-fwd');
+    this.fwdButton = iconBtn('fastForward', 'Fast forward (L)', 'Fast forward shuttle (L · K to pause)', () => emit('h3c-transport-shuttle', { dir: 1 }), 'h3c-tr-fwd');
     this.fwdSpeedEl = el('span', 'h3c-tr-speed', '');
     this.fwdSpeedEl.hidden = true;
     this.fwdButton.append(this.fwdSpeedEl);
