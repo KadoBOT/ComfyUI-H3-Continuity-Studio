@@ -1,11 +1,11 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=d293901c5503';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=417ffedd42c8';
+import * as model from './h3c_timeline_model.mjs?v=3e9090418f5d';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=3e9090418f5d';
 import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=fed5d2c4040a';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
