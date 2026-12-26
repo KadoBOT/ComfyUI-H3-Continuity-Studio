@@ -1,6 +1,7 @@
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=84af05671792';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=87e3e5f9b98c';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=735d577476eb';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
@@ -275,11 +276,17 @@ export class AudioLanes {
 
   renderText() {
     const state = this.editor.state, value = this.text;
+    if (!this.transcriptPanel) {
+      this.transcriptPanel = new TranscriptPanel(this.editor, {getClips: () => this.clips});
+      this.textSummary = this.transcriptPanel.root;
+    }
     this.textSettings.hidden = !value;
     this.textSelect.hidden = !value;
     const signature = JSON.stringify([value, this.clips]);
     const sameState = this.textState === state && this.textValue === value;
-    const typing = sameState && this.textSettings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
+    const activeEl = document.activeElement;
+    const typing = sameState && this.textSettings.contains(activeEl)
+      && (activeEl.tagName === 'TEXTAREA' || this.transcriptPanel.root.contains(activeEl));
     if ((!sameState || this.textKey !== signature) && !typing) {
       this.textKey = signature; this.textState = state; this.textValue = value;
       this.textSettings.replaceChildren(node('summary', null, 'Timed text · Whisper JSON'), button('Remove text', () => {
@@ -297,7 +304,7 @@ export class AudioLanes {
               try {
                 if (key === 'sync_audio') this.syncText(value,input.checked); else value.enabled = input.checked;
                 this.editor.commit();
-              }catch(error){input.checked=value[key];this.textMessage.textContent=error.message;this.textSummary.textContent=error.message;}
+              }catch(error){input.checked=value[key];this.textMessage.textContent=error.message;this.transcriptPanel.showError(error.message);}
             });
             field.append(input); row.append(field);
           }
@@ -333,21 +340,7 @@ export class AudioLanes {
       }
       this.textSettings.append(this.textSummary);
     }
-    if (!value) { setText(this.textSummary, ''); return; }
-    try {
-      validateTimedText(value);
-      const clock = textClock(value, this.clips);
-      if (!clock.resolved) { setText(this.textSummary, `@${value.audio_slot} lane is missing. Select a lane or turn sync off.`); return; }
-      if (!value.enabled) { setText(this.textSummary, 'Timed text is disabled.'); return; }
-      const index = this.editor.selected, box = state.boxes[index];
-      const start = tracks.startFrame(state,state.boxes[index]?.id) / model.FPS;
-      const window = projectTimedText(value, this.clips, start, box?.frames ?? model.totalFrames(state),
-        box && !model.isFresh(state, index) ? this.editor.host.context() : 0, model.resolvedAudio(state));
-      setText(this.textSummary, (clock.box_windows?'Audio follows boxes':`Movie ${clock.start} s · source ${clock.source_start}–${clock.source_start + clock.duration} s`)
-        + `\nClip ${index + 1} source ${window.source_windows?.map(w=>`${w.source_start}–${w.source_end}`).join(', ') || `${window.source_start ?? '—'}–${window.source_end ?? '—'}`} s · replay ${window.replay_end_ms} ms`
-        + `${window.direction ? `\nDirection: ${window.direction}` : ''}`
-        + (window.cues.length ? window.cues.map(cue => `\n${cue.start_ms}–${cue.end_ms} ms${cue.continuing ? ' · continuing' : ''}${cue.replay_only ? ' · replay only' : ''}\n${cue.text}`).join('') : '\nNo active phrases in this clip.'));
-    } catch (error) { setText(this.textSummary, error.message); }
+    this.transcriptPanel.render(value, this.clips);
   }
 
   async addFile(file) {

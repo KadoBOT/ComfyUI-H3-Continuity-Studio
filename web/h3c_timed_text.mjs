@@ -1,6 +1,17 @@
 // Exact transcript import and source/movie clocks; mirrors h3_continuity/timed_text.py.
-import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import {coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
+import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import {
+  FPS,
+  resolvedAudio,
+  visibleFrames,
+  renderedFrames,
+  keptBridges,
+  bridgeMode,
+  isZeroTimeBridge,
+  isBypassedBridge,
+  isLoopTrimActive,
+} from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import {coalesceWindows, outputWindows, resolveWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 
 function error(field, message) {
   return new Error(`timed_text.${field} ${message}`);
@@ -186,4 +197,639 @@ export function setTextSync(state, sync, audioSlot) {
   }
   value.sync_audio = sync;
   if (audioSlot !== undefined) value.audio_slot = audioSlot;
+}
+
+// ============================================================================
+// Sequence-Conformed Transcript Projection & .srt / .vtt Subtitle Formatting
+// ============================================================================
+
+const TIME_EPSILON = 1e-7;
+const MERGE_EPSILON = 1e-4;
+
+function formatSubtitleTimestamp(seconds, decimalSeparator) {
+  const totalMs = Math.max(0, Math.round((Number(seconds) || 0) * 1000));
+  const hours = Math.floor(totalMs / 3600000);
+  const remAfterHours = totalMs - hours * 3600000;
+  const mins = Math.floor(remAfterHours / 60000);
+  const remAfterMins = remAfterHours - mins * 60000;
+  const secs = Math.floor(remAfterMins / 1000);
+  const ms = remAfterMins - secs * 1000;
+  const hh = String(hours).padStart(2, '0');
+  const mm = String(mins).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  const mmm = String(ms).padStart(3, '0');
+  return `${hh}:${mm}:${ss}${decimalSeparator}${mmm}`;
+}
+
+export function formatSrtTime(seconds) {
+  return formatSubtitleTimestamp(seconds, ',');
+}
+
+export function formatVttTime(seconds) {
+  return formatSubtitleTimestamp(seconds, '.');
+}
+
+function cleanCueLines(rawText) {
+  return String(rawText ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function resolveExportCues(cuesOrState, attachment) {
+  if (Array.isArray(cuesOrState)) return cuesOrState;
+  if (cuesOrState && typeof cuesOrState === 'object') {
+    if (Array.isArray(cuesOrState.boxes)) {
+      const conformed = conformTimedText(cuesOrState, attachment);
+      return conformed.cues.length ? conformed.cues : conformed.words;
+    }
+    if (Array.isArray(cuesOrState.cues)) {
+      return cuesOrState.cues.length ? cuesOrState.cues : (cuesOrState.words ?? []);
+    }
+  }
+  return [];
+}
+
+function normalizeSubtitleItems(cuesOrState, attachment) {
+  const rawList = resolveExportCues(cuesOrState, attachment);
+  const entries = [];
+  for (const item of rawList) {
+    if (!object(item)) continue;
+    const text = cleanCueLines(item.text);
+    if (!text) continue;
+    const startSec = Number(item.outputStartSec ?? item.start);
+    const endSec = Number(item.outputEndSec ?? item.end);
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec + TIME_EPSILON) continue;
+    const startMs = Math.max(0, Math.round(startSec * 1000));
+    const endMs = Math.max(startMs + 1, Math.round(endSec * 1000));
+    entries.push({startSec: startMs / 1000, endSec: endMs / 1000, text});
+  }
+  return entries;
+}
+
+export function formatSrt(cuesOrState, attachment = undefined) {
+  const entries = normalizeSubtitleItems(cuesOrState, attachment);
+  if (!entries.length) return '';
+  return entries
+    .map((entry, idx) => (
+      `${idx + 1}\n${formatSrtTime(entry.startSec)} --> ${formatSrtTime(entry.endSec)}\n${entry.text}`
+    ))
+    .join('\n\n') + '\n';
+}
+
+export function formatVtt(cuesOrState, attachment = undefined) {
+  const entries = normalizeSubtitleItems(cuesOrState, attachment);
+  if (!entries.length) return 'WEBVTT\n';
+  const body = entries
+    .map((entry, idx) => {
+      const safeText = entry.text.replace(/-->/g, '->');
+      return `${idx + 1}\n${formatVttTime(entry.startSec)} --> ${formatVttTime(entry.endSec)}\n${safeText}`;
+    })
+    .join('\n\n');
+  return `WEBVTT\n\n${body}\n`;
+}
+
+function buildSourceWordTokens(value) {
+  const rawWords = Array.isArray(value?.words) ? value.words : [];
+  const rawCues = Array.isArray(value?.cues) ? value.cues : [];
+  if (rawWords.length) {
+    return rawWords
+      .map((item) => {
+        const text = String(item?.text ?? '').trim();
+        if (!text) return null;
+        const mid = (item.start + item.end) / 2;
+        const parentCue = rawCues.find((c) => c.start - MERGE_EPSILON <= mid && mid <= c.end + MERGE_EPSILON);
+        return {
+          id: item.id,
+          cueId: parentCue?.id ?? null,
+          text,
+          rawText: item.text,
+          start: item.start,
+          end: item.end,
+          interpolated: false,
+        };
+      })
+      .filter(Boolean);
+  }
+  const synthesized = [];
+  for (const cue of rawCues) {
+    const tokens = String(cue?.text ?? '').trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) continue;
+    const span = cue.end - cue.start;
+    if (!(span > 0)) continue;
+    const weights = tokens.map((tok) => Math.max(1, tok.length));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    let acc = 0;
+    tokens.forEach((tok, idx) => {
+      const s0 = cue.start + (acc / totalWeight) * span;
+      acc += weights[idx];
+      const s1 = idx === tokens.length - 1 ? cue.end : cue.start + (acc / totalWeight) * span;
+      if (s1 > s0) {
+        synthesized.push({
+          id: `${cue.id}:w${idx + 1}`,
+          cueId: cue.id,
+          text: tok,
+          rawText: tok,
+          start: s0,
+          end: s1,
+          interpolated: true,
+        });
+      }
+    });
+  }
+  return synthesized;
+}
+
+function buildSequenceLayout(state) {
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  if (!boxes.length) {
+    return {boxes: [], trackIndex: null, parts: [], bridges: [], clipsMeta: [], totalTimelineFrames: 0, totalOutputSec: 0};
+  }
+  const durationFn = (box, i) => visibleFrames(state, i);
+  const trackIndex = tracks.buildIndex(state, durationFn);
+  const activeBridges = keptBridges(state)
+    .filter((b) => !isZeroTimeBridge(b) && !isBypassedBridge(b) && Number.isFinite(Number(b.frames)) && Number(b.frames) > 0)
+    .map((b) => ({
+      before: b.before,
+      mode: bridgeMode(b),
+      frames: Math.round(Number(b.frames)),
+      seamFrame: trackIndex.startById.get(b.before) ?? 0,
+    }))
+    .sort((a, b) => a.seamFrame - b.seamFrame);
+
+  const rawPieces = tracks.enabled(state)
+    ? tracks.visibleSpans(state, trackIndex)
+      .filter((s) => s.end > s.start)
+      .map((s) => ({kind: s.id == null ? 'gap' : 'box', start: s.start, end: s.end, boxId: s.id}))
+    : boxes.flatMap((box, idx) => {
+        const p = trackIndex.placements[idx];
+        return p.end > p.start ? [{kind: 'box', start: p.start, end: p.end, boxId: box.id}] : [];
+      });
+
+  const orderedPieces = [];
+  let bridgeCursor = 0;
+  for (const piece of rawPieces) {
+    while (bridgeCursor < activeBridges.length && activeBridges[bridgeCursor].seamFrame <= piece.start) {
+      orderedPieces.push({kind: 'bridge', bridge: activeBridges[bridgeCursor++]});
+    }
+    let cur = piece;
+    while (bridgeCursor < activeBridges.length && activeBridges[bridgeCursor].seamFrame < cur.end) {
+      const ib = activeBridges[bridgeCursor++];
+      if (ib.seamFrame > cur.start) {
+        orderedPieces.push({...cur, end: ib.seamFrame});
+      }
+      orderedPieces.push({kind: 'bridge', bridge: ib});
+      cur = {...cur, start: ib.seamFrame};
+    }
+    if (cur.end > cur.start) orderedPieces.push(cur);
+  }
+  while (bridgeCursor < activeBridges.length) {
+    orderedPieces.push({kind: 'bridge', bridge: activeBridges[bridgeCursor++]});
+  }
+
+  if (isLoopTrimActive(state, trackIndex) && orderedPieces.length) {
+    for (let i = orderedPieces.length - 1; i >= 0; i -= 1) {
+      const last = orderedPieces[i];
+      if (last.kind !== 'bridge') {
+        if (last.end - last.start > 1) last.end -= 1;
+        else if (orderedPieces.length > 1) orderedPieces.splice(i, 1);
+        break;
+      }
+    }
+  }
+
+  const parts = [];
+  const bridgesOut = [];
+  let outputFrameCursor = 0;
+
+  for (const piece of orderedPieces) {
+    if (piece.kind === 'bridge') {
+      const ib = piece.bridge;
+      const outStart = outputFrameCursor;
+      const outEnd = outputFrameCursor + ib.frames;
+      parts.push({
+        kind: 'bridge',
+        frames: ib.frames,
+        seamFrame: ib.seamFrame,
+        bridge: ib,
+        outputStartFrame: outStart,
+        outputEndFrame: outEnd,
+        coverage: [],
+      });
+      bridgesOut.push({
+        ...ib,
+        outputStartSec: outStart / FPS,
+        outputEndSec: outEnd / FPS,
+      });
+      outputFrameCursor = outEnd;
+    } else if (piece.kind === 'gap') {
+      const frames = piece.end - piece.start;
+      const outStart = outputFrameCursor;
+      const outEnd = outputFrameCursor + frames;
+      parts.push({
+        kind: 'gap',
+        frames,
+        timelineStartFrame: piece.start,
+        timelineEndFrame: piece.end,
+        outputStartFrame: outStart,
+        outputEndFrame: outEnd,
+        inserted: false,
+        coverage: [],
+      });
+      outputFrameCursor = outEnd;
+    } else {
+      const frames = piece.end - piece.start;
+      const boxIndex = trackIndex.indexById.get(piece.boxId);
+      const box = boxes[boxIndex];
+      const placement = trackIndex.placementById.get(piece.boxId);
+      const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      const spanOffset = piece.start - placement.start;
+      const localFirst = tIn + spanOffset;
+      const outStart = outputFrameCursor;
+      const outEnd = outputFrameCursor + frames;
+      parts.push({
+        kind: 'box',
+        frames,
+        boxIndex,
+        boxId: box.id,
+        timelineStartFrame: piece.start,
+        timelineEndFrame: piece.end,
+        localFirstFrame: localFirst,
+        outputStartFrame: outStart,
+        outputEndFrame: outEnd,
+        coverage: [{box: box.id, first: localFirst, frames}],
+      });
+      outputFrameCursor = outEnd;
+    }
+  }
+
+  const clipsMeta = boxes.map((box, boxIndex) => {
+    const p = trackIndex.placements[boxIndex];
+    const rendered = renderedFrames(state, boxIndex);
+    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const boxParts = parts.filter((part) => part.kind === 'box' && part.boxIndex === boxIndex);
+    const insBefore = activeBridges
+      .filter((br) => br.seamFrame <= p.start)
+      .reduce((acc, br) => acc + br.frames, 0);
+    const outStartSec = boxParts.length ? boxParts[0].outputStartFrame / FPS : (p.start + insBefore) / FPS;
+    const outEndSec = boxParts.length
+      ? boxParts[boxParts.length - 1].outputEndFrame / FPS
+      : (p.end + insBefore) / FPS;
+    return {
+      boxIndex,
+      boxId: box.id,
+      clipNumber: boxIndex + 1,
+      timelineStartFrame: p.start,
+      timelineEndFrame: p.end,
+      outputStartSec: outStartSec,
+      outputEndSec: outEndSec,
+      trimIn,
+      trimOut,
+      renderedFrames: rendered,
+      cues: [],
+      words: [],
+    };
+  });
+
+  return {
+    boxes,
+    trackIndex,
+    parts,
+    activeBridges,
+    bridges: bridgesOut,
+    clipsMeta,
+    totalTimelineFrames: trackIndex.durationFrames,
+    totalOutputSec: outputFrameCursor / FPS,
+  };
+}
+
+function conformSingleAttachment(state, value, layout) {
+  const audioClips = Array.isArray(state?.audio_clips) ? state.audio_clips : [];
+  const clock = textClock(value, audioClips);
+  if (!value || !value.enabled || !clock.resolved || !layout.boxes.length) {
+    return {resolved: clock.resolved, enabled: Boolean(value?.enabled), cues: [], words: [], slices: []};
+  }
+
+  const {boxes, trackIndex, parts, activeBridges} = layout;
+  const slices = [];
+
+  if (value.sync_audio) {
+    const audioClip = audioClips.find((c) => c?.slot === value.audio_slot);
+    if (!audioClip) return {resolved: false, enabled: Boolean(value.enabled), cues: [], words: [], slices: []};
+    const isTracks = tracks.enabled(state);
+    const boxSpans = boxes.map((box, i) => {
+      const p = trackIndex.placements[i];
+      const trimIn = isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      const dur = renderedFrames(state, i);
+      const inserted = activeBridges.reduce((acc, br) => (br.seamFrame <= p.start ? acc + br.frames : acc), 0);
+      return {
+        id: box.id,
+        start: (p.start - trimIn) / FPS,
+        duration: dur / FPS,
+        ...(inserted ? {inserted: inserted / FPS} : {}),
+      };
+    });
+    const resolved = resolveWindows(audioClip, boxSpans);
+    const outWins = coalesceWindows(outputWindows(audioClip, resolved, parts));
+    for (const part of parts) {
+      const partOut0 = part.outputStartFrame / FPS;
+      const partOut1 = part.outputEndFrame / FPS;
+      for (const w of outWins) {
+        const w0 = Number(w.start) || 0;
+        const w1 = w0 + (Number(w.duration) || 0);
+        const ov0 = Math.max(partOut0, w0);
+        const ov1 = Math.min(partOut1, w1);
+        if (ov1 <= ov0 + TIME_EPSILON) continue;
+        const src0 = (Number(w.source_start) || 0) + (ov0 - w0);
+        const src1 = (Number(w.source_start) || 0) + (ov1 - w0);
+        const moves = part.kind !== 'bridge';
+        const tl0 = moves ? part.timelineStartFrame / FPS + (ov0 - partOut0) : part.seamFrame / FPS;
+        const tl1 = moves ? part.timelineStartFrame / FPS + (ov1 - partOut0) : part.seamFrame / FPS;
+        slices.push({
+          sourceStartSec: src0,
+          sourceEndSec: src1,
+          outputStartSec: ov0,
+          outputEndSec: ov1,
+          timelineStartSec: tl0,
+          timelineEndSec: tl1,
+          movesTimeline: moves,
+          boxIndex: part.boxIndex ?? null,
+          boxId: part.boxId ?? null,
+        });
+      }
+    }
+  } else {
+    const isTracks = tracks.enabled(state);
+    const baseOriginFrames = new Array(boxes.length).fill(0);
+    if (isTracks) {
+      for (let i = 0; i < boxes.length; i += 1) {
+        const tIn = Number.isInteger(boxes[i].trim_in) && boxes[i].trim_in > 0 ? boxes[i].trim_in : 0;
+        baseOriginFrames[i] = trackIndex.placements[i].start - tIn;
+      }
+    } else {
+      let cursor = 0;
+      const originByRoot = new Map();
+      for (let i = 0; i < boxes.length; i += 1) {
+        const box = boxes[i];
+        const rootId = typeof box.source_box === 'string' && box.source_box.trim()
+          ? box.source_box.trim()
+          : box.id;
+        if (originByRoot.has(rootId)) {
+          baseOriginFrames[i] = originByRoot.get(rootId);
+        } else {
+          baseOriginFrames[i] = cursor;
+          originByRoot.set(rootId, cursor);
+          cursor += renderedFrames(state, i);
+        }
+      }
+    }
+
+    const vStart = Number(value.start) || 0;
+    const vSourceStart = Number(value.source_start) || 0;
+    const vEnd = vStart + (Number(value.duration) || 0);
+
+    for (const part of parts) {
+      if (part.kind !== 'box') continue;
+      const partOut0 = part.outputStartFrame / FPS;
+      const movie0 = (baseOriginFrames[part.boxIndex] + part.localFirstFrame) / FPS;
+      const movie1 = (baseOriginFrames[part.boxIndex] + part.localFirstFrame + part.frames) / FPS;
+      const ov0 = Math.max(movie0, vStart);
+      const ov1 = Math.min(movie1, vEnd);
+      if (ov1 <= ov0 + TIME_EPSILON) continue;
+      const off0 = ov0 - movie0;
+      const off1 = ov1 - movie0;
+      slices.push({
+        sourceStartSec: vSourceStart + (ov0 - vStart),
+        sourceEndSec: vSourceStart + (ov1 - vStart),
+        outputStartSec: partOut0 + off0,
+        outputEndSec: partOut0 + off1,
+        timelineStartSec: part.timelineStartFrame / FPS + off0,
+        timelineEndSec: part.timelineStartFrame / FPS + off1,
+        movesTimeline: true,
+        boxIndex: part.boxIndex,
+        boxId: part.boxId,
+      });
+    }
+  }
+
+  const computeFrames = (slice, tl0, tl1) => {
+    if (!slice.movesTimeline) {
+      const f = Math.max(0, Math.round(tl0 * FPS));
+      return {inFrame: f, outFrame: f, localInFrame: null, localOutFrame: null};
+    }
+    if (slice.boxIndex != null) {
+      const p = trackIndex.placements[slice.boxIndex];
+      const box = boxes[slice.boxIndex];
+      const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      const visStart = p.start;
+      const visEnd = p.end;
+      if (visEnd > visStart) {
+        const inFrame = Math.max(visStart, Math.min(visEnd - 1, Math.round(tl0 * FPS)));
+        const outFrame = Math.max(inFrame + 1, Math.min(visEnd, Math.round(tl1 * FPS)));
+        return {
+          inFrame,
+          outFrame,
+          localInFrame: tIn + (inFrame - visStart),
+          localOutFrame: tIn + (outFrame - visStart),
+        };
+      }
+    }
+    const inFrame = Math.max(0, Math.round(tl0 * FPS));
+    const outFrame = Math.max(inFrame + 1, Math.round(tl1 * FPS));
+    return {inFrame, outFrame, localInFrame: null, localOutFrame: null};
+  };
+
+  const rawCueSlices = [];
+  for (const cue of value.cues ?? []) {
+    for (const slice of slices) {
+      const s0 = Math.max(cue.start, slice.sourceStartSec);
+      const s1 = Math.min(cue.end, slice.sourceEndSec);
+      if (s1 <= s0 + TIME_EPSILON) continue;
+      const off0 = s0 - slice.sourceStartSec;
+      const off1 = s1 - slice.sourceStartSec;
+      const out0 = slice.outputStartSec + off0;
+      const out1 = slice.outputStartSec + off1;
+      const tl0 = slice.movesTimeline ? slice.timelineStartSec + off0 : slice.timelineStartSec;
+      const tl1 = slice.movesTimeline ? slice.timelineStartSec + off1 : slice.timelineStartSec;
+      const frames = computeFrames(slice, tl0, tl1);
+      rawCueSlices.push({
+        id: cue.id,
+        text: cue.text,
+        sourceStartSec: s0,
+        sourceEndSec: s1,
+        outputStartSec: out0,
+        outputEndSec: out1,
+        timelineStartSec: tl0,
+        timelineEndSec: tl1,
+        inFrame: frames.inFrame,
+        outFrame: frames.outFrame,
+        boxIndex: slice.boxIndex,
+        boxId: slice.boxId,
+        clipNumber: slice.boxIndex != null ? slice.boxIndex + 1 : null,
+      });
+    }
+  }
+  rawCueSlices.sort((a, b) => a.outputStartSec - b.outputStartSec || a.sourceStartSec - b.sourceStartSec);
+
+  const coalescedCues = [];
+  for (const item of rawCueSlices) {
+    const prev = coalescedCues.length ? coalescedCues[coalescedCues.length - 1] : null;
+    if (prev && prev.id === item.id && Math.abs(prev.outputEndSec - item.outputStartSec) < MERGE_EPSILON) {
+      prev.outputEndSec = item.outputEndSec;
+      prev.sourceEndSec = Math.max(prev.sourceEndSec, item.sourceEndSec);
+      prev.timelineEndSec = Math.max(prev.timelineEndSec, item.timelineEndSec);
+      prev.outFrame = Math.max(prev.outFrame, item.outFrame);
+    } else {
+      coalescedCues.push({...item});
+    }
+  }
+
+  const sourceWords = buildSourceWordTokens(value);
+  const rawWordSlices = [];
+  for (const word of sourceWords) {
+    for (const slice of slices) {
+      const s0 = Math.max(word.start, slice.sourceStartSec);
+      const s1 = Math.min(word.end, slice.sourceEndSec);
+      if (s1 <= s0 + TIME_EPSILON) continue;
+      const off0 = s0 - slice.sourceStartSec;
+      const off1 = s1 - slice.sourceStartSec;
+      const out0 = slice.outputStartSec + off0;
+      const out1 = slice.outputStartSec + off1;
+      const tl0 = slice.movesTimeline ? slice.timelineStartSec + off0 : slice.timelineStartSec;
+      const tl1 = slice.movesTimeline ? slice.timelineStartSec + off1 : slice.timelineStartSec;
+      const frames = computeFrames(slice, tl0, tl1);
+      rawWordSlices.push({
+        id: word.id,
+        cueId: word.cueId,
+        text: word.text,
+        rawText: word.rawText,
+        interpolated: word.interpolated,
+        sourceStartSec: s0,
+        sourceEndSec: s1,
+        outputStartSec: out0,
+        outputEndSec: out1,
+        timelineStartSec: tl0,
+        timelineEndSec: tl1,
+        inFrame: frames.inFrame,
+        outFrame: frames.outFrame,
+        localInFrame: frames.localInFrame,
+        localOutFrame: frames.localOutFrame,
+        boxIndex: slice.boxIndex,
+        boxId: slice.boxId,
+        clipNumber: slice.boxIndex != null ? slice.boxIndex + 1 : null,
+        _sliceDur: out1 - out0,
+      });
+    }
+  }
+  rawWordSlices.sort((a, b) => a.outputStartSec - b.outputStartSec || a.sourceStartSec - b.sourceStartSec);
+
+  const coalescedWords = [];
+  for (const item of rawWordSlices) {
+    const prev = coalescedWords.length ? coalescedWords[coalescedWords.length - 1] : null;
+    if (
+      prev
+      && prev.id === item.id
+      && Math.abs(prev.outputEndSec - item.outputStartSec) < MERGE_EPSILON
+      && Math.abs(prev.sourceEndSec - item.sourceStartSec) < MERGE_EPSILON
+    ) {
+      if (item._sliceDur > prev._sliceDur && item.boxIndex != null) {
+        prev.boxIndex = item.boxIndex;
+        prev.boxId = item.boxId;
+        prev.clipNumber = item.clipNumber;
+        prev.inFrame = item.inFrame;
+        prev.outFrame = item.outFrame;
+        prev.localInFrame = item.localInFrame;
+        prev.localOutFrame = item.localOutFrame;
+        prev._sliceDur = item._sliceDur;
+      }
+      prev.outputEndSec = item.outputEndSec;
+      prev.sourceEndSec = item.sourceEndSec;
+      prev.timelineEndSec = Math.max(prev.timelineEndSec, item.timelineEndSec);
+    } else {
+      coalescedWords.push({...item});
+    }
+  }
+
+  return {
+    resolved: true,
+    enabled: true,
+    cues: coalescedCues,
+    rawCueSlices,
+    words: coalescedWords,
+    slices,
+  };
+}
+
+/**
+ * Projects `attachment` (or `state.timed_text` / `state.text_lanes`) onto the edited sequence clock,
+ * accounting for non-destructive `trim_in` / `trim_out`, clip offsets, `box_windows`, `through_bridges`,
+ * multi-track `visibleSpans`, `loop_to_start` trim, and inserted `insert` / `flf2va` bridge durations.
+ */
+export function conformTimedText(state, attachment = undefined) {
+  const layout = buildSequenceLayout(state);
+  const clips = layout.clipsMeta.map((c) => ({...c, cues: [], words: []}));
+
+  let attachments = [];
+  if (attachment !== undefined) {
+    if (attachment != null) attachments = [attachment];
+  } else if (state?.timed_text != null) {
+    attachments = [state.timed_text];
+  } else if (Array.isArray(state?.text_lanes) && state.text_lanes.length) {
+    attachments = state.text_lanes.map((lane) => lane?.attachment).filter(Boolean);
+  }
+
+  if (!attachments.length) {
+    return {
+      resolved: false,
+      enabled: false,
+      cues: [],
+      words: [],
+      clips,
+      bridges: layout.bridges,
+      totalTimelineFrames: layout.totalTimelineFrames,
+      totalOutputSec: layout.totalOutputSec,
+    };
+  }
+
+  const allCues = [];
+  const allWords = [];
+  let anyResolved = false;
+  let anyEnabled = false;
+
+  for (let aIdx = 0; aIdx < attachments.length; aIdx += 1) {
+    const part = conformSingleAttachment(state, attachments[aIdx], layout);
+    if (part.resolved) anyResolved = true;
+    if (part.enabled) anyEnabled = true;
+    for (const c of part.cues) allCues.push(c);
+    for (const rc of part.rawCueSlices ?? []) {
+      if (rc.boxIndex != null && clips[rc.boxIndex]) clips[rc.boxIndex].cues.push(rc);
+    }
+    for (const w of part.words) {
+      const clean = {...w};
+      delete clean._sliceDur;
+      allWords.push(clean);
+    }
+  }
+
+  allCues.sort((a, b) => a.outputStartSec - b.outputStartSec || a.sourceStartSec - b.sourceStartSec);
+  allWords.sort((a, b) => a.outputStartSec - b.outputStartSec || a.sourceStartSec - b.sourceStartSec);
+  allWords.forEach((word, index) => {
+    word.index = index;
+    if (word.boxIndex != null && clips[word.boxIndex]) {
+      clips[word.boxIndex].words.push(word);
+    }
+  });
+
+  return {
+    resolved: anyResolved,
+    enabled: anyEnabled,
+    cues: allCues,
+    words: allWords,
+    clips,
+    bridges: layout.bridges,
+    totalTimelineFrames: layout.totalTimelineFrames,
+    totalOutputSec: layout.totalOutputSec,
+  };
 }
