@@ -3073,8 +3073,7 @@ class H3C_Timeline(io.ComfyNode):
                     and attempt["state"] == "pending" for attempt in owner_job["attempts"]))
         if render_patch is None and parsed.render_box is not None and (receipt is not None or not scheduled_next):
             known = dict(width=width, height=height, context_frames=context, carry_audio=carry_audio,
-                         ref_image_size=ref_image_size, audio_context_frames=audio_context_frames,
-                         trigger_words=norm_triggers)
+                         ref_image_size=ref_image_size, audio_context_frames=audio_context_frames)
             box_id = parsed.boxes[parsed.render_box - 1].id
             with continuity.sequence_read_lock(folder):
                 check = (regeneration.validate(folder, parsed, known, box_id, receipt) if receipt is not None
