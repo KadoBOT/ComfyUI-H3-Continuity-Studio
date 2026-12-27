@@ -8,7 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=834849f1f604';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=1c1f0d134d6d';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=987a2188fe2a';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
