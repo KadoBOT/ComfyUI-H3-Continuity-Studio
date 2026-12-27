@@ -131,7 +131,11 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
         tokens = record.get("tokens", 2)
         entry_dir = folder
         if "layer" in record:
-            entry = layer_entries[record["layer"]]
+            entry = (layer_entries or {}).get(record["layer"])
+            if entry is None:
+                raise ValueError(
+                    f"H3 Timeline: memory source box {record['index']}'s video layer {record['layer']!r} is missing"
+                )
         elif record.get("source_take"):
             if manifest is None:
                 manifest = store.load_manifest(folder)
