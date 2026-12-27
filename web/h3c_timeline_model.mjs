@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=417ffedd42c8';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=32f36cccdd25';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=417ffedd42c8';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=32f36cccdd25';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -1523,6 +1523,9 @@ export function buildAudioIndex(state, trackIndex = null) {
     platesBySlotId: null,
     entityById: null,
     allowedContext: null,
+    sceneStarts: null,
+    castAppearances: null,
+    platePrefix: null,
   };
 }
 
@@ -1566,6 +1569,97 @@ function getEntityMap(state, renderIndex) {
       .map((entity) => [entity.id, entity]));
   }
   return renderIndex.entityById;
+}
+
+function getSceneStarts(state, renderIndex) {
+  if (!renderIndex.sceneStarts) {
+    const starts = new Array(state.boxes.length);
+    for (const group of renderIndex.trackIndex.byTrack.values()) {
+      if (!group.length) continue;
+      let start = group[0];
+      for (let p = 0; p < group.length; p++) {
+        const i = group[p];
+        const box = state.boxes[i];
+        if ((box.cut && box.new_scene) || box.plate_changes?.length) start = i;
+        starts[i] = start;
+      }
+    }
+    renderIndex.sceneStarts = starts;
+  }
+  return renderIndex.sceneStarts;
+}
+
+function getCastAppearances(state, renderIndex) {
+  if (!renderIndex.castAppearances) {
+    const characterBoxes = new Map();
+    const placeBoxes = new Map();
+    for (let i = 0; i < state.boxes.length; i++) {
+      const schedule = state.boxes[i].schedule;
+      if (!schedule) continue;
+      if (Array.isArray(schedule.entities)) {
+        for (const id of schedule.entities) {
+          let list = characterBoxes.get(id);
+          if (!list) {
+            list = [i];
+            characterBoxes.set(id, list);
+          } else if (list[list.length - 1] !== i) {
+            list.push(i);
+          }
+        }
+      }
+      if (schedule.place != null) {
+        let list = placeBoxes.get(schedule.place);
+        if (!list) {
+          list = [i];
+          placeBoxes.set(schedule.place, list);
+        } else {
+          list.push(i);
+        }
+      }
+    }
+    renderIndex.castAppearances = {characterBoxes, placeBoxes};
+  }
+  return renderIndex.castAppearances;
+}
+
+function getPlatePrefix(state, renderIndex) {
+  if (!renderIndex.platePrefix) {
+    const n = state.boxes.length;
+    const platesBefore = new Array(n);
+    const errorBefore = new Array(n).fill(null);
+    const sortedChanges = new Array(n).fill(null);
+    const platesMap = getPlatesMap(state, renderIndex);
+    let current = {};
+    let firstErrorSlot = null;
+    for (let i = 0; i < n; i++) {
+      platesBefore[i] = current;
+      errorBefore[i] = firstErrorSlot;
+      if (firstErrorSlot) continue;
+      const changes = state.boxes[i].plate_changes;
+      if (!changes?.length) continue;
+      const sorted = [...changes].sort((a, b) => a.frame - b.frame);
+      sortedChanges[i] = sorted;
+      let next = null;
+      for (const change of sorted) {
+        if (state.reference_replacements?.[change.slot]) continue;
+        if (!change.revision) {
+          if (next === null) next = {...current};
+          delete next[change.slot];
+          continue;
+        }
+        const revision = platesMap.get(`${change.slot}\0${change.revision}`);
+        if (!revision?.image) {
+          firstErrorSlot = change.slot;
+          break;
+        }
+        if (next === null) next = {...current};
+        next[change.slot] = revision;
+      }
+      if (!firstErrorSlot && next !== null) current = next;
+    }
+    renderIndex.platePrefix = {platesBefore, errorBefore, sortedChanges};
+  }
+  return renderIndex.platePrefix;
 }
 
 export function resolvedAudio(state, renderIndex = null) {
@@ -1666,9 +1760,28 @@ export function globalFrame(state, index, frame, trackIndex = null) {
 }
 
 export function effectivePlates(state, index, frame = 0, renderIndex = null) {
-  if (renderIndex && !renderIndex.hasPlateChanges) return {};
+  if (renderIndex) {
+    if (!renderIndex.hasPlateChanges) return {};
+    const {platesBefore, errorBefore, sortedChanges} = getPlatePrefix(state, renderIndex);
+    if (errorBefore[index]) {
+      throw new Error(`The accepted plate for @${errorBefore[index]} is missing. Choose a plate again.`);
+    }
+    const result = {...platesBefore[index]};
+    const changes = sortedChanges[index];
+    if (changes) {
+      const platesMap = getPlatesMap(state, renderIndex);
+      for (const change of changes) {
+        if (state.reference_replacements?.[change.slot]) continue;
+        if (change.frame > frame) continue;
+        if (!change.revision) { delete result[change.slot]; continue; }
+        const revision = platesMap.get(`${change.slot}\0${change.revision}`);
+        if (!revision?.image) throw new Error(`The accepted plate for @${change.slot} is missing. Choose a plate again.`);
+        result[change.slot] = revision;
+      }
+    }
+    return result;
+  }
   const result = {};
-  const platesMap = renderIndex ? getPlatesMap(state, renderIndex) : null;
   for (let i = 0; i <= index; i++) {
     const changes = state.boxes[i].plate_changes;
     if (!changes?.length) continue;
@@ -1676,8 +1789,7 @@ export function effectivePlates(state, index, frame = 0, renderIndex = null) {
       if(state.reference_replacements?.[change.slot])continue;
       if (i === index && change.frame > frame) continue;
       if (!change.revision) { delete result[change.slot]; continue; }
-      const revision = platesMap ? platesMap.get(`${change.slot}\0${change.revision}`)
-        : state.plates?.find((p) => p.id === change.revision && p.slot === change.slot);
+      const revision = state.plates?.find((p) => p.id === change.revision && p.slot === change.slot);
       if (!revision?.image) throw new Error(`The accepted plate for @${change.slot} is missing. Choose a plate again.`);
       result[change.slot] = revision;
     }
@@ -1960,8 +2072,8 @@ export function memorySources(state, index, renderIndex = null, precomputedMenti
   const box = state.boxes[index];
   if (!box || !box.memory || box.memory === 'off') return [];
   const ti = renderIndex?.trackIndex ?? null;
-  const sources = box.memory === 'scene' ? sceneSources(state, index, ti)
-    : box.memory === 'scene_tail' ? sceneTailSources(state, index, ti)
+  const sources = box.memory === 'scene' ? sceneSources(state, index, renderIndex)
+    : box.memory === 'scene_tail' ? sceneTailSources(state, index, renderIndex)
     : box.memory === 'cast' ? castSources(state, index, renderIndex, precomputedMentions) : box.memories ?? [];
   const beforeIndex=tracks.previousIndex(state,index,false,ti);
   if (beforeIndex===null || !box.cut || box.new_scene) return sources;
@@ -1974,30 +2086,42 @@ export function memorySources(state, index, renderIndex = null, precomputedMenti
     ...sources.filter(item => box.memory === 'selected' || item.box !== previous.id)];
 }
 
-function sceneSources(state, index, trackIndex = null) {
+function sceneSources(state, index, renderIndex = null) {
   const box = state.boxes[index];
-  const indices=tracks.trackIndices(state,index,trackIndex);
-  const pos=trackIndex ? trackIndex.posInTrack[index] : indices.indexOf(index);
-  let start=indices[0];
-  for(let p=0;p<=pos;p++) {
-    const i=indices[p];
-    if ((state.boxes[i].cut&&state.boxes[i].new_scene)||state.boxes[i].plate_changes?.length) start=i;
+  const ti = renderIndex?.trackIndex ?? null;
+  const indices = tracks.trackIndices(state, index, ti);
+  const pos = ti ? ti.posInTrack[index] : indices.indexOf(index);
+  let start;
+  if (renderIndex) {
+    start = getSceneStarts(state, renderIndex)[index];
+  } else {
+    start = indices[0];
+    for (let p = 0; p <= pos; p++) {
+      const i = indices[p];
+      if ((state.boxes[i].cut && state.boxes[i].new_scene) || state.boxes[i].plate_changes?.length) start = i;
+    }
   }
-  if(start===index) return [];
-  const previous=state.boxes[indices[pos-1]];
+  if (start === index) return [];
+  const previous = state.boxes[indices[pos - 1]];
   return [{box: state.boxes[start].id, frame: 0, label: 'scene establishing view'}, box.cut
     ? {box: previous.id, frame: Math.max(0, previous.frames - 5), label: 'the moment before this cut'}
     : {box: previous.id, frame: Math.max(0, Math.floor((previous.frames - 5) / 2)), label: 'earlier view of the current scene'}];
 }
 
-function sceneTailSources(state, index, trackIndex = null) {
+function sceneTailSources(state, index, renderIndex = null) {
   const box = state.boxes[index];
-  const indices = tracks.trackIndices(state, index, trackIndex);
-  const pos = trackIndex ? trackIndex.posInTrack[index] : indices.indexOf(index);
-  let start = indices[0];
-  for (let p = 0; p <= pos; p++) {
-    const i = indices[p];
-    if ((state.boxes[i].cut && state.boxes[i].new_scene) || state.boxes[i].plate_changes?.length) start = i;
+  const ti = renderIndex?.trackIndex ?? null;
+  const indices = tracks.trackIndices(state, index, ti);
+  const pos = ti ? ti.posInTrack[index] : indices.indexOf(index);
+  let start;
+  if (renderIndex) {
+    start = getSceneStarts(state, renderIndex)[index];
+  } else {
+    start = indices[0];
+    for (let p = 0; p <= pos; p++) {
+      const i = indices[p];
+      if ((state.boxes[i].cut && state.boxes[i].new_scene) || state.boxes[i].plate_changes?.length) start = i;
+    }
   }
   if (start === index) return [];
   const previous = state.boxes[indices[pos - 1]];
@@ -2038,7 +2162,7 @@ function castSources(state, index, renderIndex = null, precomputedMentions = nul
   const foundMentions = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
   const budget = Math.max(0, 3 - refmodVideos(state, index, renderIndex, foundMentions));
   const schedule = box.schedule;
-  if (!state.bible || !record(schedule)) return sceneSources(state, index, ti).slice(0, budget);
+  if (!state.bible || !record(schedule)) return sceneSources(state, index, renderIndex).slice(0, budget);
   const position = ti ? ti.indexById : new Map(state.boxes.map((item, i) => [item.id, i]));
   const byId = renderIndex ? getEntityMap(state, renderIndex)
     : new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
@@ -2048,12 +2172,12 @@ function castSources(state, index, renderIndex = null, precomputedMentions = nul
   for (const id of Array.isArray(schedule.entities) ? schedule.entities : []) {
     const entity = byId.get(id);
     if (entity?.kind === 'character' && !shownAt(state, index, entity, position, mentionedImages))
-      found.push(castMoment(state, index, entity, position, characterBox));
+      found.push(castMoment(state, index, entity, position, characterBox, renderIndex));
   }
   const place = schedule.place == null ? undefined : byId.get(schedule.place);
   const previous = index ? state.boxes[index - 1].schedule : undefined;
   const atPlace = !!place && record(previous) && previous.place === place.id;
-  if (place && !(atPlace && !box.cut)) found.push(castMoment(state, index, place, position, placeBox));
+  if (place && !(atPlace && !box.cut)) found.push(castMoment(state, index, place, position, placeBox, renderIndex));
   if (atPlace && box.cut) {
     const before = state.boxes[index - 1];
     found.push({box: before.id, frame: Math.max(0, before.frames - 5), label: 'the moment before this cut'});
@@ -2082,7 +2206,7 @@ function shownAt(state, index, entity, positionMap = null, mentionedImages = nul
   return own.some((slot) => mentioned.has(slot));
 }
 
-function castMoment(state, index, entity, position, earlierBox) {
+function castMoment(state, index, entity, position, earlierBox, renderIndex = null) {
   const look = lookAt(entity, state.boxes, index, position);
   const start = look ? position.get(entity.looks[look - 1].from) : 0;
   let moment = null;
@@ -2091,13 +2215,28 @@ function castMoment(state, index, entity, position, earlierBox) {
     if (at !== undefined && start <= at && at < index && Number.isInteger(pin.frame) && pin.frame >= 0
         && pin.frame < state.boxes[at].frames && (!moment || at >= moment.at)) moment = {at, frame: pin.frame};
   }
-  moment ??= earlierBox(state, index, entity, start);
+  moment ??= earlierBox(state, index, entity, start, renderIndex);
   if (!moment) return null;
   const label = Object.entries(state.boxes[index].cast ?? {}).find(([, value]) => value === entity.id)?.[0] ?? entity.name;
   return {box: state.boxes[moment.at].id, frame: moment.frame, label: `showing ${label}`};
 }
 
-function characterBox(state, index, entity, start) {
+function characterBox(state, index, entity, start, renderIndex = null) {
+  if (renderIndex) {
+    const list = getCastAppearances(state, renderIndex).characterBoxes.get(entity.id);
+    if (!list?.length) return null;
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid] < start) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo < list.length && list[lo] < index) {
+      const at = list[lo];
+      return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
+    }
+    return null;
+  }
   for (let at = start; at < index; at++) {
     const box = state.boxes[at];
     if (Array.isArray(box.schedule?.entities) && box.schedule.entities.includes(entity.id)) {
@@ -2107,7 +2246,22 @@ function characterBox(state, index, entity, start) {
   return null;
 }
 
-function placeBox(state, index, entity, start) {
+function placeBox(state, index, entity, start, renderIndex = null) {
+  if (renderIndex) {
+    const list = getCastAppearances(state, renderIndex).placeBoxes.get(entity.id);
+    if (!list?.length) return null;
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid] < index) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && list[lo - 1] >= start) {
+      const at = list[lo - 1];
+      return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
+    }
+    return null;
+  }
   for (let at = index - 1; at >= start; at--) {
     if (state.boxes[at].schedule?.place === entity.id) return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
   }

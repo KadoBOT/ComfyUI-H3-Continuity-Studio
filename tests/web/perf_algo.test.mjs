@@ -188,6 +188,255 @@ test('model.buildAudioIndex produces identical results to non-indexed model and 
   }
 });
 
+test('renderIndex sceneStarts, castAppearances, and platePrefix match non-indexed paths across acts, looks, pins, duplicate entities, and multi-frame plates', () => {
+  for (const withTracks of [false, true]) {
+    const boxes = [];
+    let cursor = 0;
+    for (let i = 0; i < 20; i++) {
+      const id = `b${i + 1}`;
+      const cut = i === 0 || i % 3 === 0;
+      const frames = 72;
+      const memory = i % 5 === 0 ? 'cast' : i % 5 === 1 ? 'scene' : i % 5 === 2 ? 'scene_tail' : i % 5 === 3 ? 'cast' : 'off';
+      const box = {
+        id,
+        frames,
+        cut,
+        new_scene: i === 6 || i === 14,
+        prompt: i % 2 === 0 ? 'Wide shot of @image1 and @image2.' : 'Close-up with @image1.',
+        seed: 2000 + i,
+        first: '',
+        last: '',
+        memory,
+        schedule: i === 19 ? undefined : {
+          // Include duplicate entity IDs within a single box's schedule.entities
+          entities: i % 2 === 0 ? ['e1', 'e1', 'e2'] : ['e2', 'e3', 'e2'],
+          place: i < 7 ? 'p1' : i < 14 ? 'p2' : 'p1',
+        },
+        cast: {'<Hero>': 'e1', '<Guide>': 'e2'},
+        ...(i === 3 ? {
+          // Unsorted plate_changes at multiple frames in one box
+          plate_changes: [
+            {slot: 'image2', frame: 36, revision: 'pl2_b'},
+            {slot: 'image1', frame: 12, revision: 'pl1_a'},
+            {slot: 'image2', frame: 0, revision: 'pl2_a'},
+          ],
+        } : {}),
+        ...(i === 8 ? {
+          // Clear image2 at frame 18, replace image1 at frame 0, touch replaced slot image3
+          plate_changes: [
+            {slot: 'image2', frame: 18, revision: ''},
+            {slot: 'image1', frame: 0, revision: 'pl1_b'},
+            {slot: 'image3', frame: 6, revision: 'missing_but_replaced'},
+          ],
+        } : {}),
+        ...(i === 13 ? {
+          plate_changes: [{slot: 'image2', frame: 24, revision: 'pl2_a'}],
+        } : {}),
+      };
+      if (withTracks) {
+        const track = i % 3 === 2 ? 'v2' : 'v1';
+        box.track = track;
+        box.start = track === 'v1' ? cursor : Math.max(0, cursor - 36);
+        if (track === 'v1') cursor += frames;
+      }
+      boxes.push(box);
+    }
+    const state = model.parseState(JSON.stringify({
+      version: 1,
+      prompt: 'Multi-act drama.',
+      boxes,
+      reference_replacements: {image3: {filename: 'override.png', subfolder: '', type: 'input'}},
+      plates: [
+        {id: 'pl1_a', slot: 'image1', image: {filename: 'pl1_a.png', subfolder: '', type: 'output'}},
+        {id: 'pl1_b', slot: 'image1', image: {filename: 'pl1_b.png', subfolder: '', type: 'output'}},
+        {id: 'pl2_a', slot: 'image2', image: {filename: 'pl2_a.png', subfolder: '', type: 'output'}},
+        {id: 'pl2_b', slot: 'image2', image: {filename: 'pl2_b.png', subfolder: '', type: 'output'}},
+      ],
+      bible: {
+        style: '35mm film.',
+        entities: [
+          {
+            id: 'e1', kind: 'character', name: 'Mara', description: 'Act 1', pictures: [],
+            looks: [
+              {from: 'b6', description: 'Act 2 coat', pictures: []},
+              {from: 'b13', description: 'Act 3 cloak', pictures: ['image1']},
+            ],
+            pins: [{box: 'b2', frame: 10}, {box: 'b7', frame: 20}, {box: 'b15', frame: 5}],
+          },
+          {
+            id: 'e2', kind: 'character', name: 'Ivo', description: 'Guide', pictures: [],
+            looks: [{from: 'b10', description: 'Wounded', pictures: []}],
+            pins: [{box: 'b1', frame: 999}], // out-of-range pin frame must be ignored
+          },
+          {id: 'e3', kind: 'character', name: 'Nia', description: 'Scout', pictures: [], looks: [], pins: []},
+          {
+            id: 'p1', kind: 'place', name: 'Hall', description: 'Marble hall', pictures: [],
+            looks: [{from: 'b14', description: 'Ruined hall', pictures: []}],
+            pins: [{box: 'b3', frame: 15}],
+          },
+          {id: 'p2', kind: 'place', name: 'Courtyard', description: 'Stone yard', pictures: [], looks: [], pins: []},
+        ],
+      },
+      ...(withTracks ? {
+        tracks: [
+          {id: 'v1', type: 'video', name: 'Video 1'},
+          {id: 'v2', type: 'video', name: 'Video 2'},
+        ],
+      } : {}),
+    }));
+
+    const renderIndex = model.buildAudioIndex(state);
+    // Lazy cache fields must start null before any query
+    assert.equal(renderIndex.sceneStarts, null);
+    assert.equal(renderIndex.castAppearances, null);
+    assert.equal(renderIndex.platePrefix, null);
+
+    for (let i = 0; i < state.boxes.length; i++) {
+      assert.deepEqual(model.memorySources(state, i, renderIndex), model.memorySources(state, i));
+      for (const frame of [0, 11, 12, 18, 24, 36, 71]) {
+        const indexed = model.effectivePlates(state, i, frame, renderIndex);
+        const direct = model.effectivePlates(state, i, frame);
+        assert.deepEqual(indexed, direct);
+        // Mutating the returned object must not corrupt cached prefix snapshots
+        indexed.image1 = {id: 'mutated', slot: 'image1'};
+        indexed.extra = {id: 'injected', slot: 'extra'};
+      }
+      assert.deepEqual(model.describeBox(state, i, CONNECTED, 39, renderIndex), model.describeBox(state, i, CONNECTED, 39));
+    }
+
+    assert.ok(Array.isArray(renderIndex.sceneStarts));
+    assert.ok(renderIndex.castAppearances?.characterBoxes instanceof Map);
+    assert.ok(renderIndex.platePrefix?.platesBefore.length === state.boxes.length);
+  }
+});
+
+test('effectivePlates with renderIndex preserves exact missing-plate error boundaries and messages', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'b1', frames: 72, cut: true, prompt: '@image1', plate_changes: [{slot: 'image1', frame: 0, revision: 'pl1'}]},
+      {id: 'b2', frames: 72, cut: false, prompt: '@image1 @image2'},
+      {
+        id: 'b3', frames: 72, cut: true, prompt: '@image1 @image2',
+        plate_changes: [
+          {slot: 'image2', frame: 24, revision: 'missing_rev'},
+          {slot: 'image1', frame: 0, revision: 'pl1'},
+        ],
+      },
+      // Later box clears image2, but non-indexed scan still throws when passing through b3
+      {id: 'b4', frames: 72, cut: true, prompt: '@image1', plate_changes: [{slot: 'image2', frame: 0, revision: ''}]},
+    ],
+    plates: [{id: 'pl1', slot: 'image1', image: {filename: 'pl1.png', subfolder: '', type: 'output'}}],
+  }));
+
+  const renderIndex = model.buildAudioIndex(state);
+
+  // Boxes before b3 succeed identically
+  for (const idx of [0, 1]) {
+    assert.deepEqual(model.effectivePlates(state, idx, 0, renderIndex), model.effectivePlates(state, idx, 0));
+  }
+
+  // On b3 before frame 24, missing plate at frame 24 must NOT throw
+  for (const frame of [0, 12, 23]) {
+    assert.deepEqual(model.effectivePlates(state, 2, frame, renderIndex), model.effectivePlates(state, 2, frame));
+  }
+
+  // On b3 at/after frame 24, both indexed and non-indexed throw the same error
+  for (const frame of [24, 48]) {
+    let expectedMsg = null;
+    assert.throws(() => model.effectivePlates(state, 2, frame), (err) => { expectedMsg = err.message; return true; });
+    assert.throws(() => model.effectivePlates(state, 2, frame, renderIndex), {message: expectedMsg});
+  }
+
+  // On b4 (after b3), both indexed and non-indexed throw immediately at frame 0 with the same error
+  let expectedAfterMsg = null;
+  assert.throws(() => model.effectivePlates(state, 3, 0), (err) => { expectedAfterMsg = err.message; return true; });
+  assert.throws(() => model.effectivePlates(state, 3, 0, renderIndex), {message: expectedAfterMsg});
+});
+
+test('renderIndex effectivePlates, memorySources, and describeBox scale near-linearly from 25 to 400 boxes', () => {
+  const makeScalingState = (count) => {
+    const boxes = [];
+    for (let i = 0; i < count; i++) {
+      boxes.push({
+        id: `b${i + 1}`,
+        frames: 72,
+        cut: i === 0 || i % 3 === 0,
+        new_scene: i > 0 && i % 80 === 0,
+        prompt: 'Shot with @image1 and @image2.',
+        seed: 1000 + i,
+        first: '',
+        last: '',
+        memory: i % 3 === 0 ? 'cast' : i % 3 === 1 ? 'scene' : 'scene_tail',
+        schedule: {entities: ['e1', 'e2', 'e3'], place: i % 5 === 0 ? 'p1' : 'p2'},
+        cast: {'<Subject 1>': 'e1', '<Subject 2>': 'e2'},
+        ...(i % 10 === 0 ? {plate_changes: [{slot: 'image1', frame: 24, revision: 'pl1'}, {slot: 'image2', frame: 0, revision: 'pl2'}]} : {}),
+      });
+    }
+    return model.parseState(JSON.stringify({
+      version: 1,
+      prompt: 'Cinematic.',
+      boxes,
+      plates: [
+        {id: 'pl1', slot: 'image1', image: {filename: 'p1.png', subfolder: '', type: 'output'}},
+        {id: 'pl2', slot: 'image2', image: {filename: 'p2.png', subfolder: '', type: 'output'}},
+      ],
+      bible: {
+        style: 'Grain.',
+        entities: [
+          {id: 'e1', kind: 'character', name: 'Mara', description: 'A', pictures: [], looks: [], pins: []},
+          {id: 'e2', kind: 'character', name: 'Ivo', description: 'B', pictures: [], looks: [], pins: []},
+          {id: 'e3', kind: 'character', name: 'Nia', description: 'C', pictures: [], looks: [], pins: []},
+          {id: 'p1', kind: 'place', name: 'Hall', description: 'D', pictures: [], looks: [], pins: []},
+          {id: 'p2', kind: 'place', name: 'Yard', description: 'E', pictures: [], looks: [], pins: []},
+        ],
+      },
+    }));
+  };
+
+  const measureMedian = (fn, runs = 3) => {
+    const times = [];
+    for (let r = 0; r < runs; r++) {
+      const t0 = performance.now();
+      fn();
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    return times[Math.floor(times.length / 2)];
+  };
+
+  const state25 = makeScalingState(25);
+  const state400 = makeScalingState(400);
+
+  // Warmup
+  for (const s of [state25, state400]) {
+    const ri = model.buildAudioIndex(s);
+    for (let i = 0; i < s.boxes.length; i++) {
+      model.effectivePlates(s, i, 12, ri);
+      model.memorySources(s, i, ri);
+      model.describeBox(s, i, CONNECTED, 39, ri);
+    }
+  }
+
+  const runPass = (s, mode) => {
+    const ri = model.buildAudioIndex(s);
+    for (let i = 0; i < s.boxes.length; i++) {
+      if (mode === 'plates') model.effectivePlates(s, i, 12, ri);
+      else if (mode === 'memory') model.memorySources(s, i, ri);
+      else model.describeBox(s, i, CONNECTED, 39, ri);
+    }
+  };
+
+  // 16x more boxes (25 -> 400): quadratic would grow ~256x; near-linear stays well under 60x (and sub-100ms total)
+  for (const mode of ['plates', 'memory', 'describe']) {
+    const t25 = measureMedian(() => runPass(state25, mode));
+    const t400 = measureMedian(() => runPass(state400, mode));
+    const ratio = t400 / Math.max(t25, 0.05);
+    assert.ok(ratio < 60, `${mode} scaling ratio 25->400 should be near-linear, got ${ratio.toFixed(1)}x (${t25.toFixed(2)}ms -> ${t400.toFixed(2)}ms)`);
+  }
+});
+
 test('model.flfConversion shallow copy preserves behavior without mutating input state', () => {
   const state = richState({withTracks: false, count: 6});
   state.boxes[0].flf_refmods = false;
