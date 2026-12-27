@@ -2,6 +2,7 @@
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
 import {icon} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 
 let nextLibraryId = 0;
 
@@ -594,8 +595,16 @@ export class LibraryManager {
     this.folderBar.hidden = true;
 
     this.confirmBar = el('div', 'h3cl-banner h3cl-banner-confirm');
+    this.confirmBar.tabIndex = -1;
     this.confirmBar.setAttribute('role', 'alertdialog');
+    this.confirmBar.setAttribute('aria-label', 'Confirm deletion');
     this.confirmBar.hidden = true;
+    this.confirmFocus = createModalFocusManager({
+      container: this.confirmBar,
+      inertSiblingsOf: this.confirmBar,
+      clearAriaModalOnDeactivate: true,
+      fallbackFocus: () => this.searchInput ?? this.dialog,
+    });
 
     this.statusBanner = el('div', 'h3cl-banner');
     this.statusBanner.setAttribute('role', 'status');
@@ -684,6 +693,7 @@ export class LibraryManager {
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
+    this.confirmFocus?.deactivate({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     if (active && typeof active.blur === 'function') {
       let cur = active;
@@ -879,9 +889,13 @@ export class LibraryManager {
     const state = this.confirmState;
     this.confirmBar.hidden = !state;
     this.confirmBar.replaceChildren();
-    if (!state) return;
+    if (!state) {
+      this.confirmFocus?.deactivate({restoreFocus: true});
+      return;
+    }
 
     if (state.kind === 'delete-folder') {
+      this.confirmBar.setAttribute('aria-label', `Confirm delete folder ${state.folder}`);
       const destinations = this.folderOptionNames().filter((name) => name !== state.folder);
       if (!destinations.length) destinations.push(this.defaultFolder);
       const defaultDest = destinations.includes(this.defaultFolder) ? this.defaultFolder : destinations[0];
@@ -923,9 +937,11 @@ export class LibraryManager {
         }),
       );
       this.confirmBar.append(copy, actions);
+      this.confirmFocus?.activate({initialFocus: destSelect});
       return;
     }
 
+    this.confirmBar.setAttribute('aria-label', 'Confirm permanent deletion');
     const targets = state.projects ?? [];
     const label = targets.length === 1
       ? `Permanently delete “${displayTitleOf(targets[0])}”? This cannot be undone.`
@@ -944,11 +960,12 @@ export class LibraryManager {
     }
 
     const actions = el('div', 'h3cl-banner-actions');
+    const cancelBtn = makeButton('Cancel', 'h3cl-btn', () => {
+      this.confirmState = null;
+      this.renderConfirmBar();
+    });
     actions.append(
-      makeButton('Cancel', 'h3cl-btn', () => {
-        this.confirmState = null;
-        this.renderConfirmBar();
-      }),
+      cancelBtn,
       makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', async () => {
         const deleteMedia = deleteMediaCheckbox ? Boolean(deleteMediaCheckbox.checked) : undefined;
         this.confirmState = null;
@@ -961,6 +978,7 @@ export class LibraryManager {
       }),
     );
     this.confirmBar.append(copy, actions);
+    this.confirmFocus?.activate({initialFocus: deleteMediaCheckbox ?? cancelBtn});
   }
 
   async post(path, body = {}) {

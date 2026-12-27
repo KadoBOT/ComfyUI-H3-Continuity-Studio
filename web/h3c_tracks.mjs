@@ -268,6 +268,133 @@ export function findOverlaps(state, duration = length) {
   }
   return overlaps;
 }
+const lastReconcileByState = new WeakMap();
+export function recordReconcileSummary(state, summary) {
+  if (!state || typeof state !== 'object' || !summary) return;
+  const clamped = Number(summary.clamped) || 0;
+  const removed = Number(summary.removed) || 0;
+  if (!clamped && !removed) return;
+  const prev = lastReconcileByState.get(state);
+  lastReconcileByState.set(state, {
+    clamped: (prev?.clamped ?? 0) + clamped,
+    removed: (prev?.removed ?? 0) + removed,
+  });
+}
+export function consumeReconcileSummary(state) {
+  if (!state || typeof state !== 'object') return null;
+  const summary = lastReconcileByState.get(state) ?? null;
+  lastReconcileByState.delete(state);
+  return summary;
+}
+export function formatSwitchReconcileNotice(summary) {
+  if (!summary) return '';
+  const clamped = Number(summary.clamped) || 0;
+  const removed = Number(summary.removed) || 0;
+  if (!clamped && !removed) return '';
+  const parts = [];
+  if (clamped) parts.push(`adjusted ${clamped} overlap ${clamped === 1 ? 'switch' : 'switches'}`);
+  if (removed) parts.push(`removed ${removed} invalid overlap ${removed === 1 ? 'switch' : 'switches'}`);
+  return `Overlap switches updated: ${parts.join(' and ')}.`;
+}
+export function retargetSplitOverlapSwitches(state, originalId, leftId, rightId, { duration = length } = {}) {
+  if (!enabled(state) || !Array.isArray(state.overlap_switches) || !state.overlap_switches.length) return 0;
+  if (!originalId || !rightId || originalId === rightId) return 0;
+  const byId = new Map(placements(state, duration).map((p) => [p.id, p]));
+  const leftSpan = leftId ? byId.get(leftId) : null;
+  const rightSpan = byId.get(rightId);
+  if (!rightSpan) return 0;
+  let retargeted = 0;
+  for (const sw of state.overlap_switches) {
+    if (!sw || (sw.from !== originalId && sw.to !== originalId)) continue;
+    const partnerId = sw.from === originalId ? sw.to : sw.from;
+    const partner = byId.get(partnerId);
+    if (!partner) continue;
+    const leftOverlap = leftSpan && leftSpan.track !== partner.track
+      ? Math.min(leftSpan.end, partner.end) - Math.max(leftSpan.start, partner.start)
+      : 0;
+    const rightOverlap = rightSpan.track !== partner.track
+      ? Math.min(rightSpan.end, partner.end) - Math.max(rightSpan.start, partner.start)
+      : 0;
+    let targetId = leftId ?? originalId;
+    if (rightOverlap >= 2) {
+      if (leftOverlap < 2 || (Number.isInteger(sw.at) && sw.at >= rightSpan.start)) {
+        targetId = rightId;
+      }
+    }
+    if (targetId === rightId) {
+      if (sw.from === originalId) sw.from = rightId;
+      if (sw.to === originalId) sw.to = rightId;
+      if (sw.sound === originalId) sw.sound = rightId;
+      retargeted += 1;
+    }
+  }
+  return retargeted;
+}
+export function reconcileOverlapSwitches(state, { duration = length } = {}) {
+  if (!enabled(state) || !Array.isArray(state.overlap_switches) || !state.overlap_switches.length) {
+    return { clamped: 0, removed: 0, changed: false };
+  }
+  const byId = new Map(placements(state, duration).map((p) => [p.id, p]));
+  const usedIds = new Set([
+    ...(state.tracks ?? []).map((t) => t?.id).filter((id) => typeof id === 'string' && id),
+    ...(state.boxes ?? []).flatMap((b) => [b?.id, ...(b?.layers ?? []).map((l) => l?.id)]).filter((id) => typeof id === 'string' && id),
+  ]);
+  const windows = [];
+  const kept = [];
+  let clamped = 0;
+  let removed = 0;
+  for (const sw of state.overlap_switches) {
+    if (!sw || typeof sw !== 'object' || typeof sw.id !== 'string' || !sw.id || usedIds.has(sw.id)) {
+      removed += 1;
+      continue;
+    }
+    const a = byId.get(sw.from), b = byId.get(sw.to);
+    if (!a || !b || a.track === b.track) {
+      removed += 1;
+      continue;
+    }
+    const start = Math.max(a.start, b.start), end = Math.min(a.end, b.end);
+    if (end - start < 2) {
+      removed += 1;
+      continue;
+    }
+    if (windows.some((w) => w.start < end && start < w.end && [sw.from, sw.to].some((id) => w.ids.includes(id)))) {
+      removed += 1;
+      continue;
+    }
+    const prevFade = sw.fade;
+    const prevAt = sw.at;
+    const prevSound = sw.sound;
+    let fade = Math.max(0, Math.min(12, Number.isInteger(sw.fade) ? sw.fade : 0));
+    let minAt = start + 1, maxAt = end - 1;
+    while (fade >= 0) {
+      minAt = Math.max(start + 1, start + Math.floor(fade / 2));
+      maxAt = Math.min(end - 1, end - Math.ceil(fade / 2));
+      if (minAt <= maxAt) break;
+      fade -= 1;
+    }
+    if (fade < 0 || minAt > maxAt) {
+      removed += 1;
+      continue;
+    }
+    const baseAt = Number.isInteger(sw.at) ? sw.at : Math.floor((start + end) / 2);
+    const nextAt = Math.max(minAt, Math.min(maxAt, baseAt));
+    const nextSound = ['screen', sw.from, sw.to].includes(sw.sound) ? sw.sound : 'screen';
+    if (fade !== prevFade || nextAt !== prevAt || nextSound !== prevSound) {
+      sw.fade = fade;
+      sw.at = nextAt;
+      sw.sound = nextSound;
+      clamped += 1;
+    }
+    usedIds.add(sw.id);
+    windows.push({ start, end, ids: [sw.from, sw.to] });
+    kept.push(sw);
+  }
+  state.overlap_switches = kept;
+  const summary = { clamped, removed, changed: clamped > 0 || removed > 0 };
+  if (summary.changed) recordReconcileSummary(state, summary);
+  return summary;
+}
 export function resolveOverlaps(state, { trackId = null, duration = length } = {}) {
   if (!enabled(state)) return [];
   const moved = [];
@@ -292,33 +419,7 @@ export function resolveOverlaps(state, { trackId = null, duration = length } = {
       cursor = box.start + Math.max(0, duration(box, index));
     }
   }
-  if (moved.length && Array.isArray(state.overlap_switches) && state.overlap_switches.length) {
-    const byId = new Map(placements(state, duration).map((p) => [p.id, p]));
-    const windows = [];
-    const kept = [];
-    for (const sw of state.overlap_switches) {
-      const a = byId.get(sw?.from), b = byId.get(sw?.to);
-      if (!a || !b || a.track === b.track) continue;
-      const start = Math.max(a.start, b.start), end = Math.min(a.end, b.end);
-      if (end - start < 2) continue;
-      if (windows.some((w) => w.start < end && start < w.end && [sw.from, sw.to].some((id) => w.ids.includes(id)))) continue;
-      let fade = Math.max(0, Math.min(12, Number.isInteger(sw.fade) ? sw.fade : 0));
-      let minAt = start + 1, maxAt = end - 1;
-      while (fade >= 0) {
-        minAt = Math.max(start + 1, start + Math.floor(fade / 2));
-        maxAt = Math.min(end - 1, end - Math.ceil(fade / 2));
-        if (minAt <= maxAt) break;
-        fade -= 1;
-      }
-      if (fade < 0 || minAt > maxAt) continue;
-      const baseAt = Number.isInteger(sw.at) ? sw.at : Math.floor((start + end) / 2);
-      sw.fade = fade;
-      sw.at = Math.max(minAt, Math.min(maxAt, baseAt));
-      windows.push({ start, end, ids: [sw.from, sw.to] });
-      kept.push(sw);
-    }
-    state.overlap_switches = kept;
-  }
+  reconcileOverlapSwitches(state, { duration });
   return moved;
 }
 export function validate(state, duration = length) {
