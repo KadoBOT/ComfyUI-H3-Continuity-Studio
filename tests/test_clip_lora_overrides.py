@@ -501,6 +501,50 @@ class ProfilesClipLorasTest(unittest.TestCase):
         self.assertIn("H3C_ClipLoraRouter", classes)
         router_id = next(nid for nid, n in api.items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter")
         self.assertEqual(api[router_id]["inputs"]["segment"], [target, 3])
+        self.assertNotIn("clip", api[router_id]["inputs"])
+
+    def test_inject_lora_overrides_targets_video_chain_over_still_sampler(self):
+        # Multi-pipeline workflow where an unrelated still-image KSampler appears BEFORE the video chain.
+        workflow = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "still_model.safetensors"}},
+                "2": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "model": ["1", 0],
+                        "positive": ["3", 0],
+                        "negative": ["4", 0],
+                        "latent_image": ["5", 0],
+                    },
+                },
+                "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["9", 0]}},
+                "21": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "model": ["10", 0],
+                        "positive": ["20", 0],
+                        "latent_image": ["20", 2],
+                    },
+                },
+            },
+        }
+        updated = profiles._inject_lora_overrides(
+            workflow,
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+            has_box_loras=True,
+        )
+        api = updated["api"]
+        # Unrelated still-image KSampler must remain untouched.
+        self.assertEqual(api["2"]["inputs"]["model"], ["1", 0])
+        # Video KSampler fed by H3C_Timeline must receive the injected H3C_ClipLoraRouter output.
+        router_id = next(nid for nid, n in api.items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter")
+        self.assertEqual(api["21"]["inputs"]["model"], [router_id, 0])
+        self.assertNotIn("clip", api[router_id]["inputs"])
+        lora_id = api[router_id]["inputs"]["model"][0]
+        self.assertEqual(api[lora_id]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(api[lora_id]["inputs"]["model"], ["10", 0])
 
 
 class VramFitClipLorasTest(unittest.TestCase):
@@ -648,6 +692,60 @@ class VramFitClipLorasTest(unittest.TestCase):
         )
         self.assertFalse(unload_fit)
         self.assertTrue(unload_tight)
+
+    def test_resolve_timeline_lora_overrides_respects_node_input_render_box(self):
+        # Box 1 uses clip_b (256 KiB); Box 2 uses stack_a (512 KiB).
+        tl_json = json.dumps({
+            "version": 1,
+            "requires": ["clip-loras-1"],
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 48,
+                    "seed": 1,
+                    "prompt": "Shot 1",
+                    "lora_overrides": [{"name": "clip_b.safetensors", "strength_model": 0.8, "enabled": True}],
+                },
+                {
+                    "id": "b2",
+                    "frames": 48,
+                    "seed": 2,
+                    "prompt": "Shot 2",
+                    "lora_overrides": [{"name": "stack_a.safetensors", "strength_model": 0.9, "enabled": True}],
+                },
+            ],
+        })
+        base_prompt = lambda tl_inputs: {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "model.safetensors"}},
+            "2": {"class_type": "H3C_Timeline", "inputs": tl_inputs},
+            "3": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["2", 0]}},
+        }
+        with mock.patch.dict(sys.modules, {"folder_paths": self.fake_fp}):
+            # Node input render_box=1 selects box 1 only (256 KiB, not box 2's 512 KiB).
+            est_box1 = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_json, "render_box": 1}))
+            self.assertFalse(est_box1.unknown)
+            self.assertEqual(est_box1.peak_stage_bytes, 2 * 1024 * 1024 + 256 * 1024)
+
+            # Node input render_box=2 selects box 2 (512 KiB).
+            est_box2 = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_json, "render_box": 2}))
+            self.assertFalse(est_box2.unknown)
+            self.assertEqual(est_box2.peak_stage_bytes, 2 * 1024 * 1024 + 512 * 1024)
+
+            # Node input render_box=0 (auto) peaks across all boxes (512 KiB).
+            est_auto = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_json, "render_box": 0}))
+            self.assertFalse(est_auto.unknown)
+            self.assertEqual(est_auto.peak_stage_bytes, 2 * 1024 * 1024 + 512 * 1024)
+
+            # Node input render_box=0 falls back to timeline JSON render_box if present.
+            tl_with_json_rb = json.dumps({**json.loads(tl_json), "render_box": 1})
+            est_fallback = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_with_json_rb, "render_box": 0}))
+            self.assertFalse(est_fallback.unknown)
+            self.assertEqual(est_fallback.peak_stage_bytes, 2 * 1024 * 1024 + 256 * 1024)
+
+            # Node input render_box takes precedence over timeline JSON render_box.
+            est_override = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_with_json_rb, "render_box": 2}))
+            self.assertFalse(est_override.unknown)
+            self.assertEqual(est_override.peak_stage_bytes, 2 * 1024 * 1024 + 512 * 1024)
 
 
 if __name__ == "__main__":

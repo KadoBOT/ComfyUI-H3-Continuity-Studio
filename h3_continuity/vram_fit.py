@@ -534,7 +534,11 @@ def _resolve_timeline_lora_overrides(prompt: dict, router_inputs: dict) -> tuple
     boxes = data.get("boxes")
     if not isinstance(boxes, list) or not boxes:
         return 0, None
-    render_box = data.get("render_box")
+    render_box = tl_inputs.get("render_box")
+    if isinstance(render_box, (list, tuple)):
+        render_box = None
+    elif render_box is None or render_box == 0:
+        render_box = data.get("render_box")
     if isinstance(render_box, int) and not isinstance(render_box, bool) and 1 <= render_box <= len(boxes):
         target_boxes = [boxes[render_box - 1]]
     else:

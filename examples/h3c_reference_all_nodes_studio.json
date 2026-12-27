@@ -5612,10 +5612,10 @@
       "title": "Continuous Latent Export & Legacy Chain Nodes",
       "properties": {},
       "widgets_values": [
-        "H3C_ExportContinuousLatent / H3C_JoinChain (bypassed):\nJoins saved clip latents and decodes the full sequence in one continuous VAE pass\n(avoiding inter-clip seam flashes). Enable or trigger from Studio -> Continuous Export.\n\nH3C_Sequence & H3C_Continue (bypassed):\nLegacy multi-node chaining pattern, superseded by H3C_Timeline."
+        "H3C_ExportContinuousLatent / H3C_JoinChain (bypassed):\nJoins saved clip latents and decodes the full sequence in one continuous VAE pass\n(avoiding inter-clip seam flashes). Enable or click Continuous Export in Studio (next to Export master).\n\nH3C_Sequence & H3C_Continue (bypassed):\nLegacy multi-node chaining pattern, superseded by H3C_Timeline."
       ],
       "widgets_values_named": {
-        "text": "H3C_ExportContinuousLatent / H3C_JoinChain (bypassed):\nJoins saved clip latents and decodes the full sequence in one continuous VAE pass\n(avoiding inter-clip seam flashes). Enable or trigger from Studio -> Continuous Export.\n\nH3C_Sequence & H3C_Continue (bypassed):\nLegacy multi-node chaining pattern, superseded by H3C_Timeline."
+        "text": "H3C_ExportContinuousLatent / H3C_JoinChain (bypassed):\nJoins saved clip latents and decodes the full sequence in one continuous VAE pass\n(avoiding inter-clip seam flashes). Enable or click Continuous Export in Studio (next to Export master).\n\nH3C_Sequence & H3C_Continue (bypassed):\nLegacy multi-node chaining pattern, superseded by H3C_Timeline."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -5743,6 +5743,26 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "localized_name": "container",
+          "name": "container",
+          "type": "COMBO",
+          "widget": {
+            "name": "container"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_format",
+          "name": "audio_format",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio_format"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -5772,7 +5792,9 @@
         "_continuous",
         256,
         40,
-        false
+        false,
+        "auto",
+        "auto"
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -5784,7 +5806,9 @@
         "output_suffix": "_continuous",
         "audio_core_ticks": 256,
         "audio_halo_ticks": 40,
-        "loop_trim": false
+        "loop_trim": false,
+        "container": "auto",
+        "audio_format": "auto"
       }
     },
     {

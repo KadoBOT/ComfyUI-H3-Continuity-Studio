@@ -784,6 +784,56 @@ def _check_prompt_spec_write_conflict(existing: dict[str, Any], payload: dict[st
         )
 
 
+def _patch_channels(patch: dict[str, Any]) -> frozenset[str]:
+    """Return the set of channels ('video', 'audio') modified by a patch dict."""
+    kind = patch.get('kind') or 'ai_chunk'
+    raw_audio_mode = patch.get('audio_mode')
+    if raw_audio_mode == 'preserve_source':
+        audio_mode = 'keep_original'
+    elif raw_audio_mode is None:
+        if kind == 'take':
+            audio_mode = 'regenerate'
+        elif kind == 'audio_patch':
+            audio_mode = 'mute'
+        else:
+            audio_mode = 'keep_original'
+    else:
+        audio_mode = raw_audio_mode
+
+    channels: set[str] = set()
+    if kind != 'audio_patch':
+        channels.add('video')
+    if kind == 'audio_patch' or audio_mode == 'regenerate':
+        channels.add('audio')
+    return frozenset(channels)
+
+
+def _validate_box_patch_channels(box: dict[str, Any]) -> None:
+    """Enforce per-channel non-overlapping active patches on a box (video and audio validated independently)."""
+    raw_patches = box.get('patches')
+    if not isinstance(raw_patches, list):
+        return
+    active = [
+        p for p in raw_patches
+        if isinstance(p, dict)
+        and not p.get('bypass', False)
+        and type(p.get('in_frame')) is int
+        and type(p.get('out_frame')) is int
+        and p['out_frame'] > p['in_frame']
+    ]
+    for channel in ('video', 'audio'):
+        lane = [p for p in active if channel in _patch_channels(p)]
+        lane.sort(key=lambda p: (p['in_frame'], p['out_frame']))
+        for prev, curr in zip(lane, lane[1:]):
+            if curr['in_frame'] < prev['out_frame']:
+                raise StudioError(
+                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel.",
+                    code='invalid_arguments',
+                    status=400,
+                )
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -793,6 +843,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
         raise StudioError('Document timeline must be a JSON object.', code='invalid_document')
     tl.setdefault('boxes', [])
     applied: list[str] = []
+    patch_touched_box_ids: set[str] = set()
 
     for item in operations:
         op = item.op
@@ -1041,6 +1092,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
                 raise StudioError(f"Patch id {patch['id']!r} already exists on box {item.box_id!r}.", code='invalid_arguments')
             patches.append(patch)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f"add_patch:{item.box_id}/{patch['id']}")
 
@@ -1056,6 +1108,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             updates = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(updates)
             target_patch.update(updates)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'update_patch:{item.box_id}/{pid}')
 
@@ -1646,6 +1699,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _sync_clip_loras_requires(tl)
             applied.append(f"set_box_loras:{item.box_id}")
 
+    if patch_touched_box_ids:
+        for box in tl.get('boxes') or []:
+            if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
+                _validate_box_patch_channels(box)
+
     return applied
 
 
@@ -1900,17 +1958,86 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/timeline/video/build',),
+        routes=('POST /h3c/timeline/video/build', 'POST /h3c/api/v1/projects/{project_id}/export'),
     )
     def h3_timeline_build_video(
         self,
         target: Target,
         expected_revision: dict[str, StrictInt],
         quality: Literal['draft', 'master'] = 'draft',
+        profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
+        container: Literal['mp4', 'mov', 'mkv'] | None = None,
+        video_codec: Literal['h264', 'hevc', 'prores_422', 'prores_422_hq', 'dnxhr_hq', 'dnxhr_hqx', 'ffv1'] | None = None,
+        crf: StrictInt | None = None,
+        video_bitrate: StrictInt | None = None,
+        audio_format: Literal['aac', 'pcm_s24le', 'pcm_s16le', 'flac'] | None = None,
+        audio_bitrate: StrictInt | None = None,
+        audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
+        generated_gain_db: float | None = None,
+        soundtrack_gain_db: float | None = None,
+        export_stems: bool = False,
+        stem_format: Literal['wav', 'flac'] = 'wav',
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a native timeline's draft preview or final blended master full video."""
-        _, body = self.ctx.domain(target, expected_revision, {'quality': quality})
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional audio bus routing and lossless stems."""
+        extra: dict[str, Any] = {'quality': quality}
+        for key, value in (
+            ('profile', profile),
+            ('container', container),
+            ('video_codec', video_codec),
+            ('crf', crf),
+            ('video_bitrate', video_bitrate),
+            ('audio_format', audio_format),
+            ('audio_bitrate', audio_bitrate),
+            ('audio_routing', audio_routing),
+            ('generated_gain_db', generated_gain_db),
+            ('soundtrack_gain_db', soundtrack_gain_db),
+        ):
+            if value is not None:
+                extra[key] = value
+        if export_stems:
+            extra['export_stems'] = True
+            extra['stem_format'] = stem_format
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'video', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_export_stems',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/export/stems', 'POST /h3c/api/v1/projects/{project_id}/export'),
+    )
+    def h3_export_stems(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        stem_format: Literal['wav', 'flac'] = 'wav',
+        audio_routing: Literal['replace', 'mix', 'generated_only'] = 'mix',
+        generated_gain_db: float = 0.0,
+        soundtrack_gain_db: float = 0.0,
+    ) -> dict[str, Any]:
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix)."""
+        extra: dict[str, Any] = {
+            'stem_format': stem_format,
+            'audio_routing': audio_routing,
+            'generated_gain_db': generated_gain_db,
+            'soundtrack_gain_db': soundtrack_gain_db,
+        }
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'stems', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/export/stems', body, timeout=self.client.long_timeout)
 
     @studio_tool(
         'h3_timeline_flatten',

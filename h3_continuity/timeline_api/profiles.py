@@ -251,6 +251,63 @@ def _next_api_node_id(api):
     return str(max(numeric, default=0) + 1)
 
 
+_MODEL_CONSUMER_TYPES = (
+    "MiniMaxH3SigmaShift",
+    "BasicGuider",
+    "BasicScheduler",
+    "CFGGuider",
+    "KSampler",
+    "KSamplerAdvanced",
+)
+
+
+def _timeline_downstream_nodes(api, timeline_node_id):
+    """Return node IDs directly or transitively consuming outputs of the H3C_Timeline node."""
+    outgoing = {}
+    for nid, node in api.items():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for val in inputs.values():
+            if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
+                outgoing.setdefault(val[0], set()).add(nid)
+    visited = set()
+    queue = [timeline_node_id]
+    while queue:
+        cur = queue.pop(0)
+        for nxt in outgoing.get(cur, ()):
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
+    return visited, outgoing
+
+
+def _upstream_has_class(api, link, class_types):
+    """Return True if walking upstream model/continuation_model links reaches any class in class_types."""
+    visited = set()
+    stack = [link[0]] if isinstance(link, list) and len(link) == 2 and isinstance(link[0], str) else []
+    while stack:
+        nid = stack.pop()
+        if nid in visited:
+            continue
+        visited.add(nid)
+        node = api.get(nid)
+        if not isinstance(node, dict):
+            continue
+        if node.get("class_type") in class_types:
+            return True
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for key in ("model", "continuation_model"):
+            val = inputs.get(key)
+            if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
+                stack.append(val[0])
+    return False
+
+
 def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False):
     """Chain settings-level LoraLoaderModelOnly nodes and/or H3C_ClipLoraRouter into a cloned API graph."""
     active_settings = timeline_rules.active_lora_overrides(settings_loras)
@@ -260,22 +317,38 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
     target = workflow.get("timeline_node")
     if not isinstance(api, dict) or not target or target not in api:
         return workflow
-    # Find the final model node feeding sampling/shift nodes (e.g. MiniMaxH3SigmaShift, BasicGuider, BasicScheduler).
-    consumers = []
-    source_link = None
+
+    # Prefer the video model chain (MiniMaxH3SigmaShift, H3C_ContinuationModel consumers, or samplers/guiders
+    # fed by or feeding into H3C_Timeline's downstream graph) over unrelated still-image samplers.
+    downstream, outgoing = _timeline_downstream_nodes(api, target)
+    candidates = []
     for nid, node in api.items():
         if not isinstance(node, dict):
             continue
         ct = node.get("class_type")
         inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
         model_in = inputs.get("model")
-        if ct in ("MiniMaxH3SigmaShift", "BasicGuider", "BasicScheduler", "CFGGuider", "KSampler", "KSamplerAdvanced") and isinstance(model_in, list) and len(model_in) == 2:
-            if source_link is None:
-                source_link = list(model_in)
-            if model_in == source_link:
-                consumers.append(nid)
-    if source_link is None:
+        if ct in _MODEL_CONSUMER_TYPES and isinstance(model_in, list) and len(model_in) == 2:
+            if ct == "MiniMaxH3SigmaShift":
+                tier = 0
+            elif _upstream_has_class(api, model_in, ("H3C_ContinuationModel", "H3C_ClipLoraRouter")):
+                tier = 1
+            elif nid in downstream:
+                tier = 2
+            elif any(nxt in downstream for nxt in outgoing.get(nid, ())):
+                tier = 3
+            else:
+                tier = 4
+            candidates.append((tier, nid, list(model_in)))
+    if not candidates:
         return workflow
+
+    best_tier, _, source_link = min(candidates, key=lambda item: item[0])
+    consumers = [
+        nid
+        for tier, nid, model_in in candidates
+        if model_in == source_link and (best_tier == 4 or tier < 4)
+    ]
 
     current_link = source_link
     for entry in active_settings:
@@ -294,13 +367,12 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
         isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter" for n in api.values()
     ):
         router_id = _next_api_node_id(api)
+        # Omit `clip` because the injected router's output slot 1 (`clip`) has no downstream consumer
+        # (H3C_Timeline runs upstream), avoiding unnecessary CLIP weight cloning/patching.
         router_inputs = {
             "model": current_link,
             "segment": [target, 3],
         }
-        clip_in = api[target].get("inputs", {}).get("clip")
-        if isinstance(clip_in, list) and len(clip_in) == 2:
-            router_inputs["clip"] = list(clip_in)
         api[router_id] = {
             "class_type": "H3C_ClipLoraRouter",
             "inputs": router_inputs,

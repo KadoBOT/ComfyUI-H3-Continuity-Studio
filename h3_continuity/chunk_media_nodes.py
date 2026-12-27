@@ -11,7 +11,7 @@ import torch
 from comfy_api.latest import io
 from safetensors import safe_open
 
-from . import media, nodes as continuity, store, timing
+from . import media, nodes as continuity, store, timing, validation
 
 DEFAULT_AUDIO_SAMPLE_RATE = 32000
 
@@ -192,6 +192,49 @@ class H3C_ChunkMediaSource(io.ComfyNode):
         except (OSError, ValueError, TypeError):
             return float("nan")
         return (video_stamp, audio_stamp)
+
+    @classmethod
+    def validate_inputs(
+        cls,
+        sequence=None,
+        video_file=None,
+        start_frame=None,
+        end_frame=None,
+        audio_file=None,
+        fps=None,
+        max_audio_seconds=None,
+        **kwargs,
+    ):
+        checks = [
+            validation.validate_frame_range(start_frame, end_frame, node="H3 Chunk Media Source"),
+            validation.validate_int_range(fps, label="fps", min_value=1, max_value=240, node="H3 Chunk Media Source"),
+            validation.validate_float_range(
+                max_audio_seconds, label="max_audio_seconds", min_value=0.0, node="H3 Chunk Media Source"
+            ),
+        ]
+        if sequence is not None:
+            if not isinstance(sequence, str):
+                checks.append("H3 Chunk Media Source: sequence must be a string.")
+            else:
+                checks.append(validation.validate_callable(store.validate_name, sequence))
+        if video_file is not None:
+            checks.append(validation.validate_callable(validate_relative_media_path, video_file, label="video_file"))
+            if isinstance(sequence, str) and validation.validate_callable(store.validate_name, sequence) is None:
+                checks.append(
+                    validation.validate_callable(resolve_sequence_media_path, sequence, video_file, label="video_file")
+                )
+        if audio_file is not None:
+            if not isinstance(audio_file, str):
+                checks.append("H3 Chunk Media Source: audio_file must be a string.")
+            elif audio_file.strip():
+                checks.append(validation.validate_callable(validate_relative_media_path, audio_file, label="audio_file"))
+                if isinstance(sequence, str) and validation.validate_callable(store.validate_name, sequence) is None:
+                    checks.append(
+                        validation.validate_callable(
+                            resolve_sequence_media_path, sequence, audio_file, label="audio_file"
+                        )
+                    )
+        return validation.first_error(*checks)
 
     @classmethod
     def execute(
