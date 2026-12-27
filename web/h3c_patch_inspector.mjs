@@ -2,12 +2,12 @@
 // (`Studio.inspect({ kind: 'patch', boxId, patchId })`).
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
-import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=df334a014872';
+import * as model from './h3c_timeline_model.mjs?v=3797a53ec81b';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=4a2987e91ed2';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=433d4f9fa240';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {setText} from './h3c_dom.mjs?v=bce9f42fbb19';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `

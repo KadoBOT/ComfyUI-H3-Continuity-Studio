@@ -1,25 +1,25 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=df334a014872';
+import {LibraryManager} from './h3c_library_manager.mjs?v=c6442c7ce417';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=7bfc6038f13c';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
 import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=51be0e539d5b';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=3797a53ec81b';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=15efb11bfadd';
-import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=cc6543999cbc';
+import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=b346ef36c776';
+import {historyShortcut} from './h3c_history.mjs?v=e281eebed4dd';
+import {setText} from './h3c_dom.mjs?v=bce9f42fbb19';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=47070fc1095d';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {StageTransport} from './h3c_transport.mjs?v=a18fb82fa560';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=a676d59dd97e';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=87d251cd8f5b';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -623,6 +623,38 @@ function link(className, text, title) {
   const node = el('a', `h3ct-link ${className}`, text);
   node.title = title;
   return node;
+}
+
+function syncProgressControls(studio, host, watch, {batch, batchActive, batchPaused, batchWarn, managed}) {
+  setText(studio.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
+  studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn));
+  const directRunning = Boolean(watch.running && !watch.turn);
+  studio.stopButton.hidden = managed || !(batchActive || directRunning);
+  studio.stopButton.title = (batchPaused && directRunning)
+    ? 'Stop the active single-clip render without cancelling the paused batch'
+    : 'Stop this workflow’s active render or batch without affecting other workflows';
+  if (studio.livePipButton) {
+    const showPipBtn = Boolean(directRunning || batchActive || studio._livePipPinned);
+    studio.livePipButton.hidden = !showPipBtn;
+    studio.livePipButton.setAttribute('aria-pressed', String(Boolean(studio._livePipPinned)));
+    setText(studio.livePipButton, studio._livePipPinned ? 'PiP pinned' : 'Pin PiP');
+    studio.livePipButton.title = studio._livePipPinned
+      ? 'Unpin the floating live render preview'
+      : 'Pin a floating live render preview across all Studio screens';
+  }
+  if (studio.pauseButton) {
+    studio.pauseButton.hidden = managed || !batchActive;
+    const pausing = Boolean(batch?.pause_requested);
+    setText(studio.pauseButton, pausing ? 'Pausing…' : 'Pause');
+    studio.pauseButton.disabled = pausing;
+    studio.pauseButton.title = pausing
+      ? 'Waiting for the current clip to finish before pausing'
+      : 'Pause after the current clip finishes';
+  }
+  if (studio.resumeButton) studio.resumeButton.hidden = managed || !batchPaused;
+  if (studio.cancelBatchButton) studio.cancelBatchButton.hidden = managed || !batchPaused;
+  studio._syncStillBatchActivity?.(host);
+  studio._syncActivityVisibility?.();
 }
 
 export class Studio {
@@ -2730,6 +2762,27 @@ export class Studio {
     }
   }
 
+  refreshProgress() {
+    if (this.root.hidden || !this.host) return;
+    const host = this.host;
+    const watch = host.watch();
+    const batch = host.batchState?.() ?? null;
+    const batchActive = isBatchActive(batch);
+    const batchPaused = isBatchPaused(batch);
+    const batchWarn = isBatchNotice(batch);
+    const managed = host.editor.host.projectAttached === true;
+    syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchWarn, managed});
+    if (this.isTimelineExpanded?.()) {
+      this._playerDirty = true;
+      this._syncExpandedLivePreview?.(watch);
+      this._syncLivePip?.(watch);
+    } else {
+      this._playerDirty = false;
+      this.refreshPlayer(watch);
+      this._syncLivePip?.(watch);
+    }
+  }
+
   refresh() {
     if (this.root.hidden || !this.host) return;
     const host = this.host;
@@ -2745,35 +2798,7 @@ export class Studio {
     this.showStory(host);
     this.syncSaveStatus();
     this.refreshProjectTrigger();
-    setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
-    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn));
-    const directRunning = Boolean(watch.running && !watch.turn);
-    this.stopButton.hidden = managed || !(batchActive || directRunning);
-    this.stopButton.title = (batchPaused && directRunning)
-      ? 'Stop the active single-clip render without cancelling the paused batch'
-      : 'Stop this workflow’s active render or batch without affecting other workflows';
-    if (this.livePipButton) {
-      const showPipBtn = Boolean(directRunning || batchActive || this._livePipPinned);
-      this.livePipButton.hidden = !showPipBtn;
-      this.livePipButton.setAttribute('aria-pressed', String(Boolean(this._livePipPinned)));
-      setText(this.livePipButton, this._livePipPinned ? 'PiP pinned' : 'Pin PiP');
-      this.livePipButton.title = this._livePipPinned
-        ? 'Unpin the floating live render preview'
-        : 'Pin a floating live render preview across all Studio screens';
-    }
-    if (this.pauseButton) {
-      this.pauseButton.hidden = managed || !batchActive;
-      const pausing = Boolean(batch?.pause_requested);
-      setText(this.pauseButton, pausing ? 'Pausing…' : 'Pause');
-      this.pauseButton.disabled = pausing;
-      this.pauseButton.title = pausing
-        ? 'Waiting for the current clip to finish before pausing'
-        : 'Pause after the current clip finishes';
-    }
-    if (this.resumeButton) this.resumeButton.hidden = managed || !batchPaused;
-    if (this.cancelBatchButton) this.cancelBatchButton.hidden = managed || !batchPaused;
-    this._syncStillBatchActivity(host);
-    this._syncActivityVisibility();
+    syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchWarn, managed});
     this.renderNavigation();
     const full = host.editor.fullLink.hidden ? null : host.editor.fullLink.getAttribute('href');
     const partial = full ? host.editor.partialVideo : null;

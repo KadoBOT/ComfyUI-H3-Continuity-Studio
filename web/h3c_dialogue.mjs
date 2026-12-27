@@ -1,10 +1,10 @@
 // Dialogue cues: a recording's exact words at its own source times, mirroring h3_continuity/dialogue.py. Boxes speak
 // them as <d> lines, and replacement bridges keep the footage where someone speaks on screen. The pure helpers seed
 // cues from a transcript or a Story and compute the check key; DialoguePanel edits them on the Audio page.
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import * as model from './h3c_timeline_model.mjs?v=3797a53ec81b';
 import {visibleLength} from './h3c_tracks.mjs?v=a8f55509d32d';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {setText} from './h3c_dom.mjs?v=bce9f42fbb19';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;

@@ -1,10 +1,11 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import * as model from './h3c_timeline_model.mjs?v=3797a53ec81b';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=191d7899d135';
+import {decorateIcon} from './h3c_icons.mjs?v=df334a014872';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=ee190a614ca0';
+import {setText} from './h3c_dom.mjs?v=bce9f42fbb19';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -558,6 +559,7 @@ export class BridgePanel {
       this.stateEl,
     );
     this.root = el('div', 'h3cb-wrap');
+    if (typeof document.createTextNode === 'function' && !this.hint.firstChild) this.hint.append(document.createTextNode(''));
     this.root.append(this.hint, this.panel);
   }
 
@@ -880,7 +882,7 @@ export class BridgePanel {
     } else if (insertBlocked && insertBlocked !== LOCKED && insertBlocked !== WAIT && editBlocked) {
       hint = `Insert bridge: ${insertBlocked}`;
     }
-    this.hint.textContent = hint;
+    setText(this.hint, hint);
     this.hint.hidden = !hint;
   }
 

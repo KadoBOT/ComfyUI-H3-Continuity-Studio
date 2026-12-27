@@ -1,12 +1,13 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {MentionLayer} from './h3c_mentions.mjs?v=2727ec5a4b3b';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=c9c59e310f88';
-import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=48d91e7e3475';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=191d7899d135';
+import {SwitchSection} from './h3c_switch_section.mjs?v=7bfc6038f13c';
+import {MentionLayer} from './h3c_mentions.mjs?v=41e83bda77dc';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=39de061383ef';
+import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=df334a014872';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=ee83056fb64c';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=ee190a614ca0';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+import {setText,syncChildren} from './h3c_dom.mjs?v=bce9f42fbb19';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',shots:'shots',integrated_multimodal_description:'shots',
@@ -95,7 +96,8 @@ export class PromptFormPanel {
     this.advanced=false;this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
     this.effectSlots=new Map();this.actionSlots=new Map();this.assist=new FieldAssistController(this);this._aiStatusRequested=false;
     this.cameraPicker=null;this._pickerCtx=null;this._tabsScrollLeft=0;this._tabsResizeObserver=null;this._suppressAcFocusKey=null;
-    this._conversionNotice=null;this._warningsEl=null;
+    this._conversionNotice=null;this._warningsEl=null;this._warningsSig='';
+    this._shell=null;this._panelKey=null;this._pooling=false;this._lastCues=[];this._currentKeys=[];
   }
   _isStructured(video=this.editor.video?.()) {
     return Boolean(video?.prompt_spec&&typeof video.prompt_spec==='object');
@@ -145,7 +147,7 @@ export class PromptFormPanel {
     if(this._commitSpec(draft,{structural})===false)return false;
     this.source=video.prompt;
     this.message='';
-    if(this.note)this.note.textContent='';
+    if(this.note)setText(this.note,'');
     if(rerender)this.render();
     else this._syncWarningsBar();
     return true;
@@ -157,8 +159,19 @@ export class PromptFormPanel {
   _syncWarningsBar() {
     if(!this._warningsEl)return;
     const video=this.editor.video?.();
-    if(!this._isStructured(video)){this._warningsEl.hidden=true;this._warningsEl.replaceChildren();return;}
+    if(!this._isStructured(video)){
+      this._warningsEl.hidden=true;
+      if(this._warningsEl.firstChild)this._warningsEl.replaceChildren();
+      this._warningsSig='';
+      return;
+    }
     const warnings=this._specWarnings(normalizePromptSpec(video.prompt_spec));
+    const sig=warnings.length?warnings.map(w=>`${w.code}|${w.shot??''}|${w.message}`).join('\n'):'';
+    if(sig===this._warningsSig){
+      this._warningsEl.hidden=!warnings.length;
+      return;
+    }
+    this._warningsSig=sig;
     this._warningsEl.replaceChildren();
     if(!warnings.length){this._warningsEl.hidden=true;return;}
     this._warningsEl.hidden=false;
@@ -259,10 +272,214 @@ export class PromptFormPanel {
     this.message='Finish or discard the unsaved field before leaving this clip.';this.render();return false;
   }
   discardDrafts(message=''){this.cameraPicker?.close?.();this.assist.reset();this.drafts.clear();this.newRows=[];this.newShot=false;this.message=message;this.render();}
-  destroy(){this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;for(const mark of this.marks)mark.destroy();this.marks=[];}
+  destroy(){this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._resetPanel();this._shell=null;}
   dispose(){this.cameraPicker?.destroy?.();this.cameraPicker=null;this.assist.dispose();this.destroy();}
+  _resetPanel(){
+    for(const mark of this.marks)mark.destroy();
+    this.marks=[];
+    if(this._shell?.panel){
+      this._shell.panel.replaceChildren();
+      this._shell.panel._h3pfPool=null;
+      this._shell.panel._h3pfUsed=null;
+    }
+    this._panelKey=null;
+  }
+  _beginPool(container){
+    if(!container._h3pfPool)container._h3pfPool=new Map();
+    container._h3pfUsed=new Set();
+    container._h3pfFieldIdx=0;
+  }
+  _acquire(container,key,createFn){
+    if(!container._h3pfPool)container._h3pfPool=new Map();
+    if(!container._h3pfUsed)container._h3pfUsed=new Set();
+    container._h3pfUsed.add(key);
+    let slot=container._h3pfPool.get(key);
+    if(!slot){
+      slot=createFn();
+      container._h3pfPool.set(key,slot);
+    }
+    if(slot.node){
+      slot.node.hidden=false;
+      if(slot.node.parentNode!==container)container.append(slot.node);
+    }
+    return slot;
+  }
+  _endPool(container){
+    if(!container?._h3pfPool||!container._h3pfUsed)return;
+    for(const [k,slot] of container._h3pfPool.entries()){
+      if(!container._h3pfUsed.has(k)&&slot.node&&slot.node.parentNode===container)slot.node.remove();
+    }
+  }
+  _ensureShell(){
+    if(this._shell)return this._shell;
+    const tabsWrap=el('div','h3pf-tabs-wrap');
+    const tabs=el('div','h3pf-tabs h3ct-section-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Prompt sections');
+    const scrollTabs=(dir)=>{
+      const step=Math.max(120,Math.round((tabs.clientWidth||240)*0.7));
+      if(typeof tabs.scrollBy==='function')tabs.scrollBy({left:dir*step,behavior:'smooth'});
+      else tabs.scrollLeft=Math.max(0,(tabs.scrollLeft||0)+dir*step);
+    };
+    const prevTabs=iconButton('left','Scroll tabs left',()=>scrollTabs(-1));
+    prevTabs.classList.add('h3pf-tabs-nav');prevTabs.tabIndex=-1;prevTabs.hidden=true;
+    const nextTabs=iconButton('right','Scroll tabs right',()=>scrollTabs(1));
+    nextTabs.classList.add('h3pf-tabs-nav');nextTabs.tabIndex=-1;nextTabs.hidden=true;
+    const syncTabScroll=()=>{
+      const maxScroll=Math.max(0,(tabs.scrollWidth||0)-(tabs.clientWidth||0));
+      const left=tabs.scrollLeft||0;
+      this._tabsScrollLeft=left;
+      const hasLeft=left>2;
+      const hasRight=maxScroll>2&&left<maxScroll-2;
+      tabsWrap.classList.toggle('has-left',hasLeft);
+      tabsWrap.classList.toggle('has-right',hasRight);
+      prevTabs.hidden=!hasLeft;
+      nextTabs.hidden=!hasRight;
+    };
+    tabs.addEventListener('scroll',syncTabScroll,{passive:true});
+    tabs.addEventListener('wheel',(event)=>{
+      if((tabs.scrollWidth||0)<=(tabs.clientWidth||0)+1)return;
+      if(Math.abs(event.deltaY||0)>Math.abs(event.deltaX||0)) {
+        event.preventDefault?.();
+        tabs.scrollLeft=(tabs.scrollLeft||0)+(event.deltaY||0);
+        syncTabScroll();
+      }
+    },{passive:false});
+    tabsWrap.append(prevTabs,tabs,nextTabs);
+    // In the fieldset's legend so a read-only Timeline, which disables the fieldset, can still browse sections and details.
+    const legend=el('legend');
+    const advanced=new SwitchSection('Advanced',{onToggle:on=>this.toggleAdvanced(on,this._lastCues)});
+    advanced.body.hidden=true;advanced.head.dataset.key='Advanced';
+    legend.append(advanced.root,tabsWrap);
+
+    const legacyBanner=el('div','h3pf-legacy-banner');
+    legacyBanner.hidden=true;
+    const legacySpan=el('span',null,'Legacy raw text prompt');
+    const convertBtn=button('Convert to Structured JSON',()=>{
+      this.editor.convertPromptToStructured({useAi:false}).catch(err=>this.draftMessage(err?.message??String(err)));
+    });
+    const aiBtn=button('Decompose with AI',()=>{
+      aiBtn.disabled=true;
+      this.editor.convertPromptToStructured({useAi:true})
+        .catch(err=>this.draftMessage(err?.message??String(err)))
+        .finally(()=>{aiBtn.disabled=Boolean(this.editor.readOnly?.length);});
+    });
+    legacyBanner.append(legacySpan,convertBtn,aiBtn);
+
+    const noticeEl=el('div','h3pf-notice');
+    noticeEl.hidden=true;
+    const noticeText=el('span',null,'');
+    const noticeDismiss=button('Dismiss',()=>{this._conversionNotice=null;this.render();});
+    noticeEl.append(noticeText,noticeDismiss);
+
+    this._warningsEl=el('div','h3pf-warnings');
+    this._warningsEl.setAttribute('aria-label','Prompt warnings');
+    this._warningsEl.hidden=true;
+
+    this.note=el('p','h3pf-error','');this.note.setAttribute('role','status');
+    this.discardButton=button('Discard draft',()=>this.discardDrafts());this.discardButton.hidden=true;
+
+    const panel=el('div');panel.setAttribute('role','tabpanel');
+
+    this.root.replaceChildren(legend,legacyBanner,noticeEl,this._warningsEl,this.note,this.discardButton,panel);
+    if(typeof globalThis.ResizeObserver==='function') {
+      this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
+      this._tabsResizeObserver.observe(tabs);
+    }
+    this._shell={
+      legend,advanced,tabsWrap,tabs,prevTabs,nextTabs,syncTabScroll,tabPool:new Map(),
+      legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,panel,
+    };
+    return this._shell;
+  }
   focusSubject(label){this.section='subject_definitions';this.editor.setTab?.('prompt');this.render();this.controls.get(`${label} description`)?.focus?.();}
-  field(parent,label,value,onChange,{options=null,multiple=false,area=false,suggestions=null,assist=null,actions=null}={}) {
+  field(parent,label,value,onChange,{options=null,multiple=false,area=false,suggestions=null,assist=null,actions=null,poolKey=null}={}) {
+    if(this._pooling&&parent._h3pfPool&&(!assist||!this.assist.canAssist())) {
+      const key=poolKey??`f:${options?'sel':area?'area':'inp'}:${multiple?'m':'s'}:${parent._h3pfFieldIdx++}`;
+      const slot=this._acquire(parent,key,()=>{
+        const wrap=el('div','h3pf-field'),labelRow=el('div','h3pf-label-row'),name=el('label',null,label);
+        const input=el(options?'select':area?'textarea':'input',options?'h3ct-select':'h3ct-text');
+        input.id=`h3pf-${this.serial}-${++ids}`;
+        name.htmlFor=input.id;name.setAttribute('for',input.id);labelRow.append(name);
+        const actionsBar=el('div','h3pf-row-actions');actionsBar.hidden=true;labelRow.append(actionsBar);
+        if(options)input.multiple=multiple;
+        if(area)input.rows=3;
+        const entry={node:wrap,wrap,labelRow,name,actionsBar,input,mark:null,datalist:null,onChange,options,optSig:'',sugSig:'',actSig:''};
+        input.addEventListener(options?'change':'input',()=>{
+          const curOpts=entry.options;
+          entry.onChange?.(multiple?[...input.options].filter(o=>o.selected)
+            .map(o=>curOpts.map(item=>Array.isArray(item)?item[0]:item).find(k=>String(k)===o.value)):input.value);
+        });
+        wrap.append(labelRow);
+        const inputWrap=el('div','h3pf-input-wrap');
+        if(area&&this.editor.mentionHooks){entry.mark=new MentionLayer(input,this.editor.mentionHooks());this.marks.push(entry.mark);inputWrap.append(entry.mark.root);}
+        else inputWrap.append(input);
+        wrap.append(inputWrap);
+        input.addEventListener('focus',()=>{this.editor.activePromptEl=input;});
+        return entry;
+      });
+      slot.onChange=onChange;
+      slot.options=options;
+      setText(slot.name,label);
+      if(slot.input.getAttribute('aria-label')!==label)slot.input.setAttribute('aria-label',label);
+      slot.input.dataset.key=label;
+      if(actions?.length){
+        slot.actionsBar.hidden=false;
+        const sameLen=slot.actionsBar.childNodes.length===actions.length;
+        const sameLabels=sameLen&&actions.every((b,i)=>slot.actionsBar.childNodes[i]?.getAttribute?.('aria-label')===b.getAttribute?.('aria-label'));
+        if(!sameLabels) {
+          slot.actionsBar.replaceChildren(...actions);
+        } else {
+          actions.forEach((b,i)=>{
+            const cur=slot.actionsBar.childNodes[i];
+            cur.disabled=b.disabled;
+            if(b._h3pfAction)cur._h3pfAction=b._h3pfAction;
+          });
+        }
+      } else {
+        slot.actionsBar.hidden=true;
+      }
+      if(options) {
+        const fullOpts=multiple?options:[['','Choose…'],...options];
+        const optSig=fullOpts.map(item=>Array.isArray(item)?`${item[0]}\0${item[1]}`:`${item}\0${item}`).join('\n');
+        if(slot.optSig!==optSig) {
+          slot.optSig=optSig;
+          slot.input.replaceChildren(...fullOpts.map(item=>{
+            const [k,title]=Array.isArray(item)?item:[item,item];
+            const o=el('option',null,title);o.value=String(k);return o;
+          }));
+        }
+        if(multiple) {
+          const vals=value??[];
+          for(const o of slot.input.options){
+            const matched=fullOpts.map(item=>Array.isArray(item)?item[0]:item).find(k=>String(k)===o.value);
+            o.selected=vals.includes(matched);
+          }
+        } else {
+          const strVal=String(value??'');
+          if(slot.input.value!==strVal)slot.input.value=strVal;
+        }
+      } else {
+        const strVal=String(value??'');
+        if(slot.input.value!==strVal)slot.input.value=strVal;
+      }
+      if(suggestions) {
+        const sugSig=suggestions.join('\n');
+        if(!slot.datalist) {
+          slot.datalist=el('datalist');slot.datalist.id=slot.input.id+'-options';
+          slot.input.setAttribute('list',slot.datalist.id);
+          if(typeof slot.wrap.insertBefore==='function')slot.wrap.insertBefore(slot.datalist,slot.wrap.lastChild);
+          else slot.wrap.replaceChildren(slot.labelRow,slot.datalist,slot.wrap.lastChild);
+        }
+        if(slot.sugSig!==sugSig) {
+          slot.sugSig=sugSig;
+          slot.datalist.replaceChildren(...suggestions.map(s=>{const o=el('option');o.value=s;return o;}));
+        }
+      } else if(slot.datalist) {
+        slot.input.removeAttribute('list');
+      }
+      slot.mark?.render();
+      this.controls.set(label,slot.input);
+      return slot.input;
+    }
     const wrap=el('div','h3pf-field'),labelRow=el('div','h3pf-label-row'),name=el('label',null,label);
     const input=el(options?'select':area?'textarea':'input',options?'h3ct-select':'h3ct-text');
     input.setAttribute('aria-label',label);input.id=`h3pf-${this.serial}-${this.controls.size}`;input.dataset.key=label;
@@ -309,11 +526,11 @@ export class PromptFormPanel {
       if(this.editor.applyPrompt(source,next,{structural:structural||index==null||value===null||removedCue})===false)throw new Error('This prompt is read-only or changed.');
       this.source=next;this.drafts.delete(key);this.message='';
       if(index==null||value===null||removedCue){this.newRows=this.newRows.filter(r=>r.key!==key);this.render();}
-      else {const note=this.note; if(note)note.textContent='';}
+      else {const note=this.note; if(note)setText(note,'');}
     } catch(error){this.drafts.set(key,{value,source});this.draftMessage(error.message);}
   }
   draftMessage(message) {
-    this.message=message;if(this.note)this.note.textContent=message;
+    this.message=message;if(this.note)setText(this.note,message);
     if(this.discardButton)this.discardButton.hidden=!this.hasDrafts();
   }
   applyShot(change,key='shot:new') {
@@ -505,36 +722,85 @@ export class PromptFormPanel {
   shotCards(parent,entries) {
     const editor=this.editor,timing=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null);
     const allFields=[];
-    if(timing.carry)parent.append(el('p','h3ct-hint',`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`));
-    if(editor.video().dialogue!=='manual') {
-      parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
-      parent.append(button('Use typed dialogue',()=>{if(!this.canLeave()||editor.readOnly?.length)return;editor.host.undoStep?.();editor.video().dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();}));
+    const pooled=this._pooling&&Boolean(parent._h3pfPool);
+    if(pooled) {
+      const carrySlot=this._acquire(parent,'carry-hint',()=>({node:el('p','h3ct-hint','')}));
+      carrySlot.node.hidden=!timing.carry;
+      if(timing.carry)setText(carrySlot.node,`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`);
+      const dlgHintSlot=this._acquire(parent,'dlg-hint',()=>({node:el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.')}));
+      const dlgBtnSlot=this._acquire(parent,'dlg-btn',()=>{
+        const b=button('Use typed dialogue',()=>{if(!this.canLeave()||this.editor.readOnly?.length)return;this.editor.host.undoStep?.();this.editor.video().dialogue='manual';this.editor.commit();this.editor.host.undoStep?.();this.render();});
+        return {node:b};
+      });
+      const showDlg=editor.video().dialogue!=='manual';
+      dlgHintSlot.node.hidden=!showDlg;
+      dlgBtnSlot.node.hidden=!showDlg;
+    } else {
+      if(timing.carry)parent.append(el('p','h3ct-hint',`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`));
+      if(editor.video().dialogue!=='manual') {
+        parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
+        parent.append(button('Use typed dialogue',()=>{if(!this.canLeave()||editor.readOnly?.length)return;editor.host.undoStep?.();editor.video().dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();}));
+      }
     }
     for(const entry of entries.filter(e=>e.shot===null))this.row(parent,this.section,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry));
     for(const shot of timing.shots) {
-      const row=el('section','h3pf-row');row.setAttribute('aria-label',`Shot ${shot.number}`);
-      const head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shot.number}`));row.append(head);parent.append(row);
+      let row,head,delBtn=null;
+      if(pooled) {
+        const shotSlot=this._acquire(parent,`shot:${shot.number}`,()=>{
+          const sec=el('section','h3pf-row');
+          const h=el('div','h3pf-row-head');
+          const st=el('strong',null,`Shot ${shot.number}`);
+          const del=this._trashAction(`Delete Shot ${shot.number}`,()=>{});
+          h.append(st,del);sec.append(h);
+          return {node:sec,head:h,title:st,del};
+        });
+        row=shotSlot.node;head=shotSlot.head;delBtn=shotSlot.del;
+        row.setAttribute('aria-label',`Shot ${shot.number}`);
+        setText(shotSlot.title,`Shot ${shot.number}`);
+        delBtn._h3pfAction=()=>this.applyShot({kind:'remove',shot:shot.number},'shot-remove:'+shot.number);
+        delBtn.disabled=Boolean(this.editor.readOnly?.length);
+        this._beginPool(row);
+      } else {
+        row=el('section','h3pf-row');row.setAttribute('aria-label',`Shot ${shot.number}`);
+        head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shot.number}`));row.append(head);parent.append(row);
+      }
       const shotFields=[];
       if(shot.number!==1) {
         const key='shot-start:'+shot.number,draft=this.drafts.get(key);
         const input=this.field(row,`Shot ${shot.number} start (seconds)`,draft?.text??shot.seconds??'',text=>{
           this.drafts.set(key,{text,source:this.source});this.draftMessage('Start not applied yet. Leave the field or press Apply start to apply it.');
-        });
+        },{poolKey:`shot-start:${shot.number}`});
         input.type='number';input.min='0';input.max=String(timing.duration);input.step='0.001';input.disabled=shot.seconds!==null&&shot.seconds<0;
         const apply=()=>this.applyShot({kind:'set-start',shot:shot.number,seconds:input.value.trim()===''?NaN:Number(input.value)},key);
-        input.addEventListener('change',apply);input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();apply();}});
-        row.append(button('Apply start',apply));
-        if(shot.problem)row.append(el('p','h3ct-hint',shot.problem));
+        if(pooled) {
+          input._h3pfApply=apply;
+          if(!input._h3pfStartBound) {
+            input._h3pfStartBound=true;
+            input.addEventListener('change',()=>input._h3pfApply?.());
+            input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();input._h3pfApply?.();}});
+          }
+          const applySlot=this._acquire(row,`apply-start:${shot.number}`,()=>{
+            const b=button('Apply start',()=>input._h3pfApply?.());
+            return {node:b};
+          });
+          const probSlot=this._acquire(row,`shot-prob:${shot.number}`,()=>({node:el('p','h3ct-hint','')}));
+          probSlot.node.hidden=!shot.problem;
+          if(shot.problem)setText(probSlot.node,shot.problem);
+        } else {
+          input.addEventListener('change',apply);input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();apply();}});
+          row.append(button('Apply start',apply));
+          if(shot.problem)row.append(el('p','h3ct-hint',shot.problem));
+        }
         this.field(row,`Shot ${shot.number} change`,shot.cut===null?'custom':shot.cut?'cut':'continue',value=>{
           if(value!=='custom')this.applyShot({kind:'set-cut',shot:shot.number,cut:value==='cut'},'shot-change:'+shot.number);
-        },{options:[['cut','Cut'],['continue','Continue without a cut'],['custom','Existing wording']]});
+        },{options:[['cut','Cut'],['continue','Continue without a cut'],['custom','Existing wording']],poolKey:`shot-change:${shot.number}`});
       }
       const index=entries.findIndex(e=>e.kind==='narrative'&&e.shot===shot.number);
       if(index>=0) {
         const entry=entries[index],body=entry.value.text.replace(/^At \d+:[0-5]\d\.\d{3},\s*/i,'');
         const label=`Shot ${shot.number} description`;
         const fieldId=`${editor.video().id}:${this.section}:shot-${shot.number}:shot_description`;
-        const inp=this.field(row,label,body,text=>this.edit(this.section,index,this.section+':'+index,'narrative',{text}),{area:true,
+        const inp=this.field(row,label,body,text=>this.edit(this.section,index,this.section+':'+index,'narrative',{text}),{area:true,poolKey:`shot-desc:${shot.number}`,
           assist:{id:fieldId,fieldKey:'shot_description',label,
             shotNumber:shot.number,itemIndex:null,itemLabel:'',suggestions:null,
             onAccept:text=>this.edit(this.section,index,this.section+':'+index,'narrative',{text},null,{structural:true})}});
@@ -548,7 +814,8 @@ export class PromptFormPanel {
           fields:shotFields,onAccept:(proposals)=>this.applyBlockFields(shotFields,proposals)});
         allFields.push(...shotFields);
       }
-      head.append(this._trashAction(`Delete Shot ${shot.number}`,()=>this.applyShot({kind:'remove',shot:shot.number},'shot-remove:'+shot.number)));
+      if(pooled) this._endPool(row);
+      else head.append(this._trashAction(`Delete Shot ${shot.number}`,()=>this.applyShot({kind:'remove',shot:shot.number},'shot-remove:'+shot.number)));
     }
     if(timing.shots.length>=2&&allFields.length) {
       this._attachTabBlock(parent,{blockKey:'shots',label:'All shots — Shots',fields:allFields});
@@ -560,11 +827,23 @@ export class PromptFormPanel {
       const apply=()=>this.applyShot({kind:'append',seconds:input.value.trim()===''?NaN:Number(input.value),text:''},key);
       input.addEventListener('change',apply);parent.append(button('Apply new shot',apply));
     }
-    parent.append(button('Add shot',()=>{
-      if(!this.canLeave())return;
-      if(!timing.shots.length)return this.applyShot({kind:'append',seconds:0,text:''});
-      this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
-    }));
+    if(pooled) {
+      const addSlot=this._acquire(parent,'add-shot',()=>{
+        const b=button('Add shot',()=>addSlot.onClick?.());
+        return {node:b,onClick:null};
+      });
+      addSlot.onClick=()=>{
+        if(!this.canLeave())return;
+        if(!timing.shots.length)return this.applyShot({kind:'append',seconds:0,text:''});
+        this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
+      };
+    } else {
+      parent.append(button('Add shot',()=>{
+        if(!this.canLeave())return;
+        if(!timing.shots.length)return this.applyShot({kind:'append',seconds:0,text:''});
+        this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
+      }));
+    }
   }
   _shotCameraCues(section,shot) {
     const video=this.editor.video?.();
@@ -734,7 +1013,8 @@ export class PromptFormPanel {
     });
   }
   _iconAction(iconName,label,action,disabled=false) {
-    const b=iconButton(iconName,label,action);
+    const b=iconButton(iconName,label,()=>b._h3pfAction?.());
+    b._h3pfAction=action;
     b.classList.add('h3pf-icon-btn');
     b.disabled=Boolean(disabled);
     return b;
@@ -982,13 +1262,31 @@ export class PromptFormPanel {
     this.cueField(parent,this.section,shot,SHOT_FIELDS.find(f=>f.key==='style'),cues,texts,entries,{collector});
     const camMap=Object.fromEntries(cues.filter(e=>DETAIL_TABS.find(t=>t.key==='detail_camera')?.fields.includes(e.value.key)).map(e=>[e.value.key,e.value.text]));
     const summary=summarizeShotCamera(camMap);
-    parent.append(this._buildCameraBar(this.section,shot,{
+    const camOpts={
       framing:summary.framing,
       movement:summary.movement,
       angle:camMap.camera_position??'',
       lens:camMap.depth_of_field||camMap.focus||'',
       count:summary.count,
-    }));
+    };
+    if(this._pooling&&parent._h3pfPool) {
+      const camSig=JSON.stringify([this.section,shot,camOpts,Boolean(this.editor.readOnly?.length)]);
+      const camSlot=this._acquire(parent,`cam:${shot}`,()=>({node:this._buildCameraBar(this.section,shot,camOpts),sig:camSig}));
+      if(camSlot.sig!==camSig) {
+        const nextBar=this._buildCameraBar(this.section,shot,camOpts);
+        if(typeof camSlot.node.replaceWith==='function')camSlot.node.replaceWith(nextBar);
+        else if(camSlot.node.parentNode?.replaceChild)camSlot.node.parentNode.replaceChild(nextBar,camSlot.node);
+        else if(camSlot.node.parentNode) {
+          const kids=[...camSlot.node.parentNode.childNodes];
+          const idx=kids.indexOf(camSlot.node);
+          if(idx>=0){kids[idx]=nextBar;camSlot.node.parentNode.replaceChildren(...kids);}
+        }
+        camSlot.node=nextBar;
+        camSlot.sig=camSig;
+      }
+    } else {
+      parent.append(this._buildCameraBar(this.section,shot,camOpts));
+    }
     for(const entry of entries.filter(e=>e.shot===shot&&e.kind==='existing'))this.row(parent,this.section,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry));
     const dialogues=entries.filter(e=>e.shot===shot&&e.kind==='dialogue');
     dialogues.forEach((entry,i)=>this.dialogueRow(parent,shot,entry,entries.indexOf(entry),this.section+':'+entries.indexOf(entry),i+1,{collector,entryOrdinal:i}));
@@ -1103,7 +1401,15 @@ export class PromptFormPanel {
     }
   }
   row(parent,section,entry,index,key,{collector=null,entryOrdinal=null}={}) {
-    const row=el('div','h3pf-row');parent.append(row);
+    const pooled=this._pooling&&Boolean(parent._h3pfPool);
+    let row;
+    if(pooled) {
+      const rowSlot=this._acquire(parent,`row:${key}:${entry.kind}`,()=>({node:el('div','h3pf-row')}));
+      row=rowSlot.node;
+      this._beginPool(row);
+    } else {
+      row=el('div','h3pf-row');parent.append(row);
+    }
     const kind=entry.kind,value=this.drafts.get(key)?.value??entry.value,videoId=this.editor.video().id;
     const edit=patch=>this.edit(section,index,key,kind,patch);
     if(kind==='definition') {
@@ -1115,9 +1421,14 @@ export class PromptFormPanel {
         if(value.type&&value.type!=='subject')this.field(row,'Definition target',value.target,target=>edit({target}),{
           options:(this.editor.referenceOptions?.()??[]).filter(r=>r.name.startsWith(value.type)).map(r=>['@'+r.name,r.title||r.name])});
       }
-      row.append(el('strong',null,value.target));
+      if(pooled) {
+        const titleSlot=this._acquire(row,'def-title',()=>({node:el('strong',null,'')}));
+        setText(titleSlot.node,value.target);
+      } else {
+        row.append(el('strong',null,value.target));
+      }
       const descLabel=`${value.target} description`;
-      const defIcon=(iconName,label,action)=>{const b=iconButton(iconName,label,action);b.classList.add('h3pf-icon-btn');return b;};
+      const defIcon=(iconName,label,action)=>this._iconAction(iconName,label,action);
       const defActions=[
         defIcon('addSource','Add source',()=>{this.drafts.set(key,{value:{...value,sources:[...(value.sources??[]),{slot:'',role:''}]}});this.render();}),
         ...(this.editor.box()?.cast?.[value.target]?[defIcon('unlink','Unlink from Cast',async()=>{
@@ -1127,7 +1438,7 @@ export class PromptFormPanel {
       ];
       const fieldId=`${videoId}:${section}:${key}:subject_description`;
       const itemLabel=()=>(this.drafts.get(key)?.value??entry.value).target||'';
-      const descInp=this.field(row,descLabel,value.description,description=>edit({description}),{area:true,actions:defActions,
+      const descInp=this.field(row,descLabel,value.description,description=>edit({description}),{area:true,actions:defActions,poolKey:'def-desc',
         assist:{id:fieldId,fieldKey:'subject_description',label:descLabel,
           shotNumber:null,itemIndex:null,itemLabel,suggestions:null,
           onAccept:description=>this.edit(section,index,key,kind,{description},null,{structural:true})}});
@@ -1137,9 +1448,11 @@ export class PromptFormPanel {
       }
       for(const [at,source] of (value.sources??[]).entries()) {
         const update=patch=>this.edit(section,index,key,kind,current=>({sources:current.sources.map((s,i)=>i===at?{...s,...patch}:s)}));
-        this.field(row,`${value.target} source ${at+1}`,source.slot,slot=>update({slot}),{options:(this.editor.referenceOptions?.()??[]).map(r=>[r.name,r.title||r.name])});
-        this.field(row,`${value.target} source ${at+1} role`,source.role,role=>update({role}),{suggestions:['appearance','environment','clothing','style','object','pose']});
+        this.field(row,`${value.target} source ${at+1}`,source.slot,slot=>update({slot}),{options:(this.editor.referenceOptions?.()??[]).map(r=>[r.name,r.title||r.name]),poolKey:`def-src:${at}`});
+        this.field(row,`${value.target} source ${at+1} role`,source.role,role=>update({role}),{suggestions:['appearance','environment','clothing','style','object','pose'],poolKey:`def-role:${at}`});
       }
+      if(pooled) this._endPool(row);
+      return;
     } else if(kind==='retention') {
       const targets=[...new Set([...(readPromptFields(this.source).sections.find(s=>s.key==='subject_definitions')?.entries??[]).filter(e=>e.kind==='definition').map(e=>e.value.target),
         ...(this.editor.referenceOptions?.()??[]).map(r=>'@'+r.name),value.target].filter(Boolean))];
@@ -1190,6 +1503,7 @@ export class PromptFormPanel {
           suggestions:null,getValue:()=>inp.value,kind:'existing',section,entryOrdinal,rowKey:key,draftKey:index==null?key:null,draftValue:index==null?value:null});
       }
     }
+    if(pooled) this._endPool(row);
   }
   _applySpecBlockFields(descriptors,proposalsMap) {
     const video=this.editor.video?.();
@@ -1355,12 +1669,33 @@ export class PromptFormPanel {
     const timing=shotTiming(editor.state,editor.selected,editor.host.context(),editor.pickedLayer?.()?.id??null);
     const styleSug=SHOT_FIELDS.find(f=>f.key==='style')?.suggestions??null;
     const allFields=[];
-    if(timing.carry)parent.append(el('p','h3ct-hint',`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`));
-    if(video.dialogue!=='manual') {
-      parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
-      parent.append(button('Use typed dialogue',()=>{if(!this.canLeave()||ro)return;editor.host.undoStep?.();video.dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();}));
+    const pooled=this._pooling&&Boolean(parent._h3pfPool);
+    if(pooled) {
+      const carrySlot=this._acquire(parent,'spec-carry',()=>({node:el('p','h3ct-hint','')}));
+      carrySlot.node.hidden=!timing.carry;
+      if(timing.carry)setText(carrySlot.node,`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`);
+      const dlgHintSlot=this._acquire(parent,'spec-dlg-hint',()=>({node:el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.')}));
+      const dlgBtnSlot=this._acquire(parent,'spec-dlg-btn',()=>{
+        const b=button('Use typed dialogue',()=>{if(!this.canLeave()||this.editor.readOnly?.length)return;this.editor.host.undoStep?.();this.editor.video().dialogue='manual';this.editor.commit();this.editor.host.undoStep?.();this.render();});
+        return {node:b};
+      });
+      const showDlg=video.dialogue!=='manual';
+      dlgHintSlot.node.hidden=!showDlg;
+      dlgBtnSlot.node.hidden=!showDlg;
+    } else {
+      if(timing.carry)parent.append(el('p','h3ct-hint',`Times are in this clip’s playback. H3’s prompt also includes ${(timing.carry/24).toFixed(3)} s of replay.`));
+      if(video.dialogue!=='manual') {
+        parent.append(el('p','h3ct-hint','Dialogue comes from recording cues. Choose Typed in the prompt to add or edit manual dialogue.'));
+        parent.append(button('Use typed dialogue',()=>{if(!this.canLeave()||ro)return;editor.host.undoStep?.();video.dialogue='manual';editor.commit();editor.host.undoStep?.();this.render();}));
+      }
     }
-    const clipStyleRow=el('div','h3pf-row');
+    let clipStyleRow;
+    if(pooled) {
+      clipStyleRow=this._acquire(parent,'spec-clip-style',()=>({node:el('div','h3pf-row')})).node;
+      this._beginPool(clipStyleRow);
+    } else {
+      clipStyleRow=el('div','h3pf-row');
+    }
     this._specField(clipStyleRow,{
       label:'Clip style',
       value:spec.style,
@@ -1371,26 +1706,56 @@ export class PromptFormPanel {
       placeholder:'Overall visual style for this clip (optional)…',
       apply:(draft,v)=>{draft.style=v;},
     });
-    parent.append(clipStyleRow);
+    if(pooled) this._endPool(clipStyleRow);
+    else parent.append(clipStyleRow);
     spec.shots.forEach((shot,si)=>{
       const shotNum=shot.number??(si+1);
       const tShot=timing.shots[si]??{number:shotNum,seconds:si?shot.start_ms/1000:0,cut:shot.transition==='cut'?true:shot.transition==='continue'?false:null};
-      const row=el('section','h3pf-row');row.setAttribute('aria-label',`Shot ${shotNum}`);
-      const head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shotNum}`));row.append(head);parent.append(row);
+      let row,head,delBtn=null;
+      if(pooled) {
+        const shotSlot=this._acquire(parent,`spec-shot:${shotNum}`,()=>{
+          const sec=el('section','h3pf-row');
+          const h=el('div','h3pf-row-head');
+          const st=el('strong',null,`Shot ${shotNum}`);
+          const del=this._trashAction(`Delete Shot ${shotNum}`,()=>{},ro);
+          h.append(st,del);sec.append(h);
+          return {node:sec,head:h,title:st,del};
+        });
+        row=shotSlot.node;head=shotSlot.head;delBtn=shotSlot.del;
+        row.setAttribute('aria-label',`Shot ${shotNum}`);
+        setText(shotSlot.title,`Shot ${shotNum}`);
+        delBtn.hidden=spec.shots.length<=1;
+        delBtn.disabled=ro;
+        delBtn._h3pfAction=()=>this.applyShot({kind:'remove',shot:shotNum},'shot-remove:'+shotNum);
+        this._beginPool(row);
+      } else {
+        row=el('section','h3pf-row');row.setAttribute('aria-label',`Shot ${shotNum}`);
+        head=el('div','h3pf-row-head');head.append(el('strong',null,`Shot ${shotNum}`));row.append(head);parent.append(row);
+      }
       const shotFields=[];
 
       if(shotNum!==1) {
         const key='shot-start:'+shotNum,draft=this.drafts.get(key);
         const input=this.field(row,`Shot ${shotNum} start (seconds)`,draft?.text??tShot.seconds??'',text=>{
           this.drafts.set(key,{text,source:this.source});this.draftMessage('Start not applied yet. Leave the field or press Apply start to apply it.');
-        });
+        },{poolKey:`spec-start:${shotNum}`});
         input.type='number';input.min='0';input.max=String(timing.duration);input.step='0.001';
         const apply=()=>this.applyShot({kind:'set-start',shot:shotNum,seconds:input.value.trim()===''?NaN:Number(input.value)},key);
-        input.addEventListener('change',apply);input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();apply();}});
-        row.append(button('Apply start',apply));
+        if(pooled) {
+          input._h3pfApply=apply;
+          if(!input._h3pfStartBound) {
+            input._h3pfStartBound=true;
+            input.addEventListener('change',()=>input._h3pfApply?.());
+            input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();input._h3pfApply?.();}});
+          }
+          this._acquire(row,`spec-apply-start:${shotNum}`,()=>({node:button('Apply start',()=>input._h3pfApply?.())}));
+        } else {
+          input.addEventListener('change',apply);input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();apply();}});
+          row.append(button('Apply start',apply));
+        }
         this.field(row,`Shot ${shotNum} change`,shot.transition==='continue'?'continue':'cut',value=>{
           this.applyShot({kind:'set-cut',shot:shotNum,cut:value==='cut'},'shot-change:'+shotNum);
-        },{options:[['cut','Cut'],['continue','Continue without a cut']]});
+        },{options:[['cut','Cut'],['continue','Continue without a cut']],poolKey:`spec-change:${shotNum}`});
       }
 
       // 1. Camera summary bar + Visual Camera Picker icon
@@ -1400,12 +1765,30 @@ export class PromptFormPanel {
         :(shot.camera_chain.movement||shot.camera_chain.secondary_movement);
       const moveParts=[moveLabel,shot.camera_chain.speed,shot.camera_chain.amplitude].filter(Boolean);
       const moveText=moveParts.join(' · ');
-      row.append(this._buildCameraBar('shots',shotNum,{
+      const camOpts={
         framing:framingText,
         movement:moveText,
         angle:shot.camera_chain.position||'',
         lens:shot.camera_chain.depth_of_field||shot.camera_chain.focus||'',
-      }));
+      };
+      if(pooled) {
+        const camSig=JSON.stringify(['shots',shotNum,camOpts,ro]);
+        const camSlot=this._acquire(row,`spec-cam:${shotNum}`,()=>({node:this._buildCameraBar('shots',shotNum,camOpts),sig:camSig}));
+        if(camSlot.sig!==camSig) {
+          const nextBar=this._buildCameraBar('shots',shotNum,camOpts);
+          if(typeof camSlot.node.replaceWith==='function')camSlot.node.replaceWith(nextBar);
+          else if(camSlot.node.parentNode?.replaceChild)camSlot.node.parentNode.replaceChild(nextBar,camSlot.node);
+          else if(camSlot.node.parentNode) {
+            const kids=[...camSlot.node.parentNode.childNodes];
+            const idx=kids.indexOf(camSlot.node);
+            if(idx>=0){kids[idx]=nextBar;camSlot.node.parentNode.replaceChildren(...kids);}
+          }
+          camSlot.node=nextBar;
+          camSlot.sig=camSig;
+        }
+      } else {
+        row.append(this._buildCameraBar('shots',shotNum,camOpts));
+      }
 
       // 2. Subject / Scene (compact field 1.A)
       this._specField(row,{
@@ -1487,7 +1870,8 @@ export class PromptFormPanel {
         });
         allFields.push(...shotFields);
       }
-      if(spec.shots.length>1) {
+      if(pooled) this._endPool(row);
+      else if(spec.shots.length>1) {
         head.append(this._trashAction(`Delete Shot ${shotNum}`,()=>this.applyShot({kind:'remove',shot:shotNum},'shot-remove:'+shotNum),ro));
       }
     });
@@ -1507,10 +1891,19 @@ export class PromptFormPanel {
       const apply=()=>this.applyShot({kind:'append',seconds:input.value.trim()===''?NaN:Number(input.value),cut:true,text:''},key);
       input.addEventListener('change',apply);parent.append(button('Apply new shot',apply));
     }
-    parent.append(button('Add shot',()=>{
-      if(!this.canLeave())return;
-      this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
-    }));
+    if(pooled) {
+      this._acquire(parent,'spec-add-shot',()=>({
+        node:button('Add shot',()=>{
+          if(!this.canLeave())return;
+          this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
+        }),
+      }));
+    } else {
+      parent.append(button('Add shot',()=>{
+        if(!this.canLeave())return;
+        this.newShot=true;this.drafts.set('shot:new',{text:''});this.render();
+      }));
+    }
   }
   _specDetailTab(parent,tab,spec) {
     const video=this.editor.video(),videoId=video.id,ro=Boolean(this.editor.readOnly?.length);
@@ -2038,7 +2431,8 @@ export class PromptFormPanel {
     return n;
   }
   render() {
-    this.destroy();const video=this.editor.video?.();if(!video){this.cameraPicker?.close?.();this.assist.reset();return;}
+    const video=this.editor.video?.();
+    if(!video){this.destroy();this.cameraPicker?.close?.();this.assist.reset();return;}
     if(this.cameraPicker?.isOpen?.()&&(video.id!==this._pickerCtx?.videoId||this.editor.readOnly?.length)){this.cameraPicker.close();}
     if(!this._aiStatusRequested&&this.editor.host?.refreshTextAiStatus&&!this.editor.host?.aiSettingsChecked?.()){
       this._aiStatusRequested=true;this.editor.host.refreshTextAiStatus();
@@ -2048,12 +2442,13 @@ export class PromptFormPanel {
     const selection=key&&typeof active.selectionStart==='number'?[active.selectionStart,active.selectionEnd]:null;
     const savedScroll=[];
     for(let p=this.root.parentNode;p;p=p.parentNode)if((p.scrollTop||0)>0)savedScroll.push([p,p.scrollTop]);
-    this.source=video.prompt;this.root.disabled=!!this.editor.readOnly?.length;this.controls.clear();this.root.replaceChildren();
+    this.source=video.prompt;this.root.disabled=!!this.editor.readOnly?.length;this.controls.clear();
     const specMode=this._usesSpecMode(video);
     const spec=specMode?this._currentSpec(video):null;
     const parsed=specMode?null:readPromptFields(this.source,{tags:this.tags()});
     const cues=specMode?[]:parsed.sections.flatMap(s=>s.entries.map(entry=>({section:s.key,entry})))
       .filter(({entry})=>entry.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===entry.value.key)?.advanced&&entry.value.text.trim());
+    this._lastCues=cues;
     const pin=this.advancedPins.get(video.id);
     if(specMode) {
       this.advanced=this.editor.readOnly?.length&&pin!==undefined?pin:(this._isStructured(video)?Boolean(spec.advanced):pin===true);
@@ -2068,66 +2463,48 @@ export class PromptFormPanel {
     const keys=specMode
       ?['subject_definitions','summary','retention_analysis','shots',...(this.advanced?DETAIL_TABS.map(t=>t.key):[]),'overall_soundscape','non_diegetic_music',...(spec.alignment.length?['alignment']:[])]
       :['subject_definitions','summary','retention_analysis',visual,...this.advanced?DETAIL_TABS.map(t=>t.key):[],'overall_soundscape','non_diegetic_music',...(parsed.sections.some(s=>s.key==='existing'||s.key==='alignment')?['existing']:[])];
+    this._currentKeys=keys;
     if(specMode&&(this.section==='detailed_description'||this.section==='integrated_multimodal_description'))this.section='shots';
     if(!specMode&&this.section==='shots')this.section=visual;
     this.section??=specMode?(spec.subject_definitions.length?'subject_definitions':'shots'):(parsed.sections[0]?.key??visual);
     if(!specMode&&this.section==='alignment')this.section='existing';
     if(!keys.includes(this.section))this.section=visual;
     const hasSceneSound=specMode?false:shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
-    const tabsWrap=el('div','h3pf-tabs-wrap');
-    const tabs=el('div','h3pf-tabs h3ct-section-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Prompt sections');
-    const scrollTabs=(dir)=>{
-      const step=Math.max(120,Math.round((tabs.clientWidth||240)*0.7));
-      if(typeof tabs.scrollBy==='function')tabs.scrollBy({left:dir*step,behavior:'smooth'});
-      else tabs.scrollLeft=Math.max(0,(tabs.scrollLeft||0)+dir*step);
-    };
-    const prevTabs=iconButton('left','Scroll tabs left',()=>scrollTabs(-1));
-    prevTabs.classList.add('h3pf-tabs-nav');prevTabs.tabIndex=-1;prevTabs.hidden=true;
-    const nextTabs=iconButton('right','Scroll tabs right',()=>scrollTabs(1));
-    nextTabs.classList.add('h3pf-tabs-nav');nextTabs.tabIndex=-1;nextTabs.hidden=true;
+
+    const shell=this._ensureShell();
+    const {legend,tabs,syncTabScroll,tabPool,advanced,legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,panel}=shell;
     let activeTabEl=null;
+    const activeTabs=[];
     for(const name of keys) {
-      const tab=button('',()=>{if(!this.canLeave())return;this.section=name;this.render();});
-      const detail=DETAIL_TABS.find(t=>t.key===name);
-      decorateIcon(tab,detail?.icon??SECTION_ICONS[name]??'text',titleOf(name),{text:true});
+      let tab=tabPool.get(name);
+      if(!tab) {
+        tab=button('',()=>{if(!this.canLeave())return;this.section=name;this.render();});
+        const detailMeta=DETAIL_TABS.find(t=>t.key===name);
+        decorateIcon(tab,detailMeta?.icon??SECTION_ICONS[name]??'text',titleOf(name),{text:true});
+        tab.setAttribute('role','tab');
+        tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
+          const curKeys=this._currentKeys;
+          const at=curKeys.indexOf(this.section),next=event.key==='Home'?0:event.key==='End'?curKeys.length-1:(at+(event.key==='ArrowRight'?1:-1)+curKeys.length)%curKeys.length;
+          if(this.canLeave()){this.section=curKeys[next];this.render();}});
+        tabPool.set(name,tab);
+      }
+      tab.hidden=false;
+      const detailMeta=DETAIL_TABS.find(t=>t.key===name);
       const isEmpty=specMode
         ?this._specTabEmpty(name,spec)
-        :(detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
+        :(detailMeta?!shotEntries.some(e=>e.kind==='cue'&&detailMeta.fields.includes(e.value.key)&&e.value.text.trim())
           :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
       tab.classList.toggle('empty',isEmpty);
-      tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(name===this.section));tab.tabIndex=name===this.section?0:-1;
-      if(name===this.section)activeTabEl=tab;
-      tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
-        const at=keys.indexOf(this.section),next=event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
-        if(this.canLeave()){this.section=keys[next];this.render();}});tabs.append(tab);
+      const isSel=name===this.section;
+      if(tab.getAttribute('aria-selected')!==String(isSel))tab.setAttribute('aria-selected',String(isSel));
+      tab.tabIndex=isSel?0:-1;
+      if(isSel)activeTabEl=tab;
+      activeTabs.push(tab);
     }
-    const syncTabScroll=()=>{
-      const maxScroll=Math.max(0,(tabs.scrollWidth||0)-(tabs.clientWidth||0));
-      const left=tabs.scrollLeft||0;
-      this._tabsScrollLeft=left;
-      const hasLeft=left>2;
-      const hasRight=maxScroll>2&&left<maxScroll-2;
-      tabsWrap.classList.toggle('has-left',hasLeft);
-      tabsWrap.classList.toggle('has-right',hasRight);
-      prevTabs.hidden=!hasLeft;
-      nextTabs.hidden=!hasRight;
-    };
-    tabs.addEventListener('scroll',syncTabScroll,{passive:true});
-    tabs.addEventListener('wheel',(event)=>{
-      if((tabs.scrollWidth||0)<=(tabs.clientWidth||0)+1)return;
-      if(Math.abs(event.deltaY||0)>Math.abs(event.deltaX||0)) {
-        event.preventDefault?.();
-        tabs.scrollLeft=(tabs.scrollLeft||0)+(event.deltaY||0);
-        syncTabScroll();
-      }
-    },{passive:false});
-    tabsWrap.append(prevTabs,tabs,nextTabs);
-    // In the fieldset's legend so a read-only Timeline, which disables the fieldset, can still browse sections and details.
-    const legend=el('legend'),advanced=new SwitchSection('Advanced',{onToggle:on=>this.toggleAdvanced(on,cues)});
-    advanced.body.hidden=true;advanced.head.dataset.key='Advanced';this.controls.set('Advanced',advanced.head);
+    syncChildren(tabs,activeTabs);
+    this.controls.set('Advanced',advanced.head);
     const hiddenCount=specMode?(this._isStructured(video)&&!this.advanced?this._countHiddenAdvancedFields(spec):0):(!this.advanced?cues.length:0);
     advanced.set(this.advanced,{state:hiddenCount?`${hiddenCount} hidden`:''});
-    legend.append(advanced.root,tabsWrap);this.root.append(legend);
     const keepActiveTabVisible=()=>{
       if(!activeTabEl||!(tabs.clientWidth||0))return;
       const tabLeft=activeTabEl.offsetLeft||0;
@@ -2146,51 +2523,60 @@ export class PromptFormPanel {
         syncTabScroll();
       });
     }
-    if(typeof globalThis.ResizeObserver==='function') {
-      this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
-      this._tabsResizeObserver.observe(tabs);
-    }
-    if(!specMode&&typeof this.editor.convertPromptToStructured==='function') {
-      const legacy=el('div','h3pf-legacy-banner');
-      legacy.append(el('span',null,'Legacy raw text prompt'));
-      const convertBtn=button('Convert to Structured JSON',()=>{
-        this.editor.convertPromptToStructured({useAi:false}).catch(err=>this.draftMessage(err?.message??String(err)));
-      });
+
+    const showLegacy=!specMode&&typeof this.editor.convertPromptToStructured==='function';
+    legacyBanner.hidden=!showLegacy;
+    if(showLegacy) {
       convertBtn.disabled=Boolean(this.editor.readOnly?.length);
-      legacy.append(convertBtn);
-      if(this.editor.host?.hasTextAi?.()&&this.editor.host?.convertPrompt) {
-        const aiBtn=button('Decompose with AI',()=>{
-          aiBtn.disabled=true;
-          this.editor.convertPromptToStructured({useAi:true})
-            .catch(err=>this.draftMessage(err?.message??String(err)))
-            .finally(()=>{aiBtn.disabled=Boolean(this.editor.readOnly?.length);});
-        });
-        aiBtn.disabled=Boolean(this.editor.readOnly?.length);
-        legacy.append(aiBtn);
-      }
-      this.root.append(legacy);
+      const showAi=Boolean(this.editor.host?.hasTextAi?.()&&this.editor.host?.convertPrompt);
+      aiBtn.hidden=!showAi;
+      aiBtn.disabled=Boolean(this.editor.readOnly?.length);
     }
-    if(this._conversionNotice?.videoId===video.id) {
-      const notice=el('div','h3pf-notice');
-      notice.append(el('span',null,this._conversionNotice.text),button('Dismiss',()=>{this._conversionNotice=null;this.render();}));
-      this.root.append(notice);
-    }
-    this._warningsEl=el('div','h3pf-warnings');
-    this._warningsEl.setAttribute('aria-label','Prompt warnings');
-    this.root.append(this._warningsEl);
+    const showNotice=this._conversionNotice?.videoId===video.id;
+    noticeEl.hidden=!showNotice;
+    if(showNotice)setText(noticeText,this._conversionNotice.text);
+
     this._syncWarningsBar();
-    this.note=el('p','h3pf-error',this.message);this.note.setAttribute('role','status');this.root.append(this.note);
-    this.discardButton=button('Discard draft',()=>this.discardDrafts());this.discardButton.hidden=!this.hasDrafts();this.root.append(this.discardButton);
-    const panel=el('div');panel.setAttribute('role','tabpanel');panel.setAttribute('aria-label',titleOf(this.section));this.root.append(panel);
+    setText(this.note,this.message);
+    const hasDrafts=this.hasDrafts();
+    this.discardButton.hidden=!hasDrafts;
+    const rootChildren=[legend];
+    if(showLegacy)rootChildren.push(legacyBanner);
+    if(showNotice)rootChildren.push(noticeEl);
+    rootChildren.push(this._warningsEl,this.note);
+    if(hasDrafts)rootChildren.push(this.discardButton);
+    rootChildren.push(panel);
+    syncChildren(this.root,rootChildren);
+    const wantPanelLabel=titleOf(this.section);
+    if(panel.getAttribute('aria-label')!==wantPanelLabel)panel.setAttribute('aria-label',wantPanelLabel);
+
+    const detail=DETAIL_TABS.find(t=>t.key===this.section);
+    const canPool=!this.assist.canAssist()&&!this.drafts.size&&!this.newRows.length&&!this.newShot&&(
+      specMode
+        ? (this.section==='shots'&&video.dialogue!=='manual'&&!spec.shots.some(s=>(s.dialogue?.length??0)>0))
+        : (!detail&&this.section!=='overall_soundscape'&&video.dialogue!=='manual'&&!shotEntries.some(e=>e.kind==='dialogue'||e.kind==='existing')&&!(this.section==='subject_definitions'&&this.editor.state.bible&&this.editor.cast))
+    );
+    const nextPanelKey=canPool?`${specMode?'spec':'legacy'}:${this.section}:${this.editor.readOnly?.length?1:0}`:null;
+    if(!canPool||this._panelKey!==nextPanelKey) {
+      this._resetPanel();
+      this._panelKey=nextPanelKey;
+    }
+    this._pooling=canPool;
+    if(canPool)this._beginPool(panel);
+
     let body=panel;
     const finish=()=>{
+      if(canPool) {
+        if(body!==panel)this._endPool(body);
+        this._endPool(panel);
+      }
+      this._pooling=false;
       this.assist.endRender();
       for(const [node,top] of savedScroll)node.scrollTop=top;
       const restored=this.controls.get(key);
       if(restored){restored.focus?.({preventScroll:true});if(selection)restored.setSelectionRange?.(...selection);}
       this._suppressAcFocusKey=null;
     };
-    const detail=DETAIL_TABS.find(t=>t.key===this.section);
     if(specMode) {
       if(detail)this._specDetailTab(body,detail,spec);
       else if(this.section==='shots')this._specShotsTab(body,spec);
@@ -2209,20 +2595,42 @@ export class PromptFormPanel {
     let includeSoundscape = true;
     if(['summary','overall_soundscape','non_diegetic_music'].includes(this.section)) {
       const selected=promptSections(this.source)?.find(s=>s.key===this.section);
-      const stashKey=video.id+':'+this.section;
-      const block=new SwitchSection('Include in prompt',{onToggle:on=>{
-        const current=promptSections(video.prompt)?.find(s=>s.key===this.section);
-        if(!current||this.editor.readOnly?.length)return;
-        const before=video.prompt.slice(current.bodyStart,current.end);
-        if(!on)this.sectionStash.set(stashKey,before);
-        const text=on?this.sectionStash.get(stashKey)??before:'\n\n';
-        const source=video.prompt,next=replacePromptRanges(source,[{start:current.bodyStart,end:current.end,before,text}]);
-        this.editor.applyPrompt(source,next,{structural:true});this.render();
-      }});
+      let block;
+      if(canPool) {
+        const blockSlot=this._acquire(panel,'include-block',()=>{
+          const b=new SwitchSection('Include in prompt',{onToggle:on=>{
+            const curVideo=this.editor.video?.();
+            if(!curVideo||this.editor.readOnly?.length)return;
+            const current=promptSections(curVideo.prompt)?.find(s=>s.key===this.section);
+            if(!current)return;
+            const stashKey=curVideo.id+':'+this.section;
+            const before=curVideo.prompt.slice(current.bodyStart,current.end);
+            if(!on)this.sectionStash.set(stashKey,before);
+            const text=on?this.sectionStash.get(stashKey)??before:'\n\n';
+            const source=curVideo.prompt,next=replacePromptRanges(source,[{start:current.bodyStart,end:current.end,before,text}]);
+            this.editor.applyPrompt(source,next,{structural:true});this.render();
+          }});
+          return {node:b.root,block:b};
+        });
+        block=blockSlot.block;
+        body=block.body;
+        this._beginPool(body);
+      } else {
+        const stashKey=video.id+':'+this.section;
+        block=new SwitchSection('Include in prompt',{onToggle:on=>{
+          const current=promptSections(video.prompt)?.find(s=>s.key===this.section);
+          if(!current||this.editor.readOnly?.length)return;
+          const before=video.prompt.slice(current.bodyStart,current.end);
+          if(!on)this.sectionStash.set(stashKey,before);
+          const text=on?this.sectionStash.get(stashKey)??before:'\n\n';
+          const source=video.prompt,next=replacePromptRanges(source,[{start:current.bodyStart,end:current.end,before,text}]);
+          this.editor.applyPrompt(source,next,{structural:true});this.render();
+        }});
+        body.append(block.root);body=block.body;
+      }
       const on=!selected||selected.fields.some(f=>f.value.trim());
       if(this.section==='overall_soundscape')includeSoundscape=on;
       block.set(on);
-      body.append(block.root);body=block.body;
     }
     const sections=parsed.sections.filter(s=>s.key===this.section||(this.section==='existing'&&s.key==='alignment'));
     if(['integrated_multimodal_description','detailed_description'].includes(this.section)) {
@@ -2246,23 +2654,45 @@ export class PromptFormPanel {
       this.row(body,draft.section,draft,null,draft.key,{collector:col,entryOrdinal:null});
       shown++;
     }
-    if(!shown)body.append(el('p','h3ct-hint','Empty. Add only the fields this clip needs.'));
-    const footer=el('div','h3pf-section-footer');
-    if(this.section==='subject_definitions') {
-      if(this.editor.state.bible&&this.editor.cast)footer.append(this.editor.cast.scheduleAdd(this.editor.box()));
-      else footer.append(button('Open Cast',()=>this.editor.cast?.open?.(null)));
-    }
     const kind=this.section==='subject_definitions'?'definition':this.section==='retention_analysis'?'retention':this.section==='summary'?'summary':'existing';
-    if(this.section!=='existing') {
-      const addBtn=button(kind==='definition'?'Add subject / reference':kind==='retention'?'Add retention':kind==='summary'?'Add summary':'Add text',()=>{
-        const max=Math.max(0,...[...`${this.source} ${this.editor.state.prompt??''}`.matchAll(/<Subject (\d+)>/g)].map(m=>Number(m[1])));
-        const value=kind==='definition'?{target:`<Subject ${max+1}>`,description:'',sources:[]}:kind==='retention'?{target:'',shots:[],scope:'',relationship:'',detail:''}:kind==='summary'?{taskTypes:[],text:''}:{text:''};
-        const draft={section:this.section,kind,key:'new:'+ ++ids,value};this.newRows.push(draft);this.drafts.set(draft.key,{value});this.render();
+    if(canPool) {
+      const emptySlot=this._acquire(body,'empty-hint',()=>({node:el('p','h3ct-hint','Empty. Add only the fields this clip needs.')}));
+      emptySlot.node.hidden=shown>0;
+      const footerSlot=this._acquire(body,'section-footer',()=>{
+        const f=el('div','h3pf-section-footer');
+        if(this.section==='subject_definitions') {
+          f.append(button('Open Cast',()=>this.editor.cast?.open?.(null)));
+        }
+        if(this.section!=='existing') {
+          const addBtn=button(kind==='definition'?'Add subject / reference':kind==='retention'?'Add retention':kind==='summary'?'Add summary':'Add text',()=>{
+            const max=Math.max(0,...[...`${this.source} ${this.editor.state.prompt??''}`.matchAll(/<Subject (\d+)>/g)].map(m=>Number(m[1])));
+            const value=kind==='definition'?{target:`<Subject ${max+1}>`,description:'',sources:[]}:kind==='retention'?{target:'',shots:[],scope:'',relationship:'',detail:''}:kind==='summary'?{taskTypes:[],text:''}:{text:''};
+            const draft={section:this.section,kind,key:'new:'+ ++ids,value};this.newRows.push(draft);this.drafts.set(draft.key,{value});this.render();
+          });
+          if(kind==='definition')addBtn.title='Add a new Subject, Picture, Video, or Audio definition to subject_definitions';
+          f.append(addBtn);
+        }
+        return {node:f};
       });
-      if(kind==='definition')addBtn.title='Add a new Subject, Picture, Video, or Audio definition to subject_definitions';
-      footer.append(addBtn);
+      footerSlot.node.hidden=!footerSlot.node.childNodes.length;
+    } else {
+      if(!shown)body.append(el('p','h3ct-hint','Empty. Add only the fields this clip needs.'));
+      const footer=el('div','h3pf-section-footer');
+      if(this.section==='subject_definitions') {
+        if(this.editor.state.bible&&this.editor.cast)footer.append(this.editor.cast.scheduleAdd(this.editor.box()));
+        else footer.append(button('Open Cast',()=>this.editor.cast?.open?.(null)));
+      }
+      if(this.section!=='existing') {
+        const addBtn=button(kind==='definition'?'Add subject / reference':kind==='retention'?'Add retention':kind==='summary'?'Add summary':'Add text',()=>{
+          const max=Math.max(0,...[...`${this.source} ${this.editor.state.prompt??''}`.matchAll(/<Subject (\d+)>/g)].map(m=>Number(m[1])));
+          const value=kind==='definition'?{target:`<Subject ${max+1}>`,description:'',sources:[]}:kind==='retention'?{target:'',shots:[],scope:'',relationship:'',detail:''}:kind==='summary'?{taskTypes:[],text:''}:{text:''};
+          const draft={section:this.section,kind,key:'new:'+ ++ids,value};this.newRows.push(draft);this.drafts.set(draft.key,{value});this.render();
+        });
+        if(kind==='definition')addBtn.title='Add a new Subject, Picture, Video, or Audio definition to subject_definitions';
+        footer.append(addBtn);
+      }
+      if(footer.childNodes.length)body.append(footer);
     }
-    if(footer.childNodes.length)body.append(footer);
     if(this.section==='overall_soundscape') {
       if(includeSoundscape&&!tabCollector.some(d=>d.fieldKey==='overall_soundscape')) {
         tabCollector.push({
