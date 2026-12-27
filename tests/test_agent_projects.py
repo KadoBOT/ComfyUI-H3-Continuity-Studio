@@ -484,6 +484,186 @@ class NativeProjectsTest(unittest.TestCase):
         self.assertIsNone(layer_warn['shot'])
         self.assertEqual(layer_warn['path'], 'summary')
 
+    def test_list_projects_uses_single_connection_and_matches_read_across_mixed_projects(self):
+        from h3_continuity import studio_db
+
+        # 1. Single-node execution-ready project with checkpoint
+        ui_a, api_a = fixture('proj-01-ready')
+        line_a = json.loads(api_a['2']['inputs']['timeline'])
+        projects.register({'kind': 'native', 'project_id': 'proj-01-ready', 'timeline_node': '2'}, ui_a, api_a)
+        project_store.save_checkpoint('proj-01-ready', 'v1', timeline=line_a, sequence='native-study')
+
+        # 2. Multi-node project with unsorted numeric node IDs ('2' and '10') + an attached node ('5')
+        ui_m, api_m = fixture('proj-02-multi')
+        node_10 = copy.deepcopy(ui_m['nodes'][0])
+        node_10['id'] = 10
+        node_5 = copy.deepcopy(ui_m['nodes'][0])
+        node_5['id'] = 5
+        node_5['properties'] = {'h3c_project': {'mode': 'attached', 'id': 'managed-5'}}
+        ui_m['nodes'] = [ui_m['nodes'][0], node_10, node_5]
+        api_m['10'] = copy.deepcopy(api_m['2'])
+        project_store.save_current(
+            'proj-02-multi',
+            title='Multi Node',
+            sequence='multi-seq',
+            timeline=json.loads(api_m['2']['inputs']['timeline']),
+        )
+        project_store.save_workflow_snapshot('proj-02-multi', ui_m, api_m)
+
+        # 3. Snapshotless project
+        project_store.save_current(
+            'proj-03-nosnap',
+            title='No Snapshot',
+            sequence='nosnap-seq',
+            timeline={'version': 1, 'prompt': '', 'boxes': [{'id': 'b1', 'frames': 22, 'prompt': 'Hi', 'seed': 1}]},
+        )
+
+        # 4. Managed api_ sequence project (must be skipped silently)
+        project_store.save_current(
+            'proj-04-managed',
+            title='Managed API',
+            sequence='api_managed_seq',
+            timeline={'version': 1, 'prompt': '', 'boxes': []},
+        )
+
+        # 5. Malformed workflow snapshot project (must be skipped with warning)
+        project_store.save_current(
+            'proj-05-malformed',
+            title='Malformed',
+            sequence='malformed-seq',
+            timeline={'version': 1, 'prompt': '', 'boxes': []},
+        )
+        project_store.save_workflow_snapshot('proj-05-malformed', {'nodes': [], 'links': []}, None)
+
+        connect_calls = []
+        orig_connect = studio_db.connect
+
+        def counting_connect(*args, **kwargs):
+            connect_calls.append(1)
+            return orig_connect(*args, **kwargs)
+
+        with mock.patch.object(studio_db, 'connect', side_effect=counting_connect), \
+             mock.patch.object(projects, 'read', side_effect=AssertionError('list_projects must not call read()')):
+            page1 = projects.list_projects(cursor=None, limit=2)
+            page2 = projects.list_projects(cursor=page1['next_cursor'], limit=2)
+
+        # Exactly 1 connection per list_projects call
+        self.assertEqual(len(connect_calls), 2)
+        self.assertEqual(page1['next_cursor'], '2')
+        self.assertIsNone(page2['next_cursor'])
+
+        combined = page1['projects'] + page2['projects']
+        ordered_keys = [(row['target']['project_id'], row['target']['timeline_node']) for row in combined]
+        self.assertEqual(
+            ordered_keys,
+            [
+                ('proj-01-ready', '2'),
+                ('proj-02-multi', '10'),
+                ('proj-02-multi', '2'),
+                ('proj-03-nosnap', '1'),
+            ],
+        )
+
+        # Verify 100% parity with read() for every listed item
+        for row in combined:
+            view = projects.read(row['target'])
+            self.assertEqual(row['revision'], view['revision'])
+            self.assertEqual(row['execution_ready'], view['execution_ready'])
+
+        self.assertEqual(combined[0]['checkpoints'], 1)
+        self.assertEqual(combined[0]['boxes'], 1)
+        self.assertFalse(combined[3]['execution_ready'])
+        self.assertEqual(combined[3]['revision']['snapshot'], 0)
+
+    def test_list_projects_stops_early_after_page_and_skips_json_for_snapshotless(self):
+        for i in range(15):
+            pid = f'proj-{i:03d}'
+            ui, api = fixture(pid)
+            line = json.loads(api['2']['inputs']['timeline'])
+            ui['nodes'][0]['widgets_values'][0] = f'seq-{i}'
+            api['2']['inputs']['name'] = f'seq-{i}'
+            project_store.save_current(pid, title=f'P{i}', sequence=f'seq-{i}', timeline=line)
+            project_store.save_workflow_snapshot(pid, ui, api, extra={'timeline_node': '2'})
+
+        exec_calls = []
+        orig_execution = projects._execution
+
+        def counting_execution(*args, **kwargs):
+            exec_calls.append(1)
+            return orig_execution(*args, **kwargs)
+
+        with mock.patch.object(projects, '_execution', side_effect=counting_execution):
+            page = projects.list_projects(cursor=None, limit=4)
+
+        self.assertEqual(len(page['projects']), 4)
+        self.assertEqual(page['next_cursor'], '4')
+        # Early pagination stops at offset + limit + 1 = 5 evaluations instead of all 15
+        self.assertEqual(len(exec_calls), 5)
+
+        # Snapshotless projects should not invoke json.loads at all
+        with tempfile.TemporaryDirectory() as other_dir:
+            other_root = Path(other_dir)
+            with mock.patch('folder_paths.get_system_user_directory', side_effect=lambda name='system': str(other_root / name)):
+                for i in range(3):
+                    project_store.save_current(
+                        f'snapless-{i}',
+                        title=f'Snapless {i}',
+                        sequence=f'snapless_seq_{i}',
+                        timeline={'version': 1, 'prompt': '', 'boxes': []},
+                    )
+                with mock.patch.object(projects.json, 'loads', side_effect=AssertionError('json.loads must not run for snapshotless projects')):
+                    res = projects.list_projects(cursor=None, limit=10)
+                self.assertEqual(len(res['projects']), 3)
+                self.assertIsNone(res['next_cursor'])
+
+    def test_list_projects_does_not_hold_project_store_lock_during_evaluation(self):
+        self.registered()
+        entered_eval = threading.Event()
+        allow_finish = threading.Event()
+        save_completed = threading.Event()
+        errors = []
+
+        orig_execution = projects._execution
+
+        def blocking_execution(*args, **kwargs):
+            entered_eval.set()
+            if not allow_finish.wait(timeout=3.0):
+                raise TimeoutError('Timed out waiting for concurrent save_current')
+            return orig_execution(*args, **kwargs)
+
+        def run_list():
+            try:
+                with mock.patch.object(projects, '_execution', side_effect=blocking_execution):
+                    projects.list_projects(cursor=None, limit=10)
+            except BaseException as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=run_list)
+        worker.start()
+        self.assertTrue(entered_eval.wait(timeout=3.0), 'list_projects did not reach _execution')
+
+        # While list_projects is paused inside _execution, save_current (which acquires project_store.LOCK)
+        # must succeed immediately without blocking on list_projects.
+        def run_save():
+            try:
+                project_store.save_current(
+                    'proj-concurrent',
+                    title='Concurrent Save',
+                    sequence='concurrent_seq',
+                    timeline={'version': 1, 'prompt': '', 'boxes': []},
+                )
+                save_completed.set()
+            except BaseException as exc:
+                errors.append(exc)
+
+        saver = threading.Thread(target=run_save)
+        saver.start()
+        self.assertTrue(save_completed.wait(timeout=2.0), 'save_current blocked on project_store.LOCK during list_projects')
+        allow_finish.set()
+        worker.join(timeout=3.0)
+        saver.join(timeout=3.0)
+        self.assertEqual(errors, [])
+
 
 if __name__ == '__main__':
     unittest.main()

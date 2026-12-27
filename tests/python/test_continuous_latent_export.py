@@ -534,6 +534,127 @@ class ContinuousLatentExportTest(unittest.TestCase):
             with av.open(out_path) as c:
                 self.assertEqual(sum(1 for _ in c.decode(video=0)), 90 + 3 * 68 - 1)
                 self.assertEqual(len(c.streams.audio), 1)
+                self.assertEqual(c.streams.audio[0].channels, 1)
+
+    def test_assemble_fallback_audio_enables_40hz_tick_alignment_after_scene_start(self):
+        from unittest import mock
+        from h3_continuity import continuous_decode, media
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "fallback_align")
+            os.makedirs(folder, exist_ok=True)
+            sr = 32000
+            # Two scenes, each starting with 90f (ctx=0) followed by a 90f continuation (ctx=22).
+            # 90 is on the H3 17k+5 grid and (90 - 22) % 3 == 2 != 0, so 40 Hz tick alignment differs from 24 fps.
+            entries = [
+                {
+                    "index": 1, "stem": "seg_0001", "frames": 90, "context_frames": 0,
+                    "audio_sample_rate": sr, "created": "2026-12-21T10:00:01",
+                },
+                {
+                    "index": 2, "stem": "seg_0002", "frames": 90, "context_frames": 22,
+                    "carried_audio": True, "carried_from": "2026-12-21T10:00:01",
+                    "audio_sample_rate": sr, "created": "2026-12-21T10:00:02",
+                },
+                {
+                    "index": 3, "stem": "seg_0003", "frames": 90, "context_frames": 0,
+                    "audio_sample_rate": sr, "created": "2026-12-21T10:00:03",
+                },
+                {
+                    "index": 4, "stem": "seg_0004", "frames": 90, "context_frames": 22,
+                    "carried_audio": True, "carried_from": "2026-12-21T10:00:03",
+                    "audio_sample_rate": sr, "created": "2026-12-21T10:00:04",
+                },
+            ]
+            v_dummy = torch.zeros((1, 24, timing.tokens_for_frames(90), 3, 4), dtype=torch.float32)
+            a_dummy = torch.zeros((1, 32, 2, timing.ticks_for_frames(90)), dtype=torch.float32)
+            for idx, entry in enumerate(entries):
+                wave = torch.full((2, timing.sample_at_frame(90, sr)), 0.1 * (idx + 1), dtype=torch.float32)
+                store.save_segment(folder, entry, v_dummy, a_dummy, wave)
+
+            calls = []
+            orig_carried = media.carried_local_sample
+
+            def _spy_carried(prev_entry, prev_end_sample, entry, first, sample_rate):
+                res = orig_carried(prev_entry, prev_end_sample, entry, first, sample_rate)
+                calls.append((entry["index"], res))
+                return res
+
+            with mock.patch.object(media, "carried_local_sample", side_effect=_spy_carried):
+                assembled = continuous_decode._assemble_fallback_audio(folder, entries, loop_trim=False)
+
+            self.assertIsNotNone(assembled)
+            # First continuation of BOTH scene 1 (seg 2) and scene 2 (seg 4) must invoke 40 Hz carried_local_sample
+            self.assertEqual([idx for idx, _ in calls], [2, 4])
+            self.assertTrue(all(local is not None for _, local in calls))
+            fps24_local = timing.sample_at_frame(22, sr)
+            self.assertTrue(all(local != fps24_local for _, local in calls))
+
+    def test_export_continuous_latent_opens_aac_with_decoded_wave_sr_and_resamples_later_scenes(self):
+        from unittest import mock
+        from h3_continuity import audio_halo, continuous_decode
+
+        class _NoRateAttrAudioVAE:
+            """Audio VAE with no rate attributes so _resolve_sample_rate falls back to 32000 Hz."""
+
+            def decode(self, z):
+                raise AssertionError("decode_audio_halo is mocked in this test")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "nondefault_sr")
+            os.makedirs(folder, exist_ok=True)
+            gen = torch.Generator().manual_seed(123)
+
+            v1 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4), generator=gen)
+            a1 = torch.full((1, 32, 2, timing.ticks_for_frames(56)), 0.25)
+            v2 = torch.randn((1, 24, timing.tokens_for_frames(56), 3, 4), generator=gen)
+            a2 = torch.full((1, 32, 2, timing.ticks_for_frames(56)), 0.35)
+
+            entries = [
+                {
+                    "index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0,
+                    "carried_audio": False, "latent_width": 64, "latent_height": 48,
+                    "created": "2026-12-21T10:00:01",
+                },
+                {
+                    "index": 2, "stem": "seg_0002", "frames": 56, "context_frames": 0,
+                    "carried_audio": False, "latent_width": 64, "latent_height": 48,
+                    "created": "2026-12-21T10:00:02",
+                },
+            ]
+            for e, v, a in zip(entries, (v1, v2), (a1, a2)):
+                store.save_segment(folder, e, v, a, None)
+            store.write_manifest(folder, {"segments": entries})
+
+            scene_rates = [44100, 48000]
+            call_idx = 0
+
+            def _fake_decode_halo(audio_vae, scene_audio, **kwargs):
+                nonlocal call_idx
+                sr_out = scene_rates[call_idx]
+                call_idx += 1
+                n_samples = timing.sample_at_frame(56, sr_out)
+                t = torch.arange(n_samples, dtype=torch.float32) / sr_out
+                wave = torch.stack([0.3 * torch.sin(2.0 * math.pi * 440.0 * t), 0.3 * torch.cos(2.0 * math.pi * 660.0 * t)])
+                return wave, sr_out
+
+            vae = _MockTemporalVAE()
+            audio_vae = _NoRateAttrAudioVAE()
+
+            with mock.patch.object(audio_halo, "decode_audio_halo", side_effect=_fake_decode_halo):
+                out_path, _ = continuous_decode.export_continuous_latent(
+                    folder, "nondefault_sr", vae, audio_vae=audio_vae, output_suffix="_44k", loop_trim=True
+                )
+
+            self.assertEqual(call_idx, 2)
+            with av.open(out_path) as c:
+                self.assertEqual(sum(1 for _ in c.decode(video=0)), 56 + 56 - 1)
+                self.assertEqual(len(c.streams.audio), 1)
+                self.assertEqual(c.streams.audio[0].rate, 44100)
+                self.assertEqual(c.streams.audio[0].channels, 2)
+                v_dur = float(c.streams.video[0].duration * c.streams.video[0].time_base)
+                a_dur = float(c.streams.audio[0].duration * c.streams.audio[0].time_base)
+                self.assertLess(abs(a_dur - v_dur), 0.05)
 
     def test_export_continuous_latent_trimmed_predecessor_writes_valid_mp4_and_note(self):
         from h3_continuity import continuous_decode

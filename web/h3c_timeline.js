@@ -284,6 +284,7 @@ export class TimelineHost {
     this.aiHttpReady = false;
     this._aiSettingsChecked = false;
     this._aiSettingsPromise = null;
+    this._outputNodeDefinitionsPromise = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
       identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? this.node.properties?.h3c_project_id ?? ''}`,
@@ -3058,8 +3059,35 @@ export class TimelineHost {
     };
   }
 
+  loadOutputNodeDefinitions() {
+    if (!this._outputNodeDefinitionsPromise) {
+      const promise = (async () => {
+        const response = await api.fetchApi('/object_info');
+        if (!response || response.ok === false) {
+          throw new Error(`Failed to load /object_info (${response?.status ?? 'error'}).`);
+        }
+        const raw = await response.json();
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('Invalid /object_info response.');
+        }
+        return Object.fromEntries(
+          Object.entries(raw)
+            .filter(([, def]) => Boolean(def?.output_node))
+            .map(([classType]) => [classType, {output_node: true}]),
+        );
+      })().catch((error) => {
+        if (this._outputNodeDefinitionsPromise === promise) {
+          this._outputNodeDefinitionsPromise = null;
+        }
+        throw error;
+      });
+      this._outputNodeDefinitionsPromise = promise;
+    }
+    return this._outputNodeDefinitionsPromise;
+  }
+
   async captureBatchGraph() {
-    const definitions = await (await api.fetchApi('/object_info')).json();
+    const definitions = await this.loadOutputNodeDefinitions();
     const snapshot = await app.graphToPrompt();
     const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
     if (!this.project && this.projectStore.projectId) {
@@ -3141,7 +3169,7 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions=await (await api.fetchApi('/object_info')).json();
+      const definitions = await this.loadOutputNodeDefinitions();
       const post = () => this.postRun(definitions, box, bridge, one, receipt, layer, {
         patch,
         flatten: opts.flatten ?? null,
@@ -3210,7 +3238,7 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions = await (await api.fetchApi('/object_info')).json();
+      const definitions = await this.loadOutputNodeDefinitions();
       const postStep = async (stepIndex) => {
         const step = steps[stepIndex];
         if (!step) throw Object.assign(new Error(`Batch step ${stepIndex + 1} is missing.`), {status: 400});
@@ -3445,7 +3473,7 @@ export class TimelineHost {
     const shown = studio();
     if (shown.host === this) shown.refresh();
     try {
-      const definitions = await (await api.fetchApi('/object_info')).json();
+      const definitions = await this.loadOutputNodeDefinitions();
       const payload = options && Object.keys(options).length ? options : true;
       const promptId = await this.postRun(definitions, null, null, 'continuous latent export', null, null, {
         continuousExport: payload,
