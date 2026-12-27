@@ -1,5 +1,6 @@
 import asyncio
 import io
+import ntpath
 import os
 import tempfile
 import types
@@ -74,6 +75,25 @@ class RefmodNameAndThumbnailSecurityTests(unittest.TestCase):
         path = refmods.find_mod_path("cast/hero", pack)
         self.assertEqual(refmods.thumbnail(path), os.path.realpath(str(nested_dir / "hero.png")))
 
+    def test_find_mod_path_accepts_listed_windows_nested_name(self):
+        nested_dir = self.refmods_dir / "cast"
+        nested_dir.mkdir()
+        (nested_dir / "hero.safetensors").write_bytes(b"weights")
+        (nested_dir / "hero.png").write_bytes(self.hero_png)
+        pack = types.SimpleNamespace(
+            _list_mod_names=lambda: ["cast\\hero"],
+            _find_mod_path=lambda name: os.path.join(str(self.refmods_dir), *name.replace("\\", "/").split("/")),
+            read_refmod_meta=lambda path: {"kind": "image", "name": "Cast Hero"},
+        )
+        path = refmods.find_mod_path("cast\\hero", pack)
+        self.assertEqual(refmods.thumbnail(path), os.path.realpath(str(nested_dir / "hero.png")))
+        meta_path, meta = refmods.metadata({"name": "cast\\hero"}, pack)
+        self.assertEqual(meta_path, path)
+        self.assertEqual(meta["name"], "Cast Hero")
+        # Exact allowlist membership still rejects mismatched separator forms.
+        with self.assertRaises(ValueError):
+            refmods.find_mod_path("cast/hero", pack)
+
     def test_find_mod_path_rejects_traversal_absolute_unlisted_and_invalid_names(self):
         bad_names = [
             "",
@@ -81,16 +101,26 @@ class RefmodNameAndThumbnailSecurityTests(unittest.TestCase):
             "../outside/canary",
             "..\\outside\\canary",
             "/abs/path",
+            "\\abs\\path",
+            "\\\\server\\share\\hero",
             "C:hero",
             "C:/hero",
+            "C:\\hero",
             "hero\x00.png",
             "sub/../hero",
+            "sub\\..\\hero",
             "sub/./hero",
+            "sub\\.\\hero",
             "sub//hero",
+            "sub\\\\hero",
+            "sub/\\hero",
             "hero/",
+            "hero\\",
             "/hero",
+            "\\hero",
             "unlisted",
             "cast/hero",
+            "cast\\hero",
         ]
         for bad in bad_names:
             with self.subTest(name=bad):
@@ -139,6 +169,37 @@ class RefmodNameAndThumbnailSecurityTests(unittest.TestCase):
         except OSError as exc:
             self.skipTest(f"symlinks unavailable: {exc}")
         self.assertIsNone(refmods.thumbnail(str(self.refmods_dir / "sym_same")))
+
+    def test_thumbnail_matches_case_insensitively_via_normcase(self):
+        (self.refmods_dir / "HeroCase.safetensors").write_bytes(b"weights")
+        cased_preview = self.refmods_dir / "herocase.PNG"
+        cased_preview.write_bytes(self.hero_png)
+        other_preview = self.refmods_dir / "othercase.PNG"
+        other_preview.write_bytes(self.other_png)
+        mod_path = str(self.refmods_dir / "HeroCase")
+        real_realpath = os.path.realpath
+
+        def _fake_realpath(p):
+            if p == mod_path + ".png":
+                return real_realpath(str(cased_preview))
+            return real_realpath(p)
+
+        with (
+            mock.patch.object(refmods.os.path, "normcase", side_effect=ntpath.normcase),
+            mock.patch.object(refmods.os.path, "realpath", side_effect=_fake_realpath),
+        ):
+            self.assertEqual(refmods.thumbnail(mod_path), real_realpath(str(cased_preview)))
+
+        def _fake_realpath_other(p):
+            if p == mod_path + ".png":
+                return real_realpath(str(other_preview))
+            return real_realpath(p)
+
+        with (
+            mock.patch.object(refmods.os.path, "normcase", side_effect=ntpath.normcase),
+            mock.patch.object(refmods.os.path, "realpath", side_effect=_fake_realpath_other),
+        ):
+            self.assertIsNone(refmods.thumbnail(mod_path))
 
 
 @unittest.skipIf(web is None or h3_routes is None, "aiohttp and route runtime dependencies are required")

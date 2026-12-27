@@ -66,11 +66,11 @@ def backend():
 def _validate_mod_name(name):
     if not isinstance(name, str) or not name or "\x00" in name:
         raise ValueError("H3 Timeline: invalid RefMod name")
-    if "\\" in name or name.startswith("/") or os.path.isabs(name):
+    if name.startswith(("/", "\\")) or os.path.isabs(name):
         raise ValueError(f"H3 Timeline: invalid RefMod name {name!r}")
     if len(name) >= 2 and name[1] == ":" and name[0].isalpha():
         raise ValueError(f"H3 Timeline: invalid RefMod name {name!r}")
-    parts = name.split("/")
+    parts = name.replace("\\", "/").split("/")
     if any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"H3 Timeline: invalid RefMod name {name!r}")
     return name
@@ -132,9 +132,9 @@ def thumbnail(path):
     if not isinstance(path, str) or not path:
         return None
     safetensors_path = os.path.realpath(path + ".safetensors")
-    if not os.path.isfile(safetensors_path) or not safetensors_path.endswith(".safetensors"):
+    if not os.path.isfile(safetensors_path) or not os.path.normcase(safetensors_path).endswith(".safetensors"):
         return None
-    expected_dir = os.path.dirname(safetensors_path)
+    expected_dir = os.path.normcase(os.path.dirname(safetensors_path))
     expected_stem = os.path.basename(safetensors_path)[:-len(".safetensors")]
     if not expected_stem:
         return None
@@ -142,7 +142,10 @@ def thumbnail(path):
         candidate = os.path.realpath(path + suffix)
         if not os.path.isfile(candidate):
             continue
-        if os.path.dirname(candidate) != expected_dir or os.path.basename(candidate) != expected_stem + suffix:
+        if (
+            os.path.normcase(os.path.dirname(candidate)) != expected_dir
+            or os.path.normcase(os.path.basename(candidate)) != os.path.normcase(expected_stem + suffix)
+        ):
             continue
         try:
             with Image.open(candidate) as image:
