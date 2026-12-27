@@ -19,6 +19,7 @@ AUDIO_NORMALIZE_MODES = ("raw", "std5")
 _SINC_BLOCK_SAMPLES = 65536
 _SINC_HALF_WIDTH = 12     # 24-tap Kaiser-windowed sinc (>95 dB SNR)
 _SINC_KAISER_BETA = 9.0
+_MAX_DEFICIT_STRETCH = 0.02  # 2% (~0.34 semitones) max pitch shift for deficit rate-matching
 
 
 def _resolve_sample_rate(audio_vae) -> int:
@@ -166,35 +167,9 @@ def decode_audio_halo(
     return out, sr
 
 
-def fit_audio_samples(
-    waveform: torch.Tensor,
-    target_samples: int,
-    sample_rate: int,
-    *,
-    tolerance_samples: int = 800,
-) -> torch.Tensor:
-    """Match `[C, L]` waveform to `target_samples` with exact trim/pad inside 1 tick and chunked sinc rate-matching beyond."""
-    src = waveform.detach().float().cpu()
-    if src.ndim == 1:
-        src = src.unsqueeze(0)
+def _sinc_resample(src: torch.Tensor, n_out: int) -> torch.Tensor:
+    """Chunked 24-tap Kaiser-windowed sinc resampling in O(1) RAM for `[C, L]` float32 CPU waveforms."""
     channels, n_in = int(src.shape[0]), int(src.shape[-1])
-    n_out = max(0, int(target_samples))
-    if n_out == 0:
-        return torch.zeros((channels, 0), dtype=torch.float32)
-    if n_in == 0:
-        return torch.zeros((channels, n_out), dtype=torch.float32)
-    if n_in == n_out:
-        return src.clone()
-
-    if abs(n_in - n_out) <= max(0, int(tolerance_samples)) or n_in == 1 or n_out == 1:
-        if n_in > n_out:
-            return src[:, :n_out].clone()
-        out = torch.zeros((channels, n_out), dtype=torch.float32)
-        out[:, :n_in].copy_(src)
-        media._taper_tail(out, n_in, max(1, int(sample_rate)))
-        return out
-
-    # Chunked 24-tap Kaiser-windowed sinc resampling in O(1) RAM to eliminate multi-clip A/V clock drift.
     half_w = _SINC_HALF_WIDTH
     ratio = (n_in - 1) / (n_out - 1)
     cutoff = min(1.0, 1.0 / ratio)
@@ -221,3 +196,37 @@ def fit_audio_samples(
         out[:, b0:b1] = (gathered * weights.unsqueeze(0)).sum(dim=-1)
 
     return out
+
+
+def fit_audio_samples(
+    waveform: torch.Tensor,
+    target_samples: int,
+    sample_rate: int,
+    *,
+    tolerance_samples: int = 800,
+) -> torch.Tensor:
+    """Match `[C, L]` waveform to `target_samples` with exact trim inside tolerance and chunked sinc rate-matching."""
+    src = waveform.detach().float().cpu()
+    if src.ndim == 1:
+        src = src.unsqueeze(0)
+    channels, n_in = int(src.shape[0]), int(src.shape[-1])
+    n_out = max(0, int(target_samples))
+    if n_out == 0:
+        return torch.zeros((channels, 0), dtype=torch.float32)
+    if n_in == 0:
+        return torch.zeros((channels, n_out), dtype=torch.float32)
+    if n_in == n_out:
+        return src.clone()
+
+    tol = max(0, int(tolerance_samples))
+    if n_in > n_out:
+        if n_in - n_out <= tol or n_out == 1:
+            return src[:, :n_out].clone()
+    elif n_in <= 1 or (n_out - n_in) > n_in * _MAX_DEFICIT_STRETCH:
+        out = torch.zeros((channels, n_out), dtype=torch.float32)
+        out[:, :n_in].copy_(src)
+        media._taper_tail(out, n_in, max(1, int(sample_rate)))
+        return out
+
+    # Chunked 24-tap Kaiser-windowed sinc resampling in O(1) RAM to eliminate multi-clip A/V clock drift and deficit gaps.
+    return _sinc_resample(src, n_out)
