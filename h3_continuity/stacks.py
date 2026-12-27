@@ -29,6 +29,7 @@ from .stacks_helpers import (  # noqa: F401
     PATCH_AUDIO_CROSSFADE_SECONDS,
     TakeIndex,
     _active_patches,
+    _box_audio_source_take,
     _box_freeze,
     _box_patches,
     _box_source_take,
@@ -163,6 +164,7 @@ def sources(
             "trim_end": trim_end,
             "base_frames": base_frames,
             "source_take": _box_source_take(timeline, index),
+            "audio_source_take": _box_audio_source_take(timeline, index),
             "freeze": _box_freeze(timeline, index),
             "patches": patch_stamps,
         }
@@ -597,6 +599,7 @@ def _sound(
     patch_spans=None,
     trim=(0, None),
     entry_dirs=None,
+    audio_base=None,
     keep_context=False,
 ):
     """`(waveform, sample_rate)` of the stack in clip-local coordinates sliced by `trim`, or None when silent/absent.
@@ -608,8 +611,10 @@ def _sound(
     so `stack@<clip_id>.safetensors` retains native incoming overlap audio for seam crossfades.
     """
     entry_dirs = entry_dirs or {}
-    base_entry = entries[clip_id]
-    base_dir = entry_dirs.get(clip_id, folder)
+    main_entry = entries[clip_id]
+    main_dir = entry_dirs.get(clip_id, folder)
+    base_entry = main_entry
+    base_dir = main_dir
     base_sr = base_entry.get("audio_sample_rate")
     base_wave = None
 
@@ -633,7 +638,15 @@ def _sound(
                  for k, (start, video) in enumerate(spans)]
             )
     else:
+        if audio_base is not None:
+            base_dir, base_entry = audio_base
+            base_sr = base_entry.get("audio_sample_rate")
         base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
+        if base_wave is None and audio_base is not None:
+            base_entry = main_entry
+            base_dir = main_dir
+            base_sr = base_entry.get("audio_sample_rate")
+            base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
         if base_wave is not None and base_sr:
             base_ctx = int(base_entry.get("context_frames") or 0)
             base_origin = _patch_origin_frame(base_entry)
@@ -687,23 +700,26 @@ def _sound(
         sound = (sliced, sr)
 
     if keep_context and trim_in == 0 and sound is not None:
-        base_ctx = int(base_entry.get("context_frames") or 0)
-        if base_ctx > 0 and _patch_origin_frame(base_entry) == 0:
+        main_ctx = int(main_entry.get("context_frames") or 0)
+        if main_ctx > 0 and _patch_origin_frame(main_entry) == 0:
             wave, sr = sound
-            prefix_len = timing.sample_at_frame(base_ctx, sr)
+            prefix_len = timing.sample_at_frame(main_ctx, sr)
             use_base_prefix = switch is None or switch.get("sound") in ("screen", clip_id)
             if use_base_prefix and base_wave is None and base_sr:
                 base_wave = store.load_waveform(base_dir, base_entry)
-            if use_base_prefix and base_wave is not None and base_sr:
+            base_ctx = int(base_entry.get("context_frames") or 0)
+            if use_base_prefix and base_wave is not None and base_sr and base_ctx > 0 and _patch_origin_frame(base_entry) == 0:
                 lead = base_wave.float().cpu()
                 if int(base_sr) != sr:
                     import comfy.audio
                     lead = comfy.audio.resample(lead, int(base_sr), sr)
                 channels = wave.shape[0]
                 lead = lead[:channels] if lead.shape[0] >= channels else lead.repeat(channels, 1)
-                prefix = lead[:, :prefix_len]
+                ctx_end = timing.sample_at_frame(base_ctx, sr)
+                ctx_start = max(0, ctx_end - prefix_len)
+                prefix = lead[:, ctx_start:ctx_end]
                 if prefix.shape[1] < prefix_len:
-                    prefix = torch.nn.functional.pad(prefix, (0, prefix_len - prefix.shape[1]))
+                    prefix = torch.nn.functional.pad(prefix, (prefix_len - prefix.shape[1], 0))
             else:
                 prefix = torch.zeros((wave.shape[0], prefix_len), dtype=torch.float32)
             sound = (torch.cat([prefix, wave], dim=1), sr)
@@ -826,9 +842,10 @@ def _single_pass_patch(timeline, index, switch, active_patches, played):
     """Return `(patch, patch_dir, patch_entry)` when Spike Mandate #2 single-pass fast path applies, else None."""
     if switch is not None or _box_freeze(timeline, index) is not None:
         return None
-    if len(active_patches) != 1:
+    visual_patches = [item for item in active_patches if item[0].get("kind") != "audio_patch"]
+    if len(visual_patches) != 1:
         return None
-    patch, patch_dir, patch_entry = active_patches[0]
+    patch, patch_dir, patch_entry = visual_patches[0]
     if patch.get("kind") not in ("ai_chunk", "keyframe_chunk"):
         return None
     if int(patch.get("fade_in") or 0) != 0 or int(patch.get("fade_out") or 0) != 0:
@@ -909,6 +926,8 @@ def build(
         else:
             sound = None
     else:
+        audio_source_take = _box_audio_source_take(timeline, index)
+        audio_override = _find_take_by_created(folder, manifest, audio_source_take) if audio_source_take else None
         sound = _sound(
             folder,
             clip_id,
@@ -918,6 +937,7 @@ def build(
             patch_spans=patch_spans,
             trim=(trim_in, trim_end),
             entry_dirs=entry_dirs,
+            audio_base=audio_override,
             keep_context=(out_ctx > 0),
         )
 

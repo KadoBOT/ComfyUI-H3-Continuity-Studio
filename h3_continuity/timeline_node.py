@@ -63,6 +63,7 @@ from .timeline_node_core.requests import (  # noqa: F401
     _needs_materialize_write,
     _request_status_prepared,
     describe,
+    request_export_stems,
     request_status,
     request_video_build,
     status_test,

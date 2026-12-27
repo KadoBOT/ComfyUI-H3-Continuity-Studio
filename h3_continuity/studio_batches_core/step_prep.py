@@ -158,6 +158,9 @@ def _has_renderable_clip_edits(state: dict[str, Any], index: int) -> bool:
     source_take = box.get("source_take")
     if isinstance(source_take, str) and source_take.strip():
         return True
+    audio_source_take = box.get("audio_source_take")
+    if isinstance(audio_source_take, str) and audio_source_take.strip():
+        return True
     rendered = _rendered_frames(state, index)
     trim_in = box.get("trim_in")
     trim_out = box.get("trim_out")
@@ -263,7 +266,7 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
         box.pop("exact", None)
 
     box["frames"] = next_frames
-    for key in ("trim_in", "trim_out", "source_take", "source_box", "freeze", "imported", "import_name"):
+    for key in ("trim_in", "trim_out", "source_take", "audio_source_take", "source_box", "freeze", "imported", "import_name"):
         box.pop(key, None)
     if was_trimmed or next_frames != rendered:
         _rebase_after_length_change(box, t_in, next_frames, fresh)
@@ -372,7 +375,7 @@ def prepare_batch_step(
                 set_fields["exact"] = box["exact"]
             else:
                 delete_fields.append("exact")
-            for key in ("trim_in", "trim_out", "source_take", "source_box", "freeze", "imported", "import_name"):
+            for key in ("trim_in", "trim_out", "source_take", "audio_source_take", "source_box", "freeze", "imported", "import_name"):
                 delete_fields.append(key)
             for key in ("patches", "previews", "plate_changes"):
                 if key in before_box and box.get(key) != before_box.get(key):

@@ -1,9 +1,12 @@
 """Timeline HTTP status/video request handlers."""
 
+import copy
+import os
+
 from .. import audio_tracks
 from .. import bridges
+from .. import media
 from .. import nodes as continuity
-import os
 from .. import partial_video
 from .. import replacement_candidates
 from .. import timeline as rules
@@ -15,6 +18,7 @@ from .helpers import (
     FULL_VIDEO_CRF,
     _check_cancelled,
     _missing_media_error,
+    _view,
     read_request,
     replacement_states,
     video_so_far,
@@ -229,13 +233,16 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
 
 
 def request_video_build(body, *, managed_owner=None, cancelled=None):
-    """Explicitly trigger an on-demand background build of the draft preview, video so far, partial video, or master."""
+    """Explicitly trigger an on-demand background build of the draft preview, video so far, partial video, master,
+    or custom mezzanine/delivery export."""
     if not isinstance(body, dict):
         return {"ok": False, "error": "H3 Timeline: the video build request must be a JSON object"}
     quality = body.get("quality", "draft")
     if quality not in ("draft", "master"):
         return {"ok": False, "error": "H3 Timeline: quality must be 'draft' or 'master'"}
     try:
+        from .. import delivery as _delivery
+        delivery_spec = _delivery.resolve_delivery_spec(body, default_crf=FULL_VIDEO_CRF, check_available=True)
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
         from ..sequence_auth import authorize_sequence
@@ -246,6 +253,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     pin_audio = bool(known.get("pin_target_audio"))
     bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
                                     known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
+    effective_crf = delivery_spec["crf"] if delivery_spec.get("crf") is not None else FULL_VIDEO_CRF
+    is_default_mp4 = bool(delivery_spec.get("is_default_mp4", True))
     try:
         # Hold sequence_lock ONLY for loading/aligning manifest and eligibility validation (make=False).
         with continuity.sequence_lock(folder):
@@ -278,13 +287,13 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
             if parsed.layers or has_edits:
                 restack = stacks.restacker(parsed, count, partial=True)
-                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=False)
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=False)
             complete = bool(count) and len(done | kept) == count and not missing and next_index is None
             track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
             if unchecked:
                 return {"ok": False, "error": unchecked}
-            if quality == "master":
+            if quality == "master" or not is_default_mp4:
                 if missing:
                     return {"ok": False, "error": _missing_media_error(parsed, missing)}
                 if not complete:
@@ -299,41 +308,49 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             active_bridge_ids = {e['box'] for e in spliced}
             mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
             build_q = quality if mode == 'full' else 'draft'
-            if mode == 'full' and build_q == 'draft':
-                m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master',
-                                                  active_bridges=active_bridge_ids)
+            if mode == 'full' and build_q == 'draft' and is_default_mp4:
+                m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=False, quality='master',
+                                                  active_bridges=active_bridge_ids, delivery=delivery_spec)
                 if m_rec is None:
-                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft',
-                                                         active_bridges=active_bridge_ids)
+                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=True, quality='draft',
+                                                         active_bridges=active_bridge_ids, delivery=delivery_spec)
                     if rec is None and not bld and note:
                         sync_error = note
             else:
-                rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q,
-                                                     active_bridges=active_bridge_ids)
+                rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, mode, make=True, quality=build_q,
+                                                     active_bridges=active_bridge_ids, delivery=delivery_spec)
                 if rec is None and not bld and note:
                     sync_error = note
         else:
             if parsed.layers or has_edits:
-                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=True)
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=True)
             if complete and not waiting:
                 joined = {**view, "segments": store.placed(view, count)}
                 sources = audio_tracks.soundtrack_sources(soundtrack)
                 loop_trim = rules.is_loop_trim_active(parsed)
-                saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                        key="full_video", blend_seams=True, loop_trim=loop_trim)
+                dkey = media.delivery_fingerprint_key(delivery_spec)
+                if is_default_mp4:
+                    saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                            key="full_video", blend_seams=True, loop_trim=loop_trim)
+                else:
+                    saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                            key="delivery_video", blend_seams=(quality == "master"),
+                                                            loop_trim=loop_trim, delivery_key=dkey)
                 if saved_master is None:
                     kind = "full" if quality == "master" else "draft"
-                    saved_target = (None if kind == "full" else
+                    saved_target = (None if (kind == "full" or not is_default_mp4) else
                                     store.current_full_video(folder, joined, [*spliced, *replaced], sources,
                                                              key="draft_video", blend_seams=False, loop_trim=loop_trim))
                     if saved_target is None:
-                        note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
+                        note = continuity.rebuild_full_video(folder, name, joined, effective_crf, spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=replaced, background=True,
-                                                             kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed)
-                        if not continuity.full_video_state(folder, kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
+                                                             kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed,
+                                                             delivery=delivery_spec)
+                        check_kind = kind if is_default_mp4 else "delivery"
+                        if not continuity.full_video_state(folder, check_kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
                             sync_error = note
             elif parsed.video_slices and manifest.get("source"):
-                rec, bld, note = partial_video.start_build(folder, name, parsed, view, done | kept, soundtrack, FULL_VIDEO_CRF,
+                rec, bld, note = partial_video.start_build(folder, name, parsed, view, done | kept, soundtrack, effective_crf,
                                                            blend_seams=False, preset="veryfast", restack=restack)
                 if rec is None and not bld and note:
                     sync_error = note
@@ -358,6 +375,72 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                              cancelled=cancelled, _lock_held=True, materialize_video=False,
                              include_cached_videos=True, pin_target_audio=pin_audio)
         return _finish_status_timed_text(status, parsed, context)
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def request_export_stems(body, *, managed_owner=None, cancelled=None):
+    """Export standalone lossless 24-bit WAV or FLAC audio stems (generated, soundtrack slots, combined mix)."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the stem export request must be a JSON object"}
+    try:
+        from .. import delivery as _delivery
+        spec = _delivery.resolve_delivery_spec(
+            {**body, "export_stems": True},
+            default_crf=FULL_VIDEO_CRF,
+            check_available=True,
+        )
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        from ..sequence_auth import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
+    try:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = copy.deepcopy(store.load_manifest(folder))
+            store.align(manifest, [box.id for box in parsed.boxes])
+            count = len(parsed.boxes)
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+            soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
+            loop_trim = rules.is_loop_trim_active(parsed)
+        # Encode stems outside sequence_lock
+        _check_cancelled(cancelled)
+        joined = {**manifest, "segments": store.placed(manifest, count)}
+        ordered = continuity.ordered_parts(joined, spliced, (), timeline=parsed, loop_trim=loop_trim)
+        parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
+        final_audio, gen_audio, slot_audios = continuity._assemble_routed_audio(
+            folder,
+            soundtrack,
+            parts_for_st,
+            ordered,
+            loop_wrap=loop_trim,
+            manifest=joined,
+            timeline=parsed,
+            delivery=spec,
+        )
+        stems = media.export_audio_stems(
+            folder,
+            name,
+            generated=gen_audio,
+            soundtrack_slots=slot_audios,
+            mixed=final_audio,
+            stem_format=spec["stem_format"],
+        )
+        items = [
+            {
+                **{k: v for k, v in s.items() if k != "path"},
+                "view": _view(name, s["file"], str(s.get("samples", 0))),
+            }
+            for s in stems
+        ]
+        return {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 

@@ -342,6 +342,20 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     }
         if include_cached_videos and video_export is not None:
             status["video_export"] = video_export
+        from .. import delivery as _delivery
+        status["delivery_capabilities"] = _delivery.probe_capabilities()
+        delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
+        if (isinstance(delivery_rec, dict) and delivery_rec.get("file")
+                and os.path.isfile(os.path.join(folder, delivery_rec["file"]))):
+            status["delivery_video"] = {
+                "file": _view(name, delivery_rec["file"], delivery_rec.get("sources", "")),
+                "delivery": delivery_rec.get("delivery"),
+                "stems": [
+                    {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
+                    for s in (delivery_rec.get("stems") or [])
+                    if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
+                ],
+            }
         if soundtrack:
             soundtrack_files = {
                 clip["slot"]: dict(clip["file"])

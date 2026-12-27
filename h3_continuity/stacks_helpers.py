@@ -41,6 +41,11 @@ def _box_source_take(timeline, index: int):
     return st_list[index] if index < len(st_list) else None
 
 
+def _box_audio_source_take(timeline, index: int):
+    ast_list = getattr(timeline, "audio_source_take", None) or []
+    return ast_list[index] if index < len(ast_list) else None
+
+
 def _box_patches(timeline, index: int) -> list[dict]:
     p_list = getattr(timeline, "patches", None) or []
     return p_list[index] if index < len(p_list) else []
@@ -65,6 +70,8 @@ def has_clip_edits(timeline, index: int) -> bool:
     if _box_freeze(timeline, index) is not None:
         return True
     if _box_source_take(timeline, index) is not None:
+        return True
+    if _box_audio_source_take(timeline, index) is not None:
         return True
     trim_in, trim_end, base_frames = _box_trim(timeline, index)
     if trim_in > 0 or trim_end < base_frames:
@@ -214,7 +221,7 @@ def _active_patches(
             if not store.has_segment_latents(patch_dir, patch_entry):
                 continue
         result.append((patch, patch_dir, patch_entry))
-    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"]))
+    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"], str(item[0].get("id") or "")))
     return result
 
 
@@ -242,7 +249,13 @@ def _patch_origin_frame(patch_entry: dict | None, *, base_context_frames: int = 
 def _is_full_clip_patch(patch_entry: dict | None, played: int) -> bool:
     if not isinstance(patch_entry, dict):
         return False
-    win = patch_entry.get("patch_window") or (patch_entry.get("timeline") or {}).get("patch_window")
+    tl = patch_entry.get("timeline") or {}
+    win = (
+        patch_entry.get("patch_window")
+        or patch_entry.get("audio_window")
+        or tl.get("patch_window")
+        or tl.get("audio_window")
+    )
     if isinstance(win, dict) and "is_full_clip" in win:
         return bool(win["is_full_clip"])
     return _patch_origin_frame(patch_entry) == 0 and store.played_frames(patch_entry) >= played

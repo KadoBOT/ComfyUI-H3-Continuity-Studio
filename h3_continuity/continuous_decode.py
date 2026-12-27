@@ -539,11 +539,25 @@ def export_continuous_latent(
     audio_core_ticks: int = audio_halo.DEFAULT_CORE_TICKS,
     audio_halo_ticks: int = audio_halo.DEFAULT_HALO_TICKS,
     loop_trim: bool = False,
+    container: str | None = None,
+    video_bitrate: int | None = None,
+    audio_format: str | None = None,
+    audio_bitrate: int | None = None,
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
-    """Stream scene-partitioned stitched H3 latents directly to a PyAV MP4 in bounded RAM."""
-    if codec not in media.CODECS:
-        raise ValueError(f"H3 Export Continuous Latent: unknown codec {codec!r}; choose from {list(media.CODECS)}.")
+    """Stream scene-partitioned stitched H3 latents directly to a PyAV container in bounded RAM."""
+    spec = media.resolve_delivery_spec(
+        {
+            "codec": codec,
+            "container": container,
+            "crf": crf,
+            "video_bitrate": video_bitrate,
+            "audio_format": audio_format,
+            "audio_bitrate": audio_bitrate,
+        },
+        default_crf=int(crf),
+        check_available=True,
+    )
     if audio_normalize not in EXPORT_AUDIO_NORMALIZE_MODES:
         raise ValueError(
             f"H3 Export Continuous Latent: audio_normalize must be one of {EXPORT_AUDIO_NORMALIZE_MODES}, got {audio_normalize!r}."
@@ -591,8 +605,10 @@ def export_continuous_latent(
                 notes.append("audio_vae not connected: reused saved segment waveforms.")
 
     safe_suffix = _sanitize_suffix(output_suffix)
-    dst_path = os.path.join(folder, f"{name}{safe_suffix}.mp4")
-    tmp_path = os.path.join(folder, f".{name}{safe_suffix}.{threading.get_ident()}.tmp.mp4")
+    ext = spec["extension"]
+    target_audio_fmt = spec["audio_format"]
+    dst_path = os.path.join(folder, f"{name}{safe_suffix}{ext}")
+    tmp_path = os.path.join(folder, f".{name}{safe_suffix}.{threading.get_ident()}.tmp{ext}")
 
     total_written_frames = 0
     total_crossfaded = 0
@@ -602,9 +618,17 @@ def export_continuous_latent(
     loop_extra_tail: torch.Tensor | None = None
 
     try:
-        with av.open(tmp_path, mode="w") as container:
+        with av.open(tmp_path, mode="w") as container_out:
             video_stream = media._add_video_stream(
-                container, timing.FPS, out_width, out_height, int(crf), color_space="sRGB", codec=codec
+                container_out,
+                timing.FPS,
+                out_width,
+                out_height,
+                spec["crf"] if spec["crf"] is not None else int(crf),
+                color_space="sRGB",
+                codec=spec["video_codec"],
+                threads=media._export_encoder_threads(),
+                video_bitrate=spec["video_bitrate"],
             )
             audio_stream = None
             stream_sr: int | None = None
@@ -612,8 +636,13 @@ def export_continuous_latent(
             if not has_latent_audio and fallback_audio is not None:
                 stream_sr = int(fallback_audio[1])
                 stream_audio_channels = min(2, max(1, int(fallback_audio[0].shape[0])))
-                audio_stream = container.add_stream("aac", rate=stream_sr, layout=media._layout(stream_audio_channels))
-                audio_stream.bit_rate = media.AUDIO_BIT_RATE
+                audio_stream = media._add_audio_stream(
+                    container_out,
+                    torch.zeros((stream_audio_channels, 1)),
+                    stream_sr,
+                    audio_format=target_audio_fmt,
+                    audio_bitrate=spec["audio_bitrate"],
+                )
 
             for s_idx, scene in enumerate(scenes):
                 if check_cancel is not None:
@@ -653,8 +682,13 @@ def export_continuous_latent(
                     if audio_stream is None:
                         stream_sr = wave_sr
                         stream_audio_channels = min(2, max(1, int(raw_wave.shape[0])))
-                        audio_stream = container.add_stream("aac", rate=stream_sr, layout=media._layout(stream_audio_channels))
-                        audio_stream.bit_rate = media.AUDIO_BIT_RATE
+                        audio_stream = media._add_audio_stream(
+                            container_out,
+                            torch.zeros((stream_audio_channels, 1)),
+                            stream_sr,
+                            audio_format=target_audio_fmt,
+                            audio_bitrate=spec["audio_bitrate"],
+                        )
                     elif wave_sr != stream_sr and raw_wave.shape[-1] > 1:
                         target_len = max(2, round(int(raw_wave.shape[-1]) * stream_sr / wave_sr))
                         raw_wave = audio_halo._sinc_resample(
@@ -723,7 +757,7 @@ def export_continuous_latent(
                                 dst_colorspace=video_stream.codec_context.colorspace,
                             )
                             set_video_color_properties(frame, "sRGB")
-                            container.mux(video_stream.encode(frame))
+                            container_out.mux(video_stream.encode(frame))
                             total_written_frames += 1
                         del chunk, sub
                 finally:
@@ -733,7 +767,7 @@ def export_continuous_latent(
 
             if check_cancel is not None:
                 check_cancel()
-            container.mux(video_stream.encode(None))
+            container_out.mux(video_stream.encode(None))
 
             if audio_stream is not None:
                 if check_cancel is not None:
@@ -760,9 +794,16 @@ def export_continuous_latent(
                         full_wave = media.apply_loop_audio_crossfade(full_wave, stream_sr, extra_tail=loop_extra_tail)
                     if audio_normalize == "film_std5":
                         full_wave = audio_halo.apply_std5_normalization(full_wave)
-                    _mux_audio_chunked(container, audio_stream, full_wave, stream_sr, check_cancel=check_cancel)
+                    if target_audio_fmt == "aac":
+                        _mux_audio_chunked(container_out, audio_stream, full_wave, stream_sr, check_cancel=check_cancel)
+                    else:
+                        media._mux_audio(container_out, audio_stream, full_wave, stream_sr, audio_format=target_audio_fmt)
                 elif fallback_audio is not None:
-                    _mux_audio_chunked(container, audio_stream, fallback_audio[0], stream_sr or fallback_audio[1], check_cancel=check_cancel)
+                    fallback_sr = stream_sr or fallback_audio[1]
+                    if target_audio_fmt == "aac":
+                        _mux_audio_chunked(container_out, audio_stream, fallback_audio[0], fallback_sr, check_cancel=check_cancel)
+                    else:
+                        media._mux_audio(container_out, audio_stream, fallback_audio[0], fallback_sr, audio_format=target_audio_fmt)
 
         if check_cancel is not None:
             check_cancel()
@@ -823,7 +864,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 io.Int.Input("last_segment", default=0, min=0, optional=True,
                              tooltip="0 exports through the last saved segment."),
                 io.String.Input("output_suffix", default="_continuous", optional=True,
-                                tooltip="Filename suffix inside the sequence folder (writes <name><suffix>.mp4)."),
+                                tooltip="Filename suffix inside the sequence folder (writes <name><suffix>.<ext>)."),
                 io.Int.Input("audio_core_ticks", default=audio_halo.DEFAULT_CORE_TICKS, min=32, max=1024, step=32,
                              optional=True, advanced=True,
                              tooltip="Core 40 Hz ticks decoded per BigVGAN chunk (256 = 6.4 s)."),
@@ -832,6 +873,10 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                              tooltip="Overlap-discard halo ticks per side (40 = 1.0 s; >= 32 covers BigVGAN's ~30.5-tick half-RF)."),
                 io.Boolean.Input("loop_trim", default=False, optional=True, advanced=True,
                                  tooltip="Trim 1 wrap frame on the final scene and apply cyclic loop audio crossfade."),
+                io.Combo.Input("container", options=["auto", *media.CONTAINERS.keys()], default="auto", optional=True, advanced=True,
+                               tooltip="Output container format (auto chooses default container for the selected codec)."),
+                io.Combo.Input("audio_format", options=["auto", *media.AUDIO_FORMATS.keys()], default="auto", optional=True, advanced=True,
+                               tooltip="Audio stream codec (auto chooses default audio format for the container)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -932,6 +977,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         first_segment=1,
         last_segment=0,
         output_suffix="_continuous",
+        container="auto",
+        audio_format="auto",
         audio_core_ticks=audio_halo.DEFAULT_CORE_TICKS,
         audio_halo_ticks=audio_halo.DEFAULT_HALO_TICKS,
         loop_trim=False,
@@ -949,6 +996,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             first_segment=first_segment,
             last_segment=last_segment,
             output_suffix=output_suffix,
+            container=None if container == "auto" else container,
+            audio_format=None if audio_format == "auto" else audio_format,
             audio_core_ticks=audio_core_ticks,
             audio_halo_ticks=audio_halo_ticks,
             loop_trim=loop_trim,

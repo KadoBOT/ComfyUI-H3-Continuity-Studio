@@ -32,6 +32,7 @@ from .nodes_core.assembly import (  # noqa: F401
     VIDEO_KINDS,
     _BUILDS,
     _BUILDS_LOCK,
+    _assemble_routed_audio,
     _entry_trim_bounds,
     _finish_full_video,
     _generated_audio,

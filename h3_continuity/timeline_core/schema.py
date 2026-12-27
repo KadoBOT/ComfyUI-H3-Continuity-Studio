@@ -118,6 +118,7 @@ class Timeline:
     trim_in: list = field(default_factory=list)
     trim_out: list = field(default_factory=list)
     source_take: list = field(default_factory=list)
+    audio_source_take: list = field(default_factory=list)
     source_box: list = field(default_factory=list)
     freeze: list = field(default_factory=list)
     patches: list = field(default_factory=list)
