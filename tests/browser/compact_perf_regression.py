@@ -1,0 +1,247 @@
+"""Browser performance regression suite for Compact clip switching, progress-only refresh, and rAF scrubbing."""
+import json
+from pathlib import Path
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def make_30_clips(structured=False):
+    boxes = []
+    for i in range(30):
+        box = {
+            "id": f"c{i + 1}",
+            "frames": 81,
+            "exact": True,
+            "seed": 1000 + i,
+            "cut": i == 0 or (i % 5 == 0),
+            "memory": "scene" if i > 0 else "off",
+            "first": "image1" if i == 0 else "",
+            "last": "",
+            "prompt": (
+                f"integrated_multimodal_description:\n"
+                f"[Shot 1] Hero walks through neon alley {i + 1}.\n"
+                f"Style: Cinematic.\n"
+                f"Scene sound: Rain on pavement."
+            ),
+        }
+        if structured:
+            box["prompt_spec"] = {
+                "version": 1,
+                "advanced": False,
+                "subject_definitions": [],
+                "summary": "",
+                "task_types": [],
+                "retention_analysis": [],
+                "style": "Cinematic",
+                "shots": [{
+                    "number": 1,
+                    "start_ms": 0,
+                    "transition": "cut",
+                    "composition": {"shot_size": "Medium Shot", "framing": ""},
+                    "camera_chain": {
+                        "position": "",
+                        "movement": "Tracking",
+                        "direction": "",
+                        "secondary_movement": "",
+                        "secondary_direction": "",
+                        "speed": "",
+                        "amplitude": "",
+                        "subject_followed": "",
+                        "focus": "",
+                        "depth_of_field": "",
+                    },
+                    "subject_state": {"summary": f"Hero walks through alley {i + 1}"},
+                    "action_chain": {"primary_action": f"Steps past neon sign {i + 1}"},
+                    "environment_feedback": {"physical_response": "", "effects": []},
+                    "lighting": {},
+                    "continuity": {},
+                    "style": "Cinematic",
+                    "scene_sound": "Rain on pavement",
+                    "dialogue": [],
+                }],
+                "overall_soundscape": "",
+                "non_diegetic_music": "",
+                "alignment": [],
+            }
+        boxes.append(box)
+    return {"version": 2, "prompt": "Shared cyberpunk world.", "boxes": boxes}
+
+
+HTML_TMPL = r"""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;background:#15171b;color:#ddd;font:14px Arial}*{box-sizing:border-box}</style></head><body>
+<script>window.fixtureApp={registerExtension(){},ui:{settings:{getSettingValue:()=>false}},extensionManager:{dialog:{confirm:async()=>true}}};</script>
+<script type="module">
+import {TimelineEditor} from '/web/h3c_timeline_editor.mjs';
+import {Studio} from '/web/h3c_studio.mjs';
+import {TimelineHistory} from '/web/h3c_history.mjs';
+import {parseJSON,stringifyJSON} from '/web/h3c_project.mjs';
+import {SequencePlayer, buildSequencePlaylist} from '/web/h3c_sequence_player.mjs';
+
+const pixel='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWWQAAAAASUVORK5CYII=';
+let text=__DOC_JSON__;
+const host={
+  read:()=>text,
+  write:v=>{text=v;},
+  context:()=>39,
+  settings:()=>({width:512,height:512,context_frames:39}),
+  connected:()=>({images:[{name:'image1',title:'Ref 1',description:'',file:{filename:'r1.png',subfolder:'',type:'input'}}],audios:[],videos:[],video_audios:[]}),
+  viewUrl:()=>pixel,
+  watch:()=>({running:false}),
+  runningBox:()=>null,
+  title:()=>'Perf 30 clips',
+  sequenceName:()=>'perf-30',
+  titleOf:id=>id,
+  story:()=>null,
+  hasVideo:()=>true,
+  node:{id:1,widgets:[],inputs:[]},
+  queue:async()=>{},
+  preflight:async()=>({}),
+};
+const editor=new TimelineEditor(host);
+host.editor=editor;
+document.body.append(editor.root);
+host.history=new TimelineHistory({
+  read:()=>({timeline:parseJSON(text),settings:{}}),
+  identity:()=>'perf-30',
+  apply:v=>{text=stringifyJSON(v.timeline);editor.load();},
+  notify(){},
+  group:()=>null,
+  flush:()=>editor.flushTyping(),
+});
+host.changed=()=>host.history.capture();
+host.undoStep=()=>host.history.capture();
+const studio=new Studio();
+studio.open(host);
+editor.select(0);
+editor.inspectClip();
+studio.setInspectorVisible(true);
+window.__editor=editor;
+window.__studio=studio;
+window.__host=host;
+window.__SequencePlayer=SequencePlayer;
+window.__buildSequencePlaylist=buildSequencePlaylist;
+</script></body></html>"""
+
+
+def _serve_route(html):
+    def handle(route):
+        url = urlparse(route.request.url)
+        if url.path == "/fixture.html":
+            route.fulfill(status=200, content_type="text/html", body=html)
+        elif url.path.startswith("/web/"):
+            fp = ROOT / url.path.lstrip("/")
+            ct = "text/javascript; charset=utf-8" if fp.suffix in (".js", ".mjs") else "text/css; charset=utf-8"
+            route.fulfill(status=200, content_type=ct, body=fp.read_text(encoding="utf-8"))
+        else:
+            route.fulfill(status=200, content_type="application/json", body="{}")
+    return handle
+
+
+def main(screenshot_path=None):
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            # 1 & 2. Compact 30-clip switching: 0 childList mutations and < 100ms for 10 switches (legacy + structured)
+            for mode_name, structured in [("legacy", False), ("structured", True)]:
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                html = HTML_TMPL.replace("__DOC_JSON__", json.dumps(json.dumps(make_30_clips(structured=structured))))
+                page.route("**/*", _serve_route(html))
+                page.goto("http://h3.local/fixture.html", wait_until="networkidle")
+                page.wait_for_function("() => Boolean(window.__editor)")
+
+                # Warm up across cut and continue clips
+                for idx in [1, 2, 4, 5, 2]:
+                    page.evaluate(f"window.__editor.select({idx})")
+                page.wait_for_timeout(100)
+
+                res = page.evaluate("""() => {
+                    let childListCount = 0;
+                    const obs = new MutationObserver(records => {
+                        for (const r of records) if (r.type === 'childList') childListCount++;
+                    });
+                    obs.observe(document.body, { childList: true, subtree: true });
+                    const t0 = performance.now();
+                    for (let k = 0; k < 10; k++) {
+                        window.__editor.select(2 + (k % 10));
+                    }
+                    void document.body.offsetHeight;
+                    const elapsed = performance.now() - t0;
+                    for (const r of obs.takeRecords()) if (r.type === 'childList') childListCount++;
+                    obs.disconnect();
+                    return { elapsed, childListCount };
+                }""")
+                print(f"[compact-switch:{mode_name}] 10 switches: {res['elapsed']:.2f}ms, childList={res['childListCount']}")
+                assert res["childListCount"] == 0, f"{mode_name}: expected 0 childList mutations, got {res['childListCount']}"
+                assert res["elapsed"] < 100.0, f"{mode_name}: expected < 100ms for 10 switches, got {res['elapsed']:.2f}ms"
+
+                if structured and screenshot_path:
+                    page.screenshot(path=str(screenshot_path), full_page=False)
+
+                # 3. 50 progress/b_preview updates via refreshProgress skip refreshHistory/showStory/renderNavigation
+                if not structured:
+                    prog = page.evaluate("""() => {
+                        const s = window.__studio;
+                        const counts = { refreshHistory: 0, showStory: 0, renderNavigation: 0, refreshProgress: 0 };
+                        const wrap = (k) => {
+                            const orig = s[k].bind(s);
+                            s[k] = (...a) => { counts[k]++; return orig(...a); };
+                        };
+                        wrap('refreshHistory');
+                        wrap('showStory');
+                        wrap('renderNavigation');
+                        wrap('refreshProgress');
+                        for (let i = 0; i < 50; i++) {
+                            s.refreshProgress();
+                        }
+                        return counts;
+                    }""")
+                    print(f"[progress-only] {prog}")
+                    assert prog["refreshProgress"] == 50
+                    assert prog["refreshHistory"] == 0, f"refreshHistory called {prog['refreshHistory']} times"
+                    assert prog["showStory"] == 0, f"showStory called {prog['showStory']} times"
+                    assert prog["renderNavigation"] == 0, f"renderNavigation called {prog['renderNavigation']} times"
+
+                    # 4. SequencePlayer rapid scrub across 10 segments in 200ms debounces cross-segment loads
+                    scrub = page.evaluate("""async () => {
+                        const boxes = Array.from({length: 10}, (_, i) => ({id: `c${i + 1}`, frames: 48, exact: true, cut: i > 0}));
+                        const statusBoxes = boxes.map(b => ({id: b.id, status: 'done', video: {file: {filename: `${b.id}.mp4`}, frames: 48, fps: 24}}));
+                        const pl = window.__buildSequencePlaylist({version: 1, boxes}, {ok: true, boxes: statusBoxes}, f => `/view/${f.filename}`);
+                        const player = new window.__SequencePlayer(pl);
+                        document.body.append(player.root);
+                        let srcLoads = 0;
+                        for (const v of player._slots) {
+                            const origLoad = v.load.bind(v);
+                            v.load = function() { srcLoads++; return origLoad(); };
+                        }
+                        // Drag across 10 segments over ~180ms (every 20ms)
+                        for (let seg = 1; seg < 10; seg++) {
+                            player._scrubber.value = String(seg * 2 + 0.5);
+                            player._scrubber.dispatchEvent(new Event('input'));
+                            await new Promise(r => setTimeout(r, 20));
+                        }
+                        const loadsDuringDrag = srcLoads;
+                        const clipLabelDuringDrag = player._clipEl.textContent;
+                        // Release pointer (change)
+                        player._scrubber.value = String(9 * 2 + 0.5);
+                        player._scrubber.dispatchEvent(new Event('change'));
+                        const loadsAfterChange = srcLoads;
+                        player.destroy();
+                        return { loadsDuringDrag, loadsAfterChange, clipLabelDuringDrag };
+                    }""")
+                    print(f"[scrub-debounce] {scrub}")
+                    assert scrub["loadsDuringDrag"] == 0, f"expected 0 loads during rapid drag, got {scrub['loadsDuringDrag']}"
+                    assert scrub["loadsAfterChange"] == 1, f"expected 1 load on change, got {scrub['loadsAfterChange']}"
+                    assert "Clip 10" in scrub["clipLabelDuringDrag"], f"expected readout to show Clip 10, got {scrub['clipLabelDuringDrag']}"
+
+                page.close()
+        finally:
+            browser.close()
+    print("ALL COMPACT PERF REGRESSION CHECKS PASSED")
+
+
+if __name__ == "__main__":
+    import sys
+    shot = sys.argv[1] if len(sys.argv) > 1 else None
+    main(screenshot_path=shot)

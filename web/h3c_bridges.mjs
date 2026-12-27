@@ -1,10 +1,11 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=e16dced96cea';
+import * as model from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import {decorateIcon} from './h3c_icons.mjs?v=941c0446c981';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=f9cff40a9ee8';
+import {decorateIcon} from './h3c_icons.mjs?v=064c7fd982f8';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=585c237bde2c';
+import {setText} from './h3c_dom.mjs?v=3674cfc74770';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -558,6 +559,7 @@ export class BridgePanel {
       this.stateEl,
     );
     this.root = el('div', 'h3cb-wrap');
+    if (typeof document.createTextNode === 'function' && !this.hint.firstChild) this.hint.append(document.createTextNode(''));
     this.root.append(this.hint, this.panel);
   }
 
@@ -880,7 +882,7 @@ export class BridgePanel {
     } else if (insertBlocked && insertBlocked !== LOCKED && insertBlocked !== WAIT && editBlocked) {
       hint = `Insert bridge: ${insertBlocked}`;
     }
-    this.hint.textContent = hint;
+    setText(this.hint, hint);
     this.hint.hidden = !hint;
   }
 
@@ -1317,37 +1319,37 @@ export class CutTransitionPanel {
     this.audioCrossfadeInput.disabled = readOnly;
 
     if (offset < 0) {
-      this.splitTag.textContent = `J-cut (${offset}f)`;
+      setText(this.splitTag, `J-cut (${offset}f)`);
       this.splitTag.hidden = false;
     } else if (offset > 0) {
-      this.splitTag.textContent = `L-cut (+${offset}f)`;
+      setText(this.splitTag, `L-cut (+${offset}f)`);
       this.splitTag.hidden = false;
     } else {
       this.splitTag.hidden = true;
     }
 
     const badge = model.cutTransitionBadgeLabel(tr);
-    this.badgeEl.textContent = badge;
+    setText(this.badgeEl, badge);
     this.badgeEl.hidden = !badge;
     this.badgeEl.className = `h3cb-badge ${bypassed ? 'muted' : ''}`.trim();
 
     this.bypassButton.hidden = !tr;
     this.bypassButton.disabled = readOnly || !tr;
     this.bypassButton.setAttribute('aria-pressed', String(bypassed));
-    this.bypassButton.textContent = bypassed ? 'Bypassed' : 'Bypass';
+    setText(this.bypassButton, bypassed ? 'Bypassed' : 'Bypass');
     this.removeButton.hidden = !tr;
     this.removeButton.disabled = readOnly || !tr;
 
     this.panel.classList.toggle('problem', Boolean(problem));
     this.stateEl.classList.toggle('problem', Boolean(problem));
     if (problem) {
-      this.stateEl.textContent = problem;
+      setText(this.stateEl, problem);
     } else if (!tr) {
-      this.stateEl.textContent = 'Hard cut — add a CPU dissolve, dip, wipe, or J/L audio split edit (zero GPU jobs).';
+      setText(this.stateEl, 'Hard cut — add a CPU dissolve, dip, wipe, or J/L audio split edit (zero GPU jobs).');
     } else if (bypassed) {
-      this.stateEl.textContent = 'Bypassed — full video plays the untouched cut while keeping settings saved.';
+      setText(this.stateEl, 'Bypassed — full video plays the untouched cut while keeping settings saved.');
     } else {
-      this.stateEl.textContent = 'Evaluated on CPU during export with zero GPU jobs and unchanged timeline duration.';
+      setText(this.stateEl, 'Evaluated on CPU during export with zero GPU jobs and unchanged timeline duration.');
     }
     this.bypassBridgeBtn.hidden = !hasConflict || readOnly;
   }
