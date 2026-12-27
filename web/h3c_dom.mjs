@@ -88,3 +88,35 @@ export function drawsSame(parent, nodes) {
   const current = parent.childNodes;
   return nodes.length === current.length && nodes.every((node, index) => node === current[index] || node.isEqualNode(current[index]));
 }
+
+const FOCUS_STYLE_ID = 'h3c-focus-style';
+const FOCUS_CSS = `
+:root {
+  --h3c-focus-color: #8fbcff;
+  --h3c-focus-width: 2px;
+  --h3c-focus-offset: 1px;
+  --h3c-focus-offset-inset: -2px;
+}
+:where(.h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
+}
+@media (forced-colors: active) {
+  :root {
+    --h3c-focus-color: Highlight;
+  }
+  :where(.h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
+    outline: var(--h3c-focus-width) solid Highlight;
+    outline-offset: var(--h3c-focus-offset);
+  }
+}
+`;
+
+// Injects the shared Studio :focus-visible tokens and base stylesheet once into document.head.
+export function ensureFocusStyle() {
+  if (typeof document === 'undefined' || !document.head || document.getElementById(FOCUS_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = FOCUS_STYLE_ID;
+  style.textContent = FOCUS_CSS;
+  document.head.append(style);
+}

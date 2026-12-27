@@ -1,21 +1,21 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import * as model from './h3c_timeline_model.mjs?v=945d14711054';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=417ffedd42c8';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=30bf32e720c2';
+import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=945d14711054';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=c4efbd076b14';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=c9c59e310f88';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=191d7899d135';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=b986f37da25a';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=de051fce5ef0';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=f7cfbe8b96ee';
-import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
-import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=417ffedd42c8';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=ef31ccdcc712';
+import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=e047c60708ad';
+import { icon } from './h3c_icons.mjs?v=459b9c6db2ab';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=945d14711054';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=b0d0f4588f2a';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -1399,12 +1399,12 @@ const CSS = `
 .h3cet-root .h3cet-shot-tag.is-active { background: #2a3a55; border-color: #6ea5ff; color: #f0f5ff; font-weight: 600; }
 .h3cet-words { display: flex; flex-direction: column; gap: 6px; }
 .h3cet-root .h3cet-words > .h3cet-prompt-ta { display: block; width: 100%; min-height: 64px; max-height: 200px; padding: 2px 0; background: transparent; border: 0; border-radius: 0; resize: none; font-family: inherit; font-weight: 400; font-size: 14px; line-height: 1.5; color: #dfe3ea; caret-color: #9dbef1; field-sizing: content; box-sizing: border-box; user-select: text; }
-.h3cet-root .h3cet-words > .h3cet-prompt-ta:focus, .h3cet-root .h3cet-words > .h3cet-prompt-ta:focus-visible { outline: none; border: 0; }
+.h3cet-root .h3cet-words > .h3cet-prompt-ta:focus { border: 0; }
 .h3cet-root .h3cet-words > .h3cet-prompt-ta::placeholder { color: #7e8695; }
 .h3cet-root .h3cet-words > .h3cet-prompt-ta:disabled { opacity: 0.55; cursor: default; }
 .h3cet-root .h3cet-sec-ta { width: 100%; min-height: 68px; max-height: 200px; resize: vertical; field-sizing: content; background: #15171c; border: 1px solid #343a46; border-radius: 6px; padding: 7px 9px; font-family: inherit; font-weight: 400; font-size: 13px; line-height: 1.45; color: #dfe3ea; caret-color: #9dbef1; box-sizing: border-box; user-select: text; }
 .h3cet-root .h3cet-sec-ta:hover:not(:disabled) { border-color: #4b5363; }
-.h3cet-root .h3cet-sec-ta:focus { border-color: #6ea5ff; outline: none; }
+.h3cet-root .h3cet-sec-ta:focus { border-color: #6ea5ff; }
 .h3cet-root .h3cet-sec-ta:disabled { opacity: 0.55; cursor: default; }
 .h3cet-p-raw-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 7px; background: rgba(232,188,84,0.09); border: 1px solid rgba(232,188,84,0.28); font-size: 11.5px; color: #f0cf7b; }
 /* Grouped Sections Header: Section [Summary v] · N of 6 written + inline Advanced switch */
@@ -1441,7 +1441,7 @@ const CSS = `
 .h3cet-chip-k { color: #8b93a1; font-weight: 400; flex-shrink: 0; }
 .h3cet-chip-v { color: #dfe3ea; font-weight: 600; max-width: 145px; overflow: hidden; text-overflow: ellipsis; }
 .h3cet-root .h3cet-chip svg { width: 11px; height: 11px; color: #8b93a1; flex-shrink: 0; transition: transform 140ms ease; }
-.h3cet-root .h3cet-chip select, .h3cet-root .h3cet-chip input { min-height: 26px; padding: 0; background: transparent; border: 0; color: #dfe3ea; font-family: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; outline: none; }
+.h3cet-root .h3cet-chip select, .h3cet-root .h3cet-chip input { min-height: 26px; padding: 0; background: transparent; border: 0; color: #dfe3ea; font-family: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .h3cet-root .h3cet-chip select { field-sizing: content; max-width: 155px; }
 .h3cet-root .h3cet-chip select:disabled, .h3cet-root .h3cet-chip input:disabled { opacity: 0.5; cursor: default; }
 .h3cet-root .h3cet-chip select option { background: #252a33; color: #dfe3ea; font-weight: 400; }
@@ -1486,7 +1486,7 @@ const CSS = `
 .h3cet-pop-lbl { font-size: 10.5px; font-weight: 500; color: #9aa3b4; }
 .h3cet-root .h3cet-pop-input, .h3cet-root .h3cet-pop-select { width: 100%; background: #15171c; border: 1px solid #343a46; border-radius: 6px; padding: 5px 8px; font-family: inherit; font-weight: 400; font-size: 12px; line-height: 1.25; min-height: 28px; color: #dfe3ea; box-sizing: border-box; user-select: text; }
 .h3cet-root .h3cet-pop-input:hover:not(:disabled), .h3cet-root .h3cet-pop-select:hover:not(:disabled) { border-color: #4b5363; }
-.h3cet-root .h3cet-pop-input:focus, .h3cet-root .h3cet-pop-select:focus { border-color: #6ea5ff; outline: none; }
+.h3cet-root .h3cet-pop-input:focus, .h3cet-root .h3cet-pop-select:focus { border-color: #6ea5ff; }
 .h3cet-pop-row { display: flex; align-items: center; gap: 6px; }
 .h3cet-pop-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #cfd6e4; cursor: pointer; }
 .h3cet-pin-row { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 6px; background: #18231a; border: 1px solid rgba(142,224,104,0.32); font-size: 11.5px; color: #d5f6c6; }
@@ -1509,13 +1509,14 @@ const CSS = `
 .h3cet-pop-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .h3cet-pop-sub { font-size: 10px; font-weight: 600; color: #8b93a1; margin-top: 2px; }
 .h3cet-empty-track { font-size: 11.5px; color: #7e889b; padding: 24px 12px; }
-.h3cet-root :is(button, select, input, textarea):focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cet-root :is(button, select, input, textarea):focus-visible { outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset); }
 @media (max-width: 960px) { .h3cet-bar { flex-wrap: wrap; row-gap: 4px; overflow-x: visible; } .h3cet-ctx { flex-wrap: wrap; margin-left: 0; } }
 @media (max-width: 720px) { .h3cet-pair { grid-template-columns: 1fr; } .h3cet-footer-hints { display: none; } }
 @media (prefers-reduced-motion: reduce) { .h3cet-root *, .h3cet-root *::before, .h3cet-root *::after { transition: none !important; animation: none !important; } }
 `;
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;

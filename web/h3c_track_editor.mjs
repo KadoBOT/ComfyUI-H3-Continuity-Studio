@@ -1,11 +1,11 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=d293901c5503';
-import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=6f274ee30fc0';
+import {hasCheckIssue} from './h3c_check.mjs?v=8e2f1f32cd3b';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=417ffedd42c8';
-import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import * as model from './h3c_timeline_model.mjs?v=945d14711054';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=945d14711054';
+import {icon,iconButton} from './h3c_icons.mjs?v=459b9c6db2ab';
+import {replaceChanged} from './h3c_dom.mjs?v=e047c60708ad';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=b0d0f4588f2a';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {

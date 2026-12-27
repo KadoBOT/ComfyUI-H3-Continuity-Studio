@@ -1,5 +1,5 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=459b9c6db2ab';
+import {LibraryManager} from './h3c_library_manager.mjs?v=283b1df11210';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -7,19 +7,19 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
 import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=21e95c439776';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=945d14711054';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=15efb11bfadd';
-import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=4259c126cd75';
+import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=22a50da7fe8b';
+import {historyShortcut} from './h3c_history.mjs?v=89400bfb5666';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=e047c60708ad';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=47070fc1095d';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {StageTransport} from './h3c_transport.mjs?v=e577ea6db1ad';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=23c9738d4cb0';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=b0d0f4588f2a';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -428,7 +428,8 @@ const CSS = `
 .h3cx-track-toolbar .h3cx-slot { flex-wrap:wrap; }
 .h3cx-library-toggle { display:inline-block; }
 .h3cx-split { position:absolute; z-index:4; background:transparent; touch-action:none; }
-.h3cx-split:hover, .h3cx-split:focus-visible, .h3cx-split.h3cx-dragging { background:#729cdd88; outline:none; }
+.h3cx-split:hover, .h3cx-split:focus-visible, .h3cx-split.h3cx-dragging { background:#729cdd88; }
+.h3cx-split:focus-visible { outline:var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset:var(--h3c-focus-offset-inset); }
 .h3cx-split-v { top:0; bottom:0; width:7px; cursor:col-resize; }
 .h3cx-split-lib { left:calc(var(--h3cx-lib) - 4px); }
 .h3cx-split-insp { right:calc(var(--h3cx-insp) - 3px); }
@@ -594,6 +595,7 @@ const CSS = `
 `;
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;

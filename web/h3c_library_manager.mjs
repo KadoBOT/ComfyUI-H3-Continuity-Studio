@@ -1,6 +1,7 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=1f61067cfb6a';
+import {icon} from './h3c_icons.mjs?v=459b9c6db2ab';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=e047c60708ad';
 
 const STYLE_ID = 'h3cl-style';
 const MOBILE_QUERY = '(max-width:600px)';
@@ -52,7 +53,7 @@ const CSS = `
 .h3cl-search {
   width: 100%; min-width: 0; min-height: 34px; padding: 6px 10px 6px 32px;
   background: #15171c; color: #dfe3ea; border: 1px solid #2c313c; border-radius: 6px;
-  font: inherit; outline: none;
+  font: inherit;
 }
 .h3cl-search::placeholder { color: #aab1bd; }
 .h3cl-search:focus { border-color: #3d6bb8; }
@@ -299,6 +300,7 @@ const CSS = `
 `;
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;

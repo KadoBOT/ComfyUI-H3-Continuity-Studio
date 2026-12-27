@@ -1,5 +1,5 @@
 // Reference chips, shared image lightbox, and picture pickers.
-import { decorateIcon, icon } from './h3c_icons.mjs?v=1f61067cfb6a';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=459b9c6db2ab';
 
 const STYLE_ID = 'h3cp-style';
 const CSS = `
