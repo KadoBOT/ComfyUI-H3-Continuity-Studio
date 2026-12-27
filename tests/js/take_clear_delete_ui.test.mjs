@@ -433,3 +433,205 @@ test('TakesPanel displays predecessor clip number from part.before even when sel
   assert.match(panel.boxSection.inUseEl.textContent, /from box 3’s take of 12-05 10:00 \(in use\)/);
   assert.match(panel.boxSection.rowsEl.textContent, /from box 3’s take of 12-05 09:50/);
 });
+
+test('Takes.change dispatches target detail on h3c-takes-changing and h3c-takes-changed', async () => {
+  const received = [];
+  const {panel} = makePanel({
+    takesHandler: async (action, body) => {
+      if (action === 'delete' && body.apply === false) {
+        return {ok: true, count: 1, bytes: 1024, protected_by_checkpoints: 0};
+      }
+      if (action === 'delete' && body.apply === true) {
+        return {ok: true, count: 1, bytes: 1024, protected_by_checkpoints: 0};
+      }
+      if (action === 'clear') return {ok: true, archived: true};
+      if (action === 'use') return {ok: true};
+      return {ok: true, busy: false, box: {in_use: null, takes: [], warnings: []}};
+    },
+  });
+  const hostEl = panel.root.parentNode;
+  hostEl.addEventListener('h3c-takes-changing', (event) => received.push(['changing', event.detail]));
+  hostEl.addEventListener('h3c-takes-changed', (event) => received.push(['changed', event.detail]));
+
+  panel.list = {
+    box: 'b1',
+    found: {
+      ok: true,
+      busy: false,
+      box: {
+        in_use: {created: '2026-12-05T10:00:00', seed: 42},
+        takes: [{folder: 'takes/seg_0001_old', created: '2026-12-05T09:00:00', seed: 11, usable: true, why: ''}],
+        warnings: [],
+      },
+    },
+  };
+  panel.show();
+
+  await panel.removeNow(panel.boxSection, 'b1', {scope: 'take', take: 'takes/seg_0001_old'});
+  assert.deepEqual(received[0], ['changing', {
+    action: 'delete',
+    scope: 'take',
+    boxId: 'b1',
+    bridge: false,
+    patchId: null,
+    take: 'takes/seg_0001_old',
+    created: null,
+  }]);
+  assert.deepEqual(received[1], ['changed', received[0][1]]);
+
+  received.length = 0;
+  await panel.clearCurrent(panel.boxSection);
+  assert.deepEqual(received[0], ['changing', {
+    action: 'clear',
+    scope: null,
+    boxId: 'b1',
+    bridge: false,
+    patchId: null,
+    take: null,
+    created: null,
+  }]);
+  assert.deepEqual(received[1], ['changed', received[0][1]]);
+});
+
+test('Studio scopes h3c-takes-changing teardown to active/chosen takes and falls back when detail is absent', async () => {
+  const {installDom} = await import('../web/fake_dom.mjs');
+  installDom();
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.querySelectorAll ??= () => [];
+  proto.querySelector ??= () => null;
+  proto.pause ??= () => {};
+  proto.load ??= () => {};
+  proto.play ??= () => Promise.resolve();
+  proto.matches = function (selector) {
+    if (selector === 'video:not(.h3cx-live)') return this.tagName === 'VIDEO' && !this.classList.contains('h3cx-live');
+    if (selector?.startsWith('.')) return this.classList.contains(selector.slice(1));
+    return this.tagName?.toLowerCase() === String(selector || '').toLowerCase();
+  };
+  const origCreate = document.createElement;
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    node.style.setProperty ??= function (k, v) { this[k] = v; };
+    node.style.removeProperty ??= function (k) { delete this[k]; };
+    return node;
+  };
+  globalThis.CustomEvent ??= class CustomEvent {
+    constructor(type, init = {}) { this.type = type; this.bubbles = Boolean(init.bubbles); this.detail = init.detail; }
+  };
+  globalThis.MutationObserver ??= class MutationObserver { observe() {} disconnect() {} };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= {};
+  globalThis.innerWidth = 1400;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia = () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const studio = new Studio();
+  const makeBox = {id: 'b1', frames: 73, cut: true, prompt: 'Test', seed: 1};
+  const editor = {
+    selected: 0,
+    state: {version: 1, boxes: [makeBox]},
+    status: {
+      ok: true,
+      boxes: [{id: 'b1', status: 'done', video: {file: {filename: 'b1_cur.mp4', subfolder: '', type: 'output'}}}],
+    },
+    fullLink: Object.assign(document.createElement('a'), {hidden: true}),
+    box: () => makeBox,
+    statusOf: () => editor.status.boxes[0],
+    bridgeStatusOf: () => null,
+    pickedLayer: () => null,
+    cast: {pinTargets: () => []},
+    takes: {list: {box: 'b1', found: {ok: true, busy: false, box: {takes: []}}}},
+    setPlayhead() {},
+  };
+  studio.host = {
+    editor,
+    watch: () => ({running: false, turn: false, preview: null, failure: null, stopped: false}),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    runningBox: () => null,
+    runningBridge: () => null,
+    progress: () => '',
+  };
+  let letGoCalls = 0;
+  const origLetGo = studio.letGo.bind(studio);
+  studio.letGo = () => { letGoCalls += 1; origLetGo(); };
+  studio.refresh = () => {};
+
+  // 1) Active take playing: deleting a non-active saved take does NOT tear down the player.
+  studio.view = 'take';
+  studio.showVideo('/view?filename=b1_cur.mp4', {view: 'take', box: 'b1'});
+  const activeVideo = studio.screen.firstElementChild;
+  assert.equal(activeVideo.tagName, 'VIDEO');
+
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {
+    bubbles: true,
+    detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_old', created: null},
+  }));
+  assert.equal(letGoCalls, 0, 'deleting a non-active saved take must not call letGo()');
+  assert.equal(studio.moving, false);
+  assert.equal(studio.screen.firstElementChild, activeVideo, 'active video must remain mounted');
+
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {
+    bubbles: true,
+    detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_old', created: null},
+  }));
+  assert.equal(studio.screen.firstElementChild, activeVideo);
+
+  // 2) Active take playing: clearing current take DOES call letGo() to release Windows file locks.
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {
+    bubbles: true,
+    detail: {action: 'clear', scope: null, boxId: 'b1', bridge: false, patchId: null, take: null, created: null},
+  }));
+  assert.equal(letGoCalls, 1, 'clearing active clip take must call letGo()');
+  assert.equal(studio.moving, true);
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {
+    bubbles: true,
+    detail: {action: 'clear', scope: null, boxId: 'b1', bridge: false, patchId: null, take: null, created: null},
+  }));
+  assert.equal(studio.moving, false);
+
+  // 3) Chosen saved take playing: deleting a DIFFERENT saved take keeps chosen intact; deleting SAME take tears down.
+  studio.view = 'chosen';
+  studio.chosen = {
+    box: 'b1',
+    bridge: false,
+    take: 'takes/seg_0001_a',
+    video: {filename: 'take_a.mp4', subfolder: 'takes/seg_0001_a', type: 'output'},
+    label: 'Clip 1 · take 1',
+  };
+  studio.showVideo('/view?filename=take_a.mp4', {view: 'chosen', box: 'b1'});
+  const chosenVideo = studio.screen.firstElementChild;
+  letGoCalls = 0;
+
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {
+    bubbles: true,
+    detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_b', created: null},
+  }));
+  assert.equal(letGoCalls, 0, 'deleting a different saved take must not tear down chosen player');
+  assert.equal(studio.screen.firstElementChild, chosenVideo);
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {
+    bubbles: true,
+    detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_b', created: null},
+  }));
+  assert.equal(studio.view, 'chosen');
+  assert.ok(studio.chosen, 'chosen descriptor must stay intact when another take is deleted');
+
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {
+    bubbles: true,
+    detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_a', created: null},
+  }));
+  assert.equal(letGoCalls, 1, 'deleting the currently played chosen take must call letGo()');
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {
+    bubbles: true,
+    detail: {action: 'delete', scope: 'take', boxId: 'b1', bridge: false, patchId: null, take: 'takes/seg_0001_a', created: null},
+  }));
+  assert.equal(studio.chosen, null, 'chosen descriptor must clear when that take is deleted');
+  assert.equal(studio.view, 'take');
+
+  // 4) Missing detail falls back to calling letGo().
+  letGoCalls = 0;
+  studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
+  assert.equal(letGoCalls, 1, 'missing event detail must fall back to calling letGo()');
+});

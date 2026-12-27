@@ -17,12 +17,13 @@
   --h3w-border-strong: #9aa7bd;
   --h3w-text: #141821;
   --h3w-muted: #525d70;
-  --h3w-accent: #b87306;
-  --h3w-accent-soft: rgba(184, 115, 6, 0.12);
+  --h3w-accent: #7a4a00;
+  --h3w-accent-soft: rgba(122, 74, 0, 0.10);
+  --h3w-accent-on: #ffffff;
   --h3w-signal: #2e4fc9;
   --h3w-signal-soft: rgba(46, 79, 201, 0.11);
-  --h3w-ok: #1b7e48;
-  --h3w-ok-soft: rgba(27, 126, 72, 0.12);
+  --h3w-ok: #115e34;
+  --h3w-ok-soft: rgba(17, 94, 52, 0.10);
   --h3w-warn: #b43c3c;
   --h3w-warn-soft: rgba(180, 60, 60, 0.11);
   --h3w-radius: 6px;
@@ -52,6 +53,7 @@
   --h3w-muted: #9aa5b8;
   --h3w-accent: #e5a93b;
   --h3w-accent-soft: rgba(229, 169, 59, 0.14);
+  --h3w-accent-on: #11141a;
   --h3w-signal: #63a4ff;
   --h3w-signal-soft: rgba(99, 164, 255, 0.14);
   --h3w-ok: #4cc382;
@@ -60,7 +62,7 @@
   --h3w-warn-soft: rgba(240, 123, 123, 0.14);
 }
 
-#h3-wizard-root :is(button, a, input, select):focus-visible {
+#h3-wizard-root :is(button, a, input, select, [tabindex="0"]):focus-visible {
   outline: 2px solid var(--h3w-signal);
   outline-offset: 2px;
 }
@@ -168,7 +170,7 @@
   line-height: 1.3;
 }
 
-.h3w-btn {
+#h3-wizard-root .h3w-btn {
   appearance: none;
   display: inline-flex;
   align-items: center;
@@ -185,26 +187,28 @@
   cursor: pointer;
   text-decoration: none;
   line-height: 1.2;
+  transition: none;
 }
 
-.h3w-btn:hover:not(:disabled) {
+#h3-wizard-root .h3w-btn:hover:not(:disabled) {
   border-color: var(--h3w-border-strong);
   background: var(--h3w-surface-2);
+  color: var(--h3w-text);
 }
 
-.h3w-btn:disabled {
+#h3-wizard-root .h3w-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.h3w-btn--primary {
+#h3-wizard-root .h3w-btn--primary {
   background: var(--h3w-accent-soft);
   border-color: var(--h3w-accent);
 }
 
-.h3w-btn--primary:hover:not(:disabled) {
+#h3-wizard-root .h3w-btn--primary:hover:not(:disabled) {
   background: var(--h3w-accent);
-  color: #11141a;
+  color: var(--h3w-accent-on);
 }
 
 .h3w-pill-btn {
