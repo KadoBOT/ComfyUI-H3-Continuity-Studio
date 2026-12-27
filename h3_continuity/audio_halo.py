@@ -7,6 +7,7 @@ and ComfyUI-MiniMaxH3-PrefixStream (MIT).
 from __future__ import annotations
 
 import math
+from typing import Callable
 
 import torch
 
@@ -83,6 +84,7 @@ def decode_audio_halo(
     prepend_latent: torch.Tensor | None = None,
     append_latent: torch.Tensor | None = None,
     normalize: str = "raw",
+    check_cancel: Callable[[], None] | None = None,
 ) -> tuple[torch.Tensor, int]:
     """Decode an H3 audio latent `[B, C, S, T]` via overlap-discard halo chunking.
 
@@ -125,6 +127,8 @@ def decode_audio_halo(
 
     # Single-chunk fast path with no external halo: preserve exact decoded length directly.
     if pre_ticks == 0 and full_ticks == total_core and total_core <= core_ticks:
+        if check_cancel is not None:
+            check_cancel()
         with torch.no_grad():
             decoded = audio_vae.decode(core)
         out = _normalize_decoded_chunk(decoded, total_core * hop)
@@ -136,6 +140,8 @@ def decode_audio_halo(
     with torch.no_grad():
         c0 = core_start
         while c0 < core_end:
+            if check_cancel is not None:
+                check_cancel()
             c1 = min(core_end, c0 + core_ticks)
             s0 = max(0, c0 - halo_ticks)
             s1 = min(full_ticks, c1 + halo_ticks)
@@ -172,8 +178,11 @@ def fit_audio_samples(
     sample_rate: int,
     *,
     tolerance_samples: int = 800,
+    check_cancel: Callable[[], None] | None = None,
 ) -> torch.Tensor:
     """Match `[C, L]` waveform to `target_samples` with exact trim/pad inside 1 tick and chunked sinc rate-matching beyond."""
+    if check_cancel is not None:
+        check_cancel()
     src = waveform.detach().float().cpu()
     if src.ndim == 1:
         src = src.unsqueeze(0)
@@ -204,6 +213,8 @@ def fit_audio_samples(
     out = torch.empty((channels, n_out), dtype=torch.float32)
 
     for b0 in range(0, n_out, _SINC_BLOCK_SAMPLES):
+        if check_cancel is not None:
+            check_cancel()
         b1 = min(n_out, b0 + _SINC_BLOCK_SAMPLES)
         pos = torch.arange(b0, b1, dtype=torch.float64) * ratio
         center = torch.floor(pos).to(torch.long)
