@@ -13,6 +13,7 @@ import folder_paths
 from comfy_api.latest import io
 from comfy_execution.graph_utils import GraphBuilder
 
+from . import validation
 from .scene_map import REFERENCE_ATTRIBUTE as SCENE_MAP_MEGAPIXELS
 
 StillRecipeType = io.Custom('H3C_STILL_RECIPE')
@@ -111,6 +112,43 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
             ], outputs=[io.Image.Output('image'), StillRecipeType.Output('still_recipe')])
 
     @classmethod
+    def validate_inputs(cls, diffusion_model=None, text_encoder=None, vae=None, prompt=None, instruction=None,
+                        seed=None, width=None, height=None, images=None, lora_stack=None, megapixels=None,
+                        prompt_enhancer=None, **kwargs):
+        checks = [
+            validation.validate_model_file(diffusion_model, choose, 'diffusion_model'),
+            validation.validate_model_file(text_encoder, choose, 'text_encoder'),
+            validation.validate_model_file(vae, choose, 'vae'),
+            validation.validate_non_empty_text(prompt, label='prompt', node='MiniMax H3 Image'),
+            validation.validate_int_range(seed, label='seed', min_value=0, max_value=0xffffffffffffffff,
+                                          node='MiniMax H3 Image'),
+            validation.validate_float_range(megapixels, label='megapixels', min_value=0.0, max_value=MAX_MEGAPIXELS,
+                                            node='MiniMax H3 Image'),
+        ]
+        if megapixels is not None and not isinstance(megapixels, bool) and isinstance(megapixels, (int, float)) and megapixels > 0:
+            if width is not None and height is not None:
+                checks.append(validation.validate_callable(size_at, width, height, megapixels))
+            else:
+                checks.append(validation.validate_int_range(width, label='width', min_value=1, node='MiniMax H3 Image'))
+                checks.append(validation.validate_int_range(height, label='height', min_value=1, node='MiniMax H3 Image'))
+        else:
+            checks.append(validation.validate_dimension(width, label='width', min_value=256, max_value=MAX_SIDE,
+                                                        multiple=32, node='MiniMax H3 Image'))
+            checks.append(validation.validate_dimension(height, label='height', min_value=256, max_value=MAX_SIDE,
+                                                        multiple=32, node='MiniMax H3 Image'))
+        if isinstance(images, dict):
+            ref_count = sum(1 for value in images.values() if value is not None)
+            if ref_count > MAX_REFERENCES:
+                checks.append(f'MiniMax H3 Image Still supports at most {MAX_REFERENCES} references.')
+        if prompt_enhancer is not None and prompt_enhancer not in ('off', 'auto'):
+            if prompt_enhancer not in enhancers():
+                checks.append(
+                    f'MiniMax H3 Image prompt enhancer {prompt_enhancer!r} is not installed. Put {OFFICIAL_ENHANCER} '
+                    f'from {UPSTREAM} in ComfyUI/models/text_encoders, or choose auto or off.'
+                )
+        return validation.first_error(*checks)
+
+    @classmethod
     def execute(cls, diffusion_model, text_encoder, vae, prompt, instruction, seed, width, height, images=None, lora_stack=None,
                 megapixels=0.0, prompt_enhancer='off'):
         import nodes
@@ -194,6 +232,12 @@ class H3C_MiniMaxPromptCaption(io.ComfyNode):
             description='The expanded_caption written by the MiniMax H3 Image prompt enhancer. Fails instead of '
                         'passing on an empty or unreadable caption.',
             inputs=[io.String.Input('text', multiline=True, force_input=True)], outputs=[io.String.Output('caption')])
+
+    @classmethod
+    def validate_inputs(cls, text=None, **kwargs):
+        return validation.first_error(
+            validation.validate_non_empty_text(text, label='text', node='MiniMax H3 Prompt Caption'),
+        )
 
     @classmethod
     def execute(cls, text):
