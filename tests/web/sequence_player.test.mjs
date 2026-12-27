@@ -93,7 +93,7 @@ function stepRaf(deltaMs = 16) {
   for (const [, cb] of batch) cb(fakeNowMs);
 }
 
-const {buildSequencePlaylist, SequencePlayer} = await import('../../web/h3c_sequence_player.mjs');
+const {buildSequencePlaylist, hasPlayableSequence, SequencePlayer} = await import('../../web/h3c_sequence_player.mjs');
 
 const viewUrl = (file) => `/view/${file.filename}${file.v ? `?v=${file.v}` : ''}`;
 
@@ -1484,4 +1484,153 @@ test('SequencePlayer coalesces input scrub via rAF, updates readout immediately,
     globalThis.setTimeout = origSetTimeout;
     globalThis.clearTimeout = origClearTimeout;
   }
+});
+
+test('hasPlayableSequence matches buildSequencePlaylist().segments.length > 0 across edge cases and multi-track timelines', () => {
+  const assertParity = (label, state, status, expected) => {
+    const actual = hasPlayableSequence(state, status);
+    const pl = buildSequencePlaylist(state, status?.ok === false ? null : status, viewUrl);
+    assert.equal(actual, expected, `${label}: expected hasPlayableSequence=${expected}`);
+    assert.equal(actual, pl.segments.length > 0, `${label}: must match buildSequencePlaylist().segments.length > 0`);
+  };
+
+  // Empty / invalid inputs and status.ok === false
+  assertParity('null state/status', null, null, false);
+  assertParity('empty boxes', {version: 1, boxes: []}, {ok: true, boxes: []}, false);
+  assertParity('empty status.boxes', {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]}, {ok: true, boxes: []}, false);
+  assertParity(
+    'status.ok === false',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+    {ok: false, boxes: [makeStatusBox('a', 'a.mp4')]},
+    false,
+  );
+
+  // Partial (so_far) timeline: clip 1 rendered, clip 2 pending -> playable
+  assertParity(
+    'partial so_far',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}, {id: 'b', frames: 48, exact: true}]},
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4'), {id: 'b', status: 'pending'}]},
+    true,
+  );
+
+  // First clip pending, second clip rendered -> not playable
+  assertParity(
+    'first clip pending',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}, {id: 'b', frames: 48, exact: true}]},
+    {ok: true, boxes: [{id: 'a', status: 'pending'}, makeStatusBox('b', 'b.mp4')]},
+    false,
+  );
+
+  // First clip trimmed to 0 visible frames, second clip rendered -> playable
+  assertParity(
+    'first clip visibleFrames === 0, second rendered',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true, trim_in: 48, trim_out: 48}, {id: 'b', frames: 48, exact: true}]},
+    {ok: true, boxes: [{id: 'a', status: 'pending'}, makeStatusBox('b', 'b.mp4')]},
+    true,
+  );
+
+  // First clip trimmed to 0 visible frames, second pending -> not playable
+  assertParity(
+    'first clip visibleFrames === 0, second pending',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true, trim_in: 48, trim_out: 48}, {id: 'b', frames: 48, exact: true}]},
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4'), {id: 'b', status: 'pending'}]},
+    false,
+  );
+
+  // First clip has status === 'missing' even with video file -> not playable
+  assertParity(
+    'first clip status missing',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {status: 'missing'})]},
+    false,
+  );
+
+  // First clip has stack.file instead of video.file -> playable
+  assertParity(
+    'first clip stack.file only',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+    {ok: true, boxes: [{id: 'a', status: 'done', stack: {file: {filename: 'a_stack.mp4'}, frames: 48, fps: 24}}]},
+    true,
+  );
+
+  // Reordered status.boxes and positional (unkeyed) status.boxes
+  assertParity(
+    'reordered status.boxes',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}, {id: 'b', frames: 48, exact: true}]},
+    {ok: true, boxes: [makeStatusBox('b', 'b.mp4'), makeStatusBox('a', 'a.mp4')]},
+    true,
+  );
+  assertParity(
+    'positional unkeyed status.boxes',
+    {version: 1, boxes: [{id: 'a', frames: 48, exact: true}]},
+    {ok: true, boxes: [{status: 'done', video: {file: {filename: 'a.mp4'}}}]},
+    true,
+  );
+
+  // Multi-track: no files at all -> false
+  const multiTracks = [{id: 'v1', type: 'video'}, {id: 'v2', type: 'video'}];
+  assertParity(
+    'multi-track no files',
+    {version: 1, tracks: multiTracks, boxes: [{id: 'a', frames: 48, exact: true, track: 'v1', start: 48}]},
+    {ok: true, boxes: [{id: 'a', status: 'pending'}]},
+    false,
+  );
+
+  // Multi-track: leading gap [0..48), then rendered clip [48..96) -> true
+  assertParity(
+    'multi-track leading gap then rendered',
+    {
+      version: 1,
+      tracks: multiTracks,
+      boxes: [
+        {id: 'a', frames: 48, exact: true, track: 'v1', start: 48},
+        {id: 'b', frames: 48, exact: true, track: 'v2', start: 120},
+      ],
+    },
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4'), {id: 'b', status: 'pending'}]},
+    true,
+  );
+
+  // Multi-track: leading gap [0..48), then unrendered clip [48..96) while later clip is rendered -> false
+  assertParity(
+    'multi-track leading gap then unrendered',
+    {
+      version: 1,
+      tracks: multiTracks,
+      boxes: [
+        {id: 'a', frames: 48, exact: true, track: 'v1', start: 48},
+        {id: 'b', frames: 48, exact: true, track: 'v2', start: 120},
+      ],
+    },
+    {ok: true, boxes: [{id: 'a', status: 'pending'}, makeStatusBox('b', 'b.mp4')]},
+    false,
+  );
+
+  // Multi-track: higher-priority track v2 overlaps v1 at frame 0; v2 is visible first
+  assertParity(
+    'multi-track overlap top clip rendered',
+    {
+      version: 1,
+      tracks: multiTracks,
+      boxes: [
+        {id: 'a', frames: 48, exact: true, track: 'v1', start: 0},
+        {id: 'b', frames: 48, exact: true, track: 'v2', start: 0},
+      ],
+    },
+    {ok: true, boxes: [{id: 'a', status: 'pending'}, makeStatusBox('b', 'b.mp4')]},
+    true,
+  );
+  assertParity(
+    'multi-track overlap top clip missing',
+    {
+      version: 1,
+      tracks: multiTracks,
+      boxes: [
+        {id: 'a', frames: 48, exact: true, track: 'v1', start: 0},
+        {id: 'b', frames: 48, exact: true, track: 'v2', start: 0},
+      ],
+    },
+    {ok: true, boxes: [makeStatusBox('a', 'a.mp4'), {id: 'b', status: 'pending'}]},
+    false,
+  );
 });

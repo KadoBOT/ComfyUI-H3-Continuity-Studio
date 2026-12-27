@@ -1374,6 +1374,117 @@ class StoryWriterTest(unittest.TestCase):
         ):
             self.assertIn(required_term, conv_sys, f"convert_prompt_with_ai system prompt missing {required_term!r}")
 
+    def test_idea_images_strip_raw_paths_and_non_data_urls(self):
+        valid_data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        tl = _base_timeline(
+            [{"id": "b1", "frames": 107, "prompt": "", "seed": 1, "cut": False, "first": "", "last": ""}],
+            story={
+                "title": "Containment",
+                "premise": "Test premise.",
+                "rules": "",
+                "template": "",
+                "idea_images": [
+                    {"label": "canary", "path": "/tmp/outside/canary.png"},
+                    {"label": "ssrf", "url": "http://127.0.0.1:8080/internal.png"},
+                    {"label": "https-ssrf", "url": "https://example.com/x.png"},
+                    {"label": "file-ssrf", "url": "file:///etc/passwd"},
+                    {"label": "valid-file", "file": {"filename": "mood.png", "subfolder": "", "type": "input"}, "path": "/etc/shadow"},
+                    {"label": "valid-data", "url": valid_data_url},
+                ],
+                "continuity_notes": "",
+            },
+        )
+
+        parsed = rules.parse(json.dumps(tl))
+        for item in parsed.story_data["idea_images"]:
+            self.assertNotIn("path", item)
+            if "url" in item:
+                self.assertEqual(item["url"], valid_data_url)
+
+        collected = story_writer._collect_prompt_images(tl)
+        self.assertEqual(len(collected), 2)
+        self.assertEqual(collected[0]["label"], "valid-file")
+        self.assertNotIn("path", collected[0])
+        self.assertEqual(collected[0]["file"]["filename"], "mood.png")
+        self.assertEqual(collected[1], {"label": "valid-data", "url": valid_data_url})
+
+    def test_story_outline_blocks_out_of_root_canary_symlink_and_http_url(self):
+        import os
+        from PIL import Image
+
+        input_dir = self.root / "input"
+        temp_dir = self.root / "temp"
+        outside_dir = self.root / "outside"
+        for d in (input_dir, temp_dir, outside_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        mock.patch.object(folder_paths, "get_input_directory", return_value=str(input_dir)).start()
+        mock.patch.object(folder_paths, "get_temp_directory", return_value=str(temp_dir)).start()
+        mock.patch.object(
+            folder_paths,
+            "get_directory_by_type",
+            side_effect=lambda kind: str({"input": input_dir, "output": self.output_dir, "temp": temp_dir}[kind]),
+        ).start()
+
+        canary_path = outside_dir / "canary.png"
+        Image.new("RGB", (64, 64), (17, 193, 97)).save(canary_path, format="PNG")
+
+        idea_images = [
+            {"label": "canary-outside-root", "path": str(canary_path)},
+            {"label": "ssrf", "url": "http://127.0.0.1:8080/internal.png"},
+        ]
+        symlink_path = input_dir / "canary_link.png"
+        try:
+            os.symlink(canary_path, symlink_path)
+            idea_images.append({
+                "label": "canary-symlink",
+                "file": {"filename": "canary_link.png", "subfolder": "", "type": "input"},
+            })
+        except (OSError, NotImplementedError):
+            pass
+
+        captured_messages = []
+
+        async def fake_complete(base_url, model, messages, **kwargs):
+            captured_messages.append(copy.deepcopy(messages))
+            return json.dumps({
+                "title": "Safe Outline",
+                "continuity_notes": "Clean.",
+                "beats": [{"beat": "Opening shot.", "seconds": 4, "join": "new_scene"}],
+            })
+
+        body = {
+            "sync": True,
+            "settings": {"base_url": "http://127.0.0.1:11434/v1", "model": "stub-vision", "pictures": True},
+            "timeline": _base_timeline(
+                [],
+                story={
+                    "title": "Canary Check",
+                    "premise": "A quiet room at dawn.",
+                    "rules": "",
+                    "template": "",
+                    "idea_images": idea_images,
+                    "continuity_notes": "",
+                },
+            ),
+        }
+
+        with (
+            mock.patch.object(story_backend.story_vram, "take_turn", new=mock.AsyncMock()),
+            mock.patch.object(llm, "complete", side_effect=fake_complete),
+            mock.patch.object(llm, "picture_url", wraps=llm.picture_url) as spy_pic,
+        ):
+            resp = asyncio.run(routes.story_outline(_FakeRequest(body)))
+            self.assertEqual(resp.status, 200)
+            spy_pic.assert_not_called()
+
+        self.assertEqual(len(captured_messages), 1)
+        openai_payload = llm._openai(captured_messages[0], pictures=True)
+        for msg in openai_payload:
+            content = msg.get("content")
+            if isinstance(content, list):
+                image_parts = [part for part in content if isinstance(part, dict) and part.get("type") == "image_url"]
+                self.assertEqual(image_parts, [])
+
 
 if __name__ == "__main__":
     unittest.main()
