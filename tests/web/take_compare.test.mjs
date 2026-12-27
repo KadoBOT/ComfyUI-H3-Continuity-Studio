@@ -785,3 +785,65 @@ test('Edge cases: cleared active take with >=2 saved takes, stacked Clip N-1 lea
   assert.equal(brHarness.editor.state.bridges[0].seed, 777);
 });
 
+test('real browser HTMLMediaElement getter-only paused/ended/duration properties never throw', async () => {
+  const origCreateElement = document.createElement.bind(document);
+  const NativeLikeMediaProto = Object.create(FakeElementProto, {
+    paused: {
+      get() { return this._nativePaused ?? true; },
+      enumerable: true,
+      configurable: true,
+    },
+    ended: {
+      get() { return this._nativeEnded ?? false; },
+      enumerable: true,
+      configurable: true,
+    },
+    duration: {
+      get() { return this._nativeDuration ?? 4.0; },
+      enumerable: true,
+      configurable: true,
+    },
+  });
+  NativeLikeMediaProto.play = function () {
+    this._nativePaused = false;
+    this._nativeEnded = false;
+    return Promise.resolve();
+  };
+  NativeLikeMediaProto.pause = function () {
+    this._nativePaused = true;
+  };
+  NativeLikeMediaProto.load = function () {
+    this._nativePaused = true;
+  };
+
+  document.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    if (String(tag).toLowerCase() === 'video') {
+      Object.setPrototypeOf(el, NativeLikeMediaProto);
+    }
+    return el;
+  };
+
+  try {
+    const h = makeHarness();
+    h.panel.render();
+    await settle();
+
+    const modal = openTakeCompare(h.panel.boxSection, {leadIn: true});
+    assert.equal(modal.isOpen, true, 'Modal opens cleanly with getter-only HTMLMediaElement properties');
+    modal.play();
+    assert.equal(modal.playing, true);
+    modal.pause();
+    assert.equal(modal.playing, false);
+    modal.swapAB();
+    modal.setMode('wipe');
+    modal.setMode('flip');
+    modal.toggleLeadIn();
+    modal.close();
+    assert.equal(modal.isOpen, false);
+  } finally {
+    document.createElement = origCreateElement;
+  }
+});
+
+

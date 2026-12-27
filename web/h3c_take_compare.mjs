@@ -604,21 +604,36 @@ export function resolvePrecedingLeadIn(editor, section, {leadInSec = DEFAULT_LEA
   };
 }
 
+function setMockMediaProp(video, prop, value) {
+  let cur = video;
+  while (cur) {
+    const desc = Object.getOwnPropertyDescriptor(cur, prop);
+    if (desc) {
+      if (desc.writable === true || typeof desc.set === 'function') {
+        video[prop] = value;
+      }
+      return;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  video[prop] = value;
+}
+
 function initVideoElement(video) {
   video.playsInline = true;
   video.preload = 'auto';
   video.muted = true;
-  if (typeof video.currentTime !== 'number') video.currentTime = 0;
-  if (typeof video.duration !== 'number') video.duration = NaN;
-  if (typeof video.paused !== 'boolean') video.paused = true;
-  if (typeof video.ended !== 'boolean') video.ended = false;
+  if (typeof video.currentTime !== 'number') setMockMediaProp(video, 'currentTime', 0);
+  if (typeof video.duration !== 'number') setMockMediaProp(video, 'duration', NaN);
+  if (typeof video.paused !== 'boolean') setMockMediaProp(video, 'paused', true);
+  if (typeof video.ended !== 'boolean') setMockMediaProp(video, 'ended', false);
   return video;
 }
 
 function playMedia(video) {
   if (!video) return;
-  video.paused = false;
-  video.ended = false;
+  setMockMediaProp(video, 'paused', false);
+  setMockMediaProp(video, 'ended', false);
   if (typeof video.play === 'function') {
     try {
       const res = video.play();
@@ -631,7 +646,7 @@ function playMedia(video) {
 
 function pauseMedia(video) {
   if (!video) return;
-  video.paused = true;
+  setMockMediaProp(video, 'paused', true);
   if (typeof video.pause === 'function') {
     try { video.pause(); } catch {}
   }
