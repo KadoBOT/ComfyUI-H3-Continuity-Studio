@@ -694,6 +694,7 @@ export class TakesPanel {
           + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
+        take: take.folder ?? null, created: take.created ?? null,
         video: take.video, label, autoplay: true}}));
   }
 
@@ -938,11 +939,20 @@ export class TakesPanel {
   async change(section, action, body, done) {
     if (section.patch) this.showPatch();
     else this.show();
-    section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
+    const detail = {
+      action,
+      scope: body?.scope ?? null,
+      boxId: body?.box ?? this.list?.box ?? null,
+      bridge: Boolean(body?.bridge ?? section.bridge),
+      patchId: body?.patch ?? (section.patch ? this.list?.patch ?? null : null),
+      take: body?.take ?? null,
+      created: body?.created ?? null,
+    };
+    section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true, detail}));
     try {
       await done(await this.editor.host.takes(action, body));
     } finally {
-      section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true}));
+      section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true, detail}));
     }
   }
 }
