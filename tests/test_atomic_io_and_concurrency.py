@@ -256,6 +256,7 @@ def _ensure_optional_stubs():
         web_stub.json_response = lambda data, status=200: (status, data)
         web_stub.Response = lambda **kw: kw
         web_stub.FileResponse = lambda path, **kw: (path, kw)
+        aiohttp_stub.ClientError = type("ClientError", (Exception,), {})
         aiohttp_stub.web = web_stub
         _add("aiohttp", aiohttp_stub)
         _add("aiohttp.web", web_stub)
@@ -395,11 +396,14 @@ class AtomicIOAndWritersTest(unittest.TestCase):
         self.assertEqual(Path(overlap_path).read_bytes(), b"original-overlap-mp4")
         self._assert_no_temps(self.root)
 
-        # Segment succeeds, overlap MP4 fails -> overlap destination intact, no temp left behind
+        # Segment succeeds, overlap MP4 fails -> video_path rolled back (#267), overlap intact, no temp left behind
         call_paths = []
+        cancel_callbacks = []
+        cancel_sentinel = lambda: None
 
         def fail_overlap(path, *a, **kw):
             call_paths.append(path)
+            cancel_callbacks.append(kw.get("check_cancel"))
             if len(call_paths) == 1:
                 Path(path).write_bytes(b"new-seg-mp4")
                 return (64, 64)
@@ -409,12 +413,13 @@ class AtomicIOAndWritersTest(unittest.TestCase):
         with mock.patch.object(media, "exit_motion_score", return_value=0.0), \
                 mock.patch.object(media, "write_segment_video", side_effect=fail_overlap):
             with self.assertRaises(RuntimeError):
-                nodes._write_video(self.root, entry, images, 24, 18, None, 24000, [])
+                nodes._write_video(self.root, entry, images, 24, 18, None, 24000, [], check_cancel=cancel_sentinel)
 
         self.assertNotEqual(call_paths[0], seg_path)
         self.assertNotEqual(call_paths[1], overlap_path)
         self.assertNotEqual(call_paths[1], overlap_path + ".tmp.mp4")
-        self.assertEqual(Path(seg_path).read_bytes(), b"new-seg-mp4")
+        self.assertEqual(cancel_callbacks, [cancel_sentinel, cancel_sentinel])
+        self.assertFalse(os.path.exists(seg_path))
         self.assertEqual(Path(overlap_path).read_bytes(), b"original-overlap-mp4")
         self._assert_no_temps(self.root)
 
@@ -541,6 +546,77 @@ class AtomicIOAndWritersTest(unittest.TestCase):
         self.assertEqual(Path(cache_path).read_bytes(), b"old-cache-bytes")
         self.assertEqual(json.loads(Path(sidecar_path).read_text(encoding="utf-8")), {"old": True})
         self._assert_no_temps(cache_dir)
+
+    def test_replace_with_retry_handles_windows_sharing_violation_and_fails_fast_on_other_oserror(self):
+        src = os.path.join(self.root, "src.tmp")
+        dst = os.path.join(self.root, "dst.json")
+        Path(src).write_text('{"ok": true}', encoding="utf-8")
+
+        real_replace = os.replace
+        calls = {"count": 0}
+
+        def sharing_violation_then_ok(s, d):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                err = OSError("sharing violation")
+                err.winerror = 32
+                raise err
+            if calls["count"] == 2:
+                err = OSError("access denied")
+                err.winerror = 5
+                raise err
+            return real_replace(s, d)
+
+        with mock.patch.object(os, "replace", side_effect=sharing_violation_then_ok), \
+                mock.patch.object(time, "sleep") as sleep_mock:
+            atomic_io.replace_with_retry(src, dst)
+
+        self.assertEqual(calls["count"], 3)
+        self.assertEqual(sleep_mock.call_count, 2)
+        self.assertEqual(Path(dst).read_text(encoding="utf-8"), '{"ok": true}')
+
+        # Non-retryable OSError (e.g. ENOENT / no retryable winerror) fails immediately without sleeping
+        non_retry_calls = {"count": 0}
+
+        def non_retryable(s, d):
+            non_retry_calls["count"] += 1
+            raise FileNotFoundError("missing source")
+
+        with mock.patch.object(os, "replace", side_effect=non_retryable), \
+                mock.patch.object(time, "sleep") as sleep_mock:
+            with self.assertRaises(FileNotFoundError):
+                atomic_io.replace_with_retry(src, dst)
+        self.assertEqual(non_retry_calls["count"], 1)
+        self.assertEqual(sleep_mock.call_count, 0)
+
+    def test_disk_cache_tracks_active_tmp_paths_through_atomic_io(self):
+        cache_root = os.path.join(self.root, "cache_root")
+        key = "ab" + "0" * 62
+        seen_active = []
+
+        def spy_save_file(tensors, path, metadata=None):
+            with disk_cache._ACTIVE_TMP_LOCK:
+                seen_active.append(disk_cache._norm_path(path) in disk_cache._ACTIVE_TMP_PATHS)
+            Path(path).write_bytes(b"safetensors-data")
+
+        real_dump = json.dump
+
+        def spy_dump(data, fp, **kwargs):
+            with disk_cache._ACTIVE_TMP_LOCK:
+                seen_active.append(len(disk_cache._ACTIVE_TMP_PATHS) > 0)
+            return real_dump(data, fp, **kwargs)
+
+        with mock.patch.object(disk_cache, "cache_root", return_value=cache_root), \
+                mock.patch.object(disk_cache, "save_file", side_effect=spy_save_file), \
+                mock.patch.object(atomic_io.json, "dump", side_effect=spy_dump):
+            disk_cache.save("ns", key, {"v": 1}, {"version": disk_cache.VERSION, "key": key})
+
+        self.assertEqual(seen_active, [True, True])
+        with disk_cache._ACTIVE_TMP_LOCK:
+            self.assertEqual(len(disk_cache._ACTIVE_TMP_PATHS), 0)
+        path, sidecar = os.path.join(cache_root, "ns", "ab", key + ".safetensors"), os.path.join(cache_root, "ns", "ab", key + ".json")
+        self.assertTrue(os.path.isfile(path))
+        self.assertTrue(os.path.isfile(sidecar))
 
 
 class SequenceRWLockUpgradeTest(unittest.TestCase):
