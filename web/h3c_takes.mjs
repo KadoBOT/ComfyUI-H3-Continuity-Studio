@@ -147,10 +147,11 @@ function size(bytes) {
 }
 
 // Where a take came from: "from box 2’s take of 11-04 07:30 (in use)", or '' for a take that carried nothing or
-// was saved before takes recorded it. inUse: the box before's take in use, {created} or null.
+// was saved before takes recorded it. inUse: the box before's take in use, {created, number?} or null.
 export function fromText(carriedFrom, number, inUse) {
-  if (!carriedFrom || number < 2) return '';
-  return `from box ${number - 1}’s take of ${when(carriedFrom)}${inUse?.created === carriedFrom ? ' (in use)' : ''}`;
+  const beforeNumber = Number.isInteger(inUse?.number) && inUse.number >= 1 ? inUse.number : (number >= 2 ? number - 1 : 0);
+  if (!carriedFrom || beforeNumber < 1) return '';
+  return `from box ${beforeNumber}’s take of ${when(carriedFrom)}${inUse?.created === carriedFrom ? ' (in use)' : ''}`;
 }
 
 // "★★★★☆ · keeper", "tag: keeper" or '' for a take's rating (0-5) and tag.
