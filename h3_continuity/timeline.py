@@ -167,6 +167,7 @@ class Timeline:
     trim_in: list = field(default_factory=list)
     trim_out: list = field(default_factory=list)
     source_take: list = field(default_factory=list)
+    audio_source_take: list = field(default_factory=list)
     source_box: list = field(default_factory=list)
     freeze: list = field(default_factory=list)
     patches: list = field(default_factory=list)
@@ -337,6 +338,7 @@ def parse(text):
     parsed.trim_in = [_trim_in(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.trim_out = [_trim_out(raw, n, parsed.trim_in[n - 1]) for n, raw in enumerate(boxes, 1)]
     parsed.source_take = [_optional_nonempty_str(raw, "source_take", n) for n, raw in enumerate(boxes, 1)]
+    parsed.audio_source_take = [_optional_nonempty_str(raw, "audio_source_take", n) for n, raw in enumerate(boxes, 1)]
     parsed.source_box = [_optional_nonempty_str(raw, "source_box", n) for n, raw in enumerate(boxes, 1)]
     parsed.freeze = [_freeze(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.markers = _markers(data.get("markers"))

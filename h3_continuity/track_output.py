@@ -139,7 +139,7 @@ def _entries(manifest):
     return found
 
 
-def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, active_bridges=None):
+def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, active_bridges=None, delivery=None):
     stamps = []
     include_overlap = (quality != 'draft')
     for entry in [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]:
@@ -180,6 +180,9 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
     ct_fp = cut_transitions.fingerprint_payload(getattr(parsed, 'cut_transitions', None))
     if ct_fp:
         payload['cut_transitions'] = ct_fp
+    dkey = media.delivery_fingerprint_key(delivery)
+    if dkey is not None:
+        payload['delivery'] = dkey
     return rules._digest(payload)
 
 
@@ -219,9 +222,12 @@ def _track_frames(path, picks, size, source_space, target_space='sRGB'):
         yield last
 
 
-def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None):
+def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, delivery=None):
     """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
-    key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality, active_bridges=active_bridges)
+    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    effective_crf = spec['crf'] if spec.get('crf') is not None else crf
+    key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
+                      active_bridges=active_bridges, delivery=spec)
     view = manifest
     if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
         view, waiting = stacks.substitute(folder, parsed, manifest, len(parsed.boxes), crf, partial=mode!='full')
@@ -324,16 +330,17 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         # Under a soundtrack, an inserted bridge still plays its own audio.
         own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
         prev_sound_id = None if break_seam else row['sound']
-    sound = media.assemble_entry_audio(
+    generated_sound = media.assemble_entry_audio(
         sound_items,
         loop_wrap=loop_trim,
         cut_audio=sound_cut_audio if any(sound_cut_audio) else None,
     )
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
+    soundtrack_sound = None
+    coverage = []
     if soundtrack:
         inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(tracks.document(parsed)) if s['bridgeId']}
         priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
-        coverage = []
         for row, own in zip(rows, own_sound):
             cnt = row['outputEnd'] - row['outputStart']
             is_inserting = row['bridgeId'] in inserting_bridges
@@ -368,10 +375,30 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             if is_inserting and own:
                 entry_cov['own'] = own
             coverage.append(entry_cov)
-        sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
-    filename = f'tracks@{key}.mp4'
+        if spec.get('audio_routing', 'replace') != 'generated_only':
+            soundtrack_sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
+    sound = media.mix_audio_buses(
+        generated_sound,
+        soundtrack_sound,
+        mode=spec.get('audio_routing', 'replace'),
+        generated_gain_db=spec.get('generated_gain_db', 0.0),
+        soundtrack_gain_db=spec.get('soundtrack_gain_db', 0.0),
+    )
+    stems = []
+    if spec.get('export_stems'):
+        slot_audios = audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim) if soundtrack else {}
+        stems = media.export_audio_stems(
+            folder,
+            f'{name}_tracks_{key[:8]}',
+            generated=generated_sound,
+            soundtrack_slots=slot_audios,
+            mixed=sound,
+            stem_format=spec.get('stem_format', 'wav'),
+        )
+    ext = spec.get('extension', '.mp4')
+    filename = f'tracks@{key}{ext}'
     path = os.path.join(folder, filename)
-    temporary = path+f'.{threading.get_ident()}.tmp.mp4'
+    temporary = path+f'.{threading.get_ident()}.tmp{ext}'
     def _continuing_pair(prev_row, curr_row):
         if not prev_row or prev_row['bridgeId'] or curr_row['bridgeId']:
             return None
@@ -408,12 +435,17 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
 
     preset = 'veryfast' if quality == 'draft' else 'medium'
     blend_seams = (quality != 'draft')
+    target_codec = codec if spec.get('is_default_mp4', True) else spec.get('video_codec', codec)
+    target_audio_fmt = spec.get('audio_format', 'aac')
     black_rgb = np.zeros((height, width, 3), dtype=np.float32)
     try:
         with av.open(temporary, mode='w') as container:
-            video = media._add_video_stream(container, out_rate, width, height, crf, target_space, codec, preset=preset,
-                                            threads=media._export_encoder_threads())
-            audio = media._add_audio_stream(container, *sound) if sound is not None else None
+            video = media._add_video_stream(container, out_rate, width, height, effective_crf, target_space, target_codec,
+                                            preset=preset, threads=media._export_encoder_threads(),
+                                            video_bitrate=spec.get('video_bitrate'))
+            audio = (media._add_audio_stream(container, *sound, audio_format=target_audio_fmt,
+                                             audio_bitrate=spec.get('audio_bitrate'))
+                     if sound is not None else None)
             decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0
             pending_cut = None  # (cut_tr, left, right, a_tail, a_edge)
@@ -507,7 +539,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 for a_rgb in pending_cut[3]:
                     container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
             container.mux(video.encode(None))
-            if audio is not None: media._mux_audio(container,audio,*sound)
+            if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         os.replace(temporary,path)
     finally:
         for stream in streams.values(): stream.close()
@@ -515,8 +547,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     frames = rows[-1]['outputEnd']
     clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
              for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
-    return dict(file=filename,sources=key,frames=frames,fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
-                clock=clock,mode=mode,note=note), note
+    record = dict(file=filename,sources=key,frames=frames,fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
+                  clock=clock,mode=mode,note=note)
+    if not spec.get('is_default_mp4'):
+        record['delivery'] = {k: v for k, v in spec.items() if k != 'is_default_mp4'}
+    if stems:
+        record['stems'] = [{k: v for k, v in s.items() if k != 'path'} for s in stems]
+    return record, note
 
 
 def _record_key(mode, quality):
@@ -531,14 +568,18 @@ def state(folder, mode, quality='master'):
         return {'building': bool(thread and thread.is_alive()), 'key': job.get('key'), 'error': job.get('error')}
 
 
-def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None):
+def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None,
+           delivery=None):
     """Nonblocking status/save integration, with immutable content-addressed movie files."""
-    key = fingerprint(folder, parsed, manifest, mode, crf, quality=quality, active_bridges=active_bridges)
-    record_key = _record_key(mode, quality)
+    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    effective_crf = spec['crf'] if spec.get('crf') is not None else crf
+    key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
+                      active_bridges=active_bridges, delivery=spec)
+    record_key = _record_key(mode, quality) if spec.get('is_default_mp4', True) else 'track_delivery'
     saved = manifest.get(record_key)
     if saved and saved.get('sources') == key and os.path.isfile(os.path.join(folder, saved['file'])):
         return saved, False, saved.get('note', '')
-    job_key = (os.path.normcase(folder), mode, quality)
+    job_key = (os.path.normcase(folder), mode, quality if spec.get('is_default_mp4', True) else f'delivery:{key[:12]}')
     with _LOCK:
         job = _JOBS.get(job_key) or {}
         if job.get('thread') and job['thread'].is_alive(): return None, True, ''
@@ -549,15 +590,15 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
         def run():
             error = ''
             try:
-                record, error = build(folder, name, parsed, snapshot, crf, mode, quality=quality,
-                                      active_bridges=active_bridges)
+                record, error = build(folder, name, parsed, snapshot, effective_crf, mode, quality=quality,
+                                      active_bridges=active_bridges, delivery=spec)
                 if record:
                     from .nodes import sequence_lock
                     discard_file = None
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
-                        if fingerprint(folder, parsed, latest, mode, crf, quality=quality,
-                                       active_bridges=active_bridges) == key:
+                        if fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
+                                       active_bridges=active_bridges, delivery=spec) == key:
                             master_current = False
                             if record_key == 'track_draft':
                                 m_rec = latest.get('track_full')
@@ -600,7 +641,7 @@ def discard_superseded(folder, manifest):
     kept = {record['file'] for key,record in manifest.items()
             if key.startswith('track_') and isinstance(record,dict) and record.get('file')}
     for file in os.listdir(folder):
-        if file.startswith('tracks@') and file.endswith('.mp4') and file not in kept:
+        if file.startswith('tracks@') and file.endswith(('.mp4', '.mov', '.mkv')) and file not in kept:
             try: os.remove(os.path.join(folder,file))
             except OSError: pass
 
