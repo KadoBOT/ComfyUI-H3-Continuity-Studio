@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 
 import av
@@ -27,9 +29,44 @@ def contained(root, path):
     return path
 
 
+_FILE_HASH_CACHE = OrderedDict()
+_FILE_HASH_LOCK = threading.Lock()
+_FILE_HASH_MAX = 4096
+
+
+def _file_hash_key(path, st):
+    return (
+        os.path.normcase(os.path.abspath(os.fspath(path))),
+        st.st_dev,
+        st.st_ino,
+        st.st_size,
+        st.st_mtime_ns,
+        st.st_ctime_ns,
+    )
+
+
 def file_hash(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def cached_file_hash(path):
+    target = path if isinstance(path, Path) else Path(path)
+    before = _file_hash_key(target, os.stat(target))
+    with _FILE_HASH_LOCK:
+        cached = _FILE_HASH_CACHE.get(before)
+        if cached is not None:
+            _FILE_HASH_CACHE.move_to_end(before)
+            return cached
+    value = file_hash(target)
+    after = _file_hash_key(target, os.stat(target))
+    if after == before:
+        with _FILE_HASH_LOCK:
+            _FILE_HASH_CACHE[before] = value
+            _FILE_HASH_CACHE.move_to_end(before)
+            while len(_FILE_HASH_CACHE) > _FILE_HASH_MAX:
+                _FILE_HASH_CACHE.popitem(last=False)
+    return value
 
 
 class Assets:
@@ -162,7 +199,7 @@ class Assets:
         record = self.records.get_blob_record("asset", asset_id)
         path = contained(self.records.root, self.records.root / record["blob"])
         try:
-            if file_hash(path) != record["sha256"]:
+            if cached_file_hash(path) != record["sha256"]:
                 raise APIError("asset_changed", "Registered original bytes have changed.", status=422)
         except OSError:
             raise APIError("asset_missing", "Registered original bytes are unavailable.", status=422) from None
@@ -190,7 +227,7 @@ class Assets:
                 file = copy.deepcopy(record["files"][role])
                 native_path = contained(self.roots[file["type"]], self.roots[file["type"]] / file["subfolder"] / file["filename"])
                 try:
-                    if file_hash(native_path) != record["sha256"]:
+                    if cached_file_hash(native_path) != record["sha256"]:
                         raise APIError("asset_changed", "Native role bytes have changed.", status=422)
                 except OSError:
                     raise APIError("asset_missing", "Native role bytes are unavailable.", status=422) from None
