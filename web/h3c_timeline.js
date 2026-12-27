@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=a278b26cc10f';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=3b6df09b3dee';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -26,18 +26,18 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=b0cb296fbf45';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=0d3596e9735a';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=3dcb44c82979';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=f29fb9f1768f';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=c6f5d3f4dbef';
-import { pictureRefs } from './h3c_pictures.mjs?v=ab0426f7e608';
-import { voiceRefs } from './h3c_voices.mjs?v=da9c1c9a7a9a';
+import { studio } from './h3c_studio.mjs?v=698dd656c9a2';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=00260bb7a69e';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=f22488c14695';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=255b2cbcb54e';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=b9f7af4c2b89';
+import { pictureRefs } from './h3c_pictures.mjs?v=971830ec1be5';
+import { voiceRefs } from './h3c_voices.mjs?v=08b3597e1e70';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=a4a5bfd4d9ce';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=7c60fd9faea2';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=50b0e7b8ec9d';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=107b85ec20c1';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7aa131cf1bb7';
-import { TakesClient } from './h3c_takes.mjs?v=2a49b7bddcab';
+import { TakesClient } from './h3c_takes.mjs?v=479cd4739b3d';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=941b114f3b01';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -3350,7 +3350,7 @@ export class TimelineHost {
     let readyPromise = this.saved?.ready;
     while (readyPromise) {
       await readyPromise;
-      if (this.removed) return;
+      if (this.removed) { this.pendingRenderStatus = null; return; }
       if (this.saved?.ready === readyPromise) break;
       readyPromise = this.saved?.ready;
     }
@@ -3361,9 +3361,13 @@ export class TimelineHost {
       try {
         await this.saved.ready;
         if (!this.project.busy) await this.project.refresh();
+        this.pendingRenderStatus = null;
         const status = this.project.project?.status;
         if (status && !this.project.conflict) this.editor.setStatus(status);
-      } catch (error) {this.editor.setStatus({ok: false, error: error.message});}
+      } catch (error) {
+        this.pendingRenderStatus = null;
+        this.editor.setStatus({ok: false, error: error.message});
+      }
       return;
     }
     const name = widgetValue(this.node, 'name');
@@ -3373,6 +3377,7 @@ export class TimelineHost {
       this.statusAbort = null;
       this.statusInFlight = null;
       this.statusSnapshot = null;
+      this.pendingRenderStatus = null;
       ++this.request;
       this.editor.setStatus(null);
       return;
@@ -3396,6 +3401,7 @@ export class TimelineHost {
     // A status for a Timeline that changed while it was asked for leaves the drawn one, now stale, and schedules a fresh fetch.
     const show = (status) => {
       if (entry.request !== this.request || this.removed) return;
+      this.pendingRenderStatus = null;
       if (unchanged()) {
         if (status?.ok && !status.unavailable) this.statusSnapshot = snapshot;
         this.editor.setStatus(status);
@@ -3428,7 +3434,13 @@ export class TimelineHost {
         }
         return null;
       } finally {
-        if (this.statusInFlight === entry) this.statusInFlight = null;
+        if (this.statusInFlight === entry) {
+          this.statusInFlight = null;
+          if (this.pendingRenderStatus && !this.timer) {
+            this.pendingRenderStatus = null;
+            if (!this.removed) this.showProgress();
+          }
+        }
         if (this.statusAbort === controller) this.statusAbort = null;
       }
     })();
@@ -3755,6 +3767,9 @@ app.registerExtension({
         catch (error) { console.error(`[H3C Timeline] Watch event error (${type}):`, error); return; }
         const eventPromptId = event.detail?.prompt_id ?? null;
         const endedPromptId = eventPromptId ?? priorPromptId;
+        if (type === 'execution_start') {
+          for (const host of mounted) host.pendingRenderStatus = null;
+        }
         if (type === 'execution_start' && eventPromptId) {
           const known = [...mounted].some((host) => host.ownedPromptIds().has(eventPromptId));
           if (!known) {
@@ -3767,14 +3782,29 @@ app.registerExtension({
         for (const host of mounted) {
           try {
             if (RUN_ENDS.has(type)) {
-              if (endedPromptId && (host.directPromptIds?.has?.(endedPromptId) || host.sequencePromptIds?.has?.(endedPromptId))) {
+              const ownedEnded = Boolean(
+                endedPromptId
+                && (host.directPromptIds?.has?.(endedPromptId) || host.sequencePromptIds?.has?.(endedPromptId)),
+              );
+              const finishedBridge = ownedEnded && type === 'execution_success'
+                ? (host.runningBridge?.() ?? null)
+                : null;
+              const finishedBox = ownedEnded && type === 'execution_success' && finishedBridge == null
+                ? (host.runningBox?.() ?? null)
+                : null;
+              if (ownedEnded) {
                 host.directPromptIds?.delete?.(endedPromptId);
                 host.sequencePromptIds?.delete?.(endedPromptId);
                 host.lastEndedPromptId = endedPromptId;
               }
+              if (ownedEnded && type === 'execution_success') {
+                host.pendingRenderStatus = { box: finishedBox, bridge: finishedBridge };
+              } else if (type !== 'execution_success') {
+                host.pendingRenderStatus = null;
+              }
               host.requested = host.requestedBridge = host.activeRendering = null;
               host.recoverImageResult(endedPromptId);
-              host.schedule(0);
+              host.schedule(0, {force: true});
             }
             if (stream) host.scheduleProgress();
             else host.showProgress();
