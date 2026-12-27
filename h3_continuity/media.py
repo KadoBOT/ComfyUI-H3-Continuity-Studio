@@ -12,7 +12,14 @@ import av
 import numpy as np
 import torch
 
-from comfy_api.latest._input_impl.video_types import set_video_color_properties, video_stream_color_space
+try:
+    from comfy_api.latest._input_impl.video_types import set_video_color_properties, video_stream_color_space
+except ImportError:
+    def set_video_color_properties(*_args, **_kwargs):
+        return None
+
+    def video_stream_color_space(*_args, **_kwargs):
+        return None
 
 from .timing import AUDIO_TICKS_PER_SECOND, audio_tail_start, sample_at_frame, ticks_for_frames
 
