@@ -164,6 +164,10 @@ def register(instance, api):
     async def takes_use(request, api):
         return web.json_response(await asyncio.to_thread(api.use_take,request.match_info["project_id"],await _body(request)))
 
+    @route("post", "/projects/{project_id}/export")
+    async def project_export(request, api):
+        return web.json_response(await asyncio.to_thread(api.export_project, request.match_info["project_id"], await _body(request)))
+
     # Existing registration fixtures have no application; registration stays pure.
     if callable(api) and hasattr(instance, "app"):
         async def start(app):
