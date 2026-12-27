@@ -740,7 +740,6 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             return float("nan")
         try:
             folder = store.sequence_dir(sequences_root(), name)
-            seq_name = os.path.basename(folder)
             safe_suffix = _sanitize_suffix(output_suffix)
             manifest_fp = store.manifest_fingerprint(folder)
             if manifest_fp == "none":
@@ -759,11 +758,9 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 if entry is None:
                     return float("nan")
                 stamps.append((idx, *store.latent_stamp(folder, entry)))
-            dst_path = os.path.join(folder, f"{seq_name}{safe_suffix}.mp4")
-            target_exists = os.path.isfile(dst_path)
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float("nan")
-        return (manifest_fp, first, last, tuple(stamps), safe_suffix, target_exists)
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix)
 
     @classmethod
     def execute(

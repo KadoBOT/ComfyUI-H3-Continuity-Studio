@@ -472,8 +472,13 @@ class H3C_DiskCache(io.ComfyNode):
             ],
             outputs=[io.Latent.Output(display_name="result"), io.String.Output(display_name="info")],
             hidden=[io.Hidden.dynprompt, io.Hidden.unique_id, io.Hidden.execution_list],
-            not_idempotent=True,
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, mode="use", **kwargs):
+        if mode is None or mode == "refresh":
+            return float("nan")
+        return mode
 
     @classmethod
     def _key(cls, namespace, values):

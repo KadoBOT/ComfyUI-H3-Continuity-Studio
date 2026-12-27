@@ -1322,8 +1322,7 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                 tooltip='Opt-in zero-VAE in-loop tapered Flow-Matching noise augmentation '
                                                         'on carried prefix tokens (0 = off; try 0.04-0.10 on long chains).')],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
-                                  SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')],
-                         not_idempotent=True)
+                                  SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
 
     @classmethod
     def execute(cls, model, latent, segment, enabled=True, strength=DEFAULT_STRENGTH, mode='full',

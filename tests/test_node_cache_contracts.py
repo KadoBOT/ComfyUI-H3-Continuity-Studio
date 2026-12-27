@@ -3,11 +3,14 @@
 Verifies:
 - All 25 nodes registered in h3_continuity/extension.py satisfy the cache contract
   (every stateful or side-effecting node defines `fingerprint_inputs` or sets `not_idempotent=True`).
-- `H3C_JoinChain`, `H3C_ExportContinuousLatent`, `H3C_StillConditioning`, and `H3C_StillImageSource`
-  compute deterministic fingerprints that invalidate on disk mutations, remain stable when unchanged,
+- `H3C_JoinChain`, `H3C_ExportContinuousLatent`, `H3C_StillConditioning`, `H3C_StillImageSource`,
+  and `H3C_DiskCache` compute deterministic fingerprints that invalidate on disk mutations or
+  `mode="refresh"`, remain stable when unchanged (including Run 1 -> Run 2 continuous export),
   and return `float("nan")` on linked, unparseable, or missing inputs.
-- `H3C_DiskCache`, `H3C_ContinuityProtection`, `H3C_StoryTurn`, and `H3C_ReleaseLocalAI` declare
-  `not_idempotent=True`, while `H3C_DiskCache.check_lazy_status` keeps lazy sampler gating intact.
+- `H3C_StoryTurn` and `H3C_ReleaseLocalAI` declare `not_idempotent=True`, while
+  `H3C_ContinuityProtection` remains upstream-driven (preserving sampler cache on `enabled=False`,
+  passthrough segments, and downstream-only re-runs) and `H3C_DiskCache.check_lazy_status` keeps
+  lazy sampler gating intact.
 - Non-NaN fingerprints are compatible with `GraphHasher` (`disk_cache._is_nan` and `disk_cache._literal`).
 """
 
@@ -37,25 +40,28 @@ FINGERPRINTED_NODES = {
     "H3C_TimelineImage",
     "H3C_SceneMap",
     "H3C_ChunkMediaSource",
-    # Newly fingerprinted 4 disk-reading nodes
+    # Newly fingerprinted 5 nodes (4 disk-reading + mode-gated disk cache)
     "H3C_JoinChain",
     "H3C_ExportContinuousLatent",
     "H3C_StillConditioning",
     "H3C_StillImageSource",
+    "H3C_DiskCache",
 }
 
 NOT_IDEMPOTENT_NODES = {
-    "H3C_DiskCache",
-    "H3C_ContinuityProtection",
     "H3C_StoryTurn",
     "H3C_ReleaseLocalAI",
 }
 
 # Pure/stateless or strictly upstream-linked nodes that do not read mutable disk state by name/path
 # or perform independent side effects without upstream invalidation.
+# H3C_ContinuityProtection is upstream-driven by H3C_Timeline (which already fingerprints manifest &
+# source stamps) and reuses completed ProtectionReceipts across downstream-only re-runs without
+# forcing full GPU re-sampling.
 PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_Continue",
     "H3C_ContinuationModel",
+    "H3C_ContinuityProtection",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
     "H3C_Story",
@@ -454,37 +460,42 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             self.assertTrue(math.isnan(H3C_JoinChain.fingerprint_inputs("seq_a", True, 0)))
             self.assertTrue(math.isnan(H3C_JoinChain.fingerprint_inputs("missing_seq", 1, 0)))
 
-    def test_export_continuous_latent_fingerprint_detects_segments_and_output_mp4_removal(self):
+    def test_export_continuous_latent_fingerprint_avoids_run2_double_export_and_detects_segment_changes(self):
         H3C_ExportContinuousLatent = self.continuous_decode.H3C_ExportContinuousLatent
         folder = self._make_sequence("seq_exp", 2)
         out_mp4 = os.path.join(folder, "seq_exp_continuous.mp4")
-        with open(out_mp4, "wb") as f:
-            f.write(b"fake-mp4")
 
         with mock.patch.object(self.continuous_decode, "sequences_root", return_value=self.tmp):
-            fp1 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
-            fp2 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
-            self.assertFalse(self.disk_cache._is_nan(fp1))
-            self.assertEqual(fp1, fp2)
-            self.assertIsInstance(self.disk_cache._literal(fp1), str)
+            # Regression test for clean two-run lifecycle:
+            # Run 1: fingerprint_inputs runs BEFORE execute() while target MP4 does not exist yet.
+            self.assertFalse(os.path.exists(out_mp4))
+            fp_run1 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
+            self.assertFalse(self.disk_cache._is_nan(fp_run1))
+            self.assertIsInstance(self.disk_cache._literal(fp_run1), str)
 
-            # Removing target output MP4 invalidates fingerprint
-            os.remove(out_mp4)
-            fp_no_mp4 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
-            self.assertNotEqual(fp_no_mp4, fp1)
-
-            # Recreating MP4 restores matching status
+            # Simulate Run 1 execute() creating the output MP4 on disk.
             with open(out_mp4, "wb") as f:
-                f.write(b"fake-mp4-v2")
-            fp_recreated = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
-            self.assertEqual(fp_recreated, fp1)
+                f.write(b"fake-mp4")
 
-            # Updating a segment latent invalidates fingerprint
+            # Run 2: with unchanged segments, fingerprint MUST match Run 1 (cache hit, no double-export).
+            fp_run2 = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
+            self.assertEqual(fp_run2, fp_run1)
+
+            # Changing output_suffix changes the fingerprint.
+            fp_other_suffix = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix="_master")
+            self.assertNotEqual(fp_other_suffix, fp_run1)
+
+            # Updating a segment latent invalidates fingerprint.
             _touch_with_delta(os.path.join(folder, "seg_0001.safetensors"), b"latent-1-new")
             fp_seg_changed = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
-            self.assertNotEqual(fp_seg_changed, fp1)
+            self.assertNotEqual(fp_seg_changed, fp_run1)
 
-            # Linked, reserved suffix, or missing sequence/manifest returns NaN
+            # Adding a new segment (with last_segment=0) invalidates fingerprint.
+            self._make_sequence("seq_exp", 3)
+            fp_seg_added = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
+            self.assertNotEqual(fp_seg_added, fp_seg_changed)
+
+            # Linked, reserved suffix, or missing sequence/manifest returns NaN.
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs(None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", first_segment=None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix=None)))
@@ -632,10 +643,9 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
         self.assertTrue(math.isnan(H3C_StillImageSource.fingerprint_inputs(source="{}")))
         self.assertTrue(math.isnan(H3C_StillImageSource.fingerprint_inputs(source="not-json")))
 
-    def test_side_effecting_nodes_declare_not_idempotent_and_disk_cache_keeps_lazy_gating(self):
+    def test_barrier_nodes_disk_cache_fingerprinting_and_protection_cache_preservation(self):
+        # Pure barrier nodes must declare not_idempotent=True.
         for cls in (
-            self.disk_cache.H3C_DiskCache,
-            self.protection.H3C_ContinuityProtection,
             self.story_node.H3C_StoryTurn,
             self.story_node.H3C_ReleaseLocalAI,
         ):
@@ -646,9 +656,24 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                     f"{cls.__name__}.define_schema() must set not_idempotent=True",
                 )
 
+        # H3C_DiskCache must NOT set not_idempotent=True (would invalidate downstream RAM cache on every run);
+        # instead fingerprint_inputs returns NaN only for mode="refresh" (or linked None) and a stable sentinel
+        # for mode="use" / mode="off".
+        H3C_DiskCache = self.disk_cache.H3C_DiskCache
+        self.assertFalse(getattr(H3C_DiskCache.define_schema(), "not_idempotent", False))
+        fp_use_1 = H3C_DiskCache.fingerprint_inputs(mode="use")
+        fp_use_2 = H3C_DiskCache.fingerprint_inputs(mode="use")
+        fp_off = H3C_DiskCache.fingerprint_inputs(mode="off")
+        self.assertFalse(self.disk_cache._is_nan(fp_use_1))
+        self.assertEqual(fp_use_1, fp_use_2)
+        self.assertFalse(self.disk_cache._is_nan(fp_off))
+        self.assertNotEqual(fp_use_1, fp_off)
+        self.assertIsInstance(self.disk_cache._literal(fp_use_1), str)
+        self.assertTrue(math.isnan(H3C_DiskCache.fingerprint_inputs(mode="refresh")))
+        self.assertTrue(math.isnan(H3C_DiskCache.fingerprint_inputs(mode=None)))
+
         # H3C_DiskCache.check_lazy_status must still skip upstream sampling on a hit in mode="use",
         # and request "result" in mode="refresh" or on a cache miss.
-        H3C_DiskCache = self.disk_cache.H3C_DiskCache
         with (
             mock.patch.object(H3C_DiskCache, "_key", return_value=("abc123", {})),
             mock.patch.object(self.disk_cache, "has", return_value=True),
@@ -661,6 +686,26 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             mock.patch.object(self.disk_cache, "has", return_value=False),
         ):
             self.assertEqual(H3C_DiskCache.check_lazy_status(result=None, keys={}, mode="use"), ["result"])
+
+        # H3C_ContinuityProtection must NOT set not_idempotent=True (upstream H3C_Timeline already invalidates
+        # on manifest/segment changes; unconditional invalidation would force full GPU re-sampling when
+        # enabled=False or when only downstream decode/save settings change).
+        H3C_ContinuityProtection = self.protection.H3C_ContinuityProtection
+        self.assertFalse(getattr(H3C_ContinuityProtection.define_schema(), "not_idempotent", False))
+
+        # Active ProtectionReceipt reuse: validate_save succeeds repeatedly across downstream-only re-runs
+        # reusing the same cached owned segment and sampled latent without re-executing protection or sampler.
+        receipt = self.protection.ProtectionReceipt()
+        samples = {"data": [1, 2, 3]}
+        receipt.accepted = {self.disk_cache.content_digest(samples)}
+        receipt.descriptor = {"method": self.protection.METHOD, "strength": 0.7}
+        receipt.complete = True
+        owned = types.SimpleNamespace(protection_receipt=receipt)
+        sampled_latent = {"samples": samples, self.protection.RECEIPT_KEY: receipt}
+        desc_run1 = self.protection.validate_save(owned, sampled_latent)
+        desc_run2 = self.protection.validate_save(owned, sampled_latent)
+        self.assertEqual(desc_run1, receipt.descriptor)
+        self.assertEqual(desc_run2, receipt.descriptor)
 
 
 if __name__ == "__main__":
