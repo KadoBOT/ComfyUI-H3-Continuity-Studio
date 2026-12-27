@@ -250,16 +250,26 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
     context = int(entry.get("context_frames") or 0)
     if context <= 0:
         return None
-    source_frames = int(prev_entry.get("frames") or 0)
+    if prev_entry.get("stack"):
+        if not prev_entry.get("base_created") or not prev_entry.get("base_frames"):
+            return None
+        prev_created = prev_entry["base_created"]
+        source_frames = int(prev_entry["base_frames"])
+    else:
+        prev_created = prev_entry.get("created")
+        source_frames = int(prev_entry.get("frames") or 0)
     if source_frames < context:
         return None
-    if entry.get("carried_from") and prev_entry.get("created") and entry["carried_from"] != prev_entry["created"]:
+    if entry.get("carried_from") and prev_created and entry["carried_from"] != prev_created:
         return None
     source_ticks = ticks_for_frames(source_frames)
     tail_start = audio_tail_start(source_frames, source_ticks, context)
     target_start = int((entry.get("audio_pin") or {}).get("start_tick") or 0)
     source_start = tail_start + target_start
-    return max(0, int(prev_end_sample) - round(source_start * sample_rate / AUDIO_TICKS_PER_SECOND)
+    effective_end_sample = int(prev_end_sample)
+    if prev_entry.get("stack") and prev_entry.get("base_offset_frames"):
+        effective_end_sample += sample_at_frame(int(prev_entry["base_offset_frames"]), sample_rate)
+    return max(0, effective_end_sample - round(source_start * sample_rate / AUDIO_TICKS_PER_SECOND)
                + round(target_start * sample_rate / AUDIO_TICKS_PER_SECOND))
 
 

@@ -6,6 +6,7 @@ fast path when an unfaded full-clip AI patch applies, otherwise YUV 4:2:0 fade b
 resolution, or freeze-frame holds) at the main video's size, colour space, and frame rate; the sound follows the active
 audio mode. A stack is saved as `stack@<clip id>` and rebuilt only when its sources or edit metadata change."""
 
+import copy
 import datetime
 import hashlib
 import json
@@ -27,6 +28,7 @@ from .timing import FPS
 
 AUDIO_MODE_ALIASES = {"preserve_source": "keep_original"}
 PATCH_AUDIO_CROSSFADE_SECONDS = 0.020
+STACK_FORMAT_VERSION = 2
 
 
 def normalize_audio_mode(mode: str | None) -> str:
@@ -287,6 +289,7 @@ def sources(
             return None
         stamps.append([video, *stamped])
     payload = {
+        "format": STACK_FORMAT_VERSION,
         "switch": switch,
         "played": rules.played_frames(timeline, index),
         "videos": stamps,
@@ -717,14 +720,31 @@ _AUDIO_MODE_HANDLERS = {
 }
 
 
-def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(0, None), entry_dirs=None):
+def _sound(
+    folder,
+    clip_id,
+    switch,
+    entries,
+    played,
+    *,
+    patch_spans=None,
+    trim=(0, None),
+    entry_dirs=None,
+    keep_context=False,
+):
     """`(waveform, sample_rate)` of the stack in clip-local coordinates sliced by `trim`, or None when silent/absent.
 
     Applies legacy `switch` first (when provided), then dispatches each active non-stale `patch_spans` item by
     normalized `audio_mode` (`"keep_original"`, `"regenerate"`, `"mute"`, `"duck"`, `"ai_audio_only"`, mapping
     `"preserve_source"` -> `"keep_original"`) in base clip-local coordinates BEFORE slicing `[trim_in : trim_out]`.
+    When `keep_context` is True and `trim_in == 0`, prepends the base segment's carried audio prefix (`context_frames`)
+    so `stack@<clip_id>.safetensors` retains native incoming overlap audio for seam crossfades.
     """
     entry_dirs = entry_dirs or {}
+    base_entry = entries[clip_id]
+    base_dir = entry_dirs.get(clip_id, folder)
+    base_sr = base_entry.get("audio_sample_rate")
+    base_wave = None
 
     def part(start, end, video):
         entry = entries[video]
@@ -746,9 +766,6 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
                  for k, (start, video) in enumerate(spans)]
             )
     else:
-        base_entry = entries[clip_id]
-        base_dir = entry_dirs.get(clip_id, folder)
-        base_sr = base_entry.get("audio_sample_rate")
         base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
         if base_wave is not None and base_sr:
             base_ctx = int(base_entry.get("context_frames") or 0)
@@ -801,7 +818,134 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
         if sliced.shape[1] < want:
             sliced = torch.nn.functional.pad(sliced, (0, want - sliced.shape[1]))
         sound = (sliced, sr)
+
+    if keep_context and trim_in == 0 and sound is not None:
+        base_ctx = int(base_entry.get("context_frames") or 0)
+        if base_ctx > 0 and _patch_origin_frame(base_entry) == 0:
+            wave, sr = sound
+            prefix_len = timing.sample_at_frame(base_ctx, sr)
+            use_base_prefix = switch is None or switch.get("sound") in ("screen", clip_id)
+            if use_base_prefix and base_wave is None and base_sr:
+                base_wave = store.load_waveform(base_dir, base_entry)
+            if use_base_prefix and base_wave is not None and base_sr:
+                lead = base_wave.float().cpu()
+                if int(base_sr) != sr:
+                    import comfy.audio
+                    lead = comfy.audio.resample(lead, int(base_sr), sr)
+                channels = wave.shape[0]
+                lead = lead[:channels] if lead.shape[0] >= channels else lead.repeat(channels, 1)
+                prefix = lead[:, :prefix_len]
+                if prefix.shape[1] < prefix_len:
+                    prefix = torch.nn.functional.pad(prefix, (0, prefix_len - prefix.shape[1]))
+            else:
+                prefix = torch.zeros((wave.shape[0], prefix_len), dtype=torch.float32)
+            sound = (torch.cat([prefix, wave], dim=1), sr)
     return sound
+
+
+def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch):
+    """True when clip frame 0 is untouched from a continuing base segment with `context_frames > 0`."""
+    if int(main_entry.get("context_frames") or 0) <= 0:
+        return False
+    if trim_in != 0 or freeze is not None or fast is not None:
+        return False
+    if _patch_origin_frame(main_entry) != 0:
+        return False
+    if any(_patch_weight(p, 0.0) > 0.0 for p, _, _ in visual_patches):
+        return False
+    if switch is not None:
+        if any(layers.weight(switch, cut, 0.0) > 0 for cut in switch.get("cuts", [])):
+            return False
+        shift = (switch.get("align") or {}).get(clip_id)
+        if shift is not None and (shift.get("x", 0), shift.get("y", 0), shift.get("scale", 1)) != (0, 0, 1):
+            return False
+    return True
+
+
+def _incoming_audio_intact(clip_id, incoming_video_intact, switch):
+    """True when the stack preserves the base segment's incoming carried audio boundary."""
+    if not incoming_video_intact:
+        return False
+    if switch is not None and switch.get("sound") not in ("screen", clip_id):
+        return False
+    return True
+
+
+def _tail_intact(main_entry, clip_id, played, trim_end, freeze, fast, visual_patches, active_patches, switch):
+    """True when the clip tail is untrimmed and unedited so outgoing clips keep 40 Hz tick alignment."""
+    if freeze is not None or fast is not None or trim_end != played:
+        return False
+    if _patch_origin_frame(main_entry) != 0:
+        return False
+    tail_frame = float(max(0, played - 1))
+    if any(_patch_weight(p, tail_frame) > 0.0 for p, _, _ in visual_patches):
+        return False
+    if any(
+        normalize_audio_mode(p.get("audio_mode")) != "keep_original" and int(p.get("out_frame") or 0) >= played
+        for p, _, _ in active_patches
+    ):
+        return False
+    if switch is not None:
+        if switch.get("sound") not in ("screen", clip_id):
+            return False
+        if any(layers.weight(switch, cut, tail_frame) > 0 for cut in switch.get("cuts", [])):
+            return False
+    return True
+
+
+def _stack_overlap_meta(folder, base_dir, main_entry):
+    """Return overlap video metadata for a stack entry pointing at `main_entry`'s `_overlap.mp4`, or None."""
+    if not store.has_overlap_video(base_dir, main_entry):
+        return None
+    src_overlap = store.overlap_video_path(base_dir, main_entry)
+    base_overlap = (main_entry.get("video") or {}).get("overlap")
+    if base_dir == folder and isinstance(base_overlap, dict) and base_overlap.get("file"):
+        return dict(base_overlap)
+    rel_file = os.path.relpath(src_overlap, folder)
+    if isinstance(base_overlap, dict):
+        return {**base_overlap, "file": rel_file}
+    main_video = main_entry.get("video") or {}
+    return {
+        "file": rel_file,
+        "fps": main_video.get("fps") or FPS,
+        "color_space": main_video.get("color_space") or "sRGB",
+        "codec": main_video.get("codec") or "H.264",
+    }
+
+
+def _apply_continuity_metadata(
+    out_entry,
+    folder,
+    base_dir,
+    main_entry,
+    visible,
+    trim_in,
+    out_ctx,
+    incoming_audio_intact,
+    tail_intact,
+):
+    """Populate incoming continuity fields, overlap sidecar metadata, and outgoing tail alignment fields."""
+    out_entry["context_frames"] = out_ctx
+    out_entry["frames"] = out_ctx + visible
+    out_entry["played"] = visible
+    if out_ctx > 0:
+        if incoming_audio_intact:
+            if main_entry.get("carried_audio"):
+                out_entry["carried_audio"] = bool(main_entry["carried_audio"])
+            if main_entry.get("carried_from"):
+                out_entry["carried_from"] = main_entry["carried_from"]
+            if main_entry.get("audio_pin") is not None:
+                out_entry["audio_pin"] = copy.deepcopy(main_entry["audio_pin"])
+        overlap_meta = _stack_overlap_meta(folder, base_dir, main_entry)
+        if overlap_meta is not None:
+            out_entry["video"]["overlap"] = overlap_meta
+    if tail_intact and main_entry.get("created") and main_entry.get("frames"):
+        out_entry["base_created"] = main_entry["created"]
+        out_entry["base_frames"] = int(main_entry["frames"])
+        base_ctx = int(main_entry.get("context_frames") or 0)
+        offset_frames = (base_ctx - out_ctx) + int(trim_in or 0)
+        if offset_frames > 0:
+            out_entry["base_offset_frames"] = offset_frames
 
 
 def _single_pass_patch(timeline, index, switch, active_patches, played):
@@ -856,6 +1000,31 @@ def build(
     name = stem(clip_id)
     path = os.path.join(folder, name + ".mp4")
 
+    fast = _single_pass_patch(timeline, index, switch, active_patches, played)
+    if fast is not None:
+        _, patch_dir, patch_entry = fast
+        patch_video = patch_entry.get("video") or {}
+        patch_w, patch_h = patch_video.get("width"), patch_video.get("height")
+        if not patch_w or not patch_h:
+            patch_path = os.path.join(patch_dir or folder, patch_video["file"])
+            _, _, patch_w, patch_h, _, _ = media._signature(patch_path)
+        if (int(patch_w), int(patch_h)) != (int(width), int(height)):
+            fast = None
+    untrimmed = trim_in == 0 and trim_end == played
+    visual_patches = [
+        (p, pd, pe)
+        for p, pd, pe in active_patches
+        if p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
+    ]
+    incoming_video_intact = _incoming_video_intact(
+        main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch
+    )
+    incoming_audio_intact = _incoming_audio_intact(clip_id, incoming_video_intact, switch)
+    out_ctx = int(main_entry.get("context_frames") or 0) if incoming_video_intact else 0
+    tail_intact = _tail_intact(
+        main_entry, clip_id, played, trim_end, freeze, fast, visual_patches, active_patches, switch
+    )
+
     patch_spans = [{"patch": p, "entry": pe, "dir": pd} for p, pd, pe in active_patches]
     if freeze is not None:
         base_sr = main_entry.get("audio_sample_rate")
@@ -875,24 +1044,15 @@ def build(
             patch_spans=patch_spans,
             trim=(trim_in, trim_end),
             entry_dirs=entry_dirs,
+            keep_context=(out_ctx > 0),
         )
 
-    fast = _single_pass_patch(timeline, index, switch, active_patches, played)
-    if fast is not None:
-        _, patch_dir, patch_entry = fast
-        patch_video = patch_entry.get("video") or {}
-        patch_w, patch_h = patch_video.get("width"), patch_video.get("height")
-        if not patch_w or not patch_h:
-            patch_path = os.path.join(patch_dir or folder, patch_video["file"])
-            _, _, patch_w, patch_h, _, _ = media._signature(patch_path)
-        if (int(patch_w), int(patch_h)) != (int(width), int(height)):
-            fast = None
-    untrimmed = trim_in == 0 and trim_end == played
-    visual_patches = [
-        (p, pd, pe)
-        for p, pd, pe in active_patches
-        if p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
-    ]
+    if sound is not None and out_ctx > 0:
+        mp4_s0 = timing.sample_at_frame(out_ctx, sound[1])
+        mp4_sound = (sound[0][:, mp4_s0:], sound[1])
+    else:
+        mp4_sound = sound
+
     effective_main_fps = float(rate) if rate else main_fps
     main_origin = _patch_origin_frame(main_entry)
     main_packets = media.window_at_fps(0, visible, effective_main_fps)[1]
@@ -913,9 +1073,9 @@ def build(
             patch_path = os.path.join(patch_dir or folder, patch_entry["video"]["file"])
             patch_fps = patch_entry["video"].get("fps") or FPS
             max_packets = media.window_at_fps(0, visible, patch_fps)[1]
-            stream_meta = media.stream_copy_video_with_audio(patch_path, path, sound, max_frames=max_packets)
+            stream_meta = media.stream_copy_video_with_audio(patch_path, path, mp4_sound, max_frames=max_packets)
         else:
-            stream_meta = media.stream_copy_video_with_audio(main_path, path, sound, max_frames=main_packets)
+            stream_meta = media.stream_copy_video_with_audio(main_path, path, mp4_sound, max_frames=main_packets)
         video_meta = {"file": name + ".mp4", **stream_meta}
         out_entry = {
             "stack": clip_id,
@@ -939,6 +1099,17 @@ def build(
             "created": datetime.datetime.now().isoformat(timespec="seconds"),
             "timeline": {"box": clip_id},
         }
+        _apply_continuity_metadata(
+            out_entry,
+            folder,
+            base_dir,
+            main_entry,
+            visible,
+            trim_in,
+            out_ctx,
+            incoming_audio_intact,
+            tail_intact,
+        )
         store.save_segment(
             folder,
             out_entry,
@@ -1004,7 +1175,7 @@ def build(
                 container, rate, width, height, crf, space, media.CODEC_OF_STREAM.get(codec, "H.264"),
                 threads=media._export_encoder_threads(),
             )
-            audio_stream = media._add_audio_stream(container, *sound) if sound is not None else None
+            audio_stream = media._add_audio_stream(container, *mp4_sound) if mp4_sound is not None else None
             for number in range(count):
                 if held_frame is not None:
                     picture = held_frame
@@ -1035,7 +1206,7 @@ def build(
                 container.mux(stream.encode(frame))
             container.mux(stream.encode(None))
             if audio_stream is not None:
-                media._mux_audio(container, audio_stream, *sound)
+                media._mux_audio(container, audio_stream, *mp4_sound)
         media._replace_with_retry(temporary, path)
         temporary = None
     finally:
@@ -1072,6 +1243,17 @@ def build(
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "timeline": {"box": clip_id},
     }
+    _apply_continuity_metadata(
+        out_entry,
+        folder,
+        base_dir,
+        main_entry,
+        visible,
+        trim_in,
+        out_ctx,
+        incoming_audio_intact,
+        tail_intact,
+    )
     if trim_in > 0:
         out_entry["trim_in"] = trim_in
     store.save_segment(
