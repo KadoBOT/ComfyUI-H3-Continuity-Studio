@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=dd4319be150b';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=c32f537441ac';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=6a86b4a0973a';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=50cd06bdbc53';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -29,20 +29,21 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=0e1157762812';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=666f551d56b2';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=ec0a2c85659d';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=9c07f913f36a';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=84318fd192e8';
-import { pictureRefs } from './h3c_pictures.mjs?v=29cc9811e1b2';
-import { voiceRefs } from './h3c_voices.mjs?v=e58fd509be69';
+import { studio } from './h3c_studio.mjs?v=175896088a14';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=11b0744a23e4';
+import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=536de4b9124b';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=22f33b324c1e';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=885dcfc6a36b';
+import { pictureRefs } from './h3c_pictures.mjs?v=467a317e1df5';
+import { voiceRefs } from './h3c_voices.mjs?v=a9c473ab90fc';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=050d9207bdb0';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=d996da9faa0a';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f340a5b7bc31';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=12314eb98436';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=1b9ffc742fde';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=0460f74c7685';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=98af33ac63de';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=29f9a0208842';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=8d3858ae0a3d';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=bde4c2e38a03';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -500,7 +501,15 @@ export class TimelineHost {
     if (dom.options) dom.options.serialize = false;
     dom.computeSize = (width) => [width ?? node.size?.[0] ?? 420, face.height()];
     dom.computeLayoutSize = () => ({ minHeight: face.height(), maxHeight: face.height(), minWidth: 0 });
-    face.mountWidgets(node);
+    face.mountWidgets(node, {
+      optionalSockets: () => optionalSocketsExpanded(node),
+      onToggleOptionalSockets: (expanded) => {
+        setOptionalSocketsExpanded(node, expanded);
+        this.fit();
+        node.setDirtyCanvas?.(true, true);
+      },
+    });
+    syncOptionalSockets(node);
     for (const name of ['name', ...SETTINGS]) this.chain(findWidget(node, name), () => this.settingChanged(name));
     this.hook('onConfigure', () => {
       try {
@@ -508,6 +517,8 @@ export class TimelineHost {
         hide(this.widget);
         this.projectIdWidget = findWidget(node, 'project_id');
         if (this.projectIdWidget) hide(this.projectIdWidget);
+        syncOptionalSockets(node);
+        if (face.optionalSocketsWidget) face.optionalSocketsWidget.value = optionalSocketsExpanded(node);
         if (!this.project) this.saved.sync?.();
         Promise.resolve(this.saved?.ready).then(() => {
           if (!this.removed) return this.migrateLegacyStoryOnce();
@@ -4188,6 +4199,25 @@ app.registerExtension({
   },
   beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData?.name !== NODE_TYPE) return;
+    const getExtraMenuOptions = nodeType.prototype.getExtraMenuOptions;
+    nodeType.prototype.getExtraMenuOptions = function (canvas, options) {
+      const result = getExtraMenuOptions?.apply(this, arguments);
+      if (Array.isArray(options)) {
+        const expanded = optionalSocketsExpanded(this);
+        options.push(null, {
+          content: expanded ? 'Hide unconnected optional sockets' : 'Show optional sockets',
+          callback: () => {
+            setOptionalSocketsExpanded(this, !expanded);
+            if (this.h3cTimeline?.face?.optionalSocketsWidget) {
+              this.h3cTimeline.face.optionalSocketsWidget.value = !expanded;
+            }
+            this.h3cTimeline?.fit?.();
+            this.setDirtyCanvas?.(true, true);
+          },
+        });
+      }
+      return result;
+    };
     const onNodeCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function (...args) {
       const result = onNodeCreated?.apply(this, args);

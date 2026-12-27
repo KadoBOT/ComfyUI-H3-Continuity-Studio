@@ -624,7 +624,8 @@ class WorkflowSchemaGuardrailTest(unittest.TestCase):
 
     def test_litegraph_discovery_excludes_non_workflow_json_by_structure(self) -> None:
         names = [path.name for path, _ in self.workflows]
-        self.assertEqual(len(names), 13, f"Expected 13 LiteGraph workflows in examples/, found: {names}")
+        self.assertEqual(len(names), 14, f"Expected 14 LiteGraph workflows in examples/, found: {names}")
+        self.assertIn("h3c_first_sequence_starter.json", names)
         self.assertNotIn("memory_demo.json", names)
         self.assertNotIn("whisper-source30.json", names)
 

@@ -1,5 +1,5 @@
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import {icon} from './h3c_icons.mjs?v=171a50a94d33';
+import {icon} from './h3c_icons.mjs?v=941c0446c981';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
@@ -309,10 +309,10 @@ function injectStyle() {
 .h3cam-motion-btn svg{width:14px;height:14px;flex:none}
 .h3cam-search-wrap{position:relative;flex:1 1 220px;max-width:340px;display:flex;align-items:center}
 .h3cam-search-wrap>svg{position:absolute;left:9px;width:14px;height:14px;color:#8492a8;pointer-events:none}
-.h3cam-search{width:100%;height:34px;padding:0 30px 0 30px;background:#101319;border:1px solid #303746;border-radius:6px;color:#e6ecf5;font:inherit}
+.h3cam-search{width:100%;height:34px;padding:0 calc(var(--h3c-target-min,24px) + 10px) 0 30px;background:#101319;border:1px solid #303746;border-radius:6px;color:#e6ecf5;font:inherit}
 .h3cam-search:focus{border-color:#5b8fe8;outline:none;box-shadow:0 0 0 1px #5b8fe8}
-.h3cam-search-clear{position:absolute;right:5px;width:22px;height:22px;border:0;border-radius:4px;background:transparent;color:#93a0b4;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
-.h3cam-search-clear:hover{background:#262c38;color:#eef3fc}.h3cam-search-clear svg{width:13px;height:13px}
+.h3cam-search-clear{position:absolute;right:4px;width:var(--h3c-target-min,24px);height:var(--h3c-target-min,24px);min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:0;border:0;border-radius:4px;background:transparent;color:#93a0b4;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.h3cam-search-clear:hover{background:#262c38;color:#eef3fc}.h3cam-search-clear:focus-visible{outline:2px solid #8fbcff;outline-offset:1px}.h3cam-search-clear svg{width:13px;height:13px}
 .h3cam-cats{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-bottom:2px}
 .h3cam-cat{padding:4px 10px;border-radius:999px;border:1px solid #2e3543;background:#1a1e27;color:#a9b5c7;font:12px/1.3 inherit;font-weight:500;white-space:nowrap;cursor:pointer}
 .h3cam-cat:hover{background:#232936;color:#edf2fa}.h3cam-cat[aria-pressed=true]{background:#293545;border-color:#7ea3da;color:#f3f7ff}

@@ -1,5 +1,5 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=9c07f913f36a';
+import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=22f33b324c1e';
 import {setText} from './h3c_dom.mjs?v=4bdcd46a346b';
 import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 export const FACE_HEIGHT = 120;
@@ -114,7 +114,7 @@ export class TimelineFace {
 
   height() { return Math.max(FACE_HEIGHT, this.root.scrollHeight); }
 
-  mountWidgets(node) {
+  mountWidgets(node, {optionalSockets = null, onToggleOptionalSockets = null} = {}) {
     const editor = this.editor;
     this.controls = {};
     const add = (type, name, label, value, callback, options = {}) => {
@@ -143,6 +143,18 @@ export class TimelineFace {
       editor.box().memory = Object.keys(this.memories).find(key => this.memories[key] === value); editor.commit();
     }, {values:Object.values(this.memories)});
     add('toggle','h3c_clip_refmods','FLF2VA + cached RefMods',false, value => edit('refmodFramesInput',value), {tooltip:editor.refmodFramesField.title});
+    if (typeof onToggleOptionalSockets === 'function') {
+      const widget = node.addWidget('toggle', 'h3c_optional_sockets', Boolean(optionalSockets?.()),
+        value => onToggleOptionalSockets(Boolean(value)), {
+          serialize: false,
+          advanced: true,
+          tooltip: 'Show or hide unconnected optional reference, still, and Story/LLM sockets on this node.',
+        });
+      widget.label = 'Show optional sockets';
+      widget.advanced = true;
+      widget.serialize = false;
+      this.optionalSocketsWidget = widget;
+    }
     this.settings();
   }
 

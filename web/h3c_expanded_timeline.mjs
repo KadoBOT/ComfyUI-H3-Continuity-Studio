@@ -1,25 +1,25 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=9c07f913f36a';
+import * as model from './h3c_timeline_model.mjs?v=22f33b324c1e';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=9c07f913f36a';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=ca78331335f1';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=22f33b324c1e';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=452598f4ea99';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=1e2ecf628d07';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=bee589cd04b4';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=5b043b5b4e57';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=f9cff40a9ee8';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=fe7a4c6d23a1';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=c4e3f6dff297';
 import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=4bdcd46a346b';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=171a50a94d33';
+import { icon } from './h3c_icons.mjs?v=941c0446c981';
 import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=9c07f913f36a';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=22f33b324c1e';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=255941c00c15';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=8d3858ae0a3d';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=5f78dfdc6e9b';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=bde4c2e38a03';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -35,8 +35,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=9c6a3d8b3c6c';
-import { placeClip } from './h3c_track_editor.mjs?v=755c6853f319';
+} from './h3c_timeline_interactions.mjs?v=a5ce7e2abbc4';
+import { placeClip } from './h3c_track_editor.mjs?v=2a5974c12d45';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -1026,8 +1026,7 @@ function readLaneFieldText(box, video, summary, field, shotIdx = 0) {
   return String(video?.prompt ?? '');
 }
 
-function collectTextCues(state) {
-  const out = [];
+export function collectTextLanes(state) {
   const audioBySlot = new Map((state?.audio_clips ?? []).filter(isRecord).map((c) => [c.slot, c]));
   const offsetOf = (holder) => {
     if (!isRecord(holder)) return 0;
@@ -1038,31 +1037,66 @@ function collectTextCues(state) {
     const srcStart = Number(clock?.source_start);
     return (Number.isFinite(baseStart) ? baseStart : 0) - (Number.isFinite(srcStart) ? srcStart : 0);
   };
-  const pushCue = (cue, trackName = '', shift = 0, track = null) => {
-    const rawStart = Number(cue?.start);
-    const rawEnd = Number(cue?.end);
-    const text = String(cue?.text ?? '').trim();
-    if (!text || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) return;
-    const start = rawStart + shift;
-    const end = rawEnd + shift;
-    if (end <= 0) return;
-    out.push({ start: Math.max(0, start), end, text, trackName, track });
+  const collectCueList = (list, trackName, shift, track) => {
+    const cues = [];
+    for (const cue of list) {
+      const rawStart = Number(cue?.start);
+      const rawEnd = Number(cue?.end);
+      const text = String(cue?.text ?? '').trim();
+      if (!text || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) continue;
+      const start = rawStart + shift;
+      const end = rawEnd + shift;
+      if (end <= 0) continue;
+      cues.push({ start: Math.max(0, start), end, text, trackName, track });
+    }
+    return cues;
   };
-  if (Array.isArray(state?.timed_text?.cues)) {
-    const shift = offsetOf(state.timed_text);
-    for (const c of state.timed_text.cues) pushCue(c, 'Text', shift, null);
-  } else if (Array.isArray(state?.timed_text)) {
-    for (const c of state.timed_text) pushCue(c, 'Text', 0, null);
-  }
-  if (Array.isArray(state?.text_lanes)) {
-    for (const lane of state.text_lanes) {
-      const att = isRecord(lane?.attachment) ? lane.attachment : lane;
-      const list = Array.isArray(lane?.cues) ? lane.cues : (Array.isArray(att?.cues) ? att.cues : []);
+
+  const lanes = [];
+  if (Array.isArray(state?.text_lanes) && state.text_lanes.length) {
+    const textTracks = Array.isArray(state?.tracks)
+      ? state.tracks.filter((t) => isRecord(t) && t.type === 'text')
+      : [];
+    const trackOrder = new Map(textTracks.map((t, i) => [t.id, i]));
+    const trackById = new Map(textTracks.map((t) => [t.id, t]));
+    const indexed = state.text_lanes
+      .map((lane, idx) => ({ lane, idx }))
+      .filter(({ lane }) => isRecord(lane));
+    indexed.sort((a, b) => {
+      const oa = a.lane.track && trackOrder.has(a.lane.track) ? trackOrder.get(a.lane.track) : (1e6 + a.idx);
+      const ob = b.lane.track && trackOrder.has(b.lane.track) ? trackOrder.get(b.lane.track) : (1e6 + b.idx);
+      return oa - ob || a.idx - b.idx;
+    });
+    for (const { lane, idx } of indexed) {
+      const att = isRecord(lane.attachment) ? lane.attachment : lane;
+      const list = Array.isArray(lane.cues) ? lane.cues : (Array.isArray(att?.cues) ? att.cues : []);
+      const trackId = lane.track ?? null;
+      const trackMeta = trackId ? trackById.get(trackId) : null;
+      const name = String(trackMeta?.name || lane.name || lane.title || (indexed.length > 1 ? `Text ${lanes.length + 1}` : 'Text')).trim();
       const shift = offsetOf(att);
-      for (const c of list) pushCue(c, lane?.name || 'Text', shift, lane?.track ?? null);
+      const cues = collectCueList(list, name, shift, trackId);
+      if (cues.length) {
+        lanes.push({ key: trackId ? `track:${trackId}` : `lane:${lane.id ?? idx}`, trackId, name, cues });
+      }
     }
   }
-  return out;
+
+  // Only include legacy state.timed_text when no populated text_lanes exist (avoid duplicate rendering after Track Mode migration).
+  if (!lanes.length) {
+    if (Array.isArray(state?.timed_text?.cues)) {
+      const shift = offsetOf(state.timed_text);
+      const cues = collectCueList(state.timed_text.cues, 'Text', shift, null);
+      if (cues.length) lanes.push({ key: 'legacy:timed_text', trackId: null, name: 'Text', cues });
+    } else if (Array.isArray(state?.timed_text)) {
+      const cues = collectCueList(state.timed_text, 'Text', 0, null);
+      if (cues.length) lanes.push({ key: 'legacy:timed_text', trackId: null, name: 'Text', cues });
+    }
+  }
+  return lanes;
+}
+
+function collectTextCues(state) {
+  return collectTextLanes(state).flatMap((lane) => lane.cues);
 }
 
 const STYLE_ID = 'h3cet-style';
@@ -1143,7 +1177,7 @@ const CSS = `
 .h3cet-playhead-cap { position: absolute; top: 0; transform: translateX(-50%); width: 10px; height: 10px; background: #ff6b6b; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); z-index: 15; pointer-events: none; }
 .h3cet-rail { width: 68px; min-width: 68px; background: #161922; border-right: 1px solid #262b38; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; padding: 3px 5px; position: sticky; left: 0; z-index: 12; flex-shrink: 0; box-sizing: border-box; }
 .h3cet-rail-name { font-size: 10.5px; font-weight: 600; color: #9ea7b8; line-height: 1.2; }
-.h3cet-rail-sub { font-size: 9.5px; color: #717b8e; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.h3cet-rail-sub { font-size: 9.5px; color: var(--h3c-text-muted, #9ca5b5); margin-top: 2px; font-variant-numeric: tabular-nums; }
 .h3cet-ruler-row { display: flex; height: 26px; min-height: 26px; background: #151922; border-bottom: 1px solid #262b38; position: relative; z-index: 8; cursor: pointer; flex-shrink: 0; }
 .h3cet-ruler-track { flex: 1; position: relative; overflow: hidden; }
 .h3cet-tick { position: absolute; top: 0; bottom: 0; pointer-events: none; }
@@ -1255,18 +1289,22 @@ const CSS = `
 .h3cet-takes-pill { margin-left: auto; font-size: 9.5px; color: #b5bece; background: rgba(255,255,255,0.08); border-radius: 999px; padding: 0 5px; line-height: 15px; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .h3cet-clip-thumb { position: relative; height: 94px; background: #0c0f16; overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .h3cet-clip-thumb img, .h3cet-clip-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
-.h3cet-thumb-empty { font-size: 10.5px; color: #566075; text-align: center; padding: 6px; user-select: none; }
-.h3cet-hover-play { position: absolute; inset: 0; background: linear-gradient(180deg, transparent 52%, rgba(10,12,18,0.78) 100%); opacity: 0; display: flex; align-items: flex-end; justify-content: flex-start; gap: 4px; padding: 5px 6px; pointer-events: none; transition: opacity 120ms; z-index: 4; }
+.h3cet-thumb-empty { font-size: 10.5px; color: var(--h3c-text-subtle, #8e98ab); text-align: center; padding: 6px; user-select: none; }
+.h3cet-hover-play { position: absolute; inset: 0; background: linear-gradient(180deg, transparent 52%, rgba(10,12,18,0.78) 100%); opacity: 0; display: flex; align-items: flex-end; justify-content: flex-start; gap: var(--h3c-target-gap, 4px); padding: 5px 6px; pointer-events: none; transition: opacity 120ms; z-index: 4; }
 .h3cet-clip-card:hover .h3cet-hover-play, .h3cet-clip-card:focus-within .h3cet-hover-play, .h3cet-clip-card.is-playing .h3cet-hover-play { opacity: 1; }
-.h3cet-hover-play-btn { pointer-events: auto; width: 22px; height: 22px; border-radius: 50%; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(18,22,30,0.9); border: 1px solid rgba(255,255,255,0.28); color: #fff; cursor: pointer; }
+.h3cet-hover-play-btn { pointer-events: auto; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); border-radius: 50%; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(18,22,30,0.9); border: 1px solid rgba(255,255,255,0.28); color: #fff; cursor: pointer; }
 .h3cet-hover-play-btn:hover { background: #3b6bb8; border-color: #6ea5ff; }
+.h3cet-hover-play-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3cet-hover-play-btn svg { width: 11px; height: 11px; }
-.h3cet-edge-handle { position: absolute; top: 25px; bottom: 0; width: 8px; cursor: ew-resize; z-index: 5; background: transparent; }
+.h3cet-edge-handle { position: absolute; top: 25px; bottom: 0; width: min(var(--h3c-target-min, 24px), 35%); cursor: ew-resize; z-index: 5; background: transparent; }
 .h3cet-edge-handle.left { left: 0; }
 .h3cet-edge-handle.right { right: 0; }
 .h3cet-edge-handle::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 18px; transform: translate(-50%,-50%); border-radius: 2px; background: #9dbef1; opacity: 0; pointer-events: none; }
+.h3cet-edge-handle.left::after { left: 4px; right: auto; transform: translateY(-50%); }
+.h3cet-edge-handle.right::after { right: 4px; left: auto; transform: translateY(-50%); }
 .h3cet-clip-card:hover .h3cet-edge-handle::after, .h3cet-edge-handle:hover::after { opacity: 0.78; }
-.h3cet-edge-handle:hover { background: rgba(110,165,255,0.22); }
+.h3cet-edge-handle.left:hover { background: linear-gradient(90deg, rgba(110,165,255,0.22) 0, rgba(110,165,255,0.22) 8px, transparent 8px); }
+.h3cet-edge-handle.right:hover { background: linear-gradient(270deg, rgba(110,165,255,0.22) 0, rgba(110,165,255,0.22) 8px, transparent 8px); }
 .h3cet-onscreen-track { position: absolute; top: 0; left: 0; right: 0; height: 5px; background: rgba(0,0,0,0.72); z-index: 3; pointer-events: none; }
 .h3cet-onscreen-span { position: absolute; top: 0; bottom: 0; background: #f1c25b; }
 .h3cet-thumb-tags { position: absolute; bottom: 5px; right: 5px; display: flex; gap: 3px; pointer-events: none; z-index: 4; }
@@ -1333,7 +1371,7 @@ const CSS = `
 .h3cet-p-edit-hint svg { width: 11px; height: 11px; }
 .h3cet-prompt-cell:hover .h3cet-p-edit-hint, .h3cet-prompt-cell.is-selected .h3cet-p-edit-hint { color: #9ec0f8; }
 .h3cet-p-preview { flex: 0 0 auto; padding: 2px 7px 0; font-size: 11px; line-height: 1.38; max-height: 33px; color: #ced6e6; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
-.h3cet-p-preview.is-placeholder { color: #667185; font-style: italic; }
+.h3cet-p-preview.is-placeholder { color: var(--h3c-text-subtle, #8e98ab); font-style: italic; }
 .h3cet-p-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px 7px 5px; font-size: 9.5px; color: #7f8a9f; flex-shrink: 0; overflow: hidden; }
 .h3cet-p-foot-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .h3cet-calm-mem { font-size: 9px; font-weight: 600; border-radius: 999px; padding: 0 5px; line-height: 14px; border: 1px solid #353d4f; color: #9ea7b8; white-space: nowrap; flex-shrink: 0; }
@@ -1342,7 +1380,7 @@ const CSS = `
 .h3cet-calm-mem.mem-selected { border-color: rgba(142,224,104,0.6); color: #c8f7b5; background: rgba(142,224,104,0.14); }
 .h3cet-audio-row { display: flex; min-height: 52px; background: #11161c; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
 .h3cet-audio-track { flex: 1; padding: 6px 10px; position: relative; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.h3cet-audio-empty { font-size: 11px; color: #677286; padding: 8px 4px; }
+.h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 38px; width: 100%; }
 .h3cet-audio-clip { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.14); border: 1px solid rgba(79,167,196,0.45); border-radius: 5px; overflow: hidden; cursor: grab; contain: layout style; touch-action: none; }
 .h3cet-audio-clip:hover { border-color: #7cd0ec; }
@@ -1358,16 +1396,20 @@ const CSS = `
 .h3cet-audio-meta { position: absolute; top: 3px; left: 6px; z-index: 3; display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; color: #c4e9f6; background: rgba(12,26,33,0.84); border: 1px solid rgba(79,167,196,0.38); border-radius: 4px; padding: 1px 6px; pointer-events: none; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cet-audio-slice { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.28); border-left: 2px solid #7cd0ec; border-right: 2px solid #7cd0ec; z-index: 2; pointer-events: none; }
 .h3cet-audio-slice-lbl { position: absolute; bottom: 2px; left: 4px; font-size: 9.5px; font-weight: 600; color: #e4f8ff; background: rgba(12,26,33,0.9); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
-.h3cet-text-row { display: flex; min-height: 36px; background: #141421; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
-.h3cet-text-track { flex: 1; position: relative; height: 36px; margin: 0 10px; }
-.h3cet-text-cue { position: absolute; top: 5px; bottom: 5px; background: rgba(132,114,151,0.28); border: 1px solid rgba(176,148,206,0.52); border-radius: 4px; padding: 2px 6px; font-size: 10.5px; color: #f0e7fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.h3cet-text-row { display: flex; min-height: 38px; background: #141421; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
+.h3cet-text-rail.is-multi { justify-content: flex-start; padding: 4px 5px; gap: 4px; }
+.h3cet-root .h3cet-text-rail-item { display: flex; align-items: center; width: 100%; height: 30px; padding: 0 2px; border: 0; border-radius: 4px; background: transparent; color: #c7b6dc; font-family: inherit; font-size: 10px; font-weight: 600; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cet-root .h3cet-text-rail-item:hover { background: rgba(176,148,206,0.14); color: #f0e7fc; }
+.h3cet-text-track { flex: 1; display: flex; flex-direction: column; gap: 4px; padding: 4px 10px; position: relative; min-width: 0; }
+.h3cet-text-lane { position: relative; height: 30px; width: 100%; border-radius: 4px; background: rgba(255,255,255,0.015); }
+.h3cet-text-cue { position: absolute; top: 2px; bottom: 2px; background: rgba(132,114,151,0.28); border: 1px solid rgba(176,148,206,0.52); border-radius: 4px; padding: 2px 6px; font-size: 10.5px; line-height: 20px; color: #f0e7fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .h3cet-text-cue:hover { border-color: #d6baf8; }
 /* Addable Empty Timeline Lanes + Sticky Add-Lane Footer (matching regular Timeline) */
 .h3cet-empty-lanes { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 120px; background: #0f131a; --h3cet-grid-step: 96px; }
 .h3cet-empty-lane { display: flex; height: 40px; min-height: 40px; flex-shrink: 0; border-bottom: 1px solid #1e2330; position: relative; transition: background-color 120ms ease; }
 .h3cet-empty-lane:hover { background: rgba(111,163,239,0.045); }
 .h3cet-empty-lane.is-drop-over { background: rgba(111,163,239,0.12); outline: 1.5px dashed #6fa3ef; outline-offset: -2px; }
-.h3cet-empty-rail { flex-direction: row; align-items: center; justify-content: flex-start; gap: 4px; background: #141820; color: #677286; font-size: 10px; font-weight: 600; transition: color 120ms ease, background-color 120ms ease; }
+.h3cet-empty-rail { flex-direction: row; align-items: center; justify-content: flex-start; gap: 4px; background: #141820; color: var(--h3c-text-subtle, #8e98ab); font-size: 10px; font-weight: 600; transition: color 120ms ease, background-color 120ms ease; }
 .h3cet-empty-rail svg { width: 13px; height: 13px; flex-shrink: 0; opacity: 0.72; }
 .h3cet-empty-lane:hover .h3cet-empty-rail { color: #b7c2d6; background: #191e29; }
 .h3cet-empty-lane-body { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; padding: 0 10px 0 16px; background-image: repeating-linear-gradient(to right, rgba(68,78,98,0.18) 0 1px, transparent 1px var(--h3cet-grid-step, 96px)); background-position: 10px 0; }
@@ -1376,7 +1418,7 @@ const CSS = `
 .h3cet-root .h3cet-empty-lane-btn svg { width: 12px; height: 12px; flex-shrink: 0; }
 .h3cet-root .h3cet-empty-lane-btn:hover:not(:disabled), .h3cet-empty-lane:hover .h3cet-empty-lane-btn:not(:disabled) { border-color: rgba(110,165,255,0.58); background: rgba(110,165,255,0.08); color: #dce7fa; }
 .h3cet-root .h3cet-empty-lane-btn:disabled { opacity: 0.4; cursor: default; }
-.h3cet-empty-lane-hint { margin-left: 8px; font-size: 10.5px; color: #545e73; white-space: nowrap; pointer-events: none; transition: color 120ms ease; }
+.h3cet-empty-lane-hint { margin-left: 8px; font-size: 10.5px; color: var(--h3c-text-subtle, #8e98ab); white-space: nowrap; pointer-events: none; transition: color 120ms ease; }
 .h3cet-empty-lane:hover .h3cet-empty-lane-hint { color: #8390a8; }
 .h3cet-empty-fill { flex: 1 1 auto; display: flex; min-height: 40px; }
 .h3cet-empty-rail-fill { justify-content: flex-start; padding: 0; background-color: #13171f; background-image: repeating-linear-gradient(to bottom, transparent 0 39px, rgba(35,41,56,0.72) 39px 40px); }
@@ -1389,7 +1431,7 @@ const CSS = `
 .h3cet-root .h3cet-footer-btn:disabled { opacity: 0.42; cursor: default; }
 .h3cet-footer-status { font-size: 11px; color: #8c95a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-variant-numeric: tabular-nums; }
 .h3cet-footer-status.is-warn { color: #edbd83; }
-.h3cet-footer-hints { margin-left: auto; font-size: 10.5px; color: #6e778a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+.h3cet-footer-hints { margin-left: auto; font-size: 10.5px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
 
 /* Unified Floating Composer (580px, #191d24, borderless prompt, hover-raised chips, inline More) */
 .h3cet-composer { position: absolute; z-index: 45; width: min(580px, calc(100% - 24px)); max-height: min(640px, calc(100% - 48px)); background: #191d24; border: 1px solid #444d5e; border-radius: 14px; box-shadow: 0 18px 48px -10px rgba(0,0,0,0.78); display: flex; flex-direction: column; overflow: hidden; color: #dfe3ea; }
@@ -1964,10 +2006,11 @@ export class ExpandedTimeline {
     // 8. Opt-in Timed Text / Captions Lane (0px when empty!)
     this.textRow = el('div', 'h3cet-text-row');
     this.textRow.hidden = true;
-    const textRail = el('div', 'h3cet-rail');
+    const textRail = this.textRail = el('div', 'h3cet-rail h3cet-text-rail');
     textRail.append(el('span', 'h3cet-rail-name', 'Text'));
     this.textTrack = el('div', 'h3cet-text-track');
     this.textRow.append(textRail, this.textTrack);
+    this._textLanes = [];
 
     // 9. Persistent Addable Empty Timeline Lanes (fills remaining vertical viewport — 0 childList mutations on click & zoom!)
     this.emptyLanesEl = this._buildEmptyLanes();
@@ -6035,31 +6078,68 @@ export class ExpandedTimeline {
   }
 
   _renderTextLane(state, spans, layout) {
-    const cues = collectTextCues(state);
-    this._textCues = cues;
-    if (!cues.length) {
+    const lanes = collectTextLanes(state);
+    this._textCues = lanes.flatMap((l) => l.cues);
+    if (!lanes.length) {
       this.textRow.hidden = true;
+      this._textLanes = [];
       if (this.textTrack.childNodes.length) this.textTrack.replaceChildren();
       return;
     }
     this.textRow.hidden = false;
-    const nodes = cues.map((cue, idx) => {
-      const x0 = this._secToTrackX(cue.start) - TRACK_PAD_X;
-      const x1 = this._secToTrackX(cue.end, { end: true }) - TRACK_PAD_X;
-      const pill = el('div', 'h3cet-text-cue', cue.text);
-      pill.dataset.cueIdx = String(idx);
-      pill.style.left = `${Math.max(0, x0)}px`;
-      pill.style.width = `${Math.max(24, x1 - x0)}px`;
-      pill.title = `${cue.text} (${cue.start.toFixed(1)}–${cue.end.toFixed(1)} s)`;
-      pill.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (cue.track && this.editor?.audioLanes) this.editor.audioLanes.selectedTextTrack = cue.track;
-        this.editor?.inspect?.(cue.track ? { kind: 'text', track: cue.track } : { kind: 'text' });
-        this._minimizeTo({ page: 'text' });
+    const inspectLane = (trackId) => {
+      if (trackId && this.editor?.audioLanes) this.editor.audioLanes.selectedTextTrack = trackId;
+      this.editor?.inspect?.(trackId ? { kind: 'text', track: trackId } : { kind: 'text' });
+      this._minimizeTo({ page: 'text' });
+    };
+    const multi = lanes.length > 1;
+    this.textRail.classList.toggle('is-multi', multi);
+    if (multi) {
+      const railNodes = lanes.map((lane) => {
+        const item = el('button', 'h3cet-text-rail-item', lane.name);
+        item.type = 'button';
+        item.dataset.textRailKey = lane.key;
+        if (lane.trackId) item.dataset.textTrack = lane.trackId;
+        item.title = `${lane.name} (${lane.cues.length} cues) — click to edit`;
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          inspectLane(lane.trackId);
+        });
+        return item;
       });
-      return pill;
+      replaceChanged(this.textRail, railNodes, (n) => n.dataset?.textRailKey ?? '');
+    } else {
+      const solo = lanes[0];
+      const nameNode = el('span', 'h3cet-rail-name', solo.name || 'Text');
+      nameNode.dataset.textRailKey = `solo:${solo.key}`;
+      const subNode = el('span', 'h3cet-rail-sub', `${solo.cues.length}`);
+      subNode.dataset.textRailKey = `solo-sub:${solo.key}`;
+      replaceChanged(this.textRail, [nameNode, subNode], (n) => n.dataset?.textRailKey ?? '');
+    }
+
+    this._textLanes = lanes;
+    const laneEls = lanes.map((lane) => {
+      const laneEl = el('div', 'h3cet-text-lane');
+      laneEl.dataset.textLaneKey = lane.key;
+      if (lane.trackId) laneEl.dataset.textTrack = lane.trackId;
+      for (let idx = 0; idx < lane.cues.length; idx += 1) {
+        const cue = lane.cues[idx];
+        const x0 = this._secToTrackX(cue.start) - TRACK_PAD_X;
+        const x1 = this._secToTrackX(cue.end, { end: true }) - TRACK_PAD_X;
+        const pill = el('div', 'h3cet-text-cue', cue.text);
+        pill.dataset.cueIdx = `${lane.key}:${idx}`;
+        pill.style.left = `${Math.max(0, x0)}px`;
+        pill.style.width = `${Math.max(24, x1 - x0)}px`;
+        pill.title = `${cue.text} (${cue.start.toFixed(1)}–${cue.end.toFixed(1)} s)`;
+        pill.addEventListener('click', (e) => {
+          e.stopPropagation();
+          inspectLane(cue.track ?? lane.trackId);
+        });
+        laneEl.append(pill);
+      }
+      return laneEl;
     });
-    replaceChanged(this.textTrack, nodes, (n) => n.dataset?.cueIdx ?? '');
+    replaceChanged(this.textTrack, laneEls, (n) => n.dataset?.textLaneKey ?? '');
   }
 
   _repositionAudioAndText(state, spans, layout) {
@@ -6080,14 +6160,18 @@ export class ExpandedTimeline {
         }
       }
     }
-    if (!this.textRow.hidden && this._textCues?.length) {
-      [...this.textTrack.childNodes].forEach((node, i) => {
-        const cue = this._textCues[i];
-        if (!cue) return;
-        const x0 = this._secToTrackX(cue.start) - TRACK_PAD_X;
-        const x1 = this._secToTrackX(cue.end, { end: true }) - TRACK_PAD_X;
-        node.style.left = `${Math.max(0, x0)}px`;
-        node.style.width = `${Math.max(24, x1 - x0)}px`;
+    if (!this.textRow.hidden && this._textLanes?.length) {
+      [...this.textTrack.childNodes].forEach((laneNode, li) => {
+        const lane = this._textLanes[li];
+        if (!lane) return;
+        [...laneNode.childNodes].forEach((pill, ci) => {
+          const cue = lane.cues[ci];
+          if (!cue) return;
+          const x0 = this._secToTrackX(cue.start) - TRACK_PAD_X;
+          const x1 = this._secToTrackX(cue.end, { end: true }) - TRACK_PAD_X;
+          pill.style.left = `${Math.max(0, x0)}px`;
+          pill.style.width = `${Math.max(24, x1 - x0)}px`;
+        });
       });
     }
   }

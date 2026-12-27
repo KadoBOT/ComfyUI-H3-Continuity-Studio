@@ -1,6 +1,6 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=171a50a94d33';
+import {icon} from './h3c_icons.mjs?v=941c0446c981';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=4bdcd46a346b';
 import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
@@ -212,7 +212,7 @@ const CSS = `
 .h3cl-pin {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px;
-  background: transparent; color: #677080; cursor: pointer;
+  background: transparent; color: var(--h3c-icon-muted, #8892a4); cursor: pointer;
 }
 .h3cl-pin:hover { background: rgba(255, 255, 255, 0.06); color: #dfe3ea; }
 .h3cl-pin[aria-pressed="true"] { color: #e2b857; }
