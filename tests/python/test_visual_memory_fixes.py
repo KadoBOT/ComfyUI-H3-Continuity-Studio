@@ -9,7 +9,7 @@ from unittest import mock
 import numpy as np
 import torch
 
-from h3_continuity import conditioning, media, store, timeline as rules, timing, visual_memory
+from h3_continuity import conditioning, media, prompt_spec, store, timeline as rules, timing, visual_memory
 
 from .helpers import box, clip, cue, parse
 
@@ -428,6 +428,68 @@ class CutSavedTakeMemoryTest(unittest.TestCase):
         self.assertIsNotNone(problem)
         self.assertEqual(problem[0], "remembered")
         self.assertIn("Box 1, which it remembers, was rendered again", problem[1])
+
+
+class BoxPromptCarryMsTest(unittest.TestCase):
+    """visual_memory.box_prompt forwards context to assemble_prompt so continuing prompt_spec clips keep carry_ms."""
+
+    @staticmethod
+    def _two_shot_spec():
+        spec = prompt_spec.create_empty_prompt_spec(advanced=False)
+        spec["shots"] = [
+            {
+                **spec["shots"][0],
+                "number": 1,
+                "start_ms": 0,
+                "action_chain": {**spec["shots"][0]["action_chain"], "primary_action": "A barista pours espresso"},
+            },
+            {
+                **spec["shots"][0],
+                "number": 2,
+                "start_ms": 2500,
+                "transition": "cut",
+                "action_chain": {**spec["shots"][0]["action_chain"], "primary_action": "The barista lifts the cup"},
+            },
+        ]
+        return spec
+
+    def test_continuing_prompt_spec_preserves_carry_ms_with_visual_memory(self):
+        tl = parse([
+            box("b1", 48, prompt="Opening shot.", cut=True, new_scene=True, memory="off"),
+            box("b2", 72, prompt="", prompt_spec=self._two_shot_spec(), cut=False, memory="selected",
+                memories=[{"box": "b1", "frame": 0, "label": "the blue scarf"}]),
+        ], requires=[prompt_spec.FEATURE])
+        records = [{"label": "the blue scarf", "whole": False, "new_scene": False}]
+
+        # context=39 frames at 24 fps -> carry_ms=1625 -> Shot 2 shifts 00:02.500 -> 00:04.125
+        plan = rules.plan_box(tl, 1, 39, True, 768, 448, "match", {}, {})
+        self.assertIn("[Shot 2] At 00:04.125,", plan.prompt)
+
+        prompt = visual_memory.box_prompt(tl, 1, 39, plan, records)
+        self.assertIn("<Video 1> is an earlier moment of this film (the blue scarf).", prompt)
+        self.assertIn("[Shot 2] At 00:04.125,", prompt)
+        self.assertNotIn("[Shot 2] At 00:02.500,", prompt)
+        self.assertEqual(tl.boxes[1].prompt_spec["shots"][1]["start_ms"], 2500)
+
+        # context=0 keeps carry_ms=0
+        plan_zero = rules.plan_box(tl, 1, 0, True, 768, 448, "match", {}, {})
+        prompt_zero = visual_memory.box_prompt(tl, 1, 0, plan_zero, records)
+        self.assertIn("[Shot 2] At 00:02.500,", prompt_zero)
+
+    def test_fresh_cut_prompt_spec_keeps_zero_carry_ms_with_visual_memory(self):
+        tl = parse([
+            box("b1", 48, prompt="Opening shot.", cut=True, new_scene=True, memory="off"),
+            box("b2", 72, prompt="", prompt_spec=self._two_shot_spec(), cut=True, memory="scene"),
+        ], requires=[prompt_spec.FEATURE])
+        records = [{"label": "the previous shot before this cut", "whole": True, "new_scene": False}]
+
+        plan = rules.plan_box(tl, 1, 39, True, 768, 448, "match", {}, {})
+        self.assertIn("[Shot 2] At 00:02.500,", plan.prompt)
+
+        prompt = visual_memory.box_prompt(tl, 1, 39, plan, records)
+        self.assertIn("<Video 1> is an earlier moment of this film (the previous shot before this cut).", prompt)
+        self.assertIn("[Shot 2] At 00:02.500,", prompt)
+        self.assertNotIn("[Shot 2] At 00:04.125,", prompt)
 
 
 if __name__ == "__main__":
