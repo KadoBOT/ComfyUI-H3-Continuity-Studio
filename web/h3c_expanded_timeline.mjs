@@ -3,12 +3,12 @@
 import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=417ffedd42c8';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=30bf32e720c2';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=e1a7b50de3c4';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=c9c59e310f88';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=191d7899d135';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=27bb4f23e969';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=f7cfbe8b96ee';
 import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
@@ -16,6 +16,7 @@ import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=417ffedd42c8';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=941b114f3b01';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -6412,11 +6413,13 @@ export class ExpandedTimeline {
     durIn.setAttribute('aria-label', 'Length (seconds)');
     durIn.value = model.seconds(visFrames);
     durIn.disabled = readOnly || isImported;
+    markCommittedNumberInput(durIn);
     durIn.addEventListener('change', () => {
       if (readOnly || isImported || editor.promptDraftsReady?.() === false) return;
       const secs = Number(durIn.value);
       if (!Number.isFinite(secs) || secs <= 0) {
         durIn.value = model.seconds(model.visibleFrames(state, idx));
+        markCommittedNumberInput(durIn);
         return;
       }
       const targetFrames = Math.max(1, Math.round(secs * model.FPS));
@@ -6433,6 +6436,8 @@ export class ExpandedTimeline {
       }
       editor.commit();
       editor.host?.undoStep?.();
+      durIn.value = model.seconds(model.visibleFrames(state, idx));
+      markCommittedNumberInput(durIn);
     });
     durChip.append(durIn, el('span', 'h3cet-chip-k', 's'));
     row.append(durChip);
@@ -6641,8 +6646,10 @@ export class ExpandedTimeline {
         } else {
           secIn.value = '0.0';
         }
+        markCommittedNumberInput(secIn);
       };
       syncDefaultSec();
+      secIn.addEventListener('change', () => markCommittedNumberInput(secIn));
       srcSel.addEventListener('change', syncDefaultSec);
 
       const lblIn = el('input', 'h3cet-pop-input');
@@ -6853,19 +6860,23 @@ export class ExpandedTimeline {
     frIn.type = 'number';
     frIn.style.width = '78px';
     frIn.dataset.setFrames = box.id;
-    frIn.dataset.h3cUndoWhenCommitted = '1';
     frIn.value = String(box.frames);
-    frIn.dataset.h3cCommittedValue = frIn.value;
+    markCommittedNumberInput(frIn);
     frIn.disabled = readOnly || isImported;
     frIn.addEventListener('change', () => {
       if (readOnly || isImported || editor.promptDraftsReady?.() === false) return;
       const val = Math.round(Number(frIn.value));
-      if (!Number.isFinite(val) || val < 1) return;
+      if (!Number.isFinite(val) || val < 1) {
+        frIn.value = String(box.frames);
+        markCommittedNumberInput(frIn);
+        return;
+      }
       editor.host?.undoStep?.();
       model.setFrames(state, idx, val, editor.host.context());
       editor.commit();
       editor.host?.undoStep?.();
-      frIn.dataset.h3cCommittedValue = String(box.frames);
+      frIn.value = String(box.frames);
+      markCommittedNumberInput(frIn);
     });
     const exactLbl = el('label', 'h3cet-pop-check');
     const exactIn = el('input');
@@ -7133,6 +7144,7 @@ export class ExpandedTimeline {
         swIn.type = 'number';
         swIn.dataset.moreSwitchAt = box.id;
         swIn.value = String(box.switch.cuts[0].at);
+        markCommittedNumberInput(swIn);
         swIn.disabled = readOnly;
         swIn.addEventListener('change', () => {
           if (readOnly) return;
@@ -7140,6 +7152,8 @@ export class ExpandedTimeline {
           setSwap(state, idx, 0, Math.round(Number(swIn.value) || 0));
           editor.commit();
           editor.host?.undoStep?.();
+          swIn.value = String(box.switch.cuts[0].at);
+          markCommittedNumberInput(swIn);
         });
         swTime.append(swIn);
 
