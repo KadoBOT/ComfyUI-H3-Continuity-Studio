@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=48f17fde9829';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
@@ -26,12 +26,12 @@ import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=30bf32e720c2';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=d6bb5fe3717a';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4a2987e91ed2';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=6f42f00c68d0';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=fafadf2c64f2';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c10cf309ca94';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b631353fb612';
 
 export { MAX_TAKES };
 

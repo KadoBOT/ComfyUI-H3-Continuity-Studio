@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=417ffedd42c8';
 import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=fafadf2c64f2';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {

@@ -115,6 +115,10 @@ export async function importVideoBatch(
         failed.push({ name: displayName, error: result?.error || 'Import failed.' });
         continue;
       }
+      const importedBoxId = result.box_id || boxId;
+      if (typeof result.entry?.created === 'string' && result.entry.created) {
+        host.setActiveTake?.(importedBoxId, result.entry.created);
+      }
       const frames = Math.max(1, Math.round(Number(result.frames) || existing?.frames || 1));
       const importName = String(result.entry?.source_name || displayName).trim();
       if (existing) {

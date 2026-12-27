@@ -15,7 +15,7 @@ import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf5565
 import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=417ffedd42c8';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=fafadf2c64f2';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
