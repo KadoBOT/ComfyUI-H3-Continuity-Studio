@@ -62,10 +62,35 @@ def save(base_url, key):
     else:
         keys.pop(host, None)
     path = _path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(keys, f)
-    os.replace(path + ".tmp", path)
+    dir_path = os.path.dirname(path)
+    tmp_path = path + ".tmp"
+    os.makedirs(dir_path, mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(dir_path, 0o700)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        if os.name == "posix":
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            else:
+                os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = None
+            json.dump(keys, f)
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
     return sorted(keys)
 
 
