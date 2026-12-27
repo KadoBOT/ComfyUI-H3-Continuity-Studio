@@ -477,8 +477,8 @@ def _needs_compositing(timeline, index, has_layers, active_patches):
     return trim_in > 0 or trim_end < base_frames
 
 
-def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make):
-    """Return the current/built stack entry for clip `index`, or None when no compositing applies."""
+def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make):
+    """Return `(stack_entry, needs_build)` for clip `index`."""
     clip_id = timeline.boxes[index].id
     has_layers = clip_id in timeline.layers
     found, missing, switch = {}, [], None
@@ -486,7 +486,7 @@ def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, 
         found, missing = _takes(folder, timeline, manifest, clip_id)
         if not found or (missing and not partial):
             if not has_clip_edits(timeline, index):
-                return None
+                return None, False
             has_layers = False
             found = {}
         else:
@@ -499,7 +499,7 @@ def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, 
                 }
     active = _active_patches(folder, timeline, manifest, index, main_entry)
     if not _needs_compositing(timeline, index, has_layers, active):
-        return None
+        return None, False
     stack = current(
         folder,
         timeline,
@@ -511,20 +511,28 @@ def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, 
         base_dir=base_dir,
         active_patches=active,
     )
-    if stack is None and make:
-        stack = build(
-            folder,
-            timeline,
-            index,
-            main_entry,
-            found,
-            crf,
-            switch,
-            manifest=manifest,
-            base_dir=base_dir,
-            active_patches=active,
-        )
-    return stack
+    if stack is None:
+        if make:
+            stack = build(
+                folder,
+                timeline,
+                index,
+                main_entry,
+                found,
+                crf,
+                switch,
+                manifest=manifest,
+                base_dir=base_dir,
+                active_patches=active,
+            )
+            return stack, False
+        return None, True
+    return stack, False
+
+
+def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make):
+    """Return the current/built stack entry for clip `index`, or None when no compositing applies."""
+    return _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make)[0]
 
 
 def ensure_clip_stack(folder, timeline, manifest, index, crf=16, partial=True):
@@ -545,20 +553,16 @@ def ensure_clip_stack(folder, timeline, manifest, index, crf=16, partial=True):
     return main_entry if base_dir == folder else None
 
 
-def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True):
-    """(`manifest` with each stacked or edited clip among the first `count` replaced by its stack,
-    the notes of `waiting`).
-
-    Also synthesizes stack entries for split right-halves (`box.source_take`) and freeze holds (`box.freeze`) that
-    intentionally have no duplicate native entry in `manifest['segments']`. With `make` False, only a saved stack
-    that is still current is used. Never mutates `manifest` in place."""
+def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True):
+    """Return `(view, waiting_notes, needs_build)` for the first `count` clips without mutating `manifest`."""
     limit = min(count, len(timeline.boxes))
     any_edits = any(has_clip_edits(timeline, i) for i in range(limit))
     if not timeline.layers and not any_edits:
-        return manifest, []
+        return manifest, [], False
     positions = {clip.id: index for index, clip in enumerate(timeline.boxes[:limit])}
     segments = []
     handled = set()
+    needs_build = False
     for entry in manifest["segments"]:
         clip_id = store.box_of(entry)
         index = positions.get(clip_id)
@@ -589,7 +593,10 @@ def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=Tr
                 continue
             base_dir, main_entry = folder, entry
         handled.add(index)
-        stack = _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make)
+        stack, clip_needs_build = _compose_clip_state(
+            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make
+        )
+        needs_build = needs_build or clip_needs_build
         segments.append(entry if stack is None else {**stack, "index": entry["index"]})
 
     # Synthesize stack entries for boxes without a placed native segment (e.g., split right-half or freeze hold).
@@ -605,7 +612,10 @@ def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=Tr
         base_dir, main_entry = resolved
         if not main_entry.get("video") or not os.path.isfile(os.path.join(base_dir, main_entry["video"]["file"])):
             continue
-        stack = _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make)
+        stack, clip_needs_build = _compose_clip_state(
+            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make
+        )
+        needs_build = needs_build or clip_needs_build
         if stack is not None:
             synthesized.append({**stack, "index": index + 1})
 
@@ -625,7 +635,27 @@ def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=Tr
                 adjusted.append(entry)
         segments = sorted(adjusted + synthesized, key=lambda e: e.get("index", 0))
 
-    return {**manifest, "segments": segments}, waiting(folder, timeline, manifest, count)
+    return {**manifest, "segments": segments}, waiting(folder, timeline, manifest, count), needs_build
+
+
+def inspect(folder, timeline, manifest, count, partial=False):
+    """Read-only stack inspection for the first `count` clips.
+
+    Returns `(view, waiting_notes, needs_build)` using `current()` freshness checks without ever calling `build()`.
+    Never mutates `manifest` in place.
+    """
+    return _substitute(folder, timeline, manifest, count, partial=partial, make=False)
+
+
+def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True):
+    """(`manifest` with each stacked or edited clip among the first `count` replaced by its stack,
+    the notes of `waiting`).
+
+    Also synthesizes stack entries for split right-halves (`box.source_take`) and freeze holds (`box.freeze`) that
+    intentionally have no duplicate native entry in `manifest['segments']`. With `make` False, only a saved stack
+    that is still current is used. Never mutates `manifest` in place."""
+    view, notes, _ = _substitute(folder, timeline, manifest, count, crf=crf, partial=partial, make=make)
+    return view, notes
 
 
 def restacker(timeline, count, partial=False):
