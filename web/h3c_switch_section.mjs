@@ -1,6 +1,8 @@
 // Inspector sections headed by an on/off switch, as in DaVinci Resolve: off hides the section's controls and dims its
 // header, on always shows them. The caller owns what on means: render() passes the state the project data gives, and
 // a press calls onToggle(on), which changes that data and draws again.
+import { setText } from './h3c_dom.mjs?v=3674cfc74770';
+
 const STYLE_ID = 'h3sw-style';
 const CSS = `
 .h3sw-section { min-width: 0; border-top: 1px solid #343a46; }
@@ -67,6 +69,7 @@ export class SwitchSection {
     this.track.setAttribute('aria-hidden', 'true');
     this.titleEl = el('span', 'h3sw-title', title);
     this.stateEl = el('span', 'h3sw-state');
+    if (typeof document.createTextNode === 'function') this.stateEl.append(document.createTextNode(''));
     this.head.append(this.track, this.titleEl, this.stateEl);
     this.body = el('div', 'h3sw-body');
     this.root.append(this.head, this.body);
@@ -96,7 +99,7 @@ export class SwitchSection {
     this.head.disabled = !!disabled;
     if (this.auto) this.head.setAttribute('aria-disabled', 'true');
     this.head.title = title;
-    if (this.stateEl.textContent !== state) this.stateEl.textContent = state;
+    setText(this.stateEl, state);
     if (changed) this.root.dispatchEvent(new CustomEvent('toggle'));
     return on;
   }

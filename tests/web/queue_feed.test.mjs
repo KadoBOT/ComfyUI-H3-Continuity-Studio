@@ -468,6 +468,64 @@ test('Studio.refresh toggles h3cx-progress-warn when host.feedNote is active', (
   assert.equal(progressEl.classList.contains('h3cx-progress-warn'), false);
 });
 
+test('Studio.refreshProgress updates progress controls and live preview without calling refreshHistory, showStory, or renderNavigation', () => {
+  const classes = new Set();
+  const calls = {
+    refreshHistory: 0,
+    showStory: 0,
+    syncSaveStatus: 0,
+    refreshProjectTrigger: 0,
+    renderNavigation: 0,
+    refreshPlayer: 0,
+    _syncLivePip: 0,
+    _syncStillBatchActivity: 0,
+    _syncActivityVisibility: 0,
+  };
+  const progressEl = {
+    textContent: '',
+    classList: {
+      toggle: (name, force) => { force ? classes.add(name) : classes.delete(name); return force; },
+      contains: name => classes.has(name),
+    },
+  };
+  const fakeStudio = {
+    root: {hidden: false},
+    inspectorTarget: {kind: 'story'},
+    progressEl,
+    stopButton: {hidden: true, title: ''},
+    downloadVideo: {disabled: false, title: '', dataset: {}},
+    refreshHistory: () => { calls.refreshHistory += 1; },
+    showStory: () => { calls.showStory += 1; },
+    syncSaveStatus: () => { calls.syncSaveStatus += 1; },
+    refreshProjectTrigger: () => { calls.refreshProjectTrigger += 1; },
+    renderNavigation: () => { calls.renderNavigation += 1; },
+    refreshPlayer: () => { calls.refreshPlayer += 1; },
+    _syncLivePip: () => { calls._syncLivePip += 1; },
+    _syncStillBatchActivity: () => { calls._syncStillBatchActivity += 1; },
+    _syncActivityVisibility: () => { calls._syncActivityVisibility += 1; },
+    host: {
+      feedNote: null,
+      watch: () => ({...idleWatch(), running: true, remaining: 1, step: 4, max: 20}),
+      runningBox: () => 1,
+      titleOf: () => 'Clip 1',
+      progress: () => 'Rendering Clip 1 · 4/20',
+      editor: {host: {projectAttached: false}},
+    },
+  };
+  for (let i = 0; i < 50; i += 1) {
+    Studio.prototype.refreshProgress.call(fakeStudio);
+  }
+  assert.equal(progressEl.textContent, 'Rendering Clip 1 · 4/20');
+  assert.equal(fakeStudio.stopButton.hidden, false);
+  assert.equal(calls.refreshHistory, 0, 'refreshProgress must not call refreshHistory');
+  assert.equal(calls.showStory, 0, 'refreshProgress must not call showStory');
+  assert.equal(calls.syncSaveStatus, 0, 'refreshProgress must not call syncSaveStatus');
+  assert.equal(calls.refreshProjectTrigger, 0, 'refreshProgress must not call refreshProjectTrigger');
+  assert.equal(calls.renderNavigation, 0, 'refreshProgress must not call renderNavigation');
+  assert.equal(calls.refreshPlayer, 50, 'refreshProgress must keep live player preview updated');
+  assert.equal(calls._syncLivePip, 50, 'refreshProgress must keep live PiP updated');
+});
+
 test('post receives the 0-based step index and ahead: 1 never posts step 2 after step 1 fails', async () => {
   const handlers = new Map();
   const calls = [];

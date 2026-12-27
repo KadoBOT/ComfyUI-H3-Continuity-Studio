@@ -1423,6 +1423,69 @@ test('buildSequencePlaylist skips stale or non-done bridges and _syncVideoToMast
   }
 });
 
+test('SequencePlayer coalesces input scrub via rAF, updates readout immediately, keeps same-segment seeks immediate, and debounces cross-segment loads', () => {
+  const boxes = Array.from({length: 10}, (_, i) => ({id: `c${i + 1}`, frames: 48, exact: true, cut: i > 0}));
+  const statusBoxes = boxes.map((b) => makeStatusBox(b.id, `${b.id}.mp4`, {frames: 48}));
+  const pl = buildSequencePlaylist({version: 1, boxes}, {ok: true, boxes: statusBoxes}, viewUrl);
+
+  const rafQueue = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.setTimeout = (cb, ms) => { const id = nextTimerId++; timers.set(id, {cb, ms}); return id; };
+  globalThis.clearTimeout = (id) => { timers.delete(id); };
+
+  const player = new SequencePlayer(pl);
+  try {
+    // Track src loads on active/standby video slots after initial load.
+    let srcLoads = 0;
+    for (const v of player._slots) {
+      const origLoad = v.load.bind(v);
+      v.load = () => { srcLoads += 1; return origLoad(); };
+    }
+
+    // 1. Same-segment rapid input events coalesce to 1 rAF and seek currentTime immediately without src reload.
+    player._scrubber.value = '0.5';
+    player._scrubber.fire('input');
+    player._scrubber.value = '1.25';
+    player._scrubber.fire('input');
+    assert.equal(rafQueue.length, 1, 'multiple input events before rAF must coalesce into 1 scheduled rAF');
+    assert.match(player._timeEl.textContent, /0:01 \/ 0:20/, 'time readout must update immediately before rAF fires');
+    rafQueue.shift()();
+    const activeVideo = player._slots[player._activeSlotIdx];
+    assert.ok(Math.abs(activeVideo.currentTime - 1.25) < 0.05, 'same-segment scrub must seek currentTime immediately');
+    assert.equal(srcLoads, 0, 'same-segment scrub must not reload media src');
+
+    // 2. Rapid cross-segment scrub across 10 segments updates readout immediately but debounces media src load.
+    for (let seg = 1; seg < 10; seg += 1) {
+      player._scrubber.value = String(seg * 2 + 0.5);
+      player._scrubber.fire('input');
+      if (rafQueue.length) rafQueue.shift()();
+    }
+    assert.equal(srcLoads, 0, 'rapid cross-segment scrub must not call load() before settle or change');
+    assert.match(player._clipEl.textContent, /Clip 10/, 'clip readout must reflect target segment immediately');
+    assert.equal(timers.size, 1, 'a single settle timer must be pending');
+
+    // 3. Firing change (pointer release) cancels the settle timer and commits the final segment immediately.
+    player._scrubber.value = String(9 * 2 + 0.5);
+    player._scrubber.fire('change');
+    assert.equal(timers.size, 0, 'change must cancel pending settle timer');
+    assert.equal(srcLoads, 1, 'change must load only the final target segment once');
+    assert.equal(player._activeIndex, 9);
+  } finally {
+    player.destroy();
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
 test('hasPlayableSequence matches buildSequencePlaylist().segments.length > 0 across edge cases and multi-track timelines', () => {
   const assertParity = (label, state, status, expected) => {
     const actual = hasPlayableSequence(state, status);

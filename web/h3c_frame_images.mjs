@@ -1,13 +1,13 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=e16dced96cea';
-import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=e16dced96cea';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=98af33ac63de';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=f9bbfa68ddd9';
+import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=f9bbfa68ddd9';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=941c0446c981';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=0c70b16ba0f5';
-import {setText} from './h3c_dom.mjs?v=4bdcd46a346b';
-import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=064c7fd982f8';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=d816e48a5865';
+import {setText,syncChildren} from './h3c_dom.mjs?v=3674cfc74770';
+import {SwitchSection} from './h3c_switch_section.mjs?v=faf455b657f0';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 
 const MEMORY_LABELS = {scene: 'Same scene', scene_tail: 'Scene tail', selected: 'Selected moments', cast: 'Cast'};
@@ -219,7 +219,7 @@ export class FrameImages {
       this.previousGuide=null;
       this.continuity=null;
       this.sourcePins=[];
-      this.endingEl.replaceChildren();
+      if (this.endingEl.firstChild) this.endingEl.replaceChildren();
       this.lastSourcesKey=null;
       const saved=this.location().box.previews?.find(item=>key(itemTarget(item))===key(target));
       this.recipeAvailable=undefined;this.seedEdited=false;this.seedEl.value=saved?.still_seed==null?'':String(saved.still_seed);
@@ -341,7 +341,7 @@ export class FrameImages {
         state: 'Off for this shot',
         title: 'Video continuity is disabled for this shot. Turn on to inherit Clip Settings.',
       });
-      this.continuityBody.replaceChildren();
+      if (this.continuityBody.childNodes.length) this.continuityBody.replaceChildren();
       return;
     }
     const useInfo = !!info && info.reason !== 'disabled_on_still';
@@ -352,7 +352,7 @@ export class FrameImages {
         state: (useInfo && info.summary) || 'Off (Visual memory is off)',
         title: 'Turn on Visual memory in Clip Settings (or set this clip to Continue) to carry video continuity into stills.',
       });
-      this.continuityBody.replaceChildren();
+      if (this.continuityBody.childNodes.length) this.continuityBody.replaceChildren();
       return;
     }
     const summary = ((useInfo && info.summary) || fallbackSummary) + (useInfo && info.vl_available ? ' · VL' : '');
@@ -361,18 +361,28 @@ export class FrameImages {
       state: summary,
       title: 'Inherits video continuity from Clip Settings. Turn off to generate this shot without video continuity.',
     });
-    const rows = [];
+    const texts = [];
     for (const src of (useInfo ? info.sources : null) ?? []) {
       const where = src.kind === 'guide' ? `Clip ${src.clip}` : `Clip ${src.clip} frame ${src.frame}`;
-      rows.push(el('p', `${where} · ${src.label}`, 'h3ct-hint'));
+      texts.push(`${where} · ${src.label}`);
     }
     for (const miss of (useInfo ? info.missing : null) ?? []) {
-      rows.push(el('p', `Clip ${miss.clip} · ${miss.label} (not rendered yet)`, 'h3ct-hint'));
+      texts.push(`Clip ${miss.clip} · ${miss.label} (not rendered yet)`);
     }
-    rows.push(el('p', useInfo && info.vl_available
+    texts.push(useInfo && info.vl_available
       ? 'Inherits Clip Settings → Visual memory with VL continuity notes.'
-      : 'Inherits Clip Settings → Visual memory.', 'h3ct-hint'));
-    this.continuityBody.replaceChildren(...rows);
+      : 'Inherits Clip Settings → Visual memory.');
+    this._continuityRows ??= [];
+    while (this._continuityRows.length < texts.length) {
+      this._continuityRows.push(el('p', '', 'h3ct-hint'));
+    }
+    const activeRows = [];
+    for (let i = 0; i < texts.length; i++) {
+      const p = this._continuityRows[i];
+      setText(p, texts[i]);
+      activeRows.push(p);
+    }
+    syncChildren(this.continuityBody, activeRows);
   }
   render() {
     const box=this.editor.state.boxes.find(box=>box.id===this.boxId);
@@ -527,31 +537,43 @@ export class FrameImages {
     ].filter(Boolean).join(' ');
     this.boundaryHintEl.hidden=!boundaryNotes;
     setText(this.boundaryHintEl,boundaryNotes);
-    this.acceptedEl.replaceChildren();this.candidatesEl.replaceChildren();
     const guide=this.currentGuide(saved)?.guide;
     const reference=!guide?endpointReference(this.editor.state,index,this.target.kind,this.host.connected().images):null;
     const frameMode=this.target.kind!=='shot'&&!!this.editor.runsFlf?.(index);
     const preview=guide??reference?.mediaFile??saved?.images?.[0]?.file??saved?.image;
-    if(preview||reference?.preview) {
-      this.acceptedEl.append(this.image(preview,reference?`Frame @${reference.name}`:guide?(frameMode?'Accepted frame':'Accepted guide'):'Candidate',reference?.preview));
-      const caption=el('div',null,'h3ct-row');caption.append(el('span',reference?`Frame in use · @${reference.name} · Change in Settings`:guide?(frameMode?'Frame in use':'Guide in use'):'Candidate preview',guide||reference?'h3ct-guide-status':'h3ct-hint'));
-      const previewed=!guide&&!reference?saved?.images?.[0]:null;
-      if(previewed){const use=button('Use as guide',()=>this.accept(previewed.file,{candidate:previewed}));use.classList.add('h3ct-primary');caption.append(use);}
-      if(guide) caption.append(button(frameMode?'Remove frame':'Remove guide',()=>this.removeGuide()),button('Use as scene anchor',()=>this.useSceneAnchor(guide)));
-      this.acceptedEl.append(caption);
-    } else {
-      const empty=el('div',null,'h3ct-image-empty');
-      const art=el('span',null,'h3ct-image-empty-icon');art.append(icon('image'));
-      empty.append(art,el('span','No image yet'),el('small','Generate candidates, upload a guide or drop an image here.'));
-      this.acceptedEl.append(empty);
-    }
     const anchors=this.editor.state.continuity?.anchors??[];
-    if(anchors.length&&this.host.pinGuide){
-      const select=el('select',null,'h3ct-note');select.setAttribute('aria-label','Accepted scene anchor');
-      const empty=el('option','Choose an accepted scene anchor');empty.value='';select.append(empty);
-      anchors.forEach((anchor,at)=>{const option=el('option',guideLabel(this.editor.state,anchor)+(anchor.place?` · ${anchor.place}`:''));option.value=String(at);select.append(option);});
-      const choose=button('Use selected scene anchor',()=>{if(select.value==='')throw Error('Choose an accepted scene anchor.');return this.useAcceptedAnchor(structuredClone(anchors[Number(select.value)]));});
-      const row=el('div',null,'h3ct-row');row.append(select,choose);this.acceptedEl.append(row);
+    const acceptedKey=JSON.stringify([
+      preview??null,
+      reference?{name:reference.name,preview:reference.preview??null}:null,
+      Boolean(guide),
+      frameMode,
+      Boolean(!guide&&!reference&&saved?.images?.[0]),
+      Boolean(anchors.length&&this.host.pinGuide),
+      anchors.length?anchors.map(a=>[guideLabel(this.editor.state,a),a.place??'']):null,
+    ]);
+    if (this._acceptedKey!==acceptedKey) {
+      this._acceptedKey=acceptedKey;
+      this.acceptedEl.replaceChildren();
+      if(preview||reference?.preview) {
+        this.acceptedEl.append(this.image(preview,reference?`Frame @${reference.name}`:guide?(frameMode?'Accepted frame':'Accepted guide'):'Candidate',reference?.preview));
+        const caption=el('div',null,'h3ct-row');caption.append(el('span',reference?`Frame in use · @${reference.name} · Change in Settings`:guide?(frameMode?'Frame in use':'Guide in use'):'Candidate preview',guide||reference?'h3ct-guide-status':'h3ct-hint'));
+        const previewed=!guide&&!reference?saved?.images?.[0]:null;
+        if(previewed){const use=button('Use as guide',()=>this.accept(previewed.file,{candidate:previewed}));use.classList.add('h3ct-primary');caption.append(use);}
+        if(guide) caption.append(button(frameMode?'Remove frame':'Remove guide',()=>this.removeGuide()),button('Use as scene anchor',()=>this.useSceneAnchor(guide)));
+        this.acceptedEl.append(caption);
+      } else {
+        const empty=el('div',null,'h3ct-image-empty');
+        const art=el('span',null,'h3ct-image-empty-icon');art.append(icon('image'));
+        empty.append(art,el('span','No image yet'),el('small','Generate candidates, upload a guide or drop an image here.'));
+        this.acceptedEl.append(empty);
+      }
+      if(anchors.length&&this.host.pinGuide){
+        const select=el('select',null,'h3ct-note');select.setAttribute('aria-label','Accepted scene anchor');
+        const empty=el('option','Choose an accepted scene anchor');empty.value='';select.append(empty);
+        anchors.forEach((anchor,at)=>{const option=el('option',guideLabel(this.editor.state,anchor)+(anchor.place?` · ${anchor.place}`:''));option.value=String(at);select.append(option);});
+        const choose=button('Use selected scene anchor',()=>{if(select.value==='')throw Error('Choose an accepted scene anchor.');return this.useAcceptedAnchor(structuredClone(anchors[Number(select.value)]));});
+        const row=el('div',null,'h3ct-row');row.append(select,choose);this.acceptedEl.append(row);
+      }
     }
     const count=saved?.images?.length??0,countKey=`${this.boxId}:${key(this.target)}`,before=this.candidateCounts.get(countKey);
     this.candidateCounts.set(countKey,count);
@@ -565,6 +587,8 @@ export class FrameImages {
       this.note(`${count-before} new candidate${count-before===1?'':'s'} ready. Choose Use as guide on the one you want.`);
       queueMicrotask(()=>this.candidatePicker.scrollIntoView?.({block:'nearest',behavior:'smooth'}));
     }
+    if (count===0 && !this.candidatesEl.firstChild) return;
+    this.candidatesEl.replaceChildren();
     for (const [index,candidate] of (saved?.images ?? []).entries()) {
       const card=el('article',null,'h3ct-candidate');
       const use=button('Use as guide',()=>this.accept(candidate.file,{candidate}));use.classList.add('h3ct-primary');

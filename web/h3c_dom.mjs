@@ -6,7 +6,7 @@ const TEXT_NODE = 3;
 export function setText(element, text) {
   text = text == null ? '' : String(text);
   const only = element.firstChild;
-  if (only && only === element.lastChild && only.nodeType === TEXT_NODE && text) {
+  if (only && only === element.lastChild && only.nodeType === TEXT_NODE) {
     if (only.data !== text) only.data = text;
   } else if (element.textContent !== text) element.textContent = text;
 }
@@ -87,6 +87,22 @@ export function replaceChanged(parent, nodes, key) {
 export function drawsSame(parent, nodes) {
   const current = parent.childNodes;
   return nodes.length === current.length && nodes.every((node, index) => node === current[index] || node.isEqualNode(current[index]));
+}
+
+// Reconciles `parent`'s child list to exact `nodes` references with 0 childList mutations when already identical.
+export function syncChildren(parent, nodes) {
+  const current = parent.childNodes;
+  if (current.length === nodes.length && nodes.every((node, index) => current[index] === node)) return;
+  if (typeof parent.insertBefore !== 'function') {
+    parent.replaceChildren(...nodes);
+    return;
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const at = parent.childNodes[i] ?? null;
+    if (at !== node) parent.insertBefore(node, at);
+  }
+  while (parent.childNodes.length > nodes.length) parent.lastChild.remove();
 }
 
 const FOCUS_STYLE_ID = 'h3c-focus-style';
