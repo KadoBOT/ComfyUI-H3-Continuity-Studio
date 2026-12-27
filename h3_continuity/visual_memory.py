@@ -338,11 +338,12 @@ def with_note(prompt, records, first_video, cast=False, *, continuing=None, same
     return prompt + "\n" + note
 
 
-def box_prompt(timeline, index, context, plan, records):
+def box_prompt(timeline, index, context, plan, records, *, trigger_words=""):
     """What H3 receives for box `index` planned as `plan`, with `records` noted before its timed text and dialogue."""
     slots = plan.slots
     box = timeline.boxes[index]
-    prose = rules.rewrite(rules.assemble_prompt(timeline, index, context), slots.tags)
+    prose = rules.inject_trigger_words(rules.rewrite(rules.assemble_prompt(timeline, index, context), slots.tags),
+                                       trigger_words)
     first_video = 1 + len(slots.video_inputs) + sum(ref["kind"] == "video" for ref in slots.refmods)
     if box.memory == "framepack":
         from . import framepack_memory

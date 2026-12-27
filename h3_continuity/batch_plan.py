@@ -627,6 +627,7 @@ def inspect(
     bridge_known = bridges.settings(
         known.get("width"), known.get("height"), context, known.get("carry_audio"),
         audio_context_frames=audio_ctx,
+        trigger_words=known.get("trigger_words"),
     )
     found_bridges = (
         bridges.states(folder, parsed, manifest, taken, bridge_known, pin_target_audio=bool(pin_target_audio))

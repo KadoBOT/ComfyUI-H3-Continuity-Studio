@@ -5,7 +5,7 @@ description: Use when authoring, planning, editing, rendering, reviewing or debu
 
 # H3 Continuity Studio
 
-H3 Continuity Studio arranges a film as **boxes** (called clips in the Studio) on an **H3 Timeline**. Each box is one MiniMax H3 generation, with non-destructive clip edits (`clip-edits-1`) and standalone native ComfyUI **Generate Text** (`H3C_Timeline.text_generator`) supported without an `H3C_Story` node. This entry skill routes to seven scoped skills — read the host guidance first, then open only the skills your task touches.
+H3 Continuity Studio arranges a film as **boxes** (called clips in the Studio) on an **H3 Timeline**. Each box is one MiniMax H3 generation, with non-destructive clip edits (`clip-edits-1`), optional loader-agnostic LoRA trigger-word injection (`H3C_Timeline.trigger_words`), and standalone native ComfyUI **Generate Text** (`H3C_Timeline.text_generator`) supported without an `H3C_Story` node. This entry skill routes to seven scoped skills — read the host guidance first, then open only the skills your task touches.
 
 ## Read the host first
 

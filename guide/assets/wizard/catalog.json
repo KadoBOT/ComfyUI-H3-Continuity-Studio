@@ -368,6 +368,15 @@
           "lazy": false,
           "default": false,
           "note": "Pin the active audio lane (e.g. Stereo-Stem Packer on audio1) directly into the target audio latent with noise_mask = 0.0 (for Stereo-Stem AudioLock / audio-reactive LoRAs) instead of sending it as ref_audios."
+        },
+        {
+          "name": "trigger_words",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "Optional comma-separated LoRA trigger words (for example from Lora Loader (LoraManager), TriggerWord Toggle, or a text node). Injected onto the style line before [Shot 1] (or right after [Shot 1] when no separate style line exists) without modifying saved Timeline JSON."
         }
       ],
       "outputs": [
