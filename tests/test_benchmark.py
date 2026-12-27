@@ -1,0 +1,510 @@
+"""Unit tests for h3_continuity/benchmark.py, tools/measure.py, and benchmark wiring in tools/smoke.py."""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import av
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+from h3_continuity import benchmark, store, timing  # noqa: E402
+import measure as measure_cli  # noqa: E402
+import smoke  # noqa: E402
+
+
+def _write_rgb_mp4(path: Path, frames: list[np.ndarray], fps: int = 24) -> None:
+    """Write a list of uint8 RGB (H, W, 3) frames to an H.264 MP4 using PyAV."""
+    h, w, _ = frames[0].shape
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("libx264", rate=fps)
+        stream.width = w
+        stream.height = h
+        stream.pix_fmt = "yuv420p"
+        stream.options = {"crf": "10", "preset": "ultrafast"}
+        stream.codec_context.max_b_frames = 0
+        for arr in frames:
+            frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(arr), format="rgb24")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+
+
+def _moving_color_frames(
+    count: int,
+    *,
+    h: int = 64,
+    w: int = 96,
+    base_rgb: tuple[int, int, int] = (120, 120, 120),
+    noise_sigma: float = 0.0,
+    seed: int = 0,
+    bar_offset: int = 0,
+) -> list[np.ndarray]:
+    """Generate synthetic moving-bar RGB uint8 frames with controlled color and grain."""
+    rng = np.random.default_rng(seed)
+    frames = []
+    for i in range(count):
+        img = np.zeros((h, w, 3), dtype=np.float64)
+        img[..., 0] = base_rgb[0]
+        img[..., 1] = base_rgb[1]
+        img[..., 2] = base_rgb[2]
+        x0 = (bar_offset + i * 2) % max(1, w - 12)
+        img[:, x0:x0 + 10, :] = np.clip(np.array(base_rgb) + 60.0, 0, 255)
+        if noise_sigma > 0.0:
+            img += rng.normal(0.0, noise_sigma, (h, w, 3))
+        frames.append(np.clip(img, 0, 255).astype(np.uint8))
+    return frames
+
+
+def _build_sequence_fixture(
+    folder: Path,
+    *,
+    name: str = "test-seq",
+    include_artifacts: bool = True,
+    drift_step: int = 12,
+    noise_step: float = 4.0,
+    stale_overlap: bool = False,
+    new_scene_third: bool = False,
+) -> Path:
+    """Create a 3-segment synthetic sequence folder with manifest, MP4s, and optional audio+latents."""
+    folder.mkdir(parents=True, exist_ok=True)
+    fps = 24
+    sr = 8000
+    context_frames = 22  # 17*1 + 5 -> 7 latent tokens
+    ctx_tokens = timing.tokens_for_frames(context_frames)
+    seg_tokens = 12
+
+    segments = []
+    prev_latent = None
+    prev_wave = None
+
+    # Create a distinctive chirp waveform so overlap_lag correlation is high and unambiguous.
+    t_total = np.arange(timing.sample_at_frame(120, sr), dtype=np.float64) / sr
+    full_signal = (0.3 * np.sin(2.0 * np.pi * (220.0 + 300.0 * t_total) * t_total)).astype(np.float32)
+
+    for seg_i in range(3):
+        idx = seg_i + 1
+        st = store.stem(idx)
+        vid_name = f"{st}.mp4"
+        is_new_scene = bool(new_scene_third and seg_i == 2)
+        ctx = 0 if (seg_i == 0 or is_new_scene) else context_frames
+        played = 24
+
+        base_r = max(10, min(240, 130 - seg_i * drift_step))
+        base_g = max(10, min(240, 125 - seg_i * drift_step))
+        base_b = max(10, min(240, 120 - seg_i * (drift_step // 2)))
+        frames = _moving_color_frames(
+            played,
+            base_rgb=(base_r, base_g, base_b),
+            noise_sigma=seg_i * noise_step,
+            seed=10 + seg_i,
+            bar_offset=seg_i * 10,
+        )
+        _write_rgb_mp4(folder / vid_name, frames, fps=fps)
+
+        entry = {
+            "index": idx,
+            "stem": st,
+            "frames": played + ctx,
+            "played": played,
+            "context_frames": ctx,
+            "carried_audio": bool(ctx > 0),
+            "audio_sample_rate": sr if include_artifacts else None,
+            "video": {"file": vid_name, "fps": fps, "frames": played, "width": 96, "height": 64},
+            "timeline": {"box": f"b{idx:03d}", "new_scene": is_new_scene},
+        }
+        segments.append(entry)
+
+        if include_artifacts:
+            torch.manual_seed(100 + seg_i)
+            vid_lat = torch.randn(1, 8, seg_tokens, 4, 4, dtype=torch.float32) * 0.5
+            if prev_latent is not None and ctx > 0 and not stale_overlap:
+                vid_lat[:, :, :ctx_tokens] = prev_latent[:, :, -ctx_tokens:].clone()
+            elif prev_latent is not None and ctx > 0 and stale_overlap:
+                vid_lat[:, :, :ctx_tokens] = prev_latent[:, :, -ctx_tokens:].clone() + 0.5
+            aud_lat = torch.zeros(1, 4, 2, 10, dtype=torch.float32)
+
+            total_samples = timing.sample_at_frame(played + ctx, sr)
+            overlap_samples = timing.sample_at_frame(ctx, sr)
+            start_off = seg_i * timing.sample_at_frame(played, sr)
+            if prev_wave is not None and ctx > 0:
+                ref_tail = prev_wave[:, -overlap_samples:]
+                new_part = torch.from_numpy(full_signal[start_off:start_off + (total_samples - overlap_samples)]).unsqueeze(0)
+                wave = torch.cat([ref_tail, new_part], dim=-1)
+            else:
+                wave = torch.from_numpy(full_signal[start_off:start_off + total_samples]).unsqueeze(0)
+
+            store.save_segment(str(folder), entry, vid_lat, aud_lat, wave)
+            prev_latent = vid_lat
+            prev_wave = wave
+
+    manifest = {"version": 1, "name": name, "segments": segments, "takes": []}
+    (folder / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return folder
+
+
+class BenchmarkEvaluatorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="h3c-bench-test-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_evaluates_all_15_diagnostics_color_metrics_and_slopes_read_only(self):
+        seq_dir = _build_sequence_fixture(self.tmp / "seq_full", include_artifacts=True, drift_step=18, noise_step=5.0)
+        manifest_before = hashlib.sha256((seq_dir / "manifest.json").read_bytes()).hexdigest()
+
+        report = benchmark.evaluate_sequence(seq_dir, every=4)
+        manifest_after = hashlib.sha256((seq_dir / "manifest.json").read_bytes()).hexdigest()
+        self.assertEqual(manifest_before, manifest_after, "evaluate_sequence must be strictly read-only")
+
+        self.assertEqual(report["summary"]["segment_count"], 3)
+        segs = report["segments"]
+        self.assertEqual(len(segs), 3)
+
+        # Segment 1 is the scene anchor.
+        s1 = segs[0]
+        self.assertEqual(s1["segment"], 1)
+        self.assertEqual(s1["anchor_segment"], 1)
+        self.assertEqual(s1["delta_e76"], 0.0)
+        self.assertIn("L", s1["lab"])
+        self.assertIn("a", s1["lab"])
+        self.assertIn("b", s1["lab"])
+        self.assertEqual(len(s1["texture"]), 3)
+        self.assertEqual(s1["texture_ratio"], [1.0, 1.0, 1.0])
+        self.assertEqual(s1["seam"]["video_join"]["status"], "unavailable")
+
+        # Segments 2 and 3 execute all 10 check_frames + 5 seam_checks diagnostics.
+        for seg in segs[1:]:
+            self.assertGreater(seg["delta_e76"], 0.0)
+            self.assertGreaterEqual(seg["saturation"], 0.0)
+            self.assertLessEqual(seg["saturation"], 1.0)
+            self.assertGreaterEqual(seg["crush16"], 0.0)
+            self.assertLessEqual(seg["crush16"], 1.0)
+            self.assertIsInstance(seg["vignette"], float)
+            self.assertIsInstance(seg["crackle"], float)
+            self.assertIsInstance(seg["words"], str)
+            self.assertIsInstance(seg["holds"], list)
+
+            seam = seg["seam"]
+            self.assertIsInstance(seam["vignette_step"], float)
+            self.assertIsInstance(seam["adjacent_luma_step"], float)
+            self.assertIn("frozen", seam["seam_freeze"])
+            self.assertIn("ratio", seam["motion_speed_ratio"])
+            self.assertEqual(seam["video_join"]["status"], "ok")
+            self.assertEqual(seam["audio_join"]["status"], "ok")
+            self.assertEqual(seam["overlap_lag"]["status"], "ok")
+            self.assertEqual(seam["overlap_lag"]["delay_samples"], 0)
+            self.assertEqual(seam["phase_drift"]["status"], "ok")
+            self.assertEqual(len(seam["phase_drift"]["pairs"]), 5)
+            self.assertEqual(seam["latent_overlap_mismatch"]["status"], "ok")
+            self.assertFalse(seam["latent_overlap_mismatch"]["stale"])
+            self.assertAlmostEqual(seam["latent_overlap_mismatch"]["overlap_mad"], 0.0, places=5)
+
+        # Drift slopes reflect darkening (negative L* slope) and growing ΔE76 / crackle.
+        slopes = report["slopes"]
+        self.assertGreater(slopes["delta_e76"], 0.0)
+        self.assertLess(slopes["lightness"], 0.0)
+        self.assertIsNotNone(slopes["texture"])
+        self.assertGreater(slopes["crackle"], 0.0)
+
+    def test_absent_audio_and_latents_report_explicit_unavailable(self):
+        seq_dir = _build_sequence_fixture(self.tmp / "seq_video_only", include_artifacts=False)
+        report = benchmark.evaluate_sequence(seq_dir, every=4)
+        s2_seam = report["segments"][1]["seam"]
+        self.assertEqual(s2_seam["video_join"]["status"], "ok")
+        self.assertEqual(s2_seam["audio_join"]["status"], "unavailable")
+        self.assertEqual(s2_seam["overlap_lag"]["status"], "unavailable")
+        self.assertEqual(s2_seam["phase_drift"]["status"], "unavailable")
+        self.assertEqual(s2_seam["latent_overlap_mismatch"]["status"], "unavailable")
+
+    def test_stale_latent_overlap_and_new_scene_anchor_reset(self):
+        seq_dir = _build_sequence_fixture(
+            self.tmp / "seq_stale",
+            include_artifacts=True,
+            stale_overlap=True,
+            new_scene_third=True,
+        )
+        report = benchmark.evaluate_sequence(seq_dir, every=4)
+        self.assertTrue(report["segments"][1]["seam"]["latent_overlap_mismatch"]["stale"])
+        self.assertEqual(report["summary"]["stale_overlap_count"], 1)
+        # Segment 3 started a new scene, so its anchor is itself and ΔE76 resets to 0.
+        self.assertEqual(report["segments"][2]["anchor_segment"], 3)
+        self.assertEqual(report["segments"][2]["delta_e76"], 0.0)
+
+
+class PluginRegistryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="h3c-plugin-test-"))
+        self.seq_dir = _build_sequence_fixture(self.tmp / "seq", include_artifacts=False)
+
+    def tearDown(self):
+        benchmark.unregister_metric("custom_luma_ratio")
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_custom_plugin_executes_and_missing_optional_plugins_mark_unavailable(self):
+        def custom_luma_ratio(anchor_frames, seg_frames, context):
+            a_mean = float(np.mean(anchor_frames))
+            s_mean = float(np.mean(seg_frames))
+            return {"status": "ok", "score": round(s_mean / max(a_mean, 1.0), 4), "segment": context["segment"]}
+
+        benchmark.register_metric("custom_luma_ratio", custom_luma_ratio, description="Test custom plugin")
+        self.assertIn("custom_luma_ratio", benchmark.list_metrics())
+
+        report = benchmark.evaluate_sequence(
+            self.seq_dir,
+            every=8,
+            plugins=["custom_luma_ratio", "ssim", "lpips", "face_similarity", "nonexistent_metric"],
+        )
+        self.assertEqual(report["plugins"]["custom_luma_ratio"]["status"], "ok")
+        self.assertIsNotNone(report["plugins"]["custom_luma_ratio"]["mean_score"])
+
+        # Missing optional libraries must return explicit "unavailable" without failing core benchmark.
+        for missing_name in ("ssim", "lpips", "face_similarity", "nonexistent_metric"):
+            self.assertEqual(report["plugins"][missing_name]["status"], "unavailable")
+            self.assertTrue(report["plugins"][missing_name].get("reason"))
+        self.assertEqual(report["summary"]["segment_count"], 3)
+
+    def test_heavy_optional_plugin_models_are_cached_across_segments(self):
+        import types
+        from unittest import mock
+
+        benchmark.clear_plugin_model_cache()
+        self.addCleanup(benchmark.clear_plugin_model_cache)
+
+        lpips_inits = []
+        lpips_evals = 0
+        lpips_calls = 0
+
+        class FakeLPIPS:
+            def __init__(self, net="alex"):
+                lpips_inits.append(net)
+
+            def eval(self):
+                nonlocal lpips_evals
+                lpips_evals += 1
+                return self
+
+            def __call__(self, ta, tb):
+                nonlocal lpips_calls
+                lpips_calls += 1
+                return torch.tensor([0.125], dtype=torch.float32)
+
+        fake_lpips = types.ModuleType("lpips")
+        fake_lpips.LPIPS = FakeLPIPS
+
+        face_inits = []
+        face_prepares = []
+        face_gets = 0
+
+        class FakeFace:
+            def __init__(self, emb):
+                self.normed_embedding = np.asarray(emb, dtype=np.float32)
+
+        class FakeFaceAnalysis:
+            def __init__(self, name="buffalo_l", providers=None):
+                face_inits.append((name, tuple(providers or ())))
+
+            def prepare(self, ctx_id=-1, det_size=(320, 320)):
+                face_prepares.append((ctx_id, det_size))
+
+            def get(self, _bgr):
+                nonlocal face_gets
+                face_gets += 1
+                return [FakeFace([1.0, 0.0, 0.0])]
+
+        fake_insightface = types.ModuleType("insightface")
+        fake_insightface_app = types.ModuleType("insightface.app")
+        fake_insightface_app.FaceAnalysis = FakeFaceAnalysis
+        fake_insightface.app = fake_insightface_app
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "lpips": fake_lpips,
+                "insightface": fake_insightface,
+                "insightface.app": fake_insightface_app,
+            },
+        ):
+            report1 = benchmark.evaluate_sequence(self.seq_dir, every=8, plugins=["lpips", "face_similarity"])
+            report2 = benchmark.evaluate_sequence(self.seq_dir, every=8, plugins=["lpips", "face_similarity"])
+
+            self.assertEqual(report1["plugins"]["lpips"]["status"], "ok")
+            self.assertAlmostEqual(report1["plugins"]["lpips"]["mean_score"], 0.125, places=6)
+            self.assertEqual(report1["plugins"]["face_similarity"]["status"], "ok")
+            self.assertAlmostEqual(report1["plugins"]["face_similarity"]["mean_score"], 1.0, places=6)
+            self.assertEqual(report2["plugins"]["lpips"]["status"], "ok")
+            self.assertEqual(report2["plugins"]["face_similarity"]["status"], "ok")
+
+            # Both heavy models must be initialized only once across all 3 segments and both runs.
+            self.assertEqual(lpips_inits, ["alex"])
+            self.assertEqual(lpips_evals, 1)
+            self.assertGreaterEqual(lpips_calls, 6)
+            self.assertEqual(face_inits, [("buffalo_l", ("CPUExecutionProvider",))])
+            self.assertEqual(face_prepares, [(-1, (320, 320))])
+            self.assertGreaterEqual(face_gets, 12)
+
+            # Clearing the cache forces lazy re-initialization on the next call.
+            benchmark.clear_plugin_model_cache()
+            benchmark.evaluate_sequence(self.seq_dir, every=8, plugins=["lpips", "face_similarity"])
+            self.assertEqual(len(lpips_inits), 2)
+            self.assertEqual(len(face_inits), 2)
+            self.assertEqual(len(face_prepares), 2)
+
+
+class MeasureCLITest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="h3c-measure-cli-"))
+        self.base_dir = _build_sequence_fixture(self.tmp / "arm_base", name="arm_base", include_artifacts=False, drift_step=18)
+        self.cand_dir = _build_sequence_fixture(self.tmp / "arm_cand", name="arm_cand", include_artifacts=False, drift_step=4)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_default_json_and_legacy_measure_api(self):
+        rows = measure_cli.measure(str(self.base_dir), every=8)
+        self.assertEqual(len(rows), 3)
+        for key in ("segment", "texture", "texture_ratio", "words", "holds", "lab", "delta_e76", "saturation", "crush16"):
+            self.assertIn(key, rows[0])
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = measure_cli.main([str(self.base_dir), "--every", "8"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["summary"]["segment_count"], 3)
+        self.assertIn("slopes", parsed)
+
+    def test_markdown_and_compare_diff(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = measure_cli.main([
+                str(self.cand_dir),
+                "--every", "8",
+                "--format", "markdown",
+                "--compare", str(self.base_dir),
+                "--plugin", "lpips",
+            ])
+        self.assertEqual(rc, 0)
+        md = buf.getvalue()
+        self.assertIn("# Temporal Stability Report: `arm_cand`", md)
+        self.assertIn("## Linear Drift Slopes", md)
+        self.assertIn("## Comparison vs `arm_base`", md)
+        self.assertIn("`lpips`", md)
+        self.assertIn("unavailable", md)
+
+
+class SmokeBenchmarkIntegrationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="h3c-smoke-bench-"))
+        self.scene = {
+            "name": "t",
+            "settings": {"context_frames": 22, "carry_audio": True},
+            "timeline": {"version": 1, "boxes": [{"id": "a", "frames": 24, "seed": 1, "prompt": "p"}]},
+        }
+        self.graph = {"1": {"class_type": "H3C_Timeline", "inputs": {"width": 96}}}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_smoke_attaches_benchmark_writes_report_md_and_evaluates_gates(self):
+        root = self.tmp / "output"
+        out = self.tmp / "smoke_out"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            drift = 20 if project.endswith("base") else 3
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=drift)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 2.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "prot": {"settings": {"context_frames": 22}}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta_e": 5.0},
+        )
+
+        self.assertIsNotNone(summary["arms"]["base"]["benchmark"])
+        self.assertIsNotNone(summary["arms"]["prot"]["benchmark"])
+        self.assertGreater(
+            summary["arms"]["base"]["benchmark"]["summary"]["max_delta_e76"],
+            summary["arms"]["prot"]["benchmark"]["summary"]["max_delta_e76"],
+        )
+        report_path = out / "report.md"
+        self.assertTrue(report_path.is_file())
+        self.assertEqual(summary["report"], str(report_path))
+        md = report_path.read_text(encoding="utf-8")
+        self.assertIn("Smoke Benchmark Comparison", md)
+        self.assertIn("Deltas vs `base`", md)
+        self.assertIn("`prot`", md)
+
+        # Base arm drifted strongly (> 5.0 ΔE76), so the gate fails; prot arm passes.
+        self.assertIn("gates", summary)
+        self.assertFalse(summary["gates"]["passed"])
+        self.assertFalse(summary["gates"]["arms"]["base"]["passed"])
+        self.assertTrue(summary["gates"]["arms"]["prot"]["passed"])
+
+    def test_smoke_no_measure_skips_benchmark_and_report_md(self):
+        root = self.tmp / "output_nm"
+        out = self.tmp / "smoke_out_nm"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=10)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "alt": {}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            measure=False,
+        )
+        self.assertNotIn("benchmark", summary["arms"]["base"])
+        self.assertNotIn("report", summary)
+        self.assertFalse((out / "report.md").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

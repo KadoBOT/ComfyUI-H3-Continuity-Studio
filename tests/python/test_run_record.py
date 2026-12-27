@@ -51,7 +51,8 @@ class GenerationTest(unittest.TestCase):
     def test_lists_the_models_and_loras_the_save_reads_from_in_the_order_they_load(self):
         found = run_record.generation(prompt(), "9")
         self.assertEqual(found, {"models": ["h3_video.safetensors"], "loras": [
-            {"name": "h3\\detail.safetensors", "strength": 0.8}, {"name": "style.safetensors", "strength": 1.0}]})
+            {"name": "h3\\detail.safetensors", "strength": 0.8}, {"name": "style.safetensors", "strength": 1.0}],
+            "weight_dtypes": ["default"]})
 
     def test_a_continuing_clip_lists_the_continuation_model_s_loras(self):
         self.assertEqual(names(run_record.generation(prompt(), "9", continues=True)),
@@ -101,6 +102,60 @@ class GenerationTest(unittest.TestCase):
                  "3": "not a node", "4": {"class_type": "NoInputs"}, "5": {"inputs": {"model": ["missing", 0]}}}
         self.assertEqual(run_record.generation(graph, "2"), {"models": ["all_in_one.safetensors"], "loras": []})
         self.assertEqual(run_record.generation(graph), {"models": ["all_in_one.safetensors"], "loras": []})
+
+    def test_records_vae_clip_weight_dtype_and_fingerprints_when_present_and_resolved(self):
+        weights = tempfile.mkdtemp(prefix="h3c-prov-")
+        self.addCleanup(shutil.rmtree, weights, True)
+        for folder, name, data in (
+            ("diffusion_models", "h3_video.safetensors", b"unet-bytes"),
+            ("loras", "detail.safetensors", b"lora-bytes"),
+            ("vae", "h3_vae.safetensors", b"vae-bytes"),
+            ("text_encoders", "t5.safetensors", b"clip-bytes"),
+        ):
+            path = os.path.join(weights, folder, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as handle:
+                handle.write(data)
+
+        graph = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3_video.safetensors", "weight_dtype": "fp8_e4m3fn"}},
+            "2": {"class_type": "LoraLoaderModelOnly",
+                  "inputs": {"model": link(1), "lora_name": "detail.safetensors", "strength_model": 0.8}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": "h3_vae.safetensors"}},
+            "4": {"class_type": "DualCLIPLoader",
+                  "inputs": {"clip_name1": "t5.safetensors", "clip_name2": "missing_clip.safetensors"}},
+            "5": {"class_type": "CLIPTextEncode", "inputs": {"clip": link(4), "text": "hello"}},
+            "6": {"class_type": "SamplerCustomAdvanced",
+                  "inputs": {"model": link(2), "positive": link(5), "vae": link(3)}},
+            "7": {"class_type": "H3C_SaveSegment", "inputs": {"latent": link(6)}},
+        }
+
+        def resolve(folder, filename):
+            path = os.path.join(weights, folder, filename)
+            return path if os.path.isfile(path) else None
+
+        from h3_continuity import disk_cache
+        with mock.patch.object(disk_cache.folder_paths, "get_full_path", side_effect=resolve):
+            found = run_record.generation(graph, "7")
+
+        self.assertEqual(found["models"], ["h3_video.safetensors"])
+        self.assertEqual(found["loras"], [{"name": "detail.safetensors", "strength": 0.8}])
+        self.assertEqual(found["vaes"], ["h3_vae.safetensors"])
+        self.assertEqual(found["clips"], ["t5.safetensors", "missing_clip.safetensors"])
+        self.assertEqual(found["weight_dtypes"], ["fp8_e4m3fn"])
+        self.assertEqual(
+            set(found["fingerprints"].keys()),
+            {"h3_video.safetensors", "detail.safetensors", "h3_vae.safetensors", "t5.safetensors"},
+        )
+        for digest in found["fingerprints"].values():
+            self.assertEqual(len(digest), 16)
+
+        with mock.patch.object(disk_cache.folder_paths, "get_full_path", return_value=None):
+            unresolved = run_record.generation(graph, "7")
+        self.assertNotIn("fingerprints", unresolved)
+        self.assertEqual(unresolved["vaes"], ["h3_vae.safetensors"])
+        self.assertEqual(unresolved["clips"], ["t5.safetensors", "missing_clip.safetensors"])
+        self.assertEqual(unresolved["weight_dtypes"], ["fp8_e4m3fn"])
 
     def test_a_wrapped_value_lora_list_keeps_active_rows_and_skips_companion_inline_tags(self):
         graph = prompt()
@@ -329,7 +384,8 @@ class SavedVideoTest(unittest.TestCase):
         self.assertEqual(json.loads(found["workflow"]), Saving.WORKFLOW)
         self.assertEqual(json.loads(found["prompt"]), prompt())
         self.assertEqual(entry["generation"], {"models": ["h3_video.safetensors"], "loras": [
-            {"name": "h3\\detail.safetensors", "strength": 0.8}, {"name": "style.safetensors", "strength": 1.0}]})
+            {"name": "h3\\detail.safetensors", "strength": 0.8}, {"name": "style.safetensors", "strength": 1.0}],
+            "weight_dtypes": ["default"]})
         # The take's own record, which the Takes list reads once the take is archived, says the same.
         with safe_open(os.path.join(self.folder, entry["stem"] + ".safetensors"), framework="pt") as handle:
             self.assertEqual(json.loads(handle.metadata()["h3c"])["generation"], entry["generation"])
@@ -395,6 +451,21 @@ class ListedGenerationTest(unittest.TestCase):
         self.assertNotIn("generation", takes._in_use({"created": "c1", "timeline": {"seed": 7}}, {}))
         self.assertEqual(takes._generation({"generation": {"models": [], "loras": [], "other": 1}}),
                          {"generation": {"models": [], "loras": []}})
+
+    def test_takes_generation_includes_optional_provenance_fields(self):
+        run = {
+            "models": ["h3_video.safetensors"],
+            "loras": [{"name": "detail.safetensors", "strength": 0.8}],
+            "vaes": ["h3_vae.safetensors"],
+            "clips": ["t5.safetensors"],
+            "weight_dtypes": ["fp8_e4m3fn"],
+            "fingerprints": {"h3_video.safetensors": "0123456789abcdef"},
+        }
+        self.assertEqual(takes._generation({"generation": run}), {"generation": run})
+        self.assertEqual(
+            takes._generation({"generation": {"models": ["m.safetensors"], "loras": [], "vaes": [], "fingerprints": {}}}),
+            {"generation": {"models": ["m.safetensors"], "loras": []}},
+        )
 
 
 if __name__ == "__main__":
