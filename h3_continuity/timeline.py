@@ -769,6 +769,32 @@ def _story_choice(raw, what, allowed, default):
     return cleaned
 
 
+_DATA_IMAGE_URL_RE = re.compile(
+    r"\Adata:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/]+={0,2}\Z",
+    re.IGNORECASE,
+)
+
+
+def is_valid_data_image_url(value) -> bool:
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    return bool(cleaned and _DATA_IMAGE_URL_RE.match(cleaned))
+
+
+def sanitize_idea_image(item: dict) -> dict:
+    """Strip raw filesystem paths and non-data:image/ URLs from a caller-supplied idea_images entry."""
+    cleaned = deepcopy(item)
+    cleaned.pop("path", None)
+    if "url" in cleaned:
+        raw_url = cleaned.get("url")
+        if is_valid_data_image_url(raw_url):
+            cleaned["url"] = raw_url.strip()
+        else:
+            cleaned.pop("url", None)
+    return cleaned
+
+
 def _story_data(raw):
     if raw is None:
         return None
@@ -783,7 +809,7 @@ def _story_data(raw):
         "rules": _text(raw.get("rules"), "story rules"),
         "format": _text(raw.get("format"), "story format"),
         "template": _text(raw.get("template"), "story template"),
-        "idea_images": deepcopy(idea_images),
+        "idea_images": [sanitize_idea_image(item) for item in idea_images],
         "continuity_notes": _text(raw.get("continuity_notes"), "story continuity_notes"),
         "total_seconds": _story_int_range(raw.get("total_seconds"), "story total_seconds", 0, 600),
         "pacing": _story_choice(raw.get("pacing"), "story pacing", STORY_PACINGS, "auto"),
