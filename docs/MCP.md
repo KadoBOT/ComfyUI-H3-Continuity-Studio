@@ -205,9 +205,21 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_timeline_build_video`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target` (native), `expected_revision`, `quality` (`draft` | `master`, default `draft`)
-- **Routes**: `POST /h3c/timeline/video/build`
-- **Behavior**: Triggers on-demand build of a native timeline's fast `draft` preview / video-so-far / partial video or final seam-blended `master` full MP4. When seamless looping (`loop_to_start: true` on the last clip, without trimming off the closing frame) is active on a complete sequence with > 1 total frame, full/draft assembly automatically trims the final duplicate wrap frame (1 timeline frame = `1/24` s, preserving interpolated 48/72 fps midpoints) and applies a 35 ms raised-cosine cyclic audio crossfade so playback wraps cleanly into Clip 1 frame 0 without a 1-frame freeze or audio click.
+- **Parameters**: `target` (native or managed), `expected_revision`, `quality` (`draft` | `master`, default `draft`), `profile?` (`h264_mp4` | `hevc_mp4` | `prores_422_mov` | `prores_422_hq_mov` | `dnxhr_hq_mov` | `ffv1_mkv`), `container?` (`mp4` | `mov` | `mkv`), `video_codec?` (`h264` | `hevc` | `prores_422` | `prores_422_hq` | `dnxhr_hq` | `dnxhr_hqx` | `ffv1`), `crf?`, `video_bitrate?`, `audio_format?` (`aac` | `pcm_s24le` | `pcm_s16le` | `flac`), `audio_bitrate?`, `audio_routing?` (`replace` | `mix` | `generated_only`), `generated_gain_db?`, `soundtrack_gain_db?`, `export_stems` (default `false`), `stem_format` (`wav` | `flac`, default `wav`)
+- **Routes**: `POST /h3c/timeline/video/build`, `POST /h3c/api/v1/projects/{project_id}/export`
+- **Behavior**: Triggers on-demand build of a timeline's fast `draft` preview / video-so-far / partial video, final seam-blended `master` MP4, or custom PyAV mezzanine delivery video (H.264/HEVC MP4, ProRes 422 / ProRes 422 HQ / DNxHR HQ / DNxHR HQX MOV, FFV1 lossless MKV) with configurable audio bus routing (`replace`, `mix`, `generated_only`), per-bus dB gains with clipping protection, and optional lossless 24-bit WAV/FLAC stems. When seamless looping (`loop_to_start: true` on the last clip, without trimming off the closing frame) is active on a complete sequence with > 1 total frame, full/draft/delivery assembly automatically trims the final duplicate wrap frame (1 timeline frame = `1/24` s, preserving interpolated 48/72 fps midpoints) and applies a 35 ms raised-cosine cyclic audio crossfade so playback wraps cleanly into Clip 1 frame 0 without a 1-frame freeze or audio click. On managed targets, snapshots verified `.mp4`/`.mov`/`.mkv` and optional `.wav`/`.flac` stem artifacts via `/h3c/api/v1/projects/{project_id}/export`.
+
+#### `h3_export_stems`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native or managed), `expected_revision`, `stem_format` (`wav` | `flac`, default `wav`), `audio_routing` (`replace` | `mix` | `generated_only`, default `mix`), `generated_gain_db` (default `0.0`), `soundtrack_gain_db` (default `0.0`)
+- **Routes**: `POST /h3c/timeline/export/stems`, `POST /h3c/api/v1/projects/{project_id}/export`
+- **Behavior**: Exports standalone lossless 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) audio stems for the generated clip bus, each soundtrack slot, and the combined mix with per-bus dB gain controls and soft-knee clipping protection. On managed targets, snapshots verified `.wav`/`.flac` artifacts.
+
+#### `h3_export_interchange`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native or managed), `expected_revision`, `format` (`otio` | `fcpxml` | `edl`, default `otio`), `fps?`
+- **Routes**: `POST /h3c/timeline/export/interchange`, `POST /h3c/api/v1/projects/{project_id}/export`
+- **Behavior**: Serializes the timeline (including multi-track `tracks.document` clips, trims, bridges, `loop_to_start` wrap trim, soundtrack placements, and any exported stems) into a pure-Python NLE interchange document (`.otio`, `.fcpxml`, or CMX 3600 `.edl`) with zero external binary dependencies. On managed targets, snapshots a schema-verified interchange artifact.
 
 #### `h3_timeline_flatten`
 - **Safety**: `WRITE`

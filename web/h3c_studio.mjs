@@ -301,6 +301,16 @@ const CSS = `
 .h3cx-studio .h3cx-bridge-view { min-height: 28px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
 .h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:#729cdd; }
+.h3cx-export-dialog { background:#181b22; color:#e6eaf2; border:1px solid #303848; border-radius:10px; padding:18px 20px; max-width:560px; width:min(560px, 92vw); box-shadow:0 16px 48px rgba(0,0,0,.55); }
+.h3cx-export-dialog::backdrop { background:rgba(8,10,14,.68); }
+.h3cx-export-dialog h3 { margin:0 0 10px; font-size:15px; }
+.h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px 12px; margin:8px 0 12px; }
+.h3cx-export-field { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#b9c3d4; }
+.h3cx-export-field select, .h3cx-export-field input { background:#11141a; color:#e6eaf2; border:1px solid #31394a; border-radius:6px; padding:6px 8px; font-size:12px; }
+.h3cx-export-section { border-top:1px solid #272e3c; padding-top:10px; margin-top:10px; }
+.h3cx-export-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+.h3cx-export-results { display:flex; flex-direction:column; gap:6px; margin-top:10px; font-size:12px; }
+.h3cx-export-results a { color:#8cb7ff; text-decoration:underline; }
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: 4px; padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
 .h3cx-links.h3cx-pin-menu .h3ct-button { min-height: 22px; padding: 1px 8px; font-size: 12px; }
@@ -930,6 +940,10 @@ export class Studio {
     this.exportMasterButton = button('Export master',
       'Blend continuation seams and write the final full MP4 for download', () => this.requestExportMaster());
     this.exportMasterButton.hidden = true;
+    this.exportDialogButton = button('Export…',
+      'Delivery presets (MP4, ProRes, DNxHR, FFV1), audio stems, and NLE interchange (.otio, .fcpxml, .edl)',
+      () => this.openExportDialog(), 'h3cx-export-dialog-btn');
+    this.exportDialogButton.hidden = true;
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
     this.bridgeViewButton = button('Bridge', 'Play the join bridge before the selected clip', () => {
@@ -958,7 +972,7 @@ export class Studio {
     this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(viewTrack, this.bridgeViewButton, this.exportMasterButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
+    views.append(viewTrack, this.bridgeViewButton, this.exportMasterButton, this.exportDialogButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -2728,6 +2742,273 @@ export class Studio {
     } else if (exportState?.can_build) {
       this.host.buildVideo?.('draft');
     }
+  }
+
+  closeExportDialog() {
+    if (!this.exportDialog) return;
+    const dlg = this.exportDialog;
+    this.exportDialog = null;
+    try { dlg.close?.(); } catch {}
+    dlg.remove?.();
+  }
+
+  openExportDialog() {
+    const host = this.host;
+    const editor = host?.editor;
+    if (!editor || editor.host?.projectAttached === true) return null;
+    this.closeExportDialog();
+
+    const caps = editor.status?.delivery_capabilities ?? null;
+    const defaultProfiles = {
+      h264_mp4: {label: 'H.264 MP4 (Delivery)', container: 'mp4', video_codec: 'h264', audio_format: 'aac', crf: 18, available: true},
+      hevc_mp4: {label: 'HEVC / H.265 MP4', container: 'mp4', video_codec: 'hevc', audio_format: 'aac', crf: 20, available: true},
+      prores_422_mov: {label: 'Apple ProRes 422 MOV', container: 'mov', video_codec: 'prores_422', audio_format: 'pcm_s24le', crf: null, available: true},
+      prores_422_hq_mov: {label: 'Apple ProRes 422 HQ MOV', container: 'mov', video_codec: 'prores_422_hq', audio_format: 'pcm_s24le', crf: null, available: true},
+      dnxhr_hq_mov: {label: 'Avid DNxHR HQ MOV', container: 'mov', video_codec: 'dnxhr_hq', audio_format: 'pcm_s24le', crf: null, available: true},
+      ffv1_mkv: {label: 'FFV1 Lossless MKV', container: 'mkv', video_codec: 'ffv1', audio_format: 'flac', crf: null, available: true},
+    };
+    const profiles = caps?.profiles && Object.keys(caps.profiles).length ? caps.profiles : defaultProfiles;
+    const codecs = caps?.video_codecs ?? {
+      h264: {label: 'H.264 (libx264)', supports_crf: true, available: true},
+      hevc: {label: 'HEVC / H.265 (libx265)', supports_crf: true, available: true},
+      prores_422: {label: 'Apple ProRes 422', supports_crf: false, available: true},
+      prores_422_hq: {label: 'Apple ProRes 422 HQ', supports_crf: false, available: true},
+      dnxhr_hq: {label: 'Avid DNxHR HQ', supports_crf: false, available: true},
+      dnxhr_hqx: {label: 'Avid DNxHR HQX (10-bit)', supports_crf: false, available: true},
+      ffv1: {label: 'FFV1 (Lossless)', supports_crf: false, available: true},
+    };
+
+    const dialog = el('dialog', 'h3cx-export-dialog');
+    dialog.setAttribute('aria-label', 'Export delivery, audio stems, and NLE interchange');
+    dialog.append(el('h3', null, 'Export Delivery & NLE Interchange'));
+
+    const makeField = (labelText, control) => {
+      const wrap = el('label', 'h3cx-export-field');
+      wrap.append(el('span', null, labelText), control);
+      return wrap;
+    };
+    const addOptions = (select, items) => {
+      for (const [val, text, disabled = false] of items) {
+        const opt = el('option', null, text);
+        opt.value = val;
+        if (disabled) opt.disabled = true;
+        select.append(opt);
+      }
+    };
+
+    const profileSelect = el('select');
+    profileSelect.setAttribute('data-export-field', 'profile');
+    addOptions(profileSelect, Object.entries(profiles).map(([key, p]) => [
+      key,
+      p.available === false ? `${p.label || key} (unavailable)` : (p.label || key),
+      p.available === false,
+    ]));
+
+    const containerSelect = el('select');
+    containerSelect.setAttribute('data-export-field', 'container');
+    addOptions(containerSelect, [['mp4', 'MP4 (.mp4)'], ['mov', 'QuickTime (.mov)'], ['mkv', 'Matroska (.mkv)']]);
+
+    const codecSelect = el('select');
+    codecSelect.setAttribute('data-export-field', 'video_codec');
+    addOptions(codecSelect, Object.entries(codecs).map(([key, c]) => [
+      key,
+      c.available === false ? `${c.label || key} (unavailable)` : (c.label || key),
+      c.available === false,
+    ]));
+
+    const crfInput = Object.assign(el('input'), {type: 'number', min: '0', max: '51', step: '1', value: '18'});
+    crfInput.setAttribute('data-export-field', 'crf');
+
+    const audioFormatSelect = el('select');
+    audioFormatSelect.setAttribute('data-export-field', 'audio_format');
+    addOptions(audioFormatSelect, [
+      ['aac', 'AAC'],
+      ['pcm_s24le', '24-bit PCM (WAV/MOV)'],
+      ['pcm_s16le', '16-bit PCM'],
+      ['flac', 'FLAC (Lossless)'],
+    ]);
+
+    const routingSelect = el('select');
+    routingSelect.setAttribute('data-export-field', 'audio_routing');
+    addOptions(routingSelect, [
+      ['replace', 'Replace (soundtrack replaces clip audio)'],
+      ['mix', 'Mix (blend clip audio + soundtrack)'],
+      ['generated_only', 'Generated clip audio only'],
+    ]);
+
+    const genGainInput = Object.assign(el('input'), {type: 'number', min: '-48', max: '24', step: '0.5', value: '0'});
+    genGainInput.setAttribute('data-export-field', 'generated_gain_db');
+
+    const stGainInput = Object.assign(el('input'), {type: 'number', min: '-48', max: '24', step: '0.5', value: '0'});
+    stGainInput.setAttribute('data-export-field', 'soundtrack_gain_db');
+
+    const stemsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    stemsCheckbox.setAttribute('data-export-field', 'export_stems');
+
+    const stemFormatSelect = el('select');
+    stemFormatSelect.setAttribute('data-export-field', 'stem_format');
+    addOptions(stemFormatSelect, [['wav', '24-bit WAV (.wav)'], ['flac', 'FLAC (.flac)']]);
+
+    const syncCrfState = () => {
+      const c = codecs[codecSelect.value];
+      crfInput.disabled = c ? !c.supports_crf : false;
+    };
+    const applyProfile = (key) => {
+      const p = profiles[key];
+      if (!p) return;
+      if (p.container) containerSelect.value = p.container;
+      if (p.video_codec) codecSelect.value = p.video_codec;
+      if (p.audio_format) audioFormatSelect.value = p.audio_format;
+      if (p.crf != null) crfInput.value = String(p.crf);
+      syncCrfState();
+    };
+    profileSelect.addEventListener('change', () => applyProfile(profileSelect.value));
+    codecSelect.addEventListener('change', syncCrfState);
+    applyProfile(profileSelect.value || 'h264_mp4');
+
+    const videoGrid = el('div', 'h3cx-export-grid');
+    videoGrid.append(
+      makeField('Delivery preset', profileSelect),
+      makeField('Container', containerSelect),
+      makeField('Video codec', codecSelect),
+      makeField('CRF (lower = higher quality)', crfInput),
+      makeField('Audio format', audioFormatSelect),
+    );
+
+    const audioSection = el('div', 'h3cx-export-section');
+    audioSection.append(el('h3', null, 'Audio Routing & Lossless Stems'));
+    const audioGrid = el('div', 'h3cx-export-grid');
+    const stemsRow = el('label', 'h3cx-autosave-row');
+    stemsRow.append(stemsCheckbox, el('span', null, 'Also export lossless audio stems'));
+    audioGrid.append(
+      makeField('Audio routing', routingSelect),
+      makeField('Stem format', stemFormatSelect),
+      makeField('Generated gain (dB)', genGainInput),
+      makeField('Soundtrack gain (dB)', stGainInput),
+    );
+    audioSection.append(audioGrid, stemsRow);
+
+    const statusLine = el('p', 'h3cx-note');
+    statusLine.setAttribute('role', 'status');
+    const resultsBox = el('div', 'h3cx-export-results');
+
+    const renderLink = (label, fileObj, fallbackName) => {
+      const href = host.viewUrl ? host.viewUrl(fileObj) : null;
+      if (!href) return null;
+      const a = link('h3cx-export-link', label, `Download ${fallbackName || label}`);
+      a.href = href;
+      a.download = fileObj?.filename || fallbackName || '';
+      return a;
+    };
+
+    const collectOptions = () => {
+      const opts = {
+        profile: profileSelect.value,
+        container: containerSelect.value,
+        video_codec: codecSelect.value,
+        audio_format: audioFormatSelect.value,
+        audio_routing: routingSelect.value,
+        generated_gain_db: Number(genGainInput.value) || 0,
+        soundtrack_gain_db: Number(stGainInput.value) || 0,
+        export_stems: Boolean(stemsCheckbox.checked),
+        stem_format: stemFormatSelect.value,
+      };
+      if (!crfInput.disabled && crfInput.value !== '') {
+        opts.crf = Number(crfInput.value);
+      }
+      return opts;
+    };
+
+    const exportVideoBtn = button('Export video', 'Build and download the selected delivery format', async () => {
+      const opts = collectOptions();
+      setText(statusLine, 'Starting delivery export…');
+      resultsBox.textContent = '';
+      const res = await host.buildVideo?.('master', opts);
+      if (!res || res.ok === false) {
+        setText(statusLine, res?.error || 'Delivery export failed.');
+        return;
+      }
+      const dv = res.delivery_video;
+      if (dv?.building) {
+        setText(statusLine, 'Encoding delivery video in background…');
+      } else if (dv?.file) {
+        setText(statusLine, 'Delivery export ready.');
+        const a = renderLink(`Download ${dv.file.filename}`, dv.file, dv.file.filename);
+        if (a) resultsBox.append(a);
+        for (const s of dv.stems || []) {
+          if (s.view) {
+            const sa = renderLink(`Stem (${s.role}): ${s.file}`, s.view, s.file);
+            if (sa) resultsBox.append(sa);
+          }
+        }
+      } else if (res.full_video) {
+        setText(statusLine, 'Master MP4 export ready.');
+        const a = renderLink(`Download ${res.full_video.filename}`, res.full_video, res.full_video.filename);
+        if (a) resultsBox.append(a);
+      } else {
+        setText(statusLine, 'Export started in background.');
+      }
+    }, 'h3ct-primary');
+
+    const exportStemsBtn = button('Export stems only', 'Export standalone 24-bit WAV or FLAC audio stems', async () => {
+      setText(statusLine, 'Exporting lossless audio stems…');
+      resultsBox.textContent = '';
+      const res = await host.exportStems?.({
+        stem_format: stemFormatSelect.value,
+        audio_routing: routingSelect.value,
+        generated_gain_db: Number(genGainInput.value) || 0,
+        soundtrack_gain_db: Number(stGainInput.value) || 0,
+      });
+      if (!res || res.ok === false) {
+        setText(statusLine, res?.error || 'Audio stem export failed.');
+        return;
+      }
+      const stems = res.stems || [];
+      setText(statusLine, stems.length ? `Exported ${stems.length} audio stem${stems.length === 1 ? '' : 's'}.` : 'No audio stems available.');
+      for (const s of stems) {
+        if (s.view) {
+          const a = renderLink(`Stem (${s.role}): ${s.file}`, s.view, s.file);
+          if (a) resultsBox.append(a);
+        }
+      }
+    });
+
+    const nleSection = el('div', 'h3cx-export-section');
+    nleSection.append(el('h3', null, 'NLE Interchange'));
+    const nleActions = el('div', 'h3cx-export-actions');
+    for (const [fmt, label] of [['otio', 'Download .otio'], ['fcpxml', 'Download .fcpxml'], ['edl', 'Download .edl']]) {
+      const btn = button(label, `Export timeline as ${fmt.toUpperCase()} for NLE interchange`, async () => {
+        setText(statusLine, `Generating ${fmt.toUpperCase()} interchange…`);
+        resultsBox.textContent = '';
+        const res = await host.exportInterchange?.(fmt);
+        if (!res || res.ok === false) {
+          setText(statusLine, res?.error || `${fmt.toUpperCase()} export failed.`);
+          return;
+        }
+        setText(statusLine, `Ready: ${res.filename || fmt}`);
+        if (res.file) {
+          const a = renderLink(`Download ${res.filename || res.file.filename}`, res.file, res.filename);
+          if (a) resultsBox.append(a);
+        }
+      });
+      btn.setAttribute('data-export-interchange', fmt);
+      nleActions.append(btn);
+    }
+    nleSection.append(nleActions);
+
+    const actions = el('div', 'h3cx-export-actions');
+    const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
+    actions.append(exportVideoBtn, exportStemsBtn, closeBtn);
+
+    dialog.append(videoGrid, audioSection, nleSection, actions, statusLine, resultsBox);
+    dialog.addEventListener?.('close', () => {
+      if (this.exportDialog === dialog) this.exportDialog = null;
+      dialog.remove?.();
+    });
+    this.exportDialog = dialog;
+    this.root?.append?.(dialog);
+    dialog.showModal?.();
+    return dialog;
   }
 
   refresh() {
@@ -5263,6 +5544,11 @@ export class Studio {
       this.exportMasterButton.title = isFullExport
         ? 'Blend continuation seams and write the final full MP4 for download'
         : 'Assemble a downloadable MP4 of the video rendered so far';
+    }
+    if (this.exportDialogButton) {
+      const showDialogBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
+      this.exportDialogButton.hidden = !showDialogBtn;
+      this.exportDialogButton.disabled = !showDialogBtn;
     }
     this.takeButton.disabled = !box;
     const boxBridgeEntry = box ? editor.bridgeStatusOf?.(box.id) : null;

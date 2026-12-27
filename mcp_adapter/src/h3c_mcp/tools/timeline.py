@@ -1813,17 +1813,114 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/timeline/video/build',),
+        routes=('POST /h3c/timeline/video/build', 'POST /h3c/api/v1/projects/{project_id}/export'),
     )
     def h3_timeline_build_video(
         self,
         target: Target,
         expected_revision: dict[str, StrictInt],
         quality: Literal['draft', 'master'] = 'draft',
+        profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
+        container: Literal['mp4', 'mov', 'mkv'] | None = None,
+        video_codec: Literal['h264', 'hevc', 'prores_422', 'prores_422_hq', 'dnxhr_hq', 'dnxhr_hqx', 'ffv1'] | None = None,
+        crf: StrictInt | None = None,
+        video_bitrate: StrictInt | None = None,
+        audio_format: Literal['aac', 'pcm_s24le', 'pcm_s16le', 'flac'] | None = None,
+        audio_bitrate: StrictInt | None = None,
+        audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
+        generated_gain_db: float | None = None,
+        soundtrack_gain_db: float | None = None,
+        export_stems: bool = False,
+        stem_format: Literal['wav', 'flac'] = 'wav',
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a native timeline's draft preview or final blended master full video."""
-        _, body = self.ctx.domain(target, expected_revision, {'quality': quality})
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional audio bus routing and lossless stems."""
+        extra: dict[str, Any] = {'quality': quality}
+        for key, value in (
+            ('profile', profile),
+            ('container', container),
+            ('video_codec', video_codec),
+            ('crf', crf),
+            ('video_bitrate', video_bitrate),
+            ('audio_format', audio_format),
+            ('audio_bitrate', audio_bitrate),
+            ('audio_routing', audio_routing),
+            ('generated_gain_db', generated_gain_db),
+            ('soundtrack_gain_db', soundtrack_gain_db),
+        ):
+            if value is not None:
+                extra[key] = value
+        if export_stems:
+            extra['export_stems'] = True
+            extra['stem_format'] = stem_format
+        if target.kind == 'managed':
+            return self.post(
+                f'/h3c/api/v1/projects/{target.id}/export',
+                {'kind': 'video', **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_export_stems',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/export/stems', 'POST /h3c/api/v1/projects/{project_id}/export'),
+    )
+    def h3_export_stems(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        stem_format: Literal['wav', 'flac'] = 'wav',
+        audio_routing: Literal['replace', 'mix', 'generated_only'] = 'mix',
+        generated_gain_db: float = 0.0,
+        soundtrack_gain_db: float = 0.0,
+    ) -> dict[str, Any]:
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix)."""
+        extra: dict[str, Any] = {
+            'stem_format': stem_format,
+            'audio_routing': audio_routing,
+            'generated_gain_db': generated_gain_db,
+            'soundtrack_gain_db': soundtrack_gain_db,
+        }
+        if target.kind == 'managed':
+            return self.post(
+                f'/h3c/api/v1/projects/{target.id}/export',
+                {'kind': 'stems', **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/export/stems', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_export_interchange',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/export/interchange', 'POST /h3c/api/v1/projects/{project_id}/export'),
+    )
+    def h3_export_interchange(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        format: Literal['otio', 'fcpxml', 'edl'] = 'otio',
+        fps: float | None = None,
+    ) -> dict[str, Any]:
+        """Serialize and export the timeline as an NLE interchange document (.otio, .fcpxml, or .edl)."""
+        extra: dict[str, Any] = {'format': format}
+        if fps is not None:
+            extra['fps'] = fps
+        if target.kind == 'managed':
+            return self.post(
+                f'/h3c/api/v1/projects/{target.id}/export',
+                {'kind': 'interchange', **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/export/interchange', body, timeout=self.client.long_timeout)
 
     @studio_tool(
         'h3_timeline_flatten',

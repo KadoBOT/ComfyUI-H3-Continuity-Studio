@@ -1,6 +1,7 @@
 """Public facade: creative inputs in, owned native preparation and durable DTOs out."""
 
 import copy
+import datetime
 import json
 import logging
 import os
@@ -10,7 +11,7 @@ import threading
 import uuid
 from collections import OrderedDict
 
-from .. import prompt_spec, timeline as rules, timing
+from .. import delivery, prompt_spec, timeline as rules, timing
 from .contracts import APIError, digest, schemas, validate
 from .assets import contained, file_hash
 
@@ -111,11 +112,12 @@ class TimelineAPI:
         operations = ["assets", "projects", "workflow"]
         if self.planner: operations.append("plan")
         if self.jobs: operations.extend(["jobs", "resume", "cancel", "abandon"])
-        if self.artifacts: operations.append("artifacts")
+        if self.artifacts: operations.extend(["artifacts", "export"])
         if self.planner: operations.append("takes")
         return {"api_version": 1, "timeline_version": 1, "schemas": schemas(), "profiles": self.profiles.list(),
                 "instructions_url": "/h3c/timeline/instructions", "operations": operations,
                 "readiness": {"render": self.jobs is not None and self.artifacts is not None, "plan": self.planner is not None},
+                "delivery": delivery.probe_capabilities(),
                 "limits": {"fps": 24, "geometry_multiple": 32, "context_frames": [int(c) for c in timing.CONTEXT_OPTIONS],
                            "bridge_frames": [12, 29, 46], "bridge_modes": ["insert", "flf2va", "edit"],
                            "flf2va_bridge_presets": list(rules.FLF2VA_BRIDGE_PRESETS),
@@ -412,6 +414,142 @@ class TimelineAPI:
             try: self._reconcile_take(operation)
             except APIError:
                 LOGGER.warning("Timeline take mutation remains reserved: %s",operation["id"])
+
+    def export_project(self, project_id, body):
+        """Export a managed project as a delivery video, lossless audio stems, or NLE interchange artifact."""
+        if self.artifacts is None:
+            raise APIError("artifacts_unavailable", "Artifacts are unavailable.", status=503)
+        if not isinstance(body, dict):
+            raise APIError("invalid_request", "Export request must be a JSON object.", status=400)
+        kind = str(body.get("kind") or "video").lower()
+        if kind not in ("video", "stems", "interchange"):
+            raise APIError("invalid_request", f"Unsupported export kind {kind!r}; choose 'video', 'stems', or 'interchange'.", status=400)
+        project = self.records.get_project(project_id)
+        if project.get("lease"):
+            raise APIError("project_busy", "Project has an active render job or take mutation; wait for it to finish before exporting.", status=409)
+
+        from .. import nodes, store, timeline_node, track_output
+        export_job = {
+            "id": f"export_{project_id}_{project['revision']}_{uuid.uuid4().hex[:8]}",
+            "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        native = _native_body(project)
+
+        if kind == "interchange":
+            req = {**native, **{k: body[k] for k in ("format", "fps") if k in body and body[k] is not None}}
+            res = timeline_node.request_export_interchange(req)
+            if not res.get("ok"):
+                raise APIError("export_failed", res.get("error", "Interchange export failed."), status=422)
+            artifact = self.artifacts.snapshot(
+                project, export_job, res["file"], expected_frames=0, kind=f"interchange_{res['format']}"
+            )
+            return {
+                "api_version": 1,
+                "project_id": project_id,
+                "revision": project["revision"],
+                "kind": "interchange",
+                "format": res["format"],
+                "artifact": artifact,
+                "summary": res.get("summary"),
+            }
+
+        if kind == "stems":
+            stem_fields = ("stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db", "audio_clip_protection")
+            req = {**native, **{k: body[k] for k in stem_fields if k in body and body[k] is not None}}
+            res = timeline_node.request_export_stems(req)
+            if not res.get("ok"):
+                raise APIError("export_failed", res.get("error", "Audio stem export failed."), status=422)
+            stem_artifacts = []
+            for item in res.get("stems", ()):
+                desc = {**item["view"], "audio_sample_rate": item.get("sample_rate")}
+                stem_artifacts.append({
+                    "role": item["role"],
+                    "format": item["format"],
+                    "artifact": self.artifacts.snapshot(
+                        project, export_job, desc, expected_frames=0, kind=f"audio_stem_{item['role']}"
+                    ),
+                })
+            return {
+                "api_version": 1,
+                "project_id": project_id,
+                "revision": project["revision"],
+                "kind": "stems",
+                "format": res["format"],
+                "audio_routing": res["audio_routing"],
+                "stems": stem_artifacts,
+            }
+
+        # kind == "video"
+        video_fields = (
+            "quality", "profile", "container", "video_codec", "crf", "video_bitrate",
+            "audio_format", "audio_bitrate", "audio_routing", "generated_gain_db",
+            "soundtrack_gain_db", "audio_clip_protection", "export_stems", "stem_format",
+        )
+        req = {**native, **{k: body[k] for k in video_fields if k in body and body[k] is not None}}
+        res = timeline_node.request_video_build(req)
+        if not res.get("ok"):
+            raise APIError("export_failed", res.get("error", "Video export failed."), status=422)
+
+        seq_folder = store.sequence_dir(nodes.sequences_root(), project["sequence"])
+        # Wait for any background export thread to finish before snapshotting.
+        nodes.wait_full_video(seq_folder, "delivery")
+        nodes.wait_full_video(seq_folder, "full")
+        nodes.wait_full_video(seq_folder, "draft")
+        if hasattr(track_output, "wait_pending"):
+            track_output.wait_pending(seq_folder)
+
+        # Re-read status and manifest to find the produced video descriptor and expected frames.
+        with nodes.sequence_read_lock(seq_folder):
+            manifest = store.load_manifest(seq_folder)
+        spec = delivery.resolve_delivery_spec(req, default_crf=timeline_node.FULL_VIDEO_CRF, check_available=False)
+        is_default_mp4 = bool(spec.get("is_default_mp4", True))
+        rec = None
+        if not is_default_mp4:
+            rec = manifest.get("track_delivery") or manifest.get("delivery_video")
+        if rec is None:
+            rec = (manifest.get("track_full") or manifest.get("full_video")
+                   or manifest.get("track_draft") or manifest.get("draft_video"))
+        if not isinstance(rec, dict) or not rec.get("file"):
+            err = res.get("export_error") or (res.get("video_export") or {}).get("error") or "Exported video file was not produced."
+            raise APIError("export_failed", err, status=422)
+
+        expected_frames = int(rec.get("frames") or sum(
+            int(b.get("frames") or 0) for b in (project["prepared"]["timeline"].get("boxes") or ())
+        ))
+        descriptor = {
+            "filename": rec["file"],
+            "subfolder": f"h3_sequences/{project['sequence']}",
+            "type": "output",
+            "output_frames": expected_frames,
+        }
+        video_artifact = self.artifacts.snapshot(
+            project, export_job, descriptor, expected_frames=expected_frames,
+            kind="delivery_video" if not is_default_mp4 else "full_video",
+        )
+        stem_artifacts = []
+        for item in rec.get("stems") or ():
+            s_desc = {
+                "filename": item["file"],
+                "subfolder": f"h3_sequences/{project['sequence']}",
+                "type": "output",
+                "audio_sample_rate": item.get("sample_rate"),
+            }
+            stem_artifacts.append({
+                "role": item["role"],
+                "format": item["format"],
+                "artifact": self.artifacts.snapshot(
+                    project, export_job, s_desc, expected_frames=0, kind=f"audio_stem_{item['role']}"
+                ),
+            })
+        return {
+            "api_version": 1,
+            "project_id": project_id,
+            "revision": project["revision"],
+            "kind": "video",
+            "delivery": rec.get("delivery") or spec,
+            "artifact": video_artifact,
+            "stems": stem_artifacts,
+        }
 
 # static-configuration-interop-v1
 

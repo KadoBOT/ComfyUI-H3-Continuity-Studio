@@ -9,10 +9,25 @@ from pathlib import Path
 
 import av
 
-from .. import audio_tracks, nodes, store, timeline as rules
+from .. import audio_tracks, nle_export, nodes, store, timeline as rules
 from .assets import contained, file_hash
 from .contracts import APIError, digest
 from .planning import media_units, native_status
+
+VIDEO_ARTIFACT_EXTENSIONS = frozenset({".mp4", ".mov", ".mkv"})
+AUDIO_ARTIFACT_EXTENSIONS = frozenset({".wav", ".flac"})
+INTERCHANGE_ARTIFACT_EXTENSIONS = frozenset({".otio", ".fcpxml", ".edl"})
+SUPPORTED_ARTIFACT_EXTENSIONS = VIDEO_ARTIFACT_EXTENSIONS | AUDIO_ARTIFACT_EXTENSIONS | INTERCHANGE_ARTIFACT_EXTENSIONS
+ARTIFACT_MEDIA_TYPES = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".otio": "application/json",
+    ".fcpxml": "application/xml",
+    ".edl": "text/plain; charset=utf-8",
+}
 
 
 class Artifacts:
@@ -22,49 +37,132 @@ class Artifacts:
         self.blobs.mkdir(parents=True, exist_ok=True)
 
     def _source(self, descriptor):
-        if (descriptor.get("type") != "output" or not isinstance(descriptor.get("filename"), str)
-                or Path(descriptor["filename"]).name != descriptor["filename"]
-                or not descriptor["filename"].endswith(".mp4")):
-            raise APIError("invalid_artifact", "Artifact must name a contained native output MP4.", status=422)
-        return contained(self.root, self.root / descriptor.get("subfolder", "") / descriptor["filename"])
+        filename = descriptor.get("filename")
+        if (descriptor.get("type") != "output" or not isinstance(filename, str)
+                or not filename or "/" in filename or "\\" in filename
+                or Path(filename).name != filename):
+            raise APIError("invalid_artifact", "Artifact must name a contained native output file.", status=422)
+        ext = Path(filename).suffix.lower()
+        if ext not in SUPPORTED_ARTIFACT_EXTENSIONS:
+            raise APIError(
+                "invalid_artifact",
+                f"Unsupported artifact extension {ext!r}; supported: {', '.join(sorted(SUPPORTED_ARTIFACT_EXTENSIONS))}.",
+                status=422,
+            )
+        return contained(self.root, self.root / descriptor.get("subfolder", "") / filename)
 
-    def _inspect(self, path, project, descriptor, expected_frames):
+    def _inspect_video(self, path, project, descriptor, expected_frames, ext):
         fps = project.get("profile_snapshot", {}).get("output_fps", 24)
         expected_frames = descriptor.get("output_frames", round(expected_frames * fps / 24))
         try:
             with av.open(str(path)) as container:
                 videos = list(container.streams.video)
-                if len(videos) != 1 or abs(float(videos[0].average_rate or 0) - fps) > .0001: raise ValueError()
+                if len(videos) != 1 or abs(float(videos[0].average_rate or 0) - fps) > .0001:
+                    raise ValueError()
                 stream = videos[0]
+                video_codec_name = stream.codec_context.name
                 settings = (project["prepared"].get("production_size", {}).get("output_geometry")
                             or project.get("profile_snapshot", {}).get("output_geometry") or project["prepared"]["settings"])
-                if (stream.width, stream.height) != (settings["width"], settings["height"]): raise ValueError()
+                if (stream.width, stream.height) != (settings["width"], settings["height"]):
+                    raise ValueError()
                 frames, stamps = 0, []
                 for frame in container.decode(stream):
                     frames += 1
                     stamps.append(float(frame.pts * frame.time_base))
-                if frames != expected_frames or any(abs((b-a)-1/fps) > .0001 for a,b in zip(stamps,stamps[1:])):
+                tol = 0.002 if ext == ".mkv" else 0.0005
+                if frames != expected_frames or any(abs((b - a) - 1 / fps) > tol for a, b in zip(stamps, stamps[1:])):
                     raise ValueError()
             audio = None
             with av.open(str(path)) as container:
                 streams = list(container.streams.audio)
                 expected_rate = descriptor.get("audio_sample_rate")
-                if len(streams) > 1 or (expected_rate and not streams): raise ValueError()
+                if len(streams) > 1 or (expected_rate and not streams):
+                    raise ValueError()
                 if streams:
                     stream = streams[0]
                     rate = stream.sample_rate
                     channels = len(stream.layout.channels)
                     samples = sum(frame.samples for frame in container.decode(stream))
-                    if expected_rate and rate != expected_rate: raise ValueError()
-                    if samples <= 0 or not 1 <= channels <= 2 or abs(samples/rate - frames/fps) > .1: raise ValueError()
-                    audio = {"sample_rate": rate, "channels": channels, "samples": samples, "duration": samples/rate}
-            return {"frames": frames, "fps": fps, "width": settings["width"], "height": settings["height"], "audio": audio}
+                    if expected_rate and rate != expected_rate:
+                        raise ValueError()
+                    if samples <= 0 or not 1 <= channels <= 2 or abs(samples / rate - frames / fps) > .1:
+                        raise ValueError()
+                    audio = {
+                        "sample_rate": rate,
+                        "channels": channels,
+                        "samples": samples,
+                        "duration": samples / rate,
+                        "codec": stream.codec_context.name,
+                    }
+            return {
+                "extension": ext,
+                "media_type": ARTIFACT_MEDIA_TYPES[ext],
+                "video_codec": video_codec_name,
+                "frames": frames,
+                "fps": fps,
+                "width": settings["width"],
+                "height": settings["height"],
+                "audio": audio,
+            }
         except (OSError, ValueError, av.error.FFmpegError):
             raise APIError("media_invalid", "Saved media has invalid frame, timing, geometry or audio metadata.", status=422) from None
 
+    def _inspect_audio(self, path, descriptor, ext):
+        try:
+            with av.open(str(path)) as container:
+                streams = list(container.streams.audio)
+                if len(streams) != 1:
+                    raise ValueError()
+                stream = streams[0]
+                rate = stream.sample_rate
+                channels = len(stream.layout.channels)
+                samples = sum(frame.samples for frame in container.decode(stream))
+                expected_rate = descriptor.get("audio_sample_rate")
+                if expected_rate and rate != expected_rate:
+                    raise ValueError()
+                if samples <= 0 or not 1 <= channels <= 2:
+                    raise ValueError()
+                return {
+                    "extension": ext,
+                    "media_type": ARTIFACT_MEDIA_TYPES[ext],
+                    "audio": {
+                        "sample_rate": rate,
+                        "channels": channels,
+                        "samples": samples,
+                        "duration": samples / rate,
+                        "codec": stream.codec_context.name,
+                    },
+                }
+        except (OSError, ValueError, av.error.FFmpegError):
+            raise APIError("media_invalid", "Saved audio stem has invalid stream or sample metadata.", status=422) from None
+
+    def _inspect_interchange(self, path, ext):
+        fmt = ext.lstrip(".")
+        try:
+            content = path.read_text(encoding="utf-8")
+            summary = nle_export.validate_interchange(fmt, content)
+            return {
+                "extension": ext,
+                "media_type": ARTIFACT_MEDIA_TYPES[ext],
+                "interchange": summary,
+            }
+        except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+            raise APIError("media_invalid", f"Saved {fmt} interchange document failed schema validation.", status=422) from None
+
+    def _inspect(self, path, project, descriptor, expected_frames):
+        ext = Path(descriptor["filename"]).suffix.lower()
+        if ext in VIDEO_ARTIFACT_EXTENSIONS:
+            return self._inspect_video(path, project, descriptor, expected_frames, ext)
+        if ext in AUDIO_ARTIFACT_EXTENSIONS:
+            return self._inspect_audio(path, descriptor, ext)
+        if ext in INTERCHANGE_ARTIFACT_EXTENSIONS:
+            return self._inspect_interchange(path, ext)
+        raise APIError("invalid_artifact", f"Unsupported artifact extension {ext!r}.", status=422)
+
     def snapshot(self, project, job, descriptor, *, expected_frames, kind):
         source = self._source(descriptor)
-        temporary = contained(self.records.root, self.blobs / (uuid.uuid4().hex + ".tmp"))
+        ext = Path(descriptor["filename"]).suffix.lower()
+        temporary = contained(self.records.root, self.blobs / (uuid.uuid4().hex + ".tmp" + ext))
         try:
             stat = source.stat(); checksum = file_hash(source)
             with source.open("rb") as incoming, temporary.open("xb") as outgoing:
@@ -75,7 +173,7 @@ class Artifacts:
                     or file_hash(temporary) != checksum or file_hash(source) != checksum):
                 raise APIError("artifact_changed", "Native media changed while it was being snapshotted.", status=409)
             metadata = self._inspect(temporary, project, descriptor, expected_frames)
-            destination = contained(self.records.root, self.blobs / (checksum + ".mp4"))
+            destination = contained(self.records.root, self.blobs / (checksum + ext))
             try: os.link(temporary, destination)
             except FileExistsError:
                 if file_hash(destination) != checksum:
@@ -84,7 +182,8 @@ class Artifacts:
                         "unit_id": descriptor.get("unit_id"), "kind": kind, "sha256": checksum}
             identifier = "artifact_" + digest(identity)
             record = {**identity, **metadata, "api_version": 1, "id": identifier, "profile_sha256": project["profile_sha256"],
-                      "created": job["created"], "size": stat.st_size, "blob": destination.relative_to(self.records.root).as_posix(),
+                      "created": job["created"], "size": stat.st_size, "filename": descriptor["filename"],
+                      "blob": destination.relative_to(self.records.root).as_posix(),
                       "download_url": "/h3c/api/v1/artifacts/" + identifier + "/download"}
             self.records.put_immutable_blob_record("artifact", record)
             return self.get(identifier)

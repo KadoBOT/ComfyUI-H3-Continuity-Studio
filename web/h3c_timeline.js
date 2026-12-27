@@ -25,7 +25,7 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=e8a7abdddcfe';
+import { studio } from './h3c_studio.mjs?v=21894e241dc7';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a07d0d204ebf';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=bca45e04da27';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=417ffedd42c8';
@@ -95,6 +95,8 @@ function setTimelineControl(control, value) {
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
+const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
+const EXPORT_INTERCHANGE_URL = '/h3c/timeline/export/interchange';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
 const CONVERT_PROMPT_URL = '/h3c/prompts/convert';
@@ -3407,12 +3409,13 @@ export class TimelineHost {
     return run;
   }
 
-  async buildVideo(quality = 'draft') {
+  async buildVideo(quality = 'draft', options = null) {
     if (this.projectAttached || this.project) return null;
     const name = widgetValue(this.node, 'name');
     if (!name) return null;
     const body = this.requestBody();
     const request = ++this.request;
+    const payload = options && typeof options === 'object' ? {...body, ...options, quality} : {...body, quality};
     const unchanged = () => {
       const now = this.requestBody();
       return now.timeline === body.timeline && stringifyJSON([now.name, now.settings]) === stringifyJSON([body.name, body.settings]);
@@ -3421,13 +3424,13 @@ export class TimelineHost {
       const response = await api.fetchApi(VIDEO_BUILD_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: stringifyJSON({...body, quality}),
+        body: stringifyJSON(payload),
       });
       const status = await response.json();
       if (this.removed) return status;
       if (status?.ok && request === this.request && unchanged()) {
         this.editor.setStatus(status);
-        if (status.video_export?.building || status.full_video_building || status.preview_video_building) {
+        if (status.video_export?.building || status.full_video_building || status.preview_video_building || status.delivery_video?.building) {
           this.schedule(15000, {force: true});
         }
       } else if (status && status.ok === false && request === this.request && unchanged()) {
@@ -3448,6 +3451,40 @@ export class TimelineHost {
         }
       }
       return {ok: false, error: message};
+    }
+  }
+
+  async exportStems(options = {}) {
+    if (this.projectAttached || this.project) return {ok: false, error: 'Stem export is unavailable on attached API projects.'};
+    const name = widgetValue(this.node, 'name');
+    if (!name) return {ok: false, error: 'Sequence name is required.'};
+    const body = this.requestBody();
+    try {
+      const response = await api.fetchApi(EXPORT_STEMS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
+      });
+      return await response.json();
+    } catch (error) {
+      return {ok: false, error: `Stem export failed: ${error?.message ?? error}`};
+    }
+  }
+
+  async exportInterchange(format = 'otio', options = {}) {
+    if (this.projectAttached || this.project) return {ok: false, error: 'Interchange export is unavailable on attached API projects.'};
+    const name = widgetValue(this.node, 'name');
+    if (!name) return {ok: false, error: 'Sequence name is required.'};
+    const body = this.requestBody();
+    try {
+      const response = await api.fetchApi(EXPORT_INTERCHANGE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {}), format}),
+      });
+      return await response.json();
+    } catch (error) {
+      return {ok: false, error: `Interchange export failed: ${error?.message ?? error}`};
     }
   }
 

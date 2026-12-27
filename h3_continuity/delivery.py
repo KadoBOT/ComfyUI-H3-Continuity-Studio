@@ -1,0 +1,889 @@
+"""Declarative PyAV delivery profiles, runtime encoder probing, audio bus mixing, and lossless stem export.
+
+Pure Python + PyAV (no torch or ComfyUI runtime dependency) so Timeline API capabilities,
+export validation, and unit tests work in any environment where PyAV is installed.
+"""
+
+from __future__ import annotations
+
+import array
+import copy
+import math
+import os
+import struct
+import threading
+from fractions import Fraction
+from typing import Any
+
+import av
+
+DEFAULT_CRF = 16
+DEFAULT_AUDIO_BIT_RATE = 192000
+
+AUDIO_ROUTING_MODES = ("replace", "mix", "generated_only")
+STEM_FORMATS = ("wav", "flac")
+INTERCHANGE_FORMATS = ("otio", "fcpxml", "edl")
+
+CONTAINERS: dict[str, dict[str, Any]] = {
+    "mp4": {
+        "id": "mp4",
+        "label": "MP4",
+        "extension": ".mp4",
+        "mime_type": "video/mp4",
+        "video_codecs": ("H.264", "HEVC"),
+        "audio_formats": ("aac",),
+    },
+    "mov": {
+        "id": "mov",
+        "label": "QuickTime MOV",
+        "extension": ".mov",
+        "mime_type": "video/quicktime",
+        "video_codecs": ("H.264", "HEVC", "ProRes 422", "ProRes 422 HQ", "DNxHR"),
+        "audio_formats": ("pcm_s24le", "pcm_s16le", "aac"),
+    },
+    "mkv": {
+        "id": "mkv",
+        "label": "Matroska MKV",
+        "extension": ".mkv",
+        "mime_type": "video/x-matroska",
+        "video_codecs": ("H.264", "HEVC", "FFV1", "ProRes 422", "ProRes 422 HQ"),
+        "audio_formats": ("flac", "pcm_s24le", "pcm_s16le", "aac"),
+    },
+}
+
+VIDEO_CODECS: dict[str, dict[str, Any]] = {
+    "H.264": {
+        "id": "H.264",
+        "encoder": "libx264",
+        "stream_name": "h264",
+        "supports_crf": True,
+        "supports_bitrate": True,
+        "default_crf": 16,
+        "sdr_pix_fmt": "yuv420p",
+        "hdr_pix_fmt": "yuv420p10le",
+        "containers": ("mp4", "mov", "mkv"),
+        "options": {},
+    },
+    "HEVC": {
+        "id": "HEVC",
+        "encoder": "libx265",
+        "stream_name": "hevc",
+        "supports_crf": True,
+        "supports_bitrate": True,
+        "default_crf": 18,
+        "sdr_pix_fmt": "yuv420p",
+        "hdr_pix_fmt": "yuv420p10le",
+        "containers": ("mp4", "mov", "mkv"),
+        "codec_tag": "hvc1",
+        "options": {},
+    },
+    "ProRes 422": {
+        "id": "ProRes 422",
+        "encoder": "prores_ks",
+        "stream_name": "prores",
+        "supports_crf": False,
+        "supports_bitrate": False,
+        "default_crf": None,
+        "sdr_pix_fmt": "yuv422p10le",
+        "hdr_pix_fmt": "yuv422p10le",
+        "containers": ("mov", "mkv"),
+        "options": {"profile": "2"},
+    },
+    "ProRes 422 HQ": {
+        "id": "ProRes 422 HQ",
+        "encoder": "prores_ks",
+        "stream_name": "prores",
+        "supports_crf": False,
+        "supports_bitrate": False,
+        "default_crf": None,
+        "sdr_pix_fmt": "yuv422p10le",
+        "hdr_pix_fmt": "yuv422p10le",
+        "containers": ("mov", "mkv"),
+        "options": {"profile": "3"},
+    },
+    "DNxHR": {
+        "id": "DNxHR",
+        "encoder": "dnxhd",
+        "stream_name": "dnxhd",
+        "supports_crf": False,
+        "supports_bitrate": False,
+        "default_crf": None,
+        "sdr_pix_fmt": "yuv422p",
+        "hdr_pix_fmt": "yuv422p10le",
+        "containers": ("mov",),
+        "options": {"profile": "dnxhr_hq"},
+        "hdr_options": {"profile": "dnxhr_hqx"},
+    },
+    "FFV1": {
+        "id": "FFV1",
+        "encoder": "ffv1",
+        "stream_name": "ffv1",
+        "supports_crf": False,
+        "supports_bitrate": False,
+        "default_crf": None,
+        "sdr_pix_fmt": "yuv422p10le",
+        "hdr_pix_fmt": "yuv422p10le",
+        "containers": ("mkv",),
+        "options": {"level": "3"},
+    },
+}
+
+AUDIO_FORMATS: dict[str, dict[str, Any]] = {
+    "aac": {
+        "id": "aac",
+        "label": "AAC (lossy)",
+        "encoder": "aac",
+        "lossless": False,
+        "default_bitrate": DEFAULT_AUDIO_BIT_RATE,
+        "sample_format": "fltp",
+        "containers": ("mp4", "mov", "mkv"),
+    },
+    "pcm_s24le": {
+        "id": "pcm_s24le",
+        "label": "24-bit PCM (lossless)",
+        "encoder": "pcm_s24le",
+        "lossless": True,
+        "default_bitrate": None,
+        "sample_format": "s32",
+        "containers": ("mov", "mkv", "wav"),
+    },
+    "pcm_s16le": {
+        "id": "pcm_s16le",
+        "label": "16-bit PCM (lossless)",
+        "encoder": "pcm_s16le",
+        "lossless": True,
+        "default_bitrate": None,
+        "sample_format": "s16",
+        "containers": ("mov", "mkv", "wav"),
+    },
+    "flac": {
+        "id": "flac",
+        "label": "FLAC (lossless)",
+        "encoder": "flac",
+        "lossless": True,
+        "default_bitrate": None,
+        "sample_format": "s32",
+        "containers": ("mkv", "flac"),
+    },
+}
+
+DELIVERY_PROFILES: dict[str, dict[str, Any]] = {
+    "h264_mp4": {
+        "id": "h264_mp4",
+        "label": "H.264 MP4",
+        "description": "Universal H.264 MP4 delivery with AAC audio.",
+        "container": "mp4",
+        "video_codec": "H.264",
+        "audio_format": "aac",
+        "default_crf": 16,
+        "mezzanine": False,
+    },
+    "hevc_mp4": {
+        "id": "hevc_mp4",
+        "label": "HEVC MP4",
+        "description": "High-efficiency H.265 / HEVC MP4 (10-bit HDR capable) with AAC audio.",
+        "container": "mp4",
+        "video_codec": "HEVC",
+        "audio_format": "aac",
+        "default_crf": 18,
+        "mezzanine": False,
+    },
+    "prores_422_mov": {
+        "id": "prores_422_mov",
+        "label": "ProRes 422 MOV",
+        "description": "Apple ProRes 422 (10-bit 4:2:2) QuickTime mezzanine with 24-bit PCM audio.",
+        "container": "mov",
+        "video_codec": "ProRes 422",
+        "audio_format": "pcm_s24le",
+        "default_crf": None,
+        "mezzanine": True,
+    },
+    "prores_422_hq_mov": {
+        "id": "prores_422_hq_mov",
+        "label": "ProRes 422 HQ MOV",
+        "description": "Apple ProRes 422 HQ (10-bit 4:2:2) mastering mezzanine with 24-bit PCM audio.",
+        "container": "mov",
+        "video_codec": "ProRes 422 HQ",
+        "audio_format": "pcm_s24le",
+        "default_crf": None,
+        "mezzanine": True,
+    },
+    "dnxhr_mov": {
+        "id": "dnxhr_mov",
+        "label": "DNxHR MOV",
+        "description": "Avid DNxHR HQ / HQX QuickTime mezzanine with 24-bit PCM audio.",
+        "container": "mov",
+        "video_codec": "DNxHR",
+        "audio_format": "pcm_s24le",
+        "default_crf": None,
+        "mezzanine": True,
+    },
+    "ffv1_mkv": {
+        "id": "ffv1_mkv",
+        "label": "FFV1 MKV",
+        "description": "Mathematically lossless FFV1 Level 3 Matroska archive with lossless FLAC audio.",
+        "container": "mkv",
+        "video_codec": "FFV1",
+        "audio_format": "flac",
+        "default_crf": None,
+        "mezzanine": True,
+    },
+}
+
+_CAPABILITIES_LOCK = threading.Lock()
+_CAPABILITIES_CACHE: dict[str, Any] | None = None
+
+
+def _has_encoder(encoder_name: str) -> bool:
+    if encoder_name not in av.codecs_available:
+        return False
+    try:
+        av.Codec(encoder_name, "w")
+        return True
+    except Exception:
+        return False
+
+
+def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
+    """Probe `av.codecs_available` at runtime and return supported delivery codecs, containers, and profiles."""
+    global _CAPABILITIES_CACHE
+    with _CAPABILITIES_LOCK:
+        if _CAPABILITIES_CACHE is not None and not force:
+            return copy.deepcopy(_CAPABILITIES_CACHE)
+
+    video_codecs = {}
+    for cid, spec in VIDEO_CODECS.items():
+        video_codecs[cid] = {
+            "id": cid,
+            "encoder": spec["encoder"],
+            "available": _has_encoder(spec["encoder"]),
+            "supports_crf": spec["supports_crf"],
+            "supports_bitrate": spec["supports_bitrate"],
+            "default_crf": spec["default_crf"],
+            "containers": list(spec["containers"]),
+        }
+
+    audio_formats = {}
+    for aid, spec in AUDIO_FORMATS.items():
+        audio_formats[aid] = {
+            "id": aid,
+            "label": spec["label"],
+            "encoder": spec["encoder"],
+            "available": _has_encoder(spec["encoder"]),
+            "lossless": spec["lossless"],
+            "default_bitrate": spec["default_bitrate"],
+            "containers": list(spec["containers"]),
+        }
+
+    containers = {}
+    for cname, spec in CONTAINERS.items():
+        avail_video = [c for c in spec["video_codecs"] if video_codecs.get(c, {}).get("available")]
+        avail_audio = [a for a in spec["audio_formats"] if audio_formats.get(a, {}).get("available")]
+        containers[cname] = {
+            "id": cname,
+            "label": spec["label"],
+            "extension": spec["extension"],
+            "mime_type": spec["mime_type"],
+            "available": bool(avail_video and avail_audio),
+            "video_codecs": avail_video,
+            "audio_formats": avail_audio,
+        }
+
+    profiles = []
+    for pid, spec in DELIVERY_PROFILES.items():
+        v_ok = video_codecs.get(spec["video_codec"], {}).get("available", False)
+        a_ok = audio_formats.get(spec["audio_format"], {}).get("available", False)
+        profiles.append({
+            **spec,
+            "extension": CONTAINERS[spec["container"]]["extension"],
+            "available": bool(v_ok and a_ok),
+        })
+
+    result = {
+        "pyav_version": getattr(av, "__version__", ""),
+        "video_codecs": video_codecs,
+        "audio_formats": audio_formats,
+        "containers": containers,
+        "profiles": profiles,
+        "audio_routing_modes": list(AUDIO_ROUTING_MODES),
+        "stem_formats": [
+            {"id": "wav", "label": "24-bit WAV", "extension": ".wav", "available": audio_formats["pcm_s24le"]["available"]},
+            {"id": "flac", "label": "FLAC (lossless)", "extension": ".flac", "available": audio_formats["flac"]["available"]},
+        ],
+        "interchange_formats": [
+            {"id": "otio", "label": "OpenTimelineIO (.otio)", "extension": ".otio", "available": True},
+            {"id": "fcpxml", "label": "Final Cut Pro XML (.fcpxml)", "extension": ".fcpxml", "available": True},
+            {"id": "edl", "label": "CMX 3600 EDL (.edl)", "extension": ".edl", "available": True},
+        ],
+    }
+    with _CAPABILITIES_LOCK:
+        _CAPABILITIES_CACHE = result
+    return copy.deepcopy(result)
+
+
+_VIDEO_CODEC_ALIASES: dict[str, str] = {
+    "h264": "H.264",
+    "h.264": "H.264",
+    "libx264": "H.264",
+    "hevc": "HEVC",
+    "h265": "HEVC",
+    "h.265": "HEVC",
+    "libx265": "HEVC",
+    "prores_422": "ProRes 422",
+    "prores422": "ProRes 422",
+    "prores_422_hq": "ProRes 422 HQ",
+    "prores422hq": "ProRes 422 HQ",
+    "dnxhr": "DNxHR",
+    "dnxhr_hq": "DNxHR",
+    "dnxhr_hqx": "DNxHR",
+    "dnxhd": "DNxHR",
+    "ffv1": "FFV1",
+}
+
+_PROFILE_ALIASES: dict[str, str] = {
+    "dnxhr_hq_mov": "dnxhr_mov",
+}
+
+
+def resolve_delivery_spec(
+    params: dict[str, Any] | None = None,
+    *,
+    default_crf: int = DEFAULT_CRF,
+    check_available: bool = True,
+) -> dict[str, Any]:
+    """Resolve and validate delivery profile / codec / container / audio / stem options.
+
+    Returns a normalized dict with deterministic keys suitable for fingerprinting and encoding.
+    When `params` omits all delivery fields, returns the backward-compatible default H.264 MP4 spec
+    with `is_default_mp4=True`.
+    """
+    raw = params if isinstance(params, dict) else {}
+    profile_id = raw.get("profile")
+    if profile_id is not None and profile_id != "":
+        profile_id = _PROFILE_ALIASES.get(str(profile_id).lower(), profile_id)
+        if profile_id not in DELIVERY_PROFILES:
+            raise ValueError(
+                f"Unknown delivery profile {profile_id!r}; choose one of {', '.join(DELIVERY_PROFILES)}."
+            )
+        base = DELIVERY_PROFILES[profile_id]
+    else:
+        profile_id = None
+        base = DELIVERY_PROFILES["h264_mp4"]
+
+    raw_codec = raw.get("video_codec") or raw.get("codec")
+    if raw_codec is not None and raw_codec != "":
+        video_codec = raw_codec if raw_codec in VIDEO_CODECS else _VIDEO_CODEC_ALIASES.get(str(raw_codec).lower(), raw_codec)
+    else:
+        video_codec = base["video_codec"]
+    if video_codec not in VIDEO_CODECS:
+        raise ValueError(f"Unknown video codec {video_codec!r}; choose one of {', '.join(VIDEO_CODECS)}.")
+    vspec = VIDEO_CODECS[video_codec]
+
+    container = raw.get("container")
+    if not container:
+        if raw.get("video_codec") or raw.get("codec"):
+            container = base["container"] if base["container"] in vspec["containers"] else vspec["containers"][0]
+        else:
+            container = base["container"]
+    container = str(container).lower().lstrip(".")
+    if container not in CONTAINERS:
+        raise ValueError(f"Unknown container {container!r}; choose one of {', '.join(CONTAINERS)}.")
+    cspec = CONTAINERS[container]
+    if video_codec not in cspec["video_codecs"]:
+        raise ValueError(
+            f"Video codec {video_codec!r} is not supported in {container!r} container "
+            f"(supported containers: {', '.join(vspec['containers'])})."
+        )
+
+    audio_format = raw.get("audio_format")
+    if not audio_format:
+        if base["audio_format"] in cspec["audio_formats"]:
+            audio_format = base["audio_format"]
+        else:
+            audio_format = cspec["audio_formats"][0]
+    audio_format = str(audio_format).lower()
+    if audio_format not in AUDIO_FORMATS:
+        raise ValueError(f"Unknown audio format {audio_format!r}; choose one of {', '.join(AUDIO_FORMATS)}.")
+    if audio_format not in cspec["audio_formats"]:
+        raise ValueError(
+            f"Audio format {audio_format!r} is not supported in {container!r} container "
+            f"(supported audio formats: {', '.join(cspec['audio_formats'])})."
+        )
+
+    crf_in = raw.get("crf")
+    if crf_in is not None and crf_in != "":
+        if isinstance(crf_in, bool):
+            raise ValueError("CRF must be an integer between 0 and 51.")
+        crf = int(crf_in)
+        if not 0 <= crf <= 51:
+            raise ValueError(f"CRF must be between 0 and 51, got {crf}.")
+    else:
+        if profile_id is None:
+            crf = default_crf
+        else:
+            crf = base["default_crf"] if base["default_crf"] is not None else default_crf
+
+    video_bitrate = raw.get("video_bitrate")
+    if video_bitrate is not None and video_bitrate != "":
+        if isinstance(video_bitrate, bool):
+            raise ValueError("video_bitrate must be a positive integer.")
+        video_bitrate = int(video_bitrate)
+        if video_bitrate <= 0:
+            raise ValueError("video_bitrate must be positive.")
+    else:
+        video_bitrate = None
+
+    audio_bitrate = raw.get("audio_bitrate")
+    if audio_bitrate is not None and audio_bitrate != "":
+        if isinstance(audio_bitrate, bool):
+            raise ValueError("audio_bitrate must be a positive integer.")
+        audio_bitrate = int(audio_bitrate)
+        if audio_bitrate <= 0:
+            raise ValueError("audio_bitrate must be positive.")
+    else:
+        audio_bitrate = AUDIO_FORMATS[audio_format]["default_bitrate"]
+
+    audio_routing = str(raw.get("audio_routing") or "replace").lower()
+    if audio_routing not in AUDIO_ROUTING_MODES:
+        raise ValueError(
+            f"Unknown audio_routing {audio_routing!r}; choose one of {', '.join(AUDIO_ROUTING_MODES)}."
+        )
+
+    generated_gain_db = float(raw.get("generated_gain_db", 0.0) or 0.0)
+    soundtrack_gain_db = float(raw.get("soundtrack_gain_db", 0.0) or 0.0)
+    if not (-60.0 <= generated_gain_db <= 24.0):
+        raise ValueError("generated_gain_db must be between -60 and +24 dB.")
+    if not (-60.0 <= soundtrack_gain_db <= 24.0):
+        raise ValueError("soundtrack_gain_db must be between -60 and +24 dB.")
+
+    export_stems = bool(raw.get("export_stems", False))
+    stem_format = str(raw.get("stem_format") or "wav").lower().lstrip(".")
+    if stem_format not in STEM_FORMATS:
+        raise ValueError(f"Unknown stem_format {stem_format!r}; choose one of {', '.join(STEM_FORMATS)}.")
+
+    if check_available:
+        caps = probe_capabilities()
+        if not caps["video_codecs"][video_codec]["available"]:
+            raise ValueError(f"Video encoder {vspec['encoder']!r} for {video_codec!r} is unavailable in this PyAV build.")
+        if not caps["audio_formats"][audio_format]["available"]:
+            raise ValueError(f"Audio encoder {AUDIO_FORMATS[audio_format]['encoder']!r} is unavailable in this PyAV build.")
+        if export_stems:
+            stem_encoder = "pcm_s24le" if stem_format == "wav" else "flac"
+            if not caps["audio_formats"][stem_encoder]["available"]:
+                raise ValueError(f"Stem audio encoder {stem_encoder!r} is unavailable in this PyAV build.")
+
+    is_default_mp4 = (
+        profile_id in (None, "h264_mp4")
+        and container == "mp4"
+        and video_codec == "H.264"
+        and audio_format == "aac"
+        and int(crf) == int(default_crf)
+        and video_bitrate is None
+        and audio_bitrate == DEFAULT_AUDIO_BIT_RATE
+        and audio_routing == "replace"
+        and generated_gain_db == 0.0
+        and soundtrack_gain_db == 0.0
+        and not export_stems
+    )
+
+    return {
+        "profile": profile_id or ("h264_mp4" if is_default_mp4 else None),
+        "container": container,
+        "extension": cspec["extension"],
+        "video_codec": video_codec,
+        "encoder": vspec["encoder"],
+        "crf": int(crf) if vspec["supports_crf"] else None,
+        "video_bitrate": video_bitrate,
+        "audio_format": audio_format,
+        "audio_bitrate": audio_bitrate,
+        "audio_routing": audio_routing,
+        "generated_gain_db": round(generated_gain_db, 3),
+        "soundtrack_gain_db": round(soundtrack_gain_db, 3),
+        "export_stems": export_stems,
+        "stem_format": stem_format,
+        "is_default_mp4": is_default_mp4,
+    }
+
+
+def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Compact deterministic dict for fingerprinting non-default delivery builds, or None for default MP4."""
+    if not spec or spec.get("is_default_mp4"):
+        return None
+    return {
+        "container": spec["container"],
+        "video_codec": spec["video_codec"],
+        "crf": spec["crf"],
+        "video_bitrate": spec["video_bitrate"],
+        "audio_format": spec["audio_format"],
+        "audio_bitrate": spec["audio_bitrate"],
+        "audio_routing": spec["audio_routing"],
+        "generated_gain_db": spec["generated_gain_db"],
+        "soundtrack_gain_db": spec["soundtrack_gain_db"],
+        "export_stems": spec["export_stems"],
+        "stem_format": spec["stem_format"] if spec["export_stems"] else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Audio bus routing, dB gain scaling, clipping protection & stem export
+# ---------------------------------------------------------------------------
+
+def _is_torch_tensor(value: Any) -> bool:
+    return type(value).__module__.startswith("torch") and hasattr(value, "detach")
+
+
+def _to_channel_lists(waveform: Any) -> tuple[list[list[float]], bool]:
+    """Convert a [C, S] or [S] waveform (torch.Tensor, numpy array, or nested list) to list[list[float]]."""
+    was_torch = _is_torch_tensor(waveform)
+    if was_torch:
+        data = waveform.detach().float().cpu().tolist()
+    elif hasattr(waveform, "tolist"):
+        data = waveform.tolist()
+    else:
+        data = waveform
+    if not data:
+        return [[]], was_torch
+    if isinstance(data[0], (int, float)):
+        return [[float(x) for x in data]], was_torch
+    return [[float(x) for x in ch] for ch in data], was_torch
+
+
+def _from_channel_lists(channels: list[list[float]], *, as_torch: bool) -> Any:
+    if as_torch:
+        import torch
+        return torch.tensor(channels, dtype=torch.float32)
+    return channels
+
+
+def _resample_linear_lists(channels: list[list[float]], src_rate: int, dst_rate: int) -> list[list[float]]:
+    if src_rate == dst_rate or not channels or not channels[0]:
+        return channels
+    src_len = len(channels[0])
+    dst_len = max(1, int(round(src_len * dst_rate / src_rate)))
+    ratio = src_rate / dst_rate
+    out: list[list[float]] = []
+    for ch in channels:
+        dst_ch = [0.0] * dst_len
+        for i in range(dst_len):
+            pos = i * ratio
+            idx = int(pos)
+            frac = pos - idx
+            if idx + 1 < src_len:
+                dst_ch[i] = ch[idx] * (1.0 - frac) + ch[idx + 1] * frac
+            else:
+                dst_ch[i] = ch[src_len - 1]
+        out.append(dst_ch)
+    return out
+
+
+def _apply_clip_protection(channels: list[list[float]], *, threshold: float = 0.98) -> list[list[float]]:
+    """Soft-knee limiter / peak protection keeping all samples strictly within [-1.0, 1.0]."""
+    peak = 0.0
+    for ch in channels:
+        for s in ch:
+            a = abs(s)
+            if a > peak:
+                peak = a
+    if peak <= 1.0:
+        return channels
+    # Soft-knee tanh limiting above `threshold` with guaranteed [-1, 1] ceiling.
+    knee = max(0.5, min(0.99, threshold))
+    headroom = 1.0 - knee
+    out: list[list[float]] = []
+    for ch in channels:
+        limited = []
+        for s in ch:
+            a = abs(s)
+            if a <= knee:
+                limited.append(s)
+            else:
+                sign = 1.0 if s >= 0.0 else -1.0
+                excess = (a - knee) / headroom
+                val = knee + headroom * math.tanh(excess)
+                limited.append(sign * min(1.0, val))
+        out.append(limited)
+    return out
+
+
+def _db_to_linear(db: float) -> float:
+    return math.pow(10.0, float(db) / 20.0)
+
+
+def mix_audio_buses(
+    generated: tuple[Any, int] | None,
+    soundtrack: tuple[Any, int] | None,
+    *,
+    mode: str = "replace",
+    generated_gain_db: float = 0.0,
+    soundtrack_gain_db: float = 0.0,
+    clip_protect: bool = True,
+) -> tuple[Any, int] | None:
+    """Route and mix generated clip audio and soundtrack audio buses.
+
+    Args:
+        generated: `(waveform [C, S], sample_rate)` or None.
+        soundtrack: `(waveform [C, S], sample_rate)` or None.
+        mode: `'replace'` (soundtrack replaces generated when active),
+              `'mix'` (combines both buses with per-bus dB gain & clipping protection),
+              `'generated_only'` (ignores soundtrack bus).
+        generated_gain_db: Gain in dB for generated bus (default 0.0).
+        soundtrack_gain_db: Gain in dB for soundtrack bus (default 0.0).
+        clip_protect: If True, apply soft-knee clipping protection so samples stay in [-1, 1].
+    """
+    if mode not in AUDIO_ROUTING_MODES:
+        raise ValueError(f"Unknown audio_routing mode {mode!r}; choose one of {', '.join(AUDIO_ROUTING_MODES)}.")
+
+    if mode == "generated_only":
+        if generated is None:
+            return None
+        if generated_gain_db == 0.0:
+            return generated
+        gen_ch, was_torch = _to_channel_lists(generated[0])
+        gain = _db_to_linear(generated_gain_db)
+        scaled = [[s * gain for s in ch] for ch in gen_ch]
+        if clip_protect:
+            scaled = _apply_clip_protection(scaled)
+        return _from_channel_lists(scaled, as_torch=was_torch), int(generated[1])
+
+    if mode == "replace":
+        if soundtrack is not None:
+            if soundtrack_gain_db == 0.0:
+                return soundtrack
+            st_ch, was_torch = _to_channel_lists(soundtrack[0])
+            gain = _db_to_linear(soundtrack_gain_db)
+            scaled = [[s * gain for s in ch] for ch in st_ch]
+            if clip_protect:
+                scaled = _apply_clip_protection(scaled)
+            return _from_channel_lists(scaled, as_torch=was_torch), int(soundtrack[1])
+        if generated is None:
+            return None
+        if generated_gain_db == 0.0:
+            return generated
+        gen_ch, was_torch = _to_channel_lists(generated[0])
+        gain = _db_to_linear(generated_gain_db)
+        scaled = [[s * gain for s in ch] for ch in gen_ch]
+        if clip_protect:
+            scaled = _apply_clip_protection(scaled)
+        return _from_channel_lists(scaled, as_torch=was_torch), int(generated[1])
+
+    # mode == "mix"
+    if generated is None and soundtrack is None:
+        return None
+    if generated is None:
+        return mix_audio_buses(
+            None, soundtrack, mode="replace", soundtrack_gain_db=soundtrack_gain_db, clip_protect=clip_protect
+        )
+    if soundtrack is None:
+        return mix_audio_buses(
+            generated, None, mode="generated_only", generated_gain_db=generated_gain_db, clip_protect=clip_protect
+        )
+
+    gen_wave, gen_sr = generated
+    st_wave, st_sr = soundtrack
+    gen_sr, st_sr = int(gen_sr), int(st_sr)
+    target_sr = max(gen_sr, st_sr)
+
+    # Fast torch path when torch is available and tensors were supplied
+    if _is_torch_tensor(gen_wave) and _is_torch_tensor(st_wave):
+        import torch
+        g = gen_wave.detach().float().cpu()
+        s = st_wave.detach().float().cpu()
+        if g.ndim == 1:
+            g = g.unsqueeze(0)
+        if s.ndim == 1:
+            s = s.unsqueeze(0)
+        if gen_sr != target_sr:
+            new_len = max(1, int(round(g.shape[-1] * target_sr / gen_sr)))
+            g = torch.nn.functional.interpolate(g.unsqueeze(0), size=new_len, mode="linear", align_corners=False)[0]
+        if st_sr != target_sr:
+            new_len = max(1, int(round(s.shape[-1] * target_sr / st_sr)))
+            s = torch.nn.functional.interpolate(s.unsqueeze(0), size=new_len, mode="linear", align_corners=False)[0]
+        channels = max(g.shape[0], s.shape[0], 1)
+        if g.shape[0] < channels:
+            g = g.repeat(channels, 1)[:channels]
+        if s.shape[0] < channels:
+            s = s.repeat(channels, 1)[:channels]
+        length = max(g.shape[-1], s.shape[-1])
+        if g.shape[-1] < length:
+            g = torch.nn.functional.pad(g, (0, length - g.shape[-1]))
+        if s.shape[-1] < length:
+            s = torch.nn.functional.pad(s, (0, length - s.shape[-1]))
+        mixed = g * _db_to_linear(generated_gain_db) + s * _db_to_linear(soundtrack_gain_db)
+        if clip_protect and float(mixed.abs().max().item()) > 1.0:
+            knee = 0.98
+            headroom = 1.0 - knee
+            abs_m = mixed.abs()
+            excess = (abs_m - knee).clamp(min=0.0) / headroom
+            limited = knee + headroom * torch.tanh(excess)
+            mixed = torch.where(abs_m <= knee, mixed, mixed.sign() * limited).clamp(-1.0, 1.0)
+        return mixed, target_sr
+
+    # Pure Python fallback (no torch/numpy needed)
+    gen_ch, was_torch_g = _to_channel_lists(gen_wave)
+    st_ch, was_torch_s = _to_channel_lists(st_wave)
+    if gen_sr != target_sr:
+        gen_ch = _resample_linear_lists(gen_ch, gen_sr, target_sr)
+    if st_sr != target_sr:
+        st_ch = _resample_linear_lists(st_ch, st_sr, target_sr)
+    n_ch = max(len(gen_ch), len(st_ch), 1)
+    while len(gen_ch) < n_ch:
+        gen_ch.append(list(gen_ch[0]))
+    while len(st_ch) < n_ch:
+        st_ch.append(list(st_ch[0]))
+    length = max(len(gen_ch[0]), len(st_ch[0]))
+    g_gain = _db_to_linear(generated_gain_db)
+    s_gain = _db_to_linear(soundtrack_gain_db)
+    mixed_ch: list[list[float]] = []
+    for c in range(n_ch):
+        gc, sc = gen_ch[c], st_ch[c]
+        gl, sl = len(gc), len(sc)
+        out_c = [
+            (gc[i] if i < gl else 0.0) * g_gain + (sc[i] if i < sl else 0.0) * s_gain
+            for i in range(length)
+        ]
+        mixed_ch.append(out_c)
+    if clip_protect:
+        mixed_ch = _apply_clip_protection(mixed_ch)
+    return _from_channel_lists(mixed_ch, as_torch=(was_torch_g or was_torch_s)), target_sr
+
+
+def _pack_audio_planes(channels: list[list[float]], sample_format: str) -> list[bytes]:
+    """Pack float32 [-1, 1] channel lists into raw byte planes for PyAV AudioFrame."""
+    n_ch = len(channels)
+    n_samples = len(channels[0]) if n_ch else 0
+    if sample_format == "fltp":
+        planes = []
+        for ch in channels:
+            arr = array.array("f", (max(-1.0, min(1.0, s)) for s in ch))
+            planes.append(arr.tobytes())
+        return planes
+    if sample_format == "s16":
+        interleaved = array.array("h")
+        for i in range(n_samples):
+            for c in range(n_ch):
+                v = max(-1.0, min(1.0, channels[c][i]))
+                interleaved.append(max(-32768, min(32767, int(round(v * 32767.0)))))
+        return [interleaved.tobytes()]
+    if sample_format == "s32":
+        interleaved = array.array("i")
+        scale = 2147483647.0
+        for i in range(n_samples):
+            for c in range(n_ch):
+                v = max(-1.0, min(1.0, channels[c][i]))
+                # Quantize to 24-bit precision aligned to upper 24 bits of s32 for pcm_s24le / 24-bit flac
+                iv = max(-2147483648, min(2147483647, int(round(v * scale))))
+                interleaved.append(iv & ~0xFF)
+        return [interleaved.tobytes()]
+    raise ValueError(f"Unsupported sample_format {sample_format!r}")
+
+
+def encode_audio_to_stream(container, stream, waveform: Any, sample_rate: int, audio_format: str = "aac") -> int:
+    """Mux `waveform` ([C, S] float in [-1, 1]) into an open PyAV `container` and `stream`. Returns sample count."""
+    channels, _ = _to_channel_lists(waveform)
+    n_ch = len(channels)
+    n_samples = len(channels[0]) if n_ch else 0
+    if n_samples == 0:
+        return 0
+    layout = "mono" if n_ch == 1 else "stereo"
+    if n_ch > 2:
+        channels = channels[:2]
+        n_ch = 2
+    target_fmt = stream.codec_context.format.name if stream.codec_context.format else AUDIO_FORMATS[audio_format]["sample_format"]
+    chunk_size = 4096
+    pts = 0
+    for start in range(0, n_samples, chunk_size):
+        end = min(n_samples, start + chunk_size)
+        sub = [ch[start:end] for ch in channels]
+        frame = av.AudioFrame(format=target_fmt, layout=layout, samples=end - start)
+        frame.sample_rate = int(sample_rate)
+        frame.pts = pts
+        planes = _pack_audio_planes(sub, target_fmt)
+        for idx, raw_bytes in enumerate(planes):
+            frame.planes[idx].update(raw_bytes)
+        for pkt in stream.encode(frame):
+            container.mux(pkt)
+        pts += end - start
+    for pkt in stream.encode(None):
+        container.mux(pkt)
+    return n_samples
+
+
+def write_audio_file(path: str, waveform: Any, sample_rate: int, audio_format: str = "pcm_s24le") -> dict[str, Any]:
+    """Write a standalone lossless audio file (24-bit WAV or FLAC) via PyAV atomically."""
+    if audio_format not in ("pcm_s24le", "pcm_s16le", "flac"):
+        raise ValueError(f"Standalone audio export requires pcm_s24le, pcm_s16le, or flac; got {audio_format!r}.")
+    channels, _ = _to_channel_lists(waveform)
+    n_ch = min(2, max(1, len(channels)))
+    n_samples = len(channels[0]) if channels else 0
+    layout = "mono" if n_ch == 1 else "stereo"
+    ext = ".flac" if audio_format == "flac" else ".wav"
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.{threading.get_ident()}.tmp{ext}"
+    try:
+        with av.open(tmp_path, mode="w") as container:
+            stream = container.add_stream(audio_format, rate=int(sample_rate), layout=layout)
+            if audio_format == "flac":
+                stream.codec_context.format = "s32"
+            encode_audio_to_stream(container, stream, channels[:n_ch], int(sample_rate), audio_format=audio_format)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+    return {
+        "file": os.path.basename(path),
+        "path": path,
+        "format": "flac" if audio_format == "flac" else "wav",
+        "codec": audio_format,
+        "sample_rate": int(sample_rate),
+        "channels": n_ch,
+        "samples": n_samples,
+        "duration": n_samples / float(sample_rate) if sample_rate else 0.0,
+    }
+
+
+def export_audio_stems(
+    folder: str,
+    prefix: str,
+    *,
+    generated: tuple[Any, int] | None = None,
+    soundtrack_slots: dict[str, tuple[Any, int]] | None = None,
+    mixed: tuple[Any, int] | None = None,
+    stem_format: str = "wav",
+) -> list[dict[str, Any]]:
+    """Export aligned lossless audio stems (24-bit WAV or FLAC) for generated, soundtrack slots, and combined mix."""
+    fmt = str(stem_format or "wav").lower().lstrip(".")
+    if fmt not in STEM_FORMATS:
+        raise ValueError(f"Unknown stem_format {stem_format!r}; choose one of {', '.join(STEM_FORMATS)}.")
+    audio_codec = "pcm_s24le" if fmt == "wav" else "flac"
+    ext = ".wav" if fmt == "wav" else ".flac"
+    os.makedirs(folder, exist_ok=True)
+    stems: list[dict[str, Any]] = []
+
+    if generated is not None:
+        wave, sr = generated
+        fname = f"{prefix}_stem_generated{ext}"
+        info = write_audio_file(os.path.join(folder, fname), wave, int(sr), audio_format=audio_codec)
+        stems.append({"bus": "generated", "role": "generated", **info})
+
+    for slot in sorted((soundtrack_slots or {}).keys()):
+        pair = soundtrack_slots[slot]
+        if pair is None:
+            continue
+        wave, sr = pair
+        safe_slot = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in str(slot))
+        fname = f"{prefix}_stem_{safe_slot}{ext}"
+        info = write_audio_file(os.path.join(folder, fname), wave, int(sr), audio_format=audio_codec)
+        stems.append({"bus": slot, "role": f"soundtrack_{safe_slot}", **info})
+
+    if mixed is not None:
+        wave, sr = mixed
+        fname = f"{prefix}_stem_mix{ext}"
+        info = write_audio_file(os.path.join(folder, fname), wave, int(sr), audio_format=audio_codec)
+        stems.append({"bus": "mix", "role": "mix", **info})
+
+    return stems
