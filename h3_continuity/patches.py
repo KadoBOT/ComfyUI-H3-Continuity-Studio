@@ -330,6 +330,82 @@ def _validate_keyframe_image(patch_id: str, image) -> dict:
     return copy.deepcopy(image)
 
 
+def _parse_keyframe_guides(patch_id: str, item: dict, in_frame: int, out_frame: int) -> tuple[list[dict], int | None, dict | None]:
+    """Validate and normalize `keyframe_guides` for a `keyframe_chunk` patch.
+
+    Returns `(keyframe_guides, guide_frame, keyframe_image)` where `keyframe_guides`
+    is sorted in ascending `frame` order and `guide_frame` / `keyframe_image` mirror
+    the first guide entry for backward compatibility.
+    """
+    raw_guides = item.get("keyframe_guides")
+    if raw_guides is not None:
+        if not isinstance(raw_guides, list):
+            raise ValueError(f"patch {patch_id!r} keyframe_guides must be a list")
+        normalized: list[dict] = []
+        seen_frames: set[int] = set()
+        for idx, entry in enumerate(raw_guides):
+            if not isinstance(entry, dict):
+                raise ValueError(f"patch {patch_id!r} keyframe_guides[{idx}] must be an object")
+            frame = entry.get("frame")
+            if not _is_int(frame):
+                raise ValueError(f"patch {patch_id!r} keyframe_guides[{idx}].frame must be a whole number")
+            if not in_frame <= frame < out_frame:
+                raise ValueError(
+                    f"patch {patch_id!r} keyframe_guides[{idx}].frame ({frame}) must be within [{in_frame}, {out_frame})"
+                )
+            if frame in seen_frames:
+                raise ValueError(f"patch {patch_id!r} keyframe_guides contains duplicate frame {frame}")
+            seen_frames.add(frame)
+            raw_img = entry.get("image")
+            image = _validate_keyframe_image(patch_id, raw_img) if raw_img is not None else None
+            raw_prompt = entry.get("retouch_prompt")
+            if raw_prompt is None:
+                retouch_prompt = ""
+            elif isinstance(raw_prompt, str):
+                retouch_prompt = raw_prompt
+            else:
+                raise ValueError(f"patch {patch_id!r} keyframe_guides[{idx}].retouch_prompt must be text")
+            normalized.append({
+                "frame": frame,
+                "image": image,
+                "retouch_prompt": retouch_prompt,
+            })
+        normalized.sort(key=lambda g: g["frame"])
+        if normalized:
+            primary = normalized[0]
+            return normalized, primary["frame"], copy.deepcopy(primary["image"])
+        return [], in_frame, None
+
+    raw_image = item.get("keyframe_image")
+    if raw_image is None:
+        raw_image = item.get("guide_image")
+    keyframe_image = _validate_keyframe_image(patch_id, raw_image) if raw_image is not None else None
+    raw_guide_frame = item.get("guide_frame")
+    if raw_guide_frame is None:
+        guide_frame = in_frame
+    else:
+        if not _is_int(raw_guide_frame):
+            raise ValueError(f"patch {patch_id!r} guide_frame must be a whole number")
+        if not in_frame <= raw_guide_frame < out_frame:
+            raise ValueError(
+                f"patch {patch_id!r} guide_frame ({raw_guide_frame}) must be within [{in_frame}, {out_frame})"
+            )
+        guide_frame = raw_guide_frame
+    raw_retouch = item.get("retouch_prompt")
+    if raw_retouch is None:
+        retouch_prompt = ""
+    elif isinstance(raw_retouch, str):
+        retouch_prompt = raw_retouch
+    else:
+        raise ValueError(f"patch {patch_id!r} retouch_prompt must be text")
+    guides = [{
+        "frame": guide_frame,
+        "image": copy.deepcopy(keyframe_image),
+        "retouch_prompt": retouch_prompt,
+    }]
+    return guides, guide_frame, keyframe_image
+
+
 def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[dict]:
     """Validate and normalize `raw_box["patches"]`.
 
@@ -475,26 +551,14 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
         if kind == "audio_patch":
             keyframe_image = None
             guide_frame = None
+            keyframe_guides = []
         elif kind == "keyframe_chunk":
-            raw_image = item.get("keyframe_image")
-            if raw_image is None:
-                raw_image = item.get("guide_image")
-            keyframe_image = _validate_keyframe_image(patch_id, raw_image) if raw_image is not None else None
-            raw_guide_frame = item.get("guide_frame")
-            if raw_guide_frame is None:
-                guide_frame = in_frame
-            else:
-                if not _is_int(raw_guide_frame):
-                    raise ValueError(f"patch {patch_id!r} guide_frame must be a whole number")
-                if not in_frame <= raw_guide_frame < out_frame:
-                    raise ValueError(
-                        f"patch {patch_id!r} guide_frame ({raw_guide_frame}) must be within [{in_frame}, {out_frame})"
-                    )
-                guide_frame = raw_guide_frame
+            keyframe_guides, guide_frame, keyframe_image = _parse_keyframe_guides(patch_id, item, in_frame, out_frame)
         else:
             guide_frame = None
             raw_image = item.get("keyframe_image")
             keyframe_image = _validate_keyframe_image(patch_id, raw_image) if raw_image is not None else None
+            keyframe_guides = []
 
         if kind == "audio_patch" and audio_mode == "duck":
             raw_gain = item.get("gain_db")
@@ -528,6 +592,7 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
             "source_take": source_take,
             "keyframe_image": keyframe_image,
             "guide_frame": guide_frame,
+            "keyframe_guides": keyframe_guides,
             "gain_db": gain_db,
         })
     return parsed

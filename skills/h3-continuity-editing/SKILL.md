@@ -36,8 +36,8 @@ See `h3-continuity-sound` for timeline `audio_clips`, `in_full_video`, and unifi
 ## Keyframe-first surgical still fix (`kind: "keyframe_chunk"`)
 
 1. `POST /h3c/patches/extract-frame` extracts clip-local frame `k` via pure PyAV (handles 24/48/72 fps and archived `source_take`).
-2. **Fix Still Frame** calls `POST /h3c/stills/prepare` with `target: {kind: "patch_frame", patch, frame, source_file}`, pinning the extracted frame as `<Picture 1>` in `H3C_MiniMaxH3ImageStill` or custom pixel still workflows — or upload a retouched PNG via `POST /h3c/stills/import`.
-3. Renders with Arm A + `MiniMaxH3AddGuide` anchored at `(context_frames + guide_frame) - output_start_l`; when `H3C_ContinuityProtection` is active, capstone suppression ensures the keyframe guide owns the target pose.
+2. **Fix Still Frame** stores an ordered `keyframe_guides` list (`[{frame, image, retouch_prompt}, ...]`) directly on the patch (legacy `guide_frame` / `keyframe_image` patches normalize into a single-entry list on load, and `retouch_prompt` persists across reloads/undo). Calling `POST /h3c/stills/prepare` with `target: {kind: "patch_frame", patch, frame, source_file}` pins the extracted frame as `<Picture 1>` in `H3C_MiniMaxH3ImageStill` or custom pixel still workflows — or upload a retouched PNG via `POST /h3c/stills/import`; completed async stills attach by `(patch, frame)`.
+3. Renders with Arm A + `MiniMaxH3AddGuide` for every anchor with an image in ascending frame order at `(context_frames + frame) - output_start_l` (deduplicating colliding `minimax_keyframes` indices first and recording `guide_frames` in segment metadata); when `H3C_ContinuityProtection` is active, capstone suppression ensures the keyframe guides own the target poses.
 
 ## NLE operations, comping, batching, bridges & Flatten
 

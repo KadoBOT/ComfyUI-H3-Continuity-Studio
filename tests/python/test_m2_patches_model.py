@@ -416,6 +416,76 @@ class M2PatchesModelTests(unittest.TestCase):
         elig_af = patches.check_flatten_eligibility(tl_aud_fade, 0, "", manifest_long)
         self.assertEqual((elig_af.mode, elig_af.needs_audio_vae), ("gpu", True))
 
+    def test_parse_keyframe_guides_multi_anchor_and_legacy_migration(self):
+        img_a = {"filename": "a.png", "subfolder": "h3_previews", "type": "output"}
+        img_b = {"filename": "b.png", "subfolder": "pictures", "type": "input"}
+        parsed = patches.parse_patches({
+            "frames": 124,
+            "patches": [
+                {
+                    "id": "p_multi",
+                    "kind": "keyframe_chunk",
+                    "in_frame": 20,
+                    "out_frame": 80,
+                    "keyframe_guides": [
+                        {"frame": 65, "image": img_b, "retouch_prompt": "Raise hand"},
+                        {"frame": 35, "image": img_a, "retouch_prompt": "Fix face"},
+                    ],
+                },
+                {
+                    "id": "p_legacy",
+                    "kind": "keyframe_chunk",
+                    "in_frame": 80,
+                    "out_frame": 110,
+                    "guide_frame": 92,
+                    "keyframe_image": img_a,
+                },
+            ],
+        })
+        self.assertEqual([g["frame"] for g in parsed[0]["keyframe_guides"]], [35, 65])
+        self.assertEqual(parsed[0]["keyframe_guides"][0]["retouch_prompt"], "Fix face")
+        self.assertEqual(parsed[0]["keyframe_guides"][1]["retouch_prompt"], "Raise hand")
+        self.assertEqual(parsed[0]["guide_frame"], 35)
+        self.assertEqual(parsed[0]["keyframe_image"]["filename"], "a.png")
+
+        self.assertEqual(parsed[1]["keyframe_guides"], [
+            {"frame": 92, "image": img_a, "retouch_prompt": ""},
+        ])
+
+        for bad in (
+            {
+                "id": "dup",
+                "kind": "keyframe_chunk",
+                "in_frame": 20,
+                "out_frame": 80,
+                "keyframe_guides": [{"frame": 35, "image": None}, {"frame": 35, "image": None}],
+            },
+            {
+                "id": "oob_hi",
+                "kind": "keyframe_chunk",
+                "in_frame": 20,
+                "out_frame": 80,
+                "keyframe_guides": [{"frame": 80, "image": None}],
+            },
+            {
+                "id": "oob_lo",
+                "kind": "keyframe_chunk",
+                "in_frame": 20,
+                "out_frame": 80,
+                "keyframe_guides": [{"frame": 19, "image": None}],
+            },
+            {
+                "id": "bad_img_trav",
+                "kind": "keyframe_chunk",
+                "in_frame": 20,
+                "out_frame": 80,
+                "keyframe_guides": [{"frame": 30, "image": {"filename": "../x.png", "subfolder": "h3_previews", "type": "output"}}],
+            },
+        ):
+            with self.subTest(bad=bad["id"]):
+                with self.assertRaises(ValueError):
+                    patches.parse_patches({"frames": 124, "patches": [bad]})
+
 
 if __name__ == "__main__":
     unittest.main()

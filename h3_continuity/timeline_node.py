@@ -3799,22 +3799,43 @@ class H3C_Timeline(io.ComfyNode):
                                      connected_videos=(), render_seed=None, defer_full_video=False,
                                      pin_target_audio=False):
         """Keyframe-first surgical still engine: Arm A visual chunk patch + `MiniMaxH3AddGuide` pinned at
-        sampler-local `(context_frames + guide_frame) - window.output_start_l` after prefix/suffix guide drops."""
+        sampler-local `(context_frames + guide_frame) - window.output_start_l` for each anchor in
+        `keyframe_guides` (ascending frame order) after prefix/suffix guide drops."""
         patch_id = patch["id"]
-        keyframe_image = patch.get("keyframe_image")
-        if not keyframe_image:
+        in_frame, out_frame = patch["in_frame"], patch["out_frame"]
+
+        raw_guides = patch.get("keyframe_guides")
+        if isinstance(raw_guides, list):
+            guides = raw_guides
+        else:
+            guides = [{"frame": patch.get("guide_frame"), "image": patch.get("keyframe_image")}]
+
+        active_guides = []
+        seen_frames = set()
+        for entry in guides:
+            if not isinstance(entry, dict):
+                raise ValueError(f"H3 Timeline: keyframe patch {patch_id!r} guide entry must be an object")
+            gf = entry.get("frame")
+            if type(gf) is not int or not (in_frame <= gf < out_frame):
+                raise ValueError(
+                    f"H3 Timeline: keyframe patch {patch_id!r} guide_frame ({gf!r}) "
+                    f"must be within [{in_frame}, {out_frame})"
+                )
+            if gf in seen_frames:
+                raise ValueError(f"H3 Timeline: keyframe patch {patch_id!r} contains duplicate guide frame {gf}")
+            seen_frames.add(gf)
+            img = entry.get("image")
+            if img:
+                active_guides.append((gf, img))
+
+        if not active_guides:
             raise ValueError(
                 "H3 Timeline: generate or upload a guide still image before rendering this keyframe patch."
             )
-        in_frame, out_frame = patch["in_frame"], patch["out_frame"]
-        guide_frame = patch.get("guide_frame")
-        if type(guide_frame) is not int or not (in_frame <= guide_frame < out_frame):
-            raise ValueError(
-                f"H3 Timeline: keyframe patch {patch_id!r} guide_frame ({guide_frame!r}) "
-                f"must be within [{in_frame}, {out_frame})"
-            )
 
-        pixels = shot_preview.load_patch_guide_image(keyframe_image)[:1]
+        active_guides.sort(key=lambda pair: pair[0])
+        loaded_guides = [(gf, shot_preview.load_patch_guide_image(img)[:1]) for gf, img in active_guides]
+
         base_out = cls._render_ai_chunk_patch(
             index,
             patch,
@@ -3839,30 +3860,44 @@ class H3C_Timeline(io.ComfyNode):
         )
         positive, neg_out, latent, segment, effective_seed, final_prompt, info = base_out.args
         window = patches.PatchWindow(**segment.timeline["patch_window"])
-        frame_idx = patches.compute_keyframe_guide_index(window.context_frames, guide_frame, window)
+        resolved_guides = [
+            (gf, patches.compute_keyframe_guide_index(window.context_frames, gf, window), pixels)
+            for gf, pixels in loaded_guides
+        ]
+        target_indices = {frame_idx for _, frame_idx, _ in resolved_guides}
         positive = [
             [
                 embedding,
                 {
                     **meta,
                     "minimax_keyframes": [
-                        kf for kf in meta.get("minimax_keyframes", []) if kf.get("resolved_frame_index") != frame_idx
+                        kf
+                        for kf in meta.get("minimax_keyframes", [])
+                        if kf.get("resolved_frame_index") not in target_indices
                     ],
                 },
             ]
             for embedding, meta in positive
         ]
-        positive = conditioning._core().MiniMaxH3AddGuide.execute(
-            positive, latent, frame_idx, vae=vae, image=pixels
-        ).args[0]
+        for _gf, frame_idx, pixels in resolved_guides:
+            positive = conditioning._core().MiniMaxH3AddGuide.execute(
+                positive, latent, frame_idx, vae=vae, image=pixels
+            ).args[0]
         if isinstance(segment.protection_source, dict) and segment.protection_source.get("status") == "ready":
             segment.protection_source["capstone_suppressed"] = "Patch keyframe guide owns the target pose."
+        guide_frames = [gf for gf, _, _ in resolved_guides]
         segment.timeline["patch_kind"] = "keyframe_chunk"
-        segment.timeline["guide_frame"] = guide_frame
+        segment.timeline["guide_frame"] = guide_frames[0]
+        segment.timeline["guide_frames"] = guide_frames
         if isinstance(segment.patch_meta, dict):
             segment.patch_meta["patch_kind"] = "keyframe_chunk"
-            segment.patch_meta["guide_frame"] = guide_frame
-        info = f"{info} Guide frame {guide_frame} (index {frame_idx})."
+            segment.patch_meta["guide_frame"] = guide_frames[0]
+            segment.patch_meta["guide_frames"] = guide_frames
+        if len(resolved_guides) == 1:
+            info = f"{info} Guide frame {guide_frames[0]} (index {resolved_guides[0][1]})."
+        else:
+            summary = ", ".join(f"{gf} (index {idx})" for gf, idx, _ in resolved_guides)
+            info = f"{info} Guide frames {summary}."
         return io.NodeOutput(
             positive, neg_out, latent, segment, effective_seed, final_prompt, info,
             ui=base_out.ui,
