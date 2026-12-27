@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=b4dbf695a348';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=ce1e59f42352';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=502b9fe5e163';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=4228606d880d';
 import * as videoLayers from './h3c_layers.mjs?v=4228606d880d';
@@ -22,7 +22,7 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=96dedb36758d';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=f3f728d3c2d1';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=b0f4472a5c58';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=b57e5adc1185';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=cb6e06a32877';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=23a88b05c4ea';
@@ -31,7 +31,7 @@ import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=f64214d02b47';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=4a95d4702e55';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=e451db8c38f0';
 
 export { MAX_TAKES };
 
