@@ -66,6 +66,23 @@ frame, and `trim_out` has not already cut off the closing frame:
   and full-video fingerprints all account for `loop_trim`. If `trim_out` cuts off the last clip's closing frame, loop
   trimming is inactive and `/h3c/timeline/status` emits a `loop_tail_trimmed` seam warning.
 
+## Unified PyAV mezzanine delivery and lossless audio stems
+
+In addition to default H.264 MP4 (`quality: "draft"` / `quality: "master"`), Studio's **Export…** dialog,
+`POST /h3c/timeline/video/build`, `POST /h3c/timeline/export/stems`,
+and `POST /h3c/api/v1/projects/{project_id}/export` support:
+
+- **Mezzanine & delivery profiles** (probed at runtime via `av.codecs_available` and exposed in `status.delivery_capabilities` and `GET /h3c/api/v1/capabilities`):
+  - `h264_mp4` (H.264 / `libx264` + AAC in `.mp4`)
+  - `hevc_mp4` (HEVC / `libx265` + AAC in `.mp4`)
+  - `prores_422_mov` (Apple ProRes 422 + 24-bit PCM in `.mov`)
+  - `prores_422_hq_mov` (Apple ProRes 422 HQ + 24-bit PCM in `.mov`)
+  - `dnxhr_hq_mov` (Avid DNxHR HQ / HQX + 24-bit PCM in `.mov`)
+  - `ffv1_mkv` (FFV1 lossless + FLAC in `.mkv`)
+- **Configurable audio bus routing & lossless stems**:
+  - `audio_routing`: `"replace"` (default: soundtrack replaces generated clip audio when present), `"mix"` (blend generated clip audio + soundtrack with `generated_gain_db` / `soundtrack_gain_db` and soft-knee clipping protection), or `"generated_only"`.
+  - Standalone or sidecar lossless stems in 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) for the generated bus, each soundtrack slot, and combined mix.
+
 `tests/verify_full_video.py <artifact-directory> [--serve PORT]` verifies four synthetic boxes through
 the real Timeline/Save Segment/status path on CPU. The optional server exposes the fixture for browser
 playback and download checks without restarting the installed ComfyUI.

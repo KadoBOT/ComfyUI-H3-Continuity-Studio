@@ -1,24 +1,24 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=f29fb9f1768f';
+import * as model from './h3c_timeline_model.mjs?v=04f900371037';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=f29fb9f1768f';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=c4c471c306f5';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=04f900371037';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=475aa9f8a4d5';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=3ce3c21c6da0';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=0cc3de5c51b9';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=2c1861f4bf72';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=da95432cbe9f';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=0f6bc7b6d185';
-import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=05afe0741cb2';
+import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
+import { icon } from './h3c_icons.mjs?v=f3365888cb6a';
 import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=f29fb9f1768f';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=04f900371037';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=6474abffd192';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=9ccfc6becd47';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=b671b61719a4';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=987a2188fe2a';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -28,6 +28,14 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=9e7f9c7aad49';
+import {
+  resolveSnap,
+  resolveSnapFrame,
+  isSnapBypass,
+  createPixelTrackAdapter,
+  bindPointerDrag,
+} from './h3c_timeline_interactions.mjs?v=ecada1d02306';
+import { placeClip } from './h3c_track_editor.mjs?v=12c6a1ffe0f9';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -1142,7 +1150,24 @@ const CSS = `
 .h3cet-tick.major::after { height: 9px; background: #5a667e; }
 .h3cet-tick-lbl { position: absolute; top: 4px; left: 4px; font-size: 9.5px; line-height: 1; color: #8791a5; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .h3cet-ruler-bridge { position: absolute; top: 0; bottom: 0; background: rgba(127,148,240,0.18); border-left: 1px solid rgba(127,148,240,0.48); border-right: 1px solid rgba(127,148,240,0.48); pointer-events: none; }
-.h3cet-ruler-range { position: absolute; top: 0; bottom: 0; background: rgba(111,163,239,0.22); border-left: 1.5px solid #6fa3ef; border-right: 1.5px solid #6fa3ef; pointer-events: none; }
+.h3cet-ruler-range { position: absolute; top: 0; bottom: 0; background: rgba(111,163,239,0.22); border-left: 1.5px solid #6fa3ef; border-right: 1.5px solid #6fa3ef; pointer-events: none; z-index: 4; }
+.h3cet-ruler-edge { position: absolute; top: 0; bottom: 0; width: 10px; transform: translateX(-50%); pointer-events: auto; cursor: ew-resize; z-index: 9; background: transparent; }
+.h3cet-ruler-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%); background: #6fa3ef; }
+.h3cet-ruler-edge.is-out::after { background: #f0c674; }
+.h3cet-ruler-edge:hover::after { width: 3px; box-shadow: 0 0 6px rgba(111,163,239,0.8); }
+.h3cet-range-handle { position: absolute; top: 0; bottom: 0; width: 10px; transform: translateX(-50%); pointer-events: auto; cursor: ew-resize; z-index: 9; background: transparent; }
+.h3cet-range-handle::after { content: ""; position: absolute; top: 3px; bottom: 3px; left: 50%; width: 3px; transform: translateX(-50%); border-radius: 2px; background: #9dbef1; opacity: 0.9; }
+.h3cet-range-handle.out::after { background: #f0c674; }
+.h3cet-range-handle:hover::after { opacity: 1; box-shadow: 0 0 6px rgba(157,190,241,0.85); }
+.h3cet-range-bracket { position: absolute; top: 1px; bottom: 1px; border-top: 2px solid #7fb2ff; border-bottom: 2px solid #7fb2ff; border-left: 2px solid #7fb2ff; border-right: 2px solid #7fb2ff; background: rgba(111,163,239,0.12); pointer-events: none; z-index: 5; box-sizing: border-box; }
+.h3cet-range-bracket.seam { border-color: #f0c674; background: rgba(240,198,116,0.18); }
+.h3cet-snapped-tick { position: absolute; top: 0; bottom: 0; width: 2px; transform: translateX(-50%); background: #7cd4a7; pointer-events: none; z-index: 6; }
+.h3cet-snapped-tick::before { content: ""; position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: 6px; height: 4px; border-radius: 1px; background: #7cd4a7; }
+.h3cet-snap-guide { position: absolute; top: 0; bottom: 0; width: 1.5px; background: #9fd0ff; box-shadow: 0 0 6px rgba(159,208,255,0.85); pointer-events: none; z-index: 40; }
+.h3cet-drag-readout { position: absolute; top: 4px; transform: translateX(-50%); z-index: 45; padding: 2px 8px; border-radius: 999px; background: rgba(14,18,26,0.94); border: 1px solid rgba(157,190,241,0.62); color: #e7f0ff; font: 600 10.5px/16px system-ui, sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
+.h3cet-drop-slot-indicator { position: absolute; top: 6px; bottom: 6px; width: 3px; transform: translateX(-50%); border-radius: 2px; background: #7fb2ff; box-shadow: 0 0 8px rgba(127,178,255,0.9); pointer-events: none; z-index: 35; }
+.h3cet-clip-card.is-dragging { opacity: 0.84; outline: 2px solid #9dbef1; box-shadow: 0 8px 22px rgba(0,0,0,0.48); z-index: 20; cursor: grabbing; }
+.h3cet-vtrack-row.is-drag-target .h3cet-vtrack-body { background: rgba(111,163,239,0.1); outline: 1.5px dashed #7fb2ff; outline-offset: -2px; }
 .h3cet-marker { position: absolute; top: 3px; width: 9px; height: 12px; transform: translateX(-50%); padding: 0; border: 1px solid rgba(255,255,255,0.55); border-radius: 2px 2px 5px 5px; cursor: pointer; z-index: 10; }
 .h3cet-marker:hover { transform: translateX(-50%) scale(1.15); }
 .h3cet-mem-row { display: flex; position: relative; flex-shrink: 0; background: #11141c; overflow: visible; z-index: 5; }
@@ -1318,9 +1343,16 @@ const CSS = `
 .h3cet-audio-track { flex: 1; padding: 6px 10px; position: relative; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .h3cet-audio-empty { font-size: 11px; color: #677286; padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 38px; width: 100%; }
-.h3cet-audio-clip { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.14); border: 1px solid rgba(79,167,196,0.45); border-radius: 5px; overflow: hidden; cursor: pointer; contain: layout style; }
+.h3cet-audio-clip { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.14); border: 1px solid rgba(79,167,196,0.45); border-radius: 5px; overflow: hidden; cursor: grab; contain: layout style; touch-action: none; }
 .h3cet-audio-clip:hover { border-color: #7cd0ec; }
 .h3cet-audio-clip.is-disabled { opacity: 0.42; border-style: dashed; }
+.h3cet-audio-clip.is-dragging { border-color: #9fe6ff; box-shadow: 0 0 0 1.5px rgba(124,208,236,0.65); cursor: grabbing; z-index: 6; }
+.h3cet-audio-handle { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 5; background: transparent; }
+.h3cet-audio-handle.left { left: 0; }
+.h3cet-audio-handle.right { right: 0; }
+.h3cet-audio-handle::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 14px; transform: translate(-50%,-50%); border-radius: 2px; background: #9fe6ff; opacity: 0; pointer-events: none; }
+.h3cet-audio-clip:hover .h3cet-audio-handle::after, .h3cet-audio-handle:hover::after { opacity: 0.85; }
+.h3cet-audio-handle:hover { background: rgba(124,208,236,0.26); }
 .h3cet-audio-wave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .h3cet-audio-meta { position: absolute; top: 3px; left: 6px; z-index: 3; display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; color: #c4e9f6; background: rgba(12,26,33,0.84); border: 1px solid rgba(79,167,196,0.38); border-radius: 4px; padding: 1px 6px; pointer-events: none; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cet-audio-slice { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.28); border-left: 2px solid #7cd0ec; border-right: 2px solid #7cd0ec; z-index: 2; pointer-events: none; }
@@ -3504,18 +3536,110 @@ export class ExpandedTimeline {
       band.style.width = `${g.w}px`;
       bgNodes.push(band);
     }
-    const range = this.editor?.activeRange?.();
+    const editor = this.editor;
+    const readOnly = (editor?.readOnly?.length ?? 0) > 0;
+    const range = editor?.activeRange?.();
     if (range) {
       const leftX = this._baseFrameToTrackX(range.inFrame);
       const rightX = this._baseFrameToTrackX(range.outFrame);
       if (rightX > leftX) {
         const band = el('div', 'h3cet-ruler-range');
         band.dataset.rk = 'range';
+        band.dataset.rangeIn = String(range.inFrame);
+        band.dataset.rangeOut = String(range.outFrame);
         band.style.left = `${leftX}px`;
         band.style.width = `${rightX - leftX}px`;
         band.title = `Range f${range.inFrame}–f${range.outFrame}`;
         bgNodes.push(band);
+
+        const cls = editor?.classifyActiveRange?.(range);
+        if (cls) {
+          const bracket = el('div', `h3cet-range-bracket${cls.kind === 'seam' ? ' seam' : ''}`);
+          bracket.dataset.rk = 'range-bracket';
+          bracket.dataset.rangeIn = String(range.inFrame);
+          bracket.dataset.rangeOut = String(range.outFrame);
+          bracket.setAttribute('aria-label', `Range ${range.inFrame}-${range.outFrame}`);
+          bracket.style.left = `${leftX}px`;
+          bracket.style.width = `${rightX - leftX}px`;
+          if (cls.kind === 'seam') {
+            bracket.title = `Cross-cut selection across seam (Clip ${cls.beforeIndex + 1} → Clip ${cls.afterIndex + 1}) · Edit Chunk opens Bridge settings`;
+          } else if (cls.kind === 'clip') {
+            bracket.title = `Clip ${cls.boxIndex + 1} chunk [f${cls.localIn}–f${cls.localOut}]`;
+          }
+          bgNodes.push(bracket);
+
+          if (cls.kind === 'clip') {
+            const win = editor?.snappedWindowForRange?.(cls);
+            const box = editor?.state?.boxes?.[cls.boxIndex];
+            if (win && box) {
+              const clipStart = tracks.startFrame(editor.state, box.id);
+              const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+              const rendered = model.renderedFrames(editor.state, cls.boxIndex);
+              const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+              const snapGlobalStart = clipStart + Math.max(0, Math.min(tOut - tIn, win.snapped_start - tIn));
+              const snapGlobalEnd = clipStart + Math.max(0, Math.min(tOut - tIn, win.snapped_end - tIn));
+              const label = `Snapped H3 17f window: f${win.snapped_start}–f${win.snapped_end} (${win.snapped_end - win.snapped_start}f)`;
+              for (const [edge, globalPos, localPos] of [
+                ['start', snapGlobalStart, win.snapped_start],
+                ['end', snapGlobalEnd, win.snapped_end],
+              ]) {
+                const tick = el('div', `h3cet-snapped-tick ${edge}`);
+                tick.dataset.rk = `snapped-tick-${edge}`;
+                tick.dataset.frame = String(localPos);
+                tick.setAttribute('aria-label', `Snapped ${edge} ${localPos}`);
+                tick.style.left = `${this._baseFrameToTrackX(globalPos)}px`;
+                tick.title = label;
+                bgNodes.push(tick);
+              }
+            }
+          }
+        }
+
+        for (const [bound, frameVal, xPos] of [
+          ['in', range.inFrame, leftX],
+          ['out', range.outFrame, rightX],
+        ]) {
+          const handle = el('div', `h3cet-range-handle ${bound}`);
+          handle.dataset.rk = `range-handle-${bound}`;
+          handle.dataset.rangeHandle = bound;
+          handle.dataset.frame = String(frameVal);
+          handle.setAttribute('role', 'slider');
+          handle.setAttribute('aria-label', `Range ${bound === 'in' ? 'In' : 'Out'} handle at frame ${frameVal}`);
+          handle.title = `Drag to adjust Range ${bound === 'in' ? 'In' : 'Out'} (f${frameVal}; Alt drags freely)`;
+          handle.style.left = `${xPos}px`;
+          if (!readOnly) {
+            handle.addEventListener('pointerdown', (e) => this._rangeHandleDragStart(e, bound, band));
+          }
+          handle.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+          bgNodes.push(handle);
+        }
       }
+    } else if (Number.isFinite(editor?.rangeIn)) {
+      const edge = el('div', 'h3cet-ruler-edge is-in');
+      edge.dataset.rk = 'range-edge-in';
+      edge.dataset.rangeEdge = 'in';
+      edge.dataset.frame = String(editor.rangeIn);
+      edge.setAttribute('aria-label', `Range In at frame ${editor.rangeIn}`);
+      edge.style.left = `${this._baseFrameToTrackX(editor.rangeIn)}px`;
+      edge.title = `In f${editor.rangeIn} — drag to adjust`;
+      if (!readOnly) {
+        edge.addEventListener('pointerdown', (e) => this._rangeHandleDragStart(e, 'in', edge));
+      }
+      edge.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+      bgNodes.push(edge);
+    } else if (Number.isFinite(editor?.rangeOut)) {
+      const edge = el('div', 'h3cet-ruler-edge is-out');
+      edge.dataset.rk = 'range-edge-out';
+      edge.dataset.rangeEdge = 'out';
+      edge.dataset.frame = String(editor.rangeOut);
+      edge.setAttribute('aria-label', `Range Out at frame ${editor.rangeOut}`);
+      edge.style.left = `${this._baseFrameToTrackX(editor.rangeOut)}px`;
+      edge.title = `Out f${editor.rangeOut} — drag to adjust`;
+      if (!readOnly) {
+        edge.addEventListener('pointerdown', (e) => this._rangeHandleDragStart(e, 'out', edge));
+      }
+      edge.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+      bgNodes.push(edge);
     }
     replaceChanged(this.rulerBgLayer, bgNodes, (node) => node.dataset?.rk ?? node.className);
 
@@ -3833,9 +3957,17 @@ export class ExpandedTimeline {
         }
       }
 
+      if (!readOnly) {
+        card.addEventListener('pointerdown', (event) => {
+          if (event.button !== 0) return;
+          if (event.target?.closest?.('.h3cet-edge-handle, .h3cet-mem-port, button')) return;
+          this._clipDragStart(event, idx, col, card);
+        });
+      }
+
       const onSelectMain = (event) => {
         event.stopPropagation();
-        if (this._suppressNextEdgeClick || event.target?.closest?.('.h3cet-edge-handle')) return;
+        if (this._suppressNextEdgeClick || this._suppressNextClipClick || event.target?.closest?.('.h3cet-edge-handle')) return;
         this._closeSubPopover();
         this._calmDeselected = false;
         this._selectedBridgeBefore = null;
@@ -4380,6 +4512,28 @@ export class ExpandedTimeline {
     }
   }
 
+  _createDragOverlays() {
+    const guide = el('div', 'h3cet-snap-guide');
+    guide.hidden = true;
+    const readout = el('div', 'h3cet-drag-readout');
+    readout.hidden = true;
+    readout.setAttribute('role', 'status');
+    this.canvasEl?.append?.(guide, readout);
+    return {
+      guide,
+      readout,
+      showReadout(text, trackX) {
+        readout.hidden = false;
+        readout.textContent = text;
+        readout.style.left = `${Math.round(RAIL_WIDTH + trackX)}px`;
+      },
+      destroy() {
+        guide.remove();
+        readout.remove();
+      },
+    };
+  }
+
   _edgeDragStart(event, idx, mode, durEl) {
     if (event.button !== 0 || this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
     event.preventDefault();
@@ -4391,15 +4545,17 @@ export class ExpandedTimeline {
     if (!box) return;
     const renderedTotal = model.renderedFrames(state, idx);
     if ((mode === 'trim-left' || mode === 'trim-right') && renderedTotal < 1) return;
-    const startX = event.clientX;
     const g = this._layout?.geom?.[box.id];
     const origVis = model.visibleFrames(state, idx);
-    const pxPerFrame = Math.max(0.5, (g?.w || 160) / Math.max(1, origVis));
+    const origW = g?.w || 160;
+    const pxPerFrame = Math.max(0.5, origW / Math.max(1, origVis));
     const origIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const origOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
     const fresh = model.isFresh(state, idx);
     const ctx = editor.host?.context?.() ?? 39;
     const maxF = model.maxFrames(state);
+    const clipStart = tracks.startFrame(state, box.id);
+    const clipEnd = clipStart + origVis;
     let minIn = 0;
     let maxOut = renderedTotal;
     let trackMaxPlayed = Infinity;
@@ -4422,70 +4578,546 @@ export class ExpandedTimeline {
         trackMaxPlayed = Math.max(origVis, maxEnd - curStart);
       }
     }
+
+    const nodeEntry = this._videoNodes.get(box.id);
+    const col = nodeEntry?.col ?? null;
+    const card = nodeEntry?.card ?? null;
+    const origColW = col?.style.width ?? '';
+    const origColLeft = col?.style.left ?? '';
+    const origCardMarginLeft = card?.style.marginLeft ?? '';
+    const origLeftPx = g?.x ?? 0;
+    const isMultitrack = Boolean(this._spans?.trackMode);
+    const adapter = createPixelTrackAdapter({
+      frameToX: (f) => this._baseFrameToTrackX(f),
+      xToFrame: (x) => this._trackXToBaseFrame(x),
+      pxPerFrame,
+      trackPadX: TRACK_PAD_X,
+      guideOffsetX: RAIL_WIDTH,
+    });
+    const overlays = this._createDragOverlays();
     let nextVal = mode === 'trim-left' ? origIn : mode === 'trim-right' ? origOut : origVis;
     const origDurText = `${model.seconds(origVis)} s`;
-
-    const move = (evt) => {
-      const df = Math.round((evt.clientX - startX) / pxPerFrame);
-      if (mode === 'trim-left') {
-        nextVal = Math.max(minIn, Math.min(origOut - 1, origIn + df));
-        setText(durEl, `${model.seconds(origOut - nextVal)} s`);
-      } else if (mode === 'trim-right') {
-        nextVal = Math.max(origIn + 1, Math.min(maxOut, origOut + df));
-        setText(durEl, `${model.seconds(nextVal - origIn)} s`);
-      } else {
-        const raw = origVis + df;
-        if (box.exact) {
-          const fitted = model.fitExact(raw, fresh, ctx, maxF);
-          nextVal = Number.isFinite(trackMaxPlayed) ? Math.min(trackMaxPlayed, fitted) : fitted;
-        } else {
-          let snapped = model.snapFrames(raw, fresh, ctx, maxF);
-          if (Number.isFinite(trackMaxPlayed) && snapped > trackMaxPlayed) {
-            const offset = fresh ? model.GRID_BASE : 0;
-            const maxSteps = Math.floor((trackMaxPlayed - offset) / model.GRID);
-            snapped = maxSteps >= 1 ? model.GRID * maxSteps + offset : origVis;
-          }
-          nextVal = snapped;
-        }
-        setText(durEl, `${model.seconds(nextVal)} s`);
+    const restoreDom = () => {
+      if (col) {
+        col.style.width = origColW;
+        col.style.left = origColLeft;
       }
-    };
-    const cleanup = () => {
-      this._endDrag = null;
-      globalThis.window?.removeEventListener?.('pointermove', move);
-      globalThis.window?.removeEventListener?.('pointerup', finish);
-      globalThis.window?.removeEventListener?.('pointercancel', abort);
-    };
-    const abort = () => {
-      cleanup();
+      if (card) card.style.marginLeft = origCardMarginLeft;
       setText(durEl, origDurText);
     };
-    const finish = () => {
-      cleanup();
-      this._suppressClickAfterDrag({ edge: true });
-      if (mode === 'trim-left' && nextVal !== origIn) {
-        editor.host?.undoStep?.();
-        model.trimClip(state, idx, { trim_in: nextVal });
-        editor.commit();
-        editor.host?.undoStep?.();
-      } else if (mode === 'trim-right' && nextVal !== origOut) {
-        editor.host?.undoStep?.();
-        model.trimClip(state, idx, { trim_out: nextVal });
-        editor.commit();
-        editor.host?.undoStep?.();
-      } else if (mode === 'resize' && nextVal !== origVis) {
-        editor.host?.undoStep?.();
-        model.setFrames(state, idx, nextVal, ctx);
-        editor.commit();
-        editor.host?.undoStep?.();
-      } else {
-        setText(durEl, origDurText);
+
+    const abort = bindPointerDrag({
+      target: event.currentTarget ?? card,
+      listenerTarget: globalThis.window,
+      event,
+      onMove: (evt, { dx }) => {
+        const df = adapter.deltaPxToFrames(dx);
+        const tolerance = adapter.toleranceFrames(8);
+        const bypass = isSnapBypass(evt);
+        if (mode === 'trim-left') {
+          const snapped = resolveSnap(state, {
+            id: box.id,
+            track: box.track,
+            start: clipStart + df,
+            end: clipEnd,
+            tolerance,
+            bypass,
+            playhead: editor.playheadFrame,
+            audioLanes: editor.audioLanes,
+            edge: 'start',
+          });
+          const snappedDelta = snapped.start - clipStart;
+          nextVal = Math.max(minIn, Math.min(origOut - 1, origIn + snappedDelta));
+          const deltaIn = nextVal - origIn;
+          const newVis = origOut - nextVal;
+          const newW = Math.max(44, origW - deltaIn * pxPerFrame);
+          if (isMultitrack) {
+            adapter.applyCardGeometry(col, { leftPx: origLeftPx + deltaIn * pxPerFrame, widthPx: newW });
+          } else {
+            adapter.applyCardGeometry(col, { widthPx: newW });
+            if (card) card.style.marginLeft = `${Math.round(deltaIn * pxPerFrame)}px`;
+          }
+          setText(durEl, `${model.seconds(newVis)} s`);
+          const edgeFrame = clipStart + deltaIn;
+          adapter.placeGuide(overlays.guide, snapped.guide !== null ? edgeFrame : null);
+          const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
+          overlays.showReadout(`${newVis}f · trim_in ${nextVal} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
+        } else if (mode === 'trim-right') {
+          const snapped = resolveSnap(state, {
+            id: box.id,
+            track: box.track,
+            start: clipStart,
+            end: clipEnd + df,
+            tolerance,
+            bypass,
+            playhead: editor.playheadFrame,
+            audioLanes: editor.audioLanes,
+            edge: 'end',
+          });
+          const snappedDelta = snapped.end - clipEnd;
+          nextVal = Math.max(origIn + 1, Math.min(maxOut, origOut + snappedDelta));
+          const deltaOut = nextVal - origOut;
+          const newVis = nextVal - origIn;
+          const newW = Math.max(44, origW + deltaOut * pxPerFrame);
+          adapter.applyCardGeometry(col, { widthPx: newW });
+          setText(durEl, `${model.seconds(newVis)} s`);
+          const edgeFrame = clipStart + newVis;
+          adapter.placeGuide(overlays.guide, snapped.guide !== null ? edgeFrame : null);
+          const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
+          overlays.showReadout(`${newVis}f · trim_out ${nextVal} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
+        } else {
+          const snapped = resolveSnap(state, {
+            id: box.id,
+            track: box.track,
+            start: clipStart,
+            end: clipEnd + df,
+            tolerance,
+            bypass,
+            playhead: editor.playheadFrame,
+            audioLanes: editor.audioLanes,
+            edge: 'end',
+            grid: {
+              exact: Boolean(box.exact),
+              fresh,
+              context: ctx,
+              maxFrames: maxF,
+              maxDuration: trackMaxPlayed,
+              fallbackFrames: origVis,
+              showGridGuide: true,
+            },
+          });
+          nextVal = snapped.end - snapped.start;
+          const newW = Math.max(44, origW + (nextVal - origVis) * pxPerFrame);
+          adapter.applyCardGeometry(col, { widthPx: newW });
+          setText(durEl, `${model.seconds(nextVal)} s`);
+          adapter.placeGuide(overlays.guide, snapped.guide);
+          const kindLabel = snapped.guideKind && snapped.guideKind !== 'grid'
+            ? snapped.guideKind
+            : (box.exact ? 'exact' : '17f grid');
+          overlays.showReadout(`${nextVal}f · ${kindLabel} · ${model.seconds(nextVal)}s`, adapter.frameToX(snapped.end));
+        }
+      },
+      onEnd: () => {
+        this._endDrag = null;
+        overlays.destroy();
+        this._suppressClickAfterDrag({ edge: true });
+        if (mode === 'trim-left' && nextVal !== origIn) {
+          editor.host?.undoStep?.();
+          model.trimClip(state, idx, { trim_in: nextVal });
+          editor.commit();
+          editor.host?.undoStep?.();
+        } else if (mode === 'trim-right' && nextVal !== origOut) {
+          editor.host?.undoStep?.();
+          model.trimClip(state, idx, { trim_out: nextVal });
+          editor.commit();
+          editor.host?.undoStep?.();
+        } else if (mode === 'resize' && nextVal !== origVis) {
+          editor.host?.undoStep?.();
+          model.setFrames(state, idx, nextVal, ctx);
+          editor.commit();
+          editor.host?.undoStep?.();
+        } else {
+          restoreDom();
+        }
+      },
+      onCancel: () => {
+        this._endDrag = null;
+        overlays.destroy();
+        restoreDom();
+      },
+    });
+    this._endDrag = abort;
+  }
+
+  _clipDragStart(event, idx, col, card) {
+    if (event.button !== 0 || this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    const editor = this.editor;
+    const state = editor.state;
+    const box = state.boxes[idx];
+    if (!box) return;
+    const isMultitrack = Boolean(this._spans?.trackMode && tracks.enabled(state));
+    const origVis = model.visibleFrames(state, idx);
+    const origStart = tracks.startFrame(state, box.id);
+    const origTrack = box.track;
+    const g = this._layout?.geom?.[box.id];
+    const pxPerFrame = Math.max(0.5, (g?.w || 160) / Math.max(1, origVis));
+    const origColLeft = col.style.left ?? '';
+    const origCardTransform = card.style.transform ?? '';
+    const adapter = createPixelTrackAdapter({
+      frameToX: (f) => this._baseFrameToTrackX(f),
+      xToFrame: (x) => this._trackXToBaseFrame(x),
+      pxPerFrame,
+      trackPadX: TRACK_PAD_X,
+      guideOffsetX: RAIL_WIDTH,
+    });
+
+    let overlays = null;
+    let slotIndicator = null;
+    let targetIdx = idx;
+    let targetStart = origStart;
+    let targetTrack = origTrack;
+    let highlightedRow = null;
+
+    const clearTrackHighlight = () => {
+      if (highlightedRow) {
+        highlightedRow.classList.remove('is-drag-target');
+        highlightedRow = null;
       }
     };
+    const cleanupUi = () => {
+      card.classList.remove('is-dragging');
+      card.style.transform = origCardTransform;
+      col.style.left = origColLeft;
+      clearTrackHighlight();
+      slotIndicator?.remove?.();
+      slotIndicator = null;
+      overlays?.destroy?.();
+      overlays = null;
+    };
+
+    const resolveTargetTrackRow = (evt) => {
+      const fromPoint = document.elementFromPoint?.(evt.clientX, evt.clientY)?.closest?.('.h3cet-vtrack-row');
+      if (fromPoint?.dataset?.videoTrack) return fromPoint;
+      const rows = this.videoGrid?.querySelectorAll?.('.h3cet-vtrack-row') ?? [];
+      for (const row of rows) {
+        const r = row.getBoundingClientRect?.();
+        if (r && r.height > 0 && evt.clientY >= r.top && evt.clientY <= r.bottom) return row;
+      }
+      return null;
+    };
+
+    let abort = null;
+    abort = bindPointerDrag({
+      target: card,
+      listenerTarget: globalThis.window,
+      event,
+      dragThresholdPx: 4,
+      onStart: () => {
+        this._endDrag?.();
+        this._endDrag = () => abort?.();
+        card.classList.add('is-dragging');
+        overlays = this._createDragOverlays();
+        if (!isMultitrack) {
+          slotIndicator = el('div', 'h3cet-drop-slot-indicator');
+          slotIndicator.hidden = true;
+          this.videoTrack?.append?.(slotIndicator);
+        }
+      },
+      onMove: (evt, { dx }) => {
+        if (isMultitrack) {
+          const df = adapter.deltaPxToFrames(dx);
+          const snapped = resolveSnap(state, {
+            id: box.id,
+            track: box.track,
+            start: origStart + df,
+            end: origStart + origVis + df,
+            tolerance: adapter.toleranceFrames(8),
+            bypass: isSnapBypass(evt),
+            playhead: editor.playheadFrame,
+            audioLanes: editor.audioLanes,
+            edge: 'move',
+          });
+          targetStart = snapped.start;
+          const rowEl = resolveTargetTrackRow(evt);
+          const candidateTrack = rowEl?.dataset?.videoTrack;
+          const validTrack = candidateTrack && state.tracks?.some((t) => t.id === candidateTrack && t.type === 'video');
+          targetTrack = validTrack ? candidateTrack : origTrack;
+          clearTrackHighlight();
+          if (validTrack && rowEl) {
+            rowEl.classList.add('is-drag-target');
+            highlightedRow = rowEl;
+          }
+          const trackX = adapter.frameToX(targetStart);
+          col.style.left = `${Math.max(0, Math.round(trackX - TRACK_PAD_X))}px`;
+          adapter.placeGuide(overlays.guide, snapped.guide);
+          const trackObj = state.tracks?.find((t) => t.id === targetTrack);
+          const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
+          overlays.showReadout(
+            `Clip ${idx + 1} → ${trackObj?.name || targetTrack} · f${targetStart} (${model.seconds(targetStart)}s)${snapTag}`,
+            trackX,
+          );
+          return;
+        }
+
+        // Single-track drag-to-reorder
+        card.style.transform = `translateX(${Math.round(dx)}px)`;
+        const clipItems = (this._spans?.items ?? []).filter((it) => it.kind === 'clip');
+        const curGeom = this._layout?.geom?.[box.id];
+        const draggedCenterX = (curGeom?.x ?? 0) + (curGeom?.w ?? 160) / 2 + dx;
+        let nextSlot = clipItems.length - 1;
+        let indicatorX = TRACK_PAD_X;
+        for (let i = 0; i < clipItems.length; i += 1) {
+          const item = clipItems[i];
+          const ig = this._layout?.geom?.[item.id];
+          if (!ig) continue;
+          const mid = ig.x + ig.w / 2;
+          if (draggedCenterX < mid) {
+            nextSlot = i;
+            indicatorX = TRACK_PAD_X + ig.x;
+            break;
+          }
+          indicatorX = TRACK_PAD_X + ig.x + ig.w;
+        }
+        targetIdx = Math.max(0, Math.min(state.boxes.length - 1, nextSlot));
+        if (slotIndicator) {
+          slotIndicator.hidden = false;
+          slotIndicator.style.left = `${Math.round(indicatorX)}px`;
+        }
+        overlays.showReadout(
+          targetIdx === idx ? `Clip ${idx + 1}` : `Move Clip ${idx + 1} → #${targetIdx + 1}`,
+          indicatorX,
+        );
+      },
+      onEnd: (_evt, { dragged }) => {
+        if (!dragged) return;
+        this._endDrag = null;
+        cleanupUi();
+        this._suppressNextClipClick = true;
+        setTimeout(() => { this._suppressNextClipClick = false; }, 0);
+        if (isMultitrack) {
+          if (targetStart !== origStart || targetTrack !== origTrack) {
+            editor.trackEditor?.mutate?.((s) => {
+              placeClip(s, box.id, targetTrack, targetStart);
+              return box.id;
+            });
+          }
+          return;
+        }
+        const delta = targetIdx - idx;
+        if (delta !== 0) {
+          const ctx = editor.host?.context?.() ?? 39;
+          const trial = model.parseState(model.serialize(state));
+          model.moveBox(trial, idx, delta, ctx);
+          const stacked = trial.boxes.findIndex((_b, i) => continueAfterStack(trial, i));
+          if (stacked >= 0 && !globalThis.confirm?.(continueAfterStack(trial, stacked))) return;
+          editor.host?.undoStep?.();
+          const movedTo = model.moveBox(state, idx, delta, ctx);
+          if (stacked >= 0) state.boxes[stacked + 1].cut = true;
+          editor.selected = movedTo;
+          editor.selectionAnchor = movedTo;
+          editor.selectedIds = new Set([box.id]);
+          editor.commit();
+          editor.host?.undoStep?.();
+        }
+      },
+      onCancel: () => {
+        this._endDrag = null;
+        cleanupUi();
+      },
+    });
+  }
+
+  _rangeHandleDragStart(event, bound, bandEl) {
+    if (event.button !== 0 || this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this._endDrag?.();
+    const editor = this.editor;
+    const state = editor.state;
+    const spans = this._spans;
+    const layout = this._layout;
+    if (!spans || !layout) return;
+    const origIn = editor.rangeIn;
+    const origOut = editor.rangeOut;
+    const initFrame = bound === 'in' ? (Number.isFinite(origIn) ? origIn : 0) : (Number.isFinite(origOut) ? origOut : spans.baseFrames);
+    const maxFrame = Math.max(0, spans.baseFrames ?? model.totalFrames(state));
+    const pxPerFrame = Math.max(0.2, layout.contentW / Math.max(1, spans.totalFrames || 1));
+    const adapter = createPixelTrackAdapter({
+      frameToX: (f) => this._baseFrameToTrackX(f),
+      xToFrame: (x) => this._trackXToBaseFrame(x),
+      pxPerFrame,
+      trackPadX: TRACK_PAD_X,
+      guideOffsetX: RAIL_WIDTH,
+    });
+    const overlays = this._createDragOverlays();
+    const handleEl = event.currentTarget;
+    const origHandleLeft = handleEl?.style.left ?? '';
+    const origBandLeft = bandEl?.style.left ?? '';
+    const origBandWidth = bandEl?.style.width ?? '';
+    let nextFrame = initFrame;
+
+    const restoreDom = () => {
+      if (handleEl) handleEl.style.left = origHandleLeft;
+      if (bandEl) {
+        bandEl.style.left = origBandLeft;
+        bandEl.style.width = origBandWidth;
+      }
+    };
+
+    const abort = bindPointerDrag({
+      target: handleEl,
+      listenerTarget: globalThis.window,
+      event,
+      onMove: (evt, { dx }) => {
+        const df = adapter.deltaPxToFrames(dx);
+        const minF = bound === 'out' && Number.isFinite(origIn) ? origIn + 1 : 0;
+        const maxF = bound === 'in' && Number.isFinite(origOut) ? origOut - 1 : maxFrame;
+        const snapped = resolveSnapFrame(state, initFrame + df, {
+          tolerance: adapter.toleranceFrames(8),
+          bypass: isSnapBypass(evt),
+          playhead: editor.playheadFrame,
+          audioLanes: editor.audioLanes,
+          minFrame: Math.min(minF, maxF),
+          maxFrame: Math.max(minF, maxF),
+        });
+        nextFrame = snapped.frame;
+        const xPos = adapter.frameToX(nextFrame);
+        if (handleEl) handleEl.style.left = `${xPos}px`;
+        if (bandEl && bandEl !== handleEl && Number.isFinite(origIn) && Number.isFinite(origOut)) {
+          const inX = bound === 'in' ? xPos : adapter.frameToX(origIn);
+          const outX = bound === 'out' ? xPos : adapter.frameToX(origOut);
+          bandEl.style.left = `${Math.min(inX, outX)}px`;
+          bandEl.style.width = `${Math.max(1, Math.abs(outX - inX))}px`;
+        }
+        adapter.placeGuide(overlays.guide, snapped.guide);
+        const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
+        overlays.showReadout(`${bound === 'in' ? 'In' : 'Out'} f${nextFrame} (${model.seconds(nextFrame)}s)${snapTag}`, xPos);
+      },
+      onEnd: () => {
+        this._endDrag = null;
+        overlays.destroy();
+        if (nextFrame !== initFrame) {
+          if (bound === 'in') editor.setRangeIn?.(nextFrame);
+          else editor.setRangeOut?.(nextFrame);
+        } else {
+          restoreDom();
+        }
+      },
+      onCancel: () => {
+        this._endDrag = null;
+        overlays.destroy();
+        restoreDom();
+      },
+    });
     this._endDrag = abort;
-    globalThis.window?.addEventListener?.('pointermove', move);
-    globalThis.window?.addEventListener?.('pointerup', finish);
-    globalThis.window?.addEventListener?.('pointercancel', abort);
+  }
+
+  _audioDragStart(event, clip, mode, bar) {
+    if (event.button !== 0 || this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    if (clip.box_windows || (mode !== 'move' && model.audioSourceDuration(clip) === null)) return;
+    const editor = this.editor;
+    const state = editor.state;
+    const spans = this._spans;
+    const layout = this._layout;
+    if (!spans || !layout) return;
+    const before = { ...clip };
+    const totalSec = Math.max(1 / model.FPS, (spans.totalFrames || 1) / model.FPS);
+    const pxPerFrame = Math.max(0.2, layout.contentW / Math.max(1, spans.totalFrames || 1));
+    const adapter = createPixelTrackAdapter({
+      frameToX: (f) => this._baseFrameToTrackX(f),
+      xToFrame: (x) => this._trackXToBaseFrame(x),
+      pxPerFrame,
+      trackPadX: TRACK_PAD_X,
+      guideOffsetX: RAIL_WIDTH,
+    });
+    const origLeft = bar.style.left ?? '';
+    const origWidth = bar.style.width ?? '';
+    const threshold = mode === 'move' || mode === 'source' ? 4 : 0;
+    let overlays = null;
+    let preview = null;
+    let nextSourceStart = before.source_start ?? 0;
+
+    const cleanupUi = () => {
+      bar.classList.remove('is-dragging');
+      overlays?.destroy?.();
+      overlays = null;
+    };
+    const restoreDom = () => {
+      bar.style.left = origLeft;
+      bar.style.width = origWidth;
+    };
+
+    let abort = null;
+    abort = bindPointerDrag({
+      target: event.currentTarget ?? bar,
+      listenerTarget: globalThis.window,
+      event,
+      dragThresholdPx: threshold,
+      onStart: () => {
+        this._endDrag?.();
+        this._endDrag = () => abort?.();
+        bar.classList.add('is-dragging');
+        overlays = this._createDragOverlays();
+      },
+      onMove: (evt, { dx }) => {
+        const df = adapter.deltaPxToFrames(dx);
+        const bypass = isSnapBypass(evt);
+        if (mode === 'source') {
+          const deltaSec = df / model.FPS;
+          const srcDur = model.audioSourceDuration(before) ?? (before.source_start + before.duration);
+          nextSourceStart = Math.max(0, Math.min((before.source_start ?? 0) + deltaSec, srcDur - before.duration));
+          const deltaActualFrames = Math.round((nextSourceStart - (before.source_start ?? 0)) * model.FPS);
+          const sign = deltaActualFrames > 0 ? '+' : '';
+          overlays.showReadout(
+            `@${clip.slot} slip ${sign}${deltaActualFrames}f · src ${nextSourceStart.toFixed(2)}s`,
+            this._secToTrackX(before.start),
+          );
+          return;
+        }
+        const startF = Math.round((before.start ?? 0) * model.FPS);
+        const endF = Math.round(((before.start ?? 0) + (before.duration ?? 0)) * model.FPS);
+        const edge = mode === 'left' ? 'start' : mode === 'right' ? 'end' : 'move';
+        const snapped = resolveSnap(state, {
+          start: mode === 'right' ? startF : startF + df,
+          end: mode === 'left' ? endF : endF + df,
+          tolerance: adapter.toleranceFrames(8),
+          bypass,
+          playhead: editor.playheadFrame,
+          audioLanes: editor.audioLanes,
+          edge,
+        });
+        const appliedDf = mode === 'right' ? snapped.end - endF : snapped.start - startF;
+        preview = model.editAudioClip(before, mode, appliedDf / model.FPS);
+        const x0 = this._secToTrackX(preview.start) - TRACK_PAD_X;
+        const x1 = this._secToTrackX(Math.min(totalSec, preview.start + preview.duration), { end: true }) - TRACK_PAD_X;
+        bar.style.left = `${Math.max(0, x0)}px`;
+        bar.style.width = `${Math.max(36, x1 - x0)}px`;
+        const guideFrame = snapped.guide !== null
+          ? Math.round((mode === 'right' ? preview.start + preview.duration : preview.start) * model.FPS)
+          : null;
+        adapter.placeGuide(overlays.guide, guideFrame);
+        const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
+        overlays.showReadout(
+          `@${clip.slot} · ${preview.start.toFixed(2)}s · ${preview.duration.toFixed(2)}s${snapTag}`,
+          this._secToTrackX(mode === 'right' ? preview.start + preview.duration : preview.start),
+        );
+      },
+      onEnd: (_evt, { dragged }) => {
+        if (!dragged) return;
+        this._endDrag = null;
+        cleanupUi();
+        bar._suppressNextAudioClick = true;
+        setTimeout(() => { bar._suppressNextAudioClick = false; }, 0);
+        const liveClip = (editor.state?.audio_clips ?? []).find((c) => c.slot === clip.slot) ?? clip;
+        if (mode === 'source') {
+          if (Math.abs(nextSourceStart - (before.source_start ?? 0)) > 1e-6) {
+            editor.host?.undoStep?.();
+            liveClip.source_start = nextSourceStart;
+            editor.commit();
+            editor.host?.undoStep?.();
+          }
+          return;
+        }
+        const changed = preview && (
+          Math.abs(preview.start - before.start) > 1e-6
+          || Math.abs(preview.duration - before.duration) > 1e-6
+          || Math.abs(preview.source_start - before.source_start) > 1e-6
+        );
+        if (changed) {
+          editor.host?.undoStep?.();
+          Object.assign(liveClip, preview);
+          editor.commit();
+          editor.host?.undoStep?.();
+        } else {
+          restoreDom();
+        }
+      },
+      onCancel: () => {
+        this._endDrag = null;
+        cleanupUi();
+        restoreDom();
+      },
+    });
   }
 
   _openEndCapPopover(anchorEl) {
@@ -5155,13 +5787,45 @@ export class ExpandedTimeline {
           const metaText = `@${m.clip.slot} · ${m.title} · ${seg.duration.toFixed(1)} s${flags.length ? ` · ${flags.join(' · ')}` : ''}`;
           bar.append(el('span', 'h3cet-audio-meta', metaText));
 
+          const editorRef = this.editor;
+          const readOnlyAudio = (editorRef?.readOnly?.length ?? 0) > 0;
+          if (!readOnlyAudio && !m.isBoxLocked) {
+            if (model.audioSourceDuration(m.clip) !== null) {
+              for (const edge of ['left', 'right']) {
+                const handle = el('div', `h3cet-audio-handle ${edge}`);
+                handle.dataset.audioEdge = edge;
+                handle.title = `Drag to trim @${m.clip.slot} ${edge} edge`;
+                handle.addEventListener('pointerdown', (event) => {
+                  event.stopPropagation();
+                  this._audioDragStart(event, m.clip, edge, bar);
+                });
+                handle.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); });
+                bar.append(handle);
+              }
+            }
+            bar.addEventListener('pointerdown', (event) => {
+              if (event.button !== 0 || event.target?.closest?.('.h3cet-audio-handle')) return;
+              this._audioDragStart(event, m.clip, event.shiftKey ? 'source' : 'move', bar);
+            });
+          }
+
           const onSelectAudio = (event) => {
             event.stopPropagation();
+            if (bar._suppressNextAudioClick || event.target?.closest?.('.h3cet-audio-handle')) return;
             this._openAudioPopover(m.clip, m.title, seg, bar);
           };
           bar.addEventListener('click', onSelectAudio);
           bar.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectAudio(event); }
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectAudio(event); return; }
+            if (!m.isBoxLocked && !readOnlyAudio && editorRef?.promptDraftsReady?.() !== false && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+              event.preventDefault();
+              event.stopPropagation();
+              const liveClip = (editorRef.state?.audio_clips ?? []).find((c) => c.slot === m.clip.slot) ?? m.clip;
+              editorRef.host?.undoStep?.();
+              Object.assign(liveClip, model.editAudioClip(liveClip, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
+              editorRef.commit();
+              editorRef.host?.undoStep?.();
+            }
           });
           lane.append(bar);
           barEntries.push({ bar, seg });

@@ -2047,3 +2047,166 @@ test('Transport Loop toggles native video.loop without a range, updates tooltip,
     editor.destroy();
   }
 });
+
+test('Studio.showVideo defers resumeAt seeks until loadedmetadata when readyState === 0, clamps duration, and guards unmounted video', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 160, exact: true, cut: true, prompt: 'Start.', seed: 1 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a_v1.mp4', subfolder: '', type: 'output' }, frames: 160, fps: 24 } },
+      ],
+    },
+  });
+  const origCreate = document.createElement;
+  let nextReadyState = 0;
+  let nextDuration = 6.58;
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    if (String(tag).toLowerCase() === 'video') {
+      node.readyState = nextReadyState;
+      node.duration = nextDuration;
+      node.playCalls = 0;
+      node.play = () => { node.playCalls += 1; node.paused = false; return Promise.resolve(); };
+    }
+    return node;
+  };
+  try {
+    // 1) Deferred seek + play when readyState === 0
+    studio.resumeAt = { time: 4.25, playing: true };
+    studio.showVideo('/view?filename=a_v2.mp4', { view: 'take', box: 'a' });
+    const v1 = studio.screen.firstElementChild;
+    assert.equal(v1.tagName, 'VIDEO');
+    assert.equal(v1.currentTime, 0, 'must not assign currentTime before loadedmetadata when readyState === 0');
+    assert.equal(v1.playCalls, 0, 'must not call play() before loadedmetadata when readyState === 0');
+    assert.notEqual(v1.autoplay, true, 'must not set autoplay before loadedmetadata when readyState === 0');
+
+    v1.readyState = 1;
+    v1.dispatchEvent({ type: 'loadedmetadata' });
+    assert.equal(v1.currentTime, 4.25, 'loadedmetadata applies exact resume timestamp');
+    assert.equal(v1.playCalls, 1, 'loadedmetadata calls play() when resume.playing is true');
+    assert.equal(editor.playheadFrame, Math.round(4.25 * 24), 'loadedmetadata syncs playhead to resumed frame');
+
+    // 2) Clamps resume.time to video.duration when target take is shorter and stays paused when resume.playing is false
+    nextDuration = 2.5;
+    studio.resumeAt = { time: 5.0, playing: false };
+    studio.showVideo('/view?filename=a_short.mp4', { view: 'take', box: 'a' });
+    const vShort = studio.screen.firstElementChild;
+    assert.equal(vShort.currentTime, 0);
+    vShort.readyState = 1;
+    vShort.dispatchEvent({ type: 'loadedmetadata' });
+    assert.equal(vShort.currentTime, 2.5, 'resume timestamp clamps to shorter take duration');
+    assert.equal(vShort.playCalls, 0, 'paused resume does not call play()');
+
+    // 3) Unmounted video ignores stale loadedmetadata callback
+    nextDuration = 6.58;
+    studio.resumeAt = { time: 3.0, playing: true };
+    studio.showVideo('/view?filename=a_stale.mp4', { view: 'take', box: 'a' });
+    const staleVideo = studio.screen.firstElementChild;
+    studio.showVideo('/view?filename=a_fresh.mp4', { view: 'take', box: 'a' });
+    const freshVideo = studio.screen.firstElementChild;
+    assert.notEqual(staleVideo, freshVideo);
+    staleVideo.readyState = 1;
+    staleVideo.dispatchEvent({ type: 'loadedmetadata' });
+    assert.equal(staleVideo.currentTime, 0, 'unmounted video must not seek on stale loadedmetadata');
+    assert.equal(staleVideo.playCalls, 0, 'unmounted video must not play on stale loadedmetadata');
+  } finally {
+    document.createElement = origCreate;
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('Studio.refreshPlayer holds live preview across execution_success until render status resolves, and clears on error/view switch', async () => {
+  const { idleWatch } = await import('../../web/h3c_render_watch.mjs');
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 73, exact: true, cut: true, prompt: 'First.', seed: 1 },
+      { id: 'b', frames: 73, exact: true, cut: true, prompt: 'Second.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      boxes: [
+        { id: 'a', status: 'outdated', reason: 'Prompt changed', video: { file: { filename: 'a_old.mp4', subfolder: '', type: 'output' }, frames: 73, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b_done.mp4', subfolder: '', type: 'output' }, frames: 73, fps: 24 } },
+      ],
+    },
+  });
+  try {
+    studio.view = 'take';
+    studio.host.runningBox = () => 1;
+    studio.host.runningBridge = () => null;
+
+    // 1) Render in progress mounts .h3cx-live preview
+    const liveWatch = {
+      ...idleWatch(),
+      running: true,
+      step: 10,
+      total: 10,
+      preview: { source: 'kj', mime: 'image/jpeg', data: 'AAAA', step: 10, total: 10, msPerStep: null },
+    };
+    studio.refreshPlayer(liveWatch);
+    const liveEl = studio.screen.firstElementChild;
+    assert.ok(liveEl?.classList?.contains?.('h3cx-live'), 'live preview element is mounted while rendering');
+
+    // 2) execution_success clears watch.running/preview while pendingRenderStatus is set for box 1:
+    //    refreshPlayer must hold .h3cx-live instead of flashing stale pre-render a_old.mp4
+    studio.host.runningBox = () => null;
+    studio.host.pendingRenderStatus = { box: 1, bridge: null };
+    studio.refreshPlayer(idleWatch());
+    assert.equal(studio.screen.firstElementChild, liveEl, 'live preview must stay mounted while render status is pending');
+
+    // 3) Status arrives and clears pendingRenderStatus: refreshPlayer tears down live preview and mounts new video
+    studio.host.pendingRenderStatus = null;
+    editor.setStatus({
+      ok: true,
+      message: 'done',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a_new.mp4', subfolder: '', type: 'output' }, frames: 73, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b_done.mp4', subfolder: '', type: 'output' }, frames: 73, fps: 24 } },
+      ],
+    });
+    studio.refreshPlayer(idleWatch());
+    assert.equal(studio.screen.firstElementChild.tagName, 'VIDEO');
+    assert.equal(studio.screen.firstElementChild.src, '/view?filename=a_new.mp4');
+
+    // 4) Switching to another clip or calling setView() clears pendingRenderStatus so live preview never sticks
+    studio.host.runningBox = () => 1;
+    studio.refreshPlayer(liveWatch);
+    assert.ok(studio.screen.firstElementChild?.classList?.contains?.('h3cx-live'));
+    studio.host.runningBox = () => null;
+    studio.host.pendingRenderStatus = { box: 1, bridge: null };
+    studio.setView('full');
+    assert.equal(studio.host.pendingRenderStatus, null, 'setView must clear pendingRenderStatus');
+
+    // 5) execution_error / execution_interrupted must NOT hold live preview
+    studio.view = 'take';
+    studio.host.runningBox = () => 1;
+    studio.refreshPlayer(liveWatch);
+    studio.host.runningBox = () => null;
+    studio.host.pendingRenderStatus = { box: 1, bridge: null };
+    studio.refreshPlayer({ ...idleWatch(), failure: { node: '1', type: 'KSampler', message: 'OOM' } });
+    assert.equal(studio.screen.firstElementChild?.classList?.contains?.('h3cx-live'), false, 'failure tears down live preview');
+
+    // 6) Structural check: web/h3c_timeline.js sets pendingRenderStatus on owned execution_success,
+    // forces a fresh post-render status poll on RUN_ENDS, and clears pendingRenderStatus in refresh()
+    const timelineJs = readWeb('h3c_timeline.js');
+    assert.match(timelineJs, /host\.pendingRenderStatus\s*=\s*\{\s*box:\s*finishedBox,\s*bridge:\s*finishedBridge\s*\}/);
+    assert.match(timelineJs, /host\.recoverImageResult\(endedPromptId\);\s*\n\s*host\.schedule\(0,\s*\{\s*force:\s*true\s*\}\)/);
+    assert.match(timelineJs, /if\s*\(this\.pendingRenderStatus\s*&&\s*!this\.timer\)/);
+    assert.match(timelineJs, /this\.pendingRenderStatus\s*=\s*null/);
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
