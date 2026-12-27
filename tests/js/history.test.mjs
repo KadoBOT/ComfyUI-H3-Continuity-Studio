@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {EditHistory, TimelineHistory, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=1538fcf50250';
-import {Studio} from '../../web/h3c_studio.mjs?v=d24fb30b48ea';
+import {EditHistory, TimelineHistory, activeTakesDiff, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=987a2188fe2a';
+import {Studio} from '../../web/h3c_studio.mjs?v=8b0fb5c9f43b';
 
 const state = (prompt = '', boxes = [{id:'a', prompt, frames:124, seed:1}]) => ({timeline:{prompt:'', boxes}, settings:{width:960}});
 
@@ -93,8 +93,34 @@ test('labels distinguish clip operations, shared prompt, settings and other Time
   assert.equal(editLabel(before, after), 'Edit shared prompt');
   after.settings.width = 1024;
   assert.equal(editLabel(before, after), 'Change width');
-  const audio = state(); audio.timeline.audio_clips = [{slot:'audio4'}];
-  assert.equal(editLabel(before, audio), 'Edit audio');
+  const audio = state(); audio.timeline.audio_clips = [{slot:'audio4', start:0, source_start:0, duration:5, source_duration:10}];
+  assert.equal(editLabel(before, audio), 'Add audio clip');
+  assert.equal(editLabel(audio, before), 'Remove audio clip');
+  const audioMoved = structuredClone(audio); audioMoved.timeline.audio_clips[0].start = 1.5;
+  assert.equal(editLabel(audio, audioMoved), 'Move audio clip');
+  const audioTrimmed = structuredClone(audio); audioTrimmed.timeline.audio_clips[0].duration = 3.5;
+  assert.equal(editLabel(audio, audioTrimmed), 'Trim audio clip');
+  const audioSource = structuredClone(audio); audioSource.timeline.audio_clips[0].source_start = 1.0;
+  assert.equal(editLabel(audio, audioSource), 'Trim audio clip');
+  const audioLocked = structuredClone(audio); audioLocked.timeline.audio_clips[0].locked = true;
+  assert.equal(editLabel(audio, audioLocked), 'Lock audio clip');
+  const audioBoxLocked = structuredClone(audio); audioBoxLocked.timeline.audio_clips[0].box_windows = [{box:'a', start:0, duration:5, source_start:0}];
+  assert.equal(editLabel(audio, audioBoxLocked), 'Lock audio clip');
+  const timedText = state(); timedText.timeline.timed_text = {enabled: true, start: 0, source_start: 0, duration: 2};
+  assert.equal(editLabel(before, timedText), 'Edit timed text');
+
+  // Rendered/freeze split and unrendered split both label as 'Split clip' instead of 'Add clip'.
+  const renderedSplitAfter = state('', [
+    {id:'a', prompt:'', frames:124, trim_out:60, seed:1},
+    {id:'b', prompt:'', frames:124, trim_in:60, source_box:'a', source_take:'t1', seed:1, cut:true},
+  ]);
+  assert.equal(editLabel(before, renderedSplitAfter), 'Split clip');
+
+  const unrenderedSplitAfter = state('', [
+    {id:'a', prompt:'', frames:60, seed:1},
+    {id:'b', prompt:'', frames:64, seed:1, cut:true},
+  ]);
+  assert.equal(editLabel(before, unrenderedSplitAfter), 'Split clip');
 });
 
 function connectedHistory() {
@@ -212,4 +238,34 @@ test('Studio handles project shortcuts once and blocks ComfyUI from handling the
   Studio.prototype.key.call(studio, {...event, target:{closest:() => ({})}});
   // Stops ComfyUI's global canvas undo without preventDefault, keeping native text undo inside the field.
   assert.deepEqual(calls, ['stop']);
+});
+
+test('activeTakesDiff detects only changed or vacated takes and skips identical or unknown maps', () => {
+  assert.equal(activeTakesDiff(null, {a: 't1'}), null);
+  assert.equal(activeTakesDiff({a: 't1', b: 't2'}, {a: 't1', b: 't2'}), null);
+  assert.equal(activeTakesDiff({a: 't1', b: null}, {a: 't1'}), null);
+  assert.deepEqual(activeTakesDiff({a: 't1', b: 't2'}, {a: null, b: 't2'}), {a: 't1'});
+  assert.deepEqual(activeTakesDiff({a: null, b: 't2'}, {a: 't1', b: 't2'}), {a: null});
+  assert.deepEqual(
+    activeTakesDiff({a: 't1', 'bridge:b': 'tb1', 'patch:p1': 'tp1'}, {a: 't2', 'bridge:b': 'tb1', 'patch:p1': null}),
+    {a: 't1', 'patch:p1': 'tp1'},
+  );
+});
+
+test('patchCurrent backfills active_takes without creating an undo entry and editLabel names take steps', () => {
+  const initial = {...state('shot'), active_takes: null};
+  const history = new EditHistory(initial);
+  assert.equal(history.patchCurrent(cur => ({...cur, active_takes: {a: 't1'}})), true);
+  assert.equal(history.entries.length, 1);
+  assert.equal(history.canUndo, false);
+  assert.deepEqual(history.value.active_takes, {a: 't1'});
+
+  const cleared = {...state('shot'), active_takes: {a: null}};
+  assert.equal(editLabel(history.value, cleared), 'Clear clip 1 take');
+  const switched = {...state('shot'), active_takes: {a: 't2'}};
+  assert.equal(editLabel(history.value, switched), 'Switch clip 1 take');
+  const bridgeSwitched = {...state('shot'), active_takes: {a: 't1', 'bridge:a': 'tb1'}};
+  assert.equal(editLabel(history.value, bridgeSwitched), 'Switch bridge 1 take');
+  const patchSwitched = {...state('shot'), active_takes: {a: 't1', 'patch:p1': 'tp1'}};
+  assert.equal(editLabel(history.value, patchSwitched), 'Switch patch take');
 });
