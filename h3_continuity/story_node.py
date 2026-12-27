@@ -11,7 +11,7 @@ import json
 from comfy_api.latest import io
 
 from . import nodes as continuity
-from . import story_vram, story_writer
+from . import story_vram, story_writer, validation
 from . import timeline as rules
 
 StoryType = io.Custom("H3C_STORY")
@@ -378,6 +378,7 @@ class H3C_Story(io.ComfyNode):
             category=continuity.CATEGORY,
             description="Deprecated: Story now lives in Studio; settings are migrated automatically. "
                         "Kept as a no-op compatibility shim so saved workflows continue to load.",
+            is_deprecated=True,
             inputs=[
                 io.String.Input("idea", default="", multiline=True, tooltip="Legacy idea (migrated into Studio Story)."),
                 io.String.Input("guide", optional=True, force_input=True,
@@ -447,6 +448,12 @@ class H3C_StoryTurn(io.ComfyNode):
         )
 
     @classmethod
+    def validate_inputs(cls, write=None, **kwargs):
+        return validation.first_error(
+            validation.validate_non_empty_text(write, label="write", node="H3 Story turn"),
+        )
+
+    @classmethod
     async def execute(cls, write) -> io.NodeOutput:
         await story_vram.hold(write)
         return io.NodeOutput()
@@ -464,6 +471,12 @@ class H3C_ReleaseLocalAI(io.ComfyNode):
             is_output_node=True,
             is_dev_only=True,
             not_idempotent=True,
+        )
+
+    @classmethod
+    def validate_inputs(cls, release_id=None, **kwargs):
+        return validation.first_error(
+            validation.validate_non_empty_text(release_id, label="release_id", node="H3 Release local AI"),
         )
 
     @classmethod
