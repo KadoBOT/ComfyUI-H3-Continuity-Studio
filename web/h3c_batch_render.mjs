@@ -70,6 +70,7 @@ const CSS = `
 .h3cb-item-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .h3cb-item-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3cb-item-label { font-weight: 600; color: #dfe3ea; }
+.h3cb-item-cost { margin-left: auto; font-size: 11px; color: #aab1bd; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .h3cb-item-reason { font-size: 12px; color: #aab1bd; }
 .h3cb-badge {
   display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px;
@@ -94,6 +95,12 @@ const CSS = `
   background: rgba(240, 196, 122, 0.1); color: #f0c47a; font-size: 12px;
 }
 
+.h3cb-summary {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 16px; border-top: 1px solid #2c313c; background: #181b21;
+  font-size: 12px; font-weight: 500; color: #dfe3ea; font-variant-numeric: tabular-nums;
+}
+.h3cb-summary-meta { color: #aab1bd; font-weight: 400; }
 .h3cb-order {
   flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px;
   padding: 10px 16px; border-top: 1px solid #2c313c; background: #15171c;
@@ -145,6 +152,68 @@ const CSS = `
 .h3cb-btn-primary { background: #3d6bb8; border-color: #5283d6; color: #fff; }
 .h3cb-btn-primary:hover:not(:disabled) { background: #4777c6; border-color: #6b97e0; }
 `;
+
+const DEFAULT_FPS = 24;
+
+function positiveInt(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
+
+export function formatBatchDuration(seconds) {
+  const sec = Number(seconds);
+  if (!Number.isFinite(sec) || sec <= 0) return '0.0s';
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec - mins * 60;
+  return `${mins}m ${rem.toFixed(1)}s`;
+}
+
+export function itemFrameCount(item, plan) {
+  if (!item || typeof item !== 'object') return null;
+  const direct = positiveInt(item.frames);
+  if (direct != null) return direct;
+  const boxMeta = plan?.box_meta ?? {};
+  if (item.kind === 'box') {
+    return positiveInt(boxMeta[item.id]?.frames);
+  }
+  if (item.kind === 'layer') {
+    return positiveInt(boxMeta[item.box_id]?.frames);
+  }
+  if (item.kind === 'bridge') {
+    const bridge = (plan?.bridges_meta ?? []).find((b) => b && b.id === item.id);
+    return positiveInt(bridge?.frames);
+  }
+  return null;
+}
+
+export function summarizeBatchWorkload(plan, steps = []) {
+  const list = Array.isArray(steps) ? steps : [];
+  const rawFps = Number(plan?.fps);
+  const fps = Number.isFinite(rawFps) && rawFps > 0 ? rawFps : DEFAULT_FPS;
+  let totalFrames = 0;
+  let knownFrameSteps = 0;
+  for (const step of list) {
+    const frames = itemFrameCount(step, plan);
+    if (frames != null) {
+      totalFrames += frames;
+      knownFrameSteps += 1;
+    }
+  }
+  return {
+    stepCount: list.length,
+    totalFrames,
+    knownFrameSteps,
+    fps,
+    totalSeconds: totalFrames > 0 ? totalFrames / fps : 0,
+  };
+}
+
+function formatItemCost(frames, fps) {
+  if (frames == null || frames <= 0) return '';
+  const unit = frames === 1 ? 'frame' : 'frames';
+  return `${frames} ${unit} · ${formatBatchDuration(frames / fps)}`;
+}
 
 function ensureStyle() {
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
@@ -656,25 +725,33 @@ export function openBatchRenderDialog({
   noticeEl.hidden = true;
   body.append(listEl, extraDepsEl, noticeEl);
 
-  let optionsEl = null;
-  if (isRerenderAll) {
-    optionsEl = el('div', 'h3cb-options');
-    const keepLabel = el('label', 'h3cb-option');
-    const keepCheckbox = el('input');
-    keepCheckbox.type = 'checkbox';
-    keepCheckbox.setAttribute('type', 'checkbox');
-    keepCheckbox.dataset.option = 'keep-seeds';
-    keepCheckbox.checked = true;
-    keepCheckbox.addEventListener('change', () => {
-      keepSeeds = Boolean(keepCheckbox.checked);
-    });
-    keepLabel.append(
-      keepCheckbox,
-      el('span', '', 'Keep current seeds'),
-      el('span', 'h3cb-option-hint', '(recommended for H3 Disk Cache / 2nd pass)'),
-    );
-    optionsEl.append(keepLabel);
-  }
+  const optionsEl = el('div', 'h3cb-options');
+  const keepLabel = el('label', 'h3cb-option');
+  const keepCheckbox = el('input');
+  keepCheckbox.type = 'checkbox';
+  keepCheckbox.setAttribute('type', 'checkbox');
+  keepCheckbox.dataset.option = 'keep-seeds';
+  keepCheckbox.checked = keepSeeds;
+  keepCheckbox.addEventListener('change', () => {
+    keepSeeds = Boolean(keepCheckbox.checked);
+  });
+  keepLabel.append(
+    keepCheckbox,
+    el('span', '', 'Keep current seeds'),
+    el(
+      'span',
+      'h3cb-option-hint',
+      isRerenderAll
+        ? '(recommended for H3 Disk Cache / 2nd pass)'
+        : '(preserve existing clip & video layer seeds)',
+    ),
+  );
+  optionsEl.append(keepLabel);
+
+  const summaryEl = el('div', 'h3cb-summary');
+  summaryEl.dataset.role = 'workload-summary';
+  const summaryTextEl = el('span', 'h3cb-summary-text');
+  summaryEl.append(summaryTextEl);
 
   const orderEl = el('div', 'h3cb-order');
   const orderLabel = el('div', 'h3cb-order-label', 'Render order');
@@ -691,7 +768,7 @@ export function openBatchRenderDialog({
   primaryBtn.setAttribute('autofocus', '');
   foot.append(cancelBtn, skipBtn, primaryBtn);
 
-  dialog.append(head, ...(selBar ? [selBar] : []), body, ...(optionsEl ? [optionsEl] : []), orderEl, foot);
+  dialog.append(head, ...(selBar ? [selBar] : []), body, optionsEl, summaryEl, orderEl, foot);
 
   function render(restoreKey = null) {
     currentResolved = resolveBatchSteps(plan, selectedKeys, resolveOpts);
@@ -769,6 +846,13 @@ export function openBatchRenderDialog({
         if (lock?.reason) badge.title = lock.reason;
         top.append(badge);
       }
+      const itemFrames = itemFrameCount(item, plan);
+      const rawFps = Number(plan?.fps);
+      const effectiveFps = Number.isFinite(rawFps) && rawFps > 0 ? rawFps : DEFAULT_FPS;
+      const costText = formatItemCost(itemFrames, effectiveFps);
+      if (costText) {
+        top.append(el('span', 'h3cb-item-cost', costText));
+      }
       main.append(top);
       if (item.reason) {
         main.append(el('div', 'h3cb-item-reason', item.reason));
@@ -832,6 +916,19 @@ export function openBatchRenderDialog({
     } else {
       noticeEl.textContent = '';
       noticeEl.hidden = true;
+    }
+
+    const workload = summarizeBatchWorkload(plan, steps);
+    if (workload.stepCount === 0) {
+      summaryTextEl.textContent = '0 steps selected';
+    } else {
+      const stepLabel = `${workload.stepCount} ${workload.stepCount === 1 ? 'step' : 'steps'}`;
+      if (workload.totalFrames > 0) {
+        const frameUnit = workload.totalFrames === 1 ? 'frame' : 'frames';
+        summaryTextEl.textContent = `${stepLabel} · ${workload.totalFrames} ${frameUnit} · ${formatBatchDuration(workload.totalSeconds)} video`;
+      } else {
+        summaryTextEl.textContent = stepLabel;
+      }
     }
 
     const fullTexts = steps.map((step) => formatStepText(step, boxMeta, bridgePrevById));
@@ -914,27 +1011,19 @@ export function openBatchRenderDialog({
     });
     primaryBtn.addEventListener('click', () => {
       if (!primaryBtn.disabled) {
-        if (isRerenderAll) {
-          const finalSteps = keepSeeds
-            ? currentResolved.steps.map((step) => (
-                step.kind === 'box' || step.kind === 'layer'
-                  ? {...step, keep_seed: true}
-                  : {...step}
-              ))
-            : currentResolved.steps;
-          finish({
-            action: 'render',
-            steps: finalSteps,
-            selectedKeys: new Set(selectedKeys),
-            keepSeeds,
-          });
-        } else {
-          finish({
-            action: 'render',
-            steps: currentResolved.steps,
-            selectedKeys: new Set(selectedKeys),
-          });
-        }
+        const finalSteps = keepSeeds
+          ? currentResolved.steps.map((step) => (
+              step.kind === 'box' || step.kind === 'layer'
+                ? {...step, keep_seed: true}
+                : {...step}
+            ))
+          : currentResolved.steps;
+        finish({
+          action: 'render',
+          steps: finalSteps,
+          selectedKeys: new Set(selectedKeys),
+          keepSeeds,
+        });
       }
     });
 

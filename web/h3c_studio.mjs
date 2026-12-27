@@ -5,23 +5,23 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=0b944f719d47';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=eb3867621850';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=913146bfff7a';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=30072f776a14';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=5dc1229dc5a7';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=bcc0b8745cf9';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e32672fc5e54';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=207b220619b1';
 import {historyShortcut} from './h3c_history.mjs?v=987a2188fe2a';
 import {setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=cc36c384c223';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b5566b5cc0ea';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7015140b5f73';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bd6b7afca679';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=ee0b6a5dbc25';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -903,6 +903,15 @@ export class Studio {
     this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
       () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
+    this.retryBatchButton = button('Retry failed', 'Requeue this batch starting from the failed step',
+      () => this.host?.retryFailedBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-retry-batch');
+    this.retryBatchButton.hidden = true;
+    this.continueBatchButton = button('Continue remaining', 'Run a fresh batch preflight for remaining clips and layers',
+      () => this.host?.continueRemainingBatch?.()?.catch?.(() => {}), 'h3cx-continue-batch');
+    this.continueBatchButton.hidden = true;
+    this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
+      () => this.host?.dismissBatchNotice?.(), 'h3cx-dismiss-batch');
+    this.dismissBatchButton.hidden = true;
     this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
@@ -969,7 +978,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1841,6 +1850,9 @@ export class Studio {
       && (this.resumeButton?.hidden ?? true)
       && (this.skipStepButton?.hidden ?? true)
       && (this.cancelBatchButton?.hidden ?? true)
+      && (this.retryBatchButton?.hidden ?? true)
+      && (this.continueBatchButton?.hidden ?? true)
+      && (this.dismissBatchButton?.hidden ?? true)
       && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
@@ -3257,6 +3269,11 @@ export class Studio {
       this.cancelBatchButton.hidden = managed || !batchPaused;
       setText(this.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
     }
+    const hostBatchActive = Boolean(host.batchActive?.());
+    const batchRecoverable = !managed && !batchActive && !hostBatchActive && isBatchRecoverable(batch);
+    if (this.retryBatchButton) this.retryBatchButton.hidden = !batchRecoverable;
+    if (this.continueBatchButton) this.continueBatchButton.hidden = !batchRecoverable;
+    if (this.dismissBatchButton) this.dismissBatchButton.hidden = !batchRecoverable;
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();

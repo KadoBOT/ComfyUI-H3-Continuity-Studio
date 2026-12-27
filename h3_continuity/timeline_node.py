@@ -3531,6 +3531,7 @@ class H3C_Timeline(io.ComfyNode):
             audio_continuation=parsed.audio_continuation)
         segment.preserve_following = True
         segment.regeneration = recovery
+        segment.lora_overrides = rules.active_lora_overrides(box.box.lora_overrides)
         following_index = rules.following_index(parsed,next_index)
         following = by_index.get(following_index+1) if following_index is not None else None
         ending = 0
@@ -4000,6 +4001,7 @@ class H3C_Timeline(io.ComfyNode):
                 "base_played": base_played,
                 "patch_window": patch_window_dict,
             },
+            lora_overrides=rules.active_lora_overrides(box.lora_overrides),
         )
         segment.timeline = {
             "patch": patch_id,
@@ -4360,6 +4362,7 @@ class H3C_Timeline(io.ComfyNode):
                 "base_take": base_take,
                 "audio_window": audio_window_dict,
             },
+            lora_overrides=rules.active_lora_overrides(box.lora_overrides),
         )
         segment.timeline = {
             "patch": patch_id,
@@ -4443,6 +4446,7 @@ class H3C_Timeline(io.ComfyNode):
         segment.box_order = [box.id for box in parsed.boxes]
         segment.restack = stacks.restacker(parsed, len(parsed.boxes))
         segment.description = plan.prompt
+        segment.lora_overrides = rules.active_lora_overrides(parsed.boxes[index].lora_overrides)
         effective_seed = render_seed if render_seed is not None else item["seed"]
         seeded_item = item if effective_seed == item["seed"] else {**item, "seed": effective_seed}
         segment.timeline = {"layer": item["id"], "box": parsed.boxes[index].id,
