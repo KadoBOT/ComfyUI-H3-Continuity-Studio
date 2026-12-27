@@ -5,7 +5,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=7bfc6038f13c';
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
-import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=7e79d74f39f5';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=51be0e539d5b';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -625,8 +625,10 @@ function link(className, text, title) {
   return node;
 }
 
-function syncProgressControls(studio, host, watch, {batch, batchActive, batchPaused, batchWarn, managed}) {
-  setText(studio.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
+function syncProgressControls(studio, host, watch, {batch, batchActive, batchPaused, batchPausedError = false, batchWarn, managed}) {
+  const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id));
+  setText(studio.progressEl, progressCopy);
+  studio.progressEl.title = progressCopy || '';
   studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn));
   const directRunning = Boolean(watch.running && !watch.turn);
   studio.stopButton.hidden = managed || !(batchActive || directRunning);
@@ -651,8 +653,18 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
       ? 'Waiting for the current clip to finish before pausing'
       : 'Pause after the current clip finishes';
   }
-  if (studio.resumeButton) studio.resumeButton.hidden = managed || !batchPaused;
-  if (studio.cancelBatchButton) studio.cancelBatchButton.hidden = managed || !batchPaused;
+  if (studio.resumeButton) {
+    studio.resumeButton.hidden = managed || !batchPaused;
+    setText(studio.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+    studio.resumeButton.title = batchPausedError
+      ? 'Retry the failed step and continue the batch'
+      : 'Resume the paused server batch from where it stopped';
+  }
+  if (studio.skipStepButton) studio.skipStepButton.hidden = managed || !batchPausedError;
+  if (studio.cancelBatchButton) {
+    studio.cancelBatchButton.hidden = managed || !batchPaused;
+    setText(studio.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+  }
   studio._syncStillBatchActivity?.(host);
   studio._syncActivityVisibility?.();
 }
@@ -881,6 +893,9 @@ export class Studio {
     this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped',
       () => this.host?.resumeBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-resume');
     this.resumeButton.hidden = true;
+    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps',
+      () => this.host?.resumeBatch?.({skipFailed: true})?.catch?.(() => {}), 'h3cx-skip-step');
+    this.skipStepButton.hidden = true;
     this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
       () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
@@ -950,7 +965,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1783,6 +1798,7 @@ export class Studio {
       && (this.livePipButton?.hidden ?? true)
       && (this.pauseButton?.hidden ?? true)
       && (this.resumeButton?.hidden ?? true)
+      && (this.skipStepButton?.hidden ?? true)
       && (this.cancelBatchButton?.hidden ?? true)
       && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
@@ -2775,9 +2791,10 @@ export class Studio {
     const batch = host.batchState?.() ?? null;
     const batchActive = isBatchActive(batch);
     const batchPaused = isBatchPaused(batch);
+    const batchPausedError = isBatchPausedOnError(batch);
     const batchWarn = isBatchNotice(batch);
     const managed = host.editor.host.projectAttached === true;
-    syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchWarn, managed});
+    syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
     if (this.isTimelineExpanded?.()) {
       this._playerDirty = true;
       this._syncExpandedLivePreview?.(watch);
@@ -2799,12 +2816,13 @@ export class Studio {
     const batch = host.batchState?.() ?? null;
     const batchActive = isBatchActive(batch);
     const batchPaused = isBatchPaused(batch);
+    const batchPausedError = isBatchPausedOnError(batch);
     const batchWarn = isBatchNotice(batch);
     const managed = host.editor.host.projectAttached === true;
     this.showStory(host);
     this.syncSaveStatus();
     this.refreshProjectTrigger();
-    syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchWarn, managed});
+    syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
     this.renderNavigation();
     const full = host.editor.fullLink.hidden ? null : host.editor.fullLink.getAttribute('href');
     const partial = full ? host.editor.partialVideo : null;
