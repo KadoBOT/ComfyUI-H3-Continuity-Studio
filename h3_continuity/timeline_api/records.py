@@ -67,6 +67,15 @@ class Records:
                 CREATE TABLE IF NOT EXISTS blobs (
                     kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
                     PRIMARY KEY(kind, id));
+                CREATE INDEX IF NOT EXISTS idx_jobs_recoverable
+                    ON jobs(ordinal, id) WHERE state NOT IN ('succeeded', 'failed');
+                CREATE INDEX IF NOT EXISTS idx_jobs_project_succeeded
+                    ON jobs(project_id, ordinal DESC) WHERE state = 'succeeded';
+                CREATE INDEX IF NOT EXISTS idx_mutations_pending
+                    ON mutations(id) WHERE state = 'pending';
+                CREATE INDEX IF NOT EXISTS idx_blobs_artifact_project_sha
+                    ON blobs(json_extract(data, '$.project_id'), json_extract(data, '$.sha256'), id)
+                    WHERE kind = 'artifact';
                 PRAGMA user_version=1;
             """)
         finally:
@@ -79,6 +88,28 @@ class Records:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("PRAGMA busy_timeout=5000")
         return db
+
+    @contextmanager
+    def read_transaction(self):
+        db = self._connect()
+        try:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN DEFERRED")
+            yield db
+            if db.in_transaction:
+                db.commit()
+        except sqlite3.OperationalError as error:
+            if db.in_transaction:
+                db.rollback()
+            if "locked" in str(error).lower() or "busy" in str(error).lower():
+                raise APIError("storage_busy", "API storage is busy; retry the same request.", status=503) from None
+            raise
+        except BaseException:
+            if db.in_transaction:
+                db.rollback()
+            raise
+        finally:
+            db.close()
 
     @contextmanager
     def transaction(self):
@@ -109,7 +140,7 @@ class Records:
         return json.loads(row["response"])
 
     def lookup_key(self, scope, key, request_sha256):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             return self._lookup_key(db, scope, key, request_sha256)
 
     def _key(self, db, scope, key, request_sha256, response):
@@ -129,7 +160,7 @@ class Records:
                 "profile_snapshot": json.loads(revision["profile"])}
 
     def get_project(self, project_id):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             return self._project(db, project_id)
 
     def _check_edit(self, project, expected_revision):
@@ -150,7 +181,7 @@ class Records:
         request_hash = digest(body)
         # The facade mints a UUID before pure preparation, which needs the final
         # native sequence for its fingerprint. This is never caller-supplied data.
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             old = self._lookup_key(db, "project_create", key, request_hash)
             if old is not None:
                 return old
@@ -191,7 +222,7 @@ class Records:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise APIError("invalid_request", "Limit must be an integer from 1 to 100.", path="/limit")
         after = 0
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             if cursor is not None:
                 try:
                     if not isinstance(cursor, str) or len(cursor) > 1024:
@@ -205,13 +236,33 @@ class Records:
                     after = value["ordinal"]
                 except (ValueError, TypeError, KeyError, sqlite3.Error):
                     raise APIError("invalid_request", "Project cursor is invalid.", path="/cursor") from None
-            rows = db.execute("SELECT id,ordinal FROM projects WHERE ordinal>? ORDER BY ordinal,id LIMIT ?", (after, limit + 1)).fetchall()
+            rows = db.execute(
+                "SELECT p.id, p.ordinal, p.revision, "
+                "json_extract(r.authored, '$.name') AS name, "
+                "json_extract(r.authored, '$.profile') AS profile, "
+                "p.profile_sha256, p.created, "
+                "CASE WHEN p.lease_kind = 'job' THEN p.lease_id ELSE NULL END AS active_job "
+                "FROM projects p "
+                "JOIN revisions r ON r.project_id = p.id AND r.revision = p.revision "
+                "WHERE p.ordinal > ? ORDER BY p.ordinal, p.id LIMIT ?",
+                (after, limit + 1),
+            ).fetchall()
             page = rows[:limit]
             next_cursor = None
             if len(rows) > limit:
                 next_cursor = base64.urlsafe_b64encode(canonical({"version": 1, "ordinal": page[-1]["ordinal"], "id": page[-1]["id"]})).decode("ascii")
-            summaries = [{key: project[key] for key in ("id", "revision", "name", "profile", "profile_sha256", "created", "active_job")}
-                         for project in (self._project(db, row["id"]) for row in page)]
+            summaries = [
+                {
+                    "id": row["id"],
+                    "revision": row["revision"],
+                    "name": row["name"],
+                    "profile": row["profile"],
+                    "profile_sha256": row["profile_sha256"],
+                    "created": row["created"],
+                    "active_job": row["active_job"],
+                }
+                for row in page
+            ]
             return {"api_version": 1, "projects": summaries, "next_cursor": next_cursor}
 
     def _job(self, db, job_id):
@@ -257,11 +308,11 @@ class Records:
             return copy.deepcopy(job)
 
     def get_job(self, job_id):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             return self._job(db, job_id)
 
     def latest_completed_job(self, project_id):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             row = db.execute("SELECT data FROM jobs WHERE project_id=? AND state='succeeded' ORDER BY ordinal DESC LIMIT 1",(project_id,)).fetchone()
             return json.loads(row["data"]) if row else None
 
@@ -310,7 +361,7 @@ class Records:
             return job
 
     def recoverable(self):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             return [json.loads(row["data"]) for row in db.execute("SELECT data FROM jobs WHERE state NOT IN ('succeeded','failed') ORDER BY ordinal,id")]
 
     def finish_job(self, job_id, artifacts):
@@ -356,20 +407,20 @@ class Records:
             return result
 
     def owner_for_sequence(self, name):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             row = db.execute("SELECT id,lease_kind,lease_id FROM projects WHERE sequence=?", (name,)).fetchone()
             if row is None:
                 return None
             return {"project_id": row["id"], "kind": row["lease_kind"], "id": row["lease_id"]}
 
     def get_mutation(self, operation_id):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             row = db.execute("SELECT data,state FROM mutations WHERE id=?",(operation_id,)).fetchone()
             if row is None: raise APIError("not_found","Take operation was not found.",status=404)
             return {**json.loads(row["data"]),"state":row["state"]}
 
     def pending_mutations(self):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             return [json.loads(row["data"]) for row in db.execute("SELECT data FROM mutations WHERE state='pending' ORDER BY id")]
 
     def abort_mutation(self, operation_id):
@@ -407,17 +458,53 @@ class Records:
         return copy.deepcopy(record)
 
     def get_blob_record(self, kind, identifier):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             row = db.execute("SELECT data FROM blobs WHERE kind=? AND id=?", (kind, identifier)).fetchone()
             if row is None:
                 raise APIError("not_found", "Asset or artifact was not found.", status=404)
             return json.loads(row["data"])
 
+    def get_blob_records(self, kind, identifiers):
+        unique = list(dict.fromkeys(identifiers))
+        if not unique:
+            return {}
+        found = {}
+        with self.read_transaction() as db:
+            for start in range(0, len(unique), 500):
+                chunk = unique[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"SELECT id, data FROM blobs WHERE kind=? AND id IN ({placeholders})",
+                    (kind, *chunk),
+                ).fetchall()
+                for row in rows:
+                    found[row["id"]] = json.loads(row["data"])
+        return found
+
     def find_artifact(self, project_id, sha256):
-        with self.transaction() as db:
+        with self.read_transaction() as db:
             row = db.execute("SELECT data FROM blobs WHERE kind='artifact' AND json_extract(data,'$.project_id')=? "
                              "AND json_extract(data,'$.sha256')=? ORDER BY id LIMIT 1",(project_id,sha256)).fetchone()
             return json.loads(row["data"]) if row else None
+
+    def find_artifacts(self, project_id, sha256s):
+        unique = list(dict.fromkeys(sha for sha in sha256s if sha is not None))
+        if not unique:
+            return {}
+        found = {}
+        with self.read_transaction() as db:
+            for start in range(0, len(unique), 500):
+                chunk = unique[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    "SELECT id, json_extract(data,'$.sha256') AS sha256, data FROM blobs "
+                    "WHERE kind='artifact' AND json_extract(data,'$.project_id')=? "
+                    f"AND json_extract(data,'$.sha256') IN ({placeholders})",
+                    (project_id, *chunk),
+                ).fetchall()
+                for row in sorted(rows, key=lambda r: r["id"]):
+                    found.setdefault(row["sha256"], json.loads(row["data"]))
+        return found
 
     def put_immutable_blob_record(self, kind, record):
         with self.transaction() as db:
