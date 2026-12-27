@@ -17,6 +17,7 @@ from PIL import Image
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from . import atomic_io
 from .timing import seconds
 
 MANIFEST = "manifest.json"
@@ -82,35 +83,7 @@ def write_manifest(folder, manifest, *, release_held_files: bool = True):
 
 def _dump_manifest(folder, manifest):
     path = os.path.join(folder, MANIFEST)
-    os.makedirs(folder, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=".manifest_", suffix=".tmp")
-    try:
-        f = os.fdopen(fd, "w", encoding="utf-8")
-        fd = None
-        with f:
-            json.dump(manifest, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        for attempt in range(6):
-            try:
-                os.replace(tmp_path, path)
-                tmp_path = None
-                break
-            except (PermissionError, OSError):
-                if attempt >= 5:
-                    raise
-                time.sleep(0.015 * (2 ** attempt))
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+    atomic_io.atomic_write_json(path, manifest, indent=2, prefix=".manifest_", suffix=".tmp")
 
 
 def manifest_fingerprint(folder):
@@ -505,9 +478,7 @@ def _write_held(folder, held):
         if os.path.exists(path):
             os.remove(path)
         return
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"version": 1, **held}, f, indent=1)
-    os.replace(path + ".tmp", path)
+    atomic_io.atomic_write_json(path, {"version": 1, **held}, indent=1, prefix=".held_", suffix=".tmp")
 
 
 def _stems(found):
@@ -595,7 +566,8 @@ def _save_frame(path, image):
     if getattr(image, "ndim", 0) == 4 and image.shape[0] == 1:
         image = image[0]
     array = (image[..., :3].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
-    Image.fromarray(array).save(path)
+    with atomic_io.atomic_write_path(path, suffix=".tmp.png") as tmp_path:
+        Image.fromarray(array).save(tmp_path, format="PNG")
 
 
 def _load_frame(path):
