@@ -1,11 +1,12 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=90215bc87626';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=83d623215b06';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=32f36cccdd25';
-import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=4e9fa51da408';
-import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=1f61067cfb6a';
+import * as model from './h3c_timeline_model.mjs?v=10e7f73e643d';
+import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=b2f63a74d800';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=b4581c034e82';
+import { drawsSame, setAccessibleLabel, setText } from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=f3365888cb6a';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
@@ -1494,7 +1495,7 @@ export class CastPage {
     return findKey(container) ?? current.trigger ?? null;
   }
 
-  closePopover({ restoreFocus = false } = {}) {
+  closePopover({ restoreFocus = true } = {}) {
     const current = this.activePopover;
     if (!current) return;
     const liveTrigger = this.livePopoverTrigger(current);
@@ -1503,7 +1504,9 @@ export class CastPage {
     current.el?.remove?.();
     current.trigger?.setAttribute?.('aria-expanded', 'false');
     liveTrigger?.setAttribute?.('aria-expanded', 'false');
-    if (restoreFocus && liveTrigger && liveTrigger.isConnected !== false) {
+    if (current.focusTrap) {
+      current.focusTrap.deactivate({ restoreFocus });
+    } else if (restoreFocus && liveTrigger && liveTrigger.isConnected !== false) {
       liveTrigger.focus?.({ preventScroll: true });
     }
   }
@@ -1535,14 +1538,15 @@ export class CastPage {
       || (this.activePopover.mode === mode && triggerKey && this.activePopover.triggerKey === triggerKey && this.activePopover.boxId === box.id)
     );
     if (sameOpen) {
-      this.closePopover();
+      this.closePopover({ restoreFocus: true });
       return;
     }
-    this.closePopover();
+    this.closePopover({ restoreFocus: false });
     const isPlace = mode === 'place';
     const popover = el('div', 'h3cc-popover');
     popover.tabIndex = -1;
     popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-modal', 'true');
     popover.setAttribute('aria-label', isPlace ? 'Choose clip place' : 'Add from Cast');
     popover.dataset.mode = mode;
 
@@ -1720,8 +1724,6 @@ export class CastPage {
 
     (document.body ?? this.root).append(popover);
     trigger?.setAttribute?.('aria-expanded', 'true');
-    this.activePopover = { el: popover, trigger, triggerKey, mode, boxId: box.id, cleanup };
-    this.positionPopover(popover, trigger);
     const firstButton = (node) => {
       for (const child of node.children ?? []) {
         if (child.tagName === 'BUTTON' && !child.disabled) return child;
@@ -1730,7 +1732,16 @@ export class CastPage {
       }
       return null;
     };
-    (searchInput ?? firstButton(popover) ?? popover)?.focus?.({ preventScroll: true });
+    const popoverState = { el: popover, trigger, triggerKey, mode, boxId: box.id, cleanup, focusTrap: null };
+    const focusTrap = createModalFocusManager({
+      container: popover,
+      initialFocus: () => searchInput ?? firstButton(popover) ?? popover,
+      fallbackFocus: () => this.livePopoverTrigger(popoverState),
+    });
+    popoverState.focusTrap = focusTrap;
+    this.activePopover = popoverState;
+    this.positionPopover(popover, trigger);
+    focusTrap.activate();
     return popover;
   }
 
@@ -1892,7 +1903,6 @@ export class CastPage {
     const trigger = el('button', 'h3cc-place-btn');
     trigger.type = 'button';
     trigger.dataset.key = 'schedule-place';
-    trigger.setAttribute('aria-label', 'Where this clip takes place');
     trigger.setAttribute('aria-haspopup', 'dialog');
     const isExpanded = Boolean(this.activePopover && this.activePopover.mode === 'place'
       && this.activePopover.triggerKey === 'schedule-place' && this.activePopover.boxId === box?.id);
@@ -1918,6 +1928,7 @@ export class CastPage {
     chev.setAttribute('aria-hidden', 'true');
     chev.append(icon('chevron'));
     trigger.append(thumb, label, chev);
+    setAccessibleLabel(trigger, { description: 'Where this clip takes place' });
     trigger.addEventListener('click', (event) => {
       event.preventDefault?.();
       event.stopPropagation?.();

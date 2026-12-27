@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (66 tools)
+## Tool catalog (67 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -180,7 +180,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)
   - `split_box` (`box_id`, `frame`, `new_box_id?`, `source_take?`, `seed?`) — transfers `loop_to_start` from `left` to `right` when splitting a looped last clip
   - `freeze_frame` (`box_id`, `freeze` or `frame` + `source_take`, `new_box_id?`, `index?`)
-  - `add_patch` (`box_id`, `patch`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
+  - `add_patch` (`box_id`, `patch` including optional `spatial_mask` `{file, feather_px?, invert?, bbox?}` on `ai_chunk`/`keyframe_chunk`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
   - `add_marker` (`marker`), `remove_marker` (`marker_id`)
   - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`) — enforces the same `400 invalid_arguments` write-conflict guard if a differing raw `prompt` is sent onto an existing `prompt_spec`-backed layer without updating or detaching `prompt_spec`
   - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`; `"through_bridges": true` keeps the recording running while inserted bridges play and adds `audio-through-bridges-1` to `requires`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
@@ -211,23 +211,29 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_timeline_build_video`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target` (native), `expected_revision`, `quality` (`draft` | `master`, default `draft`)
-- **Routes**: `POST /h3c/timeline/video/build`
-- **Behavior**: Triggers on-demand build of a native timeline's fast `draft` preview / video-so-far / partial video or final seam-blended `master` full MP4. When seamless looping (`loop_to_start: true` on the last clip, without trimming off the closing frame) is active on a complete sequence with > 1 total frame, full/draft assembly automatically trims the final duplicate wrap frame (1 timeline frame = `1/24` s, preserving interpolated 48/72 fps midpoints) and applies a 35 ms raised-cosine cyclic audio crossfade so playback wraps cleanly into Clip 1 frame 0 without a 1-frame freeze or audio click.
+- **Parameters**: `target` (native or managed), `expected_revision`, `quality` (`draft` | `master`, default `draft`), `profile?` (`h264_mp4` | `hevc_mp4` | `prores_422_mov` | `prores_422_hq_mov` | `dnxhr_hq_mov` | `ffv1_mkv`), `container?` (`mp4` | `mov` | `mkv`), `video_codec?` (`h264` | `hevc` | `prores_422` | `prores_422_hq` | `dnxhr_hq` | `dnxhr_hqx` | `ffv1`), `crf?`, `video_bitrate?`, `audio_format?` (`aac` | `pcm_s24le` | `pcm_s16le` | `flac`), `audio_bitrate?`, `audio_routing?` (`replace` | `mix` | `generated_only`), `generated_gain_db?`, `soundtrack_gain_db?`, `export_stems` (default `false`), `stem_format` (`wav` | `flac`, default `wav`)
+- **Routes**: `POST /h3c/timeline/video/build`, `POST /h3c/api/v1/projects/{project_id}/export`
+- **Behavior**: Triggers on-demand build of a timeline's fast `draft` preview / video-so-far / partial video, final seam-blended `master` MP4, or custom PyAV mezzanine delivery video (H.264/HEVC MP4, ProRes 422 / ProRes 422 HQ / DNxHR HQ / DNxHR HQX MOV, FFV1 lossless MKV) with configurable audio bus routing (`replace`, `mix`, `generated_only`), per-bus dB gains with clipping protection, and optional lossless 24-bit WAV/FLAC stems. When seamless looping (`loop_to_start: true` on the last clip, without trimming off the closing frame) is active on a complete sequence with > 1 total frame, full/draft/delivery assembly automatically trims the final duplicate wrap frame (1 timeline frame = `1/24` s, preserving interpolated 48/72 fps midpoints) and applies a 35 ms raised-cosine cyclic audio crossfade so playback wraps cleanly into Clip 1 frame 0 without a 1-frame freeze or audio click. On managed targets, snapshots verified `.mp4`/`.mov`/`.mkv` and optional `.wav`/`.flac` stem artifacts via `/h3c/api/v1/projects/{project_id}/export`.
+
+#### `h3_export_stems`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native or managed), `expected_revision`, `stem_format` (`wav` | `flac`, default `wav`), `audio_routing` (`replace` | `mix` | `generated_only`, default `mix`), `generated_gain_db` (default `0.0`), `soundtrack_gain_db` (default `0.0`)
+- **Routes**: `POST /h3c/timeline/export/stems`, `POST /h3c/api/v1/projects/{project_id}/export`
+- **Behavior**: Exports standalone lossless 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) audio stems for the generated clip bus, each soundtrack slot, and the combined mix with per-bus dB gain controls and soft-knee clipping protection. On managed targets, snapshots verified `.wav`/`.flac` artifacts.
 
 #### `h3_timeline_flatten`
 - **Safety**: `WRITE`
 - **Parameters**: `target` (native), `expected_revision`, `box`, `dry_run` (default `false`), `submit_gpu` (default `false`), `request_key?`, `defer_full_video` (default `false`)
 - **Routes**: `POST /h3c/timeline/flatten`, `POST /prompt`
-- **Behavior**: Flattens a clip's non-destructive comp/layers into a first-class take: Tier 1 runs instant lossless CPU latent stitching when all active spans are on-grid and unfaded; Tier 2 returns a GPU flatten plan and optionally submits `render_flatten` when `submit_gpu=true` with a `request_key`.
+- **Behavior**: Flattens a clip's non-destructive comp/layers into a first-class take: Tier 1 runs instant lossless CPU latent stitching when all active spans are on-grid, unfaded, and unmasked; Tier 2 returns a GPU flatten plan and optionally submits `render_flatten` when `submit_gpu=true` with a `request_key` (required for active `spatial_mask` patches).
 
 ### Media tools
 
 #### `h3_upload_media`
 - **Safety**: `WRITE`
-- **Parameters**: `path` (allowed local file), `kind` (`picture` | `guide` | `audio` | `video` | `whisper` | `still`), `scope` (`managed` | `native`, default `native`), `subfolder` (default `""`), `overwrite` (default `true`)
-- **Routes**: `POST /h3c/api/v1/assets`, `POST /h3c/stills/import`, `POST /upload/image`
-- **Behavior**: Uploads original local media bytes from allowed `--workspace-root` directories to managed Timeline API assets (`scope="managed"`), the native still importer (`scope="native", kind="still"`, preserving real filename/extension), or ComfyUI `/upload/image` (`scope="native"` for `picture`, `guide`, `audio`, `video`, `whisper`).
+- **Parameters**: `path` (allowed local file), `kind` (`picture` | `guide` | `audio` | `video` | `whisper` | `still` | `mask`), `scope` (`managed` | `native`, default `native`), `subfolder` (default `""`), `overwrite` (default `true`)
+- **Routes**: `POST /h3c/api/v1/assets`, `POST /h3c/stills/import`, `POST /h3c/patches/mask-upload`, `POST /upload/image`
+- **Behavior**: Uploads original local media bytes from allowed `--workspace-root` directories to managed Timeline API assets (`scope="managed"`), the native still importer (`scope="native", kind="still"`, preserving real filename/extension), the native grayscale spatial mask uploader (`scope="native", kind="mask"` -> `POST /h3c/patches/mask-upload`, returning an immutable `output/h3_previews/mask_<sha256>.png` descriptor for `patch.spatial_mask.file`), or ComfyUI `/upload/image` (`scope="native"` for `picture`, `guide`, `audio`, `video`, `whisper`).
 
 #### `h3_import_video`
 - **Safety**: `WRITE`

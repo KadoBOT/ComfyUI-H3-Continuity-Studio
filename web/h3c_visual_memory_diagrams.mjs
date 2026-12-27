@@ -1,7 +1,8 @@
 // Visual Memory mini SVG schematics, drag-to-connect picker, and SVG pill sizing helpers.
 // Zero ComfyUI dependencies; compatible with both real browsers and tests/web/fake_dom.mjs.
 
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'h3c-mem-diagrams-style';
@@ -1118,6 +1119,7 @@ export function buildMemoryConnectPopover({
 
   const pop = createEl('div', 'h3cmd-popover');
   pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-modal', 'true');
   pop.setAttribute('aria-label', `Clip ${laterIdx + 1} remembers Clip ${earlierIdx + 1}`);
   pop.tabIndex = -1;
   pop.dataset.earlierIdx = String(earlierIdx);
@@ -1125,6 +1127,10 @@ export function buildMemoryConnectPopover({
 
   let closed = false;
   const cleanups = [];
+  const focusTrap = createModalFocusManager({
+    container: pop,
+    fallbackFocus: () => container,
+  });
 
   function close({ notifyCancel = false } = {}) {
     if (closed) return;
@@ -1134,6 +1140,7 @@ export function buildMemoryConnectPopover({
     }
     cleanups.length = 0;
     pop.remove();
+    focusTrap.deactivate({ restoreFocus: true });
     if (notifyCancel) onCancel?.();
   }
 
@@ -1400,6 +1407,7 @@ export function buildMemoryConnectPopover({
     container.append(pop);
   }
   positionPopover();
+  focusTrap.activate();
 
   // Keyboard Escape handler (both on popover itself for fake_dom and on window/document for real browsers)
   const onKeyDown = (event) => {
