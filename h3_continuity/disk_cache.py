@@ -17,6 +17,7 @@ the Timeline's signature changes with every saved box. A link from a key source 
 result uncacheable rather than risk returning a result made from different inputs.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -29,6 +30,8 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import fields, is_dataclass
+
+from . import atomic_io
 
 import torch
 from safetensors import SafetensorError, safe_open
@@ -399,80 +402,37 @@ def _touch_path(path):
         pass
 
 
-def _replace_with_retry(src, dst, retries=6):
-    for attempt in range(retries):
-        try:
-            os.replace(src, dst)
-            return
-        except (PermissionError, OSError):
-            if attempt >= retries - 1:
-                raise
-            time.sleep(0.015 * (2 ** attempt))
-
-
-def _fsync_path(path):
-    with open(path, "r+b") as f:
-        os.fsync(f.fileno())
+@contextlib.contextmanager
+def _active_tmp_guard(tmp_path):
+    norm_tmp = _norm_path(tmp_path)
+    with _ACTIVE_TMP_LOCK:
+        _ACTIVE_TMP_PATHS.add(norm_tmp)
+    try:
+        yield
+    finally:
+        with _ACTIVE_TMP_LOCK:
+            _ACTIVE_TMP_PATHS.discard(norm_tmp)
 
 
 def _write_safetensors_atomic(path, tensors, metadata, prefix):
-    folder = os.path.dirname(path)
-    os.makedirs(folder, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
-    norm_tmp = _norm_path(tmp_path)
-    with _ACTIVE_TMP_LOCK:
-        _ACTIVE_TMP_PATHS.add(norm_tmp)
-    try:
-        os.close(fd)
-        fd = None
+    with atomic_io.atomic_write_path(
+        path,
+        prefix=prefix,
+        suffix=".tmp",
+        track_tmp=_active_tmp_guard,
+    ) as tmp_path:
         save_file(tensors, tmp_path, metadata=metadata)
-        _fsync_path(tmp_path)
-        _replace_with_retry(tmp_path, path)
-        tmp_path = None
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        with _ACTIVE_TMP_LOCK:
-            _ACTIVE_TMP_PATHS.discard(norm_tmp)
 
 
 def _write_json_atomic(path, payload, prefix):
-    folder = os.path.dirname(path)
-    os.makedirs(folder, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
-    norm_tmp = _norm_path(tmp_path)
-    with _ACTIVE_TMP_LOCK:
-        _ACTIVE_TMP_PATHS.add(norm_tmp)
-    try:
-        f = os.fdopen(fd, "w", encoding="utf-8")
-        fd = None
-        with f:
-            json.dump(payload, f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        _replace_with_retry(tmp_path, path)
-        tmp_path = None
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        with _ACTIVE_TMP_LOCK:
-            _ACTIVE_TMP_PATHS.discard(norm_tmp)
+    atomic_io.atomic_write_json(
+        path,
+        payload,
+        indent=1,
+        prefix=prefix,
+        suffix=".tmp",
+        track_tmp=_active_tmp_guard,
+    )
 
 
 def _validate_spec(spec, available_keys):
@@ -907,6 +867,12 @@ class H3C_DiskCache(io.ComfyNode):
             outputs=[io.Latent.Output(display_name="result"), io.String.Output(display_name="info")],
             hidden=[io.Hidden.dynprompt, io.Hidden.unique_id, io.Hidden.execution_list],
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, mode="use", **kwargs):
+        if mode is None or mode == "refresh":
+            return float("nan")
+        return mode
 
     @classmethod
     def _key(cls, namespace, values):

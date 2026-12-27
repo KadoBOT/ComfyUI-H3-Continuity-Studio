@@ -152,12 +152,13 @@ class TrackOutputTest(unittest.TestCase):
 
  def test_output_writes_bt709_color_properties_and_converts_hdr_sources(self):
   from av.video.reformatter import ColorPrimaries, ColorRange, ColorTrc
-  from comfy_api.latest._input_impl.video_types import BT709_NCL
+  from comfy_api.latest._input_impl.video_types import BT2020_NCL
   from h3_continuity import color
   with tempfile.TemporaryDirectory() as folder:
    # Track v1 (A): sRGB neutral grey 0.6; Track v2 (B): HDR HLG carrying exact SDR-converted 0.6 grey.
    srgb_img = torch.full((90, 32, 48, 3), 0.6, dtype=torch.float32)
    hlg_img = color.convert(torch.full((33, 32, 48, 3), 0.6, dtype=torch.float32), 'sRGB', 'HDR')
+   expected_hlg = float(hlg_img.mean())
    media.write_segment_video(os.path.join(folder, 'A.mp4'), srgb_img, 24, 16, color_space='sRGB')
    media.write_segment_video(os.path.join(folder, 'B.mp4'), hlg_img, 24, 16, color_space='HDR')
    entries = [
@@ -169,24 +170,29 @@ class TrackOutputTest(unittest.TestCase):
    with av.open(os.path.join(folder, record['file'])) as container:
     stream = container.streams.video[0]
     ctx = stream.codec_context
-    self.assertEqual(ctx.colorspace, BT709_NCL)
-    self.assertEqual(ctx.color_primaries, ColorPrimaries.BT709)
-    self.assertEqual(ctx.color_trc, ColorTrc.IEC61966_2_1)
+    self.assertEqual(ctx.pix_fmt, 'yuv420p10le')
+    self.assertEqual(ctx.colorspace, BT2020_NCL)
+    self.assertEqual(ctx.color_primaries, ColorPrimaries.BT2020)
+    self.assertEqual(ctx.color_trc, ColorTrc.ARIB_STD_B67)
     self.assertEqual(ctx.color_range, ColorRange.MPEG)
-    frames = [f.reformat(format='rgb24', src_colorspace='itu709').to_ndarray() for f in container.decode(video=0)]
+    frames = [f.reformat(format='rgb48le', src_colorspace='bt2020').to_ndarray().astype(np.float32) / 65535.0
+              for f in container.decode(video=0)]
    self.assertEqual(len(frames), 90)
-   # Both sRGB track (frame 10) and converted HDR track (frame 35) must match ~0.6 * 255 = 153 with no jump.
-   sdr_luma = float(frames[10].mean())
-   hdr_converted_luma = float(frames[35].mean())
-   self.assertAlmostEqual(sdr_luma, 153.0, delta=4.0)
-   self.assertAlmostEqual(hdr_converted_luma, 153.0, delta=6.0)
-   self.assertLess(abs(hdr_converted_luma - sdr_luma), 5.0)
+   # Both promoted sRGB track (frame 10) and native HDR track (frame 35) must match HLG-converted 0.6 grey with no jump.
+   promoted_luma = float(frames[10].mean())
+   native_hdr_luma = float(frames[35].mean())
+   self.assertAlmostEqual(promoted_luma, expected_hlg, delta=0.025)
+   self.assertAlmostEqual(native_hdr_luma, expected_hlg, delta=0.025)
+   self.assertLess(abs(native_hdr_luma - promoted_luma), 0.02)
 
  def test_output_converts_hdr_pq_source_without_brightness_jump(self):
+  from av.video.reformatter import ColorPrimaries, ColorRange, ColorTrc
+  from comfy_api.latest._input_impl.video_types import BT2020_NCL
   from h3_continuity import color
   with tempfile.TemporaryDirectory() as folder:
    srgb_img = torch.full((90, 32, 48, 3), 0.5, dtype=torch.float32)
    pq_img = color.convert(torch.full((33, 32, 48, 3), 0.5, dtype=torch.float32), 'sRGB', 'HDR PQ')
+   expected_pq = float(pq_img.mean())
    media.write_segment_video(os.path.join(folder, 'A.mp4'), srgb_img, 24, 16, color_space='sRGB')
    media.write_segment_video(os.path.join(folder, 'B.mp4'), pq_img, 24, 16, color_space='HDR PQ')
    entries = [
@@ -196,10 +202,20 @@ class TrackOutputTest(unittest.TestCase):
    record, note = track_output.build(folder, 'test', parsed(), dict(segments=entries), 16, 'full')
    self.assertTrue(record, note)
    with av.open(os.path.join(folder, record['file'])) as container:
-    frames = [f.reformat(format='rgb24', src_colorspace='itu709').to_ndarray() for f in container.decode(video=0)]
-   self.assertAlmostEqual(float(frames[10].mean()), 127.5, delta=4.0)
-   self.assertAlmostEqual(float(frames[35].mean()), 127.5, delta=6.0)
-   self.assertLess(abs(float(frames[35].mean()) - float(frames[10].mean())), 5.0)
+    stream = container.streams.video[0]
+    ctx = stream.codec_context
+    self.assertEqual(ctx.pix_fmt, 'yuv420p10le')
+    self.assertEqual(ctx.colorspace, BT2020_NCL)
+    self.assertEqual(ctx.color_primaries, ColorPrimaries.BT2020)
+    self.assertEqual(ctx.color_trc, ColorTrc.SMPTE2084)
+    self.assertEqual(ctx.color_range, ColorRange.MPEG)
+    frames = [f.reformat(format='rgb48le', src_colorspace='bt2020').to_ndarray().astype(np.float32) / 65535.0
+              for f in container.decode(video=0)]
+   promoted_luma = float(frames[10].mean())
+   native_pq_luma = float(frames[35].mean())
+   self.assertAlmostEqual(promoted_luma, expected_pq, delta=0.025)
+   self.assertAlmostEqual(native_pq_luma, expected_pq, delta=0.025)
+   self.assertLess(abs(native_pq_luma - promoted_luma), 0.02)
 
  def test_continuing_48fps_clips_preserve_rate_and_blend_overlap_seam(self):
   p = rules.parse(json.dumps(dict(
@@ -337,3 +353,179 @@ class TrackOutputTest(unittest.TestCase):
    saved = store.load_manifest(folder)
    self.assertIn('track_full', saved)
    self.assertNotIn('track_draft', saved, 'finishing draft must not add track_draft when track_full is already current')
+
+ def test_all_srgb_output_preserves_bt709_8bit_h264(self):
+  from av.video.reformatter import ColorPrimaries, ColorRange, ColorTrc
+  from comfy_api.latest._input_impl.video_types import BT709_NCL
+  with tempfile.TemporaryDirectory() as folder:
+   media.write_segment_video(os.path.join(folder, 'A.mp4'), torch.full((90, 32, 48, 3), 0.6), 24, 16, color_space='sRGB')
+   media.write_segment_video(os.path.join(folder, 'B.mp4'), torch.full((33, 32, 48, 3), 0.4), 24, 16, color_space='sRGB')
+   entries = [
+    dict(index=1, stem='A', frames=90, context_frames=0, timeline=dict(box='A'), video=dict(file='A.mp4', fps=24, frames=90, color_space='sRGB')),
+    dict(index=2, stem='B', frames=33, context_frames=0, timeline=dict(box='B'), video=dict(file='B.mp4', fps=24, frames=33, color_space='sRGB')),
+   ]
+   record, note = track_output.build(folder, 'test', parsed(), dict(segments=entries), 16, 'full')
+   self.assertTrue(record, note)
+   with av.open(os.path.join(folder, record['file'])) as container:
+    ctx = container.streams.video[0].codec_context
+    self.assertEqual(ctx.name, 'h264')
+    self.assertEqual(ctx.pix_fmt, 'yuv420p')
+    self.assertEqual(ctx.colorspace, BT709_NCL)
+    self.assertEqual(ctx.color_primaries, ColorPrimaries.BT709)
+    self.assertEqual(ctx.color_trc, ColorTrc.IEC61966_2_1)
+    self.assertEqual(ctx.color_range, ColorRange.MPEG)
+
+ def test_hdr_and_hdr_pq_hevc_output_preserves_hevc_hvc1_10bit_bt2020(self):
+  from av.video.reformatter import ColorPrimaries, ColorRange, ColorTrc
+  from comfy_api.latest._input_impl.video_types import BT2020_NCL
+  for space, expected_trc in [('HDR', ColorTrc.ARIB_STD_B67), ('HDR PQ', ColorTrc.SMPTE2084)]:
+   with self.subTest(space=space), tempfile.TemporaryDirectory() as folder:
+    media.write_segment_video(os.path.join(folder, 'A.mp4'), torch.full((90, 64, 64, 3), 0.65), 24, 18, color_space=space, codec='HEVC')
+    media.write_segment_video(os.path.join(folder, 'B.mp4'), torch.full((33, 64, 64, 3), 0.45), 24, 18, color_space=space, codec='HEVC')
+    entries = [
+     dict(index=1, stem='A', frames=90, context_frames=0, timeline=dict(box='A'), video=dict(file='A.mp4', fps=24, frames=90, color_space=space, codec='HEVC')),
+     dict(index=2, stem='B', frames=33, context_frames=0, timeline=dict(box='B'), video=dict(file='B.mp4', fps=24, frames=33, color_space=space, codec='HEVC')),
+    ]
+    record, note = track_output.build(folder, 'test', parsed(), dict(segments=entries), 18, 'full')
+    self.assertTrue(record, note)
+    with av.open(os.path.join(folder, record['file'])) as container:
+     stream = container.streams.video[0]
+     ctx = stream.codec_context
+     self.assertEqual(ctx.name, 'hevc')
+     self.assertEqual(ctx.codec_tag, 'hvc1')
+     self.assertEqual(ctx.pix_fmt, 'yuv420p10le')
+     self.assertEqual(ctx.colorspace, BT2020_NCL)
+     self.assertEqual(ctx.color_primaries, ColorPrimaries.BT2020)
+     self.assertEqual(ctx.color_trc, expected_trc)
+     self.assertEqual(ctx.color_range, ColorRange.MPEG)
+     frames = [f.reformat(format='rgb48le', src_colorspace='bt2020').to_ndarray().astype(np.float32) / 65535.0
+               for f in container.decode(video=0)]
+    self.assertEqual(len(frames), 90)
+    self.assertAlmostEqual(float(frames[10].mean()), 0.65, delta=0.03)
+    self.assertAlmostEqual(float(frames[35].mean()), 0.45, delta=0.03)
+
+ def test_hdr_seam_blending_and_streaming_tail_keep_buffer_bound(self):
+  from unittest import mock
+  p = rules.parse(json.dumps(dict(
+   version=1,
+   requires=[tracks.FEATURE],
+   tracks=[dict(id='v1', type='video', name='Video 1')],
+   boxes=[
+    dict(id='A', track='v1', start=0, frames=40, exact=True, cut=True, prompt='Opening.'),
+    dict(id='B', track='v1', start=40, frames=20, exact=True, cut=False, prompt='Continuing.'),
+   ],
+  )))
+  with tempfile.TemporaryDirectory() as folder:
+   # Box A at 0.50 HLG; Box B slightly brighter at 0.54 (8% step -> within exposure gain bounds) with matching overlap.
+   a_imgs = torch.full((40, 64, 64, 3), 0.50, dtype=torch.float32)
+   b_ov = torch.full((5, 64, 64, 3), 0.54, dtype=torch.float32)
+   b_new = torch.full((20, 64, 64, 3), 0.54, dtype=torch.float32)
+   media.write_segment_video(os.path.join(folder, 'A.mp4'), a_imgs, 24, 14, color_space='HDR', codec='HEVC')
+   media.write_segment_video(os.path.join(folder, 'B.mp4'), b_new, 24, 14, color_space='HDR', codec='HEVC')
+   media.write_segment_video(os.path.join(folder, 'B_overlap.mp4'), b_ov, 24, 12, color_space='HDR', codec='HEVC')
+   entries = [
+    dict(index=1, stem='A', frames=40, context_frames=0, timeline=dict(box='A'),
+         video=dict(file='A.mp4', fps=24, frames=40, color_space='HDR', codec='HEVC')),
+    dict(index=2, stem='B', frames=25, context_frames=5, timeline=dict(box='B'),
+         video=dict(file='B.mp4', fps=24, frames=20, color_space='HDR', codec='HEVC',
+                    overlap=dict(file='B_overlap.mp4', frames=5, fps=24, color_space='HDR'))),
+   ]
+   yielded = 0
+   encoded = 0
+   max_in_flight = 0
+   orig_track_frames = track_output._track_frames
+   orig_rgb_to_frame = media._rgb_to_frame
+
+   def spy_track_frames(*args, **kwargs):
+    nonlocal yielded, max_in_flight
+    for arr in orig_track_frames(*args, **kwargs):
+     yielded += 1
+     max_in_flight = max(max_in_flight, yielded - encoded)
+     yield arr
+
+   def spy_rgb_to_frame(*args, **kwargs):
+    nonlocal encoded
+    encoded += 1
+    return orig_rgb_to_frame(*args, **kwargs)
+
+   blend_calls = []
+   orig_blend = media._blend_continuation_seam
+
+   def spy_blend(tail, overlap, k, hdr):
+    blend_calls.append((len(tail), hdr))
+    return orig_blend(tail, overlap, k, hdr)
+
+   with mock.patch.object(track_output, '_track_frames', side_effect=spy_track_frames), \
+        mock.patch.object(media, '_rgb_to_frame', side_effect=spy_rgb_to_frame), \
+        mock.patch.object(media, '_blend_continuation_seam', side_effect=spy_blend):
+    record, note = track_output.build(folder, 'test', p, dict(segments=entries), 14, 'full')
+   self.assertTrue(record, note)
+   # At 24fps (k_mult=1), tail_keep == 3. In-flight decoded-but-unencoded frames must stay <= tail_keep (+1 current frame).
+   self.assertLessEqual(max_in_flight, 4)
+   self.assertEqual(blend_calls, [(3, True)])
+   with av.open(os.path.join(folder, record['file'])) as container:
+    stream = container.streams.video[0]
+    self.assertEqual(stream.codec_context.pix_fmt, 'yuv420p10le')
+    frames = [f.reformat(format='rgb48le', src_colorspace='bt2020').to_ndarray().astype(np.float32) / 65535.0
+              for f in container.decode(video=0)]
+   self.assertEqual(len(frames), 60)
+   # Post-seam exposure decay pulls B's first frame (40) down toward A (0.50) and decays back toward B's native 0.54 by frame 59.
+   l_seam_start = float(frames[40].mean())
+   l_seam_end = float(frames[59].mean())
+   self.assertLess(l_seam_start, l_seam_end - 0.015)
+
+ def test_overlap_switch_dissolve_caches_load_waveform_per_segment(self):
+  from unittest import mock
+  from h3_continuity import store
+  p = parsed()
+  p.overlap_switches = [dict(id='sw', **{'from': 'A', 'to': 'B', 'at': 40, 'fade': 10, 'sound': 'screen'})]
+  with tempfile.TemporaryDirectory() as folder:
+   entries = []
+   for index, (name, count, value) in enumerate([('A', 90, 0.15), ('B', 33, 0.55)], 1):
+    media.write_segment_video(os.path.join(folder, name + '.mp4'), torch.zeros(count, 32, 48, 3), 24, 16)
+    entry = dict(index=index, stem=name, frames=count, context_frames=0, audio_sample_rate=8000,
+                 timeline=dict(box=name), video=dict(file=name + '.mp4', fps=24, frames=count))
+    store.save_segment(folder, entry, torch.zeros(1, 24, 1, 1, 1), torch.zeros(1, 1),
+                       torch.full((2, round(count / 24 * 8000)), value))
+    entries.append(entry)
+   spans = track_output.edit_list(p, dict(segments=entries))
+   # Confirm the dissolve actually expanded into many 1-frame rows.
+   self.assertGreaterEqual(len(spans), 10)
+   with mock.patch.object(store, 'load_waveform', wraps=store.load_waveform) as spy_load:
+    record, note = track_output.build(folder, 'test', p, dict(segments=entries), 16, 'full')
+   self.assertTrue(record, note)
+   # Each unique segment ('A' and 'B') must be loaded from disk at most once despite 10+ dissolve rows.
+   self.assertEqual(spy_load.call_count, 2)
+
+ def test_hdr_missing_clip_slate_and_black_gap_render_without_clipping_or_errors(self):
+  from av.video.reformatter import ColorPrimaries, ColorTrc
+  from comfy_api.latest._input_impl.video_types import BT2020_NCL
+  from h3_continuity import color
+  p = parsed()
+  p.placements['A'].update(start=12, end=102)
+  p.placements['B'].update(start=39, end=72)
+  with tempfile.TemporaryDirectory() as folder:
+   hlg_img = color.convert(torch.full((90, 64, 64, 3), 0.6, dtype=torch.float32), 'sRGB', 'HDR')
+   media.write_segment_video(os.path.join(folder, 'A.mp4'), hlg_img, 24, 16, color_space='HDR', codec='HEVC')
+   entries = [
+    dict(index=1, stem='A', frames=90, context_frames=0, timeline=dict(box='A'),
+         video=dict(file='A.mp4', fps=24, frames=90, color_space='HDR', codec='HEVC')),
+   ]
+   record, note = track_output.build(folder, 'test', p, dict(segments=entries), 16, 'partial')
+   self.assertTrue(record, note)
+   self.assertIn('B', note)
+   with av.open(os.path.join(folder, record['file'])) as container:
+    ctx = container.streams.video[0].codec_context
+    self.assertEqual(ctx.pix_fmt, 'yuv420p10le')
+    self.assertEqual(ctx.colorspace, BT2020_NCL)
+    self.assertEqual(ctx.color_primaries, ColorPrimaries.BT2020)
+    self.assertEqual(ctx.color_trc, ColorTrc.ARIB_STD_B67)
+    frames = [f.reformat(format='rgb48le', src_colorspace='bt2020').to_ndarray().astype(np.float32) / 65535.0
+              for f in container.decode(video=0)]
+   self.assertEqual(len(frames), 102)
+   # Frame 0..11 is black gap -> near 0.0
+   self.assertLess(float(frames[5].mean()), 0.02)
+   # Frame 39..71 is missing-clip slate for B -> converted from sRGB to HLG (neither black nor clipped to 1.0)
+   slate_mean = float(frames[50].mean())
+   self.assertGreater(slate_mean, 0.05)
+   self.assertLess(slate_mean, 0.85)
