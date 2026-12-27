@@ -909,6 +909,12 @@ class H3C_DiskCache(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, mode="use", **kwargs):
+        if mode is None or mode == "refresh":
+            return float("nan")
+        return mode
+
+    @classmethod
     def _key(cls, namespace, values):
         if not NAMESPACE.match(namespace or ""):
             raise ValueError("H3 Disk Cache: namespace must be 1-64 letters, digits, _ or -")
