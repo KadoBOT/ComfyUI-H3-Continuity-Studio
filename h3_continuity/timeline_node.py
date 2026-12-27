@@ -2314,6 +2314,13 @@ def _render_flf2va_bridge(state, parsed, name, folder, manifest, by_index, is_do
                  else None),
         audio_vae=audio_vae,
     )
+    from . import protection
+    segment.protection_source = protection.bridge_source_info(
+        parsed, before_idx, after_idx, by_index,
+        before_entry=before, after_entry=after,
+        before_dir=before_dir, after_dir=after_dir,
+        folder=folder, carried=use_carry,
+    )
     segment.timeline = bridges.record(
         folder, parsed, bridge_spec, plan, before, after, known, manifest=manifest,
         before_index=before_idx, after_index=after_idx,
@@ -4157,6 +4164,10 @@ class H3C_Timeline(io.ComfyNode):
         latent, positive, negative, segment, _ = continuity.prepare_segment(
             sequence, latent, context, carry_audio, positive, negative, node="H3 Timeline",
             audio_context_frames=audio_context_frames, audio_feather=parsed.audio_feather)
+        from . import protection
+        segment.protection_source = protection.layer_source_info(
+            parsed, index, memories, by_index, folder=folder,
+        )
         segment.preserve_following = True
         segment.box_order = [box.id for box in parsed.boxes]
         segment.restack = stacks.restacker(parsed, len(parsed.boxes))
@@ -4236,6 +4247,13 @@ class H3C_Timeline(io.ComfyNode):
         latent, segment.ending_video, segment.ending_audio = latents.build_ending(
             latent, next_video, next_audio, e_frames, carry_audio, segment.context_frames,
         )
+        from . import protection
+        segment.protection_source = protection.bridge_source_info(
+            parsed, before_idx, after_idx, by_index,
+            before_entry=before, after_entry=after,
+            before_dir=before_dir, after_dir=after_dir,
+            folder=folder, carried=True,
+        )
         segment.preserve_following = True
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
@@ -4275,7 +4293,9 @@ class H3C_Timeline(io.ComfyNode):
     def replace(cls, state, parsed, name, folder, manifest, by_index, is_done, known,
                 clip, vae, audio_vae, ref_image_size, negative, *, pin_target_audio=False):
         """Renders a candidate for the reviewed replacement of `state` from the footage that survives around it."""
-        before, after = by_index[rules.previous_index(parsed,state.index)+1], by_index[state.index + 1]
+        before_idx = rules.previous_index(parsed, state.index)
+        after_idx = state.index
+        before, after = by_index[before_idx + 1], by_index[after_idx + 1]
         width, height, context, carry_audio = (known[key] for key in ("width", "height", "context_frames", "carry_audio"))
         audio_context_frames = known.get('audio_context_frames', 0)
         plan = replacement_candidates.plan(parsed, state, width, height, context, carry_audio,
@@ -4285,6 +4305,12 @@ class H3C_Timeline(io.ComfyNode):
             state, latent, positive, negative, (name, folder, state.index + 1, before),
             store.load_segment_latents(folder, before), store.load_segment_latents(folder, after), vae, carry_audio,
             audio_context_frames=audio_context_frames)
+        from . import protection
+        segment.protection_source = protection.bridge_source_info(
+            parsed, before_idx, after_idx, by_index,
+            before_entry=before, after_entry=after,
+            folder=folder, carried=True,
+        )
         shape, bridge = state.geometry, state.bridge
         segment.description = plan.prompt
         segment.timeline = {"replacement": bridge["before"], "region": state.region, "recipe": state.recipe,

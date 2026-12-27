@@ -52,6 +52,10 @@ PHOTO_SHADOW_MARGIN = 0.04
 PHOTO_SHADOW_MAX_DY = 0.06
 PHOTO_SHADOW_Y_MID = -0.50
 PHOTO_SHADOW_MIN_GATE = 0.25
+DUAL_RGB_GATE_FULL = 0.45
+DUAL_RGB_GATE_ZERO = 0.90
+DUAL_LATENT_GATE_FULL = 1.5
+DUAL_LATENT_GATE_ZERO = 3.0
 MODES = ('full', 'photometric', 'contrast_only')
 
 # Exact 24ch -> 3D linear RGB projection matching comfy/latent_formats.py MiniMaxH3Video ([-1, +1] range).
@@ -170,13 +174,13 @@ def passthrough_reason(segment):
         return 'GPU flatten: latents already encoded.'
     if record.get('audio_only') or record.get('patch_kind') == 'audio_patch':
         return 'Audio-only patch: video tokens are frozen.'
-    # Chunk patches (`"patch" in record`) intentionally stay protected and root at their base clip's seg_NNNN latent.
-    if any(kind in record for kind in ('bridge', 'replacement', 'layer')):
+    # Bridges, replacements, and layers stay protected whenever Timeline attaches a ready protection_source.
+    if any(kind in record for kind in ('bridge', 'replacement', 'layer')) and not info:
         return 'Bridge, replacement or layer: no protected continuing chain.'
-    if getattr(segment, 'carried_video', False) is None and info.get('mode') != 'cut_memory':
-        return 'Fresh clip: no carried chain.'
     if info.get('status') == 'skip':
         return info.get('reason') or 'No protected continuing chain.'
+    if getattr(segment, 'carried_video', False) is None and info.get('mode') != 'cut_memory':
+        return 'Fresh clip: no carried chain.'
     return None
 
 
@@ -277,16 +281,115 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
     return info
 
 
+def _scene_anchor_index(parsed, index):
+    """Return the clean scene root index for box `index` (itself when it starts a fresh scene/root)."""
+    root = _resolve_root(parsed, index)
+    return index if root is None else root
+
+
+def _entry_has_native_latents(entry, folder=None):
+    if not isinstance(entry, dict):
+        return False
+    if (entry.get('imported') or (entry.get('timeline') or {}).get('imported')
+            or entry.get('has_latents') is False):
+        return False
+    if folder is not None and not store.has_segment_latents(folder, entry):
+        return False
+    return True
+
+
+def _resolve_endpoint_anchor(parsed, index, entries, *, endpoint_entry=None, endpoint_dir=None, folder=None):
+    root_idx = _scene_anchor_index(parsed, index)
+    if root_idx == index and isinstance(endpoint_entry, dict):
+        src = endpoint_entry
+        src_dir = endpoint_dir if endpoint_dir is not None else folder
+    else:
+        src = entries.get(root_idx + 1)
+        src_dir = folder
+    if src is None or store.box_of(src) != parsed.boxes[root_idx].id:
+        return root_idx, None, src_dir
+    if not _entry_has_native_latents(src, src_dir):
+        return root_idx, None, src_dir
+    return root_idx, src, src_dir
+
+
+def bridge_source_info(parsed, before_idx, after_idx, entries, *, before_entry=None, after_entry=None,
+                       before_dir=None, after_dir=None, folder=None, carried=True):
+    """Build dual-endpoint `protection_source` for a bridge or replacement between `before_idx` and `after_idx`."""
+    import os
+    if before_idx is None or after_idx is None:
+        return dict(status='skip', reason='Bridge endpoints unavailable; protection skipped.')
+    if before_entry is not None and not _entry_has_native_latents(
+        before_entry, before_dir if before_dir is not None else folder
+    ):
+        return dict(status='skip', reason='Outgoing clip has no native H3 latents; protection skipped.')
+    if after_entry is not None and not _entry_has_native_latents(
+        after_entry, after_dir if after_dir is not None else folder
+    ):
+        return dict(status='skip', reason='Incoming clip has no native H3 latents; protection skipped.')
+    before_root, before_src, before_src_dir = _resolve_endpoint_anchor(
+        parsed, before_idx, entries, endpoint_entry=before_entry, endpoint_dir=before_dir, folder=folder,
+    )
+    after_root, after_src, after_src_dir = _resolve_endpoint_anchor(
+        parsed, after_idx, entries, endpoint_entry=after_entry, endpoint_dir=after_dir, folder=folder,
+    )
+    if before_src is None or after_src is None:
+        return dict(status='skip', reason='Endpoint anchor has no native H3 latents; protection skipped.')
+    same_scene = (before_root == after_root)
+    same_shot = bool(carried and same_scene and not parsed.boxes[after_idx].cut)
+    info = dict(
+        status='ready',
+        mode='continuation' if carried else 'cut_memory',
+        dual_endpoint=True,
+        same_scene=same_scene,
+        same_shot=same_shot,
+        source=copy.deepcopy(before_src),
+        after_source=copy.deepcopy(after_src),
+        context_noise=False,
+        capstone_suppressed='A following clip holds the ending.',
+    )
+    if before_src_dir is not None and (
+        folder is None or os.path.normcase(os.path.abspath(before_src_dir)) != os.path.normcase(os.path.abspath(folder))
+    ):
+        info['source_dir'] = before_src_dir
+    if after_src_dir is not None and (
+        folder is None or os.path.normcase(os.path.abspath(after_src_dir)) != os.path.normcase(os.path.abspath(folder))
+    ):
+        info['after_source_dir'] = after_src_dir
+    return info
+
+
+def layer_source_info(parsed, index, memories, entries, *, folder=None):
+    """Build `cut_memory` `protection_source` for a video layer backed by protected `visual_memory`."""
+    if not memories:
+        return dict(status='skip', reason='Fresh video layer without visual memory: protection skipped.')
+    for record in memories:
+        mem_num = record.get('index')
+        if not isinstance(mem_num, int) or not (1 <= mem_num <= len(parsed.boxes)):
+            continue
+        mem_idx = mem_num - 1
+        root_idx = _scene_anchor_index(parsed, mem_idx)
+        src = entries.get(root_idx + 1)
+        if src is None or store.box_of(src) != parsed.boxes[root_idx].id:
+            continue
+        if _entry_has_native_latents(src, folder):
+            return dict(
+                status='ready',
+                mode='cut_memory',
+                same_shot=False,
+                source=copy.deepcopy(src),
+                context_noise=False,
+                capstone_suppressed='Cut memory video layer: anchor statistical protection active.',
+            )
+    return dict(status='skip', reason='Referenced visual memory has no native H3 latents; protection skipped.')
+
+
 def _identity(entry):
     return {key: entry.get(key) for key in ('index', 'stem', 'created', 'frames', 'context_frames', 'played',
                                            'latent_width', 'latent_height', 'timeline')}
 
 
-def _current_source(segment, descriptor=None):
-    info = segment.protection_source or {}
-    if info.get('status') != 'ready':
-        raise ValueError(f"{WHO}: source unavailable. {info.get('reason', 'Use a native Timeline segment.')}")
-    expected = info['source']
+def _resolve_verified_source(segment, expected, *, expected_stamp=None, source_dir=None):
     folder = segment.sequence.folder
     manifest = store.load_manifest(folder)
     src_dir = folder
@@ -296,6 +399,9 @@ def _current_source(segment, descriptor=None):
         found = stacks._find_take_by_created(folder, manifest, expected.get('created'))
         if found is not None and _identity(found[1]) == _identity(expected):
             src_dir, current = found
+    if (current is None or _identity(current) != _identity(expected)) and source_dir is not None:
+        if store.has_segment_latents(source_dir, expected):
+            src_dir, current = source_dir, expected
     if current is None or _identity(current) != _identity(expected):
         raise ValueError(f'{WHO}: source take changed; prepare the Timeline again.')
     if (current.get('latent_height'), current.get('latent_width')) != tuple(d * 16 for d in segment.latent_size):
@@ -304,28 +410,65 @@ def _current_source(segment, descriptor=None):
         stamp = store.latent_stamp(src_dir, current)
     except OSError as error:
         raise ValueError(f'{WHO}: source latent is unavailable: {error}') from None
-    if descriptor is not None and stamp != descriptor['source_stamp']:
+    if expected_stamp is not None and stamp != expected_stamp:
         raise ValueError(f'{WHO}: source latent changed; prepare the Timeline again.')
+    return current, stamp, src_dir
+
+
+def _current_source(segment, descriptor=None):
+    info = segment.protection_source or {}
+    if info.get('status') != 'ready':
+        raise ValueError(f"{WHO}: source unavailable. {info.get('reason', 'Use a native Timeline segment.')}")
+    current, stamp, src_dir = _resolve_verified_source(
+        segment,
+        info['source'],
+        expected_stamp=descriptor['source_stamp'] if descriptor is not None else None,
+        source_dir=info.get('source_dir'),
+    )
+    after_expected = info.get('after_source')
+    if (descriptor is not None and after_expected is not None
+            and descriptor.get('after_source_stamp') is not None
+            and _identity(after_expected) != _identity(info['source'])):
+        _resolve_verified_source(
+            segment,
+            after_expected,
+            expected_stamp=descriptor['after_source_stamp'],
+            source_dir=info.get('after_source_dir'),
+        )
     return current, stamp, src_dir
 
 
 def load_anchors(segment):
     source, stamp, folder = _current_source(segment)
+    info = segment.protection_source or {}
     delivered = source.get('context_frames', 0) + store.played_frames(source)
     cap_slot = 5 * ((delivered - 1) // 17)
     front = store.load_video_window(folder, source, 0, 1)
-    reason = segment.protection_source['capstone_suppressed']
+    reason = info['capstone_suppressed']
     back = None if reason else store.load_video_window(folder, source, cap_slot, 1)
     shape = (1, 24, 1, *segment.latent_size)
     if any(tuple(v.shape) != shape or not v.is_floating_point() for v in (front, back) if v is not None):
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
     from .disk_cache import content_digest
-    descriptor = dict(method=METHOD, mode=(segment.protection_source or {}).get('mode', 'continuation'),
+    descriptor = dict(method=METHOD, mode=info.get('mode', 'continuation'),
                       source_box=store.box_of(source), source_index=source.get('index'),
                       source_stem=source['stem'], source_created=source.get('created'),
                       source_layout=(source.get('timeline') or {}).get('layout'), source_stamp=stamp,
                       source_digest=content_digest((front, back)).hex(), context_frames=segment.context_frames,
                       capstone_suppressed=reason)
+    if info.get('dual_endpoint'):
+        descriptor['dual_endpoint'] = True
+        descriptor['same_scene'] = bool(info.get('same_scene', False))
+        after_expected = info.get('after_source')
+        if after_expected is not None and _identity(after_expected) != _identity(info['source']):
+            after_src, after_stamp, _ = _resolve_verified_source(
+                segment, after_expected, source_dir=info.get('after_source_dir'),
+            )
+            descriptor['after_source_box'] = store.box_of(after_src)
+            descriptor['after_source_index'] = after_src.get('index')
+            descriptor['after_source_stem'] = after_src['stem']
+            descriptor['after_source_created'] = after_src.get('created')
+            descriptor['after_source_stamp'] = after_stamp
     _current_source(segment, descriptor)
     return front, back, descriptor
 
@@ -409,6 +552,30 @@ def load_anchor_clip(segment, descriptor=None):
     anc_video = store.load_video_window(folder, source, anc_start, end_tok - anc_start)
     if anc_video.ndim != 5 or anc_video.shape[:2] != (1, 24) or tuple(anc_video.shape[3:]) != segment.latent_size:
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
+    return anc_video, anc_start
+
+
+def load_after_anchor_clip(segment, descriptor=None):
+    """Load the played video latent tokens of `after_source` for cross-scene dual-endpoint protection."""
+    info = segment.protection_source or {}
+    after_expected = info.get('after_source')
+    if after_expected is None:
+        return None, 0
+    after_src, _, folder = _resolve_verified_source(
+        segment,
+        after_expected,
+        expected_stamp=descriptor.get('after_source_stamp') if descriptor is not None else None,
+        source_dir=info.get('after_source_dir'),
+    )
+    src_ctx = after_src.get('context_frames', 0)
+    anc_start = timing.tokens_for_frames(src_ctx) if src_ctx else 0
+    delivered = src_ctx + store.played_frames(after_src)
+    total_tok = store.video_tokens(folder, after_src)
+    delivered_tok = next((t for t in range(1, total_tok + 1) if timing.frames_for_tokens(t) >= delivered), total_tok)
+    end_tok = max(anc_start + 1, min(total_tok, delivered_tok))
+    anc_video = store.load_video_window(folder, after_src, anc_start, end_tok - anc_start)
+    if anc_video.ndim != 5 or anc_video.shape[:2] != (1, 24) or tuple(anc_video.shape[3:]) != segment.latent_size:
+        raise ValueError(f'{WHO}: incoming source does not contain a compatible H3 video anchor.')
     return anc_video, anc_start
 
 
@@ -619,6 +786,45 @@ def compute_carried_tail_stats(carried_video):
     }
 
 
+def compute_ending_entrance_stats(ending_video, abs_offset=0):
+    """Phase-0 / phase-1 stats at the immediate entrance of `ending_video` ([B, C, T_end, H, W]).
+
+    Uses the first token of each phase within the leading 5-token cycle (`CARRIED_TAIL_TOKENS`) at
+    absolute token offset `abs_offset` so closing generated tokens meet the frozen following clip cleanly.
+    """
+    z = ending_video[:1].float()
+    t = z.shape[2]
+    span = min(t, CARRIED_TAIL_TOKENS)
+    head = z[:, :, :span]
+    p0 = [k for k in range(span) if (abs_offset + k) % 5 == 0]
+    p1 = [k for k in range(span) if (abs_offset + k) % 5 != 0]
+    first_stats = _tensor_stats(head[:, :, :1])
+    return {
+        0: _tensor_stats(head[:, :, p0[:1]]) if p0 else first_stats,
+        1: _tensor_stats(head[:, :, p1[:1]]) if p1 else first_stats,
+        'all': _tensor_stats(head),
+    }
+
+
+def _dual_endpoint_gate(start_ph, end_ph, std_ref):
+    """Smooth [0, 1] gate that disables mean/photometric interpolation when endpoint exposures diverge sharply."""
+    s_p95 = start_ph[4] if len(start_ph) > 4 else None
+    e_p95 = end_ph[4] if len(end_ph) > 4 else None
+    if s_p95 is not None and e_p95 is not None:
+        dist = float((e_p95.flatten()[:3] - s_p95.flatten()[:3]).norm().item())
+        if dist <= DUAL_RGB_GATE_FULL:
+            return 1.0
+        if dist >= DUAL_RGB_GATE_ZERO:
+            return 0.0
+        return max(0.0, 1.0 - (dist - DUAL_RGB_GATE_FULL) / max(1e-5, DUAL_RGB_GATE_ZERO - DUAL_RGB_GATE_FULL))
+    norm_lat = float(((end_ph[0] - start_ph[0]).abs() / std_ref.clamp_min(1e-3)).mean().item())
+    if norm_lat <= DUAL_LATENT_GATE_FULL:
+        return 1.0
+    if norm_lat >= DUAL_LATENT_GATE_ZERO:
+        return 0.0
+    return max(0.0, 1.0 - (norm_lat - DUAL_LATENT_GATE_FULL) / max(1e-5, DUAL_LATENT_GATE_ZERO - DUAL_LATENT_GATE_FULL))
+
+
 def _stats_on_device(stats, device, cache):
     key = str(device)
     if key not in cache:
@@ -646,10 +852,10 @@ def _soft_clamp_delta(delta, cap):
 
 
 def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=True,
-                     mean_strength=None, tail_stats=None, same_shot=True,
-                     seam_feather=0, seam_ramp=0, end_ramp=0,
+                     mean_strength=None, tail_stats=None, ending_stats=None, after_stats=None,
+                     same_shot=True, seam_feather=0, seam_ramp=0, end_ramp=0,
                      local_mean=False, phase1_std_headroom=1.0, photometric=False):
-    """Phase-aware per-channel upper-clamped std, seam-feathered mean/photometric anchor, and dual-scale HF damping."""
+    """Phase-aware per-channel upper-clamped std, seam-feathered or dual-endpoint mean/photometric anchor, and dual-scale HF damping."""
     orig_dtype = video.dtype
     z = video.float()
     t = z.shape[2]
@@ -660,6 +866,7 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
     p0 = [k for k in range(t) if (abs_offset + k) % 5 == 0]
     p1 = [k for k in range(t) if (abs_offset + k) % 5 != 0]
     out = z.clone()
+    is_dual = (ending_stats is not None) or (after_stats is not None)
 
     for phase, idx in ((0, p0), (1, p1)):
         if not idx:
@@ -667,6 +874,15 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
         ph_stats = stats[phase]
         anc_mean, anc_std, anc_hf3 = ph_stats[0], ph_stats[1], ph_stats[2]
         anc_hf5 = ph_stats[3] if len(ph_stats) > 3 else None
+        after_ph = after_stats[phase] if after_stats is not None else None
+        if after_ph is not None:
+            anc_std_cap = torch.maximum(anc_std, after_ph[1])
+            anc_hf3_cap = torch.maximum(anc_hf3, after_ph[2])
+            after_hf5 = after_ph[3] if len(after_ph) > 3 else None
+            anc_hf5_cap = (torch.maximum(anc_hf5, after_hf5)
+                           if (anc_hf5 is not None and after_hf5 is not None) else anc_hf5)
+        else:
+            anc_std_cap, anc_hf3_cap, anc_hf5_cap = anc_std, anc_hf3, anc_hf5
         cur = z[:, :, idx]
         if local_mean:
             tok_mean = cur.mean(dim=(3, 4), keepdim=True)
@@ -675,18 +891,18 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
             cur_mean = cur.mean(dim=(2, 3, 4), keepdim=True)
         centered = cur - cur_mean
         cur_std = centered.std(dim=(2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
-        std_cap = anc_std * (float(phase1_std_headroom) if phase == 1 else 1.0)
+        std_cap = anc_std_cap * (float(phase1_std_headroom) if phase == 1 else 1.0)
         target_std = torch.minimum(cur_std, std_cap)
         std_aligned = centered * (target_std / cur_std)
 
         low3, _ = _split_hf(std_aligned, kernel_size=3)
         flat_mask = _flat_mask_from_smooth(low3)
         detail_aligned = _soft_knee_hf_damp(
-            std_aligned, anc_hf3, flat_mask,
+            std_aligned, anc_hf3_cap, flat_mask,
             kernel_size=3, overshoot_ratio=HF3_OVERSHOOT_RATIO, knee_headroom=HF3_SOFT_KNEE_HEADROOM)
-        if anc_hf5 is not None and min(int(std_aligned.shape[3]), int(std_aligned.shape[4])) >= 5:
+        if anc_hf5_cap is not None and min(int(std_aligned.shape[3]), int(std_aligned.shape[4])) >= 5:
             detail_aligned = _soft_knee_hf_damp(
-                detail_aligned, anc_hf5, flat_mask,
+                detail_aligned, anc_hf5_cap, flat_mask,
                 kernel_size=5, overshoot_ratio=HF5_OVERSHOOT_RATIO, knee_headroom=HF5_SOFT_KNEE_HEADROOM)
 
         idx_t = torch.tensor(idx, device=z.device, dtype=torch.float32).view(1, 1, -1, 1, 1)
@@ -701,8 +917,25 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
 
         centered_out = centered + (detail_w * detail_ramp) * (detail_aligned - centered)
 
+        w_end = None
+        endpoint_gate = 1.0
+        start_ph = None
+        end_ph = None
+        if is_dual:
+            u_tok = (idx_t + 1.0) / float(t + 1)
+            w_end = 0.5 * (1.0 - torch.cos(math.pi * u_tok))
+            start_ph = tail_stats[phase] if tail_stats is not None else ph_stats
+            end_ph = ending_stats[phase] if ending_stats is not None else after_ph
+            if end_ph is not None:
+                endpoint_gate = _dual_endpoint_gate(start_ph, end_ph, anc_std_cap)
+
         if match_mean and mean_w > 0.0:
-            if tail_stats is not None:
+            if is_dual and end_ph is not None:
+                start_mean = start_ph[0]
+                end_mean = end_ph[0]
+                target_mean = start_mean + w_end * (end_mean - start_mean)
+                mean_ramp = (torch.ones_like(idx_t) if tail_stats is not None else detail_ramp) * endpoint_gate
+            elif tail_stats is not None:
                 tail_mean = tail_stats[phase][0]
                 if same_shot:
                     cap = anc_std * ROOT_PULL_MAX_STD
@@ -727,12 +960,31 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
 
         phase_out = centered_out + mean_out
         if photometric and mean_w > 0.0 and int(z.shape[1]) == 24:
-            target_ph = tail_stats[phase] if (tail_stats is not None and not same_shot) else ph_stats
-            t_p95 = target_ph[4] if len(target_ph) > 4 else None
-            t_y15 = target_ph[5] if len(target_ph) > 5 else None
-            phase_out = _apply_rgb_photometric_anchor(
-                phase_out, t_p95, t_y15, alpha=mean_w, ramp_sub=detail_ramp,
-                shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w))
+            if is_dual and end_ph is not None:
+                s_p95 = start_ph[4] if len(start_ph) > 4 else None
+                s_y15 = start_ph[5] if len(start_ph) > 5 else None
+                e_p95 = end_ph[4] if len(end_ph) > 4 else None
+                e_y15 = end_ph[5] if len(end_ph) > 5 else None
+                if s_p95 is not None and e_p95 is not None and endpoint_gate > 1e-4:
+                    eff_alpha = mean_w * endpoint_gate
+                    eff_shadow = PHOTO_SHADOW_ALPHA * min(1.0, mean_w) * endpoint_gate
+                    w_list = w_end.flatten().tolist()
+                    slices = []
+                    for j, w_j in enumerate(w_list):
+                        tok_p95 = s_p95 + w_j * (e_p95 - s_p95)
+                        tok_y15 = (s_y15 + w_j * (e_y15 - s_y15)) if (s_y15 is not None and e_y15 is not None) else None
+                        slices.append(_apply_rgb_photometric_anchor(
+                            phase_out[:, :, j:j + 1], tok_p95, tok_y15,
+                            alpha=eff_alpha, ramp_sub=detail_ramp[:, :, j:j + 1],
+                            shadow_alpha=eff_shadow))
+                    phase_out = torch.cat(slices, dim=2)
+            else:
+                target_ph = tail_stats[phase] if (tail_stats is not None and not same_shot) else ph_stats
+                t_p95 = target_ph[4] if len(target_ph) > 4 else None
+                t_y15 = target_ph[5] if len(target_ph) > 5 else None
+                phase_out = _apply_rgb_photometric_anchor(
+                    phase_out, t_p95, t_y15, alpha=mean_w, ramp_sub=detail_ramp,
+                    shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w))
 
         out[:, :, idx] = phase_out
 
@@ -957,7 +1209,8 @@ def _sample_digest(value, shapes):
 
 
 def patch_model(model, prepared, segment, originals, capstone, descriptor, balance=1.0, blocks=frozenset(),
-                *, anchor_video=None, anchor_offset=0, strength=DEFAULT_STRENGTH, mode='full',
+                *, anchor_video=None, anchor_offset=0, after_anchor_video=None, after_anchor_offset=0,
+                strength=DEFAULT_STRENGTH, mode='full',
                 feature_guard=DEFAULT_FEATURE_GUARD, feature_guard_blocks=FEATURE_GUARD_BLOCKS,
                 tail_noise_aug=DEFAULT_TAIL_NOISE_AUG):
     import comfy.model_base
@@ -1038,13 +1291,26 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     if anc_tensor is not None:
         anc_in = core.latent_format.process_in(anc_tensor.float())
         anc_stats = compute_phase_stats(anc_in, abs_offset=anchor_offset)
+    after_anc_stats = None
+    if after_anchor_video is not None:
+        after_in = core.latent_format.process_in(after_anchor_video.float())
+        after_anc_stats = compute_phase_stats(after_in, abs_offset=after_anchor_offset)
     tail_stats = None
     if originals is not None:
         orig_in = core.latent_format.process_in(originals[:1].float())
         tail_stats = compute_carried_tail_stats(orig_in)
+    is_dual_endpoint = bool((segment.protection_source or {}).get('dual_endpoint'))
+    ending_stats = None
+    if is_dual_endpoint and segment.ending_video is not None:
+        total_tok = timing.tokens_for_frames(segment.frames)
+        end_tok_n = int(segment.ending_video.shape[2])
+        end_in = core.latent_format.process_in(segment.ending_video[:1].float())
+        ending_stats = compute_ending_entrance_stats(end_in, abs_offset=max(0, total_tok - end_tok_n))
     same_shot = bool((segment.protection_source or {}).get('same_shot', True))
     dev_stats_cache = {}
+    dev_after_cache = {}
     dev_tail_cache = {}
+    dev_end_cache = {}
     ref_cache = {}
     noise_cache = {}
     use_post_cfg = hasattr(m, 'set_model_sampler_post_cfg_function')
@@ -1083,11 +1349,16 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         gen_end = video_x0.shape[2] - end_tok
         if ctx_tok < gen_end:
             dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
+            dev_after = (_stats_on_device(after_anc_stats, video_x0.device, dev_after_cache)
+                         if after_anc_stats is not None else None)
             dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
+            dev_end = (_stats_on_device(ending_stats, video_x0.device, dev_end_cache)
+                       if ending_stats is not None else None)
             gen = _stabilize_video(
                 video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
                 strength=detail_w, mean_strength=mean_w, match_mean=match_mean,
-                tail_stats=dev_tail, same_shot=same_shot,
+                tail_stats=dev_tail, ending_stats=dev_end, after_stats=dev_after,
+                same_shot=same_shot,
                 seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
                 seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
                 end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
@@ -1335,19 +1606,30 @@ class H3C_ContinuityProtection(io.ComfyNode):
         owned = replace(segment, timeline=copy.deepcopy(segment.timeline),
                         protection_source=copy.deepcopy(segment.protection_source))
         front, capstone, descriptor = load_anchors(owned)
-        if 'source' in (owned.protection_source or {}):
+        owned_info = owned.protection_source or {}
+        if 'source' in owned_info:
             anchor_video, anchor_offset = load_anchor_clip(owned, descriptor)
         else:
             anchor_video, anchor_offset = front, 0
+        after_anchor_video, after_anchor_offset = None, 0
+        if ('after_source' in owned_info and 'source' in owned_info
+                and _identity(owned_info['after_source']) != _identity(owned_info['source'])):
+            after_anchor_video, after_anchor_offset = load_after_anchor_clip(owned, descriptor)
         prepared, originals = prepare_latent(latent, owned, front)
         model, owned.protection_receipt = patch_model(
             model, prepared, owned, originals, capstone, descriptor,
             attention_balance, blocks,
             anchor_video=anchor_video, anchor_offset=anchor_offset,
+            after_anchor_video=after_anchor_video, after_anchor_offset=after_anchor_offset,
             strength=strength, mode=mode,
             feature_guard=feature_guard, tail_noise_aug=tail_noise_aug)
         prepared[RECEIPT_KEY] = owned.protection_receipt
-        mode_note = 'cut memory' if descriptor.get('mode') == 'cut_memory' else 'continuation'
+        if descriptor.get('dual_endpoint'):
+            mode_note = 'dual-endpoint'
+        elif descriptor.get('mode') == 'cut_memory':
+            mode_note = 'cut memory'
+        else:
+            mode_note = 'continuation'
         source_label = descriptor.get('source_index')
         if source_label is None:
             source_label = descriptor.get('source_box') or 'anchor'
