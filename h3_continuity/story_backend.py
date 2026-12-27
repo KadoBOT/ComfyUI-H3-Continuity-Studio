@@ -15,7 +15,7 @@ from typing import Literal
 import folder_paths
 from PIL import Image
 
-from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_db, studio_pictures, timing, vram_fit
+from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_db, studio_pictures, timeline as rules, timing, vram_fit
 
 AI_SETTINGS_FILE = "_ai_settings.json"
 AI_SETTINGS_KEY = "ai_settings"
@@ -611,8 +611,6 @@ def sample_chunk_keyframes(
 def _file_descriptor_for_path(path_str: str) -> dict | None:
     """Map an existing local file inside ComfyUI's input/output/temp directory to a ComfyUI file dict."""
     real = os.path.realpath(path_str)
-    if not os.path.isfile(real):
-        return None
     for kind in ("input", "output", "temp"):
         try:
             root = os.path.realpath(folder_paths.get_directory_by_type(kind))
@@ -625,6 +623,8 @@ def _file_descriptor_for_path(path_str: str) -> dict | None:
                 continue
         except Exception:
             continue
+        if not os.path.isfile(real):
+            return None
         rel = os.path.relpath(real, root).replace("\\", "/")
         parts = rel.rsplit("/", 1)
         if len(parts) == 2:
@@ -698,7 +698,13 @@ def _to_still_image_source(item: dict) -> dict | None:
         descriptor = _file_descriptor_for_path(cleaned_path)
         if descriptor is None:
             return None
-        digest = _sha256_file(cleaned_path)
+        try:
+            resolved = studio_pictures.path(descriptor)
+        except ValueError:
+            return None
+        if not resolved:
+            return None
+        digest = _sha256_file(resolved)
         if not digest:
             return None
         return {"file": descriptor, "sha256": digest}
@@ -953,19 +959,35 @@ async def _prepare_http_pictures(images, job=None) -> list[dict]:
         label = str(image.get("label") or image.get("name") or "Image")
         url = image.get("url")
         if isinstance(url, str) and url.strip():
-            items.append({"label": label, "url": url.strip()})
-            continue
+            cleaned_url = url.strip()
+            if rules.is_valid_data_image_url(cleaned_url):
+                items.append({"label": label, "url": cleaned_url})
+                continue
         path = None
-        if isinstance(image.get("path"), str) and image["path"].strip():
-            path = image["path"].strip()
-        else:
-            file_dict = _extract_file_dict(image)
-            if file_dict is not None:
+        rejected = False
+        file_dict = _extract_file_dict(image)
+        if file_dict is not None:
+            try:
+                path = studio_pictures.path(file_dict)
+            except ValueError:
+                path = None
+                rejected = True
+        elif isinstance(image.get("path"), str) and image["path"].strip():
+            cleaned_path = image["path"].strip()
+            descriptor = _file_descriptor_for_path(cleaned_path)
+            if descriptor is not None:
                 try:
-                    path = studio_pictures.path(file_dict)
+                    path = studio_pictures.path(descriptor)
                 except ValueError:
                     path = None
+                    rejected = True
+            else:
+                rejected = True
+        elif isinstance(url, str) and url.strip():
+            rejected = True
         if not path:
+            if rejected and job is not None and isinstance(getattr(job, "notes", None), list):
+                job.notes.append(UNREADABLE_IMAGE.format(label=label))
             continue
         try:
             data_url = await asyncio.to_thread(llm.picture_url, path)
