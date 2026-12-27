@@ -203,6 +203,46 @@ class AudioHaloDecodeTest(unittest.TestCase):
         snr_db = 10.0 * math.log10(float(expected[:, 64:-64].pow(2).mean()) / max(1e-12, float(err.pow(2).mean())))
         self.assertGreater(snr_db, 85.0, f"sinc rate-match SNR too low: {snr_db:.2f} dB")
 
+    def test_fit_audio_samples_rate_matches_safe_deficits_without_silence_gap(self):
+        from h3_continuity import audio_halo
+
+        sr = 32000
+        # Realistic clip deficit within tolerance_samples=800 (600 / 64000 = 0.94% <= 2% safe pitch bound)
+        n_in, n_out = 64000, 64600
+        t_in = torch.arange(n_in, dtype=torch.float64) / sr
+        sig_l = 0.5 * torch.sin(2.0 * math.pi * 440.0 * t_in) + 0.25 * torch.sin(2.0 * math.pi * 1000.0 * t_in)
+        sig_r = 0.4 * torch.cos(2.0 * math.pi * 660.0 * t_in)
+        wave_in = torch.stack([sig_l, sig_r], dim=0).float()
+
+        matched = audio_halo.fit_audio_samples(wave_in, n_out, sr, tolerance_samples=800)
+        self.assertEqual(tuple(matched.shape), (2, n_out))
+
+        # Tail must remain continuous audio (no silence notch before scene cuts)
+        tail_rms = float(matched[:, -600:].pow(2).mean().sqrt())
+        body_rms = float(matched[:, 1000:-1000].pow(2).mean().sqrt())
+        self.assertGreater(tail_rms, 0.5 * body_rms)
+
+        t_out = torch.arange(n_out, dtype=torch.float64) * ((n_in - 1) / (n_out - 1)) / sr
+        exp_l = (0.5 * torch.sin(2.0 * math.pi * 440.0 * t_out) + 0.25 * torch.sin(2.0 * math.pi * 1000.0 * t_out)).float()
+        exp_r = (0.4 * torch.cos(2.0 * math.pi * 660.0 * t_out)).float()
+        expected = torch.stack([exp_l, exp_r], dim=0)
+
+        err = matched[:, 64:-64] - expected[:, 64:-64]
+        snr_db = 10.0 * math.log10(float(expected[:, 64:-64].pow(2).mean()) / max(1e-12, float(err.pow(2).mean())))
+        self.assertGreater(snr_db, 85.0, f"deficit sinc rate-match SNR too low: {snr_db:.2f} dB")
+
+        # Degenerate ultra-short inputs keep tapered zero-padding fallback instead of distorting pitch
+        single = torch.full((2, 1), 0.5, dtype=torch.float32)
+        padded_single = audio_halo.fit_audio_samples(single, 100, sr, tolerance_samples=800)
+        self.assertEqual(tuple(padded_single.shape), (2, 100))
+        self.assertEqual(float(padded_single[:, 1:].abs().max()), 0.0)
+
+        short_clip = torch.full((2, 2000), 0.5, dtype=torch.float32)
+        padded_short = audio_halo.fit_audio_samples(short_clip, 2600, sr, tolerance_samples=800)  # 30% stretch > 2%
+        self.assertEqual(tuple(padded_short.shape), (2, 2600))
+        self.assertEqual(float(padded_short[:, -1].abs().max()), 0.0)
+        self.assertLess(float(padded_short[:, 1999].abs().max()), 0.5)
+
     def test_decode_raw_audio_latent_delegates_to_halo(self):
         from h3_continuity import nodes
 

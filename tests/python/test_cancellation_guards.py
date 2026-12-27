@@ -385,8 +385,8 @@ class AudioHaloCancellationTest(unittest.TestCase):
         self.assertEqual(audio_vae.decode_calls, 1)
 
     def test_fit_audio_samples_stops_before_next_sinc_block(self):
-        # > 2 * _SINC_BLOCK_SAMPLES target so sinc loop runs multiple blocks
-        n_in = 140000
+        # > 2 * _SINC_BLOCK_SAMPLES target within _MAX_DEFICIT_STRETCH so sinc loop runs multiple blocks
+        n_in = 158000
         n_out = 160000
         wave = torch.zeros((2, n_in), dtype=torch.float32)
 

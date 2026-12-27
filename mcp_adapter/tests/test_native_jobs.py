@@ -1,13 +1,18 @@
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import anyio
 
 from tests.support import FixtureStudio
+from h3c_mcp import jobs as jobs_module
 from h3c_mcp.context import VideoSelection
 from h3c_mcp.jobs import NativeJobs
-from h3c_mcp.tools import JobHandle, Target
+from h3c_mcp.tools import JobHandle, StudioTools, Target
 from h3c_mcp.transport import StudioClient, StudioError
 
 
@@ -407,3 +412,200 @@ class NativeJobsTest(unittest.TestCase):
         self.assertIsNone(planned_empty['plan']['unit'])
         self.assertEqual(planned_empty['plan']['batch_plan']['steps'], [])
         self.assertEqual(planned_empty['plan']['batch_plan']['total_steps'], 0)
+
+    def test_60s_active_wait_uses_bounded_backoff_queue_first_and_zero_writes(self):
+        result = self.render(key='long-wait-render')
+        handle = JobHandle.model_validate(result['job'])
+        # Transition accepted -> queued once before measuring steady-state active wait.
+        self.assertEqual(self.jobs.status(handle)['state'], 'queued')
+
+        tools = StudioTools(self.client, None, Path(self.temp.name))
+        self.host.requests.clear()
+
+        clock = {'now': 100.0}
+        sleeps = []
+        progress = []
+
+        class FakeCtx:
+            async def report_progress(self, elapsed, total, message):
+                progress.append((elapsed, total, message))
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+            clock['now'] += delay
+
+        writes = 0
+        orig_write = tools.jobs.store.write
+
+        def counted_write(key, value):
+            nonlocal writes
+            writes += 1
+            return orig_write(key, value)
+
+        tools.jobs.store.write = counted_write
+        with (
+            mock.patch('h3c_mcp.tools.jobs.time.monotonic', side_effect=lambda: clock['now']),
+            mock.patch('h3c_mcp.tools.jobs.anyio.sleep', side_effect=fake_sleep),
+            mock.patch('h3c_mcp.receipts.os.fsync', wraps=os.fsync) as fsync_spy,
+        ):
+            status = anyio.run(lambda: tools.h3_job_status(handle, wait_seconds=60, ctx=FakeCtx()))
+
+        self.assertEqual(status['state'], 'queued')
+        self.assertLessEqual(len(self.host.requests), 20)
+        self.assertTrue(self.host.requests)
+        self.assertTrue(all(r['method'] == 'GET' and r['path'] == '/queue' for r in self.host.requests))
+        self.assertEqual(writes, 0)
+        self.assertEqual(fsync_spy.call_count, 0)
+        self.assertEqual(sleeps[:5], [0.5, 1.0, 2.0, 4.0, 5.0])
+        self.assertAlmostEqual(sum(sleeps), 60.0)
+        self.assertEqual(len(progress), len(sleeps))
+
+    def test_state_transitions_write_and_fsync_once_per_transition(self):
+        # Success path: accepted -> queued -> running -> succeeded
+        res_ok = self.render(key='trans-ok')
+        handle_ok = JobHandle.model_validate(res_ok['job'])
+        row_ok = self.queue['queue_pending'][0]
+
+        writes = 0
+        orig_write = self.jobs.store.write
+
+        def counted_write(key, value):
+            nonlocal writes
+            writes += 1
+            return orig_write(key, value)
+
+        self.jobs.store.write = counted_write
+        with mock.patch('h3c_mcp.receipts.os.fsync', wraps=os.fsync) as fsync_spy:
+            # accepted -> queued (1 write, 1 fsync)
+            self.assertEqual(self.jobs.status(handle_ok)['state'], 'queued')
+            self.assertEqual((writes, fsync_spy.call_count), (1, 1))
+            # repeated queued (0 writes, 0 fsyncs)
+            self.assertEqual(self.jobs.status(handle_ok)['state'], 'queued')
+            self.assertEqual((writes, fsync_spy.call_count), (1, 1))
+
+            # queued -> running (1 write, 1 fsync)
+            self.queue['queue_pending'] = []
+            self.queue['queue_running'] = [row_ok]
+            self.assertEqual(self.jobs.status(handle_ok)['state'], 'running')
+            self.assertEqual((writes, fsync_spy.call_count), (2, 2))
+            # repeated running (0 writes, 0 fsyncs)
+            self.assertEqual(self.jobs.status(handle_ok)['state'], 'running')
+            self.assertEqual((writes, fsync_spy.call_count), (2, 2))
+
+            # running -> succeeded (1 write, 1 fsync)
+            self.queue['queue_running'] = []
+            self.history[row_ok[1]] = {'prompt': row_ok, 'status': {'status_str': 'success', 'completed': True}, 'outputs': {}}
+            self.assertEqual(self.jobs.status(handle_ok)['state'], 'succeeded')
+            self.assertEqual((writes, fsync_spy.call_count), (3, 3))
+            # terminal replay (0 writes, 0 fsyncs)
+            self.assertEqual(self.jobs.status(handle_ok)['state'], 'succeeded')
+            self.assertEqual((writes, fsync_spy.call_count), (3, 3))
+
+        persisted_ok = self.jobs.store.load('trans-ok')
+        self.assertEqual(persisted_ok['state'], 'succeeded')
+        self.assertTrue(persisted_ok['execution_completed'])
+        self.assertIn('history', persisted_ok)
+
+        # Failure path: running -> failed
+        self.jobs.store.write = orig_write
+        res_fail = self.render(key='trans-fail')
+        handle_fail = JobHandle.model_validate(res_fail['job'])
+        row_fail = self.queue['queue_pending'].pop(0)
+        self.queue['queue_running'] = [row_fail]
+        self.assertEqual(self.jobs.status(handle_fail)['state'], 'running')
+
+        writes = 0
+        self.jobs.store.write = counted_write
+        with mock.patch('h3c_mcp.receipts.os.fsync', wraps=os.fsync) as fsync_spy:
+            self.queue['queue_running'] = []
+            self.history[row_fail[1]] = {'prompt': row_fail, 'status': {'status_str': 'error', 'completed': False}, 'outputs': {}}
+            self.assertEqual(self.jobs.status(handle_fail)['state'], 'failed')
+            self.assertEqual((writes, fsync_spy.call_count), (1, 1))
+            self.assertEqual(self.jobs.status(handle_fail)['state'], 'failed')
+            self.assertEqual((writes, fsync_spy.call_count), (1, 1))
+
+        persisted_fail = self.jobs.store.load('trans-fail')
+        self.assertEqual(persisted_fail['state'], 'failed')
+        self.assertIn('history', persisted_fail)
+
+    def test_status_loads_receipt_at_most_once_per_poll(self):
+        result = self.render(key='single-load')
+        handle = JobHandle.model_validate(result['job'])
+        loads = 0
+        orig_load = self.jobs.store.load
+
+        def counted_load(key):
+            nonlocal loads
+            loads += 1
+            return orig_load(key)
+
+        self.jobs.store.load = counted_load
+        self.assertEqual(self.jobs.status(handle)['state'], 'queued')
+        self.assertEqual(loads, 1)
+        self.assertEqual(self.jobs.status(handle)['state'], 'queued')
+        self.assertEqual(loads, 2)
+
+        bad = JobHandle(kind='video', id='wrong-id', target=self.target, request_key='single-load')
+        with self.assertRaises(StudioError) as err:
+            self.jobs.status(bad)
+        self.assertEqual(err.exception.code, 'receipt_conflict')
+        self.assertEqual(loads, 3)
+
+    def test_owned_short_circuits_unrelated_rows_uses_cached_digest_and_supports_legacy_receipts(self):
+        self.api['9']['inputs'].update(fps=24, strength=1)
+        result = self.render(key='owned-opt')
+        handle = JobHandle.model_validate(result['job'])
+        record = self.jobs.store.load('owned-opt')
+        self.assertIn('settled_prompt_sha256', record)
+        self.assertNotIn('settled_prompt_sha256', result['data'])
+
+        owned_row = copy.deepcopy(self.queue['queue_pending'][0])
+        owned_row[2]['9']['inputs'].update(fps=24.0, strength=1.0)
+        unrelated_id_row = [0, 'other-prompt-id', {'huge': 'graph'}, {'h3c_agent': record['provenance']}, ['9']]
+        unrelated_prov_row = [0, owned_row[1], {'huge': 'graph2'}, {'h3c_agent': {'request_id': 'other'}}, ['9']]
+        self.queue['queue_pending'] = [unrelated_id_row, unrelated_prov_row, owned_row]
+
+        settled_inputs = []
+        orig_settled = jobs_module.settled
+
+        def spy_settled(value):
+            settled_inputs.append(value)
+            return orig_settled(value)
+
+        with (
+            mock.patch.object(jobs_module, 'settled', side_effect=spy_settled),
+            mock.patch.object(jobs_module, 'digest', wraps=jobs_module.digest) as digest_spy,
+        ):
+            # Rejects unrelated rows without hashing their row[2].
+            self.assertFalse(self.jobs._owned(unrelated_id_row, record))
+            self.assertFalse(self.jobs._owned(unrelated_prov_row, record))
+            self.assertEqual(settled_inputs, [])
+            self.assertEqual(digest_spy.call_count, 0)
+
+            # Steady-state poll hashes only the matching remote row[2], not local record['body']['prompt'].
+            status = self.jobs.status(handle)
+            self.assertEqual(status['state'], 'queued')
+            self.assertEqual(digest_spy.call_count, 1)
+            self.assertNotIn(unrelated_id_row[2], settled_inputs)
+            self.assertNotIn(unrelated_prov_row[2], settled_inputs)
+            self.assertEqual(settled_inputs[0], owned_row[2])
+
+        # Legacy receipt without settled_prompt_sha256 falls back lazily and still accepts coerced prompts.
+        legacy = self.jobs.store.load('owned-opt')
+        legacy.pop('settled_prompt_sha256', None)
+        self.jobs.store.write('owned-opt', legacy)
+        with mock.patch.object(jobs_module, 'digest', wraps=jobs_module.digest) as legacy_digest_spy:
+            self.assertEqual(self.jobs.status(handle)['state'], 'queued')
+            self.assertEqual(legacy_digest_spy.call_count, 2)
+
+    def test_reconciling_state_checks_history_before_queue(self):
+        result = self.render(key='reconcile-order')
+        handle = JobHandle.model_validate(result['job'])
+        record = self.jobs.store.load('reconcile-order')
+        record['state'] = 'needs_reconciliation'
+        self.jobs.store.write('reconcile-order', record)
+
+        self.host.requests.clear()
+        self.assertEqual(self.jobs.status(handle)['state'], 'queued')
+        paths = [r['path'] for r in self.host.requests]
+        self.assertEqual(paths, ['/history/' + handle.id, '/queue'])
