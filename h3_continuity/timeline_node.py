@@ -225,7 +225,7 @@ def _check_cancelled(cancelled):
 
 def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None,
             *, stale_cache=None, cancelled=None, _lock_held=False, materialize_video=None, include_cached_videos=True,
-            background_video=True, pin_target_audio=False):
+            background_video=True, pin_target_audio=False, precomputed_stacks=None, take_index=None):
     """`known` holds the node settings a bridge compares, None where they are unknown."""
     from contextlib import nullcontext
     do_video = materialize if materialize_video is None else materialize_video
@@ -233,7 +233,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         continuity.sequence_lock(folder) if (materialize or do_video) else continuity.sequence_read_lock(folder))
     with lock_ctx:
         _check_cancelled(cancelled)
-        take_index = stacks.TakeIndex(folder, cancelled=cancelled)
+        if take_index is None:
+            take_index = stacks.TakeIndex(folder, cancelled=cancelled)
         segments = manifest["segments"]
         count = len(parsed.boxes)
         placed = store.placed(manifest, count)
@@ -276,8 +277,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
         if parsed.layers or has_edits:
             restack = stacks.restacker(parsed, count, partial=True)
-            view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
-                                              make=materialize, take_index=take_index)
+            if precomputed_stacks is not None:
+                view, waiting = precomputed_stacks
+            else:
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
+                                                  make=materialize, take_index=take_index)
         complete = bool(count) and len(done | kept) == count and not missing and next_index is None
         track_mode = parsed.tracks is not None
         loop_trim = rules.is_loop_trim_active(parsed)
@@ -2384,20 +2388,30 @@ def status_test(parsed, folder, entries, known, context, *, stale_cache=None, ma
     return is_done, reasons
 
 
-def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True,
-                             pin_target_audio=False):
-    """Check (read-only) whether a materializing status actually needs to write manifest.json or start a build."""
+def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True,
+                               pin_target_audio=False, take_index=None):
+    """Check (read-only) whether a materializing status needs to write manifest.json or build stacks/videos.
+
+    Returns `(needs_write, precomputed_stacks)` where `precomputed_stacks` is `(view, waiting)` when stacks were
+    inspected and all fresh, or `None` otherwise.
+    """
     if aligned and os.path.isdir(folder):
-        return True
+        return True, None
     count = len(parsed.boxes)
+    view, waiting, precomputed_stacks = manifest, [], None
     if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(count)):
-        return True
+        view, waiting, needs_stack_build = stacks.inspect(
+            folder, parsed, manifest, count, partial=True, take_index=take_index
+        )
+        if needs_stack_build:
+            return True, None
+        precomputed_stacks = (view, waiting)
     if not materialize_video:
-        return False
+        return False, precomputed_stacks
     if parsed.tracks is not None:
-        return True
+        return True, None
     if not count:
-        return False
+        return False, precomputed_stacks
     placed = store.placed(manifest, count)
     done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
     kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
@@ -2405,7 +2419,7 @@ def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_
         if i in done or i in kept:
             continue
         if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
-            resolved = stacks._resolve_base_entry(folder, parsed, manifest, i)
+            resolved = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
             if (resolved is not None and resolved[1].get("video")
                     and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
                 done.add(i)
@@ -2416,29 +2430,39 @@ def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_
     spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
     _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known)
     if unchecked:
-        return False
+        return False, precomputed_stacks
     try:
         soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError:
-        return False
-    if complete:
-        joined = {**manifest, "segments": placed}
-        return store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                        loop_trim=rules.is_loop_trim_active(parsed)) is None
+        return False, precomputed_stacks
+    if complete and not waiting:
+        joined = {**view, "segments": store.placed(view, count)}
+        needs_video = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                               loop_trim=rules.is_loop_trim_active(parsed)) is None
+        return needs_video, None if needs_video else precomputed_stacks
     if parsed.video_slices and manifest.get("source"):
-        return True
+        return True, None
     playable = done | kept
     so_far_count = next((i for i in range(count) if i not in playable), count)
-    if so_far_count < 1 or so_far_count == count:
-        return False
-    joined = {**manifest, "segments": store.placed(manifest, so_far_count)}
+    if so_far_count < 1 or (so_far_count == count and not waiting):
+        return False, precomputed_stacks
+    joined = {**view, "segments": store.placed(view, so_far_count)}
     if len(joined["segments"]) != so_far_count or not all(entry.get("video") for entry in joined["segments"]):
-        return False
+        return False, precomputed_stacks
     indices = {box.id: index for index, box in enumerate(parsed.boxes)}
     inside = [entry for entry in spliced if indices.get(entry.get("box"), so_far_count) < so_far_count]
     kept_r = [entry for entry in replaced if indices.get(entry.get("box"), so_far_count) < so_far_count]
-    return store.current_full_video(folder, joined, [*inside, *kept_r], sources, key="preview_video") is None
+    needs_video = store.current_full_video(folder, joined, [*inside, *kept_r], sources,
+                                           key="preview_video", blend_seams=False) is None
+    return needs_video, None if needs_video else precomputed_stacks
+
+
+def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True,
+                             pin_target_audio=False):
+    """Check (read-only) whether a materializing status actually needs to write manifest.json or start a build."""
+    return _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known,
+                                      materialize_video=materialize_video, pin_target_audio=pin_target_audio)[0]
 
 
 def _finish_status_timed_text(status, parsed, context):
@@ -2506,14 +2530,17 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             entries = {entry["index"]: entry for entry in manifest["segments"]}
             stale_cache = {}
             is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
-        need_write = _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known,
-                                              materialize_video=do_video, pin_target_audio=pin_audio)
+        take_index = stacks.TakeIndex(folder, cancelled=cancelled)
+        need_write, precomputed_stacks = _inspect_materialize_write(
+            folder, parsed, manifest, aligned, is_done, bridge_known,
+            materialize_video=do_video, pin_target_audio=pin_audio, take_index=take_index)
         if not need_write:
-            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
+            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
-                             cancelled=cancelled, _lock_held=True, materialize_video=do_video,
+                             cancelled=cancelled, _lock_held=True, materialize_video=False,
                              include_cached_videos=include_cached_videos, background_video=background_video,
-                             pin_target_audio=pin_audio)
+                             pin_target_audio=pin_audio, precomputed_stacks=precomputed_stacks,
+                             take_index=take_index)
             return _finish_status_timed_text(status, parsed, context)
 
     # Exclusive per-sequence write lock only when manifest persistence or video/stack materialization is required.
