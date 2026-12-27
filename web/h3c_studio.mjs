@@ -18,7 +18,7 @@ import {historyShortcut} from './h3c_history.mjs?v=e281eebed4dd';
 import {setText} from './h3c_dom.mjs?v=bce9f42fbb19';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=a18fb82fa560';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=a676d59dd97e';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=1cf863260c0f';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=87d251cd8f5b';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
