@@ -562,7 +562,7 @@ def is_stale_ai_patch(
     return manifest_entry.get("base_take") != active_base_created
 
 
-def _find_base_entry(timeline, box_index: int, folder: str, manifest: dict) -> dict | None:
+def _find_base_entry(timeline, box_index: int, folder: str, manifest: dict, take_index=None) -> dict | None:
     segments = (manifest or {}).get("segments") or []
     source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
     if source_take:
@@ -570,6 +570,9 @@ def _find_base_entry(timeline, box_index: int, folder: str, manifest: dict) -> d
         if found is not None:
             return found
         if folder:
+            if take_index is not None and take_index.folder == folder:
+                resolved = take_index.find(source_take)
+                return resolved[1] if resolved is not None else None
             from . import takes
 
             for item in takes.saved_takes(folder):
@@ -639,12 +642,13 @@ def check_flatten_eligibility(
     box_index: int,
     folder: str,
     manifest: dict,
+    take_index=None,
 ) -> FlattenEligibility:
     """Decide whether flattening clip `box_index` can run losslessly on CPU (`instant`) or needs GPU VAE (`gpu`)."""
     from . import stacks, store, timeline as rules
 
     source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
-    resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index)
+    resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index, take_index=take_index)
     base_dir, base_entry = resolved_base if resolved_base is not None else (None, None)
     is_imported = rules.is_imported(timeline, box_index) or bool(base_entry and base_entry.get("imported"))
     if is_imported:
@@ -685,7 +689,7 @@ def check_flatten_eligibility(
         if kind == "audio_patch" and audio_mode in ("mute", "duck"):
             active.append((patch, None, None))
             continue
-        resolved_patch = stacks._resolve_patch_entry(folder, manifest, patch)
+        resolved_patch = stacks._resolve_patch_entry(folder, manifest, patch, take_index=take_index)
         p_dir, entry = resolved_patch if resolved_patch is not None else (None, None)
         if is_stale_ai_patch(patch, entry, active_base_created):
             continue
