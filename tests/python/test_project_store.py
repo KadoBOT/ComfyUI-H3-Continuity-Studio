@@ -1847,6 +1847,44 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertTrue(conflict.get("conflict"))
         self.assertEqual(conflict["revision"], 1)
 
+    def test_list_projects_by_sequence_and_normcase_semantics(self):
+        from h3_continuity import library_service
+
+        class FakeRequest:
+            def __init__(self, query=None):
+                self.query = query or {}
+
+        self.assertEqual(project_store.list_projects_by_sequence(""), [])
+        self.assertEqual(project_store.list_projects_by_sequence("   "), [])
+
+        project_store.save_current("p-lower", title="Lower", sequence="seq_case", timeline=document([box("a", 22)]))
+        project_store.save_current("p-upper", title="Upper", sequence="Seq_Case", timeline=document([box("a", 22)]))
+        project_store.save_current("p-other", title="Other", sequence="seq_other", timeline=document([box("a", 22)]))
+        project_store.save_current("p-trashed", title="Trashed", sequence="SEQ_CASE", timeline=document([box("a", 22)]))
+        library_service.trash_project("p-trashed")
+
+        # list_projects_by_sequence matches case-insensitively, excludes trash, and matches list_projects() shape.
+        by_seq = project_store.list_projects_by_sequence("  sEq_CaSe ")
+        self.assertEqual({p["id"] for p in by_seq}, {"p-lower", "p-upper"})
+        all_by_id = {p["id"]: p for p in project_store.list_projects()}
+        for item in by_seq:
+            self.assertEqual(item, all_by_id[item["id"]])
+
+        # find_project_by_sequence preserves os.path.normcase semantics.
+        if os.path.normcase("Seq_Case") != os.path.normcase("seq_case"):
+            self.assertEqual(project_store.find_project_by_sequence("seq_case"), "p-lower")
+            self.assertEqual(project_store.find_project_by_sequence("Seq_Case"), "p-upper")
+            self.assertIsNone(project_store.find_project_by_sequence("SEQ_CASE"))
+        else:
+            self.assertIn(project_store.find_project_by_sequence("SEQ_CASE"), {"p-lower", "p-upper"})
+
+        # GET /h3c/projects?sequence= keeps case-insensitive project listing alongside normcase project_id.
+        resp = asyncio.run(routes.projects_list(FakeRequest(query={"sequence": "SEQ_CASE"})))
+        self.assertEqual(resp.status, 200)
+        payload = json.loads(resp.text)
+        self.assertEqual({p["id"] for p in payload["projects"]}, {"p-lower", "p-upper"})
+        self.assertEqual(payload["project_id"], project_store.find_project_by_sequence("SEQ_CASE"))
+
 
 if __name__ == "__main__":
     unittest.main()
