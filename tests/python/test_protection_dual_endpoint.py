@@ -562,6 +562,10 @@ class DualEndpointStabilizationMathTest(unittest.TestCase):
         anc_after = protection.compute_phase_stats(after_lat, abs_offset=0)
         tail_stats = protection.compute_carried_tail_stats(before_lat)
         end_stats = protection.compute_ending_entrance_stats(after_lat, abs_offset=20)
+        for st_dict in (anc_before, anc_after, tail_stats, end_stats):
+            for ph in (0, 1):
+                self.assertIsNone(st_dict[ph].rgb_p95)
+                self.assertIsNotNone(st_dict[ph].rgb_mid)
 
         # Flat drifted generated middle (stuck at before_lat - 0.08)
         gen = make_rgb_clip(8, -0.43, 0.02)
@@ -591,11 +595,77 @@ class DualEndpointStabilizationMathTest(unittest.TestCase):
             photometric=True, tail_stats=tail_stats, ending_stats=end_stats, after_stats=anc_after,
             same_shot=False, local_mean=True,
         )
-        p95_first, _, _ = protection._compute_rgb_photometric_stats(out_photo[:, :, 0:1])
-        p95_last, _, _ = protection._compute_rgb_photometric_stats(out_photo[:, :, -1:])
-        p95_raw_last, _, _ = protection._compute_rgb_photometric_stats(gen_ramp[:, :, -1:])
-        self.assertLess(p95_first.mean().item(), p95_last.mean().item())
-        self.assertGreater(p95_last.mean().item(), p95_raw_last.mean().item() + 0.04)
+        mid_first, _, _ = protection._compute_rgb_photometric_stats(out_photo[:, :, 0:1])
+        mid_last, _, _ = protection._compute_rgb_photometric_stats(out_photo[:, :, -1:])
+        mid_raw_last, _, _ = protection._compute_rgb_photometric_stats(gen_ramp[:, :, -1:])
+        self.assertLess(mid_first.mean().item(), mid_last.mean().item())
+        self.assertGreater(mid_last.mean().item(), mid_raw_last.mean().item() + 0.04)
+
+    def test_dual_endpoint_gate_uses_rgb_mid_and_vectorized_photometric_anchor(self):
+        # 1. Verify _dual_endpoint_gate reads PhaseStats.rgb_mid (slot 6) when rgb_p95 (slot 4) is None,
+        # even when latent mean delta is 0 (so latent fallback would erroneously return 1.0).
+        zero_mean = torch.zeros(1, 24, 1, 1, 1)
+        unit_std = torch.ones(1, 24, 1, 1, 1)
+        unit_hf = torch.ones(1, 24, 1, 1, 1)
+
+        def make_ph(rgb_val):
+            return protection.PhaseStats(
+                zero_mean, unit_std, unit_hf, unit_hf, None,
+                torch.tensor([-0.2]), torch.tensor([rgb_val, rgb_val, rgb_val], dtype=torch.float32),
+            )
+
+        start_ph = make_ph(0.0)
+        # ||d_mid|| = sqrt(3) * 0.10 = 0.173 <= DUAL_RGB_GATE_FULL (0.45) -> gate == 1.0
+        self.assertAlmostEqual(protection._dual_endpoint_gate(start_ph, make_ph(0.10), unit_std), 1.0, places=5)
+        # ||d_mid|| = sqrt(3) * 0.39 = 0.675 in (0.45, 0.90) -> gate == 0.5
+        mid_gate = protection._dual_endpoint_gate(start_ph, make_ph(0.39), unit_std)
+        self.assertGreater(mid_gate, 0.4)
+        self.assertLess(mid_gate, 0.6)
+        # ||d_mid|| = sqrt(3) * 0.60 = 1.039 >= DUAL_RGB_GATE_ZERO (0.90) -> gate == 0.0
+        self.assertAlmostEqual(protection._dual_endpoint_gate(start_ph, make_ph(0.60), unit_std), 0.0, places=5)
+
+        # 2. Verify trimmed [p20, p80] rgb_mid ignores highlight spikes (>p80) and dual-endpoint photometric
+        # branch invokes vectorized per-token _apply_rgb_photometric_anchor once per phase (2 calls, not 8).
+        def make_banded_clip(t_len, shadow, mid, hi):
+            # 10x10 = 100 pixels: 15% shadow (<p20), 70% midtone ([p20, p80]), 15% highlight (>p80).
+            rgb = torch.full((1, 3, t_len, 10, 10), mid, dtype=torch.float32)
+            flat = rgb.reshape(1, 3, t_len, 100)
+            flat[:, :, :, :15] = shadow
+            flat[:, :, :, 85:] = hi
+            return _latent_from_rgb_map(rgb)
+
+        before_clean = make_banded_clip(12, -0.50, -0.10, 0.30)
+        before_spec = make_banded_clip(12, -0.50, -0.10, 0.95)
+        after_lat = make_banded_clip(7, -0.35, 0.05, 0.45)
+        st_clean = protection.compute_carried_tail_stats(before_clean)
+        st_spec = protection.compute_carried_tail_stats(before_spec)
+        self.assertTrue(torch.allclose(st_clean[1].rgb_mid, st_spec[1].rgb_mid, atol=1e-4))
+
+        anc_before = protection.compute_phase_stats(before_clean, abs_offset=0)
+        anc_after = protection.compute_phase_stats(after_lat, abs_offset=0)
+        end_stats = protection.compute_ending_entrance_stats(after_lat, abs_offset=20)
+        gen = make_banded_clip(8, -0.56, -0.16, 0.24)
+
+        call_shapes = []
+        orig_apply = protection._apply_rgb_photometric_anchor
+
+        def spy_apply(x_sub, root_mid, root_y_p15, *args, **kwargs):
+            call_shapes.append((tuple(x_sub.shape), tuple(root_mid.shape), tuple(root_y_p15.shape)))
+            return orig_apply(x_sub, root_mid, root_y_p15, *args, **kwargs)
+
+        with mock.patch.object(protection, '_apply_rgb_photometric_anchor', side_effect=spy_apply):
+            protection._stabilize_video(
+                gen, anc_before, abs_offset=12, strength=1.0, mean_strength=1.0, match_mean=False,
+                photometric=True, tail_stats=st_clean, ending_stats=end_stats, after_stats=anc_after,
+                same_shot=False, local_mean=True,
+            )
+
+        # Exactly 2 vectorized calls (phase 0 with 1 token, phase 1 with 7 tokens) with [T, 3] and [T] targets.
+        self.assertEqual(len(call_shapes), 2)
+        for x_shape, mid_shape, y15_shape in call_shapes:
+            t_phase = x_shape[2]
+            self.assertEqual(mid_shape, (t_phase, 3))
+            self.assertEqual(y15_shape, (t_phase,))
 
     def test_sharp_exposure_divergence_gates_mean_and_photometric_interpolation(self):
         # Extreme dark (-0.75) -> bright (+0.75): ||d_rgb|| = sqrt(3)*1.5 = 2.60 >> DUAL_RGB_GATE_ZERO (0.90) => gate == 0.0
