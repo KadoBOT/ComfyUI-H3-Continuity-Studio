@@ -624,7 +624,7 @@ test('LibraryManager confirmBar marks sibling sections inert, traps Tab/Shift+Ta
   assert.ok(manager.confirmBar.getAttribute('aria-label'));
 
   // Sibling sections inside LibraryManager.dialog are inert while confirmBar is active
-  assert.equal(manager.listEl.inert, true);
+  assert.equal((manager.panelEl ?? manager.listEl).inert, true);
   assert.equal(manager.confirmBar.inert, undefined);
   assert.equal(manager.confirmBar.contains(document.activeElement), true);
 
@@ -640,7 +640,7 @@ test('LibraryManager confirmBar marks sibling sections inert, traps Tab/Shift+Ta
   dispatchKey(manager.confirmBar, 'Escape');
   assert.equal(manager.confirmBar.hidden, true);
   assert.equal(manager.confirmBar.getAttribute('aria-modal'), null);
-  assert.equal(manager.listEl.inert, false);
+  assert.equal((manager.panelEl ?? manager.listEl).inert, false);
   assert.equal(document.activeElement, opener);
 
   manager.destroy();
