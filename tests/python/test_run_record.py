@@ -200,6 +200,44 @@ class GenerationTest(unittest.TestCase):
             {"name": "extra.safetensors", "strength": 0.5},
         ])
 
+    def test_non_lora_nodes_do_not_leak_false_positives_from_lists_dicts_or_strings(self):
+        graph = prompt()
+        del graph["2"]["inputs"]["lora_name"]
+        del graph["3"]["inputs"]["lora_name"]
+        graph["6"]["inputs"]["timeline"] = json.dumps({
+            "prompt": "cinematic shot <lora:timeline_leak:0.8>",
+            "negative": "<lora:neg_leak:1.0>",
+        })
+        graph["10"] = {"class_type": "CLIPTextEncode", "inputs": {
+            "text": "negative prompt <lora:clip_leak:0.75>",
+            "items": [{"name": "not_a_lora"}, {"name": "also_not_a_lora", "strength": 0.9}],
+            "wrapped": {"__value__": [{"name": "wrapped_not_a_lora", "strength": 0.5}]},
+            "pairs": [["label", 1.0], ("tag", 0.5)],
+            "meta": {"name": "scene_a"},
+        }}
+        graph["7"]["inputs"]["positive"] = link(10)
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [])
+
+    def test_explicit_lora_syntax_input_on_non_lora_node_and_unscoped_names_on_lora_node(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "PromptComposer", "inputs": {
+            "model": link(1),
+            "text": "<lora:ignored_prompt_tag:0.8>",
+            "lora_syntax": "<lora:explicit_syntax:0.7>",
+            "lora_text": "<lora:explicit_text:0.5>",
+        }}
+        graph["3"] = {"class_type": "CustomLoraLoader", "inputs": {
+            "model": link(2),
+            "metadata": [{"name": "preset_name", "strength": 0.9}],
+            "wrapped_meta": {"__value__": [{"name": "wrapped_preset"}]},
+            "entries": [{"lora_name": "explicit_key.safetensors", "strength": 0.6}],
+        }}
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "explicit_syntax", "strength": 0.7},
+            {"name": "explicit_text", "strength": 0.5},
+            {"name": "explicit_key.safetensors", "strength": 0.6},
+        ])
+
 
 class Node:
     """An executing node, as ComfyUI sets it up: its hidden inputs are on `hidden`."""
