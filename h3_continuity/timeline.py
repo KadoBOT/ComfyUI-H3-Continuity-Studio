@@ -1883,9 +1883,14 @@ def assemble_prompt(timeline, index, context=0):
 
 
 _DIALOGUE_TAG_RE = re.compile(r"<d>.*?</d>", re.DOTALL | re.IGNORECASE)
-_SHOT_ONE_LINE_RE = re.compile(r"(?m)^[ \t]*(\[Shot 1\])(?=\s|$)")
-_VISUAL_SECTION_HEADER_RE = re.compile(r"(?m)^[ \t]*(?:detailed_description|integrated_multimodal_description):[ \t]*$")
-_PREAMBLE_SECTION_HEADER_RE = re.compile(r"^(?:subject_definitions|summary|retention_analysis):[ \t]*$")
+_SHOT_ONE_LINE_RE = re.compile(
+    r"(?m)^[ \t]*(?:(?:detailed_description|integrated_multimodal_description):[ \t]*)?(\[Shot 1\])(?=\s|$)"
+)
+_VISUAL_SECTION_HEADER_RE = re.compile(
+    r"(?m)^[ \t]*(?:detailed_description|integrated_multimodal_description):[ \t]*"
+)
+_VISUAL_SECTION_LINE_RE = re.compile(r"(?:detailed_description|integrated_multimodal_description):[ \t]*")
+_PREAMBLE_SECTION_HEADER_RE = re.compile(r"^(?:subject_definitions|summary|retention_analysis):(?:\s|$)")
 _ALIGNMENT_LINE_PREFIXES = ("For the target video,", "How the reference pictures align")
 
 
@@ -1948,7 +1953,7 @@ def _missing_triggers(line: str, triggers: list[str]) -> list[str]:
 
 
 def _skip_header_blocks(prompt: str, masked: str, start: int, end: int) -> int:
-    """Advance `start` past leading blank lines, alignment paragraphs, and preamble section blocks."""
+    """Advance `start` past leading blank lines, alignment paragraphs, and preamble/visual section headers."""
     pos = start
     while pos < end:
         ws = re.match(r"[ \t\r\n]*", masked[pos:end])
@@ -1964,8 +1969,9 @@ def _skip_header_blocks(prompt: str, masked: str, start: int, end: int) -> int:
                 return end
             pos += para_break.end()
             continue
-        if _VISUAL_SECTION_HEADER_RE.match(line):
-            pos = line_end + 1 if nl != -1 else end
+        vis = _VISUAL_SECTION_LINE_RE.match(masked, pos, end)
+        if vis is not None:
+            pos = vis.end()
             continue
         break
     return pos
@@ -1981,12 +1987,13 @@ def inject_trigger_words(prompt: str, trigger_words) -> str:
     masked = _DIALOGUE_TAG_RE.sub(lambda m: " " * len(m.group(0)), prompt)
     shot_one = _SHOT_ONE_LINE_RE.search(masked)
     if shot_one is not None:
-        visual_headers = list(_VISUAL_SECTION_HEADER_RE.finditer(masked, 0, shot_one.start()))
+        shot_start = shot_one.start(1)
+        visual_headers = list(_VISUAL_SECTION_HEADER_RE.finditer(masked, 0, shot_start))
         region_start = visual_headers[-1].end() if visual_headers else 0
-        style_start = _skip_header_blocks(prompt, masked, region_start, shot_one.start())
-        if style_start < shot_one.start():
-            nl = prompt.find("\n", style_start, shot_one.start())
-            line_end = shot_one.start() if nl == -1 else nl
+        style_start = _skip_header_blocks(prompt, masked, region_start, shot_start)
+        if style_start < shot_start:
+            nl = prompt.find("\n", style_start, shot_start)
+            line_end = shot_start if nl == -1 else nl
             if line_end > style_start and prompt[line_end - 1] == "\r":
                 line_end -= 1
             line_text = prompt[style_start:line_end]

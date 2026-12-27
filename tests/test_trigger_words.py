@@ -456,6 +456,76 @@ class TriggerWordsNormalizationAndInjectionTest(unittest.TestCase):
         for empty in ("", "   ", "  , ,, \n ", None):
             self.assertEqual(rules.inject_trigger_words(cue_style, empty), cue_style)
 
+    def test_inject_preserves_single_line_visual_and_preamble_headers(self):
+        # 1. Single-line integrated_multimodal_description: [Shot 1] ...
+        single_shot = (
+            "integrated_multimodal_description: [Shot 1] Wide shot on Mara.\n\n"
+            "overall_soundscape: Quiet.\n\n"
+            "non_diegetic_music: None."
+        )
+        self.assertEqual(
+            rules.inject_trigger_words(single_shot, "watercolor_fx, ink_outline"),
+            (
+                "integrated_multimodal_description: [Shot 1] watercolor_fx, ink_outline, Wide shot on Mara.\n\n"
+                "overall_soundscape: Quiet.\n\n"
+                "non_diegetic_music: None."
+            ),
+        )
+
+        # 2. join_prompts output on a single-line integrated_multimodal_description
+        joined = rules.join_prompts("Warm style.", single_shot)
+        self.assertEqual(
+            rules.inject_trigger_words(joined, "watercolor_fx, ink_outline"),
+            (
+                "integrated_multimodal_description: watercolor_fx, ink_outline, Warm style.\n"
+                "[Shot 1] Wide shot on Mara.\n\n"
+                "overall_soundscape: Quiet.\n\n"
+                "non_diegetic_music: None."
+            ),
+        )
+
+        # 3. Single-line detailed_description: Warm style.\n[Shot 1] ...
+        detailed_inline = "detailed_description: Warm style.\n[Shot 1] Wide shot."
+        self.assertEqual(
+            rules.inject_trigger_words(detailed_inline, "watercolor_fx, ink_outline"),
+            "detailed_description: watercolor_fx, ink_outline, Warm style.\n[Shot 1] Wide shot.",
+        )
+
+        # 4. Alignment line + single-line integrated_multimodal_description: [Shot 1] ...
+        aligned_inline = (
+            "For the target video, at 0.00 seconds into the target video, "
+            "<Picture 1> (from [Shot 1]) is fully referenced.\n\n"
+            "integrated_multimodal_description: [Shot 1] Wide shot."
+        )
+        self.assertEqual(
+            rules.inject_trigger_words(aligned_inline, "watercolor_fx, ink_outline"),
+            (
+                "For the target video, at 0.00 seconds into the target video, "
+                "<Picture 1> (from [Shot 1]) is fully referenced.\n\n"
+                "integrated_multimodal_description: [Shot 1] watercolor_fx, ink_outline, Wide shot."
+            ),
+        )
+
+        # 5. Single-line subject_definitions: <Video 1> ... before plain prose (no [Shot 1])
+        subj_inline = "subject_definitions: <Video 1> outgoing shot.\n\nGenerate one continuous shot."
+        self.assertEqual(
+            rules.inject_trigger_words(subj_inline, "watercolor_fx"),
+            "subject_definitions: <Video 1> outgoing shot.\n\nwatercolor_fx, Generate one continuous shot.",
+        )
+
+        # 6. Single-line detailed_description: plain prose (no [Shot 1])
+        self.assertEqual(
+            rules.inject_trigger_words("detailed_description: A lantern sways.", "watercolor_fx"),
+            "detailed_description: watercolor_fx, A lantern sways.",
+        )
+
+        # Arbitrary colon in prose must NOT falsely match [Shot 1]
+        prose_colon = "Note: [Shot 1] is mentioned here."
+        self.assertEqual(
+            rules.inject_trigger_words(prose_colon, "watercolor_fx"),
+            "watercolor_fx, Note: [Shot 1] is mentioned here.",
+        )
+
 
 class TriggerWordsPlanningAndStalenessTest(unittest.TestCase):
     def test_visual_memory_box_prompt_injects_before_memory_note(self):
@@ -968,8 +1038,8 @@ class H3CTimelineTriggerWordsWiringTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             v, a = self._dummy_latent(124)
-            seg_a = {"index": 1, "stem": "seg_a", "frames": 124, "context_frames": 0, "video": {"file": "seg_a.mp4"}, "timeline": {"box": "a"}}
-            seg_b = {"index": 2, "stem": "seg_b", "frames": 124, "context_frames": 0, "video": {"file": "seg_b.mp4"}, "timeline": {"box": "b"}}
+            seg_a = {"index": 1, "stem": "seg_a", "frames": 124, "context_frames": 0, "video": {"file": "seg_a.mp4", "frames": 124, "fps": 24}, "timeline": {"box": "a"}}
+            seg_b = {"index": 2, "stem": "seg_b", "frames": 124, "context_frames": 0, "video": {"file": "seg_b.mp4", "frames": 124, "fps": 24}, "timeline": {"box": "b"}}
             for seg in (seg_a, seg_b):
                 with open(os.path.join(folder, seg["video"]["file"]), "wb") as handle:
                     handle.write(b"dummy-mp4")
@@ -1120,6 +1190,277 @@ class H3CTimelineTriggerWordsWiringTest(unittest.TestCase):
             self.assertIsNone(
                 timeline_node.box_problem(parsed, 0, entry, folder, entries, known_same, 39, lambda i, e: True, manifest=manifest)
             )
+
+    def test_execute_none_triggers_is_done_invalidation_and_regeneration_receipt(self):
+        from h3_continuity import conditioning, latents, nodes as continuity, regeneration, store, timeline_node
+        from h3_continuity.timeline_api import service as tl_service
+
+        doc = {
+            "version": 1,
+            "boxes": [
+                {"id": "a", "frames": 124, "seed": 1, "prompt": "[Shot 1] First clip."},
+                {"id": "b", "frames": 124, "seed": 2, "cut": False, "prompt": "[Shot 1] Continuing clip."},
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+        with tempfile.TemporaryDirectory() as seq_root:
+            folder = os.path.join(seq_root, "regen_seq")
+            os.makedirs(folder, exist_ok=True)
+            v, a = self._dummy_latent(124)
+            # Save box 1 with watercolor_fx and box 2 with incompatible resolution to require rebuild consent
+            seg_a = {
+                "index": 1, "stem": "seg_a", "frames": 124, "context_frames": 0,
+                "latent_width": 960, "latent_height": 544,
+                "video": {"file": "seg_a.mp4"},
+                "timeline": {
+                    "box": "a",
+                    "layout": rules.layout_key(parsed, 0, 39),
+                    "settings": rules.box_settings(True, "t2va", 960, 544, 39, True, "match", trigger_words="watercolor_fx"),
+                    "media": {},
+                    "memories": [],
+                },
+            }
+            seg_b = {
+                "index": 2, "stem": "seg_b", "frames": 124, "context_frames": 39,
+                "latent_width": 640, "latent_height": 384,
+                "video": {"file": "seg_b.mp4"},
+                "timeline": {
+                    "box": "b",
+                    "layout": rules.layout_key(parsed, 1, 39),
+                    "settings": rules.box_settings(False, "t2va", 640, 384, 39, True, "match"),
+                    "media": {},
+                    "memories": [],
+                },
+            }
+            for seg in (seg_a, seg_b):
+                with open(os.path.join(folder, seg["video"]["file"]), "wb") as handle:
+                    handle.write(b"dummy-mp4")
+                save_file({"video": v, "audio": a}, os.path.join(folder, seg["stem"] + ".safetensors"))
+            store.write_manifest(folder, {"segments": [seg_a, seg_b], "bridges": [], "layers": []})
+
+            # 1. Browser-style regeneration.inspect (omits trigger_words) produces receipt that validates
+            # inside H3C_Timeline.execute even when trigger_words="watercolor_fx" is wired!
+            browser_known = dict(width=960, height=544, context_frames=39, carry_audio=True,
+                                 ref_image_size="match", audio_context_frames=0)
+            check = regeneration.inspect(folder, parsed, browser_known, "a")
+            self.assertTrue(check["needs_rebuild"])
+            regen_doc = {**doc, "render_box": 1, "rebuild_continuity": check["receipt"]}
+
+            encoded_prompts: list[str] = []
+
+            def fake_encode(box, *args, **kwargs):
+                encoded_prompts.append(box.prompt)
+                return ([["emb", {}]], {"samples": (v.clone(), a.clone())})
+
+            def fake_prepare(sequence, latent, context, carry_audio, positive, negative, **kwargs):
+                seg = self._dummy_segment(sequence.name, sequence.folder, sequence.index, 124)
+                return latent, positive, negative, seg, {}
+
+            with (
+                mock.patch.object(continuity, "sequences_root", return_value=seq_root),
+                mock.patch.object(tl_service, "authorize_sequence", return_value=None),
+                mock.patch.object(conditioning, "encode", side_effect=fake_encode),
+                mock.patch.object(continuity, "prepare_segment", side_effect=fake_prepare),
+                mock.patch.object(timeline_node, "_status", return_value={}),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    clip=object(), vae=object(), name="regen_seq", width=960, height=544,
+                    context_frames="39", carry_audio=True, ref_image_size="match",
+                    timeline=json.dumps(regen_doc), trigger_words="watercolor_fx",
+                )
+                self.assertEqual(out.args[5], "[Shot 1] watercolor_fx, First clip.")
+                self.assertEqual(out.args[3].regeneration["receipt"], check["receipt"])
+
+                # 2. execute(..., trigger_words=None) behaves cleanly as empty trigger_words
+                single_doc = {"version": 1, "boxes": [{"id": "c1", "frames": 124, "seed": 9, "prompt": "[Shot 1] Calm sea."}]}
+                out_none = timeline_node.H3C_Timeline.execute(
+                    clip=object(), vae=object(), name="none_seq", width=960, height=544,
+                    context_frames="39", carry_audio=True, ref_image_size="match",
+                    timeline=json.dumps(single_doc), trigger_words=None,
+                )
+                self.assertEqual(out_none.args[5], "[Shot 1] Calm sea.")
+                self.assertNotIn("trigger_words", out_none.args[3].timeline["settings"])
+
+                # 3. execute() is_done invalidation: a bridge saved with watercolor_fx is re-rendered when trigger_words
+                # changes to "" or "oil_paint", and skipped (finish) when trigger_words matches "watercolor_fx"
+                br_folder = os.path.join(seq_root, "br_inval_seq")
+                os.makedirs(br_folder, exist_ok=True)
+                br_doc = {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "a", "frames": 124, "seed": 1, "prompt": "[Shot 1] A."},
+                        {"id": "b", "frames": 124, "seed": 2, "cut": True, "prompt": "[Shot 1] B."},
+                    ],
+                    "bridges": [{"before": "b", "frames": 29, "seed": 3, "prompt": "Pan right."}],
+                }
+                br_tl = rules.parse(json.dumps(br_doc))
+                s1 = {
+                    "index": 1, "stem": "s1", "frames": 124, "context_frames": 0, "video": {"file": "s1.mp4"},
+                    "timeline": {
+                        "box": "a", "layout": rules.layout_key(br_tl, 0, 39),
+                        "settings": rules.box_settings(True, "t2va", 960, 544, 39, True, "match", trigger_words="watercolor_fx"),
+                        "media": {}, "memories": [],
+                    },
+                }
+                s2 = {
+                    "index": 2, "stem": "s2", "frames": 124, "context_frames": 0, "video": {"file": "s2.mp4"},
+                    "timeline": {
+                        "box": "b", "layout": rules.layout_key(br_tl, 1, 39),
+                        "settings": rules.box_settings(True, "t2va", 960, 544, 39, True, "match", trigger_words="watercolor_fx"),
+                        "media": {}, "memories": [],
+                    },
+                }
+                for seg in (s1, s2):
+                    with open(os.path.join(br_folder, seg["video"]["file"]), "wb") as handle:
+                        handle.write(b"dummy-mp4")
+                    save_file({"video": v, "audio": a}, os.path.join(br_folder, seg["stem"] + ".safetensors"))
+                br_entry = {
+                    "box": "b", "stem": "br_b", "frames": 29, "video": {"file": "br_b.mp4"},
+                    "timeline": {
+                        "bridge": "b", "mode": "insert", "layout": bridges.layout(br_tl, br_tl.bridges[0]),
+                        "settings": bridges.settings(960, 544, 39, True, trigger_words="watercolor_fx"),
+                        "from": bridges.link(br_folder, s1), "to": bridges.link(br_folder, s2),
+                    },
+                }
+                with open(os.path.join(br_folder, "br_b.mp4"), "wb") as handle:
+                    handle.write(b"dummy-mp4")
+                save_file({"video": v, "audio": a}, os.path.join(br_folder, "br_b.safetensors"))
+                store.write_manifest(br_folder, {"segments": [s1, s2], "bridges": [br_entry], "layers": []})
+
+                with (
+                    mock.patch.object(timeline_node, "_resolve_bridge_edge", return_value=(v, a, False)),
+                    mock.patch.object(latents, "build_ending", side_effect=lambda lat, sv, sa, sf, ca, *a, **kw: (lat, sv, sa)),
+                ):
+                    # Same trigger_words -> bridge is current, execute reaches finish (ExecutionBlocker)
+                    out_match = timeline_node.H3C_Timeline.execute(
+                        clip=object(), vae=object(), name="br_inval_seq", width=960, height=544,
+                        context_frames="39", carry_audio=True, ref_image_size="match",
+                        timeline=json.dumps(br_doc), trigger_words="watercolor_fx",
+                    )
+                    self.assertIn("Nothing to generate", out_match.args[6])
+
+                    # Changed trigger_words -> bridge is invalidated and re-rendered with new trigger_words
+                    out_diff = timeline_node.H3C_Timeline.execute(
+                        clip=object(), vae=object(), name="br_inval_seq", width=960, height=544,
+                        context_frames="39", carry_audio=True, ref_image_size="match",
+                        timeline=json.dumps(br_doc), trigger_words="oil_paint",
+                    )
+                    self.assertEqual(out_diff.args[5], "oil_paint, Pan right.")
+
+                    # Empty trigger_words -> bridge saved with watercolor_fx is invalidated and re-rendered without triggers
+                    out_cleared = timeline_node.H3C_Timeline.execute(
+                        clip=object(), vae=object(), name="br_inval_seq", width=960, height=544,
+                        context_frames="39", carry_audio=True, ref_image_size="match",
+                        timeline=json.dumps(br_doc), trigger_words="",
+                    )
+                    self.assertEqual(out_cleared.args[5], "Pan right.")
+
+    def test_flf2va_edit_bridges_and_status_takes_batch_plan_forward_unknown_triggers(self):
+        from h3_continuity import batch_plan, conditioning, latents, store, takes, timeline_node
+
+        with tempfile.TemporaryDirectory() as folder:
+            v, a = self._dummy_latent(124)
+            seg_a = {"index": 1, "stem": "seg_a", "frames": 124, "context_frames": 0, "video": {"file": "seg_a.mp4", "frames": 124, "fps": 24}, "timeline": {"box": "a"}}
+            seg_b = {"index": 2, "stem": "seg_b", "frames": 124, "context_frames": 0, "video": {"file": "seg_b.mp4", "frames": 124, "fps": 24}, "timeline": {"box": "b"}}
+            for seg in (seg_a, seg_b):
+                with open(os.path.join(folder, seg["video"]["file"]), "wb") as handle:
+                    handle.write(b"dummy-mp4")
+                save_file({"video": v, "audio": a}, os.path.join(folder, seg["stem"] + ".safetensors"))
+            by_index = {1: seg_a, 2: seg_b}
+            manifest = {"segments": [seg_a, seg_b], "bridges": [], "layers": []}
+            bridge_known = bridges.settings(960, 544, 39, True, trigger_words="watercolor_fx")
+
+            encoded_prompts: list[str] = []
+
+            def fake_encode(plan, *args, **kwargs):
+                encoded_prompts.append(plan.prompt)
+                return ([["emb", {}]], {"samples": (v.clone(), a.clone())})
+
+            # 1. H3C_Timeline.bridge in flf2va and edit modes
+            flf_doc = {
+                "version": 1,
+                "boxes": [
+                    {"id": "a", "frames": 124, "seed": 1, "prompt": "p"},
+                    {"id": "b", "frames": 124, "seed": 2, "cut": True, "prompt": "q"},
+                ],
+                "bridges": [{"before": "b", "mode": "flf2va", "frames": 20, "seed": 4, "prompt": "Slow dolly forward."}],
+            }
+            flf_tl = rules.parse(json.dumps(flf_doc))
+            flf_state = bridges.State(flf_tl.bridges[0], 1, "next")
+
+            edit_doc = json.loads(json.dumps(flf_doc))
+            edit_doc["bridges"] = [{"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 5, "prompt": "Glide left."}]
+            edit_tl = rules.parse(json.dumps(edit_doc))
+            edit_state = bridges.State(edit_tl.bridges[0], 1, "next")
+
+            dummy_rgb = torch.zeros((5, 544, 960, 3), dtype=torch.float32)
+            with (
+                mock.patch.object(conditioning, "encode", side_effect=fake_encode),
+                mock.patch.object(latents, "split_h3_latent", side_effect=lambda lat, *a, **kw: lat["samples"]),
+                mock.patch.object(latents, "build_continuation", side_effect=lambda lat, pv, pa, pf, ca, **kw: (lat, pv, pa, 0)),
+                mock.patch.object(latents, "build_ending", side_effect=lambda lat, sv, sa, sf, ca, **kw: (lat, sv, sa)),
+                mock.patch.object(timeline_node, "_extract_visible_frame_srgb", return_value=dummy_rgb[:1]),
+                mock.patch.object(timeline_node, "_extract_edit_carry_clip", return_value=(dummy_rgb, v[:, :, :2])),
+                mock.patch.object(timeline_node, "_resolve_edit_audio_pin", return_value=(None, None)),
+                mock.patch.object(timeline_node, "_status", return_value={}),
+            ):
+                flf_out = timeline_node.H3C_Timeline.bridge(
+                    flf_state, flf_tl, "demo", folder, manifest, by_index, lambda i, e: True,
+                    bridge_known, True, object(), object(), None, "match", [], trigger_words="watercolor_fx",
+                )
+                self.assertIn("\n\nwatercolor_fx, Slow dolly forward.", flf_out.args[5])
+                self.assertEqual(encoded_prompts[-1], flf_out.args[5])
+                self.assertEqual(flf_out.args[3].timeline["settings"]["trigger_words"], "watercolor_fx")
+
+                edit_out = timeline_node.H3C_Timeline.bridge(
+                    edit_state, edit_tl, "demo", folder, manifest, by_index, lambda i, e: True,
+                    bridge_known, True, object(), object(), None, "match", [], trigger_words="watercolor_fx",
+                )
+                self.assertIn("\n\nwatercolor_fx, Generate one continuous", edit_out.args[5])
+                self.assertEqual(encoded_prompts[-1], edit_out.args[5])
+                self.assertEqual(edit_out.args[3].timeline["settings"]["trigger_words"], "watercolor_fx")
+
+            # 2. _request_status_prepared, takes._Sequence, and batch_plan keep trigger_words clips/bridges current
+            # when browser poll `known` omits "trigger_words"
+            seg_a["timeline"] = {
+                "box": "a", "layout": rules.layout_key(flf_tl, 0, 39),
+                "settings": rules.box_settings(True, "t2va", 960, 544, 39, True, "match", trigger_words="watercolor_fx"),
+                "memories": [],
+            }
+            seg_b["timeline"] = {
+                "box": "b", "layout": rules.layout_key(flf_tl, 1, 39),
+                "settings": rules.box_settings(True, "t2va", 960, 544, 39, True, "match", trigger_words="watercolor_fx"),
+                "memories": [],
+            }
+            br_entry = {
+                "box": "b", "stem": "br_b", "frames": 20, "video": {"file": "br_b.mp4", "frames": 20, "fps": 24},
+                "timeline": {
+                    "bridge": "b", "mode": "flf2va", "layout": bridges.layout(flf_tl, flf_tl.bridges[0]),
+                    "settings": bridges.settings(960, 544, 39, True, trigger_words="watercolor_fx"),
+                    "from": bridges.link(folder, seg_a), "to": bridges.link(folder, seg_b),
+                    "before_edge_digest": bridges.edge_digest(folder, flf_tl, 0, seg_a, "before", manifest, window=1),
+                    "after_edge_digest": bridges.edge_digest(folder, flf_tl, 1, seg_b, "after", manifest, window=1),
+                },
+            }
+            with open(os.path.join(folder, "br_b.mp4"), "wb") as handle:
+                handle.write(b"dummy-mp4")
+            save_file({"video": v, "audio": a}, os.path.join(folder, "br_b.safetensors"))
+            store.write_manifest(folder, {"segments": [seg_a, seg_b], "bridges": [br_entry], "layers": []})
+
+            poll_known = {"width": 960, "height": 544, "carry_audio": True, "ref_image_size": "match", "audio_context_frames": 0}
+            seq_obj = takes._Sequence({}, parsed=flf_tl, folder=folder, known=poll_known, context=39)
+            self.assertIn("trigger_words", seq_obj.bridge_known)
+            self.assertIsNone(seq_obj.bridge_known["trigger_words"])
+
+            status = timeline_node._request_status_prepared(
+                "demo", flf_tl, folder, poll_known, 39, materialize=False, materialize_video=False,
+            )
+            self.assertEqual([b["status"] for b in status["boxes"]], ["done", "done"])
+            self.assertEqual([b["status"] for b in status["bridges"]], ["done"])
+
+            bp = batch_plan.inspect(folder, flf_tl, {**poll_known, "context_frames": 39})
+            self.assertEqual(bp["outdated_items"], [])
+            self.assertEqual([b["status"] for b in bp["bridges_meta"]], ["done"])
 
 
 if __name__ == "__main__":
