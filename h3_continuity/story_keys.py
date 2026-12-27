@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 
 import folder_paths
 
+from . import atomic_io
+
 FOLDER = "h3c_story"
 MAX_KEY_LENGTH = 4096
 BAD_URL = "Enter a base URL that starts with http:// or https://."
@@ -193,34 +195,21 @@ def save(base_url, key):
         keys.pop(host, None)
     path = _path()
     dir_path = os.path.dirname(path)
-    tmp_path = path + ".tmp"
     os.makedirs(dir_path, mode=0o700, exist_ok=True)
     if os.name == "posix":
         os.chmod(dir_path, 0o700)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    fd = os.open(tmp_path, flags, 0o600)
+    atomic_io.atomic_write_json(
+        path,
+        keys,
+        indent=None,
+        prefix=".story_keys_",
+        suffix=".tmp",
+        mode=0o600,
+    )
     try:
-        if os.name == "posix":
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
-            else:
-                os.chmod(tmp_path, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            fd = None
-            json.dump(keys, f)
-        if os.name == "posix":
-            os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if fd is not None:
-            os.close(fd)
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+        os.unlink(path + ".tmp")
+    except OSError:
+        pass
     return sorted(keys)
 
 
