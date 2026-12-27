@@ -63,8 +63,35 @@ def backend():
     return sys.modules[loader.__module__], sys.modules[encoder.__module__]
 
 
+def _validate_mod_name(name):
+    if not isinstance(name, str) or not name or "\x00" in name:
+        raise ValueError("H3 Timeline: invalid RefMod name")
+    if name.startswith(("/", "\\")) or os.path.isabs(name):
+        raise ValueError(f"H3 Timeline: invalid RefMod name {name!r}")
+    if len(name) >= 2 and name[1] == ":" and name[0].isalpha():
+        raise ValueError(f"H3 Timeline: invalid RefMod name {name!r}")
+    parts = name.replace("\\", "/").split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"H3 Timeline: invalid RefMod name {name!r}")
+    return name
+
+
+def find_mod_path(name, pack, *, require_listed=True):
+    name = _validate_mod_name(name)
+    if require_listed:
+        list_names = getattr(pack, "_list_mod_names", None)
+        if not callable(list_names):
+            raise ValueError("H3 Timeline: RefMod backend does not support listing mods")
+        if name not in set(list_names()):
+            raise ValueError(f"H3 Timeline: unknown RefMod {name!r}")
+    path = pack._find_mod_path(name)
+    if not isinstance(path, str) or not path:
+        raise ValueError(f"H3 Timeline: unknown RefMod {name!r}")
+    return path
+
+
 def metadata(ref, pack, *, _with_stamp=False):
-    path = pack._find_mod_path(ref["name"])
+    path = find_mod_path(ref["name"], pack, require_listed=hasattr(pack, "_list_mod_names"))
     meta, stamp = _read_meta_cached(path, pack)
     member = ref.get("member", -1)
     if not isinstance(meta, dict):
@@ -102,9 +129,23 @@ def resolve(timeline, images=(), audios=()):
 
 def thumbnail(path):
     # Only explicit neighboring previews; browsing the library never decodes latents.
+    if not isinstance(path, str) or not path:
+        return None
+    safetensors_path = os.path.realpath(path + ".safetensors")
+    if not os.path.isfile(safetensors_path) or not os.path.normcase(safetensors_path).endswith(".safetensors"):
+        return None
+    expected_dir = os.path.normcase(os.path.dirname(safetensors_path))
+    expected_stem = os.path.basename(safetensors_path)[:-len(".safetensors")]
+    if not expected_stem:
+        return None
     for suffix in (".preview.png", ".png", ".jpg", ".jpeg", ".webp"):
         candidate = os.path.realpath(path + suffix)
-        if os.path.dirname(candidate) != os.path.dirname(os.path.realpath(path + ".safetensors")):
+        if not os.path.isfile(candidate):
+            continue
+        if (
+            os.path.normcase(os.path.dirname(candidate)) != expected_dir
+            or os.path.normcase(os.path.basename(candidate)) != os.path.normcase(expected_stem + suffix)
+        ):
             continue
         try:
             with Image.open(candidate) as image:
