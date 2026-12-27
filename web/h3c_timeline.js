@@ -20,16 +20,17 @@ import {
   isBatchBlocking,
   isBatchNotice,
   isBatchPaused,
+  isBatchPausedOnError,
   isBatchRecoverable,
   listBatches,
   normalizeBatchEvent,
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=b835680e8117';
+} from './h3c_batch_client.mjs?v=9f50f6ee324f';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=6493878305d5';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=34c9acc1f9ba';
+import { studio } from './h3c_studio.mjs?v=9d7fa64903ca';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=64156f17fb95';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=635604f6ab8e';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=12ce49fad0c4';
@@ -372,7 +373,7 @@ export class TimelineHost {
       batchActive: () => this.batchActive(),
       batchState: () => this.batchState(),
       pauseBatch: (opts) => this.pauseBatch(opts),
-      resumeBatch: () => this.resumeBatch(),
+      resumeBatch: (opts) => this.resumeBatch(opts),
       retryFailedBatch: () => this.retryFailedBatch(),
       continueRemainingBatch: () => this.continueRemainingBatch(),
       dismissBatchNotice: () => this.dismissBatchNotice(),
@@ -472,7 +473,7 @@ export class TimelineHost {
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
       pauseBatch: () => this.pauseBatch().catch(() => {}),
-      resumeBatch: () => this.resumeBatch().catch(() => {}),
+      resumeBatch: (opts) => this.resumeBatch(opts).catch(() => {}),
       stopBatch: (opts) => this.stop(opts).catch(() => {}),
       retryFailedBatch: () => this.retryFailedBatch().catch(() => {}),
       continueRemainingBatch: () => this.continueRemainingBatch().catch(() => {}),
@@ -733,18 +734,18 @@ export class TimelineHost {
     }
   }
 
-  async resumeBatch() {
+  async resumeBatch({skipFailed = false} = {}) {
     const batch = this.serverBatch;
     if (!isBatchPaused(batch) || !batch?.id) return null;
     try {
       await this.saved?.flush?.({ifDirty: true});
-      const updated = await resumeServerBatch(this._batchFetch(), batch.id);
+      const updated = await resumeServerBatch(this._batchFetch(), batch.id, {skipFailed});
       this.feedMessage = null;
       this.serverBatch = updated;
       this._refreshBatchUi();
       return updated;
     } catch (error) {
-      this.feedMessage = `Could not resume batch: ${error?.message ?? error}`;
+      this.feedMessage = `Could not ${skipFailed ? 'skip failed step' : 'resume batch'}: ${error?.message ?? error}`;
       this.showProgress();
       this.syncServerBatch().catch(() => {});
       throw error;
@@ -3842,7 +3843,7 @@ app.registerExtension({
             }
             host.serverBatch = null;
           }
-          if (normalized.step_completed || (wasBlocking && isTerminal)) {
+          if (normalized.step_completed || (wasBlocking && (isTerminal || isBatchPausedOnError(normalized)))) {
             host.schedule(0, {force: true});
           }
           host._refreshBatchUi();

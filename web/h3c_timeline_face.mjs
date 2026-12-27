@@ -1,7 +1,7 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
 import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {isBatchActive, isBatchNotice, isBatchPaused, isBatchRecoverable} from './h3c_batch_client.mjs?v=b835680e8117';
+import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=9f50f6ee324f';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
 const CSS = `
@@ -71,6 +71,9 @@ export class TimelineFace {
     this.pauseButton.hidden = true;
     this.resumeButton = button('Resume', 'Resume the paused server batch', () => this._onResume?.(), 'h3ct-primary');
     this.resumeButton.hidden = true;
+    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps',
+      () => this._onResume?.({skipFailed: true}));
+    this.skipStepButton.hidden = true;
     this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows', () => this._onStop?.({directOnly: false}));
     this.cancelBatchButton.hidden = true;
     this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
@@ -98,6 +101,7 @@ export class TimelineFace {
       this.generateButton,
       this.pauseButton,
       this.resumeButton,
+      this.skipStepButton,
       this.cancelBatchButton,
       this.stopButton,
       this.retryBatchButton,
@@ -179,6 +183,7 @@ export class TimelineFace {
     const active = isBatchActive(batchState);
     if (active) this.generateButton.disabled = true;
     const paused = isBatchPaused(batchState);
+    const pausedOnError = isBatchPausedOnError(batchState);
     const isManaged = Boolean(managed || this.editor?.host?.projectAttached === true);
     const hostBatchActive = Boolean(this.editor?.host?.batchActive?.());
     const recoverable = !isManaged && !active && !hostBatchActive && isBatchRecoverable(batchState);
@@ -196,7 +201,13 @@ export class TimelineFace {
       ? 'Waiting for the current clip to finish before pausing'
       : 'Pause after the current clip finishes';
     this.resumeButton.hidden = !paused;
+    setText(this.resumeButton, pausedOnError ? 'Retry' : 'Resume');
+    this.resumeButton.title = pausedOnError
+      ? 'Retry the failed step and continue the batch'
+      : 'Resume the paused server batch';
+    this.skipStepButton.hidden = !pausedOnError;
     this.cancelBatchButton.hidden = !paused;
+    setText(this.cancelBatchButton, pausedOnError ? 'Cancel' : 'Cancel batch');
     this._stopDirectOnly = Boolean(paused && directRunning);
     this.stopButton.hidden = !(active || directRunning);
     this.stopButton.title = this._stopDirectOnly
@@ -221,6 +232,7 @@ export class TimelineFace {
     this.generateButton.disabled = true;
     this.pauseButton.hidden = true;
     this.resumeButton.hidden = true;
+    this.skipStepButton.hidden = true;
     this.cancelBatchButton.hidden = true;
     this.stopButton.hidden = true;
     this.retryBatchButton.hidden = true;

@@ -4,6 +4,7 @@ export const BATCHES_URL = '/h3c/timeline/batches';
 const BLOCKING_STATES = new Set(['queued', 'running', 'paused']);
 const ACTIVE_STATES = new Set(['queued', 'running']);
 const NOTICE_CANCEL_CODES = new Set(['interrupted', 'removed_from_queue']);
+const ERROR_PAUSE_REASONS = new Set(['step_failed', 'step_interrupted']);
 
 export function isBatchBlocking(batch) {
   return Boolean(batch && BLOCKING_STATES.has(batch.state));
@@ -15,6 +16,10 @@ export function isBatchActive(batch) {
 
 export function isBatchPaused(batch) {
   return Boolean(batch && batch.state === 'paused');
+}
+
+export function isBatchPausedOnError(batch) {
+  return Boolean(batch && batch.state === 'paused' && ERROR_PAUSE_REASONS.has(batch.pause_reason));
 }
 
 export function isBatchRecoverable(batch) {
@@ -142,8 +147,10 @@ export async function pauseBatch(fetchImpl, id, {immediate = false} = {}) {
   return data?.batch ?? null;
 }
 
-export async function resumeBatch(fetchImpl, id) {
-  const data = await request(fetchImpl, `/${requireBatchId(id)}/resume`, {method: 'POST'});
+export async function resumeBatch(fetchImpl, id, {skipFailed = false} = {}) {
+  const init = {method: 'POST'};
+  if (skipFailed) init.body = {skip_failed: true};
+  const data = await request(fetchImpl, `/${requireBatchId(id)}/resume`, init);
   return data?.batch ?? null;
 }
 
@@ -261,10 +268,25 @@ export function batchProgressText(batch, watch = null) {
     }
     case 'queued':
       return `Batch queued (${runCount(total)}) · waiting for another workflow`;
-    case 'paused':
+    case 'paused': {
+      if (batch.pause_reason === 'step_failed') {
+        const label = cleanLine(batch.current_label);
+        const message = cleanLine(batch.error?.message);
+        const detail = [label, message].filter(Boolean).join(': ');
+        const context = detail ? ` (${detail})` : '';
+        return `Batch paused after failed step${context} (${completed}/${total} done). Retry, skip step, or cancel.`;
+      }
+      if (batch.pause_reason === 'step_interrupted') {
+        const label = cleanLine(batch.current_label);
+        const message = cancelReasonText(batch.error);
+        const detail = [label, message].filter(Boolean).join(': ');
+        const context = detail ? ` (${detail})` : '';
+        return `Batch paused after interrupted step${context} (${completed}/${total} done). Retry, skip step, or cancel.`;
+      }
       return batch.pause_reason === 'server_restarted'
         ? `Batch paused after ComfyUI restart (${completed}/${total} done). Resume or cancel.`
         : `Batch paused (${completed}/${total} done). Resume or cancel.`;
+    }
     case 'failed': {
       const left = Math.max(0, total - completed);
       const label = cleanLine(batch.current_label);

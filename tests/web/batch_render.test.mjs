@@ -1350,7 +1350,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   const doc = {version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One', seed: 10}]};
   const {editor} = makeEditor(doc);
   let paused = 0;
-  let resumed = 0;
+  const resumeCalls = [];
   const stopCalls = [];
   const face = new TimelineFace({
     editor,
@@ -1358,7 +1358,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
     renderNext() {},
     renderAll() {},
     pauseBatch: () => { paused += 1; },
-    resumeBatch: () => { resumed += 1; },
+    resumeBatch: (opts) => { resumeCalls.push(opts ?? null); },
     stopBatch: (opts) => { stopCalls.push(opts); },
   });
 
@@ -1366,6 +1366,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   face.update({summary: '1 clip', progress: '', allLabel: 'All rendered', canRender: false, batchState: null});
   assert.equal(face.pauseButton.hidden, true);
   assert.equal(face.resumeButton.hidden, true);
+  assert.equal(face.skipStepButton.hidden, true);
   assert.equal(face.cancelBatchButton.hidden, true);
   assert.equal(face.stopButton.hidden, true);
   assert.equal(face.generateButton.disabled, false);
@@ -1381,7 +1382,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   });
   assert.equal(face.generateButton.disabled, true);
 
-  // Running -> Pause + Stop shown, Resume + Cancel batch hidden, generateButton disabled.
+  // Running -> Pause + Stop shown, Resume + Skip + Cancel batch hidden, generateButton disabled.
   face.update({
     summary: '1 clip',
     progress: 'Batch 1/3 · Clip 1',
@@ -1394,6 +1395,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.pauseButton.disabled, false);
   assert.equal(face.pauseButton.textContent, 'Pause');
   assert.equal(face.resumeButton.hidden, true);
+  assert.equal(face.skipStepButton.hidden, true);
   assert.equal(face.cancelBatchButton.hidden, true);
   assert.equal(face.stopButton.hidden, false);
   face.pauseButton.click();
@@ -1414,7 +1416,7 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.pauseButton.disabled, true);
   assert.equal(face.pauseButton.textContent, 'Pausing…');
 
-  // Paused (server_restarted, idle watch) -> Resume + Cancel batch shown, Pause + Stop hidden, warn styling set, generateButton re-enabled.
+  // Paused (server_restarted, idle watch) -> Resume + Cancel batch shown, Skip hidden, Pause + Stop hidden, warn styling set, generateButton re-enabled.
   face.update({
     summary: '1 clip',
     progress: 'Batch paused after ComfyUI restart (1/3 done). Resume or cancel.',
@@ -1426,11 +1428,52 @@ test('TimelineFace renders Pause / Resume / Stop actions for active and paused b
   assert.equal(face.generateButton.disabled, false);
   assert.equal(face.pauseButton.hidden, true);
   assert.equal(face.resumeButton.hidden, false);
+  assert.equal(face.resumeButton.textContent, 'Resume');
+  assert.equal(face.skipStepButton.hidden, true);
   assert.equal(face.cancelBatchButton.hidden, false);
+  assert.equal(face.cancelBatchButton.textContent, 'Cancel batch');
   assert.equal(face.stopButton.hidden, true);
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
   face.resumeButton.click();
-  assert.equal(resumed, 1);
+  assert.deepEqual(resumeCalls.at(-1), null);
+
+  // Paused on step_failed -> Retry, Skip step, and Cancel controls shown and wired.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch paused after failed step (Clip 2: CUDA OOM) (1/3 done). Retry, skip step, or cancel.',
+    allLabel: 'Render 2 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'paused', pause_reason: 'step_failed', current_label: 'Clip 2', error: {message: 'CUDA OOM'}},
+    directRunning: false,
+  });
+  assert.equal(face.resumeButton.hidden, false);
+  assert.equal(face.resumeButton.textContent, 'Retry');
+  assert.equal(face.skipStepButton.hidden, false);
+  assert.equal(face.skipStepButton.textContent, 'Skip step');
+  assert.equal(face.cancelBatchButton.hidden, false);
+  assert.equal(face.cancelBatchButton.textContent, 'Cancel');
+  assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
+  face.resumeButton.click();
+  assert.deepEqual(resumeCalls.at(-1), null);
+  face.skipStepButton.click();
+  assert.deepEqual(resumeCalls.at(-1), {skipFailed: true});
+  face.cancelBatchButton.click();
+  assert.deepEqual(stopCalls.at(-1), {directOnly: false});
+
+  // Paused on step_interrupted -> Retry, Skip step, and Cancel controls shown.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch paused after interrupted step (Clip 2: the running prompt was interrupted) (1/3 done). Retry, skip step, or cancel.',
+    allLabel: 'Render 2 remaining',
+    canRender: false,
+    batchState: {id: 'b1', state: 'paused', pause_reason: 'step_interrupted', current_label: 'Clip 2', error: {code: 'interrupted'}},
+    directRunning: false,
+  });
+  assert.equal(face.resumeButton.hidden, false);
+  assert.equal(face.resumeButton.textContent, 'Retry');
+  assert.equal(face.skipStepButton.hidden, false);
+  assert.equal(face.cancelBatchButton.hidden, false);
+  assert.equal(face.cancelBatchButton.textContent, 'Cancel');
 
   // Paused with ineligible clip (boxRenderButton.disabled === true) -> generateButton stays disabled.
   editor.boxRenderButton.disabled = true;

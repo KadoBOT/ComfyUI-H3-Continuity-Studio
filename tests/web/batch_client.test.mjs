@@ -11,6 +11,7 @@ import {
   isBatchBlocking,
   isBatchNotice,
   isBatchPaused,
+  isBatchPausedOnError,
   isBatchRecoverable,
   listBatches,
   normalizeBatchEvent,
@@ -55,6 +56,13 @@ test('BATCHES_URL and batch state predicates match contract', () => {
   assert.equal(isBatchPaused({state: 'paused'}), true);
   assert.equal(isBatchPaused({state: 'running'}), false);
   assert.equal(isBatchPaused(null), false);
+
+  assert.equal(isBatchPausedOnError({state: 'paused', pause_reason: 'step_failed'}), true);
+  assert.equal(isBatchPausedOnError({state: 'paused', pause_reason: 'step_interrupted'}), true);
+  assert.equal(isBatchPausedOnError({state: 'paused', pause_reason: 'user_paused'}), false);
+  assert.equal(isBatchPausedOnError({state: 'paused', pause_reason: 'server_restarted'}), false);
+  assert.equal(isBatchPausedOnError({state: 'running', pause_reason: 'step_failed'}), false);
+  assert.equal(isBatchPausedOnError(null), false);
 
   assert.equal(isBatchNotice({state: 'paused'}), true);
   assert.equal(isBatchNotice({state: 'failed'}), true);
@@ -135,10 +143,16 @@ test('getBatch, pauseBatch, resumeBatch, and cancelBatch hit expected endpoints 
   await resumeBatch(fetchImpl, 'b/1');
   assert.equal(calls[3].url, '/h3c/timeline/batches/b%2F1/resume');
   assert.equal(calls[3].init.method, 'POST');
+  assert.equal(calls[3].init.body, undefined);
+
+  await resumeBatch(fetchImpl, 'b/1', {skipFailed: true});
+  assert.equal(calls[4].url, '/h3c/timeline/batches/b%2F1/resume');
+  assert.equal(calls[4].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[4].init.body), {skip_failed: true});
 
   await cancelBatch(fetchImpl, 'b/1');
-  assert.equal(calls[4].url, '/h3c/timeline/batches/b%2F1/cancel');
-  assert.equal(calls[4].init.method, 'POST');
+  assert.equal(calls[5].url, '/h3c/timeline/batches/b%2F1/cancel');
+  assert.equal(calls[5].init.method, 'POST');
 });
 
 test('HTTP errors attach .status, .code, and .batch onto the thrown Error', async () => {
@@ -219,6 +233,28 @@ test('batchProgressText formats every batch state and isolates unrelated watch s
   assert.equal(
     batchProgressText({state: 'paused', total_steps: 139, completed_steps: 6, pause_reason: 'server_restarted'}),
     'Batch paused after ComfyUI restart (6/139 done). Resume or cancel.',
+  );
+  assert.equal(
+    batchProgressText({
+      state: 'paused',
+      total_steps: 5,
+      completed_steps: 2,
+      pause_reason: 'step_failed',
+      current_label: 'Clip 3',
+      error: {code: 'execution_error', message: 'CUDA out of memory'},
+    }),
+    'Batch paused after failed step (Clip 3: CUDA out of memory) (2/5 done). Retry, skip step, or cancel.',
+  );
+  assert.equal(
+    batchProgressText({
+      state: 'paused',
+      total_steps: 5,
+      completed_steps: 2,
+      pause_reason: 'step_interrupted',
+      current_label: 'Clip 3',
+      error: {code: 'interrupted', message: 'Stopped: the running prompt was interrupted.'},
+    }),
+    'Batch paused after interrupted step (Clip 3: the running prompt was interrupted) (2/5 done). Retry, skip step, or cancel.',
   );
 
   assert.equal(
