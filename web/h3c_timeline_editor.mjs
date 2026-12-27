@@ -1,37 +1,37 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=a2cd6e6b6295';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=2727ec5a4b3b';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=e5566ec5f30e';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3b659e50a27a';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=f03963321e00';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import * as videoLayers from './h3c_layers.mjs?v=417ffedd42c8';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=2a7f2803561a';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=417ffedd42c8';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f02019dbc8ca';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=5f14350da057';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=8494d0224ce5';
+import * as model from './h3c_timeline_model.mjs?v=d3797f482f1f';
+import * as videoLayers from './h3c_layers.mjs?v=d3797f482f1f';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=f4cf774dcb70';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=d3797f482f1f';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=26b002011f9a';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=8888e1091a2e';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=6f5ef9b23c03';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f0f1118c7aa6';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=7253042b17c9';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=72a0b5f5ce1a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
-import { CastPage } from './h3c_cast.mjs?v=f7cfbe8b96ee';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b7297837b72d';
+import { CastPage } from './h3c_cast.mjs?v=77145d7fd3db';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=efe63127fa15';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=30bf32e720c2';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=d6bb5fe3717a';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=02515a7f8196';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=e5bc5b22cc4f';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4a2987e91ed2';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=a905914a0fa9';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=996ed366dfac';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=966606626c73';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c10cf309ca94';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=6189fd6a214c';
 
 export { MAX_TAKES };
 
@@ -2822,7 +2822,9 @@ export class TimelineEditor {
     if (cls.kind === 'clip') {
       if (this.readOnly.length) return { routed: 'none', reason: 'readonly' };
       const box = this.state.boxes[cls.boxIndex];
-      const existing = (box.patches ?? []).find((p) => !p.bypass && p.in_frame === cls.localIn && p.out_frame === cls.localOut);
+      const existing = (box.patches ?? []).find(
+        (p) => !p.bypass && p.kind !== 'audio_patch' && p.in_frame === cls.localIn && p.out_frame === cls.localOut,
+      );
       if (existing) {
         this.selected = cls.boxIndex;
         this.selectionAnchor = cls.boxIndex;
@@ -3119,23 +3121,38 @@ export class TimelineEditor {
       const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
       return { mode: 'gpu', reason: 'Non-zero patch fade requires GPU VAE flatten.', needs_audio_vae: needsAudio };
     }
-    if (!hasTrim && active.length === 1) {
-      const p0 = active[0];
-      if (model.isAiPatch(p0)) {
-        const pStatus = this.patchStatusOf(box, p0.id);
-        const winMeta = pStatus?.patch_window ?? pStatus?.window;
-        const fullClip = (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
-          ? Boolean(winMeta.is_full_clip)
-          : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
-          : savedTotalL <= model.MAX_FRAMES;
-        if (fullClip) {
-          return { mode: 'instant', reason: 'Single full-clip unfaded AI patch is eligible for instant CPU flatten.', needs_audio_vae: false };
-        }
+    const isFullClipAiPatch = (p) => {
+      if (!model.isAiPatch(p)) return false;
+      const pStatus = this.patchStatusOf(box, p.id);
+      const winMeta = pStatus?.patch_window ?? pStatus?.audio_window ?? pStatus?.window;
+      return (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
+        ? Boolean(winMeta.is_full_clip)
+        : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
+        : savedTotalL <= model.MAX_FRAMES;
+    };
+    let fullVideoPatchId = null;
+    let fullAudioPatchId = null;
+    if (!hasTrim) {
+      const videoActive = active.filter((p) => model.patchChannels(p).video);
+      const audioActive = active.filter((p) => model.patchChannels(p).audio);
+      if (videoActive.length === 1 && (videoActive[0].kind === 'ai_chunk' || videoActive[0].kind === 'keyframe_chunk') && isFullClipAiPatch(videoActive[0])) {
+        fullVideoPatchId = videoActive[0].id;
+      }
+      if (audioActive.length === 1 && isFullClipAiPatch(audioActive[0])) {
+        fullAudioPatchId = audioActive[0].id;
+      }
+      if (active.length && active.every((p) => {
+        const ch = model.patchChannels(p);
+        return (!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId);
+      })) {
+        return { mode: 'instant', reason: 'Full-clip unfaded AI patch(es) are eligible for instant CPU flatten.', needs_audio_vae: false };
       }
     }
     const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
       && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
     for (const p of active) {
+      const ch = model.patchChannels(p);
+      if ((!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId)) continue;
       const startL = ctx + p.in_frame;
       const endL = ctx + p.out_frame;
       const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);

@@ -780,6 +780,56 @@ def _check_prompt_spec_write_conflict(existing: dict[str, Any], payload: dict[st
         )
 
 
+def _patch_channels(patch: dict[str, Any]) -> frozenset[str]:
+    """Return the set of channels ('video', 'audio') modified by a patch dict."""
+    kind = patch.get('kind') or 'ai_chunk'
+    raw_audio_mode = patch.get('audio_mode')
+    if raw_audio_mode == 'preserve_source':
+        audio_mode = 'keep_original'
+    elif raw_audio_mode is None:
+        if kind == 'take':
+            audio_mode = 'regenerate'
+        elif kind == 'audio_patch':
+            audio_mode = 'mute'
+        else:
+            audio_mode = 'keep_original'
+    else:
+        audio_mode = raw_audio_mode
+
+    channels: set[str] = set()
+    if kind != 'audio_patch':
+        channels.add('video')
+    if kind == 'audio_patch' or audio_mode == 'regenerate':
+        channels.add('audio')
+    return frozenset(channels)
+
+
+def _validate_box_patch_channels(box: dict[str, Any]) -> None:
+    """Enforce per-channel non-overlapping active patches on a box (video and audio validated independently)."""
+    raw_patches = box.get('patches')
+    if not isinstance(raw_patches, list):
+        return
+    active = [
+        p for p in raw_patches
+        if isinstance(p, dict)
+        and not p.get('bypass', False)
+        and type(p.get('in_frame')) is int
+        and type(p.get('out_frame')) is int
+        and p['out_frame'] > p['in_frame']
+    ]
+    for channel in ('video', 'audio'):
+        lane = [p for p in active if channel in _patch_channels(p)]
+        lane.sort(key=lambda p: (p['in_frame'], p['out_frame']))
+        for prev, curr in zip(lane, lane[1:]):
+            if curr['in_frame'] < prev['out_frame']:
+                raise StudioError(
+                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel.",
+                    code='invalid_arguments',
+                    status=400,
+                )
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -789,6 +839,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
         raise StudioError('Document timeline must be a JSON object.', code='invalid_document')
     tl.setdefault('boxes', [])
     applied: list[str] = []
+    patch_touched_box_ids: set[str] = set()
 
     for item in operations:
         op = item.op
@@ -1024,6 +1075,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
                 raise StudioError(f"Patch id {patch['id']!r} already exists on box {item.box_id!r}.", code='invalid_arguments')
             patches.append(patch)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f"add_patch:{item.box_id}/{patch['id']}")
 
@@ -1039,6 +1091,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             updates = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(updates)
             target_patch.update(updates)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'update_patch:{item.box_id}/{pid}')
 
@@ -1614,6 +1667,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 target_video['prompt'] = _shift_shot_clocks_ms(target_video['prompt'], int(item.carry_ms))
             _sync_structured_prompts_requires(tl)
             applied.append(f'detach_prompt_spec:{label}')
+
+    if patch_touched_box_ids:
+        for box in tl.get('boxes') or []:
+            if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
+                _validate_box_patch_channels(box)
 
     return applied
 

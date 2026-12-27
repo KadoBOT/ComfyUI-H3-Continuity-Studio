@@ -176,33 +176,64 @@ def flatten_instant_cpu(
         active = stacks._active_patches(folder, timeline, live_manifest, index, base_entry)
 
         # Compute stitched H3 video + audio latents.
-        single_full_ai = False
-        if not has_trim and len(active) == 1:
-            p0, p0_dir, p0_entry = active[0]
-            is_ai = p0.get("kind") in ("ai_chunk", "keyframe_chunk") or stacks.normalize_audio_mode(p0.get("audio_mode")) == "ai_audio_only"
-            if is_ai and p0_entry is not None and stacks._is_full_clip_patch(p0_entry, rendered):
-                single_full_ai = True
+        full_video_item = None
+        full_audio_item = None
+        if not has_trim:
+            video_items = [item for item in active if "video" in patches.patch_channels(item[0])]
+            audio_items = [item for item in active if "audio" in patches.patch_channels(item[0])]
+            if len(video_items) == 1:
+                vp, vp_dir, vp_entry = video_items[0]
+                if vp.get("kind") in ("ai_chunk", "keyframe_chunk") and vp_entry is not None and stacks._is_full_clip_patch(vp_entry, rendered):
+                    full_video_item = (vp, vp_dir, vp_entry)
+            if len(audio_items) == 1:
+                ap, ap_dir, ap_entry = audio_items[0]
+                a_mode = stacks.normalize_audio_mode(ap.get("audio_mode"))
+                a_is_ai = ap.get("kind") in ("ai_chunk", "keyframe_chunk") or a_mode == "ai_audio_only"
+                if a_is_ai and ap_entry is not None and stacks._is_full_clip_patch(ap_entry, rendered):
+                    full_audio_item = (ap, ap_dir, ap_entry)
 
-        if single_full_ai:
-            patch, patch_dir, patch_entry = active[0]
-            p_video, p_audio = store.load_segment_latents(patch_dir or folder, patch_entry)
-            if p_video.shape[2] != base_video.shape[2] or p_video.shape[3:] != base_video.shape[3:]:
+        full_video_patch_id = full_video_item[0]["id"] if full_video_item is not None else None
+        full_audio_patch_id = full_audio_item[0]["id"] if full_audio_item is not None else None
+
+        loaded_full_video = None
+        loaded_full_audio = None
+        if full_video_item is not None:
+            vp, vp_dir, vp_entry = full_video_item
+            v_lat, a_lat = store.load_segment_latents(vp_dir or folder, vp_entry)
+            if v_lat.shape[2] != base_video.shape[2] or v_lat.shape[3:] != base_video.shape[3:]:
                 raise ValueError(
-                    f"H3 Timeline: patch {patch['id']!r} latent shape {tuple(p_video.shape)} "
+                    f"H3 Timeline: patch {vp['id']!r} latent shape {tuple(v_lat.shape)} "
                     f"does not match base shape {tuple(base_video.shape)}"
                 )
-            out_video = base_video[:1].clone() if patch.get("kind") == "audio_patch" else p_video[:1].clone()
-            mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
-            if mode == "keep_original":
-                out_audio = base_audio[:1].clone()
-            else:
-                out_audio = p_audio[:1].clone()
+            loaded_full_video = v_lat[:1].clone()
+            if full_audio_patch_id == vp["id"]:
+                loaded_full_audio = a_lat[:1].clone()
+
+        if full_audio_item is not None and loaded_full_audio is None:
+            ap, ap_dir, ap_entry = full_audio_item
+            v_lat, a_lat = store.load_segment_latents(ap_dir or folder, ap_entry)
+            if v_lat.shape[2] != base_video.shape[2] or v_lat.shape[3:] != base_video.shape[3:]:
+                raise ValueError(
+                    f"H3 Timeline: patch {ap['id']!r} latent shape {tuple(v_lat.shape)} "
+                    f"does not match base shape {tuple(base_video.shape)}"
+                )
+            loaded_full_audio = a_lat[:1].clone()
+
+        all_full_clip = bool(active) and not has_trim and all(
+            ("video" not in patches.patch_channels(p) or p["id"] == full_video_patch_id)
+            and ("audio" not in patches.patch_channels(p) or p["id"] == full_audio_patch_id)
+            for p, _, _ in active
+        )
+
+        if all_full_clip:
+            out_video = loaded_full_video if loaded_full_video is not None else base_video[:1].clone()
+            out_audio = loaded_full_audio if loaded_full_audio is not None else base_audio[:1].clone()
             out_ctx = base_ctx
             out_frames = base_total_l
             out_played = rendered
         else:
-            full_video = base_video[:1].clone()
-            full_audio = base_audio[:1].clone()
+            full_video = loaded_full_video if loaded_full_video is not None else base_video[:1].clone()
+            full_audio = loaded_full_audio if loaded_full_audio is not None else base_audio[:1].clone()
             clip_start_l = (base_ctx + trim_in) if trim_in > 0 else 0
             clip_end_l = base_ctx + trim_end
             clip_end_on_grid = (
@@ -211,6 +242,11 @@ def flatten_instant_cpu(
             )
 
             for patch, patch_dir, patch_entry in active:
+                channels = patches.patch_channels(patch)
+                write_video = "video" in channels and patch["id"] != full_video_patch_id
+                write_audio = "audio" in channels and patch["id"] != full_audio_patch_id
+                if not write_video and not write_audio:
+                    continue
                 if patch_entry is None or not store.has_segment_latents(patch_dir or folder, patch_entry):
                     raise ValueError(f"H3 Timeline: patch {patch['id']!r} is missing its latent file")
                 p_video, p_audio = store.load_segment_latents(patch_dir or folder, patch_entry)
@@ -242,11 +278,11 @@ def flatten_instant_cpu(
                 tok_count = t1 - t0
                 if pt0 < 0 or pt0 + tok_count > p_video.shape[2]:
                     raise ValueError(f"H3 Timeline: patch {patch['id']!r} has too few video latent tokens")
-                if patch.get("kind") != "audio_patch":
+                if write_video:
                     full_video[:, :, t0:t1] = p_video[:1, :, pt0:pt0 + tok_count].to(
                         device=full_video.device, dtype=full_video.dtype
                     )
-                if stacks.normalize_audio_mode(patch.get("audio_mode")) in ("regenerate", "ai_audio_only"):
+                if write_audio and stacks.normalize_audio_mode(patch.get("audio_mode")) in ("regenerate", "ai_audio_only"):
                     a0 = timing.ticks_for_frames(start_l)
                     a1 = min(full_audio.shape[-1], timing.ticks_for_frames(end_l))
                     pa0 = timing.ticks_for_frames(p_start_l)

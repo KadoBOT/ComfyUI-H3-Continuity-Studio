@@ -166,7 +166,7 @@ def _active_patches(
             if not store.has_segment_latents(patch_dir, patch_entry):
                 continue
         result.append((patch, patch_dir, patch_entry))
-    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"]))
+    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"], str(item[0].get("id") or "")))
     return result
 
 
@@ -194,7 +194,13 @@ def _patch_origin_frame(patch_entry: dict | None, *, base_context_frames: int = 
 def _is_full_clip_patch(patch_entry: dict | None, played: int) -> bool:
     if not isinstance(patch_entry, dict):
         return False
-    win = patch_entry.get("patch_window") or (patch_entry.get("timeline") or {}).get("patch_window")
+    tl = patch_entry.get("timeline") or {}
+    win = (
+        patch_entry.get("patch_window")
+        or patch_entry.get("audio_window")
+        or tl.get("patch_window")
+        or tl.get("audio_window")
+    )
     if isinstance(win, dict) and "is_full_clip" in win:
         return bool(win["is_full_clip"])
     return _patch_origin_frame(patch_entry) == 0 and store.played_frames(patch_entry) >= played
@@ -808,9 +814,10 @@ def _single_pass_patch(timeline, index, switch, active_patches, played):
     """Return `(patch, patch_dir, patch_entry)` when Spike Mandate #2 single-pass fast path applies, else None."""
     if switch is not None or _box_freeze(timeline, index) is not None:
         return None
-    if len(active_patches) != 1:
+    visual_patches = [item for item in active_patches if item[0].get("kind") != "audio_patch"]
+    if len(visual_patches) != 1:
         return None
-    patch, patch_dir, patch_entry = active_patches[0]
+    patch, patch_dir, patch_entry = visual_patches[0]
     if patch.get("kind") not in ("ai_chunk", "keyframe_chunk"):
         return None
     if int(patch.get("fade_in") or 0) != 0 or int(patch.get("fade_out") or 0) != 0:

@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=417ffedd42c8';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d3797f482f1f';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=417ffedd42c8';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=d3797f482f1f';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -3012,13 +3012,33 @@ function lookupPatchCreated(patchCreatedById, patchId) {
   return typeof val === 'string' && val.trim() ? val : null;
 }
 
-function patchesOverlap(a, b) {
-  return a.in_frame < b.out_frame && b.in_frame < a.out_frame;
+export function patchChannels(patch) {
+  if (!patch) return { video: false, audio: false };
+  const kind = patch.kind ?? 'ai_chunk';
+  const rawAudioMode = patch.audio_mode === 'preserve_source' ? 'keep_original' : patch.audio_mode;
+  const audioMode = rawAudioMode ?? (kind === 'take' ? 'regenerate' : kind === 'audio_patch' ? 'mute' : 'keep_original');
+  return {
+    video: kind !== 'audio_patch',
+    audio: kind === 'audio_patch' || audioMode === 'regenerate',
+  };
 }
 
-function overlappingActivePatches(box, inFrame, outFrame, excludeId = null) {
+function sharedPatchChannels(a, b) {
+  const ca = patchChannels(a);
+  const cb = patchChannels(b);
+  const shared = [];
+  if (ca.video && cb.video) shared.push('video');
+  if (ca.audio && cb.audio) shared.push('audio');
+  return shared;
+}
+
+function patchesOverlap(a, b) {
+  return a.in_frame < b.out_frame && b.in_frame < a.out_frame && sharedPatchChannels(a, b).length > 0;
+}
+
+function overlappingActivePatches(box, candidate, excludeId = null) {
   return (box?.patches ?? []).filter((p) =>
-    !p.bypass && p.id !== excludeId && p.in_frame < outFrame && inFrame < p.out_frame);
+    !p.bypass && p.id !== excludeId && patchesOverlap(candidate, p));
 }
 
 function setTrimFields(box, trimIn, trimOut, rendered) {
@@ -3545,16 +3565,18 @@ export function addPatch(state, boxIndex, patch, options = {}) {
   }, { defaultFadeOut: true, strict: true, limit: rendered });
 
   if (!candidate.bypass) {
-    const conflicts = overlappingActivePatches(box, candidate.in_frame, candidate.out_frame);
+    const conflicts = overlappingActivePatches(box, candidate);
     if (conflicts.length) {
       if (bypassOverlapping) {
         for (const conflict of conflicts) conflict.bypass = true;
       } else {
+        const channels = sharedPatchChannels(candidate, conflicts[0]);
         const err = new Error(
           `Active patch '${id}' [${candidate.in_frame}, ${candidate.out_frame}) overlaps active patch `
-          + `'${conflicts[0].id}' [${conflicts[0].in_frame}, ${conflicts[0].out_frame}).`,
+          + `'${conflicts[0].id}' [${conflicts[0].in_frame}, ${conflicts[0].out_frame}) on the ${channels.join(' and ')} channel.`,
         );
         err.conflicts = conflicts.map((c) => c.id);
+        err.channels = channels;
         throw err;
       }
     }
@@ -3598,16 +3620,18 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
   const candidate = normalizePatchRecord(merged, { defaultFadeOut: false, strict: true, limit: rendered });
 
   if (!candidate.bypass) {
-    const conflicts = overlappingActivePatches(box, candidate.in_frame, candidate.out_frame, patchId);
+    const conflicts = overlappingActivePatches(box, candidate, patchId);
     if (conflicts.length) {
       if (bypassOverlapping) {
         for (const conflict of conflicts) conflict.bypass = true;
       } else {
+        const channels = sharedPatchChannels(candidate, conflicts[0]);
         const err = new Error(
           `Active patch '${patchId}' [${candidate.in_frame}, ${candidate.out_frame}) overlaps active patch `
-          + `'${conflicts[0].id}' [${conflicts[0].in_frame}, ${conflicts[0].out_frame}).`,
+          + `'${conflicts[0].id}' [${conflicts[0].in_frame}, ${conflicts[0].out_frame}) on the ${channels.join(' and ')} channel.`,
         );
         err.conflicts = conflicts.map((c) => c.id);
+        err.channels = channels;
         throw err;
       }
     }
@@ -3616,7 +3640,8 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
   return candidate;
 }
 
-// Toggle `patch.bypass`. Un-bypassing automatically sets `bypass: true` on any overlapping active patches.
+// Toggle `patch.bypass`. Un-bypassing automatically sets `bypass: true` on any overlapping active patches
+// that share a modified channel (video or audio).
 export function togglePatchBypass(state, boxIndex, patchId, forceBypass) {
   const box = state?.boxes?.[boxIndex];
   if (!box) throw new Error(`Clip ${boxIndex + 1} not found.`);

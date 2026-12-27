@@ -533,19 +533,52 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
     return parsed
 
 
-def validate_non_overlapping(patches: list[dict]) -> None:
-    """Ensure active (`bypass=False`) patches on a box have mutually disjoint `[in_frame, out_frame)` spans.
+def patch_channels(patch: dict) -> frozenset[str]:
+    """Return the set of channels (`'video'`, `'audio'`) modified by `patch`.
 
-    Bypassed (`bypass=True`) patches may freely overlap active or other bypassed patches.
+    Visual patches (`ai_chunk`, `keyframe_chunk`, `take`) occupy the `'video'` channel.
+    Patches with `kind == 'audio_patch'` or normalized `audio_mode == 'regenerate'` occupy the `'audio'` channel.
+    """
+    kind = patch.get("kind") or "ai_chunk"
+    raw_audio_mode = patch.get("audio_mode")
+    if raw_audio_mode == "preserve_source":
+        audio_mode = "keep_original"
+    elif raw_audio_mode is None:
+        if kind == "take":
+            audio_mode = "regenerate"
+        elif kind == "audio_patch":
+            audio_mode = "mute"
+        else:
+            audio_mode = "keep_original"
+    else:
+        audio_mode = raw_audio_mode
+
+    channels: set[str] = set()
+    if kind != "audio_patch":
+        channels.add("video")
+    if kind == "audio_patch" or audio_mode == "regenerate":
+        channels.add("audio")
+    return frozenset(channels)
+
+
+def validate_non_overlapping(patches: list[dict]) -> None:
+    """Ensure active (`bypass=False`) patches on a box have mutually disjoint `[in_frame, out_frame)` spans per channel.
+
+    Video writers (`ai_chunk`, `keyframe_chunk`, `take`) and audio writers (`audio_patch` or normalized
+    `audio_mode == "regenerate"`) are validated independently, so an active video-only patch (`keep_original`)
+    and an overlapping active `audio_patch` may coexist. Bypassed (`bypass=True`) patches may freely overlap
+    active or other bypassed patches on either channel.
     """
     active = [p for p in patches if not p.get("bypass", False)]
-    active.sort(key=lambda p: (p["in_frame"], p["out_frame"]))
-    for prev, curr in zip(active, active[1:]):
-        if curr["in_frame"] < prev["out_frame"]:
-            raise ValueError(
-                f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
-                f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap"
-            )
+    for channel in ("video", "audio"):
+        lane = [p for p in active if channel in patch_channels(p)]
+        lane.sort(key=lambda p: (p["in_frame"], p["out_frame"]))
+        for prev, curr in zip(lane, lane[1:]):
+            if curr["in_frame"] < prev["out_frame"]:
+                raise ValueError(
+                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel"
+                )
 
 
 def is_stale_ai_patch(
@@ -765,33 +798,72 @@ def check_flatten_eligibility(
                 )
         patch_shapes.append(p_shape)
 
-    # Single active full-clip unfaded AI patch already carries the complete [0..saved_total_l) latent.
-    if not has_trim and len(active) == 1:
-        patch, _p_dir, entry = active[0]
-        p_shape = patch_shapes[0]
-        audio_mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
-        is_ai = patch.get("kind") in ("ai_chunk", "keyframe_chunk") or audio_mode == "ai_audio_only"
-        if is_ai and entry is not None:
-            window_meta = entry.get("patch_window") or entry.get("window") or (entry.get("timeline") or {}).get("patch_window")
-            if isinstance(window_meta, dict) and "is_full_clip" in window_meta:
-                full_clip = bool(window_meta["is_full_clip"])
-            elif _is_int(entry.get("frames")):
-                full_clip = (
-                    stacks._patch_origin_frame(entry, base_context_frames=context_frames) == 0
-                    and int(entry["frames"]) >= saved_total_l
-                )
-            else:
-                full_clip = saved_total_l <= MAX_FRAMES
-            tokens_match = base_shape is None or p_shape is None or p_shape[2] == base_shape[2]
-            if full_clip and tokens_match:
-                return FlattenEligibility(
-                    "instant",
-                    "Single full-clip unfaded AI patch is eligible for instant CPU flatten.",
-                    False,
-                )
+    def _is_full_clip_ai_entry(entry: dict | None, p_shape) -> bool:
+        if entry is None:
+            return False
+        window_meta = (
+            entry.get("patch_window")
+            or entry.get("audio_window")
+            or entry.get("window")
+            or (entry.get("timeline") or {}).get("patch_window")
+            or (entry.get("timeline") or {}).get("audio_window")
+        )
+        if isinstance(window_meta, dict) and "is_full_clip" in window_meta:
+            full_clip = bool(window_meta["is_full_clip"])
+        elif _is_int(entry.get("frames")):
+            full_clip = (
+                stacks._patch_origin_frame(entry, base_context_frames=context_frames) == 0
+                and int(entry["frames"]) >= saved_total_l
+            )
+        else:
+            full_clip = saved_total_l <= MAX_FRAMES
+        tokens_match = base_shape is None or p_shape is None or p_shape[2] == base_shape[2]
+        return full_clip and tokens_match
+
+    # Full-clip unfaded AI patches already carry complete [0..saved_total_l) latents for their channel(s)
+    # when untrimmed, so they do not require 17-frame grid alignment on their edit span.
+    full_video_patch_id: str | None = None
+    full_audio_patch_id: str | None = None
+    if not has_trim:
+        video_items = [
+            (patch, entry, p_shape)
+            for (patch, _p_dir, entry), p_shape in zip(active, patch_shapes)
+            if "video" in patch_channels(patch)
+        ]
+        audio_items = [
+            (patch, entry, p_shape)
+            for (patch, _p_dir, entry), p_shape in zip(active, patch_shapes)
+            if "audio" in patch_channels(patch)
+        ]
+        if len(video_items) == 1:
+            v_patch, v_entry, v_shape = video_items[0]
+            if v_patch.get("kind") in ("ai_chunk", "keyframe_chunk") and _is_full_clip_ai_entry(v_entry, v_shape):
+                full_video_patch_id = v_patch["id"]
+        if len(audio_items) == 1:
+            a_patch, a_entry, a_shape = audio_items[0]
+            a_mode = stacks.normalize_audio_mode(a_patch.get("audio_mode"))
+            a_is_ai = a_patch.get("kind") in ("ai_chunk", "keyframe_chunk") or a_mode == "ai_audio_only"
+            if a_is_ai and _is_full_clip_ai_entry(a_entry, a_shape):
+                full_audio_patch_id = a_patch["id"]
+
+        if active and all(
+            ("video" not in patch_channels(p) or p["id"] == full_video_patch_id)
+            and ("audio" not in patch_channels(p) or p["id"] == full_audio_patch_id)
+            for p, _, _ in active
+        ):
+            return FlattenEligibility(
+                "instant",
+                "Full-clip unfaded AI patch(es) are eligible for instant CPU flatten.",
+                False,
+            )
 
     clip_end_on_grid = (clip_end_l - clip_start_l) >= GRID_BASE and (clip_end_l - clip_start_l - GRID_BASE) % GRID_STEP == 0
     for (patch, _p_dir, entry), p_shape in zip(active, patch_shapes):
+        channels = patch_channels(patch)
+        video_done = "video" not in channels or patch["id"] == full_video_patch_id
+        audio_done = "audio" not in channels or patch["id"] == full_audio_patch_id
+        if video_done and audio_done:
+            continue
         start_l = context_frames + patch["in_frame"]
         end_l = context_frames + patch["out_frame"]
         end_ok = (
