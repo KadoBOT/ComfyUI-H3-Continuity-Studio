@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from safetensors import SafetensorError, safe_open
 
-from . import bridges, layers, replacement, store, timeline as rules, timeline_node
+from . import atomic_io, bridges, layers, replacement, store, timeline as rules, timeline_node
 from . import nodes as continuity
 from . import timeline as rules
 from .timing import tokens_for_frames
@@ -542,9 +542,8 @@ def mark(folder, created, rating, tag):
     else:
         found.pop(created, None)
     path = os.path.join(folder, MARKS)
-    with open(path + ".tmp", "w", encoding="utf-8") as handle:
-        json.dump({"version": 1, "takes": found}, handle, ensure_ascii=False, indent=1)
-    os.replace(path + ".tmp", path)
+    atomic_io.atomic_write_json(path, {"version": 1, "takes": found}, indent=1, ensure_ascii=False,
+                                prefix=".take_marks_", suffix=".tmp")
 
 
 def _marked(created, found):
@@ -553,13 +552,18 @@ def _marked(created, found):
 
 
 def _generation(entry):
-    """{"generation": what made a take}, for its row: the size and length of its video, then the models and LoRAs its
-    run loaded. Takes saved before those were recorded have only the video's; {} when there is nothing to say."""
+    """{"generation": what made a take}, for its row: the size and length of its video, then the models, LoRAs, and
+    optional weight provenance its run loaded. Takes saved before those were recorded have only the video's; {} when
+    there is nothing to say."""
     video, run = entry.get("video"), entry.get("generation")
     found = {key: video[key] for key in ("width", "height", "frames", "fps")
              if isinstance(video, dict) and video.get(key)}
     if isinstance(run, dict):
         found.update({key: run[key] for key in ("models", "loras") if isinstance(run.get(key), list)})
+        found.update({key: run[key] for key in ("vaes", "clips", "weight_dtypes")
+                      if isinstance(run.get(key), list) and run[key]})
+        if isinstance(run.get("fingerprints"), dict) and run["fingerprints"]:
+            found["fingerprints"] = run["fingerprints"]
     return {"generation": found} if found else {}
 
 

@@ -17,6 +17,7 @@ the Timeline's signature changes with every saved box. A link from a key source 
 result uncacheable rather than risk returning a result made from different inputs.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -29,6 +30,8 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import fields, is_dataclass
+
+from . import atomic_io
 
 import torch
 from safetensors import SafetensorError, safe_open
@@ -47,6 +50,19 @@ KEY_GROUP = "keys"
 # Parts of each key recorded beside a result, to say which part changed when a later run finds no result.
 PART_DEPTH = 6
 MAX_PARTS = 256
+
+WEIGHT_FOLDERS = ("diffusion_models", "unet", "checkpoints", "loras", "vae", "text_encoders", "clip")
+_WEIGHT_INPUT_FOLDERS = {
+    "unet_name": ("diffusion_models", "unet"),
+    "ckpt_name": ("checkpoints",),
+    "vae_name": ("vae",),
+}
+_CLIP_INPUT = re.compile(r"clip_name(?:_?\d+)?")
+_LORA_INPUT = re.compile(r"lora(?:_name)?(_?\d+)?")
+_WEIGHT_FINGERPRINT_BYTES = 65536
+_WEIGHT_FINGERPRINT_CACHE = OrderedDict()
+_WEIGHT_FINGERPRINT_LOCK = threading.Lock()
+_WEIGHT_FINGERPRINT_MAX = 2048
 
 # Per-namespace storage caps and miss-diagnostic scan budget (overridable via environment variables).
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024 * 1024
@@ -160,6 +176,96 @@ def _literal(value):
     return json.dumps(value, sort_keys=True, default=repr)
 
 
+def _resolve_weight_path(filename, folders=WEIGHT_FOLDERS):
+    if not isinstance(filename, str):
+        return None
+    cleaned = filename.strip()
+    if not cleaned or cleaned == "None":
+        return None
+    for folder in folders:
+        try:
+            path = folder_paths.get_full_path(folder, filename)
+        except Exception:
+            path = None
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
+    """Short fingerprint of a resolved weight file on disk (stat + header/tail SHA-256), or None if unresolved."""
+    path = _resolve_weight_path(filename, folders)
+    if path is None:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    with _WEIGHT_FINGERPRINT_LOCK:
+        cached = _WEIGHT_FINGERPRINT_CACHE.get(key)
+        if cached is not None:
+            _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
+            return cached
+    h = hashlib.sha256(f"{st.st_size}:{st.st_mtime_ns}\0".encode())
+    try:
+        with open(path, "rb") as handle:
+            h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
+            if st.st_size > _WEIGHT_FINGERPRINT_BYTES:
+                tail_offset = max(_WEIGHT_FINGERPRINT_BYTES, st.st_size - _WEIGHT_FINGERPRINT_BYTES)
+                handle.seek(tail_offset)
+                h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
+    except OSError:
+        return None
+    digest = h.hexdigest()[:16]
+    with _WEIGHT_FINGERPRINT_LOCK:
+        _WEIGHT_FINGERPRINT_CACHE[key] = digest
+        _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
+        if len(_WEIGHT_FINGERPRINT_CACHE) > _WEIGHT_FINGERPRINT_MAX:
+            _WEIGHT_FINGERPRINT_CACHE.popitem(last=False)
+    return digest
+
+
+def _combine_lora_fingerprints(lora_items, single_value=False):
+    fps = []
+    seen = set()
+    for item in lora_items:
+        lora_name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(lora_name, str) or lora_name in seen:
+            continue
+        seen.add(lora_name)
+        fp = weight_fingerprint(lora_name, ("loras",))
+        if fp is not None:
+            fps.append((lora_name, fp))
+    if not fps:
+        return None
+    if single_value and len(fps) == 1:
+        return fps[0][1]
+    return hashlib.sha256("\0".join(f"{name}={fp}" for name, fp in fps).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _input_weight_fingerprint(name, value, class_type="", has_lora_list=False):
+    if isinstance(value, str):
+        if name in _WEIGHT_INPUT_FOLDERS:
+            return weight_fingerprint(value, _WEIGHT_INPUT_FOLDERS[name])
+        if _CLIP_INPUT.fullmatch(name):
+            return weight_fingerprint(value, ("text_encoders", "clip"))
+        if _LORA_INPUT.fullmatch(name):
+            return weight_fingerprint(value, ("loras",))
+        if not has_lora_list:
+            from . import run_record
+            if run_record._is_lora_node(class_type) or run_record._is_lora_input(name):
+                return _combine_lora_fingerprints(run_record._inline_loras(value))
+    elif isinstance(value, (dict, list, tuple)):
+        from . import run_record
+        is_single_dict = isinstance(value, dict) and not isinstance(value.get("__value__"), (list, tuple))
+        return _combine_lora_fingerprints(
+            run_record._loras({name: value}, class_type),
+            single_value=is_single_dict,
+        )
+    return None
+
+
 def _links(node):
     for name, value in node.get("inputs", {}).items():
         if is_link(value):
@@ -232,6 +338,22 @@ class GraphHasher:
             inputs = {key: value for key, value in inputs.items()
                       if key not in ('segment', 'strength', 'mode', 'attention_balance', 'attention_blocks',
                                      'feature_guard', 'tail_noise_aug')}
+        elif class_type == "H3C_ContinuationModel":
+            segment_link = inputs.get("segment")
+            if not is_link(segment_link):
+                raise Uncacheable(f"{self.label(node_id)} requires a linked segment output")
+            values = self.outputs(str(segment_link[0]))
+            slot = int(segment_link[1])
+            if values is None or slot < 0 or slot >= len(values):
+                raise Uncacheable(f"{self.label(node_id)} segment output is not available")
+            segment = values[slot]
+            if isinstance(segment, (tuple, list)) and len(segment) == 1:
+                segment = segment[0]
+            if segment is None or not hasattr(segment, "carried_video"):
+                raise Uncacheable(f"{self.label(node_id)} segment is missing carried_video")
+            continues = segment.carried_video is not None
+            active = "continuation_model" if continues and is_link(inputs.get("continuation_model")) else "model"
+            inputs = {key: value for key, value in inputs.items() if key == active}
         h = hashlib.sha256(b"class" + class_type.encode())
         if _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
@@ -239,10 +361,20 @@ class GraphHasher:
                 raise Uncacheable(f"{self.label(node_id)} can change from run to run, so its result can't be "
                                   "identified; connect its output to a cache key instead")
             h.update(b"is_changed" + _literal(changed).encode())
+        from . import run_record
+        has_lora_list = any(
+            run_record._is_lora_input(key) and run_record._unwrap_list(val) is not None
+            for key, val in inputs.items()
+        )
         for name in sorted(inputs):
             value = inputs[name]
-            part = (self.link(node_id, name, str(value[0]), int(value[1])) if is_link(value)
-                    else "literal:" + _literal(value))
+            if is_link(value):
+                part = self.link(node_id, name, str(value[0]), int(value[1]))
+            else:
+                part = "literal:" + _literal(value)
+                fp = _input_weight_fingerprint(name, value, class_type=class_type, has_lora_list=has_lora_list)
+                if fp is not None:
+                    part += f":weight={fp}"
             h.update(f"\0{name}={part}".encode())
         self.memo[node_id] = h.hexdigest()
         return self.memo[node_id]
@@ -399,80 +531,37 @@ def _touch_path(path):
         pass
 
 
-def _replace_with_retry(src, dst, retries=6):
-    for attempt in range(retries):
-        try:
-            os.replace(src, dst)
-            return
-        except (PermissionError, OSError):
-            if attempt >= retries - 1:
-                raise
-            time.sleep(0.015 * (2 ** attempt))
-
-
-def _fsync_path(path):
-    with open(path, "r+b") as f:
-        os.fsync(f.fileno())
+@contextlib.contextmanager
+def _active_tmp_guard(tmp_path):
+    norm_tmp = _norm_path(tmp_path)
+    with _ACTIVE_TMP_LOCK:
+        _ACTIVE_TMP_PATHS.add(norm_tmp)
+    try:
+        yield
+    finally:
+        with _ACTIVE_TMP_LOCK:
+            _ACTIVE_TMP_PATHS.discard(norm_tmp)
 
 
 def _write_safetensors_atomic(path, tensors, metadata, prefix):
-    folder = os.path.dirname(path)
-    os.makedirs(folder, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
-    norm_tmp = _norm_path(tmp_path)
-    with _ACTIVE_TMP_LOCK:
-        _ACTIVE_TMP_PATHS.add(norm_tmp)
-    try:
-        os.close(fd)
-        fd = None
+    with atomic_io.atomic_write_path(
+        path,
+        prefix=prefix,
+        suffix=".tmp",
+        track_tmp=_active_tmp_guard,
+    ) as tmp_path:
         save_file(tensors, tmp_path, metadata=metadata)
-        _fsync_path(tmp_path)
-        _replace_with_retry(tmp_path, path)
-        tmp_path = None
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        with _ACTIVE_TMP_LOCK:
-            _ACTIVE_TMP_PATHS.discard(norm_tmp)
 
 
 def _write_json_atomic(path, payload, prefix):
-    folder = os.path.dirname(path)
-    os.makedirs(folder, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
-    norm_tmp = _norm_path(tmp_path)
-    with _ACTIVE_TMP_LOCK:
-        _ACTIVE_TMP_PATHS.add(norm_tmp)
-    try:
-        f = os.fdopen(fd, "w", encoding="utf-8")
-        fd = None
-        with f:
-            json.dump(payload, f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        _replace_with_retry(tmp_path, path)
-        tmp_path = None
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
-        with _ACTIVE_TMP_LOCK:
-            _ACTIVE_TMP_PATHS.discard(norm_tmp)
+    atomic_io.atomic_write_json(
+        path,
+        payload,
+        indent=1,
+        prefix=prefix,
+        suffix=".tmp",
+        track_tmp=_active_tmp_guard,
+    )
 
 
 def _validate_spec(spec, available_keys):
