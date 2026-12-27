@@ -1,6 +1,7 @@
 """HTTP routes: H3 Timeline status/takes/stills, H3 Story Writer jobs & AI settings, and unified project store."""
 
 import asyncio
+import atexit
 import functools
 import hashlib
 import inspect
@@ -47,6 +48,17 @@ from .timeline_api.contracts import APIError
 _SEQUENCE_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="h3c-seq")
 _FAST_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="h3c-fast")
 _INFLIGHT_BY_LOOP = weakref.WeakKeyDictionary()
+
+
+def _shutdown_executors(*, wait=False):
+    for executor in (_SEQUENCE_EXECUTOR, _FAST_EXECUTOR):
+        try:
+            executor.shutdown(wait=wait)
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_executors, wait=False)
 
 
 def _accepts_kwarg(fn, name):
@@ -145,6 +157,7 @@ async def _single_flight(kind, body, executor, fn):
 STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
+EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -462,6 +475,16 @@ async def timeline_video_build(request):
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the video build request is not JSON"}, status=400)
     result = await _single_flight("video_build", body, _SEQUENCE_EXECUTOR, timeline_node.request_video_build)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+async def timeline_export_stems(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the stem export request is not JSON"}, status=400)
+    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_stems, body)
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
@@ -1810,6 +1833,7 @@ def register():
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
+    routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)
@@ -1903,8 +1927,12 @@ def register():
         async def _batches_close(app):
             await runner.close()
 
+        async def _executors_close(app):
+            _shutdown_executors(wait=False)
+
         if not getattr(instance, "_h3c_studio_batches_hooks", False):
             instance.app.on_startup.append(_batches_start)
             instance.app.on_cleanup.append(_batches_close)
+            instance.app.on_cleanup.append(_executors_close)
             instance._h3c_studio_batches_hooks = True
     return True

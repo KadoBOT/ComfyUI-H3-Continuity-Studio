@@ -1,12 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=d293901c5503';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=2fd315637280';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=417ffedd42c8';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
+import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=908be6eadeba';
 import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=649a05e2c08f';
+import {resolveSnap,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=470ff14ed0f6';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -18,28 +19,17 @@ function laneLabel(track) {
 }
 const laneAction=(name,label,action)=>{const button=iconButton(name,label,action);button.classList.add('h3ct-lane-action');return button;};
 
-export function snapPlacement(state,{id,track,start,end,tolerance=4,bypass=false,playhead=null,edge='move',excludeIds=null}) {
- const duration=end-start;start=Math.max(0,Math.round(start));end=start+duration;
- if(bypass)return {start,end,guide:null};
- const excluded=excludeIds?new Set(excludeIds):new Set([id]);
- const points=[
-  ...tracks.placements(state).filter(p=>!excluded.has(p.id)).flatMap(p=>[p.start,p.end]),
-  ...(state?.markers??[]).map(m=>m.frame),
- ];
- if(playhead!=null)points.push(playhead);
- let best=null;
- for(const point of points)for(const anchor of edge==='end'?[end]:edge==='start'?[start]:[start,end]) {
-  const delta=point-anchor;if(Math.abs(delta)<=tolerance&&(!best||Math.abs(delta)<Math.abs(best.delta)))best={delta,point};
- }
- if(!best)return {start,end,guide:null};
- if(edge==='end')return {start,end:Math.max(start+1,end+best.delta),guide:best.point};
- if(edge==='start')return {start:Math.max(0,Math.min(end-1,start+best.delta)),end,guide:best.point};
- return {start:Math.max(0,start+best.delta),end:Math.max(0,start+best.delta)+duration,guide:best.point};
+export function snapPlacement(state,{id,track,start,end,tolerance=4,bypass=false,playhead=null,audioLanes=null,edge='move',excludeIds=null,grid=null}) {
+ return resolveSnap(state,{id,track,start,end,tolerance,bypass,playhead,audioLanes,edge,excludeIds,grid});
 }
 export function placeClip(state,id,track,start) {
  const trial=structuredClone(state),box=trial.boxes.find(b=>b.id===id);
- if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});tracks.validate(trial,(_,i)=>model.visibleFrames(trial,i));
+ if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});
+ const summary=tracks.reconcileOverlapSwitches(trial,{duration:(_,i)=>model.visibleFrames(trial,i)});
+ tracks.validate(trial,(_,i)=>model.visibleFrames(trial,i));
  Object.assign(state.boxes.find(b=>b.id===id),{track:box.track,start:box.start});
+ if(Array.isArray(state.overlap_switches))state.overlap_switches=trial.overlap_switches;
+ if(summary.changed)tracks.recordReconcileSummary(state,summary);
 }
 // Each kept bridge as the clip it leaves and the clip it leads into, to notice an edit that pulls them apart.
 function bridgeEnds(state){return model.keptBridges(state).map(b=>{const index=state.boxes.findIndex(x=>x.id===b.before);return {after:b.before,before:state.boxes[tracks.previousIndex(state,index)]?.id};});}
@@ -133,6 +123,10 @@ const CSS=`
 .h3ct-track-clip .h3ct-handle.left:hover{border-left-color:#9dbef1}.h3ct-track-clip .h3ct-handle.right:hover{border-right-color:#9dbef1}
 .h3ct-track-add{display:flex;align-items:center;gap:6px;position:sticky;left:0;padding:6px 8px;width:max-content;color:#c3cad4;font-size:12px}
 .h3ct-track-footer{flex:0 0 auto;background:#1d2027;border-top:1px solid #3c4350}.h3ct-track-message{margin:0;padding:0 8px;max-width:80ch;color:#edbd83;font-size:12px}.h3ct-track-message:empty{display:none}.h3ct-snap-guide{position:absolute;top:0;bottom:0;width:1px;background:#c8dfff;pointer-events:none;z-index:5}
+.h3ct-track-clip.is-slipping{outline:2px solid #f0c674;outline-offset:-2px;cursor:ew-resize}
+.h3ct-slip-preview{position:absolute;right:6px;bottom:4px;z-index:6;padding:1px 6px;border-radius:999px;background:rgba(15,17,22,.9);border:1px solid #f0c674;color:#fae0a2;font:600 10px/15px system-ui,sans-serif;font-variant-numeric:tabular-nums;pointer-events:none;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.45)}
+.h3ct-expand-cue{position:absolute;right:8px;top:50%;transform:translateY(-50%);z-index:4;display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px solid rgba(157,190,241,.48);background:rgba(21,25,34,.92);color:#cfe1ff;font:600 11px/1.2 system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.h3ct-expand-cue:hover{border-color:#9dbef1;background:#26334a;color:#fff}
 .h3ct-track-editor .h3ct-empty{position:absolute;inset:4px 6px;padding:0;display:flex;align-items:center;gap:6px;pointer-events:none}.h3ct-track-editor .h3ct-empty>*{pointer-events:auto}.h3ct-track-editor .h3ct-empty .h3ct-video-drop-slot{position:static;top:auto;bottom:auto;height:100%;width:clamp(140px,32%,260px);flex:0 1 auto}.h3ct-track-editor .h3ct-button{white-space:nowrap}
 .h3ct-lane.h3ct-independent>.h3ct-track{display:none!important}
 .h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane.h3ct-independent>.h3ct-stack{margin-left:var(--h3ct-track-head,96px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,96px))}
@@ -159,9 +153,9 @@ export class TrackEditor {
   if(this.editor.promptDraftsReady?.()===false)return false;
   if(this.editor.readOnly.length)return false;
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
-  try{const selected=operation(state);tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
+  try{const selected=operation(state);tracks.reconcileOverlapSwitches(state,{duration:(_,i)=>model.visibleFrames(state,i)});tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
-   if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent='';return true;}
+   if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');const notice=tracks.formatSwitchReconcileNotice(tracks.consumeReconcileSummary(state));this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent=notice;return true;}
   catch(error){this.message.textContent=error.message;return false;}
  }
  addLane(type) {
@@ -319,6 +313,15 @@ export class TrackEditor {
   if(!this.expanded&&canImport&&masterTrack){
    const masterTail=trackIndex.durationFrames;
    master.body.append(this.videoDropSlot(masterTrack,masterTail,{isEmpty:masterTail===0&&!state.boxes.length,inEmptyWrap:false,body:master.body}));
+  }
+  if(!this.expanded){
+   const cue=el('button','h3ct-expand-cue','Expand lanes to edit');
+   cue.type='button';
+   cue.dataset.action='expand-lanes-cue';
+   cue.title='Expand individual video lanes to drag, trim, or slip clips';
+   cue.addEventListener('pointerdown',event=>event.stopPropagation());
+   cue.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();this.expanded=true;this.render(this.span);this.editor.placePlayhead?.(this.span);});
+   master.body.append(cue);
   }
   rows.push(master.root);
   const placements=trackIndex.placements,pairs=overlapPairs(placements,trackIndex.indexById);
@@ -553,6 +556,10 @@ export class TrackEditor {
   if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
   item.addEventListener('click',event=>{event.stopPropagation();const idx=Number(item.dataset.index);this.selectedTrack=this.editor.state.boxes[idx]?.track??this.selectedTrack;this.editor.selectClip(idx,event);});
   item.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();this.editor.selectClip(Number(item.dataset.index),event);}});
+  if(!editable){
+   item.classList.add('is-combined-preview');
+   item.addEventListener('dblclick',event=>{event.preventDefault();event.stopPropagation();this.expanded=true;this.render(this.span);this.editor.placePlayhead?.(this.span);});
+  }
   if(editable){
    item.addEventListener('pointerdown',event=>{
     const idx=Number(item.dataset.index);
@@ -649,7 +656,7 @@ export class TrackEditor {
   this.mutate(state=>{const b=state.boxes.find(x=>x.id===boxId);if(!b)return;b.frames=next;placeClip(state,b.id,b.track,b.start);return boxId;});
  }
  trimDrag(event,index,item,body,edge) {
-  if(event.button!==0||this.editor.readOnly.length)return;
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   if(event.shiftKey){
    const neighbor=edge==='right'?tracks.followingIndex(this.editor.state,index):tracks.previousIndex(this.editor.state,index,true);
    if(neighbor!=null&&this.editor.isClipRendered?.(neighbor)){
@@ -666,151 +673,186 @@ export class TrackEditor {
   const initIn=Number.isInteger(box.trim_in)&&box.trim_in>0?box.trim_in:0;
   const initOut=Number.isInteger(box.trim_out)?Math.min(rendered,box.trim_out):rendered;
   const initStart=box.start,initEnd=initStart+(initOut-initIn);
-  const rect=body.getBoundingClientRect(),origin=event.clientX;
-  try{item.setPointerCapture?.(event.pointerId);}catch{}
+  const rect=body.getBoundingClientRect();
+  const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
+  const origLeft=item.style.left,origWidth=item.style.width;
   const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);
   let pendingTrim=null,mutatedStyle=false;
-  const move=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   let delta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
-   const tol=Math.ceil(7*this.span/(rect.width||1));
-   const snapped=snapPlacement(this.editor.state,{
-    id:box.id,track:box.track,
-    start:edge==='left'?initStart+delta:initStart,
-    end:edge==='right'?initEnd+delta:initEnd,
-    tolerance:tol,bypass:e.shiftKey,playhead:this.editor.playheadFrame,
-    edge:edge==='left'?'start':'end',
-   });
-   if(snapped.guide!==null)delta=edge==='left'?(snapped.start-initStart):(snapped.end-initEnd);
-   const trial=structuredClone(this.editor.state);
-   const res=model.trimClip(trial,index,edge==='left'?{trim_in:initIn+delta}:{trim_out:initOut+delta});
-   pendingTrim=edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out};
-   const tBox=trial.boxes[index];
-   item.style.left=`${100*tBox.start/this.span}%`;
-   item.style.width=`${100*res.visible/this.span}%`;
-   mutatedStyle=true;
-   guide.hidden=snapped.guide===null;guide.style.left=`${100*(snapped.guide??0)/this.span}%`;
-  };
-  const cleanup=()=>{item.removeEventListener('pointermove',move);item.removeEventListener('pointerup',finish);item.removeEventListener('pointercancel',cancel);guide.remove();};
-  const finish=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   cleanup();
-   const changed=pendingTrim&&(edge==='left'?pendingTrim.trim_in!==initIn:pendingTrim.trim_out!==initOut);
-   let committed=false;
-   if(changed)committed=this.mutate(state=>{model.trimClip(state,index,pendingTrim);return box.id;});
-   if(mutatedStyle&&!committed)this.render(this.span);
-  };
-  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
-  item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
+  const restore=()=>{item.style.left=origLeft;item.style.width=origWidth;};
+  bindPointerDrag({
+   target:item,
+   event,
+   onMove:(e,{dx})=>{
+    let delta=adapter.deltaPxToFrames(dx);
+    const tol=adapter.toleranceFrames(7);
+    const snapped=snapPlacement(this.editor.state,{
+     id:box.id,track:box.track,
+     start:edge==='left'?initStart+delta:initStart,
+     end:edge==='right'?initEnd+delta:initEnd,
+     tolerance:tol,bypass:isSnapBypass(e),playhead:this.editor.playheadFrame,audioLanes:this.editor.audioLanes,
+     edge:edge==='left'?'start':'end',
+    });
+    if(snapped.guide!==null)delta=edge==='left'?(snapped.start-initStart):(snapped.end-initEnd);
+    const trial=structuredClone(this.editor.state);
+    const res=model.trimClip(trial,index,edge==='left'?{trim_in:initIn+delta}:{trim_out:initOut+delta});
+    pendingTrim=edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out};
+    const tBox=trial.boxes[index];
+    adapter.applyGeometry(item,{start:tBox.start,frames:res.visible});
+    mutatedStyle=true;
+    const guideFrame=snapped.guide!==null?(edge==='left'?tBox.start:tBox.start+res.visible):null;
+    adapter.placeGuide(guide,guideFrame);
+   },
+   onEnd:()=>{
+    guide.remove();
+    const changed=pendingTrim&&(edge==='left'?pendingTrim.trim_in!==initIn:pendingTrim.trim_out!==initOut);
+    let committed=false;
+    if(changed)committed=this.mutate(state=>{model.trimClip(state,index,pendingTrim);return box.id;});
+    if(mutatedStyle&&!committed){restore();this.render(this.span);}
+   },
+   onCancel:()=>{
+    guide.remove();
+    if(mutatedStyle)restore();
+   },
+  });
  }
  slipDrag(event,index,item,body) {
-  if(event.button!==0||this.editor.readOnly.length)return;
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   const box=this.editor.state.boxes[index];if(!box)return;
   event.preventDefault();event.stopPropagation();
-  const rect=body.getBoundingClientRect(),origin=event.clientX;
-  try{item.setPointerCapture?.(event.pointerId);}catch{}
+  const rect=body.getBoundingClientRect();
+  const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
+  const rendered=model.renderedFrames(this.editor.state,index);
+  const initIn=Number.isInteger(box.trim_in)&&box.trim_in>0?box.trim_in:0;
+  const initOut=Number.isInteger(box.trim_out)?Math.min(rendered,box.trim_out):rendered;
+  const badge=el('span','h3ct-slip-preview',`Slip 0f (f${initIn}–f${initOut})`);
+  badge.setAttribute('role','status');
+  item.classList.add('is-slipping');
+  item.append(badge);
   let pendingDelta=0;
-  const move=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   pendingDelta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
-  };
-  const cleanup=()=>{item.removeEventListener('pointermove',move);item.removeEventListener('pointerup',finish);item.removeEventListener('pointercancel',cancel);};
-  const finish=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   cleanup();
-   if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;});
-  };
-  const cancel=()=>{cleanup();};
-  item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
+  const cleanupUi=()=>{item.classList.remove('is-slipping');badge.remove();};
+  bindPointerDrag({
+   target:item,
+   event,
+   onMove:(_e,{dx})=>{
+    const rawDelta=adapter.deltaPxToFrames(dx);
+    const trial=structuredClone(this.editor.state);
+    const res=model.slipClip(trial,index,rawDelta);
+    pendingDelta=res.trim_in-initIn;
+    const sign=pendingDelta>0?'+':'';
+    badge.textContent=`Slip ${sign}${pendingDelta}f (f${res.trim_in}–f${res.trim_out})`;
+    badge.dataset.slipDelta=String(pendingDelta);
+   },
+   onEnd:()=>{
+    cleanupUi();
+    if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;});
+   },
+   onCancel:()=>{
+    cleanupUi();
+   },
+  });
  }
  slideDrag(event,leftIndex,rightIndex,targetEl,body) {
-  if(event.button!==0||this.editor.readOnly.length)return;
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   const left=this.editor.state.boxes[leftIndex],right=this.editor.state.boxes[rightIndex];
   if(!left||!right)return;
   event.preventDefault();event.stopPropagation();
-  const rect=body.getBoundingClientRect(),origin=event.clientX;
+  const rect=body.getBoundingClientRect();
+  const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const bodyChildren=[...(body.children??[])];
   const leftEl=bodyChildren.find(n=>n.dataset?.boxId===left.id)??null;
   const rightEl=bodyChildren.find(n=>n.dataset?.boxId===right.id)??null;
   const seamEl=targetEl.classList?.contains?.('h3ct-seam-handle')
    ? targetEl
    : bodyChildren.find(n=>n.dataset?.seamLeft===String(leftIndex)&&n.dataset?.seamRight===String(rightIndex))??null;
-  try{targetEl.setPointerCapture?.(event.pointerId);}catch{}
+  const origLeftW=leftEl?.style.width,origRightL=rightEl?.style.left,origRightW=rightEl?.style.width,origSeamL=seamEl?.style.left;
   let pendingDelta=0,mutatedStyle=false;
-  const move=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   pendingDelta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
-   const trial=structuredClone(this.editor.state);
-   try{
-    model.slideSeam(trial,leftIndex,rightIndex,pendingDelta);
-    const tLeft=trial.boxes[leftIndex],tRight=trial.boxes[rightIndex];
-    if(leftEl)leftEl.style.width=`${100*tracks.visibleLength(tLeft)/this.span}%`;
-    if(rightEl){
-     rightEl.style.left=`${100*tRight.start/this.span}%`;
-     rightEl.style.width=`${100*tracks.visibleLength(tRight)/this.span}%`;
-    }
-    if(seamEl)seamEl.style.left=`${100*tRight.start/this.span}%`;
-    mutatedStyle=true;
-   }catch{}
+  const restore=()=>{
+   if(leftEl)leftEl.style.width=origLeftW;
+   if(rightEl){rightEl.style.left=origRightL;rightEl.style.width=origRightW;}
+   if(seamEl)seamEl.style.left=origSeamL;
   };
-  const cleanup=()=>{targetEl.removeEventListener('pointermove',move);targetEl.removeEventListener('pointerup',finish);targetEl.removeEventListener('pointercancel',cancel);};
-  const finish=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   cleanup();
-   let committed=false;
-   if(pendingDelta)committed=this.mutate(state=>{model.slideSeam(state,leftIndex,rightIndex,pendingDelta);return left.id;});
-   if(mutatedStyle&&!committed)this.render(this.span);
-  };
-  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
-  targetEl.addEventListener('pointermove',move);targetEl.addEventListener('pointerup',finish);targetEl.addEventListener('pointercancel',cancel);
+  bindPointerDrag({
+   target:targetEl,
+   event,
+   onMove:(_e,{dx})=>{
+    pendingDelta=adapter.deltaPxToFrames(dx);
+    const trial=structuredClone(this.editor.state);
+    try{
+     model.slideSeam(trial,leftIndex,rightIndex,pendingDelta);
+     const tLeft=trial.boxes[leftIndex],tRight=trial.boxes[rightIndex];
+     if(leftEl)adapter.applyGeometry(leftEl,{frames:tracks.visibleLength(tLeft)});
+     if(rightEl)adapter.applyGeometry(rightEl,{start:tRight.start,frames:tracks.visibleLength(tRight)});
+     if(seamEl)seamEl.style.left=adapter.frameToPos(tRight.start);
+     mutatedStyle=true;
+    }catch{}
+   },
+   onEnd:()=>{
+    let committed=false;
+    if(pendingDelta)committed=this.mutate(state=>{model.slideSeam(state,leftIndex,rightIndex,pendingDelta);return left.id;});
+    if(mutatedStyle&&!committed){restore();this.render(this.span);}
+   },
+   onCancel:()=>{
+    if(mutatedStyle)restore();
+   },
+  });
  }
  drag(event,index,item,body,resize=false) {
-  if(event.button!==0||this.editor.readOnly.length)return;event.preventDefault();event.stopPropagation();
-  const box=this.editor.state.boxes[index],initial={...box},initVisible=tracks.visibleLength(initial),rect=body.getBoundingClientRect(),origin=event.clientX;
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;event.preventDefault();event.stopPropagation();
+  const box=this.editor.state.boxes[index],initial={...box},initVisible=tracks.visibleLength(initial),rect=body.getBoundingClientRect();
+  const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const groupMove=!resize&&(this.editor.selectedIds?.size??0)>1&&this.editor.selectedIds.has(box.id);
   const groupIds=groupMove?[...this.editor.selectedIds]:null;
   const groupMinStart=groupMove?Math.min(...this.editor.state.boxes.filter(b=>this.editor.selectedIds.has(b.id)).map(b=>b.start)):initial.start;
   const groupEls=groupMove
    ? [...(this.rows.querySelectorAll?.('.h3ct-track-clip')??[])]
       .filter(el=>this.editor.selectedIds.has(el.dataset?.boxId)&&el.closest?.('.h3ct-track-row')?.dataset?.track!=='combined')
-      .map(el=>({el,start:this.editor.state.boxes.find(b=>b.id===el.dataset.boxId)?.start??0}))
+      .map(el=>({el,start:this.editor.state.boxes.find(b=>b.id===el.dataset.boxId)?.start??0,origLeft:el.style.left}))
    : null;
-  try{item.setPointerCapture?.(event.pointerId);}catch{}
+  const origLeft=item.style.left,origWidth=item.style.width;
   const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);let target=null,groupDelta=0,mutatedStyle=false;
-  const move=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   const delta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
-   if(groupMove){
-    const rawDelta=Math.max(-groupMinStart,delta);
-    const snapped=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:initial.start+rawDelta,end:initial.start+initVisible+rawDelta,tolerance:Math.ceil(7*this.span/(rect.width||1)),bypass:e.shiftKey,playhead:this.editor.playheadFrame,edge:'move',excludeIds:groupIds});
-    groupDelta=Math.max(-groupMinStart,snapped.start-initial.start);
-    if(groupEls?.length){for(const entry of groupEls)entry.el.style.left=`${100*(entry.start+groupDelta)/this.span}%`;}
-    else item.style.left=`${100*(initial.start+groupDelta)/this.span}%`;
+  const restore=()=>{
+   if(groupEls?.length){for(const entry of groupEls)entry.el.style.left=entry.origLeft;}
+   item.style.left=origLeft;item.style.width=origWidth;
+  };
+  bindPointerDrag({
+   target:item,
+   event,
+   onMove:(e,{dx})=>{
+    const delta=adapter.deltaPxToFrames(dx);
+    const tolerance=adapter.toleranceFrames(7);
+    const bypass=isSnapBypass(e);
+    if(groupMove){
+     const rawDelta=Math.max(-groupMinStart,delta);
+     const snapped=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:initial.start+rawDelta,end:initial.start+initVisible+rawDelta,tolerance,bypass,playhead:this.editor.playheadFrame,audioLanes:this.editor.audioLanes,edge:'move',excludeIds:groupIds});
+     groupDelta=Math.max(-groupMinStart,snapped.start-initial.start);
+     if(groupEls?.length){for(const entry of groupEls)entry.el.style.left=adapter.frameToPos(entry.start+groupDelta);}
+     else item.style.left=adapter.frameToPos(initial.start+groupDelta);
+     mutatedStyle=true;
+     adapter.placeGuide(guide,snapped.guide);
+     return;
+    }
+    const grid=resize?{exact:Boolean(box.exact),fresh:model.isFresh(this.editor.state,index),context:this.editor.host.context(),maxFrames:model.maxFrames(this.editor.state)}:null;
+    target=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:resize?initial.start:initial.start+delta,end:initial.start+initVisible+delta,tolerance,bypass,playhead:this.editor.playheadFrame,audioLanes:this.editor.audioLanes,edge:resize?'end':'move',grid});
+    const over=document.elementFromPoint?.(e.clientX,e.clientY)?.closest?.('.h3ct-track-row')?.dataset?.track;
+    target.track=!resize&&this.editor.state.tracks.some(t=>t.id===over&&t.type==='video')?over:box.track;
+    adapter.applyGeometry(item,{start:target.start,frames:target.end-target.start});
     mutatedStyle=true;
-    guide.hidden=snapped.guide===null;guide.style.left=`${100*(snapped.guide??0)/this.span}%`;
-    return;
-   }
-   target=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:resize?initial.start:initial.start+delta,end:initial.start+initVisible+delta,tolerance:Math.ceil(7*this.span/(rect.width||1)),bypass:e.shiftKey,playhead:this.editor.playheadFrame,edge:resize?'end':'move'});
-   if(resize){const fresh=model.isFresh(this.editor.state,index),context=this.editor.host.context();const count=target.end-target.start;target.end=target.start+(box.exact?model.fitExact(count,fresh,context,model.maxFrames(this.editor.state)):model.snapFrames(count,fresh,context,model.maxFrames(this.editor.state)));}
-   const over=document.elementFromPoint?.(e.clientX,e.clientY)?.closest?.('.h3ct-track-row')?.dataset?.track;
-   target.track=!resize&&this.editor.state.tracks.some(t=>t.id===over&&t.type==='video')?over:box.track;
-   item.style.left=`${100*target.start/this.span}%`;item.style.width=`${100*(target.end-target.start)/this.span}%`;
-   mutatedStyle=true;
-   guide.hidden=target.guide===null;guide.style.left=`${100*(target.guide??0)/this.span}%`;
-  };
-  const cleanup=()=>{item.removeEventListener('pointermove',move);item.removeEventListener('pointerup',finish);item.removeEventListener('pointercancel',cancel);guide.remove();};
-  const finish=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   cleanup();
-   let committed=false;
-   if(groupMove){if(groupDelta)committed=this.moveGroup(groupDelta,groupIds);}
-   else if(target){
-    const changed=target.start!==initial.start||target.track!==initial.track||(resize&&target.end-target.start!==initial.frames);
-    if(changed)committed=this.mutate(state=>{const b=state.boxes.find(b=>b.id===initial.id);if(resize)b.frames=target.end-target.start;placeClip(state,b.id,target.track,target.start);});
-   }
-   if(mutatedStyle&&!committed)this.render(this.span);
-  };
-  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
-  item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
+    adapter.placeGuide(guide,target.guide);
+   },
+   onEnd:()=>{
+    guide.remove();
+    let committed=false;
+    if(groupMove){if(groupDelta)committed=this.moveGroup(groupDelta,groupIds);}
+    else if(target){
+     const changed=target.start!==initial.start||target.track!==initial.track||(resize&&target.end-target.start!==initial.frames);
+     if(changed)committed=this.mutate(state=>{const b=state.boxes.find(b=>b.id===initial.id);if(resize)b.frames=target.end-target.start;placeClip(state,b.id,target.track,target.start);});
+    }
+    if(mutatedStyle&&!committed){restore();this.render(this.span);}
+   },
+   onCancel:()=>{
+    guide.remove();
+    if(mutatedStyle)restore();
+   },
+  });
  }
 }
