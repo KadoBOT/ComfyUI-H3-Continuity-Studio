@@ -1,5 +1,5 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=171a50a94d33';
-import {LibraryManager} from './h3c_library_manager.mjs?v=71e91b64abc7';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=941c0446c981';
+import {LibraryManager} from './h3c_library_manager.mjs?v=ff7edc9bb2d1';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -7,22 +7,22 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=228c5ddf78cb';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=6603b50921a1';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=7d2f5d047ced';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=e16dced96cea';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=1f9dd0f49aed';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=1bb1e43c0cf9';
-import {historyShortcut} from './h3c_history.mjs?v=8d3858ae0a3d';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b2aff677b079';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=b86281882bdb';
+import {historyShortcut} from './h3c_history.mjs?v=bde4c2e38a03';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=4bdcd46a346b';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=e3ffbeb9c3fd';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=425570f0b272';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=35ad1e9fd659';
+import {StageTransport} from './h3c_transport.mjs?v=83501e4d4ff9';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2b1d5b42d0f0';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a9c886e1bc29';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -128,9 +128,11 @@ const CSS = `
 .h3cx-studio .h3ct-panel-tabs{flex-wrap:nowrap;overflow-x:auto;gap:0;border-bottom:1px solid #434b58;margin-bottom:10px}
 .h3cx-studio .h3ct-panel-tabs [role=tab]{white-space:nowrap;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;font-size:12px;min-height:38px;padding:6px!important}
 .h3cx-studio .h3ct-panel-tabs [aria-selected=true]{border-bottom-color:#9dbef1;color:#d6e5ff;background:#293342}
-.h3cx-library-nav{gap:0!important;margin:0!important;padding:0 10px;background:#1d2027;border-bottom:1px solid #343a46;flex-wrap:nowrap!important;overflow-x:auto}
-.h3cx-library-nav [role=tab]{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;white-space:nowrap;padding:8px 10px!important;min-height:40px}
-.h3cx-library-nav [aria-selected=true]{background:#283342;border-bottom-color:#9dbef1;color:#d6e5ff}
+.h3cx-library-nav{display:inline-flex;align-items:center;gap:2px!important;margin:0!important;padding:2px;background:#12151c;border:1px solid #2c313c;border-radius:6px;flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none;flex:0 1 auto;min-width:0}
+.h3cx-library-nav [role=tab]{border:0;border-radius:4px;background:transparent;color:var(--h3b-muted);white-space:nowrap;padding:3px 9px!important;min-height:26px;font-size:12px;font-weight:500}
+.h3cx-library-nav [role=tab]:hover{color:#e8ecf2;background:#ffffff0d;filter:none}
+.h3cx-library-nav [aria-selected=true]{background:var(--h3b-pressed);color:#e3edff}
+.h3cx-library-nav [role=tab]:focus-visible{outline:2px solid #8fbcff;outline-offset:-2px}
 .h3cx-inspector .h3ct-panel{border:0;background:transparent;padding:0}
 .h3cx-inspector .h3ct-tabpanel>details,.h3cx-inspector .h3ct-audio-settings{border:0;border-top:1px solid #343a46;border-radius:0;padding:8px 0;margin:0}
 .h3cx-inspector summary{font-size:13px;font-weight:500;padding:4px 0;cursor:pointer}.h3cx-inspector details[open]>summary{margin-bottom:6px}
@@ -138,8 +140,8 @@ const CSS = `
 .h3cx-inspector textarea{font-size:13px;line-height:1.5}.h3ct-overlap-toggle,.h3ct-overlap-sources{display:flex;align-items:center;gap:8px;margin:12px 0}
 .h3ct-overlap-row,.h3ct-overlap-row .h3ct-track-body{min-height:34px}.h3ct-overlap-mark{position:absolute;top:2px;min-height:28px;z-index:2;white-space:nowrap}
 .h3cx-project-actions{gap:3px}.h3cx-track-toolbar{gap:8px}.h3cx-studio ::selection{background:#45648d;color:#fff}.h3cx-studio input,.h3cx-studio textarea{caret-color:#c5dcff}
-@media(pointer:coarse){.h3cx-library-nav [role=tab],.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
-.h3cx-center>.h3cx-library-nav,.h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
+@media(pointer:coarse){.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
+.h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
 .h3cx-activity.h3cx-empty{display:none}
 :root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4}
 .h3cx-studio{--h3b-bg:#252a33;--h3b-line:#3a414d;--h3b-hover:#2e343f;--h3b-hover-line:#4b5363;--h3b-text:#dfe3ea;--h3b-muted:#aab1bd;--h3b-accent:#3d6bb8;--h3b-accent-line:#5283d6;--h3b-pressed:#2a3a55;--h3b-pressed-line:#5b84c9;--h3c-target-min:24px;--h3c-target-coarse:44px;--h3c-target-gap:4px}
@@ -284,6 +286,11 @@ const CSS = `
   --h3cx-lib: clamp(var(--h3cx-lib-min), var(--h3cx-lib-w, var(--h3cx-lib-min)), 40vw);
   --h3cx-insp: clamp(var(--h3cx-insp-min), var(--h3cx-insp-w, var(--h3cx-insp-min)), 40vw); }
 .h3cx-references-hidden .h3cx-main { grid-template-columns:minmax(0,1fr) var(--h3cx-insp); }
+.h3cx-inspector-hidden .h3cx-main { grid-template-columns:var(--h3cx-lib) minmax(0,1fr); }
+.h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
+.h3cx-sidebar-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; flex-shrink:0; }
+.h3cx-sidebar-head > .h3cx-title { min-width:0; }
+.h3cx-studio .h3cx-sidebar-close { flex:0 0 auto; min-width:26px; min-height:26px; padding:3px !important; }
 .h3cx-center { display:flex; flex-direction:column; min-width:0; min-height:0; }
 .h3cx-center > .h3cx-player, .h3cx-center > .h3cx-focus { flex:1 1 auto; }
 .h3cx-player { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; overflow-y:auto; padding: 8px 10px; }
@@ -408,11 +415,19 @@ const CSS = `
 .h3cx-track > .h3ct-lane > .h3ct-stack { order: 4; }
 .h3cx-track > .h3ct-lane > .h3ct-stills { order: 5; border-top: 1px solid #262b36; }
 .h3cx-track > .h3ct-lane > .h3ct-audio { order: 6; }
-.h3cx-bar { flex: 0 0 auto; min-height: 50px; flex-wrap: wrap; }
+.h3cx-bar { flex: 0 0 auto; min-height: 44px; flex-wrap: nowrap; gap: 6px; padding: 4px 10px; }
 .h3cx-bar > * { min-width:0; max-width:100%; }
-.h3cx-bar .h3cx-slot { flex-wrap:wrap; }
+.h3cx-bar .h3cx-slot { flex-wrap:nowrap; white-space:nowrap; }
 .h3cx-name { white-space: nowrap; overflow: hidden; }
-.h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:4px 10px; border-bottom:1px solid #2c313c; }
+.h3cx-toasts { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); z-index:46; display:flex; flex-direction:column-reverse; align-items:center; gap:6px; max-width:min(520px, calc(100vw - 400px)); pointer-events:none; }
+.h3cx-studio.h3cx-timeline-expanded > .h3cx-toasts { bottom:42px; }
+.h3cx-toasts > * { pointer-events:auto; max-width:100%; border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,.48); }
+.h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:6px 10px; background:rgba(22,26,34,.96); border:1px solid #353e4f; font-size:12px; color:#dfe6f2; }
+.h3cx-activity.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
+.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:rgba(22,26,34,.96); border:1px solid #353e4f; font-size:12px; color:#dfe6f2; overflow-wrap:anywhere; }
+.h3cx-export-status.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
+.h3cx-toast-dismiss { margin-left:auto; min-height:22px !important; min-width:22px !important; padding:0 6px !important; background:transparent !important; border-color:transparent !important; color:inherit !important; opacity:.82; }
+.h3cx-toast-dismiss:hover:not(:disabled) { background:#ffffff18 !important; opacity:1; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
 .h3cx-progress { white-space:normal; font-variant-numeric:tabular-nums; }
@@ -453,7 +468,8 @@ const CSS = `
 .h3cx-size-match-text { flex:1 1 180px; min-width:0; overflow-wrap:anywhere; }
 .h3cx-size-match-actions { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .h3cx-track-toolbar .h3cx-slot { flex-wrap:wrap; }
-.h3cx-library-toggle { display:inline-block; }
+.h3cx-pane-toggles { display:inline-flex; align-items:center; gap:2px; padding-left:6px; border-left:1px solid #2c313c; flex-shrink:0; }
+.h3cx-library-toggle, .h3cx-timeline-toggle, .h3cx-inspector-toggle { display:inline-flex; }
 .h3cx-split { position:absolute; z-index:4; background:transparent; touch-action:none; }
 .h3cx-split:hover, .h3cx-split:focus-visible, .h3cx-split.h3cx-dragging { background:#729cdd88; }
 .h3cx-split:focus-visible { outline:var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset:var(--h3c-focus-offset-inset); }
@@ -461,10 +477,10 @@ const CSS = `
 .h3cx-split-lib { left:calc(var(--h3cx-lib) - 4px); }
 .h3cx-split-insp { right:calc(var(--h3cx-insp) - 3px); }
 .h3cx-references-hidden .h3cx-split-lib { display:none; }
+.h3cx-inspector-hidden .h3cx-split-insp { display:none; }
 .h3cx-split-h { flex:0 0 6px; position:relative; margin:-3px 0; z-index:4; cursor:row-resize; }
 .h3cx-zoom { display:inline-flex; align-items:center; gap:4px; margin-left:auto; }
 .h3cx-zoom output { min-width:4ch; text-align:center; font-size:12px; color:#aab1bd; }
-.h3cx-inspector-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
 .h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:none; }
 .h3cx-studio button, .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:14px; }
 .h3cx-studio .h3ct-hint, .h3cx-studio .h3ct-label { font-size:12px; }
@@ -473,7 +489,7 @@ const CSS = `
 .h3cx-studio .h3ct-button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .h3cx-inspector .h3ct-panel { min-width:0; }
 .h3cx-inspector input, .h3cx-inspector select, .h3cx-inspector textarea { max-width:100%; }
-.h3cx-project-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.h3cx-project-actions { display:flex; flex-wrap:nowrap; flex-shrink:0; gap:3px; }
 .h3cx-history { width:min(520px,calc(100vw - 24px)); max-height:80dvh; overflow:auto; padding:16px;
   background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:6px; font:14px/1.45 system-ui,sans-serif; }
 .h3cx-history::backdrop { background:#0009; }
@@ -484,27 +500,32 @@ const CSS = `
 .h3cx-history-list .h3cx-future { opacity:.65; }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
+@media(max-width:1320px) {
+ .h3cx-toasts { left:12px; right:auto; transform:none; max-width:min(460px, calc(100vw - 396px)); align-items:flex-start; }
+}
+@media(max-width:1240px) { .h3cx-bar .h3cx-slot { display:none; } }
 @media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
 @media(max-width:899px) {
- .h3cx-main, .h3cx-references-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
- .h3cx-split { display:none; }
- .h3cx-inspector-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:inline-block; }
+ .h3cx-main, .h3cx-references-hidden .h3cx-main, .h3cx-inspector-hidden .h3cx-main, .h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
+ .h3cx-split-v { display:none; }
  .h3cx-inspector { display:none; }
  .h3cx-inspector-open .h3cx-inspector { display:flex; position:absolute; inset:0 0 0 auto; width:min(346px,100%); z-index:3; box-shadow:-8px 0 24px #0008; }
- .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-library-toggle { display:inline-block; }
  .h3cx-library { display:none; }
  .h3cx-library-open .h3cx-library { display:block; position:absolute; inset:0 auto 0 0; width:256px; z-index:2; box-shadow:8px 0 24px #0008; }
- .h3cx-bar { flex-wrap:wrap; }
+ .h3cx-bar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
  .h3cx-bar .h3cx-slot { display:none; }
+ .h3cx-bar .h3cx-library-nav .h3ci-caption { display:none; }
 }
 @media ${MOBILE_QUERY} {
  .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
- .h3cx-bar { min-height:56px; flex-wrap:nowrap; padding:6px 12px; }
- .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-inspector-toggle,
- .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
+ .h3cx-bar { min-height:48px; flex-wrap:nowrap; padding:4px 10px; }
+ .h3cx-bar .h3cx-library-nav { display:none; }
+ .h3cx-bar .h3cx-pane-toggles, .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-timeline-toggle, .h3cx-bar .h3cx-inspector-toggle,
+ .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
- .h3cx-activity { min-height:0; max-height:20dvh; overflow:auto; padding:4px 12px; gap:4px; font-size:12px; }
+ .h3cx-toasts { bottom:64px; left:8px; right:8px; transform:none; max-width:none; align-items:stretch; }
+ .h3cx-activity { min-height:0; max-height:22dvh; overflow:auto; padding:6px 10px; gap:6px; font-size:12px; }
  .h3cx-activity.h3cx-empty { display:none; }
  .h3cx-progress-bar { width:72px; min-width:48px; flex:0 1 72px; height:5px; }
  .h3cx-conn-pill { padding:1px 6px; font-size:11px; }
@@ -514,7 +535,6 @@ const CSS = `
  .h3cx-studio[data-mobile-page="references"] .h3cx-library { display:block; }
  .h3cx-studio[data-mobile-page="clip"] .h3cx-inspector { display:flex; }
  .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { position:static; width:100%; flex:1; box-shadow:none; border:0; }
- .h3cx-center > .h3cx-library-nav { display:none; }
  .h3cx-player { padding:8px 12px; }
  .h3cx-stage { flex:1 0 120px; }
  .h3cx-switch { gap:6px; }
@@ -522,10 +542,11 @@ const CSS = `
  .h3cx-studio a.h3ci-button { min-width:44px; min-height:44px; }
  .h3cx-focus-head { padding:8px 12px; }
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
- .h3cx-studio .h3cx-track, .h3cx-track { display:none; }
+ .h3cx-studio .h3cx-track, .h3cx-track, .h3cx-split-h { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
- .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:8px; overflow-y:auto; }
+ .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:6px 8px; overflow-y:auto; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }
+ .h3cx-studio .h3cx-track > .h3ct-hint:not(.problem) { display:none; }
  .h3cx-track .h3ct-lane { overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-lane > .h3ct-stills, .h3cx-track .h3ct-lane > .h3ct-ruler,
  .h3cx-track .h3ct-lane > .h3ct-track, .h3cx-track .h3ct-lane > .h3ct-track-editor,
@@ -540,7 +561,10 @@ const CSS = `
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio summary { padding:8px 10px; }
  .h3cx-studio .h3ct-still { min-height:0; padding:0; }
- .h3cx-studio .h3cx-track-toolbar { gap:4px 6px; margin-bottom:4px; }
+ .h3cx-studio .h3ct-lane .h3ci-button.h3ct-lane-action { min-height:32px; min-width:32px; padding:4px !important; }
+ .h3cx-studio .h3cx-track-toolbar { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; gap:4px; margin-bottom:4px; padding-bottom:2px; }
+ .h3cx-studio .h3cx-track-toolbar > * { flex-shrink:0; }
+ .h3cx-studio .h3cx-track-toolbar .h3cx-slot { flex-wrap:nowrap; }
  .h3cx-studio .h3cx-track-toolbar button.h3ct-button,
  .h3cx-studio .h3cx-track-toolbar .h3ct-button { min-height:34px; padding:4px 8px; font-size:12px; }
  .h3cx-studio .h3cx-track-toolbar .h3ci-button:has(>.h3ci-sr) { min-width:34px; min-height:34px; padding:4px !important; }
@@ -548,6 +572,7 @@ const CSS = `
  .h3cx-studio .h3ct-track-footer .h3ct-button,
  .h3cx-studio .h3ct-track-footer .h3ci-button { min-height:34px; min-width:34px; padding:4px 8px; }
  .h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:inline-flex; }
+ .h3cx-studio .h3cx-toasts .h3ct-button { min-height:30px; padding:3px 8px; font-size:12px; }
  .h3cx-live-pip { width:min(340px, calc(100vw - 24px)); right:12px; bottom:66px; }
  .h3cx-studio .h3cx-live-pip .h3ct-button { min-height:30px; padding:3px 8px; font-size:11px; }
  .h3cx-studio .h3cx-live-pip .h3cx-live-pip-close { min-width:30px; padding:3px 6px; }
@@ -588,9 +613,10 @@ const CSS = `
  .h3cx-studio .h3cx-links.h3cx-pin-menu .h3ct-button, .h3cx-studio .h3cx-beat-cast .h3ct-button { min-height:var(--h3c-target-coarse, 44px); }
 }
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
-  padding:6px 12px; font-size:12px; border-bottom:1px solid #2c313c; }
-.h3cx-conflict-banner { background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
-.h3cx-sync-notice { background:#1d2b3c; color:#d6e5ff; border-bottom-color:#35527a; }
+  padding:6px 12px; font-size:12px; border:1px solid #2c313c; }
+.h3cx-conflict-banner { border-width:0 0 1px 0; background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
+.h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
+.h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
@@ -599,29 +625,30 @@ const CSS = `
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
 @media (max-width:1100px) and (max-height:500px) {
- .h3cx-bar { min-height:44px; padding:4px 10px; }
+ .h3cx-bar { min-height:42px; padding:4px 10px; }
  .h3cx-mobile-nav { padding:4px 4px calc(4px + env(safe-area-inset-bottom)); }
+ .h3cx-toasts { bottom:54px; left:8px; right:auto; transform:none; max-width:min(380px, calc(100vw - 368px)); align-items:flex-start; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { padding:4px 8px; }
  .h3cx-track .h3ct-track { height:56px; }
- .h3cx-studio .h3cx-track-toolbar { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; }
- .h3cx-studio .h3cx-track-toolbar > * { flex-shrink:0; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { min-height:170px; }
 }
+.h3cx-studio.h3cx-timeline-hidden > .h3cx-track,
+.h3cx-studio.h3cx-timeline-hidden > .h3cx-split-h { display:none !important; }
 .h3cx-studio.h3cx-timeline-expanded .h3cx-main,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-split-h,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-pane-toggles,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-bar .h3cx-library-toggle,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-bar .h3cx-timeline-toggle,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-bar .h3cx-inspector-toggle,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-library-toggle,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-timeline-toggle,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-inspector-toggle,
+.h3cx-studio.h3cx-timeline-expanded .h3cx-minimize-track,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-story-quick { display:none; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track { flex:1 1 auto; min-height:0; max-height:none; width:100%; border-top:0; display:flex; flex-direction:column; overflow:hidden; padding:6px 10px 0; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track > :not(.h3cet-root) { flex-shrink:0; }
-.h3cx-expanded-nav { display:none; align-items:center; gap:2px; padding:2px; border-radius:6px; background:#12151c; border:1px solid #2c313c; }
-.h3cx-studio.h3cx-timeline-expanded .h3cx-expanded-nav { display:inline-flex; }
-.h3cx-studio .h3cx-expanded-nav .h3ct-button { min-height:24px; padding:2px 8px !important; border:0; background:transparent; color:var(--h3b-muted); font-size:12px; }
-.h3cx-studio .h3cx-expanded-nav .h3ct-button:hover:not(:disabled) { color:#eef3fb; background:#ffffff10; }
-@media ${MOBILE_QUERY} { .h3cx-expand-track, .h3cx-expanded-nav { display:none !important; } }
+@media ${MOBILE_QUERY} { .h3cx-expand-track, .h3cx-minimize-track { display:none !important; } }
 `;
 
 function ensureStyle() {
@@ -698,6 +725,12 @@ export class Studio {
     this.mobilePage = 'viewer';
     this._conflictCallbacks = null;
     this._syncNoticeOnDismiss = null;
+    this._syncNoticeTimer = null;
+    this._syncNoticeAutoMs = 0;
+    this._activityAutoTimer = null;
+    this._activityAutoMs = 0;
+    this._dismissedExportError = '';
+    this._lastExportError = '';
     this._activityOverride = null;
     this._stillBatchActivity = false;
     this._userToggledBackend = null;
@@ -892,6 +925,7 @@ export class Studio {
     this.progressBar.append(this.progressBarFill);
     this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
       () => this._stopActiveRender(), 'h3cx-stop');
+    this.stopButton.hidden = true;
     this.livePipButton = button('PiP', 'Pin a floating live render preview across all Studio screens',
       () => this.setLivePipPinned(!this._livePipPinned), 'h3cx-live-pip-trigger');
     this.livePipButton.hidden = true;
@@ -929,18 +963,27 @@ export class Studio {
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
     this.referencesVisible = innerWidth >= 900;
-    this.libraryToggle = button('References', 'Show or hide References', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
+    this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
     this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
+    this.timelineToggle = button('Timeline', 'Show or hide Timeline dock', () => this.setTimelineMinimized(!this.isTimelineMinimized()), 'h3cx-timeline-toggle');
+    this.timelineToggle.setAttribute('aria-controls', 'h3cx-track');
     this.inspectorVisible = innerWidth >= 900;
-    this.inspectorToggle = button('Inspector', 'Show or hide clip, audio and text properties', () => this.setInspectorVisible(!this.inspectorVisible), 'h3cx-inspector-toggle');
+    this.inspectorToggle = button('Inspector', 'Show or hide Inspector sidebar', () => this.setInspectorVisible(!this.inspectorVisible), 'h3cx-inspector-toggle');
     this.inspectorToggle.setAttribute('aria-controls', 'h3cx-inspector');
     const bar = el('header', 'h3cx-bar');
+    this.workspaceNav = el('nav', 'h3cx-library-nav');
+    this.workspaceNav.setAttribute('role', 'tablist');
+    this.workspaceNav.setAttribute('aria-label', 'Workspace views');
     this.projectActions = el('div', 'h3cx-project-actions');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.libraryToggle,'refs','Show references'],[this.inspectorToggle,'settings','Show inspector']])decorateIcon(control,name,label);
+    this.paneToggles = el('div', 'h3cx-pane-toggles');
+    this.paneToggles.setAttribute('role', 'group');
+    this.paneToggles.setAttribute('aria-label', 'Panels');
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo);
-    bar.append(close, this.libraryToggle, this.inspectorToggle, this.nameEl, this.summarySlot, this.savedSlot,
-      el('span', 'h3cx-grow'), this.projectActions);
+    this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
+    bar.append(close, this.nameEl, this.workspaceNav, this.summarySlot, this.savedSlot,
+      el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
     this.bar = bar;
     this.buildHistory();
     this.conflictBanner = el('div', 'h3cx-conflict-banner');
@@ -971,6 +1014,25 @@ export class Studio {
     }, 'h3cx-sync-notice-dismiss');
     this.syncNoticeDismissBtn.setAttribute('aria-label', 'Dismiss update notice');
     this.syncNoticeBanner.append(this.syncNoticeText, this.syncNoticeDismissBtn);
+    this._syncNoticeHover = false;
+    this._syncNoticeFocus = false;
+    this.syncNoticeBanner.addEventListener('pointerenter', () => {
+      this._syncNoticeHover = true;
+      this._pauseSyncNoticeTimer();
+    });
+    this.syncNoticeBanner.addEventListener('focusin', () => {
+      this._syncNoticeFocus = true;
+      this._pauseSyncNoticeTimer();
+    });
+    this.syncNoticeBanner.addEventListener('pointerleave', () => {
+      this._syncNoticeHover = false;
+      this._resumeSyncNoticeTimer();
+    });
+    this.syncNoticeBanner.addEventListener('focusout', (event) => {
+      if (event?.relatedTarget && this.syncNoticeBanner.contains?.(event.relatedTarget)) return;
+      this._syncNoticeFocus = false;
+      this._resumeSyncNoticeTimer();
+    });
 
     const activity = el('div', 'h3cx-activity');
     this.writerCancel = el('span', 'h3cx-slot');
@@ -983,7 +1045,31 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    this.activityDismissBtn = button('×', 'Dismiss status notice', () => {
+      this.hideActivity();
+    }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
+    this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
+    this.activityDismissBtn.hidden = true;
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn, this.activityDismissBtn);
+    this._activityHover = false;
+    this._activityFocus = false;
+    activity.addEventListener('pointerenter', () => {
+      this._activityHover = true;
+      this._pauseActivityTimer();
+    });
+    activity.addEventListener('focusin', () => {
+      this._activityFocus = true;
+      this._pauseActivityTimer();
+    });
+    activity.addEventListener('pointerleave', () => {
+      this._activityHover = false;
+      this._resumeActivityTimer();
+    });
+    activity.addEventListener('focusout', (event) => {
+      if (event?.relatedTarget && activity.contains?.(event.relatedTarget)) return;
+      this._activityFocus = false;
+      this._resumeActivityTimer();
+    });
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1048,7 +1134,13 @@ export class Studio {
     this.exportProgress = el('progress');
     this.exportProgress.setAttribute('aria-label', 'Assembling video');
     this.exportMessage = el('span');
-    this.exportStatus.append(this.exportProgress, this.exportMessage);
+    this.exportDismissBtn = button('×', 'Dismiss export error', () => {
+      this._dismissedExportError = this._lastExportError || this.exportMessage.textContent || '';
+      this.exportStatus.hidden = true;
+    }, 'h3cx-toast-dismiss h3cx-export-dismiss');
+    this.exportDismissBtn.setAttribute('aria-label', 'Dismiss export error');
+    this.exportDismissBtn.hidden = true;
+    this.exportStatus.append(this.exportProgress, this.exportMessage, this.exportDismissBtn);
     this.exportStatus.hidden = true;
     this.continuousExportNote = el('div', 'h3cx-notice');
     this.continuousExportNote.setAttribute('role', 'status');
@@ -1101,12 +1193,12 @@ export class Studio {
     starterActions.append(starterStoryBtn, starterCastBtn);
     this.starterCta.append(starterText, starterActions);
     this.player = player;
-    player.append(views, this.exportStatus, this.continuousExportNote, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.continuousExportNote, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
     this.library.setAttribute('aria-label', 'References');
-    const nav = el('nav', 'h3cx-library-nav');
+    const nav = this.workspaceNav;
     this.pageButtons = {};
     this.pages = {};
     for (const name of ['box', 'patch', 'audio', 'text', 'overlap', 'timeline', 'pictures', 'refmods', ...FOCUS]) {
@@ -1136,7 +1228,11 @@ export class Studio {
       },
     });
     this.pages.assets.append(el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
-    this.library.append(el('h2', 'h3cx-title', 'References'), this.pages.timeline);
+    this.libraryHead = el('div', 'h3cx-sidebar-head h3cx-library-head');
+    this.libraryCloseBtn = button('', 'Close references sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
+    decorateIcon(this.libraryCloseBtn, 'close', 'Close references');
+    this.libraryHead.append(el('h2', 'h3cx-title', 'References'), this.libraryCloseBtn);
+    this.library.append(this.libraryHead, this.pages.timeline);
     this.storyPage = el('div', 'h3cx-story-page');
     this.storyTabs = el('div', 'h3cx-subtabs');
     this.storyTabs.setAttribute('role', 'tablist');
@@ -1174,11 +1270,15 @@ export class Studio {
     this.inspector = el('section', 'h3cx-inspector');
     this.inspector.id = 'h3cx-inspector';
     this.inspector.setAttribute('aria-label', 'Inspector');
+    this.inspectorHead = el('div', 'h3cx-sidebar-head h3cx-inspector-head');
     this.inspectorTitle = el('h2', 'h3cx-title h3cx-inspector-title');
     this.inspectorTitle.tabIndex = -1;
+    this.inspectorCloseBtn = button('', 'Close inspector sidebar', () => this.setInspectorVisible(false), 'h3cx-sidebar-close h3cx-inspector-close');
+    decorateIcon(this.inspectorCloseBtn, 'close', 'Close inspector');
+    this.inspectorHead.append(this.inspectorTitle, this.inspectorCloseBtn);
     this.clipPromptButton = button('Clip prompt', 'Inspect the selected clip’s prompt', () => {
       const editor = this.host?.editor;
-      this.inspect({kind:'clip', box:editor?.box()?.id ?? null});
+      this.inspect({kind:'clip', box:editor?.box()?.id ?? null, reveal: true});
       editor?.focusClipPrompt();
     });
     this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
@@ -1194,7 +1294,7 @@ export class Studio {
     this.patchSizeMatchEl.hidden = true;
     this.patchInspector = new PatchInspector(this);
     this.pages.patch.append(this.patchSizeMatchEl, this.patchInspector.root);
-    this.inspector.append(this.inspectorTitle, this.clipPromptButton, this.emptyInspector, this.pages.box, this.pages.patch, this.pages.audio, this.pages.text, this.pages.overlap);
+    this.inspector.append(this.inspectorHead, this.clipPromptButton, this.emptyInspector, this.pages.box, this.pages.patch, this.pages.audio, this.pages.text, this.pages.overlap);
     this.focus = el('section', 'h3cx-focus');
     this.focus.setAttribute('aria-label', 'Project focus');
     this.focusTitle = el('h2', 'h3cx-title');
@@ -1240,7 +1340,7 @@ export class Studio {
       section('Graph settings', notes, back));
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
-    center.append(nav, player, this.focus);
+    center.append(player, this.focus);
     const main = el('div', 'h3cx-main');
     main.append(this.library, center, this.inspector);
     this.mobileMore = el('section', 'h3cx-mobile-more');
@@ -1268,6 +1368,7 @@ export class Studio {
       this.mobileNav.append(control);
     }
     this.track = el('footer', 'h3cx-track');
+    this.track.id = 'h3cx-track';
     this.track.setAttribute('aria-label', 'Timeline');
     const toolbar = el('div', 'h3cx-track-toolbar');
     this.zoomOut = button('−', 'Zoom the timeline out (Ctrl + scroll)', () => this.zoomBy(1 / 1.25), 'h3cx-zoom-out');
@@ -1292,33 +1393,26 @@ export class Studio {
       button('', '', () => this.openFocus('story'), 'h3cx-story-quick'),
       'wand', 'Open AI Story',
     );
-    const expandedNav = this.expandedNav = el('span', 'h3cx-expanded-nav');
-    expandedNav.setAttribute('aria-label', 'Workspace pages');
-    const viewerNavBtn = button('Viewer', 'Open Viewer', () => this.backToViewer());
-    decorateIcon(viewerNavBtn, 'viewer', 'Viewer', {text: true});
-    viewerNavBtn.dataset.expandedNav = 'viewer';
-    expandedNav.append(viewerNavBtn);
-    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References']]) {
-      const navBtn = button(label, `Open ${label}`, () => this.openFocus(page));
-      decorateIcon(navBtn, iconName, label, {text: true});
-      navBtn.dataset.expandedNav = page;
-      expandedNav.append(navBtn);
-    }
     const toolbarActions = el('span', 'h3cx-slot');
     toolbarActions.append(this.storyQuickButton, this.actionsSlot);
     this.mobileEditClipBtn = button('Edit clip', 'Open the Clip inspector for the selected clip',
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
+    this.minimizeTrackBtn = button('', 'Hide timeline', () => this.setTimelineMinimized(true), 'h3cx-minimize-track');
+    decorateIcon(this.minimizeTrackBtn, 'expand', 'Hide timeline');
     this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage ? true : !this.layout.expanded), 'h3cx-expand-track');
     decorateIcon(this.expandTrackBtn, 'maximize', 'Expand timeline');
     this.expandTrackBtn.dataset.icon = 'maximize';
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), expandedNav, toolbarActions, this.mobileEditClipBtn, zoom, this.expandTrackBtn);
-    this.track.append(this.sizeMatchBanner, toolbar, this.transport.root);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
+    this.track.append(toolbar, this.transport.root);
     this._splitters = [];
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
-    root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav, this.livePip);
+    this.toasts = el('div', 'h3cx-toasts');
+    this.toasts.setAttribute('aria-label', 'Studio notifications');
+    this.toasts.append(this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
+    root.append(bar, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.applyLayout();
     // Ctrl + scroll over the lane zooms about the pointer; plain scroll still pans.
     // Coalesce burst wheel events per animation frame to prevent layout thrashing on fast trackpad/wheel zooms.
@@ -1343,11 +1437,13 @@ export class Studio {
       }
       this.zoomBy(step, event.clientX, {deferSave: true});
     }, {passive: false});
+    this.libraryPage = 'references';
+    this.focusPage = null;
+    this.page = 'box';
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.trackResized()).observe(this.track);
-    this.setLibrary('references');
-    this.setPage('box');
+    this.renderNavigation();
   }
 
   // Layout: pane sizes and the timeline zoom survive a refresh. Each is a size the user chose, never below the original.
@@ -1356,13 +1452,16 @@ export class Studio {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') ?? {}; } catch { saved = {}; }
     const number = (value, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : null;
+    const expanded = Boolean(saved.expanded);
+    const minimized = !expanded && Boolean(saved.minimized);
     return {
       lib: number(saved.lib, 0, 4000),
       insp: number(saved.insp, 0, 4000),
       track: number(saved.track, TRACK_MIN, 4000),
       zoom: number(saved.zoom, 1, ZOOM_MAX) ?? 1,
       expandedZoom: number(saved.expandedZoom, 1, ZOOM_MAX),
-      expanded: Boolean(saved.expanded),
+      expanded,
+      minimized,
     };
   }
 
@@ -1380,6 +1479,10 @@ export class Studio {
 
   isTimelineExpanded() {
     return Boolean(this.root?.classList?.contains('h3cx-timeline-expanded'));
+  }
+
+  isTimelineMinimized() {
+    return Boolean(this.root?.classList?.contains('h3cx-timeline-hidden'));
   }
 
   currentZoom() {
@@ -1421,17 +1524,50 @@ export class Studio {
     }
     this.syncSplitters();
     this.applyTimelineExpanded();
+    this.applyTimelineMinimized();
     this.syncZoomControls();
     this.applyLaneView();
+  }
+
+  setTimelineMinimized(on) {
+    const next = Boolean(on);
+    if (next && this.layout.expanded) {
+      this.layout.expanded = false;
+      this.applyTimelineExpanded();
+    }
+    this.layout.minimized = next;
+    this.applyTimelineMinimized();
+    this.saveLayout();
+    if (!next && this.host?.editor) {
+      this.trackWidth = this.track.clientWidth;
+      this.applyLaneView();
+    }
+  }
+
+  applyTimelineMinimized() {
+    if (!this.track || !this.root) return;
+    const effective = Boolean(this.layout?.minimized && !this.isTimelineExpanded() && !this.mobileMedia?.matches);
+    this.root.classList.toggle('h3cx-timeline-hidden', effective);
+    this.track.hidden = effective;
+    if (this.splitTrack) this.splitTrack.hidden = effective;
+    if (this.timelineToggle) {
+      this.timelineToggle.setAttribute('aria-expanded', String(!effective));
+      this.timelineToggle.setAttribute('aria-pressed', String(!effective));
+    }
   }
 
   setTimelineExpanded(on) {
     const next = Boolean(on);
     const leavingFocus = next && Boolean(this.focusPage);
-    if (this.layout.expanded === next && !leavingFocus) return;
+    if (next && this.layout.minimized) this.layout.minimized = false;
+    if (this.layout.expanded === next && !leavingFocus) {
+      this.applyTimelineMinimized();
+      return;
+    }
     this.layout.expanded = next;
     if (leavingFocus) this.backToViewer({keepExpanded: true});
     else this.applyTimelineExpanded();
+    this.applyTimelineMinimized();
     this.syncZoomControls();
     this.applyLaneView();
     this.saveLayout();
@@ -1778,7 +1914,33 @@ export class Studio {
     if (this.conflictBanner) this.conflictBanner.hidden = true;
   }
 
-  showSyncNotice(detail, {onDismiss = null} = {}) {
+  _isSyncNoticeHeld() {
+    return Boolean(this._syncNoticeHover || this._syncNoticeFocus
+      || this.syncNoticeBanner?.matches?.(':hover')
+      || (document.activeElement && this.syncNoticeBanner?.contains?.(document.activeElement)));
+  }
+
+  _pauseSyncNoticeTimer() {
+    if (this._syncNoticeTimer) {
+      clearTimeout(this._syncNoticeTimer);
+      this._syncNoticeTimer = null;
+    }
+  }
+
+  _resumeSyncNoticeTimer() {
+    if (this.syncNoticeBanner?.hidden || !(this._syncNoticeAutoMs > 0) || this._isSyncNoticeHeld()) return;
+    this._pauseSyncNoticeTimer();
+    const timer = setTimeout(() => {
+      this._syncNoticeTimer = null;
+      const cb = this._syncNoticeOnDismiss;
+      this.hideSyncNotice();
+      cb?.();
+    }, this._syncNoticeAutoMs);
+    timer?.unref?.();
+    this._syncNoticeTimer = timer;
+  }
+
+  showSyncNotice(detail, {onDismiss = null, autoHideMs = 6000} = {}) {
     let text = '';
     if (typeof detail === 'string') {
       text = detail.trim();
@@ -1796,34 +1958,79 @@ export class Studio {
       this.hideSyncNotice();
       return;
     }
+    this._pauseSyncNoticeTimer();
     setText(this.syncNoticeText, text);
     this._syncNoticeOnDismiss = onDismiss;
+    this._syncNoticeAutoMs = Number.isFinite(autoHideMs) && autoHideMs > 0 ? autoHideMs : 0;
     this.syncNoticeBanner.hidden = false;
+    this._resumeSyncNoticeTimer();
   }
 
   hideSyncNotice() {
+    this._pauseSyncNoticeTimer();
+    this._syncNoticeAutoMs = 0;
+    this._syncNoticeHover = false;
+    this._syncNoticeFocus = false;
     this._syncNoticeOnDismiss = null;
     if (this.syncNoticeText) setText(this.syncNoticeText, '');
     if (this.syncNoticeBanner) this.syncNoticeBanner.hidden = true;
   }
 
-  showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
+  _isActivityHeld() {
+    return Boolean(this._activityHover || this._activityFocus
+      || this.activity?.matches?.(':hover')
+      || (document.activeElement && this.activity?.contains?.(document.activeElement)));
+  }
+
+  _pauseActivityTimer() {
+    if (this._activityAutoTimer) {
+      clearTimeout(this._activityAutoTimer);
+      this._activityAutoTimer = null;
+    }
+  }
+
+  _resumeActivityTimer() {
+    if (!this._activityOverride || !(this._activityAutoMs > 0) || this._isActivityHeld()) return;
+    this._pauseActivityTimer();
+    const timer = setTimeout(() => {
+      this._activityAutoTimer = null;
+      this.hideActivity();
+    }, this._activityAutoMs);
+    timer?.unref?.();
+    this._activityAutoTimer = timer;
+  }
+
+  showActivity({text = '', onStop = null, actionLabel = '', onAction = null, error = false, autoHideMs = 5000} = {}) {
+    this._pauseActivityTimer();
     this._stillBatchActivity = false;
-    this._activityOverride = {text, onStop, actionLabel, onAction};
-    setText(this.writerMessage, text);
-    this.activityStopBtn.hidden = typeof onStop !== 'function';
+    const isError = Boolean(error);
+    const hasStop = typeof onStop === 'function';
     const hasAction = Boolean(actionLabel) && typeof onAction === 'function';
+    this._activityOverride = {text, onStop, actionLabel, onAction, error: isError};
+    setText(this.writerMessage, text);
+    this.activityStopBtn.hidden = !hasStop;
     setText(this.activityActionBtn, actionLabel);
     this.activityActionBtn.hidden = !hasAction;
+    if (this.activityDismissBtn) this.activityDismissBtn.hidden = !text || hasStop;
+    this.activity?.classList?.toggle?.('is-error', isError);
+    this._activityAutoMs = (!hasStop && !hasAction && !isError && text && Number.isFinite(autoHideMs) && autoHideMs > 0)
+      ? autoHideMs : 0;
     this._syncActivityVisibility();
+    this._resumeActivityTimer();
   }
 
   hideActivity() {
+    this._pauseActivityTimer();
+    this._activityAutoMs = 0;
+    this._activityHover = false;
+    this._activityFocus = false;
     this._stillBatchActivity = false;
     this._activityOverride = null;
     if (this.writerMessage) setText(this.writerMessage, '');
     if (this.activityStopBtn) this.activityStopBtn.hidden = true;
     if (this.activityActionBtn) this.activityActionBtn.hidden = true;
+    if (this.activityDismissBtn) this.activityDismissBtn.hidden = true;
+    this.activity?.classList?.remove?.('is-error');
     this._syncActivityVisibility?.();
   }
 
@@ -1847,20 +2054,26 @@ export class Studio {
 
   _syncActivityVisibility() {
     if (!this.activity) return;
+    const hasLiveJob = !(this.stopButton?.hidden ?? true)
+      || !(this.pauseButton?.hidden ?? true)
+      || !(this.resumeButton?.hidden ?? true)
+      || !(this.skipStepButton?.hidden ?? true)
+      || !(this.cancelBatchButton?.hidden ?? true)
+      || !(this.activityStopBtn?.hidden ?? true);
+    if (this.activityDismissBtn) {
+      this.activityDismissBtn.hidden = hasLiveJob
+        || !this._activityOverride?.text
+        || typeof this._activityOverride?.onStop === 'function';
+    }
     const empty = !this.progressEl?.textContent
       && (this.connectionPill?.hidden ?? true)
       && (this.progressBar?.hidden ?? true)
       && !this.writerMessage?.textContent
-      && (this.stopButton?.hidden ?? true)
+      && !hasLiveJob
       && (this.livePipButton?.hidden ?? true)
-      && (this.pauseButton?.hidden ?? true)
-      && (this.resumeButton?.hidden ?? true)
-      && (this.skipStepButton?.hidden ?? true)
-      && (this.cancelBatchButton?.hidden ?? true)
       && (this.retryBatchButton?.hidden ?? true)
       && (this.continueBatchButton?.hidden ?? true)
       && (this.dismissBatchButton?.hidden ?? true)
-      && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
@@ -2148,7 +2361,7 @@ export class Studio {
       this.refreshNativeStory({checkpoints: false});
       this.refresh();
     } catch (err) {
-      this.showActivity({text: err?.message ?? String(err)});
+      this.showActivity({text: err?.message ?? String(err), error: true});
     }
   }
 
@@ -2514,10 +2727,11 @@ export class Studio {
 
   setReferencesVisible(visible) {
     this.referencesVisible = !!visible;
-    this.library.hidden = !this.referencesVisible;
+    this.library.hidden = !this.referencesVisible && !this.mobileMedia.matches;
     this.root.classList.toggle('h3cx-references-hidden', !this.referencesVisible);
     this.root.classList.toggle('h3cx-library-open', this.referencesVisible);
     this.libraryToggle.setAttribute('aria-expanded', String(this.referencesVisible));
+    this.libraryToggle.setAttribute('aria-pressed', String(this.referencesVisible));
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('references');
     else if (this.mobilePage === 'references' && !visible) this.setMobilePage('viewer');
@@ -2530,8 +2744,11 @@ export class Studio {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement);
     }
     this.inspectorVisible = next;
+    this.inspector.hidden = !this.inspectorVisible && !this.mobileMedia.matches;
+    this.root.classList.toggle('h3cx-inspector-hidden', !this.inspectorVisible);
     this.root.classList.toggle('h3cx-inspector-open', this.inspectorVisible);
     this.inspectorToggle.setAttribute('aria-expanded', String(this.inspectorVisible));
+    this.inspectorToggle.setAttribute('aria-pressed', String(this.inspectorVisible));
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.referencesVisible) this.setReferencesVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('clip');
     else if (this.mobilePage === 'clip' && !visible) this.setMobilePage('viewer');
@@ -2606,6 +2823,7 @@ export class Studio {
     }
     this.resizeViewport();
     this.applyTimelineExpanded();
+    this.applyTimelineMinimized();
   }
 
   resizeViewport() {
@@ -2679,11 +2897,12 @@ export class Studio {
       }
     }
     // On mobile Timeline page, tapping a clip selects it on the timeline without ejecting to the Clip tab.
-    if (this.mobileMedia?.matches && this.mobilePage === 'timeline' && target.kind === 'clip') {
+    if (this.mobileMedia?.matches && this.mobilePage === 'timeline' && target.kind === 'clip' && target.reveal !== true) {
       this.refresh();
       return;
     }
-    if (this.trimmingPointer == null) this.setInspectorVisible(true);
+    const shouldReveal = target.reveal === true || target.kind !== 'clip';
+    if (this.trimmingPointer == null && (shouldReveal || this.inspectorVisible)) this.setInspectorVisible(true);
     this.refresh();
   }
 
@@ -2691,7 +2910,7 @@ export class Studio {
     if (FOCUS.includes(page)||page==='pictures'||page==='refmods') return this.openFocus(page, {link});
     if (page === 'timeline') { this.backToViewer(); this.setLibrary('references'); return; }
     this.backToViewer();
-    this.inspect({kind: 'clip', box: this.host?.editor.box()?.id ?? null});
+    this.inspect({kind: 'clip', box: this.host?.editor.box()?.id ?? null, reveal: true});
     this.host?.editor.cast?.refresh({link});
   }
 
@@ -2699,7 +2918,8 @@ export class Studio {
     const focused = !!this.focusPage;
     this.focus.hidden = !focused;
     this.player.hidden = focused;
-    this.inspector.hidden = false;
+    this.inspector.hidden = !this.inspectorVisible && !this.mobileMedia.matches;
+    this.library.hidden = !this.referencesVisible && !this.mobileMedia.matches;
     this.pages.timeline.hidden = false;
     this.workspaceTabs?.sync(this.focusPage ?? 'viewer');
     if (this.storyQuickButton) this.storyQuickButton.setAttribute('aria-pressed', String(this.focusPage === 'story'));
@@ -2713,7 +2933,7 @@ export class Studio {
     const editor = this.host?.editor;
     if (editor) editor.inspectedPatchId = target === 'patch' ? this.inspectorTarget.patchId : null;
     this.clipPromptButton.hidden = target === 'clip' || target === 'patch' || !editor?.box();
-    this.inspectorTitle.hidden = target === 'patch';
+    this.inspectorTitle.hidden = false;
     this.emptyInspector.hidden = target !== 'clip' || !!editor?.box();
     const patchBoxIdx = target === 'patch'
       ? (editor?.state?.boxes?.findIndex((b) => b.id === this.inspectorTarget.boxId) ?? -1)
@@ -2836,7 +3056,7 @@ export class Studio {
   insertReference(text) {
     const editor = this.host?.editor;
     if (this.inspectorTarget?.kind === 'patch' && this.patchInspector?.insertReference?.(text)) return;
-    this.inspect({kind: 'clip', box: editor?.box()?.id ?? null});
+    this.inspect({kind: 'clip', box: editor?.box()?.id ?? null, reveal: true});
     if (editor?.focusClipPrompt()) editor.insert(text);
   }
 
@@ -2865,6 +3085,25 @@ export class Studio {
     const editor = this.host?.editor;
     const status = editor?.status && editor.status.ok !== false ? editor.status : null;
     return hasPlayableSequence(editor?.state ?? null, status);
+  }
+
+  _syncExportToast({building = false, exportError = '', message = ''} = {}) {
+    const err = building ? '' : String(exportError || '');
+    if (building) {
+      this._dismissedExportError = '';
+      this._lastExportError = '';
+    } else if (err && err !== this._lastExportError) {
+      this._dismissedExportError = '';
+      this._lastExportError = err;
+    } else if (!err) {
+      this._lastExportError = '';
+    }
+    const suppressed = Boolean(!building && err && err === this._dismissedExportError);
+    setText(this.exportMessage, suppressed ? '' : message);
+    this.exportProgress.hidden = !building;
+    if (this.exportDismissBtn) this.exportDismissBtn.hidden = building || !err || suppressed;
+    this.exportStatus.classList.toggle('is-error', Boolean(!building && err && !suppressed));
+    this.exportStatus.hidden = !this.exportMessage.textContent;
   }
 
   openFullView() {
@@ -3313,6 +3552,7 @@ export class Studio {
     if (this.retryBatchButton) this.retryBatchButton.hidden = !batchRecoverable;
     if (this.continueBatchButton) this.continueBatchButton.hidden = !batchRecoverable;
     if (this.dismissBatchButton) this.dismissBatchButton.hidden = !batchRecoverable;
+    this.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || this._activityOverride?.error));
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();
@@ -3834,9 +4074,12 @@ export class Studio {
     regions.references.open = true;
     regions.refmods.open = true;
     regions.chainSettings.open = true;
-    this.setLibrary('references');
+    this.libraryPage = 'references';
+    this.setReferencesVisible(this.referencesVisible);
+    this.setInspectorVisible(this.inspectorVisible);
     this.trackWidth = this.track.clientWidth;
     this.applyTimelineExpanded();
+    this.applyTimelineMinimized();
     this.applyLaneView();
     if (this.host.editor.expandedTimeline) {
       this.host.editor.expandedTimeline.onAutoZoomCheck = () => {
@@ -3863,6 +4106,10 @@ export class Studio {
       this._wheelZoomRaf = 0;
       this._wheelZoomFactor = 1;
     }
+    this._pauseSyncNoticeTimer?.();
+    this._pauseActivityTimer?.();
+    this._dismissedExportError = '';
+    this._lastExportError = '';
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this._resetLivePip?.();
@@ -4926,7 +5173,7 @@ export class Studio {
     const index = editor?.state.boxes.findIndex(box => box.id === id) ?? -1;
     if (index < 0) return;
     editor.select(index);
-    this.inspect({kind: 'clip', box: id});
+    this.inspect({kind: 'clip', box: id, reveal: true});
   }
 
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
@@ -5766,11 +6013,10 @@ export class Studio {
       : exportState?.building_quality === 'draft' ? 'fast preview' : 'full video';
     const contState = this.host?.continuousExportState ?? null;
     const contBusy = Boolean(this._continuousExportChecking || contState?.busy);
-    setText(this.exportMessage, building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
+    const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
       : contBusy ? 'Exporting continuous latent master via ComfyUI VAE…'
-      : exportError);
-    this.exportProgress.hidden = !(building || contBusy);
-    this.exportStatus.hidden = !this.exportMessage.textContent;
+      : exportError;
+    this._syncExportToast({building: building || contBusy, exportError, message: exportMsg});
     const view = this.view ?? 'take';
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
     this.takeButton.setAttribute('aria-pressed', String(view === 'take'));

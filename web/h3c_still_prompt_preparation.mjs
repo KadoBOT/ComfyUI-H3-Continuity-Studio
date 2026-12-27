@@ -1,4 +1,4 @@
-import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=171a50a94d33';
+import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=941c0446c981';
 // One explicit batch owns the editable prompts; previews and render jobs do not invalidate its source.
 import {replaceChanged,setText} from './h3c_dom.mjs?v=4bdcd46a346b';
 const canonical = target => target?.kind==='shot'&&target.shot===1?{kind:'first'}:target;

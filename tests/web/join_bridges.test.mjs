@@ -892,7 +892,8 @@ test('bridge preview & classic mobile regressions: Takes in_use Play, long joinP
   assert.match(studioCss, /\.h3cx-track > \.h3ct-lane > \.h3ct-track\s*\{\s*order:\s*2;\s*\}/);
   assert.match(studioCss, /\.h3cx-track > \.h3ct-lane > \.h3ct-stills\s*\{\s*order:\s*5;/);
   assert.match(studioCss, /\.h3cx-studio \.h3cx-track-toolbar \.h3ct-button\.h3cx-mobile-edit-clip\s*\{\s*display:none;\s*\}/);
-  assert.match(studioCss, /\.h3cx-studio \.h3cx-bar \.h3cx-inspector-toggle\s*\{\s*display:none;\s*\}/);
+  assert.match(studioCss, /\.h3cx-inspector-hidden \.h3cx-main\s*\{/);
+  assert.match(studioCss, /\.h3cx-timeline-hidden/);
   assert.match(studioCss, /\.h3cx-studio \.h3ct-still\s*\{\s*min-height:0;\s*padding:0;\s*\}/);
   assert.match(studioCss, /\.h3cx-studio\[data-mobile-page="timeline"\] \.h3cx-track > \.h3ct-lane\s*\{[^}]*min-height:220px/);
   assert.match(studioCss, /\.h3ct-track-editor/);

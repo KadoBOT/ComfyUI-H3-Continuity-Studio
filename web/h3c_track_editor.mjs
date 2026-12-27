@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=7db38655e7fc';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=5eb21746db69';
 import {hasCheckIssue} from './h3c_check.mjs?v=08aef8bf230b';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import * as model from './h3c_timeline_model.mjs?v=7d2f5d047ced';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=7d2f5d047ced';
-import {icon,iconButton} from './h3c_icons.mjs?v=171a50a94d33';
+import * as model from './h3c_timeline_model.mjs?v=e16dced96cea';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=e16dced96cea';
+import {icon,iconButton} from './h3c_icons.mjs?v=941c0446c981';
 import {replaceChanged} from './h3c_dom.mjs?v=4bdcd46a346b';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=35ad1e9fd659';
-import {resolveSnap,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=58616310d4a2';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=a9c886e1bc29';
+import {resolveSnap,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=165923808d31';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -81,7 +81,7 @@ const CSS=`
 .h3ci-button:focus-visible,.h3ct-track-clip:focus-visible{outline:2px solid #9dbef1;outline-offset:2px}
 .h3ct-track-editor{position:relative;min-height:48px;background:#15171c;--track-head:var(--h3ct-track-head,96px)}
 .h3ct-track-row{display:grid;grid-template-columns:var(--track-head) minmax(0,1fr);min-height:48px;border-bottom:1px solid #343a46}
-.h3ct-track-head{position:sticky;left:0;z-index:3;display:flex;align-items:center;gap:var(--h3c-target-gap,4px);padding:0 2px 0 8px;background:#242932;min-width:0;font-size:12px;color:#aab1bd}
+.h3ct-track-head{position:sticky;left:0;z-index:7;display:flex;align-items:center;gap:var(--h3c-target-gap,4px);padding:0 2px 0 8px;background:#242932;border-right:1px solid #2c313c;min-width:0;overflow:hidden;font-size:12px;color:#aab1bd}
 .h3ct-track-name{flex:1;display:flex;align-items:center;gap:3px;min-width:0;overflow:hidden;white-space:nowrap}.h3ct-track-name svg{flex:0 0 auto;width:15px;height:15px}
 .h3ct-track-number{font:600 11px/1 system-ui;color:#c3cad4}.h3ct-track-body{position:relative;min-height:48px;min-width:0;background:#13161b}
 .h3ct-lane .h3ci-button.h3ct-lane-action{min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:3px!important;color:#8b93a1;background:transparent;border-color:transparent}
@@ -130,15 +130,15 @@ const CSS=`
 .h3ct-expand-cue:hover{border-color:#9dbef1;background:#26334a;color:#fff}
 .h3ct-track-editor .h3ct-empty{position:absolute;inset:4px 6px;padding:0;display:flex;align-items:center;gap:6px;pointer-events:none}.h3ct-track-editor .h3ct-empty>*{pointer-events:auto}.h3ct-track-editor .h3ct-empty .h3ct-video-drop-slot{position:static;top:auto;bottom:auto;height:100%;width:clamp(140px,32%,260px);flex:0 1 auto}.h3ct-track-editor .h3ct-button{white-space:nowrap}
 .h3ct-lane.h3ct-independent>.h3ct-track{display:none!important}
-.h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane.h3ct-independent>.h3ct-stack{margin-left:var(--h3ct-track-head,96px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,96px))}
-.h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
-.h3ct-independent>.h3ct-audio .h3ct-audio-lanes>.h3ct-audio-lane{margin-left:var(--h3ct-track-head,96px);overflow:visible}
-.h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,96px));width:var(--h3ct-track-head,96px);height:40px;display:flex;align-items:center;gap:var(--h3c-target-gap,4px);background:#242932;padding:0 2px 0 8px;z-index:3;font-size:12px;color:#aab1bd}
+.h3ct-lane.h3ct-independent>.h3ct-stack:not(.h3ct-stack-tray){margin-left:var(--h3ct-track-head,68px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,68px))}
+.h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
+.h3ct-independent>.h3ct-audio .h3ct-audio-lanes>.h3ct-audio-lane{margin-left:var(--h3ct-track-head,68px);width:calc(100% - var(--h3ct-track-head,68px));overflow:visible}
+.h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,68px));width:var(--h3ct-track-head,68px);height:100%;display:flex;align-items:center;gap:var(--h3c-target-gap,4px);background:#242932;border-right:1px solid #2c313c;padding:0 2px 0 8px;z-index:7;overflow:hidden;font-size:12px;color:#aab1bd}
 .h3ct-lane.h3ct-independent{--h3ct-track-head:68px;--h3ct-playhead-offset:var(--h3ct-track-head)}
 .h3ct-independent .h3ct-audio>.h3ct-row,.h3ct-independent .h3ct-text-lane{display:none!important}
 .h3ct-independent .h3ct-audio .h3ct-audio-lanes>.h3ct-row{display:none!important}
 .h3cx-track{flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
-@media(pointer:coarse){.h3ci-button,.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:var(--h3c-target-coarse,44px);min-width:var(--h3c-target-coarse,44px)}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:96px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
+@media(pointer:coarse){.h3ci-button{min-height:var(--h3c-target-coarse,44px);min-width:var(--h3c-target-coarse,44px)}.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:32px;min-width:32px;padding:4px!important}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:88px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
 `;
 export class TrackEditor {
  constructor(editor) {

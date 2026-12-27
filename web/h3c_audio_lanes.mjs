@@ -1,12 +1,12 @@
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import * as model from './h3c_timeline_model.mjs?v=7d2f5d047ced';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=80bb7c76dd27';
+import * as model from './h3c_timeline_model.mjs?v=e16dced96cea';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=12a44fad5db2';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=4bdcd46a346b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
-import {freeAudioSlot} from './h3c_voices.mjs?v=cf4eaaf4c870';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=8d3858ae0a3d';
+import {freeAudioSlot} from './h3c_voices.mjs?v=c807133df29f';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=bde4c2e38a03';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
