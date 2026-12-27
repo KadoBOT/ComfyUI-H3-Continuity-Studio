@@ -1035,6 +1035,71 @@ class SymmetricEndingFeatherTest(unittest.TestCase):
             seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS)
         self.assertTrue(torch.allclose(out_cut[:, :, t - 1:t], gen[:, :, t - 1:t], atol=1e-5))
 
+    def test_photometric_two_sided_seam_feather_and_short_span_bridge(self):
+        torch.manual_seed(507)
+
+        def make_clip(t_len, shadow_v, mid_v, hi_v):
+            rgb = torch.full((1, 3, t_len, 16, 8), mid_v)
+            rgb[:, :, :, :3, :] = shadow_v
+            rgb[:, :, :, 13:, :] = hi_v
+            return _latent_from_rgb_map(rgb)
+
+        # Distinct opening tail (-0.06), root (+0.04), and closing ending (+0.10) all within gate <= 0.22.
+        tail_lat = make_clip(12, shadow_v=-0.75, mid_v=-0.06, hi_v=0.55)
+        root_lat = make_clip(12, shadow_v=-0.60, mid_v=0.04, hi_v=0.55)
+        end_lat = make_clip(6, shadow_v=-0.45, mid_v=0.10, hi_v=0.55)
+        tail_stats = protection.compute_carried_tail_stats(tail_lat)
+        root_stats = protection.compute_phase_stats(root_lat, abs_offset=0)
+
+        t = 24
+        abs_offset = 12
+        end_stats = protection.compute_ending_head_stats(end_lat, abs_offset=abs_offset + t)
+        gen = make_clip(t, shadow_v=-0.75, mid_v=0.00, hi_v=0.55)
+
+        out = protection._stabilize_video(
+            gen, root_stats, abs_offset=abs_offset, strength=0.0, mean_strength=1.0,
+            match_mean=False, photometric=True,
+            tail_stats=tail_stats, end_stats=end_stats, same_shot=True,
+            seam_feather=protection.SEAM_FEATHER_TOKENS, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS)
+
+        mids = [protection._compute_rgb_photometric_stats(out[:, :, k:k + 1])[0].mean().item() for k in range(t)]
+        # Opening token meets tail_mid (-0.06), interior sits near soft-clamped far_mid (~+0.022), closing meets end_mid (+0.10).
+        self.assertAlmostEqual(mids[0], -0.06, delta=0.01)
+        self.assertGreater(mids[11], mids[0] + 0.05)
+        self.assertLess(mids[11], mids[t - 1] - 0.05)
+        self.assertAlmostEqual(mids[t - 1], 0.10, delta=0.01)
+        # Monotonic rise across opening seam_feather and closing end_feather (no 2-token cliff at t - 2).
+        self.assertGreater(mids[4], mids[1] + 0.01)
+        self.assertGreater(mids[t - 1], mids[t - 2])
+        self.assertGreater(mids[t - 2], mids[t - 3])
+
+        # Short spans (t < 2 * SEAM_FEATHER_TOKENS) and post-cut (same_shot=False) cosine-bridge directly
+        # from tail_mid (-0.06) to end_mid (+0.10) without pulling toward a distant root (-0.30).
+        distant_root_stats = protection.compute_phase_stats(
+            make_clip(12, shadow_v=-0.85, mid_v=-0.30, hi_v=0.55), abs_offset=0)
+        for t_span, same_shot in ((1, True), (2, True), (10, True), (22, False)):
+            es = protection.compute_ending_head_stats(end_lat, abs_offset=abs_offset + t_span)
+            g_span = make_clip(t_span, shadow_v=-0.75, mid_v=0.00, hi_v=0.55)
+            o_span = protection._stabilize_video(
+                g_span, distant_root_stats, abs_offset=abs_offset, strength=0.0, mean_strength=1.0,
+                match_mean=False, photometric=True,
+                tail_stats=tail_stats, end_stats=es, same_shot=same_shot,
+                seam_feather=protection.SEAM_FEATHER_TOKENS, end_feather=protection.SEAM_FEATHER_TOKENS,
+                seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS)
+            self.assertTrue(bool(torch.isfinite(o_span).all()))
+            span_mids = [protection._compute_rgb_photometric_stats(o_span[:, :, k:k + 1])[0].mean().item() for k in range(t_span)]
+            for m in span_mids:
+                self.assertGreaterEqual(m, -0.07)
+                self.assertLessEqual(m, 0.11)
+            if t_span == 1:
+                self.assertAlmostEqual(span_mids[0], 0.02, delta=0.015)
+            else:
+                self.assertAlmostEqual(span_mids[0], -0.06, delta=0.01)
+                self.assertAlmostEqual(span_mids[-1], 0.10, delta=0.01)
+                for a, b in zip(span_mids, span_mids[1:]):
+                    self.assertGreaterEqual(b, a - 1e-4)
+
     def test_patch_model_end_to_end_ending_true_and_none_invariance(self):
         torch.manual_seed(505)
         # (a) ending=True in both 'full' and 'photometric' modes preserves originals & ending_video bit-identically
