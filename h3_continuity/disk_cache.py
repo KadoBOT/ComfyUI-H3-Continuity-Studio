@@ -46,6 +46,19 @@ KEY_GROUP = "keys"
 PART_DEPTH = 6
 MAX_PARTS = 256
 
+WEIGHT_FOLDERS = ("diffusion_models", "unet", "checkpoints", "loras", "vae", "text_encoders", "clip")
+_WEIGHT_INPUT_FOLDERS = {
+    "unet_name": ("diffusion_models", "unet"),
+    "ckpt_name": ("checkpoints",),
+    "vae_name": ("vae",),
+}
+_CLIP_INPUT = re.compile(r"clip_name(?:_?\d+)?")
+_LORA_INPUT = re.compile(r"lora(?:_name)?(_?\d+)?")
+_WEIGHT_FINGERPRINT_BYTES = 65536
+_WEIGHT_FINGERPRINT_CACHE = OrderedDict()
+_WEIGHT_FINGERPRINT_LOCK = threading.Lock()
+_WEIGHT_FINGERPRINT_MAX = 2048
+
 
 class Uncacheable(ValueError):
     """The result can't be cached: something it depends on can't be identified."""
@@ -147,6 +160,69 @@ def _literal(value):
     return json.dumps(value, sort_keys=True, default=repr)
 
 
+def _resolve_weight_path(filename, folders=WEIGHT_FOLDERS):
+    if not isinstance(filename, str):
+        return None
+    cleaned = filename.strip()
+    if not cleaned or cleaned == "None":
+        return None
+    for folder in folders:
+        try:
+            path = folder_paths.get_full_path(folder, filename)
+        except Exception:
+            path = None
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
+    """Short fingerprint of a resolved weight file on disk (stat + header/tail SHA-256), or None if unresolved."""
+    path = _resolve_weight_path(filename, folders)
+    if path is None:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    with _WEIGHT_FINGERPRINT_LOCK:
+        cached = _WEIGHT_FINGERPRINT_CACHE.get(key)
+        if cached is not None:
+            _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
+            return cached
+    h = hashlib.sha256(f"{st.st_size}:{st.st_mtime_ns}\0".encode())
+    try:
+        with open(path, "rb") as handle:
+            h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
+            if st.st_size > _WEIGHT_FINGERPRINT_BYTES:
+                tail_offset = max(_WEIGHT_FINGERPRINT_BYTES, st.st_size - _WEIGHT_FINGERPRINT_BYTES)
+                handle.seek(tail_offset)
+                h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
+    except OSError:
+        return None
+    digest = h.hexdigest()[:16]
+    with _WEIGHT_FINGERPRINT_LOCK:
+        _WEIGHT_FINGERPRINT_CACHE[key] = digest
+        _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
+        if len(_WEIGHT_FINGERPRINT_CACHE) > _WEIGHT_FINGERPRINT_MAX:
+            _WEIGHT_FINGERPRINT_CACHE.popitem(last=False)
+    return digest
+
+
+def _input_weight_fingerprint(name, value):
+    if isinstance(value, str):
+        if name in _WEIGHT_INPUT_FOLDERS:
+            return weight_fingerprint(value, _WEIGHT_INPUT_FOLDERS[name])
+        if _CLIP_INPUT.fullmatch(name):
+            return weight_fingerprint(value, ("text_encoders", "clip"))
+        if _LORA_INPUT.fullmatch(name):
+            return weight_fingerprint(value, ("loras",))
+    elif isinstance(value, dict) and isinstance(value.get("lora"), str) and value.get("on", True):
+        return weight_fingerprint(value["lora"], ("loras",))
+    return None
+
+
 def _links(node):
     for name, value in node.get("inputs", {}).items():
         if is_link(value):
@@ -219,6 +295,22 @@ class GraphHasher:
             inputs = {key: value for key, value in inputs.items()
                       if key not in ('segment', 'strength', 'mode', 'attention_balance', 'attention_blocks',
                                      'feature_guard', 'tail_noise_aug')}
+        elif class_type == "H3C_ContinuationModel":
+            segment_link = inputs.get("segment")
+            if not is_link(segment_link):
+                raise Uncacheable(f"{self.label(node_id)} requires a linked segment output")
+            values = self.outputs(str(segment_link[0]))
+            slot = int(segment_link[1])
+            if values is None or slot < 0 or slot >= len(values):
+                raise Uncacheable(f"{self.label(node_id)} segment output is not available")
+            segment = values[slot]
+            if isinstance(segment, (tuple, list)) and len(segment) == 1:
+                segment = segment[0]
+            if segment is None or not hasattr(segment, "carried_video"):
+                raise Uncacheable(f"{self.label(node_id)} segment is missing carried_video")
+            continues = segment.carried_video is not None
+            active = "continuation_model" if continues and is_link(inputs.get("continuation_model")) else "model"
+            inputs = {key: value for key, value in inputs.items() if key == active}
         h = hashlib.sha256(b"class" + class_type.encode())
         if _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
@@ -228,8 +320,13 @@ class GraphHasher:
             h.update(b"is_changed" + _literal(changed).encode())
         for name in sorted(inputs):
             value = inputs[name]
-            part = (self.link(node_id, name, str(value[0]), int(value[1])) if is_link(value)
-                    else "literal:" + _literal(value))
+            if is_link(value):
+                part = self.link(node_id, name, str(value[0]), int(value[1]))
+            else:
+                part = "literal:" + _literal(value)
+                fp = _input_weight_fingerprint(name, value)
+                if fp is not None:
+                    part += f":weight={fp}"
             h.update(f"\0{name}={part}".encode())
         self.memo[node_id] = h.hexdigest()
         return self.memo[node_id]

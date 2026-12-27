@@ -343,5 +343,188 @@ class ProtectionSchedulerTest(unittest.TestCase):
             self.assertNotIn('TestProtectedSampler',RAN)
 
 
+class WeightFingerprintTest(unittest.TestCase):
+    def setUp(self):
+        self.weights = tempfile.mkdtemp(prefix="h3c-weights-")
+        self.addCleanup(shutil.rmtree, self.weights, True)
+
+    def _write_weight(self, folder, name, payload, bump_ns=0):
+        path = os.path.join(self.weights, folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(payload)
+        if bump_ns:
+            st = os.stat(path)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + bump_ns))
+        return path
+
+    def _resolve(self, folder, filename):
+        path = os.path.join(self.weights, folder, filename)
+        return path if os.path.isfile(path) else None
+
+    def _graph(self):
+        return DynamicPrompt({
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "model.safetensors", "weight_dtype": "default"}},
+            "2": {"class_type": "LoraLoaderModelOnly",
+                  "inputs": {"model": ["1", 0], "lora_name": "detail.safetensors", "strength_model": 0.8}},
+            "3": {"class_type": "Power Lora Loader (rgthree)",
+                  "inputs": {"model": ["2", 0], "lora_1": {"on": True, "lora": "stack.safetensors", "strength": 0.5},
+                             "lora_2": {"on": False, "lora": "off.safetensors", "strength": 1.0}}},
+            "4": {"class_type": "VAELoader", "inputs": {"vae_name": "video_vae.safetensors"}},
+            "5": {"class_type": "DualCLIPLoader",
+                  "inputs": {"clip_name1": "t5.safetensors", "clip_name2": "clip_l.safetensors"}},
+            "6": {"class_type": "TestTimeline", "inputs": {}},
+            "7": {"class_type": "Sampler",
+                  "inputs": {"model": ["3", 0], "vae": ["4", 0], "clip": ["5", 0], "latent": ["6", 0]}},
+            "8": {"class_type": "H3C_DiskCache", "inputs": {"result": ["7", 0], "keys.key0": ["6", 0]}},
+        })
+
+    def test_in_place_weight_overwrites_invalidate_the_cache_key(self):
+        self._write_weight("diffusion_models", "model.safetensors", b"model-v1" * 16)
+        self._write_weight("loras", "detail.safetensors", b"lora-v1" * 16)
+        self._write_weight("loras", "stack.safetensors", b"stack-v1" * 16)
+        self._write_weight("vae", "video_vae.safetensors", b"vae-v1" * 16)
+        self._write_weight("text_encoders", "t5.safetensors", b"clip-v1" * 16)
+
+        with mock.patch.object(disk_cache, "node_class", lambda name: None), \
+                mock.patch.object(disk_cache.folder_paths, "get_full_path", side_effect=self._resolve):
+            def current_key():
+                return disk_cache.describe_key(self._graph(), "8", "first_pass", {"key0": latent_for(1)})[0]
+
+            k0 = current_key()
+            self.assertEqual(k0, current_key())
+
+            self._write_weight("diffusion_models", "model.safetensors", b"model-v2" * 16, bump_ns=2_000_000)
+            k1 = current_key()
+            self.assertNotEqual(k0, k1)
+
+            self._write_weight("loras", "detail.safetensors", b"lora-v2" * 16, bump_ns=2_000_000)
+            k2 = current_key()
+            self.assertNotEqual(k1, k2)
+
+            self._write_weight("loras", "stack.safetensors", b"stack-v2" * 16, bump_ns=2_000_000)
+            k3 = current_key()
+            self.assertNotEqual(k2, k3)
+
+            self._write_weight("vae", "video_vae.safetensors", b"vae-v2" * 16, bump_ns=2_000_000)
+            k4 = current_key()
+            self.assertNotEqual(k3, k4)
+
+            self._write_weight("text_encoders", "t5.safetensors", b"clip-v2" * 16, bump_ns=2_000_000)
+            k5 = current_key()
+            self.assertNotEqual(k4, k5)
+
+    def test_unresolved_weights_fall_back_to_literal_filenames(self):
+        with mock.patch.object(disk_cache, "node_class", lambda name: None), \
+                mock.patch.object(disk_cache.folder_paths, "get_full_path", return_value=None):
+            key, _ = disk_cache.describe_key(self._graph(), "8", "first_pass", {"key0": latent_for(1)})
+        self.assertEqual(len(key), 64)
+
+
+class ContinuationModelTest(unittest.TestCase):
+    def _graph(self, *, base_strength=0.5, cont_strength=1.0, link_continuation=True):
+        cont_inputs = {"model": ["base", 0], "segment": ["tl", 3]}
+        if link_continuation:
+            cont_inputs["continuation_model"] = ["cont", 0]
+        return DynamicPrompt({
+            "base": {"class_type": "LoraLoaderModelOnly",
+                     "inputs": {"lora_name": "base.safetensors", "strength_model": base_strength}},
+            "cont": {"class_type": "LoraLoaderModelOnly",
+                     "inputs": {"model": ["base", 0], "lora_name": "cont.safetensors", "strength_model": cont_strength}},
+            "tl": {"class_type": "TestTimeline", "inputs": {}},
+            "switch": {"class_type": "H3C_ContinuationModel", "inputs": cont_inputs},
+            "s1": {"class_type": "Sampler", "inputs": {"model": ["switch", 0], "latent": ["tl", 1]}},
+            "cache": {"class_type": "H3C_DiskCache", "inputs": {"result": ["s1", 0], "keys.key0": ["tl", 1]}},
+        })
+
+    def _exec_list(self, segment):
+        entry = types.SimpleNamespace(outputs=(None, None, None, [segment]))
+        return types.SimpleNamespace(output_cache=types.SimpleNamespace(get_local=lambda nid: entry if nid == "tl" else None))
+
+    def test_fresh_and_continuing_branches_hash_only_the_active_branch(self):
+        fresh = types.SimpleNamespace(carried_video=None)
+        continuing = types.SimpleNamespace(carried_video=torch.zeros(1))
+        with mock.patch.object(disk_cache, "node_class", lambda name: None):
+            def key_for(segment, **kw):
+                return disk_cache.describe_key(self._graph(**kw), "cache", "ns", {"key0": latent_for(1)},
+                                               self._exec_list(segment))[0]
+
+            # Fresh: inactive continuation_model edits do not bust cache; active model edits do.
+            self.assertEqual(key_for(fresh, cont_strength=0.2), key_for(fresh, cont_strength=0.9))
+            self.assertNotEqual(key_for(fresh, base_strength=0.2), key_for(fresh, base_strength=0.9))
+
+            # Continuing with continuation_model linked: edits to active continuation_model bust cache.
+            self.assertNotEqual(key_for(continuing, cont_strength=0.2), key_for(continuing, cont_strength=0.9))
+            self.assertNotEqual(key_for(fresh), key_for(continuing))
+
+            # Continuing without continuation_model linked falls back to model branch.
+            self.assertEqual(key_for(continuing, link_continuation=False, base_strength=0.5),
+                             key_for(fresh, link_continuation=False, base_strength=0.5))
+
+    def test_missing_or_invalid_segment_raises_uncacheable(self):
+        with mock.patch.object(disk_cache, "node_class", lambda name: None):
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(self._graph(), "cache", "ns", {"key0": latent_for(1)}, execution_list=None)
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(self._graph(), "cache", "ns", {"key0": latent_for(1)},
+                                        self._exec_list(object()))
+
+
+class ContinuationModelSchedulerTest(unittest.TestCase):
+    def setUp(self):
+        SchedulerTest.setUp(self)
+
+        def timeline_output(width, box, manifest, continuing):
+            seg = types.SimpleNamespace(carried_video=torch.zeros(1) if continuing else None)
+            return ([[torch.full((1, 3, 4), float(box)), {}]], latent_for(box), 7, seg)
+
+        extras = {
+            "TestContTimeline": stand_in(
+                "TestContTimeline",
+                {"width": "INT", "box": "INT", "manifest": "STRING", "continuing": "BOOLEAN"},
+                ("CONDITIONING", "LATENT", "INT", "H3C_SEGMENT"),
+                timeline_output,
+            ),
+            "TestModelLoader": stand_in("TestModelLoader", {"tag": "STRING"}, ("MODEL",), lambda tag: (tag,)),
+            "TestModelSampler": stand_in(
+                "TestModelSampler",
+                {"model": "MODEL", "positive": "CONDITIONING", "latent": "LATENT", "seed": "INT", "steps": "INT"},
+                ("LATENT",),
+                lambda model, positive, latent, seed, steps: sampled(positive, latent, seed, steps),
+            ),
+            "H3C_ContinuationModel": continuity.H3C_ContinuationModel,
+        }
+        patch = mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, extras)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _graph(self, *, continuing=False, base_tag="base-v1", cont_tag="cont-v1", manifest="a"):
+        graph = prompt(manifest=manifest)
+        graph["tl"]["class_type"] = "TestContTimeline"
+        graph["tl"]["inputs"]["continuing"] = continuing
+        graph["base"] = {"class_type": "TestModelLoader", "inputs": {"tag": base_tag}}
+        graph["cont"] = {"class_type": "TestModelLoader", "inputs": {"tag": cont_tag}}
+        graph["switch"] = {
+            "class_type": "H3C_ContinuationModel",
+            "inputs": {"model": ["base", 0], "segment": ["tl", 3], "continuation_model": ["cont", 0]},
+        }
+        graph["s1"]["class_type"] = "TestModelSampler"
+        graph["s1"]["inputs"]["model"] = ["switch", 0]
+        return graph
+
+    def test_fresh_and_continuing_runs_cache_and_ignore_inactive_branch_edits(self):
+        run(self._graph(continuing=False, base_tag="base-v1", cont_tag="cont-v1"))
+        self.assertIn("TestModelSampler", RAN)
+        run(self._graph(continuing=False, base_tag="base-v1", cont_tag="cont-v2", manifest="b"))
+        self.assertNotIn("TestModelSampler", RAN)
+
+        run(self._graph(continuing=True, base_tag="base-v1", cont_tag="cont-v1"))
+        self.assertIn("TestModelSampler", RAN)
+        run(self._graph(continuing=True, base_tag="base-v2", cont_tag="cont-v1", manifest="c"))
+        self.assertNotIn("TestModelSampler", RAN)
+        run(self._graph(continuing=True, base_tag="base-v2", cont_tag="cont-v2", manifest="d"))
+        self.assertIn("TestModelSampler", RAN)
+
+
 if __name__ == "__main__":
     unittest.main()
