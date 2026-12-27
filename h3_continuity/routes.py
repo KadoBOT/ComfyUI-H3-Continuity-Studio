@@ -166,6 +166,7 @@ BATCH_PAUSE_ROUTE = "/h3c/timeline/batches/{id}/pause"
 BATCH_RESUME_ROUTE = "/h3c/timeline/batches/{id}/resume"
 BATCH_CANCEL_ROUTE = "/h3c/timeline/batches/{id}/cancel"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
+CONTINUOUS_EXPORT_PREFLIGHT_ROUTE = "/h3c/timeline/continuous-export/preflight"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
 CLEAR_TAKE_ROUTE = "/h3c/timeline/takes/clear"
@@ -629,6 +630,54 @@ async def timeline_flatten(request):
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: flatten requires a JSON object"}, status=400)
     return web.json_response(await _run(_SEQUENCE_EXECUTOR, flatten.request, body))
+
+
+def _parse_preflight_segment(body: dict, key: str, default: int) -> int:
+    value = body.get(key)
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    if isinstance(value, float):
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    if not isinstance(value, (int, str)):
+        raise TypeError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    try:
+        return int(value)
+    except (ValueError, TypeError) as err:
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.") from err
+
+
+def _continuous_export_preflight_sync(body: dict) -> dict:
+    from . import continuous_decode, nodes, store
+    name = body.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("H3 Export Continuous Latent: sequence 'name' is required.")
+    first_segment = _parse_preflight_segment(body, "first_segment", 1)
+    last_segment = _parse_preflight_segment(body, "last_segment", 0)
+    folder = store.sequence_dir(nodes.sequences_root(), name)
+    seq_name = os.path.basename(folder)
+    return continuous_decode.preflight_continuous_export(
+        folder,
+        seq_name,
+        first_segment=first_segment,
+        last_segment=last_segment,
+        output_suffix=str(body.get("output_suffix") or "_continuous"),
+    )
+
+
+async def timeline_continuous_export_preflight(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response(
+            {"ok": False, "error": "H3 Export Continuous Latent: preflight requires a JSON object"},
+            status=400,
+        )
+    try:
+        result = await _run(_SEQUENCE_EXECUTOR, _continuous_export_preflight_sync, body)
+    except (ValueError, TypeError) as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    return web.json_response(result)
 
 
 async def _takes_request(request, action):
@@ -1863,6 +1912,7 @@ def register():
     routes.post(BATCH_RESUME_ROUTE)(timeline_batch_resume)
     routes.post(BATCH_CANCEL_ROUTE)(timeline_batch_cancel)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
+    routes.post(CONTINUOUS_EXPORT_PREFLIGHT_ROUTE)(timeline_continuous_export_preflight)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
     routes.post(CLEAR_TAKE_ROUTE)(timeline_clear_take)

@@ -1,7 +1,10 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
 import {icon} from './h3c_icons.mjs?v=f3365888cb6a';
+import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+
+let nextLibraryId = 0;
 
 const STYLE_ID = 'h3cl-style';
 const MOBILE_QUERY = '(max-width:600px)';
@@ -129,6 +132,9 @@ const CSS = `
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea; cursor: pointer;
 }
 
+.h3cl-panel {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+}
 .h3cl-list {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; background: #15171c;
   padding: 0; margin: 0; list-style: none;
@@ -496,15 +502,12 @@ export class LibraryManager {
     const filters = el('div', 'h3cl-filters');
     const viewsRow = el('div', 'h3cl-views-row');
     const views = this.viewsEl = el('div', 'h3cl-views');
-    views.setAttribute('role', 'tablist');
-    views.setAttribute('aria-label', 'Project views');
     this.viewButtons = {};
+    const viewEntries = [];
     for (const [key, label, conditional] of VIEWS) {
       const btn = el('button', 'h3cl-pill');
       btn.type = 'button';
       btn.dataset.view = key;
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(key === this.view));
       const labelEl = el('span', 'h3cl-pill-label', label);
       const countEl = el('span', 'h3cl-pill-count', '');
       btn.append(labelEl, countEl);
@@ -515,6 +518,7 @@ export class LibraryManager {
         this.setView(key);
       });
       this.viewButtons[key] = btn;
+      viewEntries.push({key, tab: btn});
       views.append(btn);
     }
 
@@ -606,16 +610,27 @@ export class LibraryManager {
     this.statusBanner.setAttribute('role', 'status');
     this.statusBanner.hidden = true;
 
-    // Project list
+    // Project list inside a persistent tabpanel so role="tabpanel" does not collide with listEl's role="listbox"
+    this.panelEl = el('div', 'h3cl-panel');
     this.listEl = el('div', 'h3cl-list');
     this.listEl.setAttribute('role', 'listbox');
     this.listEl.setAttribute('aria-label', 'Projects');
+    this.panelEl.append(this.listEl);
+    this.viewsTablist = bindTablist({
+      container: views,
+      tabs: viewEntries,
+      panel: this.panelEl,
+      activeKey: this.view,
+      prefix: `h3cl-${++nextLibraryId}`,
+      label: 'Project views',
+      onSelect: (key) => this.setView(key),
+    });
 
     // Bottom bulk bar
     this.bulkBar = el('div', 'h3cl-bulk');
     this.bulkBar.hidden = true;
 
-    dialog.append(head, filters, this.hintBanner, this.folderBar, this.confirmBar, this.statusBanner, this.listEl, this.bulkBar);
+    dialog.append(head, filters, this.hintBanner, this.folderBar, this.confirmBar, this.statusBanner, this.panelEl, this.bulkBar);
   }
 
   hasSubState() {
@@ -750,12 +765,11 @@ export class LibraryManager {
       const btn = this.viewButtons[key];
       const count = this.counts[key] ?? 0;
       const selected = this.view === key;
-      btn.setAttribute('aria-selected', String(selected));
-      btn.tabIndex = selected ? 0 : -1;
       const countEl = btn.children[1];
       if (countEl) countEl.textContent = count > 0 ? `(${count})` : '';
       if (conditional) btn.hidden = count <= 0 && !selected;
     }
+    this.viewsTablist?.sync(this.view);
     const extras = this.view === 'duplicates' ? selectDuplicateExtras(this.projects) : [];
     this.selectExtrasButton.hidden = this.view !== 'duplicates' || extras.length === 0;
   }
