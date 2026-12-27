@@ -336,6 +336,18 @@ class SceneAwareColorMatchingTest(unittest.TestCase):
         lut = sm.fit_monotone_pchip_lut(dark_lab[..., 0], lab[..., 0])
         self.assertTrue(np.all(np.diff(lut) >= 0.0))
 
+        # Low-key night scene regression: q=0.25 shadow knot (~2.8) must not be dropped when q=0.02 sits near 0.
+        rng = np.random.default_rng(42)
+        ref_l = np.clip(np.concatenate([rng.uniform(0.1, 4.5, 400), rng.uniform(4.5, 48.0, 1200)]), 0.0, 100.0).astype(np.float32)
+        src_l = np.clip(np.concatenate([rng.uniform(0.0, 3.0, 400), rng.uniform(3.0, 48.0, 1200)]), 0.0, 100.0).astype(np.float32)
+        low_lut = sm.fit_monotone_pchip_lut(src_l, ref_l)
+        self.assertTrue(np.all(np.diff(low_lut) >= 0.0))
+        mapped_l = sm._eval_l_lut(src_l, low_lut)
+        self.assertAlmostEqual(float(mapped_l.mean()), float(ref_l.mean()), delta=0.5)
+        q25_mapped = float(np.quantile(mapped_l, 0.25))
+        q25_ref = float(np.quantile(ref_l, 0.25))
+        self.assertAlmostEqual(q25_mapped, q25_ref, delta=0.75)
+
     def test_scene_lock_reduces_5_clip_intra_scene_drift_over_80pct_and_preserves_new_scene(self):
         scene1 = [
             _textured_scene_clip(12, 64, 64, "day_anchor"),

@@ -398,6 +398,36 @@ class LatentDeflickerMathTests(unittest.TestCase):
         null_pert = torch.einsum("cn,bcthw->bnthw", q_null, out_v - z_in)
         self.assertLess(float(null_pert.abs().max().item()), 1e-6)
 
+    def test_phase0_baseline_auto_preserves_native_h3_phase0_offset_and_catches_excess(self):
+        # Real H3 Video VAE encodes Phase-0 tokens at a consistent ~-0.048 static linear-RGB offset.
+        num_tokens = 22
+        z_base = _zero_mean_rgb_texture(1, num_tokens, 8, 8, seed=612)
+        native_p0 = torch.tensor([-0.048, -0.052, -0.050], dtype=torch.float32)
+        rgb_series = torch.full((1, num_tokens, 3), -0.68, dtype=torch.float32)
+        rgb_series[:, ::5, :] += native_p0
+        z_native = z_base + latent_deflicker.lift_rgb_delta_to_latent(rgb_series)
+
+        # Continuing clip (freeze_start=12) and fresh clip (freeze_start=0) both preserve native Phase-0 intact!
+        for f_start in (12, 0):
+            out = latent_deflicker.deflicker_h3_latent(
+                z_native, strength=0.35, stat="mean", freeze_start=f_start, phase0_baseline="auto"
+            )
+            out_mu = latent_deflicker.project_latent_to_rgb(out).mean(dim=(-2, -1))[0]
+            self.assertLess(float((out_mu - rgb_series[0]).abs().max().item()), 1e-4)
+
+        # Excess multi-hop Phase-0 breathing beyond native carried-prefix offset IS cleanly damped!
+        rgb_excess = rgb_series.clone()
+        rgb_excess[:, 15, :] += torch.tensor([-0.08, -0.08, -0.08])
+        rgb_excess[:, 20, :] += torch.tensor([-0.08, -0.08, -0.08])
+        z_excess = z_base + latent_deflicker.lift_rgb_delta_to_latent(rgb_excess)
+        out_ex = latent_deflicker.equalize_h3_phase_pulse(
+            z_excess, strength=1.0, freeze_start=12, phase0_baseline="auto"
+        )
+        ex_mu = latent_deflicker.project_latent_to_rgb(out_ex).mean(dim=(-2, -1))[0]
+        # Free Phase-0 tokens (15, 20) return strictly to native Phase-0 offset (-0.68 + native_p0), NOT -0.68!
+        self.assertLess(float((ex_mu[15] - rgb_series[0, 15]).abs().max().item()), 1e-4)
+        self.assertLess(float((ex_mu[20] - rgb_series[0, 20]).abs().max().item()), 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()

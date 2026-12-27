@@ -50,6 +50,10 @@ H3_RGB_RIDGE_PINV = torch.linalg.solve(
     H3_LATENT_RGB_FACTORS.T,
 )  # [3, 24]
 H3_RGB_LUMA_WEIGHTS = torch.tensor([0.299, 0.587, 0.114], dtype=torch.float32)
+_U_RGB_FULL, _, _ = torch.linalg.svd(H3_LATENT_RGB_FACTORS, full_matrices=True)
+H3_ORTHO_NULLSPACE_BASIS = _U_RGB_FULL[:, 3:].contiguous()  # [24, 21] orthonormal basis for ker(A^T)
+ORTHO_ROOT_PULL_MAX_STD = 0.25
+ORTHO_PHASE1_STD_HEADROOM = 1.15
 
 # Exact invertible linear Opponent color basis [R, G, B] -> [Y, C1=(R-B)/2, C2=(2G-R-B)/4] (det == 0.25).
 # Decouples exposure/shading gradients (Y) from chrominance (C1, C2) so localized 128-256px warm/green
@@ -90,7 +94,7 @@ HH2_OVERSHOOT_RATIO = 1.05
 HH2_KNEE_HEADROOM = 0.05
 LH2_HL2_OVERSHOOT_RATIO = 1.10
 LH2_HL2_KNEE_HEADROOM = 0.10
-WAVELET_SEAM_FEATHER_MAX = 4
+WAVELET_SEAM_FEATHER_MAX = 5
 
 
 def _build_fibonacci_sphere(n: int = SWD_NUM_DIRECTIONS) -> tuple[torch.Tensor, torch.Tensor]:
@@ -169,6 +173,8 @@ class WaveletPhaseStats(NamedTuple):
     hh2_rms: torch.Tensor
     lh2_rms: torch.Tensor
     hl2_rms: torch.Tensor
+    ortho_mean: torch.Tensor | None = None
+    ortho_std: torch.Tensor | None = None
 
 
 def _pad2d_even_reflect(x: torch.Tensor) -> tuple[torch.Tensor, tuple[int, int]]:
@@ -413,13 +419,14 @@ def apply_trimmed_swd_ot_ll2(
     token_ramp: torch.Tensor | None = None,
     max_rgb_step: float = SWD_MAX_RGB_STEP,
     temporal_smooth: bool = False,
+    pool_tokens: bool = False,
 ) -> torch.Tensor:
     """Align `LL2` 3D linear RGB distribution via 16-direction Trimmed-Midtone `[p10..p85]` Sliced-Wasserstein OT.
 
-    Evaluates empirical quantiles independently per `(batch, token)` whenever `H2 * W2 >= 16` (with optional
-    3-tap temporal smoothing across Phase-1 tokens so intra-clip camera pans preserve opening seam continuity
-    without cross-batch or cross-time contamination), falling back to per-batch pooling only on tiny `< 4x4`
-    `LL2` test grids.
+    Evaluates empirical quantiles independently per `(batch, token)` whenever `H2 * W2 >= 16` and `not pool_tokens`
+    (with optional 3-tap temporal smoothing across Phase-1 tokens so intra-clip camera pans preserve opening seam
+    continuity without cross-batch or cross-time contamination), falling back to per-batch pooling on cuts
+    (`pool_tokens=True`) or tiny `< 4x4` `LL2` test grids.
     """
     if (target is None or alpha <= 1e-6 or ll2.ndim != 5
             or int(ll2.shape[1]) != 24 or ll2.numel() == 0):
@@ -441,7 +448,7 @@ def apply_trimmed_swd_ot_ll2(
     q_grid = SWD_QUANTILE_GRID.to(device=ll2.device, dtype=torch.float32)
     knots_y = target.knots_y.to(device=ll2.device, dtype=torch.float32)
 
-    per_token = hw2 >= 16
+    per_token = (not pool_tokens) and (hw2 >= 16)
     if per_token:
         x_groups = rgb_map.reshape(b * t, hw2, 3)
         luma_groups = luma_map.reshape(b * t, hw2)
@@ -701,11 +708,95 @@ def damp_anisotropic_wavelet_details(
     )
 
 
+def _compute_ortho_stats(z: torch.Tensor) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """Compute per-axis mean & std in the 21D orthogonal subspace `ker(A^T)` (`[1, 21, 1, 1, 1]`)."""
+    if z is None or z.ndim != 5 or int(z.shape[1]) != 24 or z.numel() == 0:
+        return None, None
+    u_perp = H3_ORTHO_NULLSPACE_BASIS.to(device=z.device, dtype=torch.float32)  # [24, 21]
+    proj = torch.einsum("bcthw,ck->bkthw", z.float(), u_perp)  # [B, 21, T, H, W]
+    mean = proj.mean(dim=(2, 3, 4), keepdim=True)
+    std = (proj - mean).std(dim=(2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
+    return mean, std
+
+
+def _guard_ortho_subspace(
+    cur: torch.Tensor,
+    ph_stats: WaveletPhaseStats,
+    *,
+    tail_ph: WaveletPhaseStats | None,
+    same_shot: bool,
+    seam_feather: int,
+    idx_t: torch.Tensor,
+    detail_w: float,
+    color_w: float,
+    detail_ramp: torch.Tensor,
+    end_fade: torch.Tensor,
+    std_headroom: float = 1.0,
+) -> torch.Tensor:
+    """Guard real ViT3D VAE 21D-subspace contrast explosion and mean drift with exact 0.0 delta when undrifted.
+
+    Because the projection onto `ker(A^T)` is strictly orthogonal to `col(A)`, when `cur` has matching 21D
+    geometry/motion statistics (`cur_ortho_mean == anc_ortho_mean` and `cur_ortho_std <= anc_ortho_std`),
+    both the one-sided variance clamp and the mean-drift correction evaluate to identically `0.0`.
+    """
+    if (int(cur.shape[1]) != 24 or ph_stats.ortho_mean is None or ph_stats.ortho_std is None
+            or (detail_w <= 1e-6 and color_w <= 1e-6)):
+        return cur
+    u_perp = H3_ORTHO_NULLSPACE_BASIS.to(device=cur.device, dtype=torch.float32)  # [24, 21]
+    proj = torch.einsum("bcthw,ck->bkthw", cur.float(), u_perp)  # [B, 21, T, H, W]
+    anc_m = ph_stats.ortho_mean.to(device=cur.device, dtype=torch.float32)
+    anc_s = ph_stats.ortho_std.to(device=cur.device, dtype=torch.float32)
+
+    cur_m = proj.mean(dim=(2, 3, 4), keepdim=True)
+    centered = proj - cur_m
+    cur_s = centered.std(dim=(2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
+
+    # 1. One-sided variance upper-clamp (exact 0.0 when cur_s <= anc_s * std_headroom)
+    std_cap = anc_s * float(std_headroom)
+    target_s = torch.minimum(cur_s, std_cap)
+    scale_s = target_s / cur_s
+    d_ramp5 = detail_ramp.view(1, 1, -1, 1, 1)
+    e_fade5 = end_fade.view(1, 1, -1, 1, 1)
+    delta_var = centered * (scale_s - 1.0) * (float(detail_w) * d_ramp5)
+
+    # 2. Seam-feathered mean anchor (exact 0.0 when cur_m == target_m)
+    if color_w > 1e-6:
+        tail_m = tail_ph.ortho_mean.to(device=cur.device, dtype=torch.float32) if (
+            tail_ph is not None and tail_ph.ortho_mean is not None
+        ) else None
+        if tail_m is not None:
+            if same_shot:
+                cap = (anc_s * ORTHO_ROOT_PULL_MAX_STD).clamp_min(1e-5)
+                far_m = tail_m + cap * torch.tanh((anc_m - tail_m) / cap)
+                if seam_feather > 0:
+                    frac = (idx_t / float(seam_feather)).clamp(0.0, 1.0)
+                    w_r = (0.5 * (1.0 - torch.cos(math.pi * frac))).view(1, 1, -1, 1, 1)
+                    target_m = tail_m + w_r * (far_m - tail_m)
+                else:
+                    target_m = far_m
+            else:
+                target_m = tail_m
+            m_ramp5 = e_fade5
+        else:
+            target_m = anc_m
+            m_ramp5 = d_ramp5
+        delta_mean = (target_m - cur_m) * (float(color_w) * m_ramp5)
+    else:
+        delta_mean = torch.zeros_like(cur_m)
+
+    delta_proj = delta_var + delta_mean
+    if float(delta_proj.abs().max().item()) <= 1e-7:
+        return cur
+    delta_z = torch.einsum("bkthw,ck->bcthw", delta_proj, u_perp)
+    return cur + delta_z
+
+
 def _tensor_wavelet_stats(z: torch.Tensor) -> WaveletPhaseStats:
     decomp = dwt2_haar_2level(z.float())
     has_rgb = int(z.shape[1]) == 24
     swd = compute_trimmed_swd_target(decomp.ll2) if has_rgb else None
     vig = compute_vignette_stats_ll2(decomp.ll2) if has_rgb else None
+    ortho_mean, ortho_std = _compute_ortho_stats(z) if has_rgb else (None, None)
     lh1_mask, hl1_mask, hh1_mask = _wavelet_anisotropic_masks(decomp.lh1, decomp.hl1, edge_floor=0.15, diag_floor=0.45)
     lh2_mask, hl2_mask, hh2_mask = _wavelet_anisotropic_masks(decomp.lh2, decomp.hl2, edge_floor=0.20, diag_floor=0.45)
     return WaveletPhaseStats(
@@ -717,6 +808,8 @@ def _tensor_wavelet_stats(z: torch.Tensor) -> WaveletPhaseStats:
         hh2_rms=_weighted_band_rms(decomp.hh2, hh2_mask),
         lh2_rms=_weighted_band_rms(decomp.lh2, lh2_mask),
         hl2_rms=_weighted_band_rms(decomp.hl2, hl2_mask),
+        ortho_mean=ortho_mean,
+        ortho_std=ortho_std,
     )
 
 
@@ -773,6 +866,8 @@ def _move_phase_stats(st: WaveletPhaseStats, device: torch.device) -> WaveletPha
         hh2_rms=st.hh2_rms.to(device=device, dtype=torch.float32),
         lh2_rms=st.lh2_rms.to(device=device, dtype=torch.float32),
         hl2_rms=st.hl2_rms.to(device=device, dtype=torch.float32),
+        ortho_mean=st.ortho_mean.to(device=device, dtype=torch.float32) if st.ortho_mean is not None else None,
+        ortho_std=st.ortho_std.to(device=device, dtype=torch.float32) if st.ortho_std is not None else None,
     )
 
 
@@ -820,8 +915,8 @@ def stabilize_wavelet_ot(
         if not idx:
             continue
         ph_stats = stats[phase]
+        tail_ph = tail_stats[phase] if tail_stats is not None else None
         cur = z[:, :, idx]
-        decomp = dwt2_haar_2level(cur)
 
         idx_t = torch.tensor(idx, device=z.device, dtype=torch.float32)  # [T_sub]
         detail_ramp = torch.ones_like(idx_t)
@@ -833,24 +928,35 @@ def stabilize_wavelet_ot(
             end_fade = ((dist_end + 1.0) / float(end_ramp + 1)).clamp(0.0, 1.0)
             detail_ramp = torch.minimum(detail_ramp, end_fade)
 
+        # 0. 21D orthogonal subspace excess variance & seam-feathered mean drift guard (0.0 when undrifted).
+        ortho_headroom = ORTHO_PHASE1_STD_HEADROOM if phase == 1 else 1.0
+        cur = _guard_ortho_subspace(
+            cur, ph_stats,
+            tail_ph=tail_ph, same_shot=same_shot, seam_feather=seam_feather,
+            idx_t=idx_t, detail_w=detail_w, color_w=color_w,
+            detail_ramp=detail_ramp, end_fade=end_fade, std_headroom=ortho_headroom,
+        )
+
+        decomp = dwt2_haar_2level(cur)
+
         # 1. Anisotropic wavelet detail overshoot damping (`HH_1` crackle vs `LH_1`/`HL_1` structural edges).
         str_headroom = float(phase1_structural_headroom) if phase == 1 else 1.0
         decomp = damp_anisotropic_wavelet_details(
             decomp, ph_stats, strength=detail_w, token_ramp=detail_ramp, structural_headroom=str_headroom,
         )
 
-        # 2. Trimmed-midtone [p10..p85] 1D Sliced-Wasserstein OT + radial corner vignette equalizer on LL2.
+        # 2. Trimmed-midtone [p10..p85] 1D Sliced-Wasserstein OT + same-shot radial corner vignette equalizer on LL2.
         ll2 = decomp.ll2
         if color_w > 1e-6 and int(z.shape[1]) == 24:
             smooth_t = (phase == 1 and len(idx) >= 2)
-            tail_ph = tail_stats[phase] if tail_stats is not None else None
             if tail_ph is not None and tail_ph.swd is not None:
                 if not same_shot:
                     ll2 = apply_trimmed_swd_ot_ll2(
-                        ll2, tail_ph.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
+                        ll2, tail_ph.swd, alpha=color_w, token_ramp=end_fade,
+                        temporal_smooth=smooth_t)
                 elif seam_feather > 0 and ph_stats.swd is not None:
                     eff_feather = min(int(seam_feather), WAVELET_SEAM_FEATHER_MAX)
-                    frac = ((idx_t + 1.0) / float(eff_feather + 1)).clamp(0.0, 1.0)
+                    frac = (idx_t / float(eff_feather)).clamp(0.0, 1.0)
                     w_root = (0.5 * (1.0 - torch.cos(math.pi * frac))).view(1, 1, -1, 1, 1)
                     ll2_tail = apply_trimmed_swd_ot_ll2(
                         ll2, tail_ph.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
@@ -861,10 +967,17 @@ def stabilize_wavelet_ot(
                     ll2 = apply_trimmed_swd_ot_ll2(
                         ll2, ph_stats.swd, alpha=color_w, token_ramp=end_fade, temporal_smooth=smooth_t)
             elif ph_stats.swd is not None:
+                # Fresh cut_memory clip (`same_shot=False`, no carried tail): pool across tokens with softer alpha
+                # so reverse close-ups do not overfit 63-pixel single-frame histograms onto a wide establishing shot.
+                is_cut_mem = not same_shot
+                eff_swd_alpha = (0.55 * color_w) if is_cut_mem else color_w
                 ll2 = apply_trimmed_swd_ot_ll2(
-                    ll2, ph_stats.swd, alpha=color_w, token_ramp=detail_ramp, temporal_smooth=smooth_t)
+                    ll2, ph_stats.swd, alpha=eff_swd_alpha, token_ramp=detail_ramp,
+                    temporal_smooth=smooth_t, pool_tokens=is_cut_mem)
 
-            if ph_stats.vignette is not None:
+            # Only equalize radial corner vignetting within the same shot; cuts/close-ups intentionally change
+            # inner-vs-outer composition (e.g. bright centered face vs dark background/jacket corners).
+            if same_shot and ph_stats.vignette is not None:
                 ll2 = apply_radial_vignette_equalizer_ll2(
                     ll2, ph_stats.vignette, alpha=color_w, token_ramp=detail_ramp,
                 )

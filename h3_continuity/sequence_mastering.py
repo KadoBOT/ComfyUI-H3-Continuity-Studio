@@ -332,13 +332,18 @@ def fit_monotone_pchip_lut(
         return reinhard_curve.astype(np.float32)
 
     # Deduplicate / enforce minimum knot spacing on source L* quantiles while keeping target L* non-decreasing.
-    min_dx = 2.0
+    # Preserve low-key shadow knots (e.g. q=0.25 at L*~2-4) instead of discarding them when q=0.02 sits near 0.
+    min_dx = 0.75
     knots_x: list[float] = []
     knots_y: list[float] = []
-    for xv, yv in zip(xq, yq):
-        xf = float(np.clip(xv, 1.5, 98.5))
-        yf = float(np.clip(yv, 0.5, 99.5))
+    for idx_q, (xv, yv) in enumerate(zip(xq, yq)):
+        xf = float(np.clip(xv, 0.25, 99.5))
+        yf = float(np.clip(yv, 0.0, 100.0))
         if knots_x and xf - knots_x[-1] < min_dx:
+            # Prefer interior quantiles (q=0.10..0.90) over a clipped extreme black/white endpoint.
+            if idx_q < len(xq) - 1 and len(knots_x) == 1 and knots_x[0] <= 0.5:
+                knots_x[0] = xf
+                knots_y[0] = yf
             continue
         if knots_y:
             dx = xf - knots_x[-1]

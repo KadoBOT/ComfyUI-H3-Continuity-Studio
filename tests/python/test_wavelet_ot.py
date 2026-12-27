@@ -555,6 +555,43 @@ class ContinuityProtectionWaveletOTIntegrationTest(unittest.TestCase):
         self.assertTrue(cm_receipt.complete)
         self.assertEqual(cm_receipt.descriptor['protection_mode'], 'wavelet_ot')
 
+    def test_same_shot_false_cut_skips_radial_vignette_and_guards_21d_drift(self):
+        # 1. Close-up cut (`same_shot=False`) with bright centered face and dark corners must NOT trigger vignette brightening.
+        h, w = 48, 80
+        yg = torch.linspace(-1.0, 1.0, h).view(1, 1, 1, h, 1)
+        xg = torch.linspace(-1.0, 1.0, w).view(1, 1, 1, 1, w)
+        r = torch.sqrt(0.5 * (xg * xg + yg * yg))
+        anc_rgb = torch.full((1, 3, 5, h, w), -0.40)
+        anc_lat = _latent_from_rgb_map(anc_rgb)
+        stats = wavelet_ot.compute_wavelet_phase_stats(anc_lat, abs_offset=0)
+
+        closeup_rgb = torch.where(r < 0.45, torch.full_like(anc_rgb, -0.10), torch.full_like(anc_rgb, -0.55))
+        closeup_lat = _latent_from_rgb_map(closeup_rgb)
+        out_cut = wavelet_ot.stabilize_wavelet_ot(closeup_lat, stats, abs_offset=0, strength=0.70, same_shot=False)
+        out_same = wavelet_ot.stabilize_wavelet_ot(closeup_lat, stats, abs_offset=0, strength=0.70, same_shot=True)
+        # Same-shot radial vignette lifts corners aggressively; cut mode skips vignette equalizer completely.
+        outer_mask = (r.squeeze() > 0.75)
+        cut_outer_y = float(_rgb_map_luma(_latent_to_rgb_map(out_cut))[:, :, outer_mask].mean().item())
+        same_outer_y = float(_rgb_map_luma(_latent_to_rgb_map(out_same))[:, :, outer_mask].mean().item())
+        self.assertLess(cut_outer_y, same_outer_y - 0.05)
+
+        # 2. Genuine 21D orthogonal variance explosion & mean drift on real ViT3D VAE latents are actively bounded.
+        torch.manual_seed(707)
+        u_perp = wavelet_ot.H3_ORTHO_NULLSPACE_BASIS
+        base_ortho = torch.randn(1, 5, 16, 16, 21) * 0.50
+        anc_z = _latent_from_rgb_map(torch.zeros(1, 3, 5, 16, 16)) + torch.einsum('bthwk,ck->bcthw', base_ortho, u_perp)
+        drifted_ortho = base_ortho * 1.65 + 0.40
+        drifted_z = _latent_from_rgb_map(torch.zeros(1, 3, 5, 16, 16)) + torch.einsum('bthwk,ck->bcthw', drifted_ortho, u_perp)
+        st = wavelet_ot.compute_wavelet_phase_stats(anc_z, abs_offset=0)
+        fixed_z = wavelet_ot.stabilize_wavelet_ot(drifted_z, st, abs_offset=0, strength=0.80, same_shot=False)
+        fixed_proj = torch.einsum('bcthw,ck->bkthw', fixed_z.float(), u_perp)
+        drift_before = float((torch.einsum('bcthw,ck->bkthw', drifted_z.float(), u_perp).mean((2, 3, 4)) - st[1].ortho_mean.squeeze()).abs().mean().item())
+        drift_after = float((fixed_proj.mean((2, 3, 4)) - st[1].ortho_mean.squeeze()).abs().mean().item())
+        std_before = float(torch.einsum('bcthw,ck->bkthw', drifted_z.float(), u_perp).std((2, 3, 4), unbiased=False).mean().item())
+        std_after = float(fixed_proj.std((2, 3, 4), unbiased=False).mean().item())
+        self.assertLess(drift_after, 0.35 * drift_before)
+        self.assertLess(std_after, 0.85 * std_before)
+
 
 if __name__ == '__main__':
     unittest.main()

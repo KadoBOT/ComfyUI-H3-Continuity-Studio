@@ -401,6 +401,65 @@ def _cycle_huber_gates(discrepancies: torch.Tensor, huber_delta: float) -> torch
     return weights
 
 
+def _estimate_phase0_rgb_baseline(
+    mu_cpu: torch.Tensor,
+    centroids_cpu: torch.Tensor,
+    p0_indices: list[int],
+    is_p14: list[bool],
+    frozen: torch.Tensor,
+    cut_threshold: float,
+) -> torch.Tensor:
+    """Estimate native H3 VAE Phase-0 vs Phase-1..4 linear-RGB offset `[B, 3]` on CPU.
+
+    Real MiniMax H3 Video VAEs encode 1-frame Phase-0 tokens at a consistent ~-0.045..-0.055 static-RGB
+    offset relative to 4-frame Phase-1..4 tokens even when decoded pixel brightness is completely flat.
+    Prefer frozen carried-prefix Phase-0 tokens when present (continuing clips); otherwise use the
+    clip-wide median Phase-0 offset so native VAE encoding is preserved while excess breathing is caught.
+    """
+    bsz = int(mu_cpu.shape[0])
+    out = torch.zeros((bsz, 3), dtype=torch.float32)
+    for b in range(bsz):
+        frozen_discs: list[torch.Tensor] = []
+        all_discs: list[torch.Tensor] = []
+        for k in p0_indices:
+            ref = _predict_phase14_baseline_1d(mu_cpu[b], centroids_cpu, k, is_p14, cut_threshold)
+            if ref is not None:
+                d = mu_cpu[b, k] - ref
+                all_discs.append(d)
+                if bool(frozen[k].item()):
+                    frozen_discs.append(d)
+        src = frozen_discs if frozen_discs else all_discs
+        if src:
+            out[b] = torch.stack(src, dim=0).median(dim=0).values
+    return out
+
+
+def _resolve_phase0_baseline(
+    phase0_baseline: torch.Tensor | str | None,
+    mu_cpu: torch.Tensor,
+    centroids_cpu: torch.Tensor,
+    p0_indices: list[int],
+    is_p14: list[bool],
+    frozen: torch.Tensor,
+    cut_threshold: float,
+) -> torch.Tensor | None:
+    if phase0_baseline is None:
+        return None
+    if isinstance(phase0_baseline, str):
+        key = phase0_baseline.strip().lower()
+        if key in ("", "none", "off"):
+            return None
+        if key == "auto":
+            return _estimate_phase0_rgb_baseline(mu_cpu, centroids_cpu, p0_indices, is_p14, frozen, cut_threshold)
+        raise ValueError(f"{WHO}: unknown phase0_baseline {phase0_baseline!r}; expected None, 'auto', or [B, 3] tensor")
+    t = torch.as_tensor(phase0_baseline, dtype=torch.float32).detach().cpu()
+    if t.ndim == 1 and int(t.shape[0]) == 3:
+        return t.unsqueeze(0).expand(int(mu_cpu.shape[0]), 3).clone()
+    if t.ndim == 2 and tuple(t.shape) == (int(mu_cpu.shape[0]), 3):
+        return t.clone()
+    raise ValueError(f"{WHO}: phase0_baseline tensor must have shape [3] or [B, 3], got {tuple(t.shape)}")
+
+
 def equalize_h3_phase_pulse(
     video: torch.Tensor,
     *,
@@ -413,6 +472,7 @@ def equalize_h3_phase_pulse(
     freeze_start: bool | int = False,
     freeze_end: bool | int = False,
     frozen_mask: torch.Tensor | None = None,
+    phase0_baseline: torch.Tensor | str | None = None,
     out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Notch-equalize H3's periodic 5-token `(1, 4, 4, 4, 4)` Phase-0 vs Phase-1..4 breathing pulse.
@@ -461,13 +521,20 @@ def equalize_h3_phase_pulse(
     scale_cpu = torch.ones((bsz, num_tokens, 3), dtype=torch.float32)
     modified_mask = torch.zeros((bsz, num_tokens), dtype=torch.bool)
 
+    baseline_b0 = _resolve_phase0_baseline(
+        phase0_baseline, mu_cpu, centroids_cpu, p0_indices, is_p14, frozen, cut_threshold
+    )
+
     for b in range(bsz):
         raw_disc = torch.zeros((num_cycles, 3), dtype=torch.float32)
         valid_cycle = [False] * num_cycles
         for q, k in enumerate(p0_indices):
             ref = _predict_phase14_baseline_1d(mu_cpu[b], centroids_cpu, k, is_p14, cut_threshold)
             if ref is not None:
-                raw_disc[q] = mu_cpu[b, k] - ref
+                disc = mu_cpu[b, k] - ref
+                if baseline_b0 is not None:
+                    disc = disc - baseline_b0[b]
+                raw_disc[q] = disc
                 valid_cycle[q] = True
 
         gates = _cycle_huber_gates(raw_disc, huber_delta) if eff_strength > 0.0 else torch.zeros(num_cycles)
@@ -753,6 +820,7 @@ def rts_smooth_latent_photometry(
     freeze_start: bool | int = False,
     freeze_end: bool | int = False,
     frozen_mask: torch.Tensor | None = None,
+    phase0_baseline: torch.Tensor | str | None = None,
     out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Zero-phase bidirectional Rauch-Tung-Striebel (RTS) / Robust Kalman photometric trajectory smoother.
@@ -787,10 +855,35 @@ def rts_smooth_latent_photometry(
     obs_cpu = obs_lcc.detach().cpu()
     centroids_cpu = h3_token_frame_centroids(num_tokens, abs_offset=abs_offset, device="cpu", dtype=torch.float32)
 
+    obs_for_rts = obs_cpu
+    if phase0_baseline is not None:
+        is_p0 = [((int(abs_offset) + k) % 5 == 0) for k in range(num_tokens)]
+        is_p14 = [not flag for flag in is_p0]
+        p0_indices = [k for k, flag in enumerate(is_p0) if flag]
+        if p0_indices and any(is_p14):
+            if isinstance(phase0_baseline, str) and phase0_baseline.strip().lower() == "auto":
+                # Measure Phase-0 offset directly in the same LCC observation space so RTS sees a continuous curve.
+                b0_lcc = _estimate_phase0_rgb_baseline(obs_cpu, centroids_cpu, p0_indices, is_p14, frozen, cut_threshold)
+            else:
+                b0_rgb = _resolve_phase0_baseline(
+                    phase0_baseline,
+                    torch.einsum("btc,dc->btd", obs_cpu, RGB_FROM_LCC),
+                    centroids_cpu,
+                    p0_indices,
+                    is_p14,
+                    frozen,
+                    cut_threshold,
+                )
+                b0_lcc = torch.einsum("bd,cd->bc", b0_rgb, LCC_FROM_RGB) if b0_rgb is not None else None
+            if b0_lcc is not None:
+                obs_for_rts = obs_cpu.clone()
+                p0_t = torch.tensor(p0_indices, dtype=torch.long)
+                obs_for_rts[:, p0_t, :] = obs_for_rts[:, p0_t, :] - b0_lcc.unsqueeze(1)
+
     delta_lcc_cpu = torch.zeros_like(obs_cpu)
     for b in range(bsz):
         smoothed_b = _rts_smooth_lcc_trajectory_1b(
-            obs_cpu[b],
+            obs_for_rts[b],
             centroids_cpu,
             frozen,
             obs_noise=obs_noise,
@@ -800,7 +893,7 @@ def rts_smooth_latent_photometry(
             huber_delta=huber_delta,
             cut_threshold=cut_threshold,
         )
-        delta_lcc_cpu[b] = eff_strength * (smoothed_b - obs_cpu[b])
+        delta_lcc_cpu[b] = eff_strength * (smoothed_b - obs_for_rts[b])
         if bool(frozen.any().item()):
             delta_lcc_cpu[b, frozen] = 0.0
 
@@ -840,6 +933,7 @@ def deflicker_h3_latent(
     freeze_start: bool | int = False,
     freeze_end: bool | int = False,
     frozen_mask: torch.Tensor | None = None,
+    phase0_baseline: torch.Tensor | str | None = None,
     out_dtype: torch.dtype | None = None,
 ) -> Any:
     """Apply 5-token phase-pulse notch equalization followed by zero-phase RTS photometric smoothing.
@@ -864,6 +958,7 @@ def deflicker_h3_latent(
                 freeze_start=freeze_start,
                 freeze_end=freeze_end,
                 frozen_mask=frozen_mask,
+                phase0_baseline=phase0_baseline,
                 out_dtype=work_dtype,
             )
             if huber_delta is not None:
@@ -882,6 +977,7 @@ def deflicker_h3_latent(
                 freeze_start=freeze_start,
                 freeze_end=freeze_end,
                 frozen_mask=frozen_mask,
+                phase0_baseline=phase0_baseline,
                 out_dtype=orig_dtype,
             )
             if huber_delta is not None:
@@ -919,6 +1015,7 @@ def deflicker_h3_latent(
             freeze_start=freeze_start,
             freeze_end=freeze_end,
             frozen_mask=frozen_mask,
+            phase0_baseline=phase0_baseline,
             out_dtype=out_dtype,
         )
         return comfy.nested_tensor.NestedTensor((new_video, audio.clone()))
@@ -941,6 +1038,7 @@ def deflicker_h3_latent(
             freeze_start=freeze_start,
             freeze_end=freeze_end,
             frozen_mask=frozen_mask,
+            phase0_baseline=phase0_baseline,
             out_dtype=out_dtype,
         )
         return out_dict

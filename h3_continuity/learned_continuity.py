@@ -511,7 +511,10 @@ class CalibratedVAEWrapper:
         if not torch.is_tensor(encoded):
             return encoded
         z5 = encoded.unsqueeze(0) if encoded.ndim == 4 else encoded
-        if z5.ndim != 5 or int(z5.shape[1]) != LATENT_CHANNELS:
+        # Skip single-frame encodes (T < 2): continuation guide keyframes (MiniMaxH3AddGuide),
+        # first/last stills, @image references, and face crops are not multi-hop video rollouts and
+        # must stay matched to the host VAE's native single-frame latent manifold.
+        if z5.ndim != 5 or int(z5.shape[1]) != LATENT_CHANNELS or int(z5.shape[2]) < 2:
             return encoded
         with _pause_malloc_graph():
             cal = _module_for_device(self._calibrator, z5.device)
@@ -601,22 +604,31 @@ class H3SeamTransitionAdapter(nn.Module):
         prefix = zf[:, :, :c_tok]
         post = zf[:, :, c_tok : c_tok + win]  # [B, 24, win, H, W]
 
-        # 1. Phase-matched reference token from the carried prefix for each post-seam token k in 0..win-1
-        # Pure integer phase math avoids any per-token GPU->CPU .item() / torch.nonzero stream syncs.
+        # 1. Seam-adjacent phase-category reference token from the carried prefix for each post-seam token k in 0..win-1.
+        # Match Phase-0 (1f) to the nearest Phase-0 prefix token, and Phase-1..4 (4f) to the nearest Phase-1..4 exit token
+        # (never pulling post[0] back toward a stale 17-frame-older prefix token).
         post_phases = token_phases(win, abs_offset + c_tok, device=zf.device)
-        last_prefix_phase = (int(abs_offset) + c_tok - 1) % NUM_PHASES
-        ref_indices = []
-        for k in range(win):
-            p_k = (int(abs_offset) + c_tok + k) % NUM_PHASES
-            back = (last_prefix_phase - p_k) % NUM_PHASES
-            cand_idx = c_tok - 1 - back
-            ref_indices.append(cand_idx if cand_idx >= 0 else (c_tok - 1))
+        last_p0_idx = next((i for i in range(c_tok - 1, -1, -1) if (int(abs_offset) + i) % NUM_PHASES == 0), c_tok - 1)
+        last_p14_idx = next((i for i in range(c_tok - 1, -1, -1) if (int(abs_offset) + i) % NUM_PHASES != 0), c_tok - 1)
+        ref_indices = [
+            last_p0_idx if ((int(abs_offset) + c_tok + k) % NUM_PHASES == 0) else last_p14_idx
+            for k in range(win)
+        ]
         ref_idx_t = torch.tensor(ref_indices, device=zf.device, dtype=torch.long)
         z_phase_ref = prefix[:, :, ref_idx_t]  # [B, 24, win, H, W]
 
-        # 2. Phase-grid kinematic velocity across the end of the carried prefix (normalized per frame)
-        dt_pre = max(1.0, _frame_center_time(abs_offset + c_tok - 1) - _frame_center_time(abs_offset + c_tok - 2))
-        v_per_frame = (prefix[:, :, -1] - prefix[:, :, -2]) / dt_pre  # [B, 24, H, W]
+        # 2. Same-category kinematic velocity across the end of the carried prefix (normalized per frame).
+        # Never subtract a 1-frame Phase-0 token from a 4-frame Phase-1 token (happens on every 5k+2 H3 context length!).
+        last_is_p0 = ((int(abs_offset) + c_tok - 1) % NUM_PHASES == 0)
+        prev_vel_idx = next(
+            (i for i in range(c_tok - 2, -1, -1) if (((int(abs_offset) + i) % NUM_PHASES == 0) == last_is_p0)),
+            None,
+        )
+        if prev_vel_idx is not None:
+            dt_pre = max(1.0, _frame_center_time(abs_offset + c_tok - 1) - _frame_center_time(abs_offset + prev_vel_idx))
+            v_per_frame = (prefix[:, :, -1] - prefix[:, :, prev_vel_idx]) / dt_pre  # [B, 24, H, W]
+        else:
+            v_per_frame = torch.zeros_like(prefix[:, :, -1])
         t_anchor = _frame_center_time(abs_offset + c_tok - 1)
         dts = torch.tensor(
             [max(0.5, _frame_center_time(abs_offset + c_tok + k) - t_anchor) for k in range(win)],
@@ -633,7 +645,7 @@ class H3SeamTransitionAdapter(nn.Module):
         envelope = 0.5 * (1.0 + torch.cos(math.pi * (k_idx + 0.5) / float(self.window_tokens + 0.5)))
         env5 = envelope.view(1, 1, win, 1, 1)
 
-        # Branch A: Per-phase mean/std alignment toward matching-phase prefix reference
+        # Branch A: Per-phase mean/std alignment toward seam-adjacent matching-category prefix reference
         p_mean_w = torch.sigmoid(self.phase_mean_gain[post_phases]).T.view(1, c, win, 1, 1) * 0.5
         p_std_w = torch.sigmoid(self.phase_std_gain[post_phases]).T.view(1, c, win, 1, 1) * 0.5
         cur_m = post.mean(dim=(3, 4), keepdim=True)
@@ -643,6 +655,16 @@ class H3SeamTransitionAdapter(nn.Module):
         stat_aligned = (post - cur_m) * (1.0 + p_std_w * (ref_s / cur_s - 1.0)) + (cur_m + p_mean_w * (ref_m - cur_m))
         stat_res = stat_aligned - post
 
+        # Spatial composition-continuity gate in [0, 1] for pixel-wise kinematic/conv branches (B & C).
+        # Prevents double-exposure ghosting when camera motion or framing transitions across the seam,
+        # while keeping pure channel-statistics alignment (Branch A) active.
+        p_ref0 = z_phase_ref[:, :, 0]
+        p_post0 = post[:, :, 0]
+        ref_c = (p_ref0 - p_ref0.mean(dim=(-2, -1), keepdim=True)).reshape(b, -1)
+        post_c = (p_post0 - p_post0.mean(dim=(-2, -1), keepdim=True)).reshape(b, -1)
+        cos_seam = (ref_c * post_c).sum(dim=-1) / (ref_c.norm(dim=-1) * post_c.norm(dim=-1)).clamp_min(1e-6)
+        spatial_gate = ((cos_seam - 0.72) / 0.16).clamp(0.0, 1.0).view(b, 1, 1, 1, 1)
+
         # Branch B: Kinematic trajectory velocity blend on low-frequency component
         low_post, _ = _split_hf_3x3(post)
         low_kin, _ = _split_hf_3x3(z_kin_target)
@@ -651,7 +673,7 @@ class H3SeamTransitionAdapter(nn.Module):
 
         # Branch C: Low-rank 3D spatiotemporal residual network
         oh = phase_onehot_5d(b, win, h, w, abs_offset=abs_offset + c_tok, device=zf.device, dtype=torch.float32)
-        seam_diff = post - prefix[:, :, -1:].expand_as(post)
+        seam_diff = post - z_phase_ref
         feat_in = torch.cat([post - z_phase_ref, low_kin - low_post, seam_diff, oh], dim=1)
         feat = F.silu(self.in_proj(feat_in))
         feat = self.st_dw(F.pad(feat, (1, 1, 1, 1, 1, 1), mode="replicate"))
@@ -659,7 +681,7 @@ class H3SeamTransitionAdapter(nn.Module):
         net_res = self.out_proj(feat)
 
         cap = self.step_cap.abs().clamp(0.05, 0.80).view(1, c, 1, 1, 1)
-        total_delta = env5 * cap * torch.tanh((stat_res + kin_res + net_res) / cap)
+        total_delta = env5 * cap * torch.tanh((stat_res + spatial_gate * (kin_res + net_res)) / cap)
 
         # Strictly touch ONLY [c_tok : c_tok + win]; [:c_tok] and [gen_end:] stay bit-identical!
         out = video_latent.clone()
@@ -1676,6 +1698,7 @@ if _comfy_io is not None:
                     strength=df_str,
                     freeze_start=ctx_tok,
                     freeze_end=end_tok,
+                    phase0_baseline="auto",
                 )
                 if ctx_tok > 0:
                     video_out[:, :, :ctx_tok] = video[:, :, :ctx_tok]

@@ -856,6 +856,38 @@ class LearnedContinuityTests(unittest.TestCase):
             self.assertEqual(by_id[10302].get("widgets_values"), [0.65, "context_contrast", "28", 0.1, 0.38])
             self.assertEqual((by_id[10302].get("widgets_values_named") or {}).get("stg_mode"), "context_contrast")
 
+    def test_calibrated_vae_skips_single_frame_t1_and_adapter_avoids_cross_phase_ghosting(self) -> None:
+        # 1. CalibratedVAEWrapper must leave T == 1 single-frame encodes (continuation guides / stills) bit-exact.
+        class _SingleAndMultiVAE:
+            def encode(self, px: torch.Tensor) -> torch.Tensor:
+                t_tok = int(px.shape[0])
+                return torch.ones(1, 24, t_tok, 6, 8, dtype=torch.float32) * 0.25
+
+        raw_vae = _SingleAndMultiVAE()
+        cal_vae = lc.wrap_vae_with_calibrator(raw_vae, strength=1.0)
+        z1_raw = raw_vae.encode(torch.zeros(1, 16, 16, 3))
+        z1_cal = cal_vae.encode(torch.zeros(1, 16, 16, 3))
+        self.assertTrue(torch.equal(z1_cal, z1_raw))
+        z5_raw = raw_vae.encode(torch.zeros(5, 16, 16, 3))
+        z5_cal = cal_vae.encode(torch.zeros(5, 16, 16, 3))
+        self.assertFalse(torch.equal(z5_cal, z5_raw))
+
+        # 2. H3SeamTransitionAdapter must NOT bleed a Phase-0 offset at prefix[-2] (c_tok=12 -> idx 10 is Phase 0!)
+        #    nor spatially ghost prefix[-1] onto an uncorrelated post-seam composition shift.
+        adapter = lc.load_seam_transition_adapter()
+        torch.manual_seed(909)
+        frame_a = torch.randn(1, 24, 1, 10, 12)
+        frame_b = torch.randn(1, 24, 1, 10, 12)  # completely different post-seam composition (cos ~ 0)
+        # Normalize both frames to identical per-channel spatial mean & std so stat_res == 0.
+        frame_b = (frame_b - frame_b.mean(dim=(-2, -1), keepdim=True)) / frame_b.std(dim=(-2, -1), unbiased=False, keepdim=True).clamp_min(1e-5)
+        frame_b = frame_b * frame_a.std(dim=(-2, -1), unbiased=False, keepdim=True) + frame_a.mean(dim=(-2, -1), keepdim=True)
+        z_shift = torch.cat([frame_a.repeat(1, 1, 12, 1, 1), frame_b.repeat(1, 1, 10, 1, 1)], dim=2)
+        # Put a strong Phase-0 offset at t=10 (prefix[-2]) to verify cross-phase velocity is ignored!
+        z_shift[:, :, 10] -= 0.50
+        out_shift = adapter(z_shift, ctx_tok=12, strength=1.0)
+        # Spatial gate shuts off kin_res + net_res on composition shift -> zero ghosting on post[0]!
+        self.assertLess(float((out_shift[:, :, 12] - z_shift[:, :, 12]).abs().max().item()), 1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()
