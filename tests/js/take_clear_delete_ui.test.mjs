@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {TakesClient, TakesPanel} from '../../web/h3c_takes.mjs';
+import {TakesClient, TakesPanel, reconcileMissingNote} from '../../web/h3c_takes.mjs';
 
 function installMiniDom() {
   class FakeClassList {
@@ -321,6 +321,88 @@ test('New take and Delete current are disabled and blocked on readOnly timelines
   await panel.clearCurrent(panel.boxSection);
   await panel.remove(panel.boxSection, {scope: 'current'});
   assert.equal(calls.length, 0);
+});
+
+test('TakesClient posts reconcile to /h3c/timeline/takes/reconcile and suppresses follow while pending', async () => {
+  const sent = [];
+  let releaseReconcile;
+  let releaseStatus;
+  const client = new TakesClient(async (url, body) => {
+    sent.push([url, body]);
+    await new Promise((resolve) => { releaseReconcile = resolve; });
+    return {ok: true, reconciled: true};
+  });
+  const inFlightStatus = new Promise((resolve) => { releaseStatus = resolve; });
+  client.watch(inFlightStatus);
+
+  const promise = client.send('reconcile', {active_takes: {b1: '2026-12-05T10:00:00'}});
+  // Immediately after send(), pending > 0 so concurrent statusBody disables follow.
+  assert.equal(client.pending, 1);
+  assert.equal(JSON.parse(client.statusBody({name: 'seq'})).follow, false);
+  // Wait for in-flight status before posting reconcile.
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(sent.length, 0);
+  releaseStatus();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(sent, [['/h3c/timeline/takes/reconcile', {active_takes: {b1: '2026-12-05T10:00:00'}}]]);
+  releaseReconcile();
+  assert.deepEqual(await promise, {ok: true, reconciled: true});
+  assert.equal(client.pending, 0);
+  assert.equal(JSON.parse(client.statusBody({name: 'seq'})).follow, true);
+});
+
+test('clearCurrent records undo step and updates active_takes for normal rendered clips without source/import fields', async () => {
+  const activeUpdates = [];
+  const historyRecords = [];
+  const {panel, editor, commits, undoSteps} = makePanel({
+    takesHandler: async (action) => {
+      if (action === 'clear') return {ok: true, archived: true, folder: 'takes/seg_0001_20261205'};
+      if (action === 'list') return {ok: true, busy: false, box: {in_use: null, takes: [], warnings: []}};
+      return {ok: true};
+    },
+  });
+  editor.host.setActiveTake = (key, created) => activeUpdates.push([key, created]);
+  editor.host.recordTakeHistory = () => historyRecords.push(true);
+  panel.list = {
+    box: 'b1',
+    found: {ok: true, busy: false, box: {in_use: {created: '2026-12-05T10:00:00', seed: 42}, takes: [], warnings: []}},
+  };
+  panel.show();
+  await panel.clearCurrent(panel.boxSection);
+
+  assert.deepEqual(activeUpdates, [['b1', null]]);
+  assert.equal(historyRecords.length, 1);
+  assert.equal(undoSteps.length, 2);
+  assert.equal(commits.length, 0);
+});
+
+test('TakesPanel.use immediately updates client active_takes before committing', async () => {
+  const activeUpdates = [];
+  const {panel, editor, commits} = makePanel({
+    takesHandler: async (action) => {
+      if (action === 'use') return {ok: true, created: '2026-12-05T10:05:00'};
+      return {ok: true};
+    },
+  });
+  editor.host.setActiveTake = (key, created) => activeUpdates.push([key, created]);
+  panel.list = {
+    box: 'b1',
+    found: {ok: true, busy: false, box: {in_use: {created: '2026-12-05T10:00:00', seed: 42}, takes: [], warnings: []}},
+  };
+  await panel.use(panel.boxSection, {folder: 'takes/seg_0001_2', created: '2026-12-05T10:05:00', seed: 42});
+  assert.deepEqual(activeUpdates, [['b1', '2026-12-05T10:05:00']]);
+  assert.equal(commits.length, 1);
+});
+
+test('reconcileMissingNote formats clear user feedback naming deleted takes', () => {
+  const state = {boxes: [{id: 'a'}, {id: 'b'}]};
+  const note = reconcileMissingNote(state, [
+    {key: 'a', kind: 'box', id: 'a', created: '2026-12-05T10:00:00'},
+    {key: 'bridge:b', kind: 'bridge', id: 'b', created: '2026-12-05T10:05:00'},
+  ]);
+  assert.match(note, /clip 1 take 12-05 10:00 \(2026-12-05T10:00:00\)/);
+  assert.match(note, /bridge before clip 2 take 12-05 10:05 \(2026-12-05T10:05:00\)/);
+  assert.match(note, /no longer on disk/);
 });
 
 test('TakesPanel displays predecessor clip number from part.before even when selected clip is at array position 1', () => {
