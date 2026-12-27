@@ -1,5 +1,6 @@
 """What a run was made with, read from the prompt ComfyUI ran: the workflow goes into the take's video, where
 ComfyUI reads it when the file is dropped on the canvas, and the models and LoRAs stay with the take for its row."""
+import math
 import re
 from collections import namedtuple
 
@@ -10,6 +11,10 @@ MODEL_INPUTS = ("unet_name", "ckpt_name")
 # lora_name on the core loaders; lora_name_2 or lora_2 on the loaders that stack several.
 _LORA_INPUT = re.compile(r"lora(?:_name)?(_?\d+)?")
 _STRENGTH_INPUTS = ("strength_model", "strength", "model_weight", "lora_wt")
+_LORA_NAME_KEYS = ("lora", "name", "lora_name")
+_LORA_SWITCH_KEYS = ("active", "on", "enabled")
+_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+_INLINE_LORA = re.compile(rf"<lora:([^:<>]+):\s*({_NUMBER})\s*(?::\s*{_NUMBER}\s*)?>", re.IGNORECASE)
 
 
 def of(node, segment=None):
@@ -84,23 +89,98 @@ def _upstream(prompt, node_id, continues):
 
 
 def _loras(inputs):
+    has_lora_list = _unwrap_list(inputs.get("loras")) is not None
     for name, value in inputs.items():
-        if isinstance(value, dict) and isinstance(value.get("lora"), str):
-            # a row of a loader that lists its LoRAs, each with its own switch
-            found = _lora(value["lora"], value.get("strength")) if value.get("on", True) else None
-        elif isinstance(value, str) and _LORA_INPUT.fullmatch(name):
-            suffix = _LORA_INPUT.fullmatch(name).group(1) or ""
-            strength = next((inputs[key + suffix] for key in _STRENGTH_INPUTS if key + suffix in inputs), None)
-            found = None if inputs.get("switch" + suffix) == "Off" else _lora(value, strength)
-        else:
+        if _is_link(value):
             continue
+        if isinstance(value, dict):
+            if isinstance(value.get("__value__"), (list, tuple)):
+                yield from _lora_list(value["__value__"])
+            elif isinstance(value.get("lora"), str):
+                # a row of a loader that lists its LoRAs, each with its own switch
+                found = _lora_row(value)
+                if found is not None:
+                    yield found
+        elif isinstance(value, (list, tuple)):
+            yield from _lora_list(value)
+        elif isinstance(value, str):
+            match = _LORA_INPUT.fullmatch(name)
+            if match:
+                suffix = match.group(1) or ""
+                strength = next((inputs[key + suffix] for key in _STRENGTH_INPUTS if key + suffix in inputs), None)
+                found = None if inputs.get("switch" + suffix) == "Off" else _lora(value, strength)
+                if found is not None:
+                    yield found
+            elif not has_lora_list:
+                yield from _inline_loras(value)
+
+
+def _unwrap_list(value):
+    if isinstance(value, dict) and isinstance(value.get("__value__"), (list, tuple)):
+        return value["__value__"]
+    if isinstance(value, (list, tuple)) and not _is_link(value):
+        return value
+    return None
+
+
+def _lora_row(row):
+    if any(not row.get(flag, True) or row.get(flag) == "Off" for flag in _LORA_SWITCH_KEYS):
+        return None
+    name = next((row[key] for key in _LORA_NAME_KEYS if isinstance(row.get(key), str)), None)
+    if name is None:
+        return None
+    strength = next((row[key] for key in _STRENGTH_INPUTS if key in row), None)
+    return _lora(name, strength)
+
+
+def _lora_list(value):
+    if isinstance(value, dict):
+        if isinstance(value.get("__value__"), (list, tuple)):
+            yield from _lora_list(value["__value__"])
+        else:
+            found = _lora_row(value)
+            if found is not None:
+                yield found
+        return
+    if not isinstance(value, (list, tuple)):
+        return
+    if len(value) >= 2 and isinstance(value[0], str) and _number(value[1]) is not None:
+        found = _lora(value[0], value[1])
+        if found is not None:
+            yield found
+        return
+    for item in value:
+        yield from _lora_list(item)
+
+
+def _inline_loras(text):
+    for match in _INLINE_LORA.finditer(text):
+        found = _lora(match.group(1), match.group(2))
         if found is not None:
             yield found
 
 
+def _number(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        try:
+            parsed = float(value)
+        except ValueError:
+            return None
+        return parsed if math.isfinite(parsed) else None
+    return None
+
+
 def _lora(name, strength):
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
     if name in ("", "None"):
         return None
-    if isinstance(strength, bool) or not isinstance(strength, (int, float)):
+    value = _number(strength)
+    if value is None:
         return {"name": name}  # a strength that comes from another node isn't in the prompt
-    return {"name": name, "strength": strength} if strength else None
+    return {"name": name, "strength": value} if value else None

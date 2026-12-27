@@ -102,6 +102,104 @@ class GenerationTest(unittest.TestCase):
         self.assertEqual(run_record.generation(graph, "2"), {"models": ["all_in_one.safetensors"], "loras": []})
         self.assertEqual(run_record.generation(graph), {"models": ["all_in_one.safetensors"], "loras": []})
 
+    def test_a_wrapped_value_lora_list_keeps_active_rows_and_skips_companion_inline_tags(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "Lora Loader (LoraManager)", "inputs": {
+            "model": link(1),
+            "text": "<lora:active_one:0.8> <lora:disabled_one:1.0> <lora:zero_one:0>",
+            "loras": {"__value__": [
+                {"name": "active_one", "strength": 0.8, "active": True},
+                {"name": "disabled_one", "strength": 1.0, "active": False},
+                {"name": "zero_one", "strength": "0.0", "active": True},
+                {"name": "string_strength", "strength": "0.65", "active": True},
+            ]},
+        }}
+        graph["3"] = {"class_type": "Lora Loader (LoraManager)", "inputs": {
+            "model": link(2),
+            "text": "<lora:still_disabled:0.9>",
+            "loras": {"__value__": [{"name": "still_disabled", "strength": 0.9, "active": False}]},
+        }}
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "active_one", "strength": 0.8},
+            {"name": "string_strength", "strength": 0.65},
+        ])
+
+    def test_a_list_of_lora_dicts_checks_switch_flags_name_keys_and_strengths(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "CustomLoraList", "inputs": {
+            "model": link(1),
+            "loras": [
+                {"lora": "by_lora.safetensors", "strength_model": 0.7, "on": True},
+                {"lora_name": "by_lora_name.safetensors", "model_weight": "0.5", "enabled": True},
+                {"name": "by_name.safetensors", "lora_wt": True, "active": True},
+                {"lora": "off_flag.safetensors", "strength": 0.9, "on": False},
+                {"name": "disabled_flag.safetensors", "strength": 0.9, "enabled": False},
+                {"name": "inactive_flag.safetensors", "strength": 0.9, "active": False},
+                {"name": "None", "strength": 0.9, "active": True},
+                {"name": "", "strength": 0.9, "active": True},
+            ],
+        }}
+        del graph["3"]["inputs"]["lora_name"]
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "by_lora.safetensors", "strength": 0.7},
+            {"name": "by_lora_name.safetensors", "strength": 0.5},
+            {"name": "by_name.safetensors"},
+        ])
+
+    def test_a_tuple_or_nested_list_stack_is_read_and_node_links_are_skipped(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "LoraStacker", "inputs": {
+            "model": ["1", 1],
+            "lora_stack": [
+                ("first.safetensors", 0.75, 1.0),
+                ["second.safetensors", "0.4"],
+                [("nested.safetensors", 1)],
+                ("zero.safetensors", 0, 1.0),
+                ("bool_strength.safetensors", True),
+                ("None", 0.5),
+                ["not_a_lora", "text"],
+            ],
+        }}
+        del graph["3"]["inputs"]["lora_name"]
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "first.safetensors", "strength": 0.75},
+            {"name": "second.safetensors", "strength": 0.4},
+            {"name": "nested.safetensors", "strength": 1},
+        ])
+
+    def test_inline_lora_tags_are_parsed_and_malformed_or_zero_tags_are_ignored(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "InlineLoraNode", "inputs": {
+            "model": link(1),
+            "text": ("cinematic <lora:h3/detail:0.8> <lora:style:0.6:0.4> "
+                     "<lora:zero:0> <lora:zero_float:0.0> <lora:None:0.5> <lora::0.5> "
+                     "<lora:bad:abc> <lora:badclip:0.5:xyz> <lora:incomplete>"),
+        }}
+        del graph["3"]["inputs"]["lora_name"]
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "h3/detail", "strength": 0.8},
+            {"name": "style", "strength": 0.6},
+        ])
+
+    def test_duplicate_loras_across_list_and_inline_loaders_are_deduplicated(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "Lora Loader (LoraManager)", "inputs": {
+            "model": link(1),
+            "loras": {"__value__": [
+                {"name": "style.safetensors", "strength": 1.0, "active": True},
+                {"name": "detail.safetensors", "strength": 0.8, "active": True},
+            ]},
+        }}
+        graph["3"] = {"class_type": "InlineLoraNode", "inputs": {
+            "model": link(2),
+            "text": "<lora:detail.safetensors:0.8> <lora:style.safetensors:1> <lora:extra.safetensors:0.5>",
+        }}
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "style.safetensors", "strength": 1.0},
+            {"name": "detail.safetensors", "strength": 0.8},
+            {"name": "extra.safetensors", "strength": 0.5},
+        ])
+
 
 class Node:
     """An executing node, as ComfyUI sets it up: its hidden inputs are on `hidden`."""
