@@ -140,7 +140,7 @@ def _guide_file_exists(guide_file):
     if not isinstance(guide_file, dict):
         return False
     try:
-        from . import stills
+        from . import still_files as stills
         stills.file_path(guide_file)
         return True
     except (ValueError, OSError, KeyError, TypeError):
@@ -491,7 +491,7 @@ def _resolve_explicit_pin(parsed, pin, by_box, by_layer, folder, seq_name, new_s
         if box_id in by_box:
             candidates.append((folder, by_box[box_id]))
         if saved_takes is None:
-            from . import takes
+            from . import takes_index as takes
             saved_takes = takes.saved_takes(folder)
         for saved in saved_takes:
             if saved.get("entry"):
@@ -740,7 +740,7 @@ def extract_frame_image(source, folder=None):
             file_ref = source.get("file")
             path = None
             if isinstance(file_ref, dict):
-                from . import stills
+                from . import still_files as stills
                 path = stills.file_path(file_ref)
             elif isinstance(file_ref, str) and os.path.isfile(file_ref):
                 path = file_ref
@@ -1003,7 +1003,7 @@ def project_last_frame_prompt(
 
     if not isinstance(prompt, str) or not prompt.strip():
         return ""
-    from .still_prompt_preparation import _shots
+    from .still_prompt_schema import _shots
 
     shots, style = _shots(prompt)
     chosen_num = shots[-1]["number"]

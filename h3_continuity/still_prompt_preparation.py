@@ -13,6 +13,16 @@ import re
 import folder_paths
 
 from . import image_descriptions, reference_replacements, story_backend, story_bible, stills, studio_pictures, timeline as rules
+from .still_prompt_schema import (  # noqa: F401
+    BOX_FIELDS,
+    COMPONENTS,
+    NATIVE,
+    _identifier,
+    _records,
+    _shots,
+    _visual,
+    validate,
+)
 from .timing import FPS
 
 PH3_IMAGE = """The still generator is Pruna P-H3-Image, an image model based on MiniMax H3.

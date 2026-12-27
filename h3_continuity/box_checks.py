@@ -150,7 +150,8 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
     carried_tail = (entry.get("timeline") or {}).get("carried_tail")
     if carried_tail and store.has_segment_latents(src_dir, previous) and store.has_segment_latents(src_dir, entry):
         try:
-            from . import stacks, timeline_node as tl_node
+            from . import stacks_helpers as stacks
+            from .timeline_node_core import media_frames as tl_node
             manifest = store.load_manifest(src_dir)
             current_tail = tl_node._tail_carry_digest(
                 src_dir, parsed, prev_idx, previous, manifest, context,

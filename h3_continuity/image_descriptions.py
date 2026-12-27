@@ -21,6 +21,23 @@ from PIL import Image, ImageOps
 
 from . import llm, project_store, story_backend, story_keys, studio_db
 
+_writer_busy_check = None
+
+
+def register_writer_busy_check(fn):
+    global _writer_busy_check
+    _writer_busy_check = fn
+
+
+def _writer_jobs_busy():
+    if _writer_busy_check is not None:
+        return _writer_busy_check()
+    import sys
+    jobs_mod = sys.modules.get("h3_continuity.story_writer_core.jobs")
+    if jobs_mod is not None and hasattr(jobs_mod, "WRITER_JOBS"):
+        return jobs_mod.WRITER_JOBS.busy()
+    return None
+
 IDENTITY = "identity-traits-v1"
 SCENE = "idea-scene-v1"
 CONTINUITY = "continuity-state-v1"
@@ -334,7 +351,7 @@ def _read_story_text(prompt, value, depth=0):
 
 
 async def providers(body):
-    from . import story_inputs, story_vram, story_writer
+    from . import story_inputs, story_vram
     prompt = body.get("prompt")
     if not isinstance(prompt, dict):
         return {}, []
@@ -350,7 +367,7 @@ async def providers(body):
             links[name] = inputs[name]
         settings[name] = text.strip() if way == "text" else ""
     if links:
-        busy = story_writer.WRITER_JOBS.busy()
+        busy = _writer_jobs_busy()
         if busy:
             raise ValueError(busy["error"])
         comfy = story_vram.Comfy()
@@ -804,10 +821,10 @@ async def describe_continuity(
                 except Exception:
                     candidates = []
 
-        from . import story_vram, story_writer
+        from . import story_vram
 
         async with GENERATING:
-            if story_writer.WRITER_JOBS.busy():
+            if _writer_jobs_busy():
                 return _empty_continuity()
             try:
                 if story_vram.Comfy().busy():

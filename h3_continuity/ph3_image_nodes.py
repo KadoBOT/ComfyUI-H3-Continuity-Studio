@@ -10,8 +10,13 @@ from comfy_api.latest import io
 from comfy_execution.graph_utils import GraphBuilder
 
 
-# Same custom type as still_nodes.StillRecipeType; declared here to keep this module free of that import cycle.
-StillRecipeType = io.Custom("H3C_STILL_RECIPE")
+from .node_contracts import StillRecipeType
+from .still_generator_helpers import (
+    apply_lora_stack,
+    choose_installed_model,
+    list_installed_models,
+    sorted_reference_images,
+)
 
 UPSTREAM = "https://huggingface.co/PrunaAI/P-H3-Image-Comfy"
 SIGMAS = "1.0, 0.984753, 0.967905, 0.951688, 0.925372, 0.881923, 0.810083, 0.528718, 0.0"
@@ -40,12 +45,12 @@ LABELS = {"diffusion_model": "diffusion model", "text_encoder": "text encoder", 
 def installed(component):
     """P-H3-Image files of one component that ComfyUI can see, including extra_model_paths.yaml folders."""
     folder, contains, excludes, _ = COMPONENTS[component]
-    names = []
-    for name in folder_paths.get_filename_list(folder):
-        base = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
-        if contains in base and not any(word in base for word in excludes):
-            names.append(name)
-    return names
+    return list_installed_models(
+        folder,
+        contains=contains,
+        excludes=excludes,
+        get_filename_list=folder_paths.get_filename_list,
+    )
 
 
 def _missing_message(component):
@@ -58,12 +63,16 @@ def _missing_message(component):
 def choose(component, name):
     """The selected file, or an error that says what to install."""
     found = installed(component)
-    if name in found:
-        return name
-    if not found or name == MISSING:
-        raise ValueError(_missing_message(component))
-    raise ValueError(f"P-H3-Image {LABELS[component]} {name!r} is not an installed p-h3-image file. Select one of: "
-                     + ", ".join(found) + ".")
+    return choose_installed_model(
+        name,
+        found,
+        missing_sentinel=MISSING,
+        missing_message=lambda: _missing_message(component),
+        invalid_message=lambda items: (
+            f"P-H3-Image {LABELS[component]} {name!r} is not an installed p-h3-image file. Select one of: "
+            + ", ".join(items) + "."
+        ),
+    )
 
 
 def require_core(upsampler=False):
@@ -115,19 +124,12 @@ class H3C_PH3StillSize(io.ComfyNode):
 def build(*, diffusion_model, text_encoder, vae, prompt, instruction, seed, width, height, images, prompt_upsampler=OFF,
           lora_stack=None):
     """(GraphBuilder, image output) of the official P-H3-Image graph. `images` maps image_N to pixels."""
-    references = {name: pixels for name, pixels in sorted(images.items(), key=lambda item: int(item[0].rsplit("_", 1)[-1]))
-                  if pixels is not None}
+    references = sorted_reference_images(images)
     text = prompt.strip() if not instruction.strip() else prompt.strip() + "\n\n" + instruction.strip()
     g = GraphBuilder()
     unet = g.node("UNETLoader", unet_name=diffusion_model, weight_dtype="default")
     clip = g.node("CLIPLoader", clip_name=text_encoder, type="minimax", device="default")
-    model_link, clip_link = unet.out(0), clip.out(0)
-    for lora_name, strength_model, strength_clip in lora_stack or []:
-        if not lora_name or lora_name == "None" or (strength_model == 0 and strength_clip == 0):
-            continue
-        lora = g.node("LoraLoader", model=model_link, clip=clip_link, lora_name=lora_name,
-                      strength_model=strength_model, strength_clip=strength_clip)
-        model_link, clip_link = lora.out(0), lora.out(1)
+    model_link, clip_link = apply_lora_stack(g, unet.out(0), clip.out(0), lora_stack)
     model = g.node("MiniMaxH3SigmaShift", model=model_link, shift_video=1.0, shift_audio=1.0)
     vae_node = g.node("VAELoader", vae_name=vae)
     positive_text = text

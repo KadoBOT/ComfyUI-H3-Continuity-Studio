@@ -14,7 +14,8 @@ import tempfile
 
 import torch
 
-from . import latents, media, nodes, patches, stacks, store, takes, timing
+from . import latents, media, patches, stacks, store, takes_index as takes, timing
+from .nodes_core import locks as nodes
 from . import timeline as rules
 from .timing import FPS, GRID_STEP
 
@@ -413,8 +414,8 @@ def request(body: dict) -> dict:
     """HTTP handler payload for `POST /h3c/timeline/flatten`."""
     if not isinstance(body, dict):
         return {"ok": False, "error": "H3 Timeline: flatten requires a JSON object"}
-    from . import timeline_node
-    from .timeline_api.service import authorize_sequence
+    from .timeline_node_core import helpers as timeline_node
+    from .sequence_auth import authorize_sequence
 
     try:
         authorize_sequence(body.get("name"), None, "save_segment")
@@ -452,7 +453,7 @@ def request(body: dict) -> dict:
                         "box": box_id,
                         "index": index + 1,
                     }
-                crf = int(body.get("crf", timeline_node.FULL_VIDEO_CRF))
+                crf = int(body.get("crf", media.FULL_VIDEO_CRF))
                 return flatten_instant_cpu(
                     folder, parsed, manifest, index, crf=crf, known=known, context=context
                 )

@@ -3,7 +3,8 @@
 A window is (source box index, frame after the source's replay, label), as `timeline.memory_sources` gives them.
 Only moments from an entity's current look count, so a look change drops the older ones. Nothing here reads a file:
 `visual_memory.records` checks that each source box is rendered."""
-from . import story_bible, timeline as rules
+from . import story_bible_schema as story_bible
+from .timeline_core import slot_api as rules
 
 MAX_WINDOWS = 3
 

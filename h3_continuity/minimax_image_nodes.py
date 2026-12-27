@@ -13,15 +13,26 @@ import folder_paths
 from comfy_api.latest import io
 from comfy_execution.graph_utils import GraphBuilder
 
-from .scene_map import REFERENCE_ATTRIBUTE as SCENE_MAP_MEGAPIXELS
+from .node_contracts import (
+    DEFAULT_REFERENCE_MEGAPIXELS as REFERENCE_MEGAPIXELS,
+    LEGACY_REFERENCE_MEGAPIXELS_ATTR as SCENE_MAP_MEGAPIXELS,
+    ReferenceSizingType,
+    StillRecipeType,
+    resolve_reference_megapixels,
+)
+from .still_generator_helpers import (
+    apply_lora_stack,
+    choose_installed_model,
+    list_installed_models,
+    normalize_model_basename as _base,
+    sorted_reference_images,
+)
 
-StillRecipeType = io.Custom('H3C_STILL_RECIPE')
 UPSTREAM = 'https://huggingface.co/Comfy-Org/MiniMax-H3-Image'
 MISSING = '(none installed)'
 MAX_REFERENCES = 8
 MAX_MEGAPIXELS = 64.0
 MAX_SIDE = 8192
-REFERENCE_MEGAPIXELS = 4.0
 COMPONENTS = {
     'diffusion_model': ('diffusion_models', 'minimax_h3_image_pruned_', 'diffusion model'),
     'text_encoder': ('text_encoders', 'qwen3vl_32b_minimax_h3_', 'text encoder'),
@@ -31,13 +42,13 @@ ENHANCER_PREFIX = 'qwen3.5_'
 OFFICIAL_ENHANCER = 'qwen3.5_9b_w4a8_gptq.safetensors'
 
 
-def _base(name):
-    return name.replace('\\', '/').rsplit('/', 1)[-1].lower()
-
-
 def enhancers():
     """Installed prompt-enhancer models, the one the official templates name first."""
-    names = [name for name in folder_paths.get_filename_list('text_encoders') if _base(name).startswith(ENHANCER_PREFIX)]
+    names = list_installed_models(
+        'text_encoders',
+        prefix=ENHANCER_PREFIX,
+        get_filename_list=folder_paths.get_filename_list,
+    )
     return sorted(names, key=lambda name: _base(name) != OFFICIAL_ENHANCER)
 
 
@@ -48,16 +59,24 @@ def enhancer_text(name):
 
 def installed(component):
     folder, prefix, _ = COMPONENTS[component]
-    return [name for name in folder_paths.get_filename_list(folder)
-            if name.replace('\\', '/').rsplit('/', 1)[-1].lower().startswith(prefix)]
+    return list_installed_models(
+        folder,
+        prefix=prefix,
+        get_filename_list=folder_paths.get_filename_list,
+    )
 
 
 def choose(component, name):
-    if name not in installed(component):
-        folder, _, label = COMPONENTS[component]
-        raise ValueError(f'MiniMax H3 Image {label} {name!r} is not installed. Select an image-model file from '
-                         f'{UPSTREAM} in ComfyUI/models/{folder}. The video and P-H3 image VAEs/models are different.')
-    return name
+    folder, _, label = COMPONENTS[component]
+    return choose_installed_model(
+        name,
+        installed(component),
+        missing_sentinel=MISSING,
+        missing_message=(
+            f'MiniMax H3 Image {label} {name!r} is not installed. Select an image-model file from '
+            f'{UPSTREAM} in ComfyUI/models/{folder}. The video and P-H3 image VAEs/models are different.'
+        ),
+    )
 
 
 def size_at(width, height, megapixels):
@@ -108,11 +127,15 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
                             f'reference edits, like the official edit template, using {OFFICIAL_ENHANCER} or another installed '
                             'Qwen3.5 text model (none installed: prompt used as written). A model name also rewrites text-only '
                             'prompts.'),
+                io.Autogrow.Input('reference_sizing', optional=True, template=io.Autogrow.TemplateNames(
+                    ReferenceSizingType.Input('sizing'), names=[f'image_{i}' for i in range(1, MAX_REFERENCES + 1)], min=0),
+                    tooltip='Optional explicit reference sizing metadata (e.g. from H3 Scene Map or Still Image Source) '
+                            'matching images.image_N slots so intermediate image nodes preserve reference megapixel targets.'),
             ], outputs=[io.Image.Output('image'), StillRecipeType.Output('still_recipe')])
 
     @classmethod
     def execute(cls, diffusion_model, text_encoder, vae, prompt, instruction, seed, width, height, images=None, lora_stack=None,
-                megapixels=0.0, prompt_enhancer='off'):
+                megapixels=0.0, prompt_enhancer='off', reference_sizing=None):
         import nodes
         if 'MiniMaxH3ImageConditioning' not in nodes.NODE_CLASS_MAPPINGS:
             raise ValueError('Update ComfyUI to a version with MiniMaxH3ImageConditioning (native MiniMax H3 Image '
@@ -126,8 +149,7 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
                 raise ValueError(f'MiniMax H3 Image {label} must be a multiple of 32 between 256 and 8192; got {value}.')
         if not prompt.strip():
             raise ValueError('MiniMax H3 Image needs a prompt.')
-        references = {name: value for name, value in sorted((images or {}).items(),
-                      key=lambda item: int(item[0].rsplit('_', 1)[-1])) if value is not None}
+        references = sorted_reference_images(images)
         if len(references) > MAX_REFERENCES:
             raise ValueError(f'MiniMax H3 Image Still supports at most {MAX_REFERENCES} references.')
         text = prompt.strip() + ('\n\n' + instruction.strip() if instruction.strip() else '')
@@ -146,20 +168,14 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
         g = GraphBuilder()
         model = g.node('UNETLoader', unet_name=files['diffusion_model'], weight_dtype='default')
         clip = g.node('CLIPLoader', clip_name=files['text_encoder'], type='minimax', device='default')
-        model_link, clip_link = model.out(0), clip.out(0)
-        for lora_name, strength_model, strength_clip in lora_stack or []:
-            if not lora_name or lora_name == 'None' or (strength_model == 0 and strength_clip == 0):
-                continue
-            lora = g.node('LoraLoader', model=model_link, clip=clip_link, lora_name=lora_name,
-                          strength_model=strength_model, strength_clip=strength_clip)
-            model_link, clip_link = lora.out(0), lora.out(1)
+        model_link, clip_link = apply_lora_stack(g, model.out(0), clip.out(0), lora_stack)
         vae_node = g.node('VAELoader', vae_name=files['vae'])
         for key, value in references.items():
-            # Match the official edit workflow before its native vision/VAE reference scaling. An H3 Scene Map
-            # output names its own, smaller size: a layout needs fewer pixels, and each one costs sampling time.
-            megapixels = getattr(value, SCENE_MAP_MEGAPIXELS, None) or REFERENCE_MEGAPIXELS
+            # Match the official edit workflow before its native vision/VAE reference scaling. Explicit
+            # reference_sizing metadata (from H3C_SceneMap / H3C_StillImageSource) overrides the default 4 MP.
+            ref_mp = resolve_reference_megapixels(key, value, reference_sizing=reference_sizing, default=REFERENCE_MEGAPIXELS)
             resized = g.node('ResizeImageMaskNode', input=value, resize_type='scale total pixels',
-                             **{'resize_type.megapixels': megapixels}, scale_method='area')
+                             **{'resize_type.megapixels': ref_mp}, scale_method='area')
             aligned = g.node('ResizeImageMaskNode', input=resized.out(0), resize_type='scale to multiple',
                              **{'resize_type.multiple': 32}, scale_method='area')
             references[key] = aligned.out(0)

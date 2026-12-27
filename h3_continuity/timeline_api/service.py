@@ -49,57 +49,7 @@ def _take_identity(folder, entry):
     return {"entry":entry,"files":{name:_cached_file_hash(contained(folder,folder/name)) for name in filenames}}
 
 
-def sequence_owner(cls):
-    hidden = getattr(cls, "hidden", None)
-    info = getattr(hidden, "extra_pnginfo", None)
-    return info.get("h3c_api") if isinstance(info, dict) else None
-
-
-def sequence_identity(name):
-    """Match native storage's stripped name and the host filesystem's case rules."""
-    if not isinstance(name, str): return None
-    from ..store import validate_name
-    try: return os.path.normcase(validate_name(name))
-    except ValueError: return None
-
-
-def authorize_sequence(name, owner, operation):
-    """Native pre-write guard; the runtime supplies the authoritative records."""
-    name = sequence_identity(name)
-    if name is None or not re.fullmatch(r"api_[a-f0-9]{32}", name) or _records_provider is None:
-        return
-    records = _records_provider()
-    lease = records.owner_for_sequence(name)
-    if lease is None:
-        return
-    rejected = APIError("project_busy", "Managed Timeline changes must use the project API and its current owner.", status=409)
-    if not isinstance(owner, dict) or owner.get("project_id") != lease["project_id"] or lease["id"] is None:
-        raise rejected
-    if lease["kind"] == "job" and owner.get("job_id") == lease["id"]:
-        job = records.get_job(lease["id"])
-        if job["state"] in ("succeeded", "failed"):
-            raise rejected
-        if owner.get("revision") != job["revision"] or owner.get("profile_sha256") != job["profile_sha256"]:
-            raise rejected
-        supplied = owner.get("owner_token")
-        if not isinstance(supplied, str): raise rejected
-        if operation == "full_video" and secrets.compare_digest(supplied, job["owner_token"]):
-            return
-        attempt = next((item for item in job["attempts"] if item["id"] == owner.get("attempt_id")
-                        and item["unit_id"] == owner.get("unit_id")), None)
-        if (attempt and attempt["state"] in ("submitting", "acknowledged")
-                and secrets.compare_digest(supplied, attempt.get("owner_token", ""))):
-            return job
-    elif lease["kind"] == "mutation" and owner.get("operation_id") == lease["id"]:
-        with records.transaction() as db:
-            row = db.execute("SELECT data,state FROM mutations WHERE id=?", (lease["id"],)).fetchone()
-        if row and row["state"] == "pending":
-            mutation = json.loads(row["data"])
-            supplied = owner.get("owner_token")
-            if (operation in ("take_use", "full_video") and isinstance(supplied, str)
-                    and secrets.compare_digest(supplied, mutation["intent"].get("owner_token", ""))):
-                return
-    raise rejected
+from ..sequence_auth import authorize_sequence, sequence_identity, sequence_owner  # noqa: F401
 
 
 class TimelineAPI:

@@ -305,7 +305,7 @@ def compute_keyframe_guide_index(context_frames: int, guide_frame: int, window: 
 def _validate_keyframe_image(patch_id: str, image) -> dict:
     if not isinstance(image, dict):
         raise ValueError(f"patch {patch_id!r} keyframe_image must be an object")
-    from . import timeline as rules
+    from .timeline_core import primitives as rules
 
     raw_subfolder = image.get("subfolder")
     if (
@@ -570,7 +570,7 @@ def _find_base_entry(timeline, box_index: int, folder: str, manifest: dict) -> d
         if found is not None:
             return found
         if folder:
-            from . import takes
+            from . import takes_index as takes
 
             for item in takes.saved_takes(folder):
                 entry = item.get("entry") if isinstance(item, dict) else None
@@ -641,7 +641,8 @@ def check_flatten_eligibility(
     manifest: dict,
 ) -> FlattenEligibility:
     """Decide whether flattening clip `box_index` can run losslessly on CPU (`instant`) or needs GPU VAE (`gpu`)."""
-    from . import stacks, store, timeline as rules
+    from . import stacks_helpers as stacks, store
+    from .timeline_core import frame_grid as rules
 
     source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
     resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index)

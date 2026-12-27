@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from comfy_extras.nodes_audio import load as load_audio
 from comfy_api.latest import io, ui
 
-from . import timeline as rules
+from .timeline_core import primitives as rules
 from . import reference_replacements
 from . import audio_windows
 from .timing import FPS, sample_at_frame
@@ -27,23 +27,7 @@ def _heard(clip, windows):
             **({'through_bridges': True} if clip.get('through_bridges') is True else {})}
 
 
-def file_path(file):
-    rules.audio_file(file)
-    root = folder_paths.get_directory_by_type(file["type"])
-    path = os.path.realpath(os.path.join(root, file.get("subfolder", ""), file["filename"]))
-    if not folder_paths.is_within_directory(os.path.realpath(root), path):
-        raise ValueError("H3 Timeline: audio must stay inside its ComfyUI folder")
-    if not os.path.isfile(path):
-        raise ValueError(f"H3 Timeline: audio file is missing: {file['filename']}")
-    return path
-
-
-def read(file):
-    try:
-        waveform, sample_rate = load_audio(file_path(file))
-    except (av.error.FFmpegError, ValueError, OSError) as error:
-        raise ValueError(f"H3 Timeline: could not read audio: {error}") from None
-    return {"waveform": waveform.unsqueeze(0), "sample_rate": sample_rate}
+from .media_io import audio_file_path as file_path, picture_file_path, read_audio as read  # noqa: F401
 
 
 def metadata(file):
@@ -160,8 +144,7 @@ def snapshot_replacements(timeline, sources, name, records):
         digest = digest.hexdigest()
         record = records.get(slot, {})
         if record.get('replacement') == source and record.get('digest') == digest:
-            from . import studio_pictures
-            found = studio_pictures.path(record['file'])
+            found = picture_file_path(record['file'])
             if found and record.get('stamp') == [os.stat(found).st_mtime_ns, os.stat(found).st_size]:
                 continue
         saved = ui.AudioSaveHelper.save_audio(audio, f'h3_sequences/{name}/reference_audio_{digest}',

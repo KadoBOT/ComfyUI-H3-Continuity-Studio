@@ -12,7 +12,7 @@ from .. import story_vram, timeline_node
 from .contracts import APIError, digest
 from .service import authorize_sequence, sequence_identity
 
-_internal_validation = contextvars.ContextVar("h3c_api_validation", default=False)
+_internal_validation = story_vram._internal_validation
 
 
 def admission(body):

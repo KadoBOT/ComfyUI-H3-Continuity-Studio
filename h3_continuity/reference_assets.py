@@ -5,7 +5,50 @@ import json
 import math
 import re
 
-from . import image_recipe, stills, story_bible, timeline as rules
+import sys
+
+from . import image_recipe, still_files, story_bible, timeline as rules
+from .reference_assets_schema import (  # noqa: F401
+    CATEGORIES,
+    HASH,
+    LAYOUT_CHOICES,
+    PART_IDS,
+    ROLES,
+    _candidate,
+    _look_from,
+    _native_prompt_map,
+    native_prompt,
+    validate,
+)
+
+_stills_pixel_references = None
+_stills_result = None
+
+
+def register_stills_hooks(*, pixel_references=None, result_fn=None):
+    global _stills_pixel_references, _stills_result
+    if pixel_references is not None:
+        _stills_pixel_references = pixel_references
+    if result_fn is not None:
+        _stills_result = result_fn
+
+
+def _get_pixel_references(*args, **kwargs):
+    if _stills_pixel_references is not None:
+        return _stills_pixel_references(*args, **kwargs)
+    stills_mod = sys.modules.get("h3_continuity.stills")
+    if stills_mod is not None:
+        return stills_mod._pixel_references(*args, **kwargs)
+    raise RuntimeError("stills._pixel_references hook is not registered")
+
+
+def _get_stills_result(*args, **kwargs):
+    if _stills_result is not None:
+        return _stills_result(*args, **kwargs)
+    stills_mod = sys.modules.get("h3_continuity.stills")
+    if stills_mod is not None:
+        return stills_mod.result(*args, **kwargs)
+    raise RuntimeError("stills.result hook is not registered")
 
 CATEGORIES = ('cast', 'locations', 'props')
 ROLES = ('identity', 'appearance', 'location', 'prop', 'scene_layout')
@@ -116,7 +159,7 @@ def _source_hashes(document, row, slots, body, *, parsed=None):
         file = file or next((p.get('file') for p in document.get('pictures',[]) if p['slot']==slot),None)
         if file:
             try:
-                pin = stills.pin_image(file)
+                pin = still_files.pin_image(file)
                 hashes[slot] = pin['sha256']
                 originals[slot] = dict(pin, slot=slot)
             except (ValueError,OSError):hashes[slot] = {'unavailable':file}
@@ -130,7 +173,7 @@ def _source_hashes(document, row, slots, body, *, parsed=None):
         for slot in slots:
             if slot in disabled:continue
             try:
-                refs = stills._pixel_references(dict(body,prompt='@'+slot),parsed,index,0,body['workflow']['api'])
+                refs = _get_pixel_references(dict(body,prompt='@'+slot),parsed,index,0,body['workflow']['api'])
                 match = next((r for r in refs if r.get('slot')==slot),None)
                 hashes[slot] = match.get('sha256', match.get('graph_sha256')) if match else None
                 if match and 'file' in match:
@@ -266,7 +309,7 @@ def _approved_pixels(document, row, body):
     accepted = row.get('approved') or {}
     candidate = next((c for c in row['candidates'] if c['id']==accepted.get('candidate_id')), None)
     if candidate:
-        pin = stills.pin_image(candidate['file'])
+        pin = still_files.pin_image(candidate['file'])
         if pin['sha256']!=candidate['sha256']:
             raise ValueError('Approved '+row['name']+' image bytes changed.')
         return [dict(pin, roles=[row['role']+': '+row['name']], asset_key=row['key'],
@@ -431,10 +474,10 @@ def _words(text):
 
 
 def result(body):
-    answer = stills.result(body)
+    answer = _get_stills_result(body)
     if answer.get('ok') and answer.get('state')=='complete':
         try:
-            answer['images'] = [dict(image, **stills.pin_image(image['file'])) for image in answer['images']]
+            answer['images'] = [dict(image, **still_files.pin_image(image['file'])) for image in answer['images']]
         except (ValueError,OSError) as error:
             return {'ok':False,'error':str(error)}
     return answer
@@ -468,7 +511,7 @@ def references(document, box_id, body=None, *, entities=None):
         candidate = _candidate(row)
         if not candidate or box_id not in row['clips'] or row.get('slot') in disabled:
             continue
-        pin = stills.pin_image(candidate['file'])
+        pin = still_files.pin_image(candidate['file'])
         if pin['sha256']!=candidate['sha256']:
             raise ValueError('Approved '+row['name']+' image bytes changed.')
         refs.append(dict(pin,roles=[row['role']+': '+row['name']],slot=row['slot'],asset_key=row['key'],
@@ -480,7 +523,7 @@ def references(document, box_id, body=None, *, entities=None):
             parsed = rules.parse(body['timeline'])
             index = next(i for i, box in enumerate(parsed.boxes) if box.id == box_id)
             selection = dict(body, prompt=' '.join('@'+slot for _,slot in owners))
-            pixels = {r['slot']:r for r in stills._pixel_references(selection, parsed, index, body.get('frame', 0), body['workflow']['api'])}
+            pixels = {r['slot']:r for r in _get_pixel_references(selection, parsed, index, body.get('frame', 0), body['workflow']['api'])}
             for row,slot in owners:
                 refs.append(dict(copy.deepcopy(pixels[slot]), roles=[row['role']+': '+row['name']], asset_key=row['key']))
     return refs
@@ -543,11 +586,11 @@ def approve_many(document, approvals, body=None):
         candidate = next((c for c in row['candidates'] if c['id'] == candidate_id), None)
         if not candidate or candidate['input_fingerprint'] != row['input_fingerprint']:
             raise ValueError('Reference design changed; generate or upload a current candidate.')
-        pin = stills.pin_image(candidate['file'])
+        pin = still_files.pin_image(candidate['file'])
         if pin['sha256'] != candidate['sha256']:
             raise ValueError('Reference candidate image bytes changed.')
         for source in candidate.get('provenance', {}).get('references', []):
-            if source.get('file') and stills.pin_image(source['file'])['sha256'] != source['sha256']:
+            if source.get('file') and still_files.pin_image(source['file'])['sha256'] != source['sha256']:
                 raise ValueError('A source reference image changed since this candidate was generated.')
         validated.append((row, candidate, current))
 

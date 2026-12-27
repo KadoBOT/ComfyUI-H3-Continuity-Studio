@@ -24,7 +24,7 @@ def window_frame(entry, moment):
 def records(timeline, index, folder, entries, is_done, width=None, height=None, layer_entries=None):
     """The memory windows of box `index`. A moment of a clip with several videos reads the video on screen then, and
     the whole-video replay reads the closing one, from `layer_entries` (the up-to-date layer renders, by layer id)."""
-    from . import stacks
+    from . import stacks_helpers as stacks
     result = []
     manifest = None
     for number, (source, frame, label) in enumerate(rules.memory_sources(timeline, index)):
@@ -124,7 +124,7 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
 
 def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, height=None):
     """Read just the selected slices; lazily VAE-encode 5-frame or capped-whole windows for imported clips."""
-    from . import imported_videos, stacks
+    from . import imported_videos, stacks_helpers as stacks
     windows = []
     manifest = None
     for record in records:
@@ -168,7 +168,7 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
 
 
 def _resolve_record_entry(folder, entries, record, layer_entries, manifest_box):
-    from . import stacks
+    from . import stacks_helpers as stacks
     entry_dir = folder
     if "layer" in record:
         entry = (layer_entries or {}).get(record["layer"])

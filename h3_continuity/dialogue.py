@@ -40,7 +40,7 @@ def validate(value):
     """An independent copy of the Timeline's `dialogue`, or None; raises naming the problem."""
     if value is None:
         return None
-    from . import timeline as rules
+    from .timeline_core import primitives as rules
     if not isinstance(value, dict) or value.get("version") != VERSION:
         raise _error(f"must be an object with version {VERSION}")
     if not isinstance(value.get("cues", []), list) or not isinstance(value.get("observed", []), list):
@@ -178,7 +178,8 @@ def projected(timeline):
         state, clip = binding(cue, timeline)
         # A recording its boxes each hear their own window of: locked to them, or playing through a bridge.
         if state == 'bound' and ('box_windows' in clip or clip.get('through_bridges') is True):
-            from . import audio_windows, timeline as rules
+            from . import audio_windows
+            from .timeline_core import frame_grid as rules
             positions = audio_windows.coalesce(audio_windows.resolve(clip,rules.audio_box_spans(timeline)))
             places = [where for window in positions if (where := placed(cue,window)) is not None]
         else:
@@ -210,7 +211,7 @@ def _clock(ms):
 
 def _window(timeline, index, context):
     """(generation origin, delivered start, delivered end) of box `index` in sequence seconds."""
-    from . import timeline as rules
+    from .timeline_core import primitives as rules
     frames, carried = rules.box_length(timeline, index, context)
     start = rules.base_start(timeline, index)
     return start - carried / FPS, start, start + frames / FPS
@@ -248,7 +249,7 @@ def box_events(timeline, index, context):
 def speaks(timeline, index):
     """Whether box `index` asks H3 for speech someone may say on screen: typed <d>, or a bound cue over its frames
     that isn't all voiceover. Independent of carried context, so the Studio can show the same answer."""
-    from . import timeline as rules
+    from .timeline_core import primitives as rules
     if "<d>" in timeline.prompt or "<d>" in timeline.boxes[index].prompt:
         return True
     if index < len(timeline.manual_dialogue) and timeline.manual_dialogue[index]:
@@ -329,7 +330,7 @@ def locked_clips(timeline):
 
 def lock_conflicts(timeline):
     """Why a locked recording and the picture would not stay together in the full video; [] when they do."""
-    from . import timeline as rules
+    from .timeline_core import primitives as rules
     advice = "switch this bridge to In-Place Replace (0s) to keep recordings in sync, bypass it, or remove the bridge"
     messages = []
     positions = {box.id: index for index, box in enumerate(timeline.boxes)}

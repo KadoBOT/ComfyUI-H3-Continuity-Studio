@@ -195,11 +195,12 @@ def prepare(state, latent, positive, negative, sequence, before, after, vae, car
     """The candidate's `latent` with the surviving footage carried at its start and frozen at its end, and its
     SegmentPlan. `sequence` is (name, folder, index, base entry); `before` and `after` are the two boxes' saved
     (video, audio) latents."""
-    from . import latents, nodes as continuity
+    from . import latents
+    from .nodes_core import locks as _locks, sequence_nodes as _seq_nodes
     shape = state.geometry
     carried = latents.window(*before, shape.left_window[1], shape.context_frames, vae)
-    reference = continuity.SequenceRef(*sequence, *carried)
-    latent, positive, negative, segment, _ = continuity.prepare_segment(
+    reference = _locks.SequenceRef(*sequence, *carried)
+    latent, positive, negative, segment, _ = _seq_nodes.prepare_segment(
         reference, latent, shape.context_frames, carry_audio, positive, negative, node="H3 Timeline",
         audio_context_frames=audio_context_frames)
     frozen = latents.window(*after, shape.right_window[1], shape.ending_frames, vae)

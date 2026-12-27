@@ -9,19 +9,7 @@ from types import SimpleNamespace
 from jsonschema import Draft202012Validator
 
 from .. import h3_prompt_schema, prompt_spec, timing
-
-API_VERSION = 1
-
-
-class APIError(ValueError):
-    def __init__(self, code, message, *, status=400, path="", details=None):
-        super().__init__(message)
-        self.code, self.status, self.path = code, status, path
-        self.details = copy.deepcopy(details or {})
-
-    def response(self):
-        return {"api_version": API_VERSION, "ok": False, "error": {
-            "code": self.code, "message": str(self), "path": self.path, "details": copy.deepcopy(self.details)}}
+from ..node_contracts import API_VERSION, APIError
 
 
 def _json(value):

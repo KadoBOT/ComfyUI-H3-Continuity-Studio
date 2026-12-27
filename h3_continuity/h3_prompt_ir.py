@@ -5,7 +5,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from . import timeline
+from .timeline_core import slot_api as timeline
 from .timing import FPS
 
 VERSION = 1

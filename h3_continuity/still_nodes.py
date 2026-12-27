@@ -4,8 +4,7 @@ import json
 from comfy_api.latest import io
 
 from . import conditioning, frame_refmods, refmods, reference_replacements, stills, timeline as rules
-
-StillRecipeType = io.Custom("H3C_STILL_RECIPE")
+from .node_contracts import ReferenceSizingType, StillRecipeType, make_reference_sizing
 
 
 class H3C_StillRecipe(io.ComfyNode):
@@ -153,14 +152,14 @@ class H3C_StillImageSource(io.ComfyNode):
         return io.Schema(node_id='H3C_StillImageSource',display_name='Still Image Source',category='H3 Continuity',
                          inputs=[io.String.Input('source',multiline=True,default='{}'),
                                  io.Int.Input('width',optional=True,force_input=True,min=1),
-                                 io.Int.Input('height',optional=True,force_input=True,min=1)],outputs=[io.Image.Output()])
+                                 io.Int.Input('height',optional=True,force_input=True,min=1)],
+                         outputs=[io.Image.Output(display_name='image'),
+                                  ReferenceSizingType.Output(display_name='reference_sizing')])
 
     @classmethod
     def execute(cls,source,width=None,height=None):
         source=json.loads(source)
         if width is not None and height is not None: source['size']={'width':width,'height':height}
         pixels=stills.load_pixel_source(source)
-        if source.get('reference_megapixels'):
-            from .scene_map import REFERENCE_ATTRIBUTE
-            setattr(pixels,REFERENCE_ATTRIBUTE,float(source['reference_megapixels']))
-        return io.NodeOutput(pixels)
+        sizing=make_reference_sizing(source.get('reference_megapixels'),source='H3C_StillImageSource')
+        return io.NodeOutput(pixels,sizing)

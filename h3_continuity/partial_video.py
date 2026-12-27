@@ -13,7 +13,7 @@ from safetensors.torch import save_file
 
 from . import audio_tracks, media, store, timing
 from . import timeline as rules
-from .nodes import _notify, _prune_video_files, sequence_lock
+from .nodes_core.locks import _notify, _prune_video_files, sequence_lock
 
 SOURCE_CRF = 18
 NO_FRAMES = "Partial video skipped: a rendered clip's video or audio file is missing."

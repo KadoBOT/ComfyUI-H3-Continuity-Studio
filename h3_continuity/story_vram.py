@@ -64,6 +64,7 @@ _AI_IDLE = threading.Event()
 _AI_IDLE.set()
 _RELEASE_DONE: threading.Event | None = None
 _suppress_prompt_hook = contextvars.ContextVar("h3c_suppress_release_hook", default=False)
+_internal_validation = contextvars.ContextVar("h3c_api_validation", default=False)
 RELEASES: dict[str, ReleaseRequest] = {}
 
 
@@ -580,13 +581,8 @@ def on_prompt_handler(json_data: dict) -> dict:
         return json_data
     if get_resident() is None and not has_active_local_ai():
         return json_data
-    try:
-        from .timeline_api import native_queue
-
-        if native_queue._internal_validation.get():
-            return json_data
-    except Exception:
-        pass
+    if _internal_validation.get():
+        return json_data
 
     prompt = json_data.get("prompt")
     if not isinstance(prompt, dict) or not prompt:

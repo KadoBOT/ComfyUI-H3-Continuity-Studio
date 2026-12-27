@@ -13,140 +13,34 @@ from collections import OrderedDict
 
 from safetensors import SafetensorError, safe_open
 
-from . import bridges, layers, replacement, store, timeline as rules, timeline_node
-from . import nodes as continuity
-from . import timeline as rules
+from . import bridges, layers, replacement, store, takes_index, timeline as rules, timeline_node
+from .nodes_core import locks as continuity
+from .takes_index import (  # noqa: F401
+    BUSY,
+    SEQUENCE_NODES,
+    _ENTRY_CACHE,
+    _ENTRY_CACHE_LOCK,
+    _ENTRY_CACHE_MAX,
+    _check_cancelled,
+    _entry_cache_get,
+    _entry_cache_put,
+    _queue,
+    busy,
+    clear_takes_cache,
+    read_entry,
+    saved_takes,
+)
 from .timing import tokens_for_frames
 
 TOLERANCE = 1e-3
-BUSY = "Wait until this sequence's runs finish."
 REQUEST = "H3 Timeline: the takes request must be a JSON object"
-SEQUENCE_NODES = ("H3C_Timeline", "H3C_Sequence")
 WHY = {"files": "its files are missing", "sources": "the box changed after this take",
        "layout": "the box changed after this take", "settings": "the node's settings changed",
        "remembered": "a box it remembers has another take"}
 ERRORS = (AttributeError, KeyError, OverflowError, TypeError, ValueError, OSError)
 
 
-class RequestCancelled(Exception):
-    """Raised when an HTTP client disconnects / cancels an in-flight worker thread."""
-
-
-def _check_cancelled(cancelled):
-    if cancelled is not None and cancelled.is_set():
-        raise RequestCancelled()
-
-
-_ENTRY_CACHE = OrderedDict()
-_ENTRY_CACHE_LOCK = threading.Lock()
-_ENTRY_CACHE_MAX = 4096
-
-
-def clear_takes_cache():
-    with _ENTRY_CACHE_LOCK:
-        _ENTRY_CACHE.clear()
-
-
-def _entry_cache_get(key):
-    with _ENTRY_CACHE_LOCK:
-        if key in _ENTRY_CACHE:
-            _ENTRY_CACHE.move_to_end(key)
-            return True, _ENTRY_CACHE[key]
-        return False, None
-
-
-def _entry_cache_put(key, value):
-    with _ENTRY_CACHE_LOCK:
-        _ENTRY_CACHE[key] = value
-        _ENTRY_CACHE.move_to_end(key)
-        if len(_ENTRY_CACHE) > _ENTRY_CACHE_MAX:
-            _ENTRY_CACHE.popitem(last=False)
-
-
-def _queue():
-    """ComfyUI's running and waiting prompts; none outside a running ComfyUI. Its server module is looked up, not
-    imported: importing it elsewhere loads all of ComfyUI."""
-    instance = getattr(getattr(sys.modules.get("server"), "PromptServer", None), "instance", None)
-    if instance is None:
-        return [], []
-    return instance.prompt_queue.get_current_queue_volatile()
-
-
-def busy(folder):
-    """Whether a running or waiting prompt may render into sequence `folder`: it has an H3 Timeline or H3 Sequence
-    node named for the folder, or whose name is linked."""
-    running, waiting = _queue()
-    for item in [*running, *waiting]:
-        for node in item[2].values():
-            if not isinstance(node, dict) or node.get("class_type") not in SEQUENCE_NODES:
-                continue
-            name = (node.get("inputs") or {}).get("name")
-            if not isinstance(name, str):
-                return True
-            try:
-                if os.path.normcase(store.sequence_dir(continuity.sequences_root(), name)) == os.path.normcase(folder):
-                    return True
-            except ValueError:
-                continue
-    from . import studio_batches
-    return studio_batches.has_active_batch(folder)
-
-
-def read_entry(path, *, _stat=None):
-    """The entry saved in latent file `path`'s metadata, or None when it can't be read.
-    Cached by (normalized path, st_mtime_ns, st_size, st_ctime_ns, st_ino) so external edits
-    and mtime-preserving os.replace() updates invalidate immediately."""
-    try:
-        st = _stat if _stat is not None else os.stat(path)
-    except OSError:
-        return None
-    key = (os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
-    hit, cached = _entry_cache_get(key)
-    if hit:
-        return cached
-    try:
-        with safe_open(path, framework="pt") as f:
-            entry = json.loads((f.metadata() or {})["h3c"])
-    except (OSError, KeyError, ValueError, SafetensorError):
-        entry = None
-    result = entry if isinstance(entry, dict) else None
-    _entry_cache_put(key, result)
-    return result
-
-
-def saved_takes(folder, *, cancelled=None):
-    """The folders under takes/, newest first: {"folder": "takes/<name>", "entry": its saved entry or None,
-    "bytes": the size of its files}. Takes saved in the same second come in reverse order of their folders' names,
-    which end in a count when they share a second."""
-    root = os.path.join(folder, "takes")
-    found = []
-    try:
-        root_it = os.scandir(root)
-    except OSError:
-        return found
-    with root_it:
-        subdirs = [entry for entry in root_it if entry.is_dir(follow_symlinks=True)]
-    subdirs.sort(key=lambda e: e.name)
-    for subdir in subdirs:
-        _check_cancelled(cancelled)
-        total_bytes = 0
-        latents = []
-        try:
-            with os.scandir(subdir.path) as items:
-                for item in items:
-                    try:
-                        if item.is_file(follow_symlinks=True):
-                            st = item.stat(follow_symlinks=True)
-                            total_bytes += st.st_size
-                            if item.name.endswith(".safetensors"):
-                                latents.append((item.path, st))
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-        entry = read_entry(latents[0][0], _stat=latents[0][1]) if len(latents) == 1 else None
-        found.append({"folder": f"takes/{subdir.name}", "entry": entry, "bytes": total_bytes})
-    return sorted(found, key=lambda take: (str((take["entry"] or {}).get("created") or ""), take["folder"]), reverse=True)
+from .node_contracts import RequestCancelled  # noqa: F401
 
 
 def _target(entry):
@@ -687,7 +581,7 @@ def use(body, *, managed_owner=None):
     "error"}. A take already in place with the posted `created` and seed answers ok, so a request sent twice moves
     nothing."""
     try:
-        from .timeline_api.service import authorize_sequence
+        from .sequence_auth import authorize_sequence
         if not isinstance(body, dict):
             raise ValueError(REQUEST)
         parsed, folder, known, context = timeline_node.read_request(body)
@@ -854,7 +748,7 @@ def follow(body, *, cancelled=None):
         raise ValueError(REQUEST)
     parsed, folder, known, context = timeline_node.read_request(body)
     with continuity.sequence_lock(folder):
-        from .timeline_api.service import authorize_sequence
+        from .sequence_auth import authorize_sequence
         authorize_sequence(body.get("name"), None, "take_follow")
         sequence = _Sequence(body, parsed=parsed, folder=folder, known=known, context=context, cancelled=cancelled)
         return _follow_sequence(sequence, cancelled=cancelled)
@@ -887,7 +781,7 @@ def _mark_vacated(manifest, box_id):
 def clear(body):
     """Archives the active take of box `body["box"]` into takes/ and vacates the clip so a new take can start."""
     try:
-        from .timeline_api.service import authorize_sequence
+        from .sequence_auth import authorize_sequence
         if not isinstance(body, dict):
             raise ValueError(REQUEST)
         parsed, folder, known, context = timeline_node.read_request(body)
@@ -977,12 +871,12 @@ def delete(body):
     posted timeline is skipped. Every folder must sit directly in takes/ before any is removed, and the manifest keeps
     the entries of folders that couldn't be removed."""
     try:
-        from . import project_store
+        from .project_store_core import paths as project_store
         if not isinstance(body, dict):
             raise ValueError(REQUEST)
         parsed, folder, known, context = timeline_node.read_request(body)
         with continuity.sequence_lock(folder):
-            from .timeline_api.service import authorize_sequence
+            from .sequence_auth import authorize_sequence
             authorize_sequence(body.get("name"), None, "take_delete")
             sequence = _Sequence(body, parsed=parsed, folder=folder, known=known, context=context)
             if busy(sequence.folder):
@@ -1062,7 +956,7 @@ def status(body, *, cancelled=None):
     preloaded = None
     has_takes_dir = os.path.isdir(os.path.join(folder, "takes"))
     try:
-        from .timeline_api.service import authorize_sequence
+        from .sequence_auth import authorize_sequence
         authorize_sequence(body.get("name"), None, "take_follow")
         if has_takes_dir and not busy(folder):
             # Optimistically check under shared read lock whether any box/bridge actually needs following.

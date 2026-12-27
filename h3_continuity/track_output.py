@@ -473,7 +473,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                 record, error = build(folder, name, parsed, snapshot, crf, mode, quality=quality,
                                       active_bridges=active_bridges)
                 if record:
-                    from .nodes import sequence_lock
+                    from .nodes_core.locks import sequence_lock
                     discard_file = None
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
@@ -506,7 +506,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
             except Exception as failure:
                 error = f'Track output could not be built: {failure}'
             with _LOCK: _JOBS[job_key] = dict(key=key, error=error)
-            from .nodes import _notify
+            from .nodes_core.locks import _notify
             _notify(name)
 
         thread = threading.Thread(target=run, name=f'h3c-tracks-output-{quality}', daemon=True)

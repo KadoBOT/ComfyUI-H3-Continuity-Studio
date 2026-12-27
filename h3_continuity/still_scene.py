@@ -1,24 +1,7 @@
 """Accepted scene anchors and preceding action-state pixels. Independent of the generator."""
 import copy,re
 
-def validate(value):
-    if not isinstance(value,dict) or value.get('version')!=1 or not isinstance(value.get('anchors'),list):
-        raise ValueError('Timeline scene anchor contract is invalid')
-    scenes=set()
-    from . import timeline
-    for anchor in value['anchors']:
-        if (not isinstance(anchor,dict) or not isinstance(anchor.get('box'),str) or not isinstance(anchor.get('scene'),str)
-            or not re.fullmatch('[a-f0-9]{64}',str(anchor.get('sha256',''))) or type(anchor.get('revision')) is not int
-            or anchor['revision']<1 or not isinstance(anchor.get('target'),dict) or anchor['target'].get('kind') not in ('first','last','shot')):
-            raise ValueError('Timeline scene anchor identity or hash is invalid')
-        timeline.preview_file(anchor.get('file'))
-        if anchor['scene'] in scenes:raise ValueError('Timeline has duplicate scene anchors')
-        scenes.add(anchor['scene'])
-    return value
-
-def start(parsed,index):
-    while index>0 and not parsed.boxes[index].new_scene:index-=1
-    return parsed.boxes[index].id
+from .still_files import scene_start as start, validate_scene_anchors as validate  # noqa: F401
 
 def references(body,parsed,index,frame):
     from . import stills,timeline as rules

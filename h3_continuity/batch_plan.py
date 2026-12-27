@@ -777,7 +777,7 @@ def inspect(
 
 def request(body: dict, *, cancelled=None) -> dict:
     """Thread-pool entry point for POST /h3c/timeline/batch-plan."""
-    from . import nodes, takes, timeline_node, timeline_prepare
+    from . import nodes, takes_index as takes, timeline_node, timeline_prepare
 
     try:
         takes._check_cancelled(cancelled)

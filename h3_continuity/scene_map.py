@@ -16,11 +16,15 @@ from pathlib import Path
 import folder_paths
 from comfy_api.latest import io
 
-CATEGORY = 'H3 Continuity'
+from .node_contracts import (
+    CATEGORY,
+    LEGACY_REFERENCE_MEGAPIXELS_ATTR as REFERENCE_ATTRIBUTE,
+    ReferenceSizingType,
+    make_reference_sizing,
+)
+
 NODE_CLASS = 'H3C_SceneMap'
 ICON_FILE = Path(__file__).resolve().parent.parent / 'web' / 'h3c_scene_map_icons.mjs'
-# MiniMax H3 Image Still resizes a reference to this many megapixels instead of its usual 4 when the IMAGE carries it.
-REFERENCE_ATTRIBUTE = 'h3c_reference_megapixels'
 LEGEND_POSITIONS = ('bottom-left', 'bottom-right', 'top-left', 'top-right')
 MARKER_RADIUS = 0.017
 DEFAULT_LAYOUT = '{"version":1,"markers":[],"camera":null,"legend":{"show":true,"position":"bottom-left"},"scale":1}'
@@ -582,7 +586,11 @@ class H3C_SceneMap(io.ComfyNode):
                                tooltip='Optional map picture from another node, used instead of image. The editor '
                                        'shows it after the node has run once.'),
             ],
-            outputs=[io.Image.Output(display_name='image'), io.String.Output(display_name='description')],
+            outputs=[
+                io.Image.Output(display_name='image'),
+                io.String.Output(display_name='description'),
+                ReferenceSizingType.Output(display_name='reference_sizing'),
+            ],
         )
 
     @classmethod
@@ -606,10 +614,9 @@ class H3C_SceneMap(io.ComfyNode):
                 picture = ImageOps.exif_transpose(opened).convert('RGB')
         picture = render(resize(picture, megapixels), saved)
         pixels = _pixels(picture)
-        if megapixels:
-            setattr(pixels, REFERENCE_ATTRIBUTE, float(megapixels))
+        sizing = make_reference_sizing(megapixels, source=NODE_CLASS)
         text = reference_text('The blocking map', saved, picture.width, picture.height)
-        return io.NodeOutput(pixels, text, ui={'h3c_scene_map': [preview]} if preview else None)
+        return io.NodeOutput(pixels, text, sizing, ui={'h3c_scene_map': [preview]} if preview else None)
 
 
 # --- routes ----------------------------------------------------------------------------------------------------------

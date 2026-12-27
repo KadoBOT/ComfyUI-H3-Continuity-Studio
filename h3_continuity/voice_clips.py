@@ -2,7 +2,7 @@
 that mention them."""
 import os
 
-from . import timeline as rules
+from .timeline_core import slot_api as rules
 
 
 def used(timeline, index):

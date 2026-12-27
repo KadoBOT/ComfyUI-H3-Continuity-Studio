@@ -19,9 +19,23 @@ import torch
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from . import timeline as rules
-from . import image_recipe, scene_map, still_scene
+from . import image_recipe, scene_map, still_files
+from .still_files import (  # noqa: F401
+    _PIN_CACHE_MAX,
+    _contained,
+    _import_image,
+    _imports,
+    _imports_lock,
+    _is_reparse_or_link,
+    _pin_cache,
+    _pin_cache_lock,
+    _root,
+    file_path,
+    import_image,
+    pin_image,
+)
 from .image_recipe import _link, _scalar, _ancestry
-from . import nodes as continuity, store, takes, visual_memory, media, reference_replacements, refmods, timeline_prepare, story_bible, image_descriptions, layers
+from . import nodes as continuity, store, takes_index as takes, visual_memory, media, reference_replacements, refmods, timeline_prepare, story_bible, image_descriptions, layers
 
 REFERENCE_PORT = re.compile(r"ref_(images|videos|video_audios|audios)\.ref_(image|video|video_audio|audio)_(\d+)")
 
@@ -497,8 +511,7 @@ def _target_frame(parsed, index, target, context):
 
 def _previous_guide(parsed, index, frame, context):
     """Nearest earlier accepted guide; candidate order and current/future targets are irrelevant."""
-    from . import still_scene
-    first = next(i for i, box in enumerate(parsed.boxes) if box.id == still_scene.start(parsed,index))
+    first = next(i for i, box in enumerate(parsed.boxes) if box.id == still_files.scene_start(parsed, index))
     for at in range(index, first - 1, -1):
         if not any(item.get('guide') for item in parsed.boxes[at].previews):
             continue
@@ -1187,7 +1200,7 @@ def _recipe_references(body, reference_text):
 
 
 def _frame_reference_scope(body, parsed, index, frame, context):
-    from .still_prompt_preparation import _shots, _visual
+    from .still_prompt_schema import _shots, _visual
 
     clip = parsed.boxes[index].prompt
     prompt = body['prompt']
@@ -1589,3 +1602,7 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
         'duration_s': body.get('_duration_s'),
     }
     return image_recipe.prepare(body['recipe'], body['workflow'], request_payload, refs)
+
+
+from . import reference_assets as _reference_assets  # noqa: E402
+_reference_assets.register_stills_hooks(pixel_references=_pixel_references, result_fn=result)

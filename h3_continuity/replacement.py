@@ -224,7 +224,7 @@ def region_key(static, before, after):
 
 def recipe(timeline, bridge):
     """What tells one candidate render from another of the same region."""
-    from . import bridges
+    from . import bridge_prompt as bridges
     return rules._digest({"prompt": bridges.prompt(timeline, bridge), "seed": bridge["seed"]})
 
 

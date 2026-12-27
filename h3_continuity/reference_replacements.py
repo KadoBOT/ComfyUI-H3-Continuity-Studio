@@ -3,7 +3,7 @@
 import os
 import re
 
-from . import timeline as rules, studio_pictures
+from .timeline_core import primitives as rules, studio_pictures
 
 
 def kind(name):
@@ -146,7 +146,7 @@ def file_path(file, target):
 def media(timeline, images, audios, loaded):
     from comfy_extras.nodes_video import LoadVideo, GetVideoComponents
     import nodes
-    from . import audio_tracks
+    from .media_io import read_audio as _read_audio
     values = {**images, **audios}
     replacements = effective(timeline)
     required = {origin(target, replacements).get('source') for target in replacements
@@ -162,7 +162,7 @@ def media(timeline, images, audios, loaded):
             if media_kind == 'image':
                 cache[key] = nodes.LoadImage().load_image(name)[0]
             elif media_kind == 'audio':
-                cache[key] = audio_tracks.read(file)
+                cache[key] = _read_audio(file)
             else:
                 video = LoadVideo.execute(name).args[0]
                 frames, audio, fps = GetVideoComponents.execute(video).args[:3]

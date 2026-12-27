@@ -292,7 +292,7 @@ def _current_source(segment, descriptor=None):
     src_dir = folder
     current = next((e for e in manifest['segments'] if store.box_of(e) == store.box_of(expected)), None)
     if (current is None or _identity(current) != _identity(expected)) and expected.get('created'):
-        from . import stacks
+        from . import stacks_helpers as stacks
         found = stacks._find_take_by_created(folder, manifest, expected.get('created'))
         if found is not None and _identity(found[1]) == _identity(expected):
             src_dir, current = found
@@ -319,7 +319,7 @@ def load_anchors(segment):
     shape = (1, 24, 1, *segment.latent_size)
     if any(tuple(v.shape) != shape or not v.is_floating_point() for v in (front, back) if v is not None):
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
-    from .disk_cache import content_digest
+    from .cache_digest import content_digest
     descriptor = dict(method=METHOD, mode=(segment.protection_source or {}).get('mode', 'continuation'),
                       source_box=store.box_of(source), source_index=source.get('index'),
                       source_stem=source['stem'], source_created=source.get('created'),
@@ -952,7 +952,7 @@ def _restored(value, shapes, segment, originals, core, *, internal=False):
 
 def _sample_digest(value, shapes):
     from comfy.nested_tensor import NestedTensor
-    from .disk_cache import content_digest
+    from .cache_digest import content_digest
     return content_digest(NestedTensor(_streams(value, shapes)))
 
 
@@ -964,7 +964,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     import comfy.patcher_extension as pe
     import comfy.utils
     import comfy.sampler_helpers
-    from .disk_cache import content_digest
+    from .cache_digest import content_digest
     core = model.model
     if (not isinstance(core, comfy.model_base.MiniMaxH3) or isinstance(core, comfy.model_base.MiniMaxH3Image)
             or not hasattr(core, '_denoise_mask_values')):
@@ -1279,14 +1279,14 @@ def validate_save(segment, latent):
         return None
     if not isinstance(receipt, ProtectionReceipt) or latent.get(RECEIPT_KEY) is not receipt:
         raise ValueError(f'{WHO}: connect this node\'s returned segment and sampler output to Save Segment.')
-    from .disk_cache import content_digest
+    from .cache_digest import content_digest
     if not receipt.complete or content_digest(latent['samples']) not in receipt.accepted:
         raise ValueError(f'{WHO}: this output has no matching completed sampling receipt; sample again.')
     return copy.deepcopy(receipt.descriptor)
 
 
 from comfy_api.latest import io
-from .nodes import CATEGORY, SegmentType
+from .node_contracts import CATEGORY, SegmentType
 
 
 class H3C_ContinuityProtection(io.ComfyNode):

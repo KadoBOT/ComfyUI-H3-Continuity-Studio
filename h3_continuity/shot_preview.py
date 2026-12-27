@@ -2,7 +2,7 @@
 
 import re
 
-from . import conditioning, stills, studio_pictures, timed_text, timeline as rules
+from . import conditioning, still_files as stills, studio_pictures, timed_text, timeline as rules
 
 
 def load_image(image):

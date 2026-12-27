@@ -223,16 +223,18 @@ class NodeTest(unittest.TestCase):
 
     def test_output_is_one_megapixel_and_names_its_reference_size(self):
         result = scene_map.H3C_SceneMap.execute(image='maps/site.png', layout=json.dumps(SHOT_22), megapixels=1.0)
-        pixels, text = result.result
+        pixels, text, sizing = result.result
         self.assertEqual(pixels.shape[0], 1)
         self.assertAlmostEqual(pixels.shape[1] * pixels.shape[2] / 1e6, 1.0, delta=0.01)
-        self.assertEqual(getattr(pixels, scene_map.REFERENCE_ATTRIBUTE), 1.0)
+        self.assertFalse(hasattr(pixels, scene_map.REFERENCE_ATTRIBUTE))
+        self.assertEqual(sizing, {'version': 1, 'megapixels': 1.0, 'source': 'H3C_SceneMap'})
         self.assertTrue(text.startswith('The blocking map is a top-down blocking map'))
         self.assertIn('STRAY on the far left', text)
         self.assertIsNone(result.ui)
-        whole = scene_map.H3C_SceneMap.execute(image='maps/site.png', layout=json.dumps(SHOT_22), megapixels=0).result[0]
+        whole, _, whole_sizing = scene_map.H3C_SceneMap.execute(image='maps/site.png', layout=json.dumps(SHOT_22), megapixels=0).result
         self.assertEqual(tuple(whole.shape), (1, H, W, 3))
         self.assertFalse(hasattr(whole, scene_map.REFERENCE_ATTRIBUTE))
+        self.assertIsNone(whole_sizing)
 
     def test_a_connected_background_wins_and_is_previewed_for_the_editor(self):
         background = torch.full((1, 300, 400, 3), 0.5)
@@ -246,6 +248,22 @@ class NodeTest(unittest.TestCase):
             scene_map.H3C_SceneMap.execute(image='', layout='{}')
 
     def test_the_still_node_keeps_a_map_at_its_own_size(self):
+        plain, map_pixels = torch.zeros(1, 8, 8, 3), torch.zeros(1, 8, 8, 3)
+        # Simulate an intermediate PyTorch tensor operation that produces a fresh tensor with no custom attributes.
+        transformed_map = (map_pixels.clone() * 0.5 + 0.1)
+        sizing = {'image_2': {'version': 1, 'megapixels': 1.0, 'source': 'H3C_SceneMap'}}
+        with mock.patch('folder_paths.get_filename_list', lambda folder: FILES.get(folder, [])), \
+             mock.patch.dict('nodes.NODE_CLASS_MAPPINGS', {'MiniMaxH3ImageConditioning': object}):
+            graph = image.H3C_MiniMaxH3ImageStill.execute(
+                **ARGS,
+                images={'image_1': plain, 'image_2': transformed_map},
+                reference_sizing=sizing,
+            ).expand
+        scaled = [node['inputs'] for node in graph.values() if node['class_type'] == 'ResizeImageMaskNode'
+                  and node['inputs']['resize_type'] == 'scale total pixels']
+        self.assertEqual([item['resize_type.megapixels'] for item in scaled], [4.0, 1.0])
+
+    def test_the_still_node_supports_legacy_tensor_attribute_fallback(self):
         plain, map_pixels = torch.zeros(1, 8, 8, 3), torch.zeros(1, 8, 8, 3)
         setattr(map_pixels, scene_map.REFERENCE_ATTRIBUTE, 1.0)
         with mock.patch('folder_paths.get_filename_list', lambda folder: FILES.get(folder, [])), \

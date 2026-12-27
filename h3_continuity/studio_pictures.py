@@ -1,7 +1,8 @@
 """Studio pictures: files the user uploaded into the Timeline, loaded with ComfyUI's own Load Image code."""
 import os
 
-from . import scene_maps, timeline as rules
+from . import scene_maps_schema as scene_maps
+from .timeline_core import slot_api as rules
 
 
 def used(timeline, index):
@@ -14,15 +15,7 @@ def used(timeline, index):
                   key=lambda picture: rules.slot_number(picture["slot"]))
 
 
-def path(file):
-    """The file's path inside its ComfyUI folder, or None when the file is missing."""
-    import folder_paths
-    rules.picture_file(file)
-    root = os.path.realpath(folder_paths.get_directory_by_type(file["type"]))
-    found = os.path.realpath(os.path.join(root, file.get("subfolder", ""), file["filename"]))
-    if not folder_paths.is_within_directory(root, found):
-        raise ValueError("H3 Timeline: a Studio picture must stay inside its ComfyUI folder")
-    return found if os.path.isfile(found) else None
+from .media_io import picture_file_path as path  # noqa: F401
 
 
 def load(timeline, index, loaded):

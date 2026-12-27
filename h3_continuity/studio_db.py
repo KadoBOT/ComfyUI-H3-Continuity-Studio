@@ -254,9 +254,7 @@ def _ensure_initialized(target: str, real_path: str) -> None:
         if _uses_folder_paths_root(target):
             migrate_h3c_state_if_needed(target)
             migrate_h3c_agent_if_needed(target)
-        from . import project_store
-
-        project_store.migrate_h3c_projects_if_needed(target)
+        _run_project_migrator(target)
         migrate_mandatory_folders_if_needed(target)
         _MIGRATED_PATHS.add(real_path)
 
@@ -583,8 +581,6 @@ def migrate_mandatory_folders_if_needed(path: str | None = None) -> int:
             updated_fts = _update_fts_folder_in_tx(db, deduped_touched, DEFAULT_FOLDER)
             missing_fts = [pid for pid in deduped_touched if pid not in updated_fts]
             if missing_fts:
-                from . import project_store
-
                 chunk_size = 400
                 for idx in range(0, len(missing_fts), chunk_size):
                     chunk = missing_fts[idx : idx + chunk_size]
@@ -624,7 +620,7 @@ def migrate_mandatory_folders_if_needed(path: str | None = None) -> int:
                             if custom_title and custom_title != title
                             else title
                         )
-                        fts_body = project_store._extract_fts_body(tl, ss)
+                        fts_body = _extract_fts_body(tl, ss)
                         db.execute("DELETE FROM projects_fts WHERE project_key = ?", (pid,))
                         db.execute(
                             """
@@ -852,6 +848,55 @@ def _validate_mandatory_folder(name: str) -> str:
     if not cleaned:
         raise ValueError("Every project must belong to a folder.")
     return _normalize_folder_name(cleaned, allow_empty=False)
+
+
+def _extract_fts_body(timeline: dict, story_settings: dict | None = None) -> str:
+    parts: list[str] = []
+
+    def add_text(val) -> None:
+        if isinstance(val, str):
+            text = val.strip()
+            if text:
+                parts.append(text)
+
+    if isinstance(story_settings, dict):
+        for key in ("idea", "premise", "summary", "guide", "style", "logline", "legacy_checkpoint_name"):
+            add_text(story_settings.get(key))
+
+    if isinstance(timeline, dict):
+        story = timeline.get("story")
+        if isinstance(story, dict):
+            for key in ("title", "premise", "logline", "summary", "style", "notes", "idea"):
+                add_text(story.get(key))
+            for list_key in ("cast", "characters", "beats"):
+                items = story.get(list_key)
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, str):
+                            add_text(item)
+                        elif isinstance(item, dict):
+                            for sub_key in ("name", "role", "description", "summary", "prompt", "title", "beat"):
+                                add_text(item.get(sub_key))
+
+        bible = timeline.get("bible")
+        if isinstance(bible, dict):
+            for key in ("style", "premise", "summary", "notes"):
+                add_text(bible.get(key))
+            entities = bible.get("entities")
+            if isinstance(entities, list):
+                for ent in entities:
+                    if isinstance(ent, dict):
+                        for sub_key in ("name", "kind", "description", "traits", "prompt"):
+                            add_text(ent.get(sub_key))
+
+        boxes = timeline.get("boxes")
+        if isinstance(boxes, list):
+            for box in boxes:
+                if isinstance(box, dict):
+                    for key in ("prompt", "label", "note", "title", "beat", "dialogue", "audio_prompt"):
+                        add_text(box.get(key))
+
+    return "\n".join(parts)
 
 
 def _update_fts_folder_in_tx(
@@ -1231,3 +1276,20 @@ def compute_content_hash(title: str, sequence: str, boxes: list[dict[str, Any]] 
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+_PROJECT_MIGRATOR = None
+
+
+def register_project_migrator(fn):
+    global _PROJECT_MIGRATOR
+    _PROJECT_MIGRATOR = fn
+
+
+def _run_project_migrator(target):
+    if _PROJECT_MIGRATOR is not None:
+        _PROJECT_MIGRATOR(target)
+        return
+    import sys
+    ps = sys.modules.get("h3_continuity.project_store")
+    if ps is not None and hasattr(ps, "migrate_h3c_projects_if_needed"):
+        ps.migrate_h3c_projects_if_needed(target)

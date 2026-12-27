@@ -14,7 +14,7 @@ from . import nodes as continuity
 from . import story_vram, story_writer
 from . import timeline as rules
 
-StoryType = io.Custom("H3C_STORY")
+from .node_contracts import StoryType
 SCOPES = ["empty boxes", "every unrendered box"]
 LINKS = "Text, Custom Combo or any other nodes."
 THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]

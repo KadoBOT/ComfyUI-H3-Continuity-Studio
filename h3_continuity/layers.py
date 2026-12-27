@@ -10,7 +10,7 @@ import re
 import zlib
 
 # Defined before importing timeline, whose REQUIRES reads it while timeline is first imported.
-FEATURE = "video-layers-1"
+from .timeline_core.constants import VIDEO_LAYERS_FEATURE as FEATURE
 MAX_LAYERS = 3
 MAX_FADE = 12
 FIELDS = ("id", "seed", "prompt", "prompt_spec", "first", "last", "previews", "memory", "memories", "dialogue")
@@ -19,7 +19,7 @@ CLIP_FIELDS = ("frames", "seconds", "cut", "new_scene", "exact", "join", "plate_
 LETTERS = "bcd"
 
 from . import prompt_spec  # noqa: E402
-from . import timeline as rules  # noqa: E402
+from .timeline_core import rules  # noqa: E402
 from . import store  # noqa: E402
 
 

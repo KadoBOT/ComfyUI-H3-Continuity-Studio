@@ -70,7 +70,7 @@ def document(parsed):
 
 
 def previous_entry(parsed, index, entries):
-    from . import timeline as rules
+    from .timeline_core import primitives as rules
     previous = rules.previous_index(parsed, index)
     return entries.get(previous + 1) if previous is not None else None
 

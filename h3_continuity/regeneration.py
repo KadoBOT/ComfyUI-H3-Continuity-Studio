@@ -185,7 +185,9 @@ def _editor_fingerprint(editor, box_id):
 
 
 def request(body, *, cancelled=None):
-    from . import nodes, takes, timeline_node
+    from . import takes_index as takes
+    from .nodes_core import locks as nodes
+    from .timeline_node_core import helpers as timeline_node
     try:
         takes._check_cancelled(cancelled)
         parsed, folder, known, _ = timeline_node.read_request(body)

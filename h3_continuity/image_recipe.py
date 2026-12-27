@@ -286,10 +286,13 @@ def prepare(recipe, workflow, request, references):
             sheet = reference_panels.panels(path)[:limit - len(unique) + 1]
     port = 0
     for at,ref in enumerate(unique):
+        sizing_link=None
         if 'output' in ref:
             image=ref['output']
             if not _link(image) or image[0] not in graph:
                 raise ValueError('Still computed reference IMAGE output is missing')
+            if minimax and graph[image[0]].get('class_type') == 'H3C_SceneMap':
+                sizing_link=[image[0], 2]
         else:
             node=f'h3c_still_source_{at}'
             if node in graph: raise ValueError('Still recipe collides with invocation image source')
@@ -299,6 +302,8 @@ def prepare(recipe, workflow, request, references):
             if at==0 and sized and not (ph3 or minimax): inputs.update(width=copy.deepcopy(width),height=copy.deepcopy(height))
             graph[node]={'class_type':'H3C_StillImageSource','inputs':inputs}
             image=[node,0]
+            if minimax and source.get('reference_megapixels'):
+                sizing_link=[node, 1]
         views=sheet if ref is environment and len(sheet)>1 else [None]
         labels=[]
         for view,box in enumerate(views):
@@ -309,6 +314,11 @@ def prepare(recipe, workflow, request, references):
                 graph[crop]={'class_type':'ImageCrop','inputs':{'image':image,'x':box[0],'y':box[1],'width':box[2],'height':box[3]}}
                 link=[crop,0]
             bind(ports[port],link,True)
+            if sizing_link is not None:
+                port_input = ports[port].get('input', '')
+                if port_input.startswith('images.'):
+                    slot_name = port_input.split('.', 1)[1]
+                    graph[ports[port]['node']]['inputs'][f'reference_sizing.{slot_name}'] = list(sizing_link)
             if not labels: ref['port']={key:copy.deepcopy(ports[port][key]) for key in ('node','input')}
             labels.append(label.replace('{index}',str(port+1))); port+=1
         ref['label']=', '.join(labels)
