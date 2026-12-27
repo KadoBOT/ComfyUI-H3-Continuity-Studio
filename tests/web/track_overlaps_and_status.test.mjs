@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { findAll, installDom, buttonNamed } from './fake_dom.mjs';
 
 installDom();
@@ -386,4 +388,256 @@ test('ExpandedTimeline end-cap + Cut applies join to the live tracks state witho
     ed.destroy();
   }
 });
+
+const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+function validatePythonTracks(doc) {
+  const script = [
+    'import json, sys',
+    'from h3_continuity import tracks',
+    'data = json.loads(sys.stdin.read())',
+    'def vis(box, _idx):',
+    '    rendered = box["freeze"]["frames"] if isinstance(box.get("freeze"), dict) and isinstance(box["freeze"].get("frames"), int) else box.get("frames", 0)',
+    '    tin = box.get("trim_in") if isinstance(box.get("trim_in"), int) and box.get("trim_in") > 0 else 0',
+    '    tout = min(rendered, box["trim_out"]) if isinstance(box.get("trim_out"), int) else rendered',
+    '    return max(0, tout - tin)',
+    'tracks.validate_data(data, vis)',
+  ].join('\n');
+  const candidates = [process.env.H3_PYTHON, 'python3', 'python'].filter(Boolean);
+  for (const bin of candidates) {
+    const res = spawnSync(bin, ['-c', script], {
+      cwd: repoRoot,
+      input: JSON.stringify(doc),
+      encoding: 'utf8',
+    });
+    if (res.error && res.error.code === 'ENOENT') continue;
+    assert.equal(res.status, 0, `Python tracks.validate_data failed: ${res.stderr || res.stdout}`);
+    return;
+  }
+}
+
+function validateBoth(state) {
+  tracks.validate(state, (_, i) => model.visibleFrames(state, i));
+  validatePythonTracks(JSON.parse(model.serialize(state)));
+}
+
+function multiTrackSwitchFixture() {
+  return {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    prompt: '',
+    boxes: [
+      { id: 'a', track: 'v1', start: 0, frames: 60, exact: true, cut: true, prompt: 'A', seed: 1, source_take: 'take-a' },
+      { id: 'b', track: 'v1', start: 60, frames: 60, exact: true, cut: true, prompt: 'B', seed: 2, source_take: 'take-b' },
+      { id: 'c', track: 'v2', start: 24, frames: 48, exact: true, cut: true, prompt: 'C', seed: 3, source_take: 'take-c' },
+    ],
+    overlap_switches: [
+      { id: 'sw1', from: 'a', to: 'c', at: 44, fade: 6, sound: 'a' },
+    ],
+  };
+}
+
+test('all 7 non-destructive edit scenarios reconcile overlap_switches for both JS and Python validators', () => {
+  // 1. Right trim shrinking overlap below fade window clamps at/fade, then shrinking below 2 frames prunes switch
+  {
+    const s = multiTrackSwitchFixture();
+    validateBoth(s);
+    model.trimClip(s, 0, { trim_out: 30 }); // overlap becomes [24, 30) = 6f
+    validateBoth(s);
+    assert.equal(s.overlap_switches.length, 1);
+    assert.ok(s.overlap_switches[0].at > 24 && s.overlap_switches[0].at < 30);
+    model.trimClip(s, 0, { trim_out: 25 }); // overlap becomes [24, 25) = 1f -> pruned
+    validateBoth(s);
+    assert.deepEqual(s.overlap_switches, []);
+  }
+
+  // 2. Left trim advancing clip start past switch window clamps then prunes
+  {
+    const s = multiTrackSwitchFixture();
+    validateBoth(s);
+    model.trimClip(s, 2, { trim_in: 22 }); // C becomes [46, 72), overlap with A [0,60) is [46, 60)
+    validateBoth(s);
+    assert.equal(s.overlap_switches.length, 1);
+    assert.ok(s.overlap_switches[0].at >= 46 + Math.floor(s.overlap_switches[0].fade / 2));
+    model.trimClip(s, 2, { trim_in: 36 }); // C becomes [60, 72), overlap with A [0,60) is 0 -> pruned
+    validateBoth(s);
+    assert.deepEqual(s.overlap_switches, []);
+  }
+
+  // 3. Seam slide moving boundary between adjacent clips on v1
+  {
+    const s = multiTrackSwitchFixture();
+    s.boxes[1].trim_in = 25;
+    s.boxes[1].start = 60;
+    validateBoth(s);
+    model.slideSeam(s, 0, 1, -20); // A becomes [0, 40), B becomes [40, 95); sw1 at 44 clamped into [24, 40)
+    validateBoth(s);
+    assert.equal(s.overlap_switches.length, 1);
+    assert.ok(s.overlap_switches[0].at < 40);
+  }
+
+  // 4. Razor split before switch retargets from/sound to right half and stays valid
+  {
+    const s = multiTrackSwitchFixture();
+    validateBoth(s);
+    const res = model.splitClipAt(s, 0, 20, 'take-a');
+    validateBoth(s);
+    assert.equal(s.overlap_switches.length, 1);
+    assert.equal(s.overlap_switches[0].from, res.rightId);
+    assert.equal(s.overlap_switches[0].sound, res.rightId);
+    assert.equal(s.overlap_switches[0].at, 44);
+  }
+
+  // 5. Frame branch trims source clip and reconciles switch
+  {
+    const s = multiTrackSwitchFixture();
+    validateBoth(s);
+    model.branchFromFrame(s, 0, 30, 39, { activeTakeCreated: 'take-a' });
+    model.normalize(s, 39);
+    validateBoth(s);
+  }
+
+  // 6. Freeze-frame insertion mid-clip splits, shifts right half, and reconciles switch
+  {
+    const s = multiTrackSwitchFixture();
+    validateBoth(s);
+    model.insertFreezeFrame(s, 0, 30, 'take-a', 24);
+    model.normalize(s, 39);
+    validateBoth(s);
+  }
+
+  // 7. Zero-move resolveOverlaps still clamps/prunes invalid overlap switches
+  {
+    const s = multiTrackSwitchFixture();
+    s.overlap_switches[0].at = 59; // out of bounds for fade=6 within [24, 60)
+    const moved = tracks.resolveOverlaps(s, { duration: (_, i) => model.visibleFrames(s, i) });
+    assert.equal(moved.length, 0);
+    validateBoth(s);
+    assert.equal(s.overlap_switches.length, 1);
+    assert.equal(s.overlap_switches[0].at, 57);
+  }
+});
+
+test('split retargeting handles to/from/sound, interior splits, shot splits, and normalize idempotency', () => {
+  // Split inside overlap: switch at >= split moves to right half; switch at < split stays on left half
+  const s1 = multiTrackSwitchFixture();
+  s1.overlap_switches[0] = { id: 'sw1', from: 'c', to: 'a', at: 44, fade: 6, sound: 'a' };
+  const res1 = model.splitClipAt(s1, 0, 36, 'take-a');
+  validateBoth(s1);
+  assert.equal(s1.overlap_switches[0].to, res1.rightId);
+  assert.equal(s1.overlap_switches[0].sound, res1.rightId);
+
+  const s2 = multiTrackSwitchFixture();
+  s2.overlap_switches[0] = { id: 'sw1', from: 'a', to: 'c', at: 32, fade: 4, sound: 'a' };
+  model.splitClipAt(s2, 0, 40, 'take-a');
+  validateBoth(s2);
+  assert.equal(s2.overlap_switches[0].from, 'a');
+  assert.equal(s2.overlap_switches[0].sound, 'a');
+
+  // normalize() is idempotent on valid switches
+  const beforeNorm = structuredClone(s2.overlap_switches);
+  model.normalize(s2, 39);
+  model.normalize(s2, 39);
+  assert.deepEqual(s2.overlap_switches, beforeNorm);
+
+  // Shot split (splitBox) retargets and reconciles without moving downstream clips
+  const s3 = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    prompt: '',
+    boxes: [
+      {
+        id: 'a',
+        track: 'v1',
+        start: 0,
+        frames: 107,
+        cut: true,
+        prompt: '[Shot 1] At 00:00.000, wide street.\n[Shot 2] At 00:02.000, close-up face.',
+        seed: 1,
+      },
+      { id: 'c', track: 'v2', start: 60, frames: 47, exact: true, cut: true, prompt: 'C', seed: 2 },
+    ],
+    overlap_switches: [{ id: 'sw1', from: 'a', to: 'c', at: 80, fade: 6, sound: 'a' }],
+  };
+  validateBoth(s3);
+  splitBox(s3, 0, 2, 39);
+  validateBoth(s3);
+  assert.equal(s3.boxes.length, 3);
+  assert.equal(s3.overlap_switches.length, 1);
+  assert.equal(s3.overlap_switches[0].from, s3.boxes[1].id);
+  assert.equal(s3.overlap_switches[0].sound, s3.boxes[1].id);
+});
+
+test('TrackEditor.mutate, TimelineEditor edits, writeState validation guard, status notices, and undo restoration', () => {
+  const initial = multiTrackSwitchFixture();
+  const snapshots = [];
+  const host = {
+    text: JSON.stringify(initial),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 39,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    undoStep() { snapshots.push(this.text); },
+  };
+  const ed = new TimelineEditor(host);
+  try {
+    const preEditJson = host.text;
+
+    // 1. TrackEditor.mutate commits trim on clip with overlap switch and surfaces status notice
+    const okTrim = ed.trackEditor.mutate((state) => {
+      model.trimClip(state, 0, { trim_out: 30 });
+      return 'a';
+    });
+    assert.equal(okTrim, true);
+    validateBoth(ed.state);
+    assert.match(ed.trackEditor.message.textContent, /Overlap switches updated: adjusted 1 overlap switch/);
+
+    // Undo restores exact pre-edit clip spans and overlap_switches
+    host.text = preEditJson;
+    ed.load();
+    assert.deepEqual(ed.state.overlap_switches, initial.overlap_switches);
+    assert.equal(ed.state.boxes[0].trim_out, undefined);
+
+    // 2. TimelineEditor.splitAtPlayhead retargets switch and persists valid JSON
+    ed.select(0);
+    const splitRes = ed.splitAtPlayhead(20);
+    assert.ok(splitRes);
+    validateBoth(ed.state);
+    assert.equal(ed.state.overlap_switches[0].from, splitRes.rightId);
+    assert.equal(ed.state.overlap_switches[0].sound, splitRes.rightId);
+
+    // Undo restores exact pre-split state
+    host.text = preEditJson;
+    ed.load();
+    assert.deepEqual(ed.state.overlap_switches, initial.overlap_switches);
+    assert.equal(ed.state.boxes.length, 3);
+
+    // 3. ExpandedTimeline-style trim + editor.commit() reconciles and surfaces notice in followNote/hintEl
+    model.trimClip(ed.state, 0, { trim_out: 25 });
+    ed.commit();
+    validateBoth(ed.state);
+    assert.deepEqual(ed.state.overlap_switches, []);
+    assert.match(ed.followNote, /Overlap switches updated: removed 1 invalid overlap switch/);
+    assert.match(ed.hintEl.textContent, /Overlap switches updated: removed 1 invalid overlap switch/);
+
+    // 4. writeState() refuses to serialize invalid track state if a future path bypasses reconciliation
+    const lastValidText = host.text;
+    ed.state.boxes[1].start = 10; // collides with clip 0 [0, 25) on v1
+    assert.equal(ed.writeState(), false);
+    assert.equal(host.text, lastValidText, 'invalid track state must not be serialized');
+    assert.match(ed.followNote, /clips overlap on Video 1/);
+  } finally {
+    ed.destroy();
+  }
+});
+
 

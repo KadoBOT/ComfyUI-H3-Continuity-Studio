@@ -1,5 +1,6 @@
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import {icon} from './h3c_icons.mjs?v=1f61067cfb6a';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 const FRAMING_BY_ID = new Map(CAMERA_CATALOG.framing.map((p) => [p.id, p]));
@@ -294,10 +295,15 @@ function injectStyle() {
 .h3cam-head-actions{display:flex;align-items:center;gap:6px;flex:none}
 .h3cam-toolbar{padding:10px 16px;border-bottom:1px solid #272d39;background:#14171e;display:flex;flex-direction:column;gap:9px;flex:none}
 .h3cam-mode-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.h3cam-mode-controls{display:flex;align-items:center;gap:8px;flex:1 1 260px;justify-content:flex-end;min-width:0}
 .h3cam-modes{display:inline-flex;background:#101319;border:1px solid #2d3442;border-radius:6px;padding:3px;gap:3px}
 .h3cam-mode-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:0;border-radius:4px;background:transparent;color:#9aa6b8;font:inherit;font-weight:500;cursor:pointer}
 .h3cam-mode-btn:hover{color:#e6ecf5}.h3cam-mode-btn[aria-selected=true]{background:#293545;color:#f3f7ff;box-shadow:inset 0 0 0 1px #5b8fe8}
 .h3cam-mode-btn svg{width:14px;height:14px}.h3cam-dot{width:7px;height:7px;border-radius:50%;background:#6ea5ff}
+.h3cam-motion-btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 11px;border-radius:6px;border:1px solid #303746;background:#1a1e27;color:#cdd7e6;font:12px/1.3 inherit;font-weight:500;white-space:nowrap;cursor:pointer;flex:none}
+.h3cam-motion-btn:hover{background:#232936;border-color:#4b576e;color:#f3f7ff}
+.h3cam-motion-btn[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#f3f8ff}
+.h3cam-motion-btn svg{width:14px;height:14px;flex:none}
 .h3cam-search-wrap{position:relative;flex:1 1 220px;max-width:340px;display:flex;align-items:center}
 .h3cam-search-wrap>svg{position:absolute;left:9px;width:14px;height:14px;color:#8492a8;pointer-events:none}
 .h3cam-search{width:100%;height:34px;padding:0 calc(var(--h3c-target-min,24px) + 10px) 0 30px;background:#101319;border:1px solid #303746;border-radius:6px;color:#e6ecf5;font:inherit}
@@ -317,7 +323,7 @@ function injectStyle() {
 .h3cam-card-disabled{opacity:.4;cursor:not-allowed;border-color:#242935;background:#151820}
 .h3cam-card-disabled:hover{border-color:#242935;background:#151820}
 .h3cam-thumb{position:relative;width:100%;aspect-ratio:3/2;background:#101319;overflow:hidden;border-bottom:1px solid #262c38}
-.h3cam-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.h3cam-thumb img,.h3cam-thumb canvas{width:100%;height:100%;object-fit:cover;display:block}
 .h3cam-fallback{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:8px;background:#141821;color:#93a1b7}
 .h3cam-fallback svg{width:22px;height:22px;color:#6f83a6}
 .h3cam-fallback-tag{font-size:12px;padding:2px 7px;border-radius:4px;background:#1e2430;border:1px dashed #3e485c;color:#a9b7cc}
@@ -411,15 +417,52 @@ export class CameraPickerModal {
     this._open = false;
     this._onKeyDown = (event) => this._handleKeyDown(event);
     this._handledEvents = new WeakSet();
-    this._restoreFocus = null;
+    this._focusManager = createModalFocusManager({
+      container: () => this._dialogEl,
+      initialFocus: () => this._searchEl ?? this._dialogEl,
+    });
     this._brokenAssets = new Set();
+    this._stillFrames = new Map();
+    this._reducedMotionMql = null;
+    this._onReducedMotionChange = (event) => {
+      this.previewsPaused = Boolean(event?.matches ?? this._reducedMotionMql?.matches);
+      this._syncMotionToggle();
+      this._syncAllCardMedia();
+    };
+    this.previewsPaused = false;
+    this._bindReducedMotion();
     this._dialogEl = null;
     this._searchEl = null;
+    this._motionBtn = null;
     this._slotsEl = null;
     this._modeTabs = new Map();
     this._cardEntries = [];
     this._recipeBtns = [];
     this._resetState();
+  }
+
+  _bindReducedMotion() {
+    if (this._reducedMotionMql) return;
+    const mql = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null;
+    if (!mql) return;
+    this._reducedMotionMql = mql;
+    this.previewsPaused = Boolean(mql.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', this._onReducedMotionChange);
+    } else if (typeof mql.addListener === 'function') {
+      mql.addListener(this._onReducedMotionChange);
+    }
+  }
+
+  _unbindReducedMotion() {
+    const mql = this._reducedMotionMql;
+    if (!mql) return;
+    if (typeof mql.removeEventListener === 'function') {
+      mql.removeEventListener('change', this._onReducedMotionChange);
+    } else if (typeof mql.removeListener === 'function') {
+      mql.removeListener(this._onReducedMotionChange);
+    }
+    this._reducedMotionMql = null;
   }
 
   _movementOnly() {
@@ -458,7 +501,13 @@ export class CameraPickerModal {
     this.rigTouched = false;
     this.hovered = null;
     this.hoveredIsFraming = false;
+    this.hoveredCard = null;
     this.hoveredRecipe = null;
+    this.focused = null;
+    this.focusedIsFraming = false;
+    this.focusedCard = null;
+    this.focusedRecipe = null;
+    this._lastInteraction = 'hover';
     this.errorMessage = '';
     this.detailsOpen = false;
   }
@@ -478,6 +527,7 @@ export class CameraPickerModal {
     initialMoveSlot = null,
   } = {}) {
     injectStyle();
+    this._bindReducedMotion();
     this._resetState();
     this.shotNumber = shotNumber;
     this.allowCombine = allowCombine === null ? this.defaultAllowCombine : Boolean(allowCombine);
@@ -571,7 +621,7 @@ export class CameraPickerModal {
     this.includeRigPosition = this.showRigPosition ? matched.includeRigPosition : false;
     this.rigTouched = this.showRigPosition ? matched.rigTouched : false;
     this._movementTouched = false;
-    this._restoreFocus = document.activeElement ?? null;
+    const previousFocus = document.activeElement ?? null;
     this._open = true;
 
     if (!this.root) {
@@ -588,7 +638,11 @@ export class CameraPickerModal {
     const activeSel = this._cardEntries.find((e) =>
       e.isFraming ? e.item.id === this.stagedFramingId : e.item.id === this.stagedMovementId);
     activeSel?.card?.scrollIntoView?.({block: 'nearest'});
-    (this._searchEl ?? this._dialogEl)?.focus?.();
+    this._focusManager.activate({
+      container: this._dialogEl,
+      previousFocus,
+      initialFocus: () => this._searchEl ?? this._dialogEl,
+    });
   }
 
   close() {
@@ -596,9 +650,7 @@ export class CameraPickerModal {
     this._open = false;
     globalThis.removeEventListener?.('keydown', this._onKeyDown);
     this.root?.remove();
-    const prev = this._restoreFocus;
-    this._restoreFocus = null;
-    prev?.focus?.();
+    this._focusManager.deactivate({restoreFocus: true});
     this.onClose?.();
   }
 
@@ -612,34 +664,16 @@ export class CameraPickerModal {
 
   destroy() {
     this.close();
+    this._unbindReducedMotion();
     this.root = null;
     this._dialogEl = null;
     this._searchEl = null;
+    this._motionBtn = null;
     this._slotsEl = null;
     this._modeTabs.clear();
+    this._stillFrames.clear();
     this._cardEntries = [];
     this._recipeBtns = [];
-  }
-
-  _focusables() {
-    if (!this._dialogEl) return [];
-    const out = [];
-    const walk = (node) => {
-      if (!node || node.hidden) return;
-      const tag = node.tagName;
-      if ((tag === 'BUTTON' || tag === 'INPUT' || tag === 'SUMMARY' || tag === 'SELECT' || tag === 'TEXTAREA') && !node.disabled) {
-        out.push(node);
-      }
-      if (tag === 'DETAILS' && !node.open) {
-        for (const child of node.children ?? []) {
-          if (child.tagName === 'SUMMARY') walk(child);
-        }
-        return;
-      }
-      for (const child of node.children ?? []) walk(child);
-    };
-    walk(this._dialogEl);
-    return out;
   }
 
   _handleKeyDown(event) {
@@ -653,24 +687,7 @@ export class CameraPickerModal {
       this.close();
       return;
     }
-    if (event.key === 'Tab' && this._dialogEl) {
-      const focusables = this._focusables();
-      if (focusables.length) {
-        const first = focusables[0];
-        const last = focusables.at(-1);
-        const active = document.activeElement;
-        if (event.shiftKey && (active === first || !this._dialogEl.contains(active))) {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          last.focus?.();
-        } else if (!event.shiftKey && (active === last || !this._dialogEl.contains(active))) {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          first.focus?.();
-        }
-      }
-      return;
-    }
+    if (event.key === 'Tab') return;
     if (event.key === 'Enter'
       && event.target !== this._searchEl
       && !event.target?.classList?.contains?.('h3cam-search')
@@ -1118,6 +1135,93 @@ export class CameraPickerModal {
     });
   }
 
+  _captureStillFrame(itemId, img) {
+    if (this._stillFrames.has(itemId)) return this._stillFrames.get(itemId);
+    const width = img?.naturalWidth || img?.width || 0;
+    const height = img?.naturalHeight || img?.height || 0;
+    if (!width || !height) return null;
+    const offscreen = el('canvas');
+    offscreen.width = width;
+    offscreen.height = height;
+    const ctx = offscreen.getContext?.('2d');
+    if (!ctx || typeof ctx.drawImage !== 'function') return null;
+    try {
+      ctx.drawImage(img, 0, 0, width, height);
+    } catch {
+      return null;
+    }
+    this._stillFrames.set(itemId, offscreen);
+    return offscreen;
+  }
+
+  _paintStillCanvas(canvas, sourceCanvas) {
+    if (!canvas || !sourceCanvas) return false;
+    const width = sourceCanvas.width || 0;
+    const height = sourceCanvas.height || 0;
+    if (!width || !height) return false;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext?.('2d');
+    if (!ctx || typeof ctx.drawImage !== 'function') return false;
+    try {
+      ctx.drawImage(sourceCanvas, 0, 0, width, height);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  _attachStillCanvas(entry, sourceCanvas) {
+    if (!entry || entry.isFraming || !entry.img || entry.img.parentNode !== entry.thumb) return false;
+    if (!entry.stillCanvas) {
+      const canvas = el('canvas', 'h3cam-still');
+      canvas.setAttribute('aria-hidden', 'true');
+      canvas.hidden = true;
+      entry.img.after(canvas);
+      entry.stillCanvas = canvas;
+    }
+    const ok = this._paintStillCanvas(entry.stillCanvas, sourceCanvas);
+    if (!ok) {
+      entry.stillCanvas.remove();
+      entry.stillCanvas = null;
+      entry.stillReady = false;
+      return false;
+    }
+    entry.stillReady = true;
+    return true;
+  }
+
+  _syncCardMedia(entry) {
+    if (!entry || entry.isFraming || !entry.img) return;
+    const active = this.hoveredCard === entry.card || this.focusedCard === entry.card;
+    const showStill = Boolean(this.previewsPaused && entry.stillReady && entry.stillCanvas && !active);
+    entry.img.hidden = showStill;
+    if (entry.stillCanvas) entry.stillCanvas.hidden = !showStill;
+  }
+
+  _syncCardMediaByEl(cardEl) {
+    if (!cardEl) return;
+    const entry = this._cardEntries.find((e) => e.card === cardEl);
+    if (entry) this._syncCardMedia(entry);
+  }
+
+  _syncAllCardMedia() {
+    for (const entry of this._cardEntries) this._syncCardMedia(entry);
+  }
+
+  _syncMotionToggle() {
+    const btn = this._motionBtn;
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String(this.previewsPaused));
+    btn.title = this.previewsPaused
+      ? 'Play all movement previews (hover or focus a card to preview one)'
+      : 'Pause all movement previews';
+    btn.replaceChildren(
+      icon(this.previewsPaused ? 'play' : 'pause'),
+      el('span', null, this.previewsPaused ? 'Play previews' : 'Pause previews'),
+    );
+  }
+
   _cardNode(item, isFraming) {
     const card = el('button', 'h3cam-card');
     card.type = 'button';
@@ -1125,17 +1229,14 @@ export class CameraPickerModal {
 
     const thumb = el('div', 'h3cam-thumb');
     const brokenKey = `${isFraming ? 'f' : 'm'}:${item.id}`;
+    let img = null;
     if (this._brokenAssets.has(brokenKey)) {
       thumb.append(this._fallbackTile(item, isFraming));
     } else {
-      const img = el('img');
+      img = el('img');
       img.src = assetUrl(isFraming ? 'camera-framing' : 'camera-moves', item.asset);
       img.alt = item.label;
       img.loading = 'lazy';
-      img.addEventListener('error', () => {
-        this._brokenAssets.add(brokenKey);
-        if (img.parentNode === thumb) thumb.replaceChild(this._fallbackTile(item, isFraming), img);
-      });
       thumb.append(img);
     }
     thumb.append(el('span', 'h3cam-code', item.shortCode));
@@ -1150,15 +1251,84 @@ export class CameraPickerModal {
     meta.append(el('span', 'h3cam-label', item.label), hintEl);
     card.append(thumb, meta);
 
+    const entry = {
+      card, thumb, hintEl, item, isFraming, defaultHint,
+      img, stillCanvas: null, stillReady: false,
+    };
+
+    if (img) {
+      img.addEventListener('error', () => {
+        this._brokenAssets.add(brokenKey);
+        if (entry.stillCanvas) {
+          entry.stillCanvas.remove();
+          entry.stillCanvas = null;
+        }
+        entry.stillReady = false;
+        if (img.parentNode === thumb) thumb.replaceChild(this._fallbackTile(item, isFraming), img);
+        entry.img = null;
+      });
+      if (!isFraming) {
+        const cached = this._stillFrames.get(item.id);
+        if (cached) {
+          this._attachStillCanvas(entry, cached);
+        } else {
+          const onLoad = () => {
+            const captured = this._captureStillFrame(item.id, img);
+            if (!captured) return;
+            for (const candidate of this._cardEntries) {
+              if (!candidate.isFraming && candidate.item.id === item.id && !candidate.stillReady) {
+                this._attachStillCanvas(candidate, captured);
+                this._syncCardMedia(candidate);
+              }
+            }
+            if (!entry.stillReady) {
+              this._attachStillCanvas(entry, captured);
+              this._syncCardMedia(entry);
+            }
+          };
+          img.addEventListener('load', onLoad);
+          if (img.complete && img.naturalWidth > 0) onLoad();
+        }
+      }
+    }
+
     card.addEventListener('mouseenter', () => {
+      const prevCard = this.hoveredCard;
       this.hovered = item;
       this.hoveredIsFraming = isFraming;
+      this.hoveredCard = card;
       this.hoveredRecipe = null;
+      this._lastInteraction = 'hover';
+      if (prevCard && prevCard !== card) this._syncCardMediaByEl(prevCard);
+      this._syncCardMedia(entry);
       this._updateCraft();
     });
     card.addEventListener('mouseleave', () => {
-      this.hovered = null;
+      if (this.hoveredCard === card) {
+        this.hovered = null;
+        this.hoveredCard = null;
+        this._syncCardMedia(entry);
+        this._updateCraft();
+      }
+    });
+    card.addEventListener('focus', () => {
+      const prevCard = this.focusedCard;
+      this.focused = item;
+      this.focusedIsFraming = isFraming;
+      this.focusedCard = card;
+      this.focusedRecipe = null;
+      this._lastInteraction = 'focus';
+      if (prevCard && prevCard !== card) this._syncCardMediaByEl(prevCard);
+      this._syncCardMedia(entry);
       this._updateCraft();
+    });
+    card.addEventListener('blur', () => {
+      if (this.focusedCard === card) {
+        this.focused = null;
+        this.focusedCard = null;
+        this._syncCardMedia(entry);
+        this._updateCraft();
+      }
     });
     card.addEventListener('click', () => {
       if (this.readOnly) return;
@@ -1178,32 +1348,52 @@ export class CameraPickerModal {
         this._commit();
       }
     });
-    const entry = {card, thumb, hintEl, item, isFraming, defaultHint};
     this._syncCardEntry(entry);
+    this._syncCardMedia(entry);
     this._cardEntries.push(entry);
     return card;
   }
 
   _updateCraft() {
     if (!this._craftLabel || !this._craftText) return;
-    if (this.hoveredRecipe) {
-      this._craftLabel.textContent = this.hoveredRecipe.label;
-      this._craftText.textContent = this.hoveredRecipe.says;
-      return;
-    }
-    if (this.hovered) {
-      if (!this.hoveredIsFraming && this.allowCombine && this.activeMoveSlot === 2 && this.stagedMovementId) {
-        const compat = canCombineMovements(this.stagedMovementId, this.hovered.id);
+    const renderRecipeCraft = (recipe) => {
+      this._craftLabel.textContent = recipe.label;
+      this._craftText.textContent = recipe.says;
+    };
+    const renderItemCraft = (item, isFraming) => {
+      if (!isFraming && this.allowCombine && this.activeMoveSlot === 2 && this.stagedMovementId) {
+        const compat = canCombineMovements(this.stagedMovementId, item.id);
         if (!compat.ok) {
-          this._craftLabel.textContent = `${this.hovered.label} (incompatible)`;
-          this._craftText.textContent = `${compat.reason}. ${this.hovered.says}`;
+          this._craftLabel.textContent = `${item.label} (incompatible)`;
+          this._craftText.textContent = `${compat.reason}. ${item.says}`;
           return;
         }
       }
-      const multiNote = this.hovered.cues && recommendCameraSubjects(this.hovered.cues, []).recommendedCount >= 2
+      const multiNote = item.cues && recommendCameraSubjects(item.cues, []).recommendedCount >= 2
         ? ' · Recommends 2 subjects' : '';
-      this._craftLabel.textContent = this.hovered.label;
-      this._craftText.textContent = `${this.hovered.says} Best for: ${this.hovered.use}${multiNote}`;
+      this._craftLabel.textContent = item.label;
+      this._craftText.textContent = `${item.says} Best for: ${item.use}${multiNote}`;
+    };
+    const activeSources = this._lastInteraction === 'focus'
+      ? [
+        this.focusedRecipe && {recipe: this.focusedRecipe},
+        this.focused && {item: this.focused, isFraming: this.focusedIsFraming},
+        this.hoveredRecipe && {recipe: this.hoveredRecipe},
+        this.hovered && {item: this.hovered, isFraming: this.hoveredIsFraming},
+      ]
+      : [
+        this.hoveredRecipe && {recipe: this.hoveredRecipe},
+        this.hovered && {item: this.hovered, isFraming: this.hoveredIsFraming},
+        this.focusedRecipe && {recipe: this.focusedRecipe},
+        this.focused && {item: this.focused, isFraming: this.focusedIsFraming},
+      ];
+    const active = activeSources.find(Boolean);
+    if (active?.recipe) {
+      renderRecipeCraft(active.recipe);
+      return;
+    }
+    if (active?.item) {
+      renderItemCraft(active.item, active.isFraming);
       return;
     }
     if (this._craftNotice) {
@@ -1250,6 +1440,9 @@ export class CameraPickerModal {
       : 'Pair a framing shot and camera movement in one visit; all H3 prompt fields stay editable.');
     dialog.setAttribute('aria-label', this._activeTitle ?? `Camera Picker — Shot ${this.shotNumber}`);
     this._dialogEl = dialog;
+    if (this._focusManager?.isActive()) {
+      this._focusManager.update({container: dialog});
+    }
 
     // Header
     const head = el('div', 'h3cam-head');
@@ -1334,7 +1527,22 @@ export class CameraPickerModal {
     searchWrap.append(clearSearch);
     this._clearSearchBtn = clearSearch;
 
-    modeRow.append(searchWrap);
+    const modeControls = el('div', 'h3cam-mode-controls');
+    modeControls.append(searchWrap);
+    this._motionBtn = null;
+    if (this.mode === 'movement') {
+      const motionBtn = el('button', 'h3cam-motion-btn');
+      motionBtn.type = 'button';
+      motionBtn.addEventListener('click', () => {
+        this.previewsPaused = !this.previewsPaused;
+        this._syncMotionToggle();
+        this._syncAllCardMedia();
+      });
+      this._motionBtn = motionBtn;
+      this._syncMotionToggle();
+      modeControls.append(motionBtn);
+    }
+    modeRow.append(modeControls);
     this._catsEl = el('div', 'h3cam-cats');
     this._slotsEl = el('div', 'h3cam-slots');
     this._slotsEl.setAttribute('aria-label', 'Active move slots');
@@ -1383,13 +1591,34 @@ export class CameraPickerModal {
         btn.disabled = this.readOnly;
         btn.setAttribute('aria-pressed', String(recipe.id === activeRecipeId));
         btn.addEventListener('mouseenter', () => {
+          const prevCard = this.hoveredCard;
           this.hoveredRecipe = recipe;
           this.hovered = null;
+          this.hoveredCard = null;
+          this._lastInteraction = 'hover';
+          if (prevCard) this._syncCardMediaByEl(prevCard);
           this._updateCraft();
         });
         btn.addEventListener('mouseleave', () => {
-          this.hoveredRecipe = null;
+          if (this.hoveredRecipe === recipe) {
+            this.hoveredRecipe = null;
+            this._updateCraft();
+          }
+        });
+        btn.addEventListener('focus', () => {
+          const prevCard = this.focusedCard;
+          this.focusedRecipe = recipe;
+          this.focused = null;
+          this.focusedCard = null;
+          this._lastInteraction = 'focus';
+          if (prevCard) this._syncCardMediaByEl(prevCard);
           this._updateCraft();
+        });
+        btn.addEventListener('blur', () => {
+          if (this.focusedRecipe === recipe) {
+            this.focusedRecipe = null;
+            this._updateCraft();
+          }
         });
         btn.addEventListener('click', () => {
           if (this.readOnly) return;
@@ -1413,6 +1642,12 @@ export class CameraPickerModal {
     const matchedRecipes = isFraming ? [] : this._matchingRecipes(q);
     this._cardEntries = [];
     this._recipeBtns = [];
+    this.hovered = null;
+    this.hoveredCard = null;
+    this.hoveredRecipe = null;
+    this.focused = null;
+    this.focusedCard = null;
+    this.focusedRecipe = null;
 
     // Category pills
     const activeCat = isFraming ? this.framingCat : this.movementCat;
