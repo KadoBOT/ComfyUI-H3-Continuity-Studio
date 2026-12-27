@@ -1581,9 +1581,13 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                 )
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
             wave = stack_wave.float().cpu()
+            s_ctx = int(stack_entry.get("context_frames") or 0)
             if not stack_entry.get("stack"):
-                s_ctx = int(stack_entry.get("context_frames") or 0)
                 p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
+                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                wave = wave[:, p0:p0 + want_vis]
+            elif s_ctx > 0:
+                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                 want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                 wave = wave[:, p0:p0 + want_vis]
             want_src = timing.sample_at_frame(context, int(stack_sr))
@@ -1801,9 +1805,13 @@ def _resolve_bridge_edge(
                 )
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
             wave = stack_wave.float().cpu()
+            s_ctx = int(stack_entry.get("context_frames") or 0)
             if not stack_entry.get("stack"):
-                s_ctx = int(stack_entry.get("context_frames") or 0)
                 p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
+                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                wave = wave[:, p0:p0 + want_vis]
+            elif s_ctx > 0:
+                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                 want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                 wave = wave[:, p0:p0 + want_vis]
             want_src = timing.sample_at_frame(edge_frames, int(stack_sr))
@@ -4441,7 +4449,7 @@ class H3C_Timeline(io.ComfyNode):
                     raise ValueError("H3 Timeline: connect audio_vae to GPU-flatten composited audio")
                 vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
                 wave = stack_wave.float().cpu()
-                if not stack_entry.get("stack") and int(stack_entry.get("context_frames") or 0) > 0:
+                if int(stack_entry.get("context_frames") or 0) > 0:
                     s_ctx = int(stack_entry["context_frames"])
                     p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                     want_vis = timing.sample_at_frame(visible, int(stack_sr))

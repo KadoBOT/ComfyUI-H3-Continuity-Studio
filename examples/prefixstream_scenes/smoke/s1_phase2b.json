@@ -12,10 +12,12 @@
         "ps_split": {
           "class_type": "SplitSigmas",
           "inputs": {
-            "sigmas": [
-              "1071_994",
-              0
-            ],
+            "sigmas": {
+              "$link": {
+                "role": "sampler",
+                "input": "sigmas"
+              }
+            },
             "step": 7
           }
         },
@@ -32,65 +34,49 @@
               "ps_noise",
               0
             ],
-            "guider": [
-              "115",
-              0
-            ],
-            "sampler": [
-              "1071_1587",
-              0
-            ],
+            "guider": {
+              "$link": {
+                "role": "sampler",
+                "input": "guider"
+              }
+            },
+            "sampler": {
+              "$link": {
+                "role": "sampler",
+                "input": "sampler"
+              }
+            },
             "sigmas": [
               "ps_split",
               1
             ],
             "latent_image": [
-              "116",
-              0
-            ]
-          }
-        },
-        "118": {
-          "inputs": {
-            "samples": [
-              "ps_refine",
-              0
-            ]
-          }
-        },
-        "1405": {
-          "inputs": {
-            "on_false": [
-              "ps_refine",
-              0
-            ]
-          }
-        },
-        "orrery_captured_delivery": {
-          "inputs": {
-            "latent": [
-              "ps_refine",
-              0
-            ]
-          }
-        },
-        "1538": {
-          "inputs": {
-            "value": [
-              "ps_refine",
-              0
-            ]
-          }
-        },
-        "1537": {
-          "inputs": {
-            "samples": [
-              "ps_refine",
+              {
+                "$select": {
+                  "role": "sampler"
+                }
+              },
               0
             ]
           }
         }
-      }
+      },
+      "graph_patches": [
+        {
+          "op": "rewire_output",
+          "from": {
+            "role": "sampler",
+            "slot": 0
+          },
+          "to": [
+            "ps_refine",
+            0
+          ],
+          "exclude": [
+            "ps_refine"
+          ]
+        }
+      ]
     }
   }
 }
