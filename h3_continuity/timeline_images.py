@@ -4,7 +4,7 @@ import nodes
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from . import timeline as rules, reference_replacements, refmods, timing
+from . import timeline as rules, reference_replacements, refmods, timing, validation
 from .nodes import CATEGORY
 
 
@@ -93,16 +93,30 @@ class H3C_TimelineImage(io.ComfyNode):
     def fingerprint_inputs(cls, picture, timeline, box=1, frame=0, context_frames=39, **kwargs):
         if None in (picture, timeline, box, frame, context_frames):
             return float('nan')
-        name, ref, file = source(timeline, picture, box, frame, context_frames)
-        if file is not None:
-            reference_replacements.file_path(file, f'<Picture {picture}>')
-            path = '/'.join(part for part in (file.get('subfolder', ''), file['filename']) if part)
-            return nodes.LoadImage.IS_CHANGED(f"{path} [{file['type']}]")
-        if ref is not None:
-            pack, _ = refmods.backend()
-            path, _ = refmods.metadata(ref, pack)
-            return pack._file_stamp(path)
-        return name
+
+        def _compute():
+            name, ref, file = source(timeline, picture, box, frame, context_frames)
+            if file is not None:
+                reference_replacements.file_path(file, f'<Picture {picture}>')
+                path = '/'.join(part for part in (file.get('subfolder', ''), file['filename']) if part)
+                return nodes.LoadImage.IS_CHANGED(f"{path} [{file['type']}]")
+            if ref is not None:
+                pack, _ = refmods.backend()
+                path, _ = refmods.metadata(ref, pack)
+                return pack._file_stamp(path)
+            return name
+
+        return validation.safe_fingerprint(_compute)
+
+    @classmethod
+    def validate_inputs(cls, picture=None, timeline=None, box=None, frame=None, context_frames=None, **kwargs):
+        return validation.first_error(
+            validation.validate_int_range(picture, label='picture', min_value=1, node='H3 Timeline Image'),
+            validation.validate_int_range(box, label='box', min_value=1, node='H3 Timeline Image'),
+            validation.validate_int_range(frame, label='frame', min_value=0, node='H3 Timeline Image'),
+            validation.validate_context_frames(context_frames, timing.CONTEXT_OPTIONS, node='H3 Timeline Image'),
+            validation.validate_timeline_json(timeline, rules.parse, node='H3 Timeline Image'),
+        )
 
     @classmethod
     def execute(cls, picture, timeline, box=1, frame=0, images=None, vae=None, context_frames=39):
