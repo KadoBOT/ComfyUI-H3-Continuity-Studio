@@ -1365,3 +1365,159 @@ class TimelineEditTest(unittest.TestCase):
                 with self.assertRaises(StudioError) as err:
                     self.tools.h3_timeline_edit(self.target, {'project': 3, 'snapshot': 1}, [bad_op])
                 self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_upsert_and_remove_cut_transition_with_bridge_conflict_and_requires(self):
+        # Add a second box with cut=True
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [
+                TimelineOperation(op='upsert_box', box_id='b2', box={'frames': 48, 'cut': True, 'prompt': 'Second'}),
+                TimelineOperation(
+                    op='upsert_cut_transition',
+                    box_id='b2',
+                    transition_type='wipe',
+                    transition_frames=24,
+                    wipe_direction='right',
+                    audio_offset=-12,
+                    audio_crossfade=6,
+                ),
+            ],
+        )
+        self.assertEqual(res1['applied_operations'], ['upsert_box:b2', 'upsert_cut_transition:b2'])
+        tl = self.doc['timeline']
+        self.assertIn('cut-transitions-1', tl['requires'])
+        self.assertEqual(len(tl['cut_transitions']), 1)
+        ct = tl['cut_transitions'][0]
+        self.assertEqual(ct['before'], 'b2')
+        self.assertEqual(ct['type'], 'wipe')
+        self.assertEqual(ct['frames'], 24)
+        self.assertEqual(ct['direction'], 'right')
+        self.assertEqual(ct['audio_offset'], -12)
+        self.assertEqual(ct['audio_crossfade'], 6)
+        # Box fields remain untouched (no layout_key change)
+        self.assertNotIn('cut_transitions', tl['boxes'][1])
+
+        # Attempting to add an active AI bridge on the same cut is rejected
+        with self.assertRaises(StudioError) as err:
+            self.tools.h3_timeline_edit(
+                self.target,
+                {'project': 2, 'snapshot': 1},
+                [
+                    TimelineOperation(
+                        op='upsert_bridge',
+                        box_id='b2',
+                        bridge_mode='edit',
+                        left_frames=10,
+                        right_frames=10,
+                        bridge_prompt='Smooth pan',
+                    )
+                ],
+            )
+        self.assertEqual(err.exception.code, 'invalid_arguments')
+        self.assertIn('cut transition', str(err.exception).lower())
+
+        # Bypassed AI bridge on the same cut succeeds
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='upsert_bridge',
+                    box_id='b2',
+                    bridge_mode='edit',
+                    left_frames=10,
+                    right_frames=10,
+                    bridge_prompt='Smooth pan',
+                    bypass=True,
+                )
+            ],
+        )
+        self.assertEqual(res2['revision']['project'], 3)
+
+        # Un-bypassing the bridge while visual transition is still active fails
+        with self.assertRaises(StudioError) as err2:
+            self.tools.h3_timeline_edit(
+                self.target,
+                {'project': 3, 'snapshot': 1},
+                [TimelineOperation(op='upsert_bridge', box_id='b2', bypass=False)],
+            )
+        self.assertEqual(err2.exception.code, 'invalid_arguments')
+
+        # Switching cut transition to audio-only (type='none') then un-bypassing bridge succeeds
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [
+                TimelineOperation(
+                    op='upsert_cut_transition',
+                    box_id='b2',
+                    transition_type='none',
+                    transition_frames=0,
+                    audio_offset=8,
+                    audio_crossfade=4,
+                ),
+                TimelineOperation(op='upsert_bridge', box_id='b2', bypass=False),
+            ],
+        )
+        self.assertEqual(res3['revision']['project'], 4)
+        self.assertEqual(self.doc['timeline']['cut_transitions'][0]['type'], 'none')
+        self.assertEqual(self.doc['timeline']['cut_transitions'][0]['audio_offset'], 8)
+
+        # Removing cut transition prunes cut-transitions-1 from requires
+        res4 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='remove_cut_transition', box_id='b2')],
+        )
+        self.assertEqual(res4['revision']['project'], 5)
+        self.assertNotIn('cut_transitions', self.doc['timeline'])
+        self.assertNotIn('cut-transitions-1', self.doc['timeline'].get('requires', []))
+
+    def test_patch_per_channel_non_overlap_parity(self):
+        # Active ai_chunk (keep_original) + overlapping active audio_patch are allowed together
+        ops = [
+            TimelineOperation(
+                op='add_patch',
+                box_id='b1',
+                patch={'id': 'p_vis', 'kind': 'ai_chunk', 'in_frame': 10, 'out_frame': 40, 'audio_mode': 'keep_original'},
+            ),
+            TimelineOperation(
+                op='add_patch',
+                box_id='b1',
+                patch={'id': 'p_aud', 'kind': 'audio_patch', 'in_frame': 10, 'out_frame': 40, 'audio_mode': 'mute'},
+            ),
+        ]
+        res = self.tools.h3_timeline_edit(self.target, {'project': 1, 'snapshot': 1}, ops)
+        self.assertEqual(res['revision']['project'], 2)
+
+        # Overlapping active visual patch is rejected on video channel
+        with self.assertRaises(StudioError) as err_v:
+            self.tools.h3_timeline_edit(
+                self.target,
+                {'project': 2, 'snapshot': 1},
+                [TimelineOperation(op='add_patch', box_id='b1', patch={'id': 'p_vis2', 'kind': 'keyframe_chunk', 'in_frame': 20, 'out_frame': 50})],
+            )
+        self.assertEqual(err_v.exception.code, 'invalid_arguments')
+        self.assertIn('video channel', str(err_v.exception))
+
+        # Switching visual patch audio_mode to regenerate while overlapping active audio_patch is rejected on audio channel
+        with self.assertRaises(StudioError) as err_a:
+            self.tools.h3_timeline_edit(
+                self.target,
+                {'project': 2, 'snapshot': 1},
+                [TimelineOperation(op='update_patch', box_id='b1', patch_id='p_vis', patch={'audio_mode': 'regenerate'})],
+            )
+        self.assertEqual(err_a.exception.code, 'invalid_arguments')
+        self.assertIn('audio channel', str(err_a.exception))
+
+        # Bypassing the overlapping audio_patch in the same atomic edit allows switching p_vis to regenerate
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [
+                TimelineOperation(op='update_patch', box_id='b1', patch_id='p_vis', patch={'audio_mode': 'regenerate'}),
+                TimelineOperation(op='update_patch', box_id='b1', patch_id='p_aud', patch={'bypass': True}),
+            ],
+        )
+        self.assertEqual(res2['revision']['project'], 3)

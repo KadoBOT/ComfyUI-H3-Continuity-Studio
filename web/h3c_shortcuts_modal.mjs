@@ -1,10 +1,10 @@
 // NLE Pro Shuttle, Cut-Jump, Incoming Seam-Loop (`P`), and Searchable Keyboard Shortcuts & Command Palette (`?` / `Ctrl+/`).
 // Pure DOM + timeline model helpers with capture-phase dialog keyboard isolation so `Escape` never closes Studio underneath.
-import { setText } from './h3c_dom.mjs?v=584a9bf55653';
-import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3f7eba4c18ca';
-import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=12bbd457960d';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import { setText } from './h3c_dom.mjs?v=3674cfc74770';
+import { icon } from './h3c_icons.mjs?v=064c7fd982f8';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=9cddef1f0c0f';
+import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=759d0599811a';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
@@ -242,7 +242,7 @@ function isDialogOpen(node) {
   return false;
 }
 
-function treeHasOpenModal(root, studioRoot, selfDialog) {
+function treeHasOpenModal(root, studioRoot, selfDialog, ignoreNodes = null) {
   if (!root || typeof root !== 'object') return false;
   const stack = [root];
   const visited = new Set();
@@ -250,7 +250,7 @@ function treeHasOpenModal(root, studioRoot, selfDialog) {
     const node = stack.pop();
     if (!node || typeof node !== 'object' || visited.has(node)) continue;
     visited.add(node);
-    if (node !== studioRoot && node !== selfDialog) {
+    if (node !== studioRoot && node !== selfDialog && !ignoreNodes?.has?.(node)) {
       const tag = String(node.tagName || '').toUpperCase();
       if (tag === 'DIALOG' && isDialogOpen(node)) return true;
       const ariaModal = typeof node.getAttribute === 'function' ? node.getAttribute('aria-modal') : null;
@@ -268,7 +268,7 @@ function treeHasOpenModal(root, studioRoot, selfDialog) {
  * Returns true whenever another modal `<dialog>` or `[aria-modal="true"]` overlay
  * (besides Studio's own `.h3cx-studio` shell) is currently open.
  */
-export function hasOpenOverlayModal(studio, event = null) {
+export function hasOpenOverlayModal(studio, event = null, { ignoreNodes = null } = {}) {
   if (studio?.shortcutsModal?.isOpen) return true;
   if (studio?.libraryManager?.isOpen) return true;
   if (studio?.newProjectDialog?.open || studio?.historyDialog?.open || studio?.projectErrorDialog?.open) return true;
@@ -279,7 +279,7 @@ export function hasOpenOverlayModal(studio, event = null) {
 
   let cur = event?.target ?? null;
   while (cur && typeof cur === 'object') {
-    if (cur !== studioRoot && cur !== selfDialog) {
+    if (cur !== studioRoot && cur !== selfDialog && !ignoreNodes?.has?.(cur)) {
       const tag = String(cur.tagName || '').toUpperCase();
       if (tag === 'DIALOG' && (isDialogOpen(cur) || !cur.hidden)) return true;
       const ariaModal = typeof cur.getAttribute === 'function' ? cur.getAttribute('aria-modal') : null;
@@ -295,8 +295,8 @@ export function hasOpenOverlayModal(studio, event = null) {
       const anyDialog = document.querySelector?.('dialog[open]');
       if (anyDialog && anyDialog !== selfDialog) return true;
     } catch { /* ignore custom fake_dom selector limitations */ }
-    if (treeHasOpenModal(document.body, studioRoot, selfDialog)) return true;
-    if (studioRoot && studioRoot.parentNode !== document.body && treeHasOpenModal(studioRoot, studioRoot, selfDialog)) {
+    if (treeHasOpenModal(document.body, studioRoot, selfDialog, ignoreNodes)) return true;
+    if (studioRoot && studioRoot.parentNode !== document.body && treeHasOpenModal(studioRoot, studioRoot, selfDialog, ignoreNodes)) {
       return true;
     }
   }

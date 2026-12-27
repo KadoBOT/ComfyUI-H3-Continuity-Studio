@@ -40,6 +40,7 @@ class SceneRun:
     entries: list[dict]
     leading_skip_frames: int
     played_frames: int
+    split_reason: str | None = None
 
 
 def _sanitize_suffix(suffix: str) -> str:
@@ -78,12 +79,12 @@ def partition_scenes(entries: list[dict], *, folder: str | None = None) -> list[
                 "Use Studio's standard full-video export or select a native segment range via first_segment/last_segment."
             )
 
-    groups: list[list[dict]] = []
+    groups: list[tuple[list[dict], str | None]] = []
     for entry in entries:
         if not groups:
-            groups.append([entry])
+            groups.append(([entry], None))
             continue
-        prev = groups[-1][-1]
+        prev = groups[-1][0][-1]
         ctx = int(entry.get("context_frames") or 0)
         prev_ctx = int(prev.get("context_frames") or 0)
         prev_played = store.played_frames(prev)
@@ -100,23 +101,32 @@ def partition_scenes(entries: list[dict], *, folder: str | None = None) -> list[
             and (entry.get("latent_width"), entry.get("latent_height"))
             != (prev.get("latent_width"), prev.get("latent_height"))
         )
+        trim_break = prev_played != prev_full_new
 
-        if ctx <= 0 or lineage_break or res_break:
-            groups.append([entry])
+        if ctx <= 0 or lineage_break or res_break or trim_break:
+            split_reason = (
+                f"Note: segment {prev.get('index')} dropped generated frames "
+                f"({prev_played} played of {prev_full_new} new), so continuing segment {entry.get('index')} "
+                "started a new scene run with zero-latency audio de-click."
+                if (ctx > 0 and not lineage_break and not res_break and trim_break)
+                else None
+            )
+            groups.append(([entry], split_reason))
         else:
-            if prev_played != prev_full_new:
-                raise ValueError(
-                    f"H3 Export Continuous Latent: segment {prev.get('index')} dropped generated frames "
-                    f"({prev_played} played of {prev_full_new} new), so continuing segment {entry.get('index')} "
-                    "cannot stitch continuously."
-                )
-            groups[-1].append(entry)
+            groups[-1][0].append(entry)
 
     runs: list[SceneRun] = []
-    for group in groups:
+    for group, split_reason in groups:
         leading_skip = int(group[0].get("context_frames") or 0)
         total_played = sum(store.played_frames(e) for e in group)
-        runs.append(SceneRun(entries=group, leading_skip_frames=leading_skip, played_frames=total_played))
+        runs.append(
+            SceneRun(
+                entries=group,
+                leading_skip_frames=leading_skip,
+                played_frames=total_played,
+                split_reason=split_reason,
+            )
+        )
     return runs
 
 
@@ -573,7 +583,13 @@ def _mux_audio_chunked(
     container.mux(stream.encode(None))
 
 
-def _assemble_fallback_audio(folder: str, entries: list[dict], *, loop_trim: bool) -> tuple[torch.Tensor, int] | None:
+def _assemble_fallback_audio(
+    folder: str,
+    entries: list[dict],
+    *,
+    loop_trim: bool,
+    scene_start_indices: set[int] | None = None,
+) -> tuple[torch.Tensor, int] | None:
     """Reuse saved segment waveforms via `media.assemble_entry_audio` when `audio_vae` is not connected."""
     items = []
     for idx, entry in enumerate(entries):
@@ -581,13 +597,38 @@ def _assemble_fallback_audio(folder: str, entries: list[dict], *, loop_trim: boo
         wave = store.load_waveform(folder, entry) if sr else None
         played = store.played_frames(entry)
         count = played - 1 if (loop_trim and idx == len(entries) - 1 and played > 1) else played
-        continues_prev = idx > 0 and int(entry.get("context_frames") or 0) > 0
+        continues_prev = (
+            idx > 0
+            and int(entry.get("context_frames") or 0) > 0
+            and not (scene_start_indices is not None and entry.get("index") in scene_start_indices)
+        )
         items.append((entry, 0, count, played, wave, sr, False, continues_prev))
     return media.assemble_entry_audio(items, loop_wrap=loop_trim)
 
 
-def _collect_transparency_notes(manifest: dict, entries: list[dict]) -> list[str]:
+_NON_LATENT_CONSTRUCT_KEYS = (
+    ("bridges", "bridges"),
+    ("replacements", "replacements"),
+    ("layers", "layers"),
+    ("patches", "patches"),
+    ("reference_audio", "reference_audio"),
+)
+
+
+def _non_latent_constructs(manifest: dict) -> list[str]:
+    return [label for key, label in _NON_LATENT_CONSTRUCT_KEYS if manifest.get(key)]
+
+
+def _collect_transparency_notes(
+    manifest: dict,
+    entries: list[dict],
+    scenes: list[SceneRun] | None = None,
+) -> list[str]:
     notes: list[str] = []
+    if scenes:
+        for scene in scenes:
+            if scene.split_reason:
+                notes.append(scene.split_reason)
     post_processed = []
     for entry in entries:
         v = entry.get("video")
@@ -607,23 +648,113 @@ def _collect_transparency_notes(manifest: dict, entries: list[dict]) -> list[str
             f"(bypassing post-processing on segment(s) {', '.join(post_processed)}). "
             "Use Studio's standard full-video export to preserve upscaling, interpolation, or HDR."
         )
-    non_latent_constructs = [
-        label
-        for key, label in (
-            ("bridges", "bridges"),
-            ("replacements", "replacements"),
-            ("layers", "layers"),
-            ("patches", "patches"),
-            ("reference_audio", "reference_audio"),
-        )
-        if manifest.get(key)
-    ]
+    non_latent_constructs = _non_latent_constructs(manifest)
     if non_latent_constructs:
         notes.append(
             f"Note: exported raw saved segment latents directly (ignoring {', '.join(non_latent_constructs)}; "
             "flatten clips first or use Studio's standard export to include pixel layers/bridges/patches/tracks)."
         )
     return notes
+
+
+def preflight_continuous_export(
+    folder: str,
+    name: str,
+    *,
+    first_segment: int = 1,
+    last_segment: int = 0,
+    output_suffix: str = "_continuous",
+) -> dict:
+    """Read-only pre-flight validation for Studio Continuous Export without loading VAEs or writing files."""
+    safe_suffix = _sanitize_suffix(output_suffix)
+    with sequence_read_lock(folder):
+        manifest = copy.deepcopy(store.load_manifest(folder))
+
+    by_index = {int(e["index"]): e for e in manifest.get("segments", []) if "index" in e}
+    if not by_index:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": f"Sequence '{name}' has no saved segments.",
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    first = int(first_segment)
+    last = int(last_segment) or max(by_index)
+    if first < 1 or last < first:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": f"Invalid segment range {first}..{last}.",
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    missing = [idx for idx in range(first, last + 1) if idx not in by_index]
+    if missing:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": f"Missing segment(s) {', '.join(map(str, missing))} in range {first}..{last}.",
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    entries = [by_index[idx] for idx in range(first, last + 1)]
+    try:
+        scenes = partition_scenes(entries, folder=folder)
+    except ValueError as err:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": str(err),
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    warnings = _non_latent_constructs(manifest)
+    notes = _collect_transparency_notes(manifest, entries, scenes=scenes)
+    total_frames = sum(scene.played_frames for scene in scenes)
+    scene_list = [
+        {
+            "first": int(scene.entries[0]["index"]),
+            "last": int(scene.entries[-1]["index"]),
+            "segments": [int(e["index"]) for e in scene.entries],
+            "played_frames": int(scene.played_frames),
+            "leading_skip_frames": int(scene.leading_skip_frames),
+            **({"split_reason": scene.split_reason} if scene.split_reason else {}),
+        }
+        for scene in scenes
+    ]
+    return {
+        "ok": True,
+        "eligible": True,
+        "name": name,
+        "output_suffix": safe_suffix,
+        "output_filename": f"{name}{safe_suffix}.mp4",
+        "first_segment": first,
+        "last_segment": last,
+        "segment_count": len(entries),
+        "total_frames": int(total_frames),
+        "seconds": round(timing.seconds(total_frames), 2),
+        "scenes": scene_list,
+        "warnings": warnings,
+        "notes": notes,
+        "has_warnings": bool(warnings),
+    }
 
 
 def export_continuous_latent(
@@ -646,11 +777,25 @@ def export_continuous_latent(
     vae_halo_frames: int = vae_streaming_fusion.DEFAULT_VAE_HALO_FRAMES,
     vae_overlap_frames: int = vae_streaming_fusion.DEFAULT_VAE_OVERLAP_FRAMES,
     seam_continuity: float = vae_streaming_fusion.DEFAULT_SEAM_CONTINUITY,
+    container: str | None = None,
+    video_bitrate: int | None = None,
+    audio_format: str | None = None,
+    audio_bitrate: int | None = None,
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
-    """Stream scene-partitioned stitched H3 latents directly to a PyAV MP4 in bounded RAM/VRAM."""
-    if codec not in media.CODECS:
-        raise ValueError(f"H3 Export Continuous Latent: unknown codec {codec!r}; choose from {list(media.CODECS)}.")
+    """Stream scene-partitioned stitched H3 latents directly to a PyAV container in bounded RAM/VRAM."""
+    spec = media.resolve_delivery_spec(
+        {
+            "codec": codec,
+            "container": container,
+            "crf": crf,
+            "video_bitrate": video_bitrate,
+            "audio_format": audio_format,
+            "audio_bitrate": audio_bitrate,
+        },
+        default_crf=int(crf),
+        check_available=True,
+    )
     if audio_normalize not in EXPORT_AUDIO_NORMALIZE_MODES:
         raise ValueError(
             f"H3 Export Continuous Latent: audio_normalize must be one of {EXPORT_AUDIO_NORMALIZE_MODES}, got {audio_normalize!r}."
@@ -679,7 +824,8 @@ def export_continuous_latent(
         )
     entries = [by_index[idx] for idx in range(first, last + 1)]
     scenes = partition_scenes(entries, folder=folder)
-    notes = _collect_transparency_notes(manifest, entries)
+    notes = _collect_transparency_notes(manifest, entries, scenes=scenes)
+    scene_start_indices = {int(s.entries[0]["index"]) for s in scenes if s.entries}
 
     # Determine output resolution from first scene's latent geometry (even-padded for yuv420p)
     first_video, first_audio = store.load_segment_latents(folder, scenes[0].entries[0])
@@ -691,7 +837,12 @@ def export_continuous_latent(
 
     fallback_audio = None
     if audio_vae is None:
-        fallback_audio = _assemble_fallback_audio(folder, entries, loop_trim=bool(loop_trim))
+        fallback_audio = _assemble_fallback_audio(
+            folder,
+            entries,
+            loop_trim=bool(loop_trim),
+            scene_start_indices=scene_start_indices,
+        )
         if fallback_audio is not None:
             if audio_normalize == "film_std5":
                 notes.append(
@@ -702,8 +853,10 @@ def export_continuous_latent(
                 notes.append("audio_vae not connected: reused saved segment waveforms.")
 
     safe_suffix = _sanitize_suffix(output_suffix)
-    dst_path = os.path.join(folder, f"{name}{safe_suffix}.mp4")
-    tmp_path = os.path.join(folder, f".{name}{safe_suffix}.{threading.get_ident()}.tmp.mp4")
+    ext = spec["extension"]
+    target_audio_fmt = spec["audio_format"]
+    dst_path = os.path.join(folder, f"{name}{safe_suffix}{ext}")
+    tmp_path = os.path.join(folder, f".{name}{safe_suffix}.{threading.get_ident()}.tmp{ext}")
 
     total_written_frames = 0
     total_crossfaded = 0
@@ -714,7 +867,7 @@ def export_continuous_latent(
     loop_extra_tail: torch.Tensor | None = None
 
     try:
-        with av.open(tmp_path, mode="w") as container:
+        with av.open(tmp_path, mode="w") as container_out:
             video_stream = None
             audio_stream = None
             stream_sr: int | None = None
@@ -722,8 +875,13 @@ def export_continuous_latent(
             if not has_latent_audio and fallback_audio is not None:
                 stream_sr = int(fallback_audio[1])
                 stream_audio_channels = min(2, max(1, int(fallback_audio[0].shape[0])))
-                audio_stream = container.add_stream("aac", rate=stream_sr, layout=media._layout(stream_audio_channels))
-                audio_stream.bit_rate = media.AUDIO_BIT_RATE
+                audio_stream = media._add_audio_stream(
+                    container_out,
+                    torch.zeros((stream_audio_channels, 1)),
+                    stream_sr,
+                    audio_format=target_audio_fmt,
+                    audio_bitrate=spec["audio_bitrate"],
+                )
 
             def _ensure_video_stream(first_h: int | None = None, first_w: int | None = None) -> None:
                 nonlocal video_stream, out_width, out_height
@@ -733,7 +891,15 @@ def export_continuous_latent(
                     out_width = int(first_w) + (int(first_w) % 2)
                     out_height = int(first_h) + (int(first_h) % 2)
                 video_stream = media._add_video_stream(
-                    container, timing.FPS, out_width, out_height, int(crf), color_space="sRGB", codec=codec
+                    container_out,
+                    timing.FPS,
+                    out_width,
+                    out_height,
+                    spec["crf"] if spec["crf"] is not None else int(crf),
+                    color_space="sRGB",
+                    codec=spec["video_codec"],
+                    threads=media._export_encoder_threads(),
+                    video_bitrate=spec["video_bitrate"],
                 )
 
             for s_idx, scene in enumerate(scenes):
@@ -778,8 +944,13 @@ def export_continuous_latent(
                     if audio_stream is None:
                         stream_sr = wave_sr
                         stream_audio_channels = min(2, max(1, int(raw_wave.shape[0])))
-                        audio_stream = container.add_stream("aac", rate=stream_sr, layout=media._layout(stream_audio_channels))
-                        audio_stream.bit_rate = media.AUDIO_BIT_RATE
+                        audio_stream = media._add_audio_stream(
+                            container_out,
+                            torch.zeros((stream_audio_channels, 1)),
+                            stream_sr,
+                            audio_format=target_audio_fmt,
+                            audio_bitrate=spec["audio_bitrate"],
+                        )
                     elif wave_sr != stream_sr and raw_wave.shape[-1] > 1:
                         target_len = max(2, round(int(raw_wave.shape[-1]) * stream_sr / wave_sr))
                         raw_wave = audio_halo._sinc_resample(
@@ -858,7 +1029,7 @@ def export_continuous_latent(
                                 dst_colorspace=video_stream.codec_context.colorspace,
                             )
                             set_video_color_properties(frame, "sRGB")
-                            container.mux(video_stream.encode(frame))
+                            container_out.mux(video_stream.encode(frame))
                             total_written_frames += 1
                         del chunk, sub
                 finally:
@@ -869,7 +1040,7 @@ def export_continuous_latent(
             _ensure_video_stream()
             if check_cancel is not None:
                 check_cancel()
-            container.mux(video_stream.encode(None))
+            container_out.mux(video_stream.encode(None))
 
             if audio_stream is not None:
                 if check_cancel is not None:
@@ -896,9 +1067,16 @@ def export_continuous_latent(
                         full_wave = media.apply_loop_audio_crossfade(full_wave, stream_sr, extra_tail=loop_extra_tail)
                     if audio_normalize == "film_std5":
                         full_wave = audio_halo.apply_std5_normalization(full_wave)
-                    _mux_audio_chunked(container, audio_stream, full_wave, stream_sr, check_cancel=check_cancel)
+                    if target_audio_fmt == "aac":
+                        _mux_audio_chunked(container_out, audio_stream, full_wave, stream_sr, check_cancel=check_cancel)
+                    else:
+                        media._mux_audio(container_out, audio_stream, full_wave, stream_sr, audio_format=target_audio_fmt)
                 elif fallback_audio is not None:
-                    _mux_audio_chunked(container, audio_stream, fallback_audio[0], stream_sr or fallback_audio[1], check_cancel=check_cancel)
+                    fallback_sr = stream_sr or fallback_audio[1]
+                    if target_audio_fmt == "aac":
+                        _mux_audio_chunked(container_out, audio_stream, fallback_audio[0], fallback_sr, check_cancel=check_cancel)
+                    else:
+                        media._mux_audio(container_out, audio_stream, fallback_audio[0], fallback_sr, audio_format=target_audio_fmt)
 
         if check_cancel is not None:
             check_cancel()
@@ -961,7 +1139,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 io.Int.Input("last_segment", default=0, min=0, optional=True,
                              tooltip="0 exports through the last saved segment."),
                 io.String.Input("output_suffix", default="_continuous", optional=True,
-                                tooltip="Filename suffix inside the sequence folder (writes <name><suffix>.mp4)."),
+                                tooltip="Filename suffix inside the sequence folder (writes <name><suffix>.<ext>)."),
                 io.Int.Input("audio_core_ticks", default=audio_halo.DEFAULT_CORE_TICKS, min=32, max=1024, step=32,
                              optional=True, advanced=True,
                              tooltip="Core 40 Hz ticks decoded per BigVGAN chunk (256 = 6.4 s)."),
@@ -988,6 +1166,10 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                min=0.0, max=1.0, step=0.05, optional=True, advanced=True,
                                tooltip="0.0 = raw stitched latents; 0.05-1.0 = phase-matched seam micro-feather and low-frequency "
                                        "luma/chroma DC step equalizer across continuing clip boundaries."),
+                io.Combo.Input("container", options=["auto", *media.CONTAINERS.keys()], default="auto", optional=True, advanced=True,
+                               tooltip="Output container format (auto chooses default container for the selected codec)."),
+                io.Combo.Input("audio_format", options=["auto", *media.AUDIO_FORMATS.keys()], default="auto", optional=True, advanced=True,
+                               tooltip="Audio stream codec (auto chooses default audio format for the container)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -1088,6 +1270,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         first_segment=1,
         last_segment=0,
         output_suffix="_continuous",
+        container="auto",
+        audio_format="auto",
         audio_core_ticks=audio_halo.DEFAULT_CORE_TICKS,
         audio_halo_ticks=audio_halo.DEFAULT_HALO_TICKS,
         loop_trim=False,
@@ -1110,6 +1294,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             first_segment=first_segment,
             last_segment=last_segment,
             output_suffix=output_suffix,
+            container=None if container == "auto" else container,
+            audio_format=None if audio_format == "auto" else audio_format,
             audio_core_ticks=audio_core_ticks,
             audio_halo_ticks=audio_halo_ticks,
             loop_trim=loop_trim,
@@ -1147,6 +1333,7 @@ def decode_context_av(
     vae_chunk_frames: int = vae_streaming_fusion.DEFAULT_VAE_CHUNK_FRAMES,
     vae_halo_frames: int = vae_streaming_fusion.DEFAULT_VAE_HALO_FRAMES,
     vae_overlap_frames: int = vae_streaming_fusion.DEFAULT_VAE_OVERLAP_FRAMES,
+    vae_calibrator_strength: float = 0.0,
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[torch.Tensor, dict | None, str]:
     """Decode one MiniMax H3 AV latent with Halo audio lookback and Phase-0 causal 3D-VAE streaming fusion."""
@@ -1170,6 +1357,16 @@ def decode_context_av(
     total_frames = timing.frames_for_tokens(int(video.shape[2]))
 
     context_frames = int(getattr(segment, "context_frames", 0) or 0) if segment is not None else 0
+    if float(vae_calibrator_strength or 0.0) > 0.0:
+        from . import learned_continuity
+        _, calibrator = learned_continuity.load_vae_roundtrip_calibrator()
+        ctx_tok = timing.tokens_for_frames(context_frames) if context_frames > 0 else 0
+        with torch.no_grad():
+            video = calibrator(
+                video,
+                strength=float(vae_calibrator_strength),
+                preserve_prefix_tokens=ctx_tok,
+            )
     seq = getattr(segment, "sequence", None) if segment is not None else None
     prev_video = getattr(seq, "video", None) if seq is not None else None
     prev_audio = getattr(seq, "audio", None) if seq is not None else None
@@ -1417,6 +1614,10 @@ class H3C_ContextAVDecode(io.ComfyNode):
                 io.Int.Input("vae_overlap_frames", default=vae_streaming_fusion.DEFAULT_VAE_OVERLAP_FRAMES,
                              min=0, max=102, step=17, optional=True, advanced=True,
                              tooltip="Raised-Cosine (Hann) pixel cross-fade overlap frames between Video VAE windows (17 = 5 tokens)."),
+                io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
+                                       "(0 = off, default render output unchanged)."),
             ],
             outputs=[
                 io.Image.Output(display_name="images"),
@@ -1464,6 +1665,7 @@ class H3C_ContextAVDecode(io.ComfyNode):
         vae_chunk_frames=vae_streaming_fusion.DEFAULT_VAE_CHUNK_FRAMES,
         vae_halo_frames=vae_streaming_fusion.DEFAULT_VAE_HALO_FRAMES,
         vae_overlap_frames=vae_streaming_fusion.DEFAULT_VAE_OVERLAP_FRAMES,
+        vae_calibrator_strength=0.0,
     ) -> io.NodeOutput:
         images, audio_out, info = decode_context_av(
             samples,
@@ -1478,6 +1680,7 @@ class H3C_ContextAVDecode(io.ComfyNode):
             vae_chunk_frames=vae_chunk_frames,
             vae_halo_frames=vae_halo_frames,
             vae_overlap_frames=vae_overlap_frames,
+            vae_calibrator_strength=vae_calibrator_strength,
             check_cancel=check_interrupted,
         )
         return io.NodeOutput(images, audio_out, info)

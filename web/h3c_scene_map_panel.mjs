@@ -1,17 +1,20 @@
 // The Studio's scene map: the clip panel's Scene map section and the map page in the centre. Edits go through
 // h3c_scene_maps.mjs, so a clip that continues another keeps sharing its map; the timeline editor commits them.
-import * as maps from './h3c_scene_maps.mjs?v=167920ba7563';
-import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=3fb06849defa';
+import * as maps from './h3c_scene_maps.mjs?v=56a4c61b14e8';
+import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=3b1200e01701';
 import {drawLayout, setLayoutAxisResolver} from './h3c_scene_map_draw.mjs?v=993368fe424e';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
-import {SwitchSection} from './h3c_switch_section.mjs?v=d75c80b98dba';
+import {SwitchSection} from './h3c_switch_section.mjs?v=8c0957cd8920';
+import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {
   CinematographyDirectorBar,
   analyzeClipContinuity,
   applyCameraPresetToState,
   applyEyelineClauseToBox,
   buildCanvasAxisGuide,
-} from './h3c_eyeline_axis.mjs?v=135c90d299f9';
+} from './h3c_eyeline_axis.mjs?v=754b55d9156c';
+
+let nextSceneMapPageId = 0;
 
 const MARKER_LOOK = ['label', 'icon', 'color', 'size', 'legend', 'text'];
 const CAMERA_LOOK = ['fov', 'height', 'label', 'color'];
@@ -290,7 +293,6 @@ export class SceneMapPage {
     this.phase = 'opening';
     this.tabs = Object.fromEntries([['opening', 'Opening'], ['end', 'End']].map(([phase, text]) => {
       const tab = el('button', {type: 'button', className: 'h3ct-button h3csm-tab', textContent: text, title: `Where everything is at the clip’s ${text.toLowerCase()}`});
-      tab.setAttribute('role', 'tab');
       tab.addEventListener('click', () => { this.phase = phase; this.refresh(this.timeline); });
       return [phase, tab];
     }));
@@ -307,10 +309,17 @@ export class SceneMapPage {
     this.message = el('p', {className: 'h3cx-note'});
     this.absentRow = el('div', {className: 'h3csm-page-head'});
     const tabTrack = el('div', {className: 'h3csm-tabs'}, ...Object.values(this.tabs));
-    tabTrack.setAttribute('role', 'tablist');
-    tabTrack.setAttribute('aria-label', 'Scene map phase');
     this.head = el('div', {className: 'h3csm-page-head'}, tabTrack);
     this.holder = el('div', {className: 'h3csm-holder'});
+    this.phaseTabs = bindTablist({
+      container: tabTrack,
+      tabs: Object.entries(this.tabs).map(([key, tab]) => ({key, tab})),
+      panel: this.holder,
+      activeKey: this.phase,
+      prefix: `h3csm-${++nextSceneMapPageId}`,
+      label: 'Scene map phase',
+      onSelect: (phase) => { this.phase = phase; this.refresh(this.timeline); },
+    });
     this.root.append(this.head, this.absentRow, this.director.root, this.message, this.holder);
   }
 
@@ -327,10 +336,9 @@ export class SceneMapPage {
     }
     if (this.shown?.split(':')[0] !== box.id) this.phase = 'opening';
     for (const [phase, tab] of Object.entries(this.tabs)) {
-      const active = phase === this.phase;
-      tab.classList.toggle('on', active);
-      tab.setAttribute('aria-selected', String(active));
+      tab.classList.toggle('on', phase === this.phase);
     }
+    this.phaseTabs.sync(this.phase);
     const other = this.phase === 'opening' ? 'end' : 'opening';
     const notice = this.phase === 'opening' && resolved.source !== null ? `Shared with clip ${resolved.source + 1}’s end` : '';
     const layout = resolved[this.phase], ghost = resolved[other], image = pictureName(resolved.picture);

@@ -1,11 +1,11 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=12bbd457960d';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=759d0599811a';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=6492bd8537f2';
+import {icon} from './h3c_icons.mjs?v=064c7fd982f8';
+import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=8a462c217596';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -763,6 +763,8 @@ function cancelRaf(handle) {
   }
 }
 
+const SCRUB_SETTLE_MS = 120;
+
 export class SequencePlayer {
   constructor(playlist, options = {}) {
     ensureStyle();
@@ -789,6 +791,11 @@ export class SequencePlayer {
     this._pendingActiveSeek = null;
     this._region = null;
     this._rafHandle = null;
+    this._scrubRafHandle = null;
+    this._scrubPendingTarget = null;
+    this._scrubSettleTimer = null;
+    this._scrubDeferredTarget = null;
+    this._scrubbing = false;
     this._gapAnchorPerfMs = 0;
     this._gapAnchorTime = 0;
     this._lastAudioSyncMs = -Infinity;
@@ -841,12 +848,29 @@ export class SequencePlayer {
     this._scrubber.step = 'any';
     this._scrubber.value = '0';
     this._scrubber.setAttribute('aria-label', 'Seek timeline');
-    const onScrub = () => {
+    const onScrubInput = () => {
       const target = Number(this._scrubber.value);
+      if (!Number.isFinite(target)) return;
+      this._scrubbing = true;
+      this._scrubPendingTarget = clamp(target, 0, this.duration);
+      this._updateScrubReadout(this._scrubPendingTarget);
+      if (!this._scrubRafHandle) {
+        this._scrubRafHandle = scheduleRaf(() => {
+          this._scrubRafHandle = null;
+          if (this._destroyed || this._scrubPendingTarget == null) return;
+          const pending = this._scrubPendingTarget;
+          this._scrubPendingTarget = null;
+          this._seekInternal(pending, {fromRegion: false, emit: true, scrubbing: true});
+        });
+      }
+    };
+    const onScrubChange = () => {
+      const target = Number(this._scrubber.value);
+      this._cancelPendingScrub();
       if (Number.isFinite(target)) this.seek(target);
     };
-    this._scrubber.addEventListener('input', onScrub);
-    this._scrubber.addEventListener('change', onScrub);
+    this._scrubber.addEventListener('input', onScrubInput);
+    this._scrubber.addEventListener('change', onScrubChange);
     this._scrubberWrap.append(this._ticksEl, this._scrubber);
 
     this._timeEl = document.createElement('span');
@@ -1299,7 +1323,38 @@ export class SequencePlayer {
     this._maybePreloadStandby();
   }
 
-  _seekInternal(outputSec, {fromRegion = false, emit = true} = {}) {
+  _cancelPendingScrub() {
+    if (this._scrubRafHandle) {
+      cancelRaf(this._scrubRafHandle);
+      this._scrubRafHandle = null;
+    }
+    this._scrubPendingTarget = null;
+    if (this._scrubSettleTimer != null) {
+      clearTimeout(this._scrubSettleTimer);
+      this._scrubSettleTimer = null;
+    }
+    this._scrubDeferredTarget = null;
+    this._scrubbing = false;
+  }
+
+  _updateScrubReadout(target) {
+    const clamped = clamp(Number(target) || 0, 0, this.duration);
+    this._outputTime = clamped;
+    setText(this._timeEl, `${formatTime(this._outputTime)} / ${formatTime(this.duration)}`);
+    const segments = this.playlist?.segments ?? [];
+    const displayIdx = segments.length ? this._findSegmentIndex(clamped) : -1;
+    const seg = segments[displayIdx] ?? null;
+    const totalBoxes = this.playlist?.totalBoxes ?? 0;
+    const clipText = !seg ? ''
+      : seg.kind === 'gap' ? 'Gap'
+      : seg.kind === 'bridge' ? `Bridge ${seg.clipNumber ?? ''}`.trim()
+      : `Clip ${seg.clipNumber ?? 1}/${totalBoxes || 1}`;
+    setText(this._clipEl, clipText);
+    this.onTimeUpdate?.(this._outputTime);
+  }
+
+  _seekInternal(outputSec, {fromRegion = false, emit = true, scrubbing = false} = {}) {
+    if (!scrubbing) this._cancelPendingScrub();
     const segments = this.playlist?.segments ?? [];
     if (!segments.length) {
       this._outputTime = 0;
@@ -1321,8 +1376,18 @@ export class SequencePlayer {
       this._syncAudioElements();
     }
     if (seg.kind === 'gap') {
+      if (this._scrubSettleTimer != null) {
+        clearTimeout(this._scrubSettleTimer);
+        this._scrubSettleTimer = null;
+        this._scrubDeferredTarget = null;
+      }
       this._loadSegmentIntoActive(seg, idx, localOffset);
     } else if (idx === this._activeIndex && this._activeSlot().getAttribute('src') === seg.url) {
+      if (this._scrubSettleTimer != null) {
+        clearTimeout(this._scrubSettleTimer);
+        this._scrubSettleTimer = null;
+        this._scrubDeferredTarget = null;
+      }
       const active = this._activeSlot();
       const targetSourceSec = seg.sourceStartSec + localOffset;
       this._gapOverlay.hidden = true;
@@ -1331,6 +1396,22 @@ export class SequencePlayer {
       this._applyAudioSettings();
       if (this._playing) safePlay(active);
       this._maybePreloadStandby();
+    } else if (scrubbing) {
+      this._scrubDeferredTarget = target;
+      if (this._scrubSettleTimer != null) clearTimeout(this._scrubSettleTimer);
+      this._scrubSettleTimer = setTimeout(() => {
+        this._scrubSettleTimer = null;
+        const deferred = this._scrubDeferredTarget;
+        this._scrubDeferredTarget = null;
+        this._scrubbing = false;
+        if (!this._destroyed && deferred != null) {
+          this._seekInternal(deferred, {fromRegion: false, emit: true, scrubbing: false});
+        }
+      }, SCRUB_SETTLE_MS);
+      this._scrubSettleTimer.unref?.();
+      this._syncControls(idx);
+      if (emit) this.onTimeUpdate?.(this._outputTime);
+      return;
     } else if (this._standbyMeta && this._standbyMeta.index === idx && this._standbyMeta.url === seg.url) {
       this._swapToStandby(seg, idx, localOffset);
     } else {
@@ -1656,7 +1737,7 @@ export class SequencePlayer {
     this._ticksEl.replaceChildren(...nodes);
   }
 
-  _syncControls() {
+  _syncControls(displayIdx = null) {
     const playing = this._playing;
     const wantLabel = playing ? 'Pause' : 'Play';
     if (this._playBtn.getAttribute('aria-label') !== wantLabel) {
@@ -1667,7 +1748,8 @@ export class SequencePlayer {
     this._scrubber.value = String(this._outputTime);
     setText(this._timeEl, `${formatTime(this._outputTime)} / ${formatTime(this.duration)}`);
 
-    const seg = this.playlist?.segments?.[this._activeIndex] ?? null;
+    const segIdx = displayIdx != null ? displayIdx : this._activeIndex;
+    const seg = this.playlist?.segments?.[segIdx] ?? null;
     const totalBoxes = this.playlist?.totalBoxes ?? 0;
     const clipText = !seg ? ''
       : seg.kind === 'gap' ? 'Gap'
@@ -1682,6 +1764,7 @@ export class SequencePlayer {
 
   release() {
     closeSequencePlayerFrameCapture(this);
+    this._cancelPendingScrub();
     const wasPlaying = this._playing;
     this._playing = false;
     this._stopTick();

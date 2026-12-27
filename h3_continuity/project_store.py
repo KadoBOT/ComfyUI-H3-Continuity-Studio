@@ -1517,7 +1517,7 @@ def delete_checkpoint(project_id, checkpoint_id) -> dict:
 
 
 def _collect_timeline_source_takes(timeline, out: set[str]) -> None:
-    """Collect immutable `created` IDs referenced via box.source_take, box.freeze.source_take, and patch.source_take."""
+    """Collect immutable `created` IDs referenced via box.source_take, box.audio_source_take, box.freeze.source_take, and patch.source_take."""
     if not isinstance(timeline, dict):
         return
     boxes = timeline.get("boxes")
@@ -1529,6 +1529,9 @@ def _collect_timeline_source_takes(timeline, out: set[str]) -> None:
         source_take = box.get("source_take")
         if isinstance(source_take, str) and source_take.strip():
             out.add(source_take.strip())
+        audio_source_take = box.get("audio_source_take")
+        if isinstance(audio_source_take, str) and audio_source_take.strip():
+            out.add(audio_source_take.strip())
         freeze = box.get("freeze")
         if isinstance(freeze, dict):
             f_take = freeze.get("source_take")

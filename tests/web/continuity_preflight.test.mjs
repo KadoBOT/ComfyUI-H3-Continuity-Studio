@@ -483,15 +483,18 @@ test('openBatchRenderDialog mounts preflight guard, 1-click Auto-Fix, Undo, Queu
 
   // Zero SCRIPT or IMG tags injected by XSS payloads, and zero extra checkboxes inside preflight guard!
   assert.equal(findAll(dialog, (n) => n.tagName === 'SCRIPT' || n.tagName === 'IMG' || n.tagName === 'B').length, 0);
-  const allCheckboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
-  assert.equal(allCheckboxes.length, 1, 'preflight guard must not inject extra checkbox inputs');
+  const guard = findAll(dialog, (n) => n.classList?.contains?.('h3ccp-guard'))[0];
+  assert.ok(guard);
+  const guardCheckboxes = findAll(guard, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  assert.equal(guardCheckboxes.length, 0, 'preflight guard must not inject extra checkbox inputs');
+  const itemCheckboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox' && n.dataset?.key);
+  assert.equal(itemCheckboxes.length, 1, 'dialog should render one outdated item checkbox');
 
   // Uncheck b1 so upstream prerequisite warning appears alongside disconnected cut, place drop, and pop-in!
-  allCheckboxes[0].checked = false;
-  allCheckboxes[0].fire('change');
+  itemCheckboxes[0].checked = false;
+  itemCheckboxes[0].fire('change');
 
-  const guard = findAll(dialog, (n) => n.classList?.contains?.('h3ccp-guard'))[0];
-  assert.ok(guard && !guard.hidden);
+  assert.ok(!guard.hidden);
   assert.match(guard.textContent, /3 issues/);
 
   // Toggle "Include missing upstream clips" OFF first -> verify toggle state, then toggle back ON!

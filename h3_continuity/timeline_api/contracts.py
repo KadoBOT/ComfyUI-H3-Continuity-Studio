@@ -210,6 +210,19 @@ def _schemas():
                         ("before", "mode", "left", "right"), extra=True)
     replacing["not"] = {"required": ["frames"]}
     bridge = {"oneOf": [insertion, flf2va_bridge, edit_bridge, replacing]}
+    cut_transition = _object(
+        {
+            "before": ID,
+            "type": {"enum": ["none", "cross_dissolve", "dip_to_black", "dip_to_white", "wipe"]},
+            "frames": {"type": "integer", "minimum": 0, "maximum": 72},
+            "direction": {"enum": ["left", "right", "up", "down"]},
+            "audio_offset": {"type": "integer", "minimum": -72, "maximum": 72},
+            "audio_crossfade": {"type": "integer", "minimum": 0, "maximum": 72},
+            "bypass": BOOL,
+        },
+        ("before",),
+        extra=True,
+    )
     audio_window = _object({'offset': NONNEGATIVE, 'source_start': NONNEGATIVE, 'duration': POSITIVE},
                            ('offset', 'source_start', 'duration'))
     box_windows = _object({'version': {'const': 1, 'type': 'integer'}, 'source': {'type': 'object'},
@@ -231,7 +244,7 @@ def _schemas():
                         "fade": {"type": "integer", "minimum": 0, "maximum": 12}, "sound": ID},
                         ("id", "from", "to", "at", "fade", "sound"))),
                     "dialogue": {"type": ["object", "null"]},
-                    "bridges": _array(bridge), "still_requests": _array(receipt), "audio_clips": _array(audio),
+                    "bridges": _array(bridge), "cut_transitions": _array(cut_transition), "still_requests": _array(receipt), "audio_clips": _array(audio),
                     "pictures": _array(_object({"slot": IMAGE, "file": FILE, "title": TEXT}, ("slot",), extra=True)),
                     "voice_clips": _array(_object({"slot": REFMOD_SLOT, "file": FILE}, ("slot",), extra=True)),
                     "plates": _array(_object({"id": ID, "slot": IMAGE, "image": FILE}, ("id", "slot"), extra=True)),

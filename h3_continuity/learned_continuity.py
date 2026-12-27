@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import copy
+import json
 import math
 import threading
 import weakref
@@ -33,9 +34,18 @@ import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
 WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
+MANIFEST_FILENAME = "manifest.json"
 VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
 SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
 SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
+
+
+def load_weights_manifest(path: str | Path | None = None) -> dict[str, Any]:
+    """Load the versioned weight manifest from ``h3_continuity/weights/manifest.json``."""
+    src = Path(path) if path is not None else (WEIGHTS_DIR / MANIFEST_FILENAME)
+    if not src.is_file():
+        raise FileNotFoundError(f"H3 weights manifest not found at {src}")
+    return json.loads(src.read_text(encoding="utf-8"))
 
 NUM_PHASES = 5
 LATENT_CHANNELS = 24

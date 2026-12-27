@@ -1,10 +1,10 @@
 // Client-side Seam A/B Frame Inspector: pure RGBA continuity metrics, 4 comparison modes
 // (Split-Wipe, 50/50 Onion-Skin, Pixel-Diff Heatmap, Side-by-Side), boundary frame resolution
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
-import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=3f7eba4c18ca';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=1f61067cfb6a';
+import * as model from './h3c_timeline_model.mjs?v=759d0599811a';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=9cddef1f0c0f';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=064c7fd982f8';
 
 const STYLE_ID = 'h3csi-style';
 

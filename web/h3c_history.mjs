@@ -1,6 +1,6 @@
 // Session-only edit snapshots. Files and running jobs are deliberately not part of an edit.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {preparationOf} from './h3c_reference_preparation.mjs?v=90215bc87626';
+import {preparationOf} from './h3c_reference_preparation.mjs?v=564fc1b3e0af';
 
 export function editingSnapshot(timeline) {
   return dropReceipts(structuredClone(timeline));
@@ -26,6 +26,21 @@ export function withLiveReceipts(snapshot, current) {
     value.reference_preparation.requests = structuredClone(current.reference_preparation?.requests ?? []);
   }
   return value;
+}
+
+export function activeTakesDiff(target, live) {
+  if (!target || typeof target !== 'object') return null;
+  const diff = {};
+  let count = 0;
+  for (const [key, wanted] of Object.entries(target)) {
+    const normalized = typeof wanted === 'string' && wanted ? wanted : null;
+    const current = live && Object.hasOwn(live, key) && typeof live[key] === 'string' && live[key] ? live[key] : null;
+    if (normalized !== current) {
+      diff[key] = normalized;
+      count += 1;
+    }
+  }
+  return count > 0 ? diff : null;
 }
 
 export class EditHistory {
@@ -67,6 +82,21 @@ export class EditHistory {
   }
 
   endGroup() { this.group = null; }
+
+  patchCurrent(updater) {
+    const entry = this.entries[this.index];
+    if (!entry) return false;
+    const current = parseJSON(entry.value);
+    const next = updater(current);
+    if (!next) return false;
+    const text = stringifyJSON(next);
+    if (text === entry.value) return false;
+    entry.value = text;
+    if (this.recorded?.text === undefined || this.recorded?.text !== text) {
+      if (this.fresh) this.recorded = {text, value: next};
+    }
+    return true;
+  }
 
   jump(index) {
     this.endGroup();
@@ -178,7 +208,24 @@ export function editLabel(before, after) {
   const key = [...new Set([...Object.keys(left), ...Object.keys(right)])].find(key => !same(left[key], right[key]));
   if (key === 'audio_clips') return audioEditLabel(left.audio_clips, right.audio_clips);
   if (key === 'timed_text' || key === 'timed_texts') return 'Edit timed text';
-  return key === 'prompt' ? 'Edit shared prompt' : key ? `Edit ${title(key)}` : 'Edit Timeline';
+  if (key) return key === 'prompt' ? 'Edit shared prompt' : `Edit ${title(key)}`;
+  const leftTakes = before.active_takes ?? {}, rightTakes = after.active_takes ?? {};
+  const takeKey = [...new Set([...Object.keys(leftTakes), ...Object.keys(rightTakes)])]
+    .find(k => (leftTakes[k] ?? null) !== (rightTakes[k] ?? null));
+  if (takeKey) {
+    const clearing = rightTakes[takeKey] == null;
+    if (takeKey.startsWith('bridge:')) {
+      const boxId = takeKey.slice('bridge:'.length);
+      const idx = b.findIndex(box => box.id === boxId);
+      return clearing ? (idx >= 0 ? `Clear bridge ${idx + 1} take` : 'Clear bridge take')
+        : (idx >= 0 ? `Switch bridge ${idx + 1} take` : 'Switch bridge take');
+    }
+    if (takeKey.startsWith('patch:')) return clearing ? 'Clear patch take' : 'Switch patch take';
+    const idx = b.findIndex(box => box.id === takeKey);
+    return clearing ? (idx >= 0 ? `Clear clip ${idx + 1} take` : 'Clear take')
+      : (idx >= 0 ? `Switch clip ${idx + 1} take` : 'Switch take');
+  }
+  return 'Edit Timeline';
 }
 
 const NON_TEXT_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file']);

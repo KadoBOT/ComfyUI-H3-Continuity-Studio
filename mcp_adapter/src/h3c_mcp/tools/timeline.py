@@ -59,9 +59,12 @@ class TimelineOperation(BaseModel):
         'set_story',
         'upsert_bridge',
         'remove_bridge',
+        'upsert_cut_transition',
+        'remove_cut_transition',
         'set_prompt_spec',
         'patch_prompt_spec',
         'detach_prompt_spec',
+        'set_box_loras',
     ]
     # Common targeting fields
     box_id: str | None = None
@@ -136,10 +139,19 @@ class TimelineOperation(BaseModel):
     seam_mode: Literal['auto', 'motion_blur', 'rack_focus', 'foreground_pass'] | None = None
     bridge_audio_mode: Literal['keep_original', 'regenerate'] | None = None
     bypass: bool | None = None
+    # cut transitions & J/L split edits
+    cut_transition: dict[str, Any] | None = None
+    transition_type: Literal['none', 'cross_dissolve', 'dip_to_black', 'dip_to_white', 'wipe'] | None = None
+    transition_frames: StrictInt | None = None
+    wipe_direction: Literal['left', 'right', 'up', 'down'] | None = None
+    audio_offset: StrictInt | None = None
+    audio_crossfade: StrictInt | None = None
     # structured prompt_spec
     prompt_spec: dict[str, Any] | None = None
     prompt_spec_patch: dict[str, Any] | None = None
     carry_ms: StrictInt | None = None
+    # per-clip LoRA overrides
+    lora_overrides: list[dict[str, Any]] | None = None
 
 
 _AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
@@ -174,6 +186,18 @@ _BRIDGE_MIN_FRAMES = 10
 _BRIDGE_MAX_FRAMES = 120
 _BRIDGE_SEAM_MODES = frozenset({'auto', 'motion_blur', 'rack_focus', 'foreground_pass'})
 _BRIDGE_AUDIO_MODES = frozenset({'keep_original', 'regenerate'})
+_CUT_TRANSITION_TYPES = frozenset({'none', 'cross_dissolve', 'dip_to_black', 'dip_to_white', 'wipe'})
+_WIPE_DIRECTIONS = frozenset({'left', 'right', 'up', 'down'})
+_CUT_TRANSITION_MIN_FRAMES = 0
+_CUT_TRANSITION_MAX_FRAMES = 72
+_CUT_AUDIO_OFFSET_MIN = -72
+_CUT_AUDIO_OFFSET_MAX = 72
+_CUT_AUDIO_CROSSFADE_MIN = 0
+_CUT_AUDIO_CROSSFADE_MAX = 72
+_CUT_TRANSITION_FIELDS = frozenset({
+    'before', 'type', 'frames', 'direction', 'audio_offset', 'audio_crossfade', 'bypass',
+})
+_CUT_TRANSITIONS_FEATURE = 'cut-transitions-1'
 _BRIDGE_FIELDS = frozenset({
     'before', 'mode', 'frames', 'left', 'right', 'seed', 'prompt',
     'camera', 'seam_mode', 'audio_mode', 'bypass',
@@ -388,6 +412,51 @@ def _find_box(tl: dict[str, Any], box_id: str) -> tuple[int, dict[str, Any]]:
 def _normalize_seed_in_dict(obj: dict[str, Any]) -> None:
     if 'seed' in obj and obj['seed'] is not None:
         obj['seed'] = parse_uint64_seed(obj['seed'])
+
+
+def _validate_patch_spatial_mask(kind: str | None, mask: Any) -> None:
+    if mask is None:
+        return
+    if kind is not None and kind not in ('ai_chunk', 'keyframe_chunk'):
+        raise StudioError('spatial_mask is only supported on ai_chunk and keyframe_chunk patches.', code='invalid_arguments')
+    if not isinstance(mask, dict):
+        raise StudioError('spatial_mask must be a JSON object or null.', code='invalid_arguments')
+    file_desc = mask.get('file')
+    if not isinstance(file_desc, dict) or not isinstance(file_desc.get('filename'), str) or not file_desc['filename'].strip():
+        raise StudioError('spatial_mask.file must be a PNG file descriptor object.', code='invalid_arguments')
+    filename = file_desc['filename'].strip()
+    subfolder = str(file_desc.get('subfolder') or '')
+    file_type = file_desc.get('type')
+    if (
+        not filename.lower().endswith('.png')
+        or '/' in filename
+        or '\\' in filename
+        or '..' in filename
+        or subfolder.startswith(('/', '\\'))
+        or ':' in subfolder
+        or '\x00' in subfolder
+        or '..' in subfolder.replace('\\', '/').split('/')
+        or file_type not in ('output', 'input', 'temp')
+    ):
+        raise StudioError('spatial_mask.file must be a safe PNG inside a ComfyUI folder.', code='invalid_arguments')
+    feather = mask.get('feather_px', 0)
+    if feather is not None:
+        if isinstance(feather, bool) or not isinstance(feather, (int, float)) or not math.isfinite(float(feather)) or not 0.0 <= float(feather) <= 128.0:
+            raise StudioError('spatial_mask.feather_px must be a finite number between 0 and 128.', code='invalid_arguments')
+    invert = mask.get('invert', False)
+    if invert is not None and type(invert) is not bool:
+        raise StudioError('spatial_mask.invert must be a boolean.', code='invalid_arguments')
+    bbox = mask.get('bbox')
+    if bbox is not None:
+        if (
+            not isinstance(bbox, list)
+            or len(bbox) != 4
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in bbox)
+        ):
+            raise StudioError('spatial_mask.bbox must be a 4-element normalized [x, y, w, h] list.', code='invalid_arguments')
+        bx, by, bw, bh = (float(v) for v in bbox)
+        if not (0.0 <= bx <= 1.0 and 0.0 <= by <= 1.0 and bw > 0.0 and bh > 0.0 and bx + bw <= 1.0 + 1e-6 and by + bh <= 1.0 + 1e-6):
+            raise StudioError('spatial_mask.bbox must stay normalized within [0, 1].', code='invalid_arguments')
 
 
 def _validate_loop_target(tl: dict[str, Any], idx: int) -> None:
@@ -627,6 +696,25 @@ def _sync_join_bridges_requires(tl: dict[str, Any]) -> None:
         reqs = tl.get('requires')
         if isinstance(reqs, list) and _JOIN_BRIDGES_FEATURE in reqs:
             reqs[:] = [r for r in reqs if r != _JOIN_BRIDGES_FEATURE]
+            if not reqs:
+                tl.pop('requires', None)
+
+
+def _cut_transition_visual_active(tr: dict[str, Any] | None) -> bool:
+    if not isinstance(tr, dict) or tr.get('bypass') is True:
+        return False
+    return tr.get('type', 'none') != 'none' and int(tr.get('frames') or 0) > 0
+
+
+def _sync_cut_transitions_requires(tl: dict[str, Any]) -> None:
+    transitions = tl.get('cut_transitions') or []
+    if transitions:
+        _ensure_requires(tl, _CUT_TRANSITIONS_FEATURE)
+    else:
+        tl.pop('cut_transitions', None)
+        reqs = tl.get('requires')
+        if isinstance(reqs, list) and _CUT_TRANSITIONS_FEATURE in reqs:
+            reqs[:] = [r for r in reqs if r != _CUT_TRANSITIONS_FEATURE]
             if not reqs:
                 tl.pop('requires', None)
 
@@ -1181,6 +1269,56 @@ def _apply_extend_clip_op(document: dict[str, Any], tl: dict[str, Any], item: Ti
     return f"extend_clip:{box['id']}:{direction}+{added}"
 
 
+def _patch_channels(patch: dict[str, Any]) -> frozenset[str]:
+    """Return the set of channels ('video', 'audio') modified by a patch dict."""
+    kind = patch.get('kind') or 'ai_chunk'
+    raw_audio_mode = patch.get('audio_mode')
+    if raw_audio_mode == 'preserve_source':
+        audio_mode = 'keep_original'
+    elif raw_audio_mode is None:
+        if kind == 'take':
+            audio_mode = 'regenerate'
+        elif kind == 'audio_patch':
+            audio_mode = 'mute'
+        else:
+            audio_mode = 'keep_original'
+    else:
+        audio_mode = raw_audio_mode
+
+    channels: set[str] = set()
+    if kind != 'audio_patch':
+        channels.add('video')
+    if kind == 'audio_patch' or audio_mode == 'regenerate':
+        channels.add('audio')
+    return frozenset(channels)
+
+
+def _validate_box_patch_channels(box: dict[str, Any]) -> None:
+    """Enforce per-channel non-overlapping active patches on a box (video and audio validated independently)."""
+    raw_patches = box.get('patches')
+    if not isinstance(raw_patches, list):
+        return
+    active = [
+        p for p in raw_patches
+        if isinstance(p, dict)
+        and not p.get('bypass', False)
+        and type(p.get('in_frame')) is int
+        and type(p.get('out_frame')) is int
+        and p['out_frame'] > p['in_frame']
+    ]
+    for channel in ('video', 'audio'):
+        lane = [p for p in active if channel in _patch_channels(p)]
+        lane.sort(key=lambda p: (p['in_frame'], p['out_frame']))
+        for prev, curr in zip(lane, lane[1:]):
+            if curr['in_frame'] < prev['out_frame']:
+                raise StudioError(
+                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel.",
+                    code='invalid_arguments',
+                    status=400,
+                )
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -1190,6 +1328,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
         raise StudioError('Document timeline must be a JSON object.', code='invalid_document')
     tl.setdefault('boxes', [])
     applied: list[str] = []
+    patch_touched_box_ids: set[str] = set()
 
     for item in operations:
         op = item.op
@@ -1306,9 +1445,16 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                     payload.pop('prompt_spec', None)
                 elif 'prompt_spec' in payload:
                     payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
+                clearing_loras = 'lora_overrides' in payload and not payload['lora_overrides']
+                if clearing_loras:
+                    payload.pop('lora_overrides', None)
+                elif 'lora_overrides' in payload:
+                    payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 existing.update(payload)
                 if detaching_spec:
                     existing.pop('prompt_spec', None)
+                if clearing_loras:
+                    existing.pop('lora_overrides', None)
                 if requested_loop is False:
                     existing.pop('loop_to_start', None)
                 elif requested_loop is True:
@@ -1320,6 +1466,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                         payload.pop('prompt_spec', None)
                     else:
                         payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
+                if 'lora_overrides' in payload:
+                    if not payload['lora_overrides']:
+                        payload.pop('lora_overrides', None)
+                    else:
+                        payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 if requested_loop is True:
                     payload['loop_to_start'] = True
                 insert_idx = item.index if item.index is not None else item.box_index
@@ -1333,6 +1484,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 _validate_loop_target(tl, target_idx)
             _cleanup_loop_flags(tl)
             _sync_structured_prompts_requires(tl)
+            _sync_clip_loras_requires(tl)
             applied.append(f'upsert_box:{box_id}')
 
         elif op == 'delete_box':
@@ -1424,10 +1576,13 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _, box = _find_box(tl, item.box_id)
             patch = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(patch)
+            if 'spatial_mask' in patch:
+                _validate_patch_spatial_mask(patch.get('kind'), patch.get('spatial_mask'))
             patches = box.setdefault('patches', [])
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
                 raise StudioError(f"Patch id {patch['id']!r} already exists on box {item.box_id!r}.", code='invalid_arguments')
             patches.append(patch)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f"add_patch:{item.box_id}/{patch['id']}")
 
@@ -1442,7 +1597,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 raise StudioError(f'Patch {pid!r} not found on box {item.box_id!r}.', code='invalid_arguments')
             updates = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(updates)
+            if 'spatial_mask' in updates:
+                next_kind = updates.get('kind', target_patch.get('kind'))
+                _validate_patch_spatial_mask(next_kind, updates.get('spatial_mask'))
             target_patch.update(updates)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'update_patch:{item.box_id}/{pid}')
 
@@ -1959,6 +2118,18 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 elif mode in ('flf2va', 'edit'):
                     entry['bypass'] = False
 
+            if entry.get('bypass') is not True:
+                existing_tr = next(
+                    (tr for tr in (tl.get('cut_transitions') or []) if isinstance(tr, dict) and tr.get('before') == box_id),
+                    None,
+                )
+                if _cut_transition_visual_active(existing_tr):
+                    raise StudioError(
+                        f'Active AI bridge before box {box_id!r} conflicts with an active visual cut transition on the same cut: '
+                        'bypass or remove the visual transition, or set bypass=true on the bridge.',
+                        code='invalid_arguments',
+                    )
+
             if existing_idx is not None:
                 bridges[existing_idx] = entry
             else:
@@ -1990,6 +2161,176 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _sync_join_bridges_requires(tl)
             applied.append(f'remove_bridge:{target_before}')
 
+        elif op == 'upsert_cut_transition':
+            raw_tr = item.cut_transition
+            if raw_tr is not None:
+                if not isinstance(raw_tr, dict):
+                    raise StudioError('cut_transition must be an object.', code='invalid_arguments')
+                unknown = sorted(set(raw_tr) - _CUT_TRANSITION_FIELDS)
+                if unknown:
+                    raise StudioError(
+                        f'Unknown cut_transition field(s): {", ".join(unknown)}.',
+                        code='invalid_arguments',
+                    )
+            else:
+                raw_tr = {}
+
+            idx, box = _resolve_bridge_target(tl, item, raw_tr.get('before'))
+            box_id = box['id']
+            prev_idx = _previous_index(tl, idx, adjacent=True)
+            if prev_idx is None:
+                raise StudioError(
+                    f'Cut transition into box {box_id!r} needs an abutting preceding clip on the same track.',
+                    code='invalid_arguments',
+                )
+            if not _is_fresh(tl, idx):
+                raise StudioError(
+                    f'Cut transition into box {box_id!r} requires a box starting with cut=true.',
+                    code='invalid_arguments',
+                )
+
+            transitions = tl.setdefault('cut_transitions', [])
+            if not isinstance(transitions, list):
+                raise StudioError('Timeline cut_transitions must be a list.', code='invalid_arguments')
+            existing_idx = next(
+                (i for i, t in enumerate(transitions) if isinstance(t, dict) and t.get('before') == box_id),
+                None,
+            )
+            existing = transitions[existing_idx] if existing_idx is not None else None
+
+            tr_type = item.transition_type
+            if tr_type is None:
+                tr_type = raw_tr.get('type')
+            if tr_type is None:
+                tr_type = existing.get('type', 'none') if existing else 'none'
+            if tr_type not in _CUT_TRANSITION_TYPES:
+                raise StudioError(
+                    f'transition_type must be one of {", ".join(sorted(_CUT_TRANSITION_TYPES))}.',
+                    code='invalid_arguments',
+                )
+
+            frames = item.transition_frames
+            if frames is None and 'frames' in raw_tr:
+                frames = raw_tr['frames']
+            if frames is None:
+                if tr_type == 'none':
+                    frames = 0
+                elif existing and existing.get('type') != 'none' and isinstance(existing.get('frames'), int):
+                    frames = existing['frames']
+                else:
+                    frames = 12
+            if type(frames) is not int or not _CUT_TRANSITION_MIN_FRAMES <= frames <= _CUT_TRANSITION_MAX_FRAMES:
+                raise StudioError(
+                    f'transition_frames must be an integer from {_CUT_TRANSITION_MIN_FRAMES} to {_CUT_TRANSITION_MAX_FRAMES}.',
+                    code='invalid_arguments',
+                )
+            if tr_type == 'none' and frames != 0:
+                raise StudioError('transition_frames must be 0 when transition_type is "none".', code='invalid_arguments')
+
+            direction = item.wipe_direction
+            if direction is None and 'direction' in raw_tr:
+                direction = raw_tr['direction']
+            if direction is None and existing and 'direction' in existing:
+                direction = existing['direction']
+            if direction is None:
+                direction = 'left'
+            if direction not in _WIPE_DIRECTIONS:
+                raise StudioError(
+                    f'wipe_direction must be one of {", ".join(sorted(_WIPE_DIRECTIONS))}.',
+                    code='invalid_arguments',
+                )
+
+            audio_offset = item.audio_offset
+            if audio_offset is None and 'audio_offset' in raw_tr:
+                audio_offset = raw_tr['audio_offset']
+            if audio_offset is None:
+                audio_offset = existing.get('audio_offset', 0) if existing else 0
+            if type(audio_offset) is not int or not _CUT_AUDIO_OFFSET_MIN <= audio_offset <= _CUT_AUDIO_OFFSET_MAX:
+                raise StudioError(
+                    f'audio_offset must be an integer from {_CUT_AUDIO_OFFSET_MIN} to {_CUT_AUDIO_OFFSET_MAX}.',
+                    code='invalid_arguments',
+                )
+
+            audio_crossfade = item.audio_crossfade
+            if audio_crossfade is None and 'audio_crossfade' in raw_tr:
+                audio_crossfade = raw_tr['audio_crossfade']
+            if audio_crossfade is None:
+                audio_crossfade = existing.get('audio_crossfade', 0) if existing else 0
+            if type(audio_crossfade) is not int or not _CUT_AUDIO_CROSSFADE_MIN <= audio_crossfade <= _CUT_AUDIO_CROSSFADE_MAX:
+                raise StudioError(
+                    f'audio_crossfade must be an integer from {_CUT_AUDIO_CROSSFADE_MIN} to {_CUT_AUDIO_CROSSFADE_MAX}.',
+                    code='invalid_arguments',
+                )
+
+            if item.bypass is not None:
+                bypass = item.bypass
+            elif 'bypass' in raw_tr:
+                bypass = raw_tr['bypass']
+            elif existing and 'bypass' in existing:
+                bypass = existing['bypass']
+            else:
+                bypass = False
+            if not isinstance(bypass, bool):
+                raise StudioError('bypass must be a boolean.', code='invalid_arguments')
+
+            entry: dict[str, Any] = {
+                'before': box_id,
+                'type': tr_type,
+                'frames': frames,
+                'audio_offset': audio_offset,
+                'audio_crossfade': audio_crossfade,
+            }
+            if tr_type == 'wipe':
+                entry['direction'] = direction
+            if bypass is True:
+                entry['bypass'] = True
+
+            if _cut_transition_visual_active(entry):
+                active_bridge = next(
+                    (
+                        b for b in (tl.get('bridges') or [])
+                        if isinstance(b, dict) and b.get('before') == box_id and b.get('bypass') is not True
+                    ),
+                    None,
+                )
+                if active_bridge is not None:
+                    raise StudioError(
+                        f'Active visual cut transition before box {box_id!r} conflicts with an active AI bridge on the same cut: '
+                        'bypass or remove the AI bridge, or set bypass=true on the cut transition.',
+                        code='invalid_arguments',
+                    )
+
+            if existing_idx is not None:
+                transitions[existing_idx] = entry
+            else:
+                transitions.append(entry)
+            _sync_cut_transitions_requires(tl)
+            applied.append(f'upsert_cut_transition:{box_id}')
+
+        elif op == 'remove_cut_transition':
+            if item.box_id is not None:
+                if not isinstance(item.box_id, str) or not item.box_id.strip():
+                    raise StudioError('remove_cut_transition requires a non-empty box_id or box_index.', code='invalid_arguments')
+                target_before = item.box_id
+            else:
+                explicit_idx = item.box_index if item.box_index is not None else item.index
+                if explicit_idx is None:
+                    raise StudioError('remove_cut_transition requires box_id or box_index.', code='invalid_arguments')
+                boxes = tl.get('boxes') or []
+                if type(explicit_idx) is not int or not 0 <= explicit_idx < len(boxes):
+                    raise StudioError(f'Timeline box index {explicit_idx!r} out of range.', code='invalid_arguments')
+                box_obj = boxes[explicit_idx]
+                if not isinstance(box_obj, dict) or not isinstance(box_obj.get('id'), str) or not box_obj['id']:
+                    raise StudioError(f'Timeline box at index {explicit_idx} has no valid id.', code='invalid_arguments')
+                target_before = box_obj['id']
+            transitions = tl.get('cut_transitions') or []
+            remaining = [t for t in transitions if not (isinstance(t, dict) and t.get('before') == target_before)]
+            if len(remaining) == len(transitions):
+                raise StudioError(f'Cut transition before box {target_before!r} not found.', code='invalid_arguments')
+            tl['cut_transitions'] = remaining
+            _sync_cut_transitions_requires(tl)
+            applied.append(f'remove_cut_transition:{target_before}')
+
         elif op == 'set_prompt_spec':
             target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'set_prompt_spec')
             target_video['prompt_spec'] = _validate_basic_prompt_spec(item.prompt_spec)
@@ -2019,7 +2360,82 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _sync_structured_prompts_requires(tl)
             applied.append(f'detach_prompt_spec:{label}')
 
+        elif op == 'set_box_loras':
+            if not item.box_id:
+                raise StudioError('set_box_loras requires box_id.', code='invalid_arguments', status=400)
+            if item.lora_overrides is None:
+                raise StudioError('set_box_loras requires lora_overrides (pass [] to clear).', code='invalid_arguments', status=400)
+            _, box = _find_box(tl, item.box_id)
+            validated = _validate_lora_overrides(item.lora_overrides, f'box:{item.box_id}')
+            if validated:
+                box['lora_overrides'] = validated
+            else:
+                box.pop('lora_overrides', None)
+            _sync_clip_loras_requires(tl)
+            applied.append(f"set_box_loras:{item.box_id}")
+
+    if patch_touched_box_ids:
+        for box in tl.get('boxes') or []:
+            if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
+                _validate_box_patch_channels(box)
+
     return applied
+
+
+_LORA_OVERRIDE_KEYS = frozenset({'name', 'strength_model', 'strength_clip', 'enabled'})
+
+
+def _validate_lora_overrides(raw: Any, label: str) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        raise StudioError(f'{label} lora_overrides must be a list.', code='invalid_arguments', status=400)
+    result: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise StudioError(f'{label} lora_overrides[{idx}] must be an object.', code='invalid_arguments', status=400)
+        extra = sorted(set(entry) - _LORA_OVERRIDE_KEYS)
+        if extra:
+            raise StudioError(
+                f"{label} lora_overrides[{idx}] has unknown key(s): {', '.join(extra)}.",
+                code='invalid_arguments', status=400,
+            )
+        name = entry.get('name')
+        if not isinstance(name, str) or not name.strip():
+            raise StudioError(f'{label} lora_overrides[{idx}].name must be a non-empty string.', code='invalid_arguments', status=400)
+        cleaned = name.strip()
+        if '\x00' in cleaned or cleaned.startswith(('/', '\\')) or '..' in cleaned.replace('\\', '/').split('/'):
+            raise StudioError(f'{label} lora_overrides[{idx}].name must be a safe relative LoRA filename.', code='invalid_arguments', status=400)
+        sm = entry.get('strength_model', 1.0)
+        if isinstance(sm, bool) or not isinstance(sm, (int, float)) or not math.isfinite(sm):
+            raise StudioError(f'{label} lora_overrides[{idx}].strength_model must be a finite number.', code='invalid_arguments', status=400)
+        sc = entry.get('strength_clip')
+        if sc is not None and (isinstance(sc, bool) or not isinstance(sc, (int, float)) or not math.isfinite(sc)):
+            raise StudioError(f'{label} lora_overrides[{idx}].strength_clip must be a finite number.', code='invalid_arguments', status=400)
+        enabled = entry.get('enabled', True)
+        if type(enabled) is not bool:
+            raise StudioError(f'{label} lora_overrides[{idx}].enabled must be a boolean.', code='invalid_arguments', status=400)
+        normalized: dict[str, Any] = {'name': cleaned, 'strength_model': float(sm), 'enabled': enabled}
+        if sc is not None:
+            normalized['strength_clip'] = float(sc)
+        result.append(normalized)
+    return result
+
+
+def _sync_clip_loras_requires(tl: dict[str, Any]) -> None:
+    has_any = any(
+        isinstance(b, dict) and isinstance(b.get('lora_overrides'), list) and len(b['lora_overrides']) > 0
+        for b in tl.get('boxes', [])
+    )
+    reqs = [r for r in tl.get('requires', []) if isinstance(r, str)]
+    if has_any:
+        if 'clip-loras-1' not in reqs:
+            reqs.append('clip-loras-1')
+        tl['requires'] = sorted(set(reqs))
+    else:
+        reqs = [r for r in reqs if r != 'clip-loras-1']
+        if reqs:
+            tl['requires'] = reqs
+        else:
+            tl.pop('requires', None)
 
 
 class TimelineTools(ToolGroup):
@@ -2217,7 +2633,7 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/timeline/video/build',),
+        routes=('POST /h3c/timeline/video/build', 'POST /h3c/api/v1/projects/{project_id}/export'),
     )
     def h3_timeline_build_video(
         self,
@@ -2228,8 +2644,20 @@ class TimelineTools(ToolGroup):
         loudness_preset: Literal['off', 'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs'] = 'off',
         declick_seams: bool = False,
         balance_clips: bool = False,
+        profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
+        container: Literal['mp4', 'mov', 'mkv'] | None = None,
+        video_codec: Literal['h264', 'hevc', 'prores_422', 'prores_422_hq', 'dnxhr_hq', 'dnxhr_hqx', 'ffv1'] | None = None,
+        crf: StrictInt | None = None,
+        video_bitrate: StrictInt | None = None,
+        audio_format: Literal['aac', 'pcm_s24le', 'pcm_s16le', 'flac'] | None = None,
+        audio_bitrate: StrictInt | None = None,
+        audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
+        generated_gain_db: float | None = None,
+        soundtrack_gain_db: float | None = None,
+        export_stems: bool = False,
+        stem_format: Literal['wav', 'flac'] = 'wav',
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a native timeline's draft preview or final blended master full video, with optional scene-aware CIELAB color matching (off | scene_lock | seam_grade) and ITU-R BS.1770-4 / EBU R128 loudness mastering (off | streaming_-14lufs | broadcast_-23lufs | cinema_-27lufs, -1.0 dBTP true-peak ceiling, declick_seams, balance_clips)."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional CIELAB color matching, ITU-R BS.1770-4 loudness mastering, audio bus routing, and lossless stems."""
         if quality not in ('draft', 'master'):
             raise StudioError("quality must be 'draft' or 'master'.", code='invalid_arguments')
         if color_match not in ('off', 'scene_lock', 'seam_grade'):
@@ -2246,17 +2674,73 @@ class TimelineTools(ToolGroup):
             raise StudioError('declick_seams must be a boolean.', code='invalid_arguments')
         if not isinstance(balance_clips, bool):
             raise StudioError('balance_clips must be a boolean.', code='invalid_arguments')
-        payload: dict[str, Any] = {'quality': quality}
+        extra: dict[str, Any] = {'quality': quality}
         if color_match != 'off':
-            payload['color_match'] = color_match
+            extra['color_match'] = color_match
         if loudness_preset != 'off':
-            payload['loudness_preset'] = loudness_preset
+            extra['loudness_preset'] = loudness_preset
         if declick_seams:
-            payload['declick_seams'] = True
+            extra['declick_seams'] = True
         if balance_clips:
-            payload['balance_clips'] = True
-        _, body = self.ctx.domain(target, expected_revision, payload)
+            extra['balance_clips'] = True
+        for key, value in (
+            ('profile', profile),
+            ('container', container),
+            ('video_codec', video_codec),
+            ('crf', crf),
+            ('video_bitrate', video_bitrate),
+            ('audio_format', audio_format),
+            ('audio_bitrate', audio_bitrate),
+            ('audio_routing', audio_routing),
+            ('generated_gain_db', generated_gain_db),
+            ('soundtrack_gain_db', soundtrack_gain_db),
+        ):
+            if value is not None:
+                extra[key] = value
+        if export_stems:
+            extra['export_stems'] = True
+            extra['stem_format'] = stem_format
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'video', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_export_stems',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/export/stems', 'POST /h3c/api/v1/projects/{project_id}/export'),
+    )
+    def h3_export_stems(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        stem_format: Literal['wav', 'flac'] = 'wav',
+        audio_routing: Literal['replace', 'mix', 'generated_only'] = 'mix',
+        generated_gain_db: float = 0.0,
+        soundtrack_gain_db: float = 0.0,
+    ) -> dict[str, Any]:
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix)."""
+        extra: dict[str, Any] = {
+            'stem_format': stem_format,
+            'audio_routing': audio_routing,
+            'generated_gain_db': generated_gain_db,
+            'soundtrack_gain_db': soundtrack_gain_db,
+        }
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'stems', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/export/stems', body, timeout=self.client.long_timeout)
 
     @studio_tool(
         'h3_timeline_flatten',

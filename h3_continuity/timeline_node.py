@@ -16,6 +16,7 @@ from . import partial_video, patches, replacement, regeneration, layers, stacks,
 from . import nodes as continuity
 from . import timeline as rules
 from . import validation
+from .interrupt import check_interrupted
 from .story_node import StoryType
 from .still_nodes import StillRecipeType
 
@@ -141,7 +142,10 @@ def _clock(parsed, joined, bridges_played, replaced, *, loop_trim=False):
 
 def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode, has_draft, *, loop_trim=False):
     """Manifest-only check (never opens videos with PyAV) for whether a complete timeline needs a master export."""
+    from . import cut_transitions as ct
     if has_draft or track_mode or replaced:
+        return True
+    if any(ct.is_visual_active(tr) for tr in getattr(parsed, "cut_transitions", None) or ()):
         return True
     try:
         ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
@@ -184,8 +188,10 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError:
         return None, False, ""
+    from . import cut_transitions as ct
+    ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
     record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video",
-                                      blend_seams=False, mastering=mastering)
+                                      blend_seams=False, mastering=mastering, cut_transitions=ct_fp)
     state = continuity.full_video_state(folder, "preview")
     note, building = "", bool(state["building"])
     if record is None and make:
@@ -198,13 +204,14 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
             note = f"Video so far could not be saved: {error}"
         building = continuity.full_video_state(folder, "preview")["building"]
         record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video",
-                                          blend_seams=False, mastering=mastering)
+                                          blend_seams=False, mastering=mastering, cut_transitions=ct_fp)
         if building or note == continuity.BUILDING:
             note = ""
         else:
             note = note.replace("Full video", "Video so far", 1)
     elif record is None and not make:
-        fp = store.full_video_fingerprint(folder, joined, [*inside, *kept], sources, blend_seams=False)
+        fp = store.full_video_fingerprint(folder, joined, [*inside, *kept], sources, blend_seams=False,
+                                          cut_transitions=ct_fp)
         if not building and state.get("error") and state.get("fingerprint") == fp:
             note = state["error"].replace("Full video", "Video so far", 1)
     if record is None and (building or (make and note == "")):
@@ -327,13 +334,17 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         sources = audio_tracks.soundtrack_sources(soundtrack)
                     except ValueError as error:
                         export_error = export_error or str(error)
+                from . import cut_transitions as ct
+                ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
                 can_build = bool(all_have_video and sources is not None)
                 saved_master = (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                         key="full_video", blend_seams=True, loop_trim=loop_trim)
+                                                         key="full_video", blend_seams=True, loop_trim=loop_trim,
+                                                         cut_transitions=ct_fp)
                                 if can_build else None)
                 saved_draft = (None if saved_master is not None else
                                (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                         key="draft_video", blend_seams=False, loop_trim=loop_trim)
+                                                         key="draft_video", blend_seams=False, loop_trim=loop_trim,
+                                                         cut_transitions=ct_fp)
                                 if can_build else None))
                 if do_video and saved_master is None and soundtrack is not None:
                     from .timeline_api.service import authorize_sequence
@@ -348,7 +359,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     if not continuity.full_video_state(folder, "full")["building"] and note != continuity.BUILDING:
                         export_error = note
                     saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                            key="full_video", blend_seams=True, loop_trim=loop_trim)
+                                                            key="full_video", blend_seams=True, loop_trim=loop_trim,
+                                                            cut_transitions=ct_fp)
                 master_state = continuity.full_video_state(folder, "full")
                 draft_state = continuity.full_video_state(folder, "draft")
                 master_building = bool(master_state["building"])
@@ -364,12 +376,14 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 if not export_error and can_build:
                     if not master_building and master_state.get("error"):
                         fp_m = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources,
-                                                            blend_seams=True, loop_trim=loop_trim)
+                                                            blend_seams=True, loop_trim=loop_trim,
+                                                            cut_transitions=ct_fp)
                         if master_state.get("fingerprint") == fp_m:
                             export_error = master_state["error"]
                     elif not draft_building and draft_state.get("error") and record is None:
                         fp_d = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources,
-                                                            blend_seams=False, loop_trim=loop_trim)
+                                                            blend_seams=False, loop_trim=loop_trim,
+                                                            cut_transitions=ct_fp)
                         if draft_state.get("fingerprint") == fp_d:
                             export_error = draft_state["error"]
                 needs_master = (can_build and not master_ready
@@ -544,6 +558,20 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     }
         if include_cached_videos and video_export is not None:
             status["video_export"] = video_export
+        from . import delivery as _delivery
+        status["delivery_capabilities"] = _delivery.probe_capabilities()
+        delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
+        if (isinstance(delivery_rec, dict) and delivery_rec.get("file")
+                and os.path.isfile(os.path.join(folder, delivery_rec["file"]))):
+            status["delivery_video"] = {
+                "file": _view(name, delivery_rec["file"], delivery_rec.get("sources", "")),
+                "delivery": delivery_rec.get("delivery"),
+                "stems": [
+                    {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
+                    for s in (delivery_rec.get("stems") or [])
+                    if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
+                ],
+            }
         if soundtrack:
             soundtrack_files = {
                 clip["slot"]: dict(clip["file"])
@@ -836,6 +864,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     item["dialogue_problem"] = problem
         if all_seam_warns:
             status["seam_warnings"] = all_seam_warns
+        from . import takes as takes_mod
+        status["active_takes"] = takes_mod.active_takes_map(manifest, parsed)
         return status
 
 
@@ -2515,10 +2545,13 @@ def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridg
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError:
         return False, precomputed_stacks
+    from . import cut_transitions as ct
+    ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
     if complete and not waiting:
         joined = {**view, "segments": store.placed(view, count)}
         needs_video = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                               loop_trim=rules.is_loop_trim_active(parsed)) is None
+                                               loop_trim=rules.is_loop_trim_active(parsed),
+                                               cut_transitions=ct_fp) is None
         return needs_video, None if needs_video else precomputed_stacks
     if parsed.video_slices and manifest.get("source"):
         return True, None
@@ -2533,7 +2566,8 @@ def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridg
     inside = [entry for entry in spliced if indices.get(entry.get("box"), so_far_count) < so_far_count]
     kept_r = [entry for entry in replaced if indices.get(entry.get("box"), so_far_count) < so_far_count]
     needs_video = store.current_full_video(folder, joined, [*inside, *kept_r], sources,
-                                           key="preview_video", blend_seams=False) is None
+                                           key="preview_video", blend_seams=False,
+                                           cut_transitions=ct_fp) is None
     return needs_video, None if needs_video else precomputed_stacks
 
 
@@ -2657,7 +2691,8 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
 
 
 def request_video_build(body, *, managed_owner=None, cancelled=None):
-    """Explicitly trigger an on-demand background build of the draft preview, video so far, partial video, or master."""
+    """Explicitly trigger an on-demand background build of the draft preview, video so far, partial video, master,
+    or custom mezzanine/delivery export."""
     if not isinstance(body, dict):
         return {"ok": False, "error": "H3 Timeline: the video build request must be a JSON object"}
     quality = body.get("quality", "draft")
@@ -2665,9 +2700,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return {"ok": False, "error": "H3 Timeline: quality must be 'draft' or 'master'"}
     try:
         mastering_opts = sequence_mastering.normalize_options(body)
-    except ValueError as error:
-        return {"ok": False, "error": str(error)}
-    try:
+        from . import delivery as _delivery
+        delivery_spec = _delivery.resolve_delivery_spec(body, default_crf=FULL_VIDEO_CRF, check_available=True)
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
         from .timeline_api.service import authorize_sequence
@@ -2678,6 +2712,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     pin_audio = bool(known.get("pin_target_audio"))
     bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
                                     known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
+    effective_crf = delivery_spec["crf"] if delivery_spec.get("crf") is not None else FULL_VIDEO_CRF
+    is_default_mp4 = bool(delivery_spec.get("is_default_mp4", True))
     try:
         # Hold sequence_lock ONLY for loading/aligning manifest and eligibility validation (make=False).
         with continuity.sequence_lock(folder):
@@ -2710,13 +2746,13 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
             if parsed.layers or has_edits:
                 restack = stacks.restacker(parsed, count, partial=True)
-                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=False)
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=False)
             complete = bool(count) and len(done | kept) == count and not missing and next_index is None
             track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
             if unchecked:
                 return {"ok": False, "error": unchecked}
-            if quality == "master":
+            if quality == "master" or not is_default_mp4:
                 if missing:
                     return {"ok": False, "error": _missing_media_error(parsed, missing)}
                 if not complete:
@@ -2731,44 +2767,54 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             active_bridge_ids = {e['box'] for e in spliced}
             mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
             build_q = quality if mode == 'full' else 'draft'
-            if mode == 'full' and build_q == 'draft':
-                m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=False, quality='master',
-                                                  active_bridges=active_bridge_ids, mastering=mastering_opts)
+            if mode == 'full' and build_q == 'draft' and is_default_mp4:
+                m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=False, quality='master',
+                                                  active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
                 if m_rec is None:
-                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=True, quality='draft',
-                                                         active_bridges=active_bridge_ids, mastering=mastering_opts)
+                    rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=True, quality='draft',
+                                                         active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
                     if rec is None and not bld and note:
                         sync_error = note
             else:
-                rec, bld, note = track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=True, quality=build_q,
-                                                     active_bridges=active_bridge_ids, mastering=mastering_opts)
+                rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, mode, make=True, quality=build_q,
+                                                     active_bridges=active_bridge_ids, mastering=mastering_opts, delivery=delivery_spec)
                 if rec is None and not bld and note:
                     sync_error = note
         else:
             if parsed.layers or has_edits:
-                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True, make=True)
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=True)
             if complete and not waiting:
                 joined = {**view, "segments": store.placed(view, count)}
                 sources = audio_tracks.soundtrack_sources(soundtrack)
                 loop_trim = rules.is_loop_trim_active(parsed)
-                saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                        key="full_video", blend_seams=True, loop_trim=loop_trim,
-                                                        mastering=mastering_opts)
+                from . import cut_transitions as ct
+                ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+                dkey = _delivery.delivery_fingerprint_key(delivery_spec)
+                if is_default_mp4:
+                    saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                            key="full_video", blend_seams=True, loop_trim=loop_trim,
+                                                            mastering=mastering_opts, cut_transitions=ct_fp)
+                else:
+                    saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                                            key="delivery_video", blend_seams=(quality == "master"),
+                                                            loop_trim=loop_trim, mastering=mastering_opts,
+                                                            cut_transitions=ct_fp, delivery_key=dkey)
                 if saved_master is None:
                     kind = "full" if quality == "master" else "draft"
-                    saved_target = (None if kind == "full" else
+                    saved_target = (None if (kind == "full" or not is_default_mp4) else
                                     store.current_full_video(folder, joined, [*spliced, *replaced], sources,
                                                              key="draft_video", blend_seams=False, loop_trim=loop_trim,
-                                                             mastering=mastering_opts))
+                                                             mastering=mastering_opts, cut_transitions=ct_fp))
                     if saved_target is None:
-                        note = continuity.rebuild_full_video(folder, name, joined, FULL_VIDEO_CRF, spliced, soundtrack,
+                        note = continuity.rebuild_full_video(folder, name, joined, effective_crf, spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=replaced, background=True,
                                                              kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed,
-                                                             mastering=mastering_opts)
-                        if not continuity.full_video_state(folder, kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
+                                                             mastering=mastering_opts, delivery=delivery_spec)
+                        check_kind = kind if is_default_mp4 else "delivery"
+                        if not continuity.full_video_state(folder, check_kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
                             sync_error = note
             elif parsed.video_slices and manifest.get("source"):
-                rec, bld, note = partial_video.start_build(folder, name, parsed, view, done | kept, soundtrack, FULL_VIDEO_CRF,
+                rec, bld, note = partial_video.start_build(folder, name, parsed, view, done | kept, soundtrack, effective_crf,
                                                            blend_seams=False, preset="veryfast", restack=restack,
                                                            mastering=mastering_opts)
                 if rec is None and not bld and note:
@@ -2796,6 +2842,73 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                              cancelled=cancelled, _lock_held=True, materialize_video=False,
                              include_cached_videos=True, pin_target_audio=pin_audio)
         return _finish_status_timed_text(status, parsed, context)
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def request_export_stems(body, *, managed_owner=None, cancelled=None):
+    """Export standalone lossless 24-bit WAV or FLAC audio stems (generated, soundtrack slots, combined mix)."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the stem export request must be a JSON object"}
+    try:
+        from . import delivery as _delivery
+        spec = _delivery.resolve_delivery_spec(
+            {**body, "export_stems": True},
+            default_crf=FULL_VIDEO_CRF,
+            check_available=True,
+        )
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0))
+    try:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = copy.deepcopy(store.load_manifest(folder))
+            store.align(manifest, [box.id for box in parsed.boxes])
+            count = len(parsed.boxes)
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+            soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
+            loop_trim = rules.is_loop_trim_active(parsed)
+        # Encode stems outside sequence_lock
+        _check_cancelled(cancelled)
+        joined = {**manifest, "segments": store.placed(manifest, count)}
+        ordered = continuity.ordered_parts(joined, spliced, (), timeline=parsed, loop_trim=loop_trim)
+        parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
+        final_audio, gen_audio, slot_audios = continuity._assemble_routed_audio(
+            folder,
+            soundtrack,
+            parts_for_st,
+            ordered,
+            loop_wrap=loop_trim,
+            manifest=joined,
+            timeline=parsed,
+            delivery=spec,
+        )
+        from . import media as _media
+        stems = _media.export_audio_stems(
+            folder,
+            name,
+            generated=gen_audio,
+            soundtrack_slots=slot_audios,
+            mixed=final_audio,
+            stem_format=spec["stem_format"],
+        )
+        items = [
+            {
+                **{k: v for k, v in s.items() if k != "path"},
+                "view": _view(name, s["file"], str(s.get("samples", 0))),
+            }
+            for s in stems
+        ]
+        return {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 
@@ -2838,64 +2951,81 @@ class H3C_Timeline(io.ComfyNode):
                         "anchor its beginning and ending. Takes the place of H3 Sequence, the H3 Image to Video or "
                         "Reference to Video node and H3 Continue; connect segment to H3 Save Segment.",
             inputs=[
-                io.Clip.Input("clip", optional=True),
-                io.Vae.Input("vae", optional=True),
+                io.Clip.Input("clip", optional=True,
+                              tooltip="MiniMax H3 text encoder used to encode each clip's prompt."),
+                io.Vae.Input("vae", optional=True,
+                             tooltip="MiniMax H3 video VAE used for clip continuity and frame guides."),
                 io.Vae.Input("audio_vae", optional=True,
-                             tooltip="Audio VAE for @audio references; without it they only label the prompt."),
-                io.String.Input("name", default="timeline", tooltip="Folder under output/h3_sequences."),
-                io.Int.Input("width", default=1344, min=32, max=MAX_RESOLUTION, step=32),
-                io.Int.Input("height", default=768, min=32, max=MAX_RESOLUTION, step=32),
+                             tooltip="MiniMax H3 audio VAE for carried clip audio and @audio references. "
+                                     "Without it, @audio mentions only guide the prompt."),
+                io.Conditioning.Input("negative", optional=True,
+                                      tooltip="Optional negative conditioning shared across clips."),
+                io.String.Input("name", default="timeline",
+                                tooltip="Sequence folder name under output/h3_sequences. Use a unique name per project."),
+                io.Int.Input("width", default=1344, min=32, max=MAX_RESOLUTION, step=32,
+                             tooltip="Output video width in pixels (multiple of 32)."),
+                io.Int.Input("height", default=768, min=32, max=MAX_RESOLUTION, step=32,
+                             tooltip="Output video height in pixels (multiple of 32)."),
                 io.Combo.Input("context_frames", options=list(timing.CONTEXT_OPTIONS), default="39",
-                               tooltip="Frames each box carries from the box before it: 22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, "
-                                       "141 = 5.9 s."),
-                io.Boolean.Input("carry_audio", default=True, tooltip="Also carry and freeze the matching audio."),
-                io.Combo.Input("ref_image_size", options=["match", "max"], default="match",
-                               tooltip="Reference image sizing, as in MiniMax H3 Reference to Video."),
+                               tooltip="Video frames each continuing clip carries from the previous clip to keep motion "
+                                       "and lighting continuous (22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, 141 = 5.9 s)."),
+                io.Boolean.Input("carry_audio", default=True,
+                                 tooltip="Carry the matching tail of the previous clip's soundtrack into the next "
+                                         "continuing clip so voices and ambience stay continuous across the join."),
+                io.Combo.Input("ref_image_size", options=["match", "max"], default="match", advanced=True,
+                               tooltip="How connected reference images are sized for H3: 'match' fits them to the clip "
+                                       "resolution, 'max' preserves higher source detail."),
                 io.String.Input("timeline", default=EMPTY_TIMELINE, multiline=True,
-                                tooltip="The boxes as JSON, written by the timeline editor."),
+                                tooltip="Timeline clip sequence data managed automatically by the Studio editor."),
                 io.Autogrow.Input("images", optional=True, template=io.Autogrow.TemplateNames(
-                    io.Image.Input("image", lazy=True), names=IMAGE_SLOTS, min=0)),
+                    io.Image.Input("image", lazy=True,
+                                   tooltip="Optional reference image for @image mentions in clip prompts."),
+                    names=IMAGE_SLOTS, min=0)),
                 io.Autogrow.Input("audios", optional=True, template=io.Autogrow.TemplateNames(
-                    io.Audio.Input("audio", lazy=True), names=AUDIO_SLOTS, min=0)),
-                io.Conditioning.Input("negative", optional=True),
-                StillRecipeType.Input("still_recipe", optional=True, raw_link=True, lazy=True,
-                                      tooltip="Native still generator recipe; video rendering never evaluates it."),
-                io.Image.Input("still_image", optional=True, raw_link=True, lazy=True,
-                               tooltip="The IMAGE output of your own image workflow, wrapped in a subgraph whose inputs are "
-                                       "named prompt and seed (optionally width, height, negative, and one "
-                                       "IMAGE input per reference picture). The Studio generates stills through it; "
-                                       "video rendering never evaluates it."),
-                StoryType.Input("story", optional=True, lazy=True,
-                                tooltip="From H3 Story, which writes this Timeline's prompts. Renders never wait "
-                                        "for it."),
+                    io.Audio.Input("audio", lazy=True,
+                                   tooltip="Optional reference audio for @audio mentions or locked soundtrack timing."),
+                    names=AUDIO_SLOTS, min=0)),
                 io.Autogrow.Input("videos", optional=True, template=io.Autogrow.TemplateNames(
-                    io.Image.Input("video", lazy=True, tooltip="Reference video frame batch at 24 fps."),
+                    io.Image.Input("video", lazy=True,
+                                   tooltip="Optional reference video frames at 24 fps for @video mentions."),
                     names=rules.VIDEO_SLOTS, min=0)),
                 io.Autogrow.Input("video_audios", optional=True, template=io.Autogrow.TemplateNames(
-                    io.Audio.Input("video_audio", lazy=True, tooltip="Optional soundtrack of the same-numbered video. "
-                                   "Mention @video_audio1 to select video1's soundtrack; ordinary @audio inputs are standalone."),
+                    io.Audio.Input("video_audio", lazy=True,
+                                   tooltip="Optional soundtrack paired with the matching @video input. "
+                                           "Mention @video_audio1 to use video1's soundtrack; @audio inputs are standalone."),
                     names=rules.VIDEO_AUDIO_SLOTS, min=0)),
-                io.Int.Input('audio_context_frames', optional=True, default=0, min=0,
-                             tooltip='Incoming audio context in 24 fps frames; 0 follows video. Bounded to video context. Following-neighbour ending pins stay full length.'),
+                StillRecipeType.Input("still_recipe", optional=True, raw_link=True, lazy=True,
+                                      tooltip="Optional H3 Still Recipe used inside Studio to generate frame guides and "
+                                              "cast stills. Video rendering never runs it."),
+                io.Image.Input("still_image", optional=True, raw_link=True, lazy=True,
+                               tooltip="Optional IMAGE output from a custom still-image workflow (with prompt and seed "
+                                       "inputs) so Studio can generate stills through it. Video rendering never runs it."),
+                StoryType.Input("story", optional=True, lazy=True,
+                                tooltip="Optional legacy H3 Story node for AI prompt writing. Video rendering never waits for it."),
+                io.Int.Input('audio_context_frames', optional=True, default=0, min=0, advanced=True,
+                             tooltip='How many 24 fps frames of audio to carry from the previous clip. '
+                                     'Set to 0 to match context_frames (capped at the video context length).'),
                 io.String.Input("project_id", default="", optional=True, advanced=True,
-                                tooltip="Unified Studio project identifier under user/__system/h3c_projects."),
+                                tooltip="Saved Studio project ID linking this node to its project folder under "
+                                        "user/__system/h3c_projects."),
                 io.String.Input(
                     "text_generator",
                     optional=True,
                     force_input=True,
                     raw_link=True,
                     lazy=True,
-                    tooltip="Optional Generate Text (TextGenerateV2) or LLM node for Studio Story writing. "
-                            "Video rendering never evaluates it. Note: MiniMax H3's CLIP is truncated at layer 50; "
-                            "wire a generative CLIP such as Qwen3-VL or Gemma into Generate Text.",
+                    tooltip="Optional ComfyUI Generate Text or LLM node for Studio Story writing and AI prompt assist. "
+                            "Video rendering never runs it. Wire a generative text model (such as Qwen or Gemma) into "
+                            "Generate Text rather than MiniMax H3's video CLIP.",
                 ),
                 io.Boolean.Input(
                     "pin_target_audio",
                     default=False,
                     optional=True,
-                    tooltip="Pin the active audio lane (e.g. Stereo-Stem Packer on audio1) directly into the target "
-                            "audio latent with noise_mask = 0.0 (for Stereo-Stem AudioLock / audio-reactive LoRAs) "
-                            "instead of sending it as ref_audios.",
+                    advanced=True,
+                    tooltip="Lock the active audio track directly as each clip's soundtrack so H3 preserves your source "
+                            "audio intact and synchronizes video motion to it, instead of using the audio only as a "
+                            "loose style reference.",
                 ),
             ],
             outputs=[
@@ -2911,6 +3041,14 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, name, **kwargs):
+        raw_tl = kwargs.get("timeline")
+        if isinstance(raw_tl, str) and "render_continuous_export" in raw_tl:
+            try:
+                loaded_tl = json.loads(raw_tl or "{}")
+                if isinstance(loaded_tl, dict) and loaded_tl.get("render_continuous_export"):
+                    return float("nan")
+            except ValueError:
+                pass
         def _compute():
             folder = store.sequence_dir(continuity.sequences_root(), name)
             parsed = rules.parse(kwargs.get("timeline") or EMPTY_TIMELINE)
@@ -3007,7 +3145,7 @@ class H3C_Timeline(io.ComfyNode):
                     raw = loaded_raw
         except ValueError:
             pass
-        if raw is not None and raw.get("render_flatten") is not None:
+        if raw is not None and (raw.get("render_flatten") is not None or raw.get("render_continuous_export")):
             return []
         parsed = rules.parse(timeline)
         disabled = parsed.disabled_refs
@@ -3074,6 +3212,7 @@ class H3C_Timeline(io.ComfyNode):
         if not isinstance(raw_timeline, dict):
             raw_timeline = {}
         render_flatten = raw_timeline.get("render_flatten")
+        render_continuous_export = raw_timeline.get("render_continuous_export")
         render_patch = raw_timeline.get("render_patch")
         render_seed = raw_timeline.get("render_seed")
         if render_seed is not None and (type(render_seed) is not int or not 0 <= render_seed <= rules.MAX_SEED):
@@ -3087,6 +3226,44 @@ class H3C_Timeline(io.ComfyNode):
             raise ValueError("H3 Timeline: unfreeze_ending requires render_box")
         if unfreeze_ending and receipt is not None:
             raise ValueError("H3 Timeline: unfreeze_ending cannot be combined with rebuild_continuity")
+        if render_continuous_export:
+            if vae is None:
+                raise ValueError("H3 Timeline: Continuous Export requires an H3 VAE")
+            from . import continuous_decode
+            opts = render_continuous_export if isinstance(render_continuous_export, dict) else {}
+            folder = store.sequence_dir(continuity.sequences_root(), name)
+            seq_name = os.path.basename(folder)
+            video_path, info = continuous_decode.export_continuous_latent(
+                folder,
+                seq_name,
+                vae,
+                audio_vae=audio_vae,
+                crf=int(opts.get("crf", 16)),
+                codec=str(opts.get("codec", "H.264")),
+                audio_normalize=str(opts.get("audio_normalize", "raw")),
+                first_segment=int(opts.get("first_segment", 1)),
+                last_segment=int(opts.get("last_segment", 0)),
+                output_suffix=str(opts.get("output_suffix", "_continuous")),
+                loop_trim=bool(opts.get("loop_trim", rules.is_loop_trim_active(parsed))),
+                check_cancel=check_interrupted,
+            )
+            filename = os.path.basename(video_path)
+            try:
+                import folder_paths
+                subfolder = os.path.relpath(os.path.dirname(video_path), folder_paths.get_output_directory()).replace("\\", "/")
+            except Exception:
+                subfolder = f"h3_sequences/{seq_name}"
+            if subfolder == ".":
+                subfolder = ""
+            blocked = ExecutionBlocker(None)
+            payload = {
+                "ok": True,
+                "name": seq_name,
+                "video_path": video_path,
+                "info": info,
+                "file": {"filename": filename, "subfolder": subfolder, "type": "output"},
+            }
+            return io.NodeOutput(blocked, blocked, blocked, blocked, blocked, blocked, info, ui={"h3c_continuous_export": [payload]})
         if render_flatten is not None:
             if vae is None:
                 raise ValueError("H3 Timeline: GPU flatten requires an H3 VAE")
@@ -3486,6 +3663,7 @@ class H3C_Timeline(io.ComfyNode):
             audio_continuation=parsed.audio_continuation)
         segment.preserve_following = True
         segment.regeneration = recovery
+        segment.lora_overrides = rules.active_lora_overrides(box.box.lora_overrides)
         following_index = rules.following_index(parsed,next_index)
         following = by_index.get(following_index+1) if following_index is not None else None
         ending = 0
@@ -3964,6 +4142,7 @@ class H3C_Timeline(io.ComfyNode):
                 "base_played": base_played,
                 "patch_window": patch_window_dict,
             },
+            lora_overrides=rules.active_lora_overrides(box.lora_overrides),
         )
         segment.timeline = {
             "patch": patch_id,
@@ -4010,22 +4189,43 @@ class H3C_Timeline(io.ComfyNode):
                                      connected_videos=(), render_seed=None, defer_full_video=False,
                                      pin_target_audio=False):
         """Keyframe-first surgical still engine: Arm A visual chunk patch + `MiniMaxH3AddGuide` pinned at
-        sampler-local `(context_frames + guide_frame) - window.output_start_l` after prefix/suffix guide drops."""
+        sampler-local `(context_frames + guide_frame) - window.output_start_l` for each anchor in
+        `keyframe_guides` (ascending frame order) after prefix/suffix guide drops."""
         patch_id = patch["id"]
-        keyframe_image = patch.get("keyframe_image")
-        if not keyframe_image:
+        in_frame, out_frame = patch["in_frame"], patch["out_frame"]
+
+        raw_guides = patch.get("keyframe_guides")
+        if isinstance(raw_guides, list):
+            guides = raw_guides
+        else:
+            guides = [{"frame": patch.get("guide_frame"), "image": patch.get("keyframe_image")}]
+
+        active_guides = []
+        seen_frames = set()
+        for entry in guides:
+            if not isinstance(entry, dict):
+                raise ValueError(f"H3 Timeline: keyframe patch {patch_id!r} guide entry must be an object")
+            gf = entry.get("frame")
+            if type(gf) is not int or not (in_frame <= gf < out_frame):
+                raise ValueError(
+                    f"H3 Timeline: keyframe patch {patch_id!r} guide_frame ({gf!r}) "
+                    f"must be within [{in_frame}, {out_frame})"
+                )
+            if gf in seen_frames:
+                raise ValueError(f"H3 Timeline: keyframe patch {patch_id!r} contains duplicate guide frame {gf}")
+            seen_frames.add(gf)
+            img = entry.get("image")
+            if img:
+                active_guides.append((gf, img))
+
+        if not active_guides:
             raise ValueError(
                 "H3 Timeline: generate or upload a guide still image before rendering this keyframe patch."
             )
-        in_frame, out_frame = patch["in_frame"], patch["out_frame"]
-        guide_frame = patch.get("guide_frame")
-        if type(guide_frame) is not int or not (in_frame <= guide_frame < out_frame):
-            raise ValueError(
-                f"H3 Timeline: keyframe patch {patch_id!r} guide_frame ({guide_frame!r}) "
-                f"must be within [{in_frame}, {out_frame})"
-            )
 
-        pixels = shot_preview.load_patch_guide_image(keyframe_image)[:1]
+        active_guides.sort(key=lambda pair: pair[0])
+        loaded_guides = [(gf, shot_preview.load_patch_guide_image(img)[:1]) for gf, img in active_guides]
+
         base_out = cls._render_ai_chunk_patch(
             index,
             patch,
@@ -4050,30 +4250,44 @@ class H3C_Timeline(io.ComfyNode):
         )
         positive, neg_out, latent, segment, effective_seed, final_prompt, info = base_out.args
         window = patches.PatchWindow(**segment.timeline["patch_window"])
-        frame_idx = patches.compute_keyframe_guide_index(window.context_frames, guide_frame, window)
+        resolved_guides = [
+            (gf, patches.compute_keyframe_guide_index(window.context_frames, gf, window), pixels)
+            for gf, pixels in loaded_guides
+        ]
+        target_indices = {frame_idx for _, frame_idx, _ in resolved_guides}
         positive = [
             [
                 embedding,
                 {
                     **meta,
                     "minimax_keyframes": [
-                        kf for kf in meta.get("minimax_keyframes", []) if kf.get("resolved_frame_index") != frame_idx
+                        kf
+                        for kf in meta.get("minimax_keyframes", [])
+                        if kf.get("resolved_frame_index") not in target_indices
                     ],
                 },
             ]
             for embedding, meta in positive
         ]
-        positive = conditioning._core().MiniMaxH3AddGuide.execute(
-            positive, latent, frame_idx, vae=vae, image=pixels
-        ).args[0]
+        for _gf, frame_idx, pixels in resolved_guides:
+            positive = conditioning._core().MiniMaxH3AddGuide.execute(
+                positive, latent, frame_idx, vae=vae, image=pixels
+            ).args[0]
         if isinstance(segment.protection_source, dict) and segment.protection_source.get("status") == "ready":
             segment.protection_source["capstone_suppressed"] = "Patch keyframe guide owns the target pose."
+        guide_frames = [gf for gf, _, _ in resolved_guides]
         segment.timeline["patch_kind"] = "keyframe_chunk"
-        segment.timeline["guide_frame"] = guide_frame
+        segment.timeline["guide_frame"] = guide_frames[0]
+        segment.timeline["guide_frames"] = guide_frames
         if isinstance(segment.patch_meta, dict):
             segment.patch_meta["patch_kind"] = "keyframe_chunk"
-            segment.patch_meta["guide_frame"] = guide_frame
-        info = f"{info} Guide frame {guide_frame} (index {frame_idx})."
+            segment.patch_meta["guide_frame"] = guide_frames[0]
+            segment.patch_meta["guide_frames"] = guide_frames
+        if len(resolved_guides) == 1:
+            info = f"{info} Guide frame {guide_frames[0]} (index {resolved_guides[0][1]})."
+        else:
+            summary = ", ".join(f"{gf} (index {idx})" for gf, idx, _ in resolved_guides)
+            info = f"{info} Guide frames {summary}."
         return io.NodeOutput(
             positive, neg_out, latent, segment, effective_seed, final_prompt, info,
             ui=base_out.ui,
@@ -4290,6 +4504,7 @@ class H3C_Timeline(io.ComfyNode):
                 "base_take": base_take,
                 "audio_window": audio_window_dict,
             },
+            lora_overrides=rules.active_lora_overrides(box.lora_overrides),
         )
         segment.timeline = {
             "patch": patch_id,
@@ -4375,6 +4590,7 @@ class H3C_Timeline(io.ComfyNode):
         segment.box_order = [box.id for box in parsed.boxes]
         segment.restack = stacks.restacker(parsed, len(parsed.boxes))
         segment.description = plan.prompt
+        segment.lora_overrides = rules.active_lora_overrides(parsed.boxes[index].lora_overrides)
         effective_seed = render_seed if render_seed is not None else item["seed"]
         seeded_item = item if effective_seed == item["seed"] else {**item, "seed": effective_seed}
         segment.timeline = {"layer": item["id"], "box": parsed.boxes[index].id,

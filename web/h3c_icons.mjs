@@ -1,4 +1,4 @@
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {setText} from './h3c_dom.mjs?v=3674cfc74770';
 // Shared 24-unit stroke icons for Studio actions and navigation.
 const paths={
  video:'M3 5h18v14H3z M3 9h18 M7 5v4 M17 5v4', audio:'M9 18V5l11-2v13 M9 9l11-2 M5 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M17 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
@@ -35,6 +35,7 @@ const paths={
  addSource:'M3 6h11v13H3z M3 15l4-4 3 3 2-2 2 2 M18 3v6 M15 6h6',unlink:'M15 7l2-2a4 4 0 0 1 5.66 5.66l-2 2 M9 17l-2 2a4 4 0 0 1-5.66-5.66l2-2 M8 2v3 M2 8h3 M16 22v-3 M22 16h-3',
  sections:'M4 4h16v6H4z M4 14h7v6H4z M14 14h6v6h-6z',rawText:'M4 6h16 M4 10h12 M4 14h16 M4 18h10',
  maximize:'M15 3h6v6 M21 3l-7 7 M9 21H3v-6 M3 21l7-7',minimize:'M4 14h6v6 M10 14l-7 7 M20 10h-6V4 M14 10l7-7',
+ panelLeft:'M3 5h18v14H3z M9 5v14',panelRight:'M3 5h18v14H3z M15 5v14',panelBottom:'M3 5h18v14H3z M3 14h18',
 };
 export function icon(name) {
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');

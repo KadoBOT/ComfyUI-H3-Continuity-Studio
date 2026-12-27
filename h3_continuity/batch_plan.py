@@ -592,6 +592,7 @@ def inspect(
         box_meta[box.id] = {
             "id": box.id,
             "number": idx + 1,
+            "frames": int(box.frames),
             "status": status,
             "reason": reason,
             "deferred": deferred,
@@ -662,6 +663,7 @@ def inspect(
                 "number": index + 1,
                 "prev_id": parsed.boxes[prev_idx].id if prev_idx is not None else None,
                 "mode": mode,
+                "frames": bridges.bridge_frames(bridge),
                 "status": status,
                 "can_auto_render": can_auto_render,
                 "is_replacement": True,
@@ -683,6 +685,7 @@ def inspect(
                 "number": state.index + 1,
                 "prev_id": parsed.boxes[prev_idx].id if prev_idx is not None else None,
                 "mode": mode,
+                "frames": bridges.bridge_frames(bridge),
                 "status": state.status,
                 "can_auto_render": can_auto_render,
                 "is_replacement": False,
@@ -781,6 +784,7 @@ def inspect(
 
     return {
         "ok": True,
+        "fps": timing.FPS,
         "order": ordered_ids,
         "unrendered_count": unrendered_count,
         "outdated_items": outdated_items,

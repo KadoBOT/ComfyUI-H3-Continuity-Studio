@@ -1,11 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=f061d5d1ce15';
-import {hasCheckIssue} from './h3c_check.mjs?v=5e7311f9424f';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=12bbd457960d';
-import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=826e4e918ad8';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=0308365a493e';
+import {hasCheckIssue} from './h3c_check.mjs?v=e4040b12cfb8';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
+import * as model from './h3c_timeline_model.mjs?v=759d0599811a';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=759d0599811a';
+import {icon,iconButton} from './h3c_icons.mjs?v=064c7fd982f8';
+import {replaceChanged} from './h3c_dom.mjs?v=3674cfc74770';
+import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=0f25b434eb14';
+import {resolveSnap,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=c9497a7c4126';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -17,28 +19,17 @@ function laneLabel(track) {
 }
 const laneAction=(name,label,action)=>{const button=iconButton(name,label,action);button.classList.add('h3ct-lane-action');return button;};
 
-export function snapPlacement(state,{id,track,start,end,tolerance=4,bypass=false,playhead=null,edge='move',excludeIds=null}) {
- const duration=end-start;start=Math.max(0,Math.round(start));end=start+duration;
- if(bypass)return {start,end,guide:null};
- const excluded=excludeIds?new Set(excludeIds):new Set([id]);
- const points=[
-  ...tracks.placements(state).filter(p=>!excluded.has(p.id)).flatMap(p=>[p.start,p.end]),
-  ...(state?.markers??[]).map(m=>m.frame),
- ];
- if(playhead!=null)points.push(playhead);
- let best=null;
- for(const point of points)for(const anchor of edge==='end'?[end]:edge==='start'?[start]:[start,end]) {
-  const delta=point-anchor;if(Math.abs(delta)<=tolerance&&(!best||Math.abs(delta)<Math.abs(best.delta)))best={delta,point};
- }
- if(!best)return {start,end,guide:null};
- if(edge==='end')return {start,end:Math.max(start+1,end+best.delta),guide:best.point};
- if(edge==='start')return {start:Math.max(0,Math.min(end-1,start+best.delta)),end,guide:best.point};
- return {start:Math.max(0,start+best.delta),end:Math.max(0,start+best.delta)+duration,guide:best.point};
+export function snapPlacement(state,{id,track,start,end,tolerance=4,bypass=false,playhead=null,audioLanes=null,edge='move',excludeIds=null,grid=null}) {
+ return resolveSnap(state,{id,track,start,end,tolerance,bypass,playhead,audioLanes,edge,excludeIds,grid});
 }
 export function placeClip(state,id,track,start) {
  const trial=structuredClone(state),box=trial.boxes.find(b=>b.id===id);
- if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});tracks.validate(trial,(_,i)=>model.visibleFrames(trial,i));
+ if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});
+ const summary=tracks.reconcileOverlapSwitches(trial,{duration:(_,i)=>model.visibleFrames(trial,i)});
+ tracks.validate(trial,(_,i)=>model.visibleFrames(trial,i));
  Object.assign(state.boxes.find(b=>b.id===id),{track:box.track,start:box.start});
+ if(Array.isArray(state.overlap_switches))state.overlap_switches=trial.overlap_switches;
+ if(summary.changed)tracks.recordReconcileSummary(state,summary);
 }
 // Each kept bridge as the clip it leaves and the clip it leads into, to notice an edit that pulls them apart.
 function bridgeEnds(state){return model.keptBridges(state).map(b=>{const index=state.boxes.findIndex(x=>x.id===b.before);return {after:b.before,before:state.boxes[tracks.previousIndex(state,index)]?.id};});}
@@ -90,10 +81,10 @@ const CSS=`
 .h3ci-button:focus-visible,.h3ct-track-clip:focus-visible{outline:2px solid #9dbef1;outline-offset:2px}
 .h3ct-track-editor{position:relative;min-height:48px;background:#15171c;--track-head:var(--h3ct-track-head,96px)}
 .h3ct-track-row{display:grid;grid-template-columns:var(--track-head) minmax(0,1fr);min-height:48px;border-bottom:1px solid #343a46}
-.h3ct-track-head{position:sticky;left:0;z-index:3;display:flex;align-items:center;gap:2px;padding:0 2px 0 8px;background:#242932;min-width:0;font-size:12px;color:#aab1bd}
+.h3ct-track-head{position:sticky;left:0;z-index:7;display:flex;align-items:center;gap:var(--h3c-target-gap,4px);padding:0 2px 0 8px;background:#242932;border-right:1px solid #2c313c;min-width:0;overflow:hidden;font-size:12px;color:#aab1bd}
 .h3ct-track-name{flex:1;display:flex;align-items:center;gap:3px;min-width:0;overflow:hidden;white-space:nowrap}.h3ct-track-name svg{flex:0 0 auto;width:15px;height:15px}
 .h3ct-track-number{font:600 11px/1 system-ui;color:#c3cad4}.h3ct-track-body{position:relative;min-height:48px;min-width:0;background:#13161b}
-.h3ct-lane .h3ci-button.h3ct-lane-action{min-width:22px;min-height:22px;padding:3px!important;color:#8b93a1;background:transparent;border-color:transparent}
+.h3ct-lane .h3ci-button.h3ct-lane-action{min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:3px!important;color:#8b93a1;background:transparent;border-color:transparent}
 .h3ct-lane .h3ci-button.h3ct-lane-action:hover:not(:disabled){color:#e8ecf2;background:#ffffff14;filter:none}.h3ct-lane-action svg{width:14px;height:14px}
 .h3ct-lane-action.h3ct-lane-delete{opacity:0}.h3ct-track-head:hover .h3ct-lane-delete,.h3ct-lane-header:hover .h3ct-lane-delete,.h3ct-lane-delete:focus-visible{opacity:1}
 .h3ct-track-row.selected>.h3ct-track-head{background:#30405a}.h3ct-track-clip{position:absolute;top:4px;bottom:4px;background:#263c36;border:1px solid #4c6f66;border-radius:4px;overflow:hidden;color:#eef3f8;cursor:grab;touch-action:none;padding:3px 6px;text-align:left;font:12px/1.3 system-ui;transition:border-color .12s ease,background-color .12s ease}
@@ -123,26 +114,31 @@ const CSS=`
 .h3ct-track-clip .h3ct-clip-meta.is-warn{border-color:rgba(217,160,74,.58);background:rgba(58,43,28,.8);color:#f6d499}
 .h3ct-track-clip .h3ct-stack-badge{flex:0 0 auto}
 .h3ct-track-clip .h3ct-stripes{position:absolute;left:0;right:0;bottom:0;z-index:2;pointer-events:none}.h3ct-track-clip .h3ct-stripe .on{position:absolute;top:0;bottom:0}
-.h3ct-track-clip .h3ct-handle{position:absolute;right:0;top:0;bottom:0;width:8px;cursor:ew-resize;background:transparent;z-index:3;transition:background-color .12s ease,border-color .12s ease}
-.h3ct-track-clip .h3ct-handle::after{content:"";position:absolute;top:50%;left:50%;width:2px;height:14px;transform:translate(-50%,-50%);border-radius:2px;background:rgba(223,227,234,.6);opacity:0;pointer-events:none;transition:opacity .12s ease,background-color .12s ease,box-shadow .12s ease}
+.h3ct-track-clip .h3ct-handle{position:absolute;right:0;top:0;bottom:0;width:min(var(--h3c-target-min,24px),35%);cursor:ew-resize;background:transparent;z-index:3;transition:background-color .12s ease,border-color .12s ease}
+.h3ct-track-clip .h3ct-handle::after{content:"";position:absolute;top:50%;bottom:auto;right:4px;left:auto;width:2px;height:14px;transform:translateY(-50%);border-radius:2px;background:rgba(223,227,234,.6);opacity:0;pointer-events:none;transition:opacity .12s ease,background-color .12s ease,box-shadow .12s ease}
 .h3ct-track-clip:hover .h3ct-handle::after,.h3ct-track-clip:focus-within .h3ct-handle::after,.h3ct-track-clip.selected .h3ct-handle::after{opacity:.75}
-.h3ct-track-clip .h3ct-handle:hover{background:rgba(61,107,184,.28)}
+.h3ct-track-clip .h3ct-handle:hover{background:linear-gradient(270deg,rgba(61,107,184,.28) 0,rgba(61,107,184,.28) 8px,transparent 8px)}
 .h3ct-track-clip .h3ct-handle:hover::after{opacity:1;background:#9dbef1;box-shadow:0 0 6px rgba(157,190,241,.75)}
 .h3ct-track-clip .h3ct-handle.left{left:0;right:auto;border-left:2px solid transparent}.h3ct-track-clip .h3ct-handle.right{right:0;left:auto;border-right:2px solid transparent}
-.h3ct-track-clip .h3ct-handle.left:hover{border-left-color:#9dbef1}.h3ct-track-clip .h3ct-handle.right:hover{border-right-color:#9dbef1}
+.h3ct-track-clip .h3ct-handle.left::after{left:4px;right:auto}.h3ct-track-clip .h3ct-handle.right::after{right:4px;left:auto}
+.h3ct-track-clip .h3ct-handle.left:hover{background:linear-gradient(90deg,rgba(61,107,184,.28) 0,rgba(61,107,184,.28) 8px,transparent 8px);border-left-color:#9dbef1}.h3ct-track-clip .h3ct-handle.right:hover{border-right-color:#9dbef1}
 .h3ct-track-add{display:flex;align-items:center;gap:6px;position:sticky;left:0;padding:6px 8px;width:max-content;color:#c3cad4;font-size:12px}
 .h3ct-track-footer{flex:0 0 auto;background:#1d2027;border-top:1px solid #3c4350}.h3ct-track-message{margin:0;padding:0 8px;max-width:80ch;color:#edbd83;font-size:12px}.h3ct-track-message:empty{display:none}.h3ct-snap-guide{position:absolute;top:0;bottom:0;width:1px;background:#c8dfff;pointer-events:none;z-index:5}
+.h3ct-track-clip.is-slipping{outline:2px solid #f0c674;outline-offset:-2px;cursor:ew-resize}
+.h3ct-slip-preview{position:absolute;right:6px;bottom:4px;z-index:6;padding:1px 6px;border-radius:999px;background:rgba(15,17,22,.9);border:1px solid #f0c674;color:#fae0a2;font:600 10px/15px system-ui,sans-serif;font-variant-numeric:tabular-nums;pointer-events:none;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.45)}
+.h3ct-expand-cue{position:absolute;right:8px;top:50%;transform:translateY(-50%);z-index:4;display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px solid rgba(157,190,241,.48);background:rgba(21,25,34,.92);color:#cfe1ff;font:600 11px/1.2 system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.h3ct-expand-cue:hover{border-color:#9dbef1;background:#26334a;color:#fff}
 .h3ct-track-editor .h3ct-empty{position:absolute;inset:4px 6px;padding:0;display:flex;align-items:center;gap:6px;pointer-events:none}.h3ct-track-editor .h3ct-empty>*{pointer-events:auto}.h3ct-track-editor .h3ct-empty .h3ct-video-drop-slot{position:static;top:auto;bottom:auto;height:100%;width:clamp(140px,32%,260px);flex:0 1 auto}.h3ct-track-editor .h3ct-button{white-space:nowrap}
 .h3ct-lane.h3ct-independent>.h3ct-track{display:none!important}
-.h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane.h3ct-independent>.h3ct-stack{margin-left:var(--h3ct-track-head,96px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,96px))}
-.h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
-.h3ct-independent>.h3ct-audio .h3ct-audio-lanes>.h3ct-audio-lane{margin-left:var(--h3ct-track-head,96px);overflow:visible}
-.h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,96px));width:var(--h3ct-track-head,96px);height:40px;display:flex;align-items:center;gap:2px;background:#242932;padding:0 2px 0 8px;z-index:3;font-size:12px;color:#aab1bd}
+.h3ct-lane.h3ct-independent>.h3ct-stack:not(.h3ct-stack-tray){margin-left:var(--h3ct-track-head,68px);width:calc(100% * var(--h3ct-zoom,1) - var(--h3ct-track-head,68px))}
+.h3ct-lane.h3ct-independent>.h3ct-stills,.h3ct-lane.h3ct-independent>.h3ct-ruler,.h3ct-lane>.h3ct-track-editor{width:calc(100% * var(--h3ct-zoom,1))}
+.h3ct-independent>.h3ct-audio .h3ct-audio-lanes>.h3ct-audio-lane{margin-left:var(--h3ct-track-head,68px);width:calc(100% - var(--h3ct-track-head,68px));overflow:visible}
+.h3ct-independent .h3ct-lane-header{position:sticky;left:0;margin-left:calc(-1 * var(--h3ct-track-head,68px));width:var(--h3ct-track-head,68px);height:100%;display:flex;align-items:center;gap:var(--h3c-target-gap,4px);background:#242932;border-right:1px solid #2c313c;padding:0 2px 0 8px;z-index:7;overflow:hidden;font-size:12px;color:#aab1bd}
 .h3ct-lane.h3ct-independent{--h3ct-track-head:68px;--h3ct-playhead-offset:var(--h3ct-track-head)}
 .h3ct-independent .h3ct-audio>.h3ct-row,.h3ct-independent .h3ct-text-lane{display:none!important}
 .h3ct-independent .h3ct-audio .h3ct-audio-lanes>.h3ct-row{display:none!important}
 .h3cx-track{flex-direction:column}.h3cx-track>.h3ct-lane{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;border-radius:3px}.h3cx-track>.h3ct-lane>*{flex-shrink:0}.h3cx-track>.h3ct-lane>.h3ct-track-editor{flex:0 0 auto;min-height:0}.h3cx-track>.h3ct-hint{margin-bottom:0}.h3ct-track-editor .h3ct-text-cue{position:absolute;top:8px;bottom:8px;background:#4b405e;color:#f0e7fc;border:1px solid #847297;padding:3px;overflow:hidden;font:12px system-ui}
-@media(pointer:coarse){.h3ci-button,.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:44px;min-width:44px}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:96px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
+@media(pointer:coarse){.h3ci-button{min-height:var(--h3c-target-coarse,44px);min-width:var(--h3c-target-coarse,44px)}.h3ct-lane .h3ci-button.h3ct-lane-action{min-height:32px;min-width:32px;padding:4px!important}.h3ct-lane,.h3ct-lane.h3ct-independent{--h3ct-track-head:88px}.h3ct-track-row,.h3ct-track-body{min-height:56px}.h3ct-lane-action.h3ct-lane-delete{opacity:1}.h3ct-track-clip .h3ct-handle::after{opacity:.7}}
 `;
 export class TrackEditor {
  constructor(editor) {
@@ -158,9 +154,9 @@ export class TrackEditor {
   if(this.editor.promptDraftsReady?.()===false)return false;
   if(this.editor.readOnly.length)return false;
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
-  try{const selected=operation(state);tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
+  try{const selected=operation(state);tracks.reconcileOverlapSwitches(state,{duration:(_,i)=>model.visibleFrames(state,i)});tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
-   if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent='';return true;}
+   if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');const notice=tracks.formatSwitchReconcileNotice(tracks.consumeReconcileSummary(state));this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent=notice;return true;}
   catch(error){this.message.textContent=error.message;return false;}
  }
  addLane(type) {
@@ -319,6 +315,15 @@ export class TrackEditor {
    const masterTail=trackIndex.durationFrames;
    master.body.append(this.videoDropSlot(masterTrack,masterTail,{isEmpty:masterTail===0&&!state.boxes.length,inEmptyWrap:false,body:master.body}));
   }
+  if(!this.expanded){
+   const cue=el('button','h3ct-expand-cue','Expand lanes to edit');
+   cue.type='button';
+   cue.dataset.action='expand-lanes-cue';
+   cue.title='Expand individual video lanes to drag, trim, or slip clips';
+   cue.addEventListener('pointerdown',event=>event.stopPropagation());
+   cue.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();this.expanded=true;this.render(this.span);this.editor.placePlayhead?.(this.span);});
+   master.body.append(cue);
+  }
   rows.push(master.root);
   const placements=trackIndex.placements,pairs=overlapPairs(placements,trackIndex.indexById);
   if(pairs.length){
@@ -340,10 +345,10 @@ export class TrackEditor {
     const leftSpan=placements[leftIdx],rightSpan=placements[rightIdx];
     if(leftSpan.end!==rightSpan.start)continue;
     if(!this.editor.isClipRendered?.(leftIdx)||!this.editor.isClipRendered?.(rightIdx))continue;
+    const leftBoxId=state.boxes[leftIdx].id,rightBoxId=state.boxes[rightIdx].id;
     const seam=el('div','h3ct-seam-handle');
     seam.dataset.seamLeft=String(leftIdx);seam.dataset.seamRight=String(rightIdx);
-    seam.setAttribute('aria-label',`Seam ${leftIdx+1}-${rightIdx+1}`);
-    seam.title=`Drag side to trim Clip ${leftIdx+1} / Clip ${rightIdx+1}; Shift+Drag to slide seam`;
+    seam.title=`Drag side or use Arrow keys to trim Clip ${leftIdx+1} / Clip ${rightIdx+1}; Shift+Drag or Shift+Arrow to slide seam`;
     seam.style.left=`${100*leftSpan.end/this.span}%`;
     seam.addEventListener('pointerdown',event=>{
      if(event.button!==0)return;
@@ -356,6 +361,19 @@ export class TrackEditor {
      const targetIdx=onLeft?leftIdx:rightIdx,targetBox=state.boxes[targetIdx];
      const targetEl=[...(row.body.children??[])].find(n=>n.dataset?.boxId===targetBox?.id)??seam;
      this.trimDrag(event,targetIdx,targetEl,row.body,onLeft?'right':'left');
+    });
+    attachAccessibleSlider(seam,{
+     handleKey:`track-seam-${leftBoxId}-${rightBoxId}`,
+     label:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId),r=this.editor.state.boxes.findIndex(b=>b.id===rightBoxId);return `Seam ${(l>=0?l:leftIdx)+1}-${(r>=0?r:rightIdx)+1}`;},
+     hintKind:'seam',
+     isDisabled:()=>this.editor.readOnly.length>0,
+     getMin:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);if(l<0)return 0;const b=this.editor.state.boxes[l];return (Number.isInteger(b.trim_in)&&b.trim_in>0?b.trim_in:0)+1;},
+     getMax:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);return l>=0?model.renderedFrames(this.editor.state,l):1;},
+     getValue:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);if(l<0)return 0;const b=this.editor.state.boxes[l],t=model.renderedFrames(this.editor.state,l);return Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t;},
+     step:1,coarseStep:10,
+     formatValue:v=>`Seam ${formatFrameTime(v,model.FPS)}`,
+     onChange:next=>this.nudgeTrim(leftBoxId,'right',next),
+     onShiftStep:delta=>this.nudgeSlide(leftBoxId,rightBoxId,delta),
     });
     row.body.append(seam);
    }
@@ -380,7 +398,7 @@ export class TrackEditor {
    else row.body.append(iconButton('upload',`Import timed text into ${track.name}`,()=>{this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();}));rows.push(row.root);
   }
   for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);row.body.append(iconButton('upload',`Add audio to ${track.name}`,()=>{this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();}));rows.push(row.root);}
-  replaceChanged(this.rows,rows,row=>row.dataset.track);
+  preserveHandleFocus(this.rows,()=>{replaceChanged(this.rows,rows,row=>row.dataset.track);});
  }
  videoDropSlot(track,tailStart,{isEmpty=false,inEmptyWrap=false,body=null}={}) {
   const slot=el('button','h3ct-video-drop-slot');
@@ -540,6 +558,10 @@ export class TrackEditor {
   if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
   item.addEventListener('click',event=>{event.stopPropagation();const idx=Number(item.dataset.index);this.selectedTrack=this.editor.state.boxes[idx]?.track??this.selectedTrack;this.editor.selectClip(idx,event);});
   item.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();this.editor.selectClip(Number(item.dataset.index),event);}});
+  if(!editable){
+   item.classList.add('is-combined-preview');
+   item.addEventListener('dblclick',event=>{event.preventDefault();event.stopPropagation();this.expanded=true;this.render(this.span);this.editor.placePlayhead?.(this.span);});
+  }
   if(editable){
    item.addEventListener('pointerdown',event=>{
     const idx=Number(item.dataset.index);
@@ -547,23 +569,96 @@ export class TrackEditor {
     return this.drag(event,idx,item,item.parentNode,false);
    });
    if(isRendered){
+    const boxId=box.id;
     const leftHandle=el('div','h3ct-handle left');leftHandle.dataset.trimEdge='left';
-    leftHandle.title='Drag to trim In (non-destructive; Shift+Drag slides shared seam)';
+    leftHandle.title='Drag or use Arrow keys to trim In (Shift+Arrow slides shared seam)';
     leftHandle.addEventListener('pointerdown',event=>this.trimDrag(event,Number(item.dataset.index),item,item.parentNode,'left'));
+    attachAccessibleSlider(leftHandle,{
+     handleKey:`track-trim-in-${boxId}`,
+     label:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return `Clip ${(i>=0?i:index)+1} trim In`;},
+     hintKind:'trim',
+     isDisabled:()=>this.editor.readOnly.length>0,
+     getMin:()=>0,
+     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return 0;const b=this.editor.state.boxes[i],t=model.renderedFrames(this.editor.state,i);return Math.max(0,(Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t)-1);},
+     getValue:()=>{const b=this.editor.state.boxes.find(x=>x.id===boxId);return Number.isInteger(b?.trim_in)&&b.trim_in>0?b.trim_in:0;},
+     step:1,coarseStep:10,
+     formatValue:v=>`In ${formatFrameTime(v,model.FPS)}`,
+     onChange:next=>this.nudgeTrim(boxId,'left',next),
+     onShiftStep:delta=>this.nudgeTrimOrSlide(boxId,'left',delta),
+    });
     const rightHandle=el('div','h3ct-handle right');rightHandle.dataset.trimEdge='right';
-    rightHandle.title='Drag to trim Out (non-destructive; Shift+Drag slides shared seam)';
+    rightHandle.title='Drag or use Arrow keys to trim Out (Shift+Arrow slides shared seam)';
     rightHandle.addEventListener('pointerdown',event=>this.trimDrag(event,Number(item.dataset.index),item,item.parentNode,'right'));
+    attachAccessibleSlider(rightHandle,{
+     handleKey:`track-trim-out-${boxId}`,
+     label:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return `Clip ${(i>=0?i:index)+1} trim Out`;},
+     hintKind:'trim',
+     isDisabled:()=>this.editor.readOnly.length>0,
+     getMin:()=>{const b=this.editor.state.boxes.find(x=>x.id===boxId);return (Number.isInteger(b?.trim_in)&&b.trim_in>0?b.trim_in:0)+1;},
+     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.renderedFrames(this.editor.state,i):1;},
+     getValue:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return 0;const b=this.editor.state.boxes[i],t=model.renderedFrames(this.editor.state,i);return Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t;},
+     step:1,coarseStep:10,
+     formatValue:v=>`Out ${formatFrameTime(v,model.FPS)}`,
+     onChange:next=>this.nudgeTrim(boxId,'right',next),
+     onShiftStep:delta=>this.nudgeTrimOrSlide(boxId,'right',delta),
+    });
     item.append(leftHandle,rightHandle);
    }else{
-    const handle=el('div','h3ct-handle');handle.title='Drag to change the length';
+    const boxId=box.id;
+    const handle=el('div','h3ct-handle');handle.title='Drag or use Arrow keys to change the length';
     handle.addEventListener('pointerdown',event=>this.drag(event,Number(item.dataset.index),item,item.parentNode,true));
+    attachAccessibleSlider(handle,{
+     handleKey:`track-resize-${boxId}`,
+     label:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return `Clip ${(i>=0?i:index)+1} duration`;},
+     hintKind:'resize',
+     isDisabled:()=>this.editor.readOnly.length>0,
+     getMin:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return 1;const b=this.editor.state.boxes[i];return b.exact?1:model.limits(model.isFresh(this.editor.state,i),this.editor.host.context(),model.maxFrames(this.editor.state)).min;},
+     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return model.MAX_FRAMES;return model.limits(model.isFresh(this.editor.state,i),this.editor.host.context(),model.maxFrames(this.editor.state)).max;},
+     getValue:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.visibleFrames(this.editor.state,i):0;},
+     getStep:()=>this.editor.state.boxes.find(b=>b.id===boxId)?.exact?1:model.GRID,
+     getCoarseStep:()=>this.editor.state.boxes.find(b=>b.id===boxId)?.exact?model.FPS:model.GRID*2,
+     formatValue:v=>formatFrameTime(v,model.FPS),
+     onChange:next=>this.nudgeResize(boxId,next),
+    });
     item.append(handle);
    }
   }
   body.append(item);
  }
+ nudgeTrim(boxId,edge,nextVal) {
+  const idx=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+  if(idx<0)return;
+  this.mutate(state=>{model.trimClip(state,idx,edge==='left'?{trim_in:nextVal}:{trim_out:nextVal});return boxId;});
+ }
+ nudgeSlide(leftBoxId,rightBoxId,delta) {
+  if(!delta)return;
+  const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId),r=this.editor.state.boxes.findIndex(b=>b.id===rightBoxId);
+  if(l<0||r<0)return;
+  this.mutate(state=>{model.slideSeam(state,l,r,delta);return leftBoxId;});
+ }
+ nudgeTrimOrSlide(boxId,edge,delta) {
+  const idx=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+  if(idx<0)return;
+  const neighbor=edge==='right'?tracks.followingIndex(this.editor.state,idx):tracks.previousIndex(this.editor.state,idx,true);
+  if(neighbor!=null&&this.editor.isClipRendered?.(neighbor)){
+   const l=edge==='right'?idx:neighbor,r=edge==='right'?neighbor:idx;
+   const lb=this.editor.state.boxes[l],rb=this.editor.state.boxes[r];
+   if(lb&&rb&&lb.start+tracks.visibleLength(lb)===rb.start){this.nudgeSlide(lb.id,rb.id,delta);return;}
+  }
+  const b=this.editor.state.boxes[idx],t=model.renderedFrames(this.editor.state,idx);
+  const cur=edge==='left'?(Number.isInteger(b.trim_in)&&b.trim_in>0?b.trim_in:0):(Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t);
+  this.nudgeTrim(boxId,edge,cur+delta*10);
+ }
+ nudgeResize(boxId,targetFrames) {
+  const idx=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+  if(idx<0)return;
+  const box=this.editor.state.boxes[idx],fresh=model.isFresh(this.editor.state,idx),context=this.editor.host.context();
+  const next=box.exact?model.fitExact(targetFrames,fresh,context,model.maxFrames(this.editor.state)):model.snapFrames(targetFrames,fresh,context,model.maxFrames(this.editor.state));
+  if(next===box.frames)return;
+  this.mutate(state=>{const b=state.boxes.find(x=>x.id===boxId);if(!b)return;b.frames=next;placeClip(state,b.id,b.track,b.start);return boxId;});
+ }
  trimDrag(event,index,item,body,edge) {
-  if(event.button!==0||this.editor.readOnly.length)return;
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   if(event.shiftKey){
    const neighbor=edge==='right'?tracks.followingIndex(this.editor.state,index):tracks.previousIndex(this.editor.state,index,true);
    if(neighbor!=null&&this.editor.isClipRendered?.(neighbor)){
@@ -580,151 +675,186 @@ export class TrackEditor {
   const initIn=Number.isInteger(box.trim_in)&&box.trim_in>0?box.trim_in:0;
   const initOut=Number.isInteger(box.trim_out)?Math.min(rendered,box.trim_out):rendered;
   const initStart=box.start,initEnd=initStart+(initOut-initIn);
-  const rect=body.getBoundingClientRect(),origin=event.clientX;
-  try{item.setPointerCapture?.(event.pointerId);}catch{}
+  const rect=body.getBoundingClientRect();
+  const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
+  const origLeft=item.style.left,origWidth=item.style.width;
   const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);
   let pendingTrim=null,mutatedStyle=false;
-  const move=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   let delta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
-   const tol=Math.ceil(7*this.span/(rect.width||1));
-   const snapped=snapPlacement(this.editor.state,{
-    id:box.id,track:box.track,
-    start:edge==='left'?initStart+delta:initStart,
-    end:edge==='right'?initEnd+delta:initEnd,
-    tolerance:tol,bypass:e.shiftKey,playhead:this.editor.playheadFrame,
-    edge:edge==='left'?'start':'end',
-   });
-   if(snapped.guide!==null)delta=edge==='left'?(snapped.start-initStart):(snapped.end-initEnd);
-   const trial=structuredClone(this.editor.state);
-   const res=model.trimClip(trial,index,edge==='left'?{trim_in:initIn+delta}:{trim_out:initOut+delta});
-   pendingTrim=edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out};
-   const tBox=trial.boxes[index];
-   item.style.left=`${100*tBox.start/this.span}%`;
-   item.style.width=`${100*res.visible/this.span}%`;
-   mutatedStyle=true;
-   guide.hidden=snapped.guide===null;guide.style.left=`${100*(snapped.guide??0)/this.span}%`;
-  };
-  const cleanup=()=>{item.removeEventListener('pointermove',move);item.removeEventListener('pointerup',finish);item.removeEventListener('pointercancel',cancel);guide.remove();};
-  const finish=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   cleanup();
-   const changed=pendingTrim&&(edge==='left'?pendingTrim.trim_in!==initIn:pendingTrim.trim_out!==initOut);
-   let committed=false;
-   if(changed)committed=this.mutate(state=>{model.trimClip(state,index,pendingTrim);return box.id;});
-   if(mutatedStyle&&!committed)this.render(this.span);
-  };
-  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
-  item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
+  const restore=()=>{item.style.left=origLeft;item.style.width=origWidth;};
+  bindPointerDrag({
+   target:item,
+   event,
+   onMove:(e,{dx})=>{
+    let delta=adapter.deltaPxToFrames(dx);
+    const tol=adapter.toleranceFrames(7);
+    const snapped=snapPlacement(this.editor.state,{
+     id:box.id,track:box.track,
+     start:edge==='left'?initStart+delta:initStart,
+     end:edge==='right'?initEnd+delta:initEnd,
+     tolerance:tol,bypass:isSnapBypass(e),playhead:this.editor.playheadFrame,audioLanes:this.editor.audioLanes,
+     edge:edge==='left'?'start':'end',
+    });
+    if(snapped.guide!==null)delta=edge==='left'?(snapped.start-initStart):(snapped.end-initEnd);
+    const trial=structuredClone(this.editor.state);
+    const res=model.trimClip(trial,index,edge==='left'?{trim_in:initIn+delta}:{trim_out:initOut+delta});
+    pendingTrim=edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out};
+    const tBox=trial.boxes[index];
+    adapter.applyGeometry(item,{start:tBox.start,frames:res.visible});
+    mutatedStyle=true;
+    const guideFrame=snapped.guide!==null?(edge==='left'?tBox.start:tBox.start+res.visible):null;
+    adapter.placeGuide(guide,guideFrame);
+   },
+   onEnd:()=>{
+    guide.remove();
+    const changed=pendingTrim&&(edge==='left'?pendingTrim.trim_in!==initIn:pendingTrim.trim_out!==initOut);
+    let committed=false;
+    if(changed)committed=this.mutate(state=>{model.trimClip(state,index,pendingTrim);return box.id;});
+    if(mutatedStyle&&!committed){restore();this.render(this.span);}
+   },
+   onCancel:()=>{
+    guide.remove();
+    if(mutatedStyle)restore();
+   },
+  });
  }
  slipDrag(event,index,item,body) {
-  if(event.button!==0||this.editor.readOnly.length)return;
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   const box=this.editor.state.boxes[index];if(!box)return;
   event.preventDefault();event.stopPropagation();
-  const rect=body.getBoundingClientRect(),origin=event.clientX;
-  try{item.setPointerCapture?.(event.pointerId);}catch{}
+  const rect=body.getBoundingClientRect();
+  const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
+  const rendered=model.renderedFrames(this.editor.state,index);
+  const initIn=Number.isInteger(box.trim_in)&&box.trim_in>0?box.trim_in:0;
+  const initOut=Number.isInteger(box.trim_out)?Math.min(rendered,box.trim_out):rendered;
+  const badge=el('span','h3ct-slip-preview',`Slip 0f (f${initIn}–f${initOut})`);
+  badge.setAttribute('role','status');
+  item.classList.add('is-slipping');
+  item.append(badge);
   let pendingDelta=0;
-  const move=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   pendingDelta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
-  };
-  const cleanup=()=>{item.removeEventListener('pointermove',move);item.removeEventListener('pointerup',finish);item.removeEventListener('pointercancel',cancel);};
-  const finish=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   cleanup();
-   if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;});
-  };
-  const cancel=()=>{cleanup();};
-  item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
+  const cleanupUi=()=>{item.classList.remove('is-slipping');badge.remove();};
+  bindPointerDrag({
+   target:item,
+   event,
+   onMove:(_e,{dx})=>{
+    const rawDelta=adapter.deltaPxToFrames(dx);
+    const trial=structuredClone(this.editor.state);
+    const res=model.slipClip(trial,index,rawDelta);
+    pendingDelta=res.trim_in-initIn;
+    const sign=pendingDelta>0?'+':'';
+    badge.textContent=`Slip ${sign}${pendingDelta}f (f${res.trim_in}–f${res.trim_out})`;
+    badge.dataset.slipDelta=String(pendingDelta);
+   },
+   onEnd:()=>{
+    cleanupUi();
+    if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;});
+   },
+   onCancel:()=>{
+    cleanupUi();
+   },
+  });
  }
  slideDrag(event,leftIndex,rightIndex,targetEl,body) {
-  if(event.button!==0||this.editor.readOnly.length)return;
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   const left=this.editor.state.boxes[leftIndex],right=this.editor.state.boxes[rightIndex];
   if(!left||!right)return;
   event.preventDefault();event.stopPropagation();
-  const rect=body.getBoundingClientRect(),origin=event.clientX;
+  const rect=body.getBoundingClientRect();
+  const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const bodyChildren=[...(body.children??[])];
   const leftEl=bodyChildren.find(n=>n.dataset?.boxId===left.id)??null;
   const rightEl=bodyChildren.find(n=>n.dataset?.boxId===right.id)??null;
   const seamEl=targetEl.classList?.contains?.('h3ct-seam-handle')
    ? targetEl
    : bodyChildren.find(n=>n.dataset?.seamLeft===String(leftIndex)&&n.dataset?.seamRight===String(rightIndex))??null;
-  try{targetEl.setPointerCapture?.(event.pointerId);}catch{}
+  const origLeftW=leftEl?.style.width,origRightL=rightEl?.style.left,origRightW=rightEl?.style.width,origSeamL=seamEl?.style.left;
   let pendingDelta=0,mutatedStyle=false;
-  const move=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   pendingDelta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
-   const trial=structuredClone(this.editor.state);
-   try{
-    model.slideSeam(trial,leftIndex,rightIndex,pendingDelta);
-    const tLeft=trial.boxes[leftIndex],tRight=trial.boxes[rightIndex];
-    if(leftEl)leftEl.style.width=`${100*tracks.visibleLength(tLeft)/this.span}%`;
-    if(rightEl){
-     rightEl.style.left=`${100*tRight.start/this.span}%`;
-     rightEl.style.width=`${100*tracks.visibleLength(tRight)/this.span}%`;
-    }
-    if(seamEl)seamEl.style.left=`${100*tRight.start/this.span}%`;
-    mutatedStyle=true;
-   }catch{}
+  const restore=()=>{
+   if(leftEl)leftEl.style.width=origLeftW;
+   if(rightEl){rightEl.style.left=origRightL;rightEl.style.width=origRightW;}
+   if(seamEl)seamEl.style.left=origSeamL;
   };
-  const cleanup=()=>{targetEl.removeEventListener('pointermove',move);targetEl.removeEventListener('pointerup',finish);targetEl.removeEventListener('pointercancel',cancel);};
-  const finish=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   cleanup();
-   let committed=false;
-   if(pendingDelta)committed=this.mutate(state=>{model.slideSeam(state,leftIndex,rightIndex,pendingDelta);return left.id;});
-   if(mutatedStyle&&!committed)this.render(this.span);
-  };
-  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
-  targetEl.addEventListener('pointermove',move);targetEl.addEventListener('pointerup',finish);targetEl.addEventListener('pointercancel',cancel);
+  bindPointerDrag({
+   target:targetEl,
+   event,
+   onMove:(_e,{dx})=>{
+    pendingDelta=adapter.deltaPxToFrames(dx);
+    const trial=structuredClone(this.editor.state);
+    try{
+     model.slideSeam(trial,leftIndex,rightIndex,pendingDelta);
+     const tLeft=trial.boxes[leftIndex],tRight=trial.boxes[rightIndex];
+     if(leftEl)adapter.applyGeometry(leftEl,{frames:tracks.visibleLength(tLeft)});
+     if(rightEl)adapter.applyGeometry(rightEl,{start:tRight.start,frames:tracks.visibleLength(tRight)});
+     if(seamEl)seamEl.style.left=adapter.frameToPos(tRight.start);
+     mutatedStyle=true;
+    }catch{}
+   },
+   onEnd:()=>{
+    let committed=false;
+    if(pendingDelta)committed=this.mutate(state=>{model.slideSeam(state,leftIndex,rightIndex,pendingDelta);return left.id;});
+    if(mutatedStyle&&!committed){restore();this.render(this.span);}
+   },
+   onCancel:()=>{
+    if(mutatedStyle)restore();
+   },
+  });
  }
  drag(event,index,item,body,resize=false) {
-  if(event.button!==0||this.editor.readOnly.length)return;event.preventDefault();event.stopPropagation();
-  const box=this.editor.state.boxes[index],initial={...box},initVisible=tracks.visibleLength(initial),rect=body.getBoundingClientRect(),origin=event.clientX;
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;event.preventDefault();event.stopPropagation();
+  const box=this.editor.state.boxes[index],initial={...box},initVisible=tracks.visibleLength(initial),rect=body.getBoundingClientRect();
+  const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const groupMove=!resize&&(this.editor.selectedIds?.size??0)>1&&this.editor.selectedIds.has(box.id);
   const groupIds=groupMove?[...this.editor.selectedIds]:null;
   const groupMinStart=groupMove?Math.min(...this.editor.state.boxes.filter(b=>this.editor.selectedIds.has(b.id)).map(b=>b.start)):initial.start;
   const groupEls=groupMove
    ? [...(this.rows.querySelectorAll?.('.h3ct-track-clip')??[])]
       .filter(el=>this.editor.selectedIds.has(el.dataset?.boxId)&&el.closest?.('.h3ct-track-row')?.dataset?.track!=='combined')
-      .map(el=>({el,start:this.editor.state.boxes.find(b=>b.id===el.dataset.boxId)?.start??0}))
+      .map(el=>({el,start:this.editor.state.boxes.find(b=>b.id===el.dataset.boxId)?.start??0,origLeft:el.style.left}))
    : null;
-  try{item.setPointerCapture?.(event.pointerId);}catch{}
+  const origLeft=item.style.left,origWidth=item.style.width;
   const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);let target=null,groupDelta=0,mutatedStyle=false;
-  const move=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   const delta=Math.round((e.clientX-origin)*this.span/(rect.width||1));
-   if(groupMove){
-    const rawDelta=Math.max(-groupMinStart,delta);
-    const snapped=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:initial.start+rawDelta,end:initial.start+initVisible+rawDelta,tolerance:Math.ceil(7*this.span/(rect.width||1)),bypass:e.shiftKey,playhead:this.editor.playheadFrame,edge:'move',excludeIds:groupIds});
-    groupDelta=Math.max(-groupMinStart,snapped.start-initial.start);
-    if(groupEls?.length){for(const entry of groupEls)entry.el.style.left=`${100*(entry.start+groupDelta)/this.span}%`;}
-    else item.style.left=`${100*(initial.start+groupDelta)/this.span}%`;
+  const restore=()=>{
+   if(groupEls?.length){for(const entry of groupEls)entry.el.style.left=entry.origLeft;}
+   item.style.left=origLeft;item.style.width=origWidth;
+  };
+  bindPointerDrag({
+   target:item,
+   event,
+   onMove:(e,{dx})=>{
+    const delta=adapter.deltaPxToFrames(dx);
+    const tolerance=adapter.toleranceFrames(7);
+    const bypass=isSnapBypass(e);
+    if(groupMove){
+     const rawDelta=Math.max(-groupMinStart,delta);
+     const snapped=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:initial.start+rawDelta,end:initial.start+initVisible+rawDelta,tolerance,bypass,playhead:this.editor.playheadFrame,audioLanes:this.editor.audioLanes,edge:'move',excludeIds:groupIds});
+     groupDelta=Math.max(-groupMinStart,snapped.start-initial.start);
+     if(groupEls?.length){for(const entry of groupEls)entry.el.style.left=adapter.frameToPos(entry.start+groupDelta);}
+     else item.style.left=adapter.frameToPos(initial.start+groupDelta);
+     mutatedStyle=true;
+     adapter.placeGuide(guide,snapped.guide);
+     return;
+    }
+    const grid=resize?{exact:Boolean(box.exact),fresh:model.isFresh(this.editor.state,index),context:this.editor.host.context(),maxFrames:model.maxFrames(this.editor.state)}:null;
+    target=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:resize?initial.start:initial.start+delta,end:initial.start+initVisible+delta,tolerance,bypass,playhead:this.editor.playheadFrame,audioLanes:this.editor.audioLanes,edge:resize?'end':'move',grid});
+    const over=document.elementFromPoint?.(e.clientX,e.clientY)?.closest?.('.h3ct-track-row')?.dataset?.track;
+    target.track=!resize&&this.editor.state.tracks.some(t=>t.id===over&&t.type==='video')?over:box.track;
+    adapter.applyGeometry(item,{start:target.start,frames:target.end-target.start});
     mutatedStyle=true;
-    guide.hidden=snapped.guide===null;guide.style.left=`${100*(snapped.guide??0)/this.span}%`;
-    return;
-   }
-   target=snapPlacement(this.editor.state,{id:box.id,track:box.track,start:resize?initial.start:initial.start+delta,end:initial.start+initVisible+delta,tolerance:Math.ceil(7*this.span/(rect.width||1)),bypass:e.shiftKey,playhead:this.editor.playheadFrame,edge:resize?'end':'move'});
-   if(resize){const fresh=model.isFresh(this.editor.state,index),context=this.editor.host.context();const count=target.end-target.start;target.end=target.start+(box.exact?model.fitExact(count,fresh,context,model.maxFrames(this.editor.state)):model.snapFrames(count,fresh,context,model.maxFrames(this.editor.state)));}
-   const over=document.elementFromPoint?.(e.clientX,e.clientY)?.closest?.('.h3ct-track-row')?.dataset?.track;
-   target.track=!resize&&this.editor.state.tracks.some(t=>t.id===over&&t.type==='video')?over:box.track;
-   item.style.left=`${100*target.start/this.span}%`;item.style.width=`${100*(target.end-target.start)/this.span}%`;
-   mutatedStyle=true;
-   guide.hidden=target.guide===null;guide.style.left=`${100*(target.guide??0)/this.span}%`;
-  };
-  const cleanup=()=>{item.removeEventListener('pointermove',move);item.removeEventListener('pointerup',finish);item.removeEventListener('pointercancel',cancel);guide.remove();};
-  const finish=e=>{
-   if(e.pointerId!==undefined&&e.pointerId!==event.pointerId)return;
-   cleanup();
-   let committed=false;
-   if(groupMove){if(groupDelta)committed=this.moveGroup(groupDelta,groupIds);}
-   else if(target){
-    const changed=target.start!==initial.start||target.track!==initial.track||(resize&&target.end-target.start!==initial.frames);
-    if(changed)committed=this.mutate(state=>{const b=state.boxes.find(b=>b.id===initial.id);if(resize)b.frames=target.end-target.start;placeClip(state,b.id,target.track,target.start);});
-   }
-   if(mutatedStyle&&!committed)this.render(this.span);
-  };
-  const cancel=()=>{cleanup();if(mutatedStyle)this.render(this.span);};
-  item.addEventListener('pointermove',move);item.addEventListener('pointerup',finish);item.addEventListener('pointercancel',cancel);
+    adapter.placeGuide(guide,target.guide);
+   },
+   onEnd:()=>{
+    guide.remove();
+    let committed=false;
+    if(groupMove){if(groupDelta)committed=this.moveGroup(groupDelta,groupIds);}
+    else if(target){
+     const changed=target.start!==initial.start||target.track!==initial.track||(resize&&target.end-target.start!==initial.frames);
+     if(changed)committed=this.mutate(state=>{const b=state.boxes.find(b=>b.id===initial.id);if(resize)b.frames=target.end-target.start;placeClip(state,b.id,target.track,target.start);});
+    }
+    if(mutatedStyle&&!committed){restore();this.render(this.span);}
+   },
+   onCancel:()=>{
+    guide.remove();
+    if(mutatedStyle)restore();
+   },
+  });
  }
 }

@@ -157,6 +157,7 @@ async def _single_flight(kind, body, executor, fn):
 STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
+EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -166,9 +167,11 @@ BATCH_RESUME_ROUTE = "/h3c/timeline/batches/{id}/resume"
 BATCH_CANCEL_ROUTE = "/h3c/timeline/batches/{id}/cancel"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
 EXPORT_NLE_ROUTE = "/h3c/timeline/export-nle"
+CONTINUOUS_EXPORT_PREFLIGHT_ROUTE = "/h3c/timeline/continuous-export/preflight"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
 CLEAR_TAKE_ROUTE = "/h3c/timeline/takes/clear"
+RECONCILE_TAKES_ROUTE = "/h3c/timeline/takes/reconcile"
 DELETE_TAKES_ROUTE = "/h3c/timeline/takes/delete"
 RATE_TAKE_ROUTE = "/h3c/timeline/takes/rate"
 PREPARE_ROUTE = "/h3c/timeline/prepare"
@@ -478,6 +481,16 @@ async def timeline_video_build(request):
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
+async def timeline_export_stems(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the stem export request is not JSON"}, status=400)
+    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_stems, body)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
 async def timeline_regeneration(request):
     from . import regeneration
     body = await _object(request)
@@ -645,6 +658,54 @@ async def timeline_export_nle(request):
     return web.json_response(result)
 
 
+def _parse_preflight_segment(body: dict, key: str, default: int) -> int:
+    value = body.get(key)
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    if isinstance(value, float):
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    if not isinstance(value, (int, str)):
+        raise TypeError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    try:
+        return int(value)
+    except (ValueError, TypeError) as err:
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.") from err
+
+
+def _continuous_export_preflight_sync(body: dict) -> dict:
+    from . import continuous_decode, nodes, store
+    name = body.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("H3 Export Continuous Latent: sequence 'name' is required.")
+    first_segment = _parse_preflight_segment(body, "first_segment", 1)
+    last_segment = _parse_preflight_segment(body, "last_segment", 0)
+    folder = store.sequence_dir(nodes.sequences_root(), name)
+    seq_name = os.path.basename(folder)
+    return continuous_decode.preflight_continuous_export(
+        folder,
+        seq_name,
+        first_segment=first_segment,
+        last_segment=last_segment,
+        output_suffix=str(body.get("output_suffix") or "_continuous"),
+    )
+
+
+async def timeline_continuous_export_preflight(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response(
+            {"ok": False, "error": "H3 Export Continuous Latent: preflight requires a JSON object"},
+            status=400,
+        )
+    try:
+        result = await _run(_SEQUENCE_EXECUTOR, _continuous_export_preflight_sync, body)
+    except (ValueError, TypeError) as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=400)
+    return web.json_response(result)
+
+
 async def _takes_request(request, action):
     body = await _object(request)
     if body is None:
@@ -665,6 +726,10 @@ async def timeline_use_take(request):
 
 async def timeline_clear_take(request):
     return await _takes_request(request, takes.clear)
+
+
+async def timeline_reconcile_takes(request):
+    return await _takes_request(request, takes.reconcile)
 
 
 async def timeline_delete_takes(request):
@@ -690,6 +755,21 @@ async def patch_extract_frame(request):
         return web.json_response({"ok": False, "error": "H3 Timeline: frame extraction requires a JSON object"}, status=400)
     result = await _run(_SEQUENCE_EXECUTOR, stills.extract_clip_frame, body)
     return web.json_response(result, status=200 if result["ok"] else 400)
+
+
+async def patch_mask_upload(request):
+    try:
+        if request.content_type != "multipart/form-data":
+            raise ValueError("H3 Timeline: the spatial mask upload must be multipart/form-data")
+        reader = await request.multipart()
+        field = await reader.next()
+        if field is None or field.name not in ("mask", "image"):
+            raise ValueError("H3 Timeline: the spatial mask upload needs a mask field")
+        data = bytes(await field.read())
+        file = await _run(_SEQUENCE_EXECUTOR, stills.import_mask, data)
+        return web.json_response({"ok": True, "file": file})
+    except (ValueError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 async def still_import(request):
@@ -837,6 +917,22 @@ async def refmod_library(request):
         return web.json_response({"entries": await _run(_FAST_EXECUTOR, refmods.library)})
     except (ValueError, OSError) as error:
         return web.json_response({"entries": [], "error": str(error)}, status=400)
+
+
+def _installed_loras():
+    import folder_paths
+    try:
+        names = sorted(str(item) for item in (folder_paths.get_filename_list("loras") or []) if item)
+    except Exception:
+        names = []
+    return {"loras": names, "entries": [{"name": name} for name in names]}
+
+
+async def lora_library(request):
+    try:
+        return web.json_response(await _run(_FAST_EXECUTOR, _installed_loras))
+    except (ValueError, OSError) as error:
+        return web.json_response({"loras": [], "entries": [], "error": str(error)}, status=400)
 
 
 async def refmod_thumbnail(request):
@@ -1858,6 +1954,7 @@ def register():
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
+    routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)
@@ -1868,9 +1965,11 @@ def register():
     routes.post(BATCH_CANCEL_ROUTE)(timeline_batch_cancel)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
     routes.post(EXPORT_NLE_ROUTE)(timeline_export_nle)
+    routes.post(CONTINUOUS_EXPORT_PREFLIGHT_ROUTE)(timeline_continuous_export_preflight)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
     routes.post(CLEAR_TAKE_ROUTE)(timeline_clear_take)
+    routes.post(RECONCILE_TAKES_ROUTE)(timeline_reconcile_takes)
     routes.post(DELETE_TAKES_ROUTE)(timeline_delete_takes)
     routes.post(RATE_TAKE_ROUTE)(timeline_rate_take)
     routes.post(PREPARE_ROUTE)(timeline_prepare)
@@ -1886,6 +1985,7 @@ def register():
     routes.post('/h3c/reference-assets/prepare')(reference_prepare)
     routes.post('/h3c/reference-assets/result')(reference_result)
     routes.post("/h3c/patches/extract-frame")(patch_extract_frame)
+    routes.post("/h3c/patches/mask-upload")(patch_mask_upload)
     routes.post("/h3c/stills/import")(still_import)
     routes.post("/h3c/stills/pin")(still_pin)
     routes.post("/h3c/stills/sources")(still_sources)
@@ -1893,6 +1993,7 @@ def register():
     routes.post("/h3c/stills/result")(still_result)
     routes.get("/h3c/refmods")(refmod_library)
     routes.get("/h3c/refmods/thumbnail")(refmod_thumbnail)
+    routes.get("/h3c/loras")(lora_library)
     routes.post(OUTLINE_ROUTE)(story_outline)
     routes.post(EXPAND_ROUTE)(story_expand)
     routes.post(RIPPLE_ROUTE)(story_ripple)

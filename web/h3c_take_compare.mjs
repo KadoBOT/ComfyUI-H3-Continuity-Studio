@@ -2,10 +2,10 @@
 // Modes: Side-by-Side (2-up), Interactive Split-Wipe (draggable vertical curtain), and Rapid A/B Flip (Tab / toggle),
 // with optional Continuity Lead-In Audition ("Pre-roll last 1.0s of Clip N-1"), Audio Solo A / B / Mute, synchronous
 // 1-frame stepping (',' / '.'), inline star rating, 1-click Use Take B, and Send Range [In, Out] to Comp.
-import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
+import * as model from './h3c_timeline_model.mjs?v=759d0599811a';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
+import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {decorateIcon} from './h3c_icons.mjs?v=064c7fd982f8';
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 
 export const COMPARE_MODES = ['side', 'wipe', 'flip'];
