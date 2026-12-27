@@ -565,8 +565,8 @@ class WorkflowSchemaGuardrailTest(unittest.TestCase):
         cls.ast_schemas = discover_ast_schemas()
         cls.workflows = discover_litegraph_workflows()
 
-    def test_ast_discovers_all_25_extension_nodes(self) -> None:
-        self.assertEqual(len(self.ast_schemas), 25)
+    def test_ast_discovers_all_26_extension_nodes(self) -> None:
+        self.assertEqual(len(self.ast_schemas), 26)
         self.assertEqual(
             [w.name for w in self.ast_schemas["H3C_MiniMaxH3ImageStill"]],
             [

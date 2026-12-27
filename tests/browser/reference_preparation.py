@@ -41,7 +41,7 @@ with sync_playwright() as p:
  assert panel.get_by_role('switch',name='Prepare locations references',exact=True).get_attribute('aria-checked')=='false'
  assert panel.get_by_role('textbox',name='The field image prompt',exact=True).is_visible()
  assert not page.evaluate('editor.state.reference_preparation?.generate.locations??false')
- panel.get_by_role('tab',name='All',exact=True).click();panel.get_by_role('button',name='Edit Mara reference',exact=True).click()
+ panel.get_by_role('tab',name='All',exact=True).click();panel.get_by_role('button',name='Mara Missing',exact=True).click()
  prompt=panel.get_by_role('textbox',name='Mara image prompt',exact=True);prompt.fill('A traveler, carrying a red satchel.')
  page.evaluate('editor.cast.preparation.refresh()')
  assert prompt.input_value()=='A traveler, carrying a red satchel.'
@@ -51,14 +51,14 @@ with sync_playwright() as p:
  page.wait_for_function('editor.state.reference_preparation.generate.cast===true')
  assert panel.get_by_role('switch',name='Prepare characters references',exact=True).get_attribute('aria-checked')=='true'
  assert not page.evaluate('editor.state.reference_preparation.generate.locations')
- panel.get_by_role('tab',name='All',exact=True).click();panel.get_by_role('button',name='Edit Mara reference',exact=True).click()
+ panel.get_by_role('tab',name='All',exact=True).click();panel.get_by_role('button',name='Mara Missing',exact=True).click()
  panel.get_by_role('button',name='Generate reference',exact=True).click()
  page.wait_for_function("editor.cast.preparation.message.includes('Fixture generator unavailable')")
  assert panel.get_by_role('textbox',name='Mara image prompt',exact=True).input_value().endswith('red satchel.')
  page.set_viewport_size(dict(width=390,height=844));page.evaluate("studio.openFocus('cast')")
  panel.get_by_role('button',name='Back to references',exact=True).click()
- assert panel.get_by_role('button',name='Edit The field reference',exact=True).is_visible()
- panel.get_by_role('button',name='Edit The field reference',exact=True).click()
+ assert panel.get_by_role('button',name='The field Approved',exact=True).is_visible()
+ panel.get_by_role('button',name='The field Approved',exact=True).click()
  assert panel.get_by_role('textbox',name='The field image prompt',exact=True).is_visible()
  assert panel.get_by_role('button',name='Back to references',exact=True).is_visible()
  assert not errors,errors

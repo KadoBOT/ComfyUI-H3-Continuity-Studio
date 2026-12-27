@@ -1,4 +1,6 @@
 // Pure client and status-copy helpers for /h3c/timeline/batches*. Zero DOM and zero ComfyUI imports.
+import { estimateRemainingMs, formatDuration, stageLabel } from './h3c_render_watch.mjs?v=02c72ef66e6b';
+
 export const BATCHES_URL = '/h3c/timeline/batches';
 
 const BLOCKING_STATES = new Set(['queued', 'running', 'paused']);
@@ -241,11 +243,18 @@ function cancelReasonText(error) {
   return 'batch stopped';
 }
 
-export function batchProgressText(batch, watch = null) {
+const defaultNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
+  ? performance.now()
+  : Date.now());
+
+export function batchProgressText(batch, watch = null, options = {}) {
   if (!batch) return null;
   const total = nonNegInt(batch.total_steps);
   const completed = nonNegInt(batch.completed_steps);
   const currentIndex = nonNegInt(batch.current_index);
+  const now = Number.isFinite(options?.nowMs) ? options.nowMs : defaultNow();
+  const titleOf = typeof options?.titleOf === 'function' ? options.titleOf : () => '';
+  const nodeTypeOf = typeof options?.nodeTypeOf === 'function' ? options.nodeTypeOf : () => '';
 
   switch (batch.state) {
     case 'running': {
@@ -257,11 +266,22 @@ export function batchProgressText(batch, watch = null) {
         watch?.running &&
         watch.promptId &&
         batch.current_prompt_id &&
-        watch.promptId === batch.current_prompt_id &&
-        Number(watch.total) > 0,
+        watch.promptId === batch.current_prompt_id,
       );
       if (matchesPrompt) {
-        parts.push(`step ${nonNegInt(watch.step)} of ${nonNegInt(watch.total)}`);
+        const stage = watch.nodeId ? stageLabel(titleOf(watch.nodeId), nodeTypeOf(watch.nodeId)) : '';
+        if (stage) parts.push(stage);
+        if (Number(watch.total) > 0) {
+          parts.push(`step ${nonNegInt(watch.step)} of ${nonNegInt(watch.total)}`);
+        }
+        const elapsedMs = Number.isFinite(watch.startedAt) ? (now - watch.startedAt) : 0;
+        if (elapsedMs >= 1000) {
+          parts.push(formatDuration(elapsedMs));
+        }
+        const etaMs = estimateRemainingMs(watch);
+        if (etaMs != null && etaMs >= 500) {
+          parts.push(`~${formatDuration(etaMs)} left`);
+        }
       }
       const detail = parts.join(' · ');
       return batch.pause_requested ? `Pausing after current clip (${detail})…` : `Batch ${detail}`;

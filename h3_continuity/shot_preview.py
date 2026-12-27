@@ -44,6 +44,39 @@ def load_patch_guide_image(image):
     return nodes.LoadImage().load_image(f"{name} [{image['type']}]")[0]
 
 
+def resolve_patch_mask_path(image) -> str:
+    """Resolve a patch spatial_mask PNG descriptor to a verified local path inside output/h3_previews or ComfyUI folders."""
+    if not isinstance(image, dict):
+        raise ValueError("H3 Timeline: spatial mask file must be a file descriptor object")
+    raw_subfolder = image.get("subfolder")
+    if (
+        image.get("type") == "output"
+        and isinstance(raw_subfolder, str)
+        and not raw_subfolder.startswith(("/", "\\"))
+        and raw_subfolder.strip("/\\") == "h3_previews"
+    ):
+        return stills.file_path({**image, "subfolder": "h3_previews"})
+    rules.picture_file(image)
+    subfolder = image.get("subfolder", "")
+    parts = [part for part in re.split(r"[\\/]", subfolder) if part]
+    if (
+        subfolder.startswith(("/", "\\"))
+        or ":" in subfolder
+        or "\x00" in subfolder
+        or ".." in parts
+    ):
+        raise ValueError("H3 Timeline: spatial mask subfolder must stay inside its ComfyUI folder")
+    if not str(image.get("filename", "")).lower().endswith(".png"):
+        raise ValueError("H3 Timeline: spatial mask must be a PNG image")
+    found = studio_pictures.path(image)
+    if found is None:
+        raise ValueError(
+            f"H3 Timeline: spatial mask {image['filename']!r} is missing "
+            f"from ComfyUI's {image['type']} folder"
+        )
+    return found
+
+
 def plate_images(timeline, index, images, frame=0, context=39):
     slots = rules.box_slots(timeline, index, context)
     replacements = rules.effective_plates(timeline, index, frame)
