@@ -1,11 +1,11 @@
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import * as model from './h3c_timeline_model.mjs?v=f29fb9f1768f';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=f39a979d3ad1';
+import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=9de9e8f943ab';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {freeAudioSlot} from './h3c_voices.mjs?v=da9c1c9a7a9a';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=941b114f3b01';
+import {freeAudioSlot} from './h3c_voices.mjs?v=27fc5e4b131e';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=47cff42f4676';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -76,7 +76,7 @@ export class AudioLanes {
     this.beatMessage = node('span', 'h3ct-hint');
     this.beatMessage.setAttribute('role', 'status');
     this.snapField = node('label', 'h3ct-field', 'Snap to beats');
-    this.snapField.title = 'Dragging a clip’s edge lands it on the nearest beat (hold Shift to drag freely). A clip '
+    this.snapField.title = 'Dragging a clip’s edge lands it on the nearest beat (hold Alt to drag freely). A clip '
       + 'without an exact length still keeps a length on the frame grid.';
     this.snapInput = node('input'); this.snapInput.type = 'checkbox';
     this.snapInput.setAttribute('aria-label', 'Snap clip edges to beats');

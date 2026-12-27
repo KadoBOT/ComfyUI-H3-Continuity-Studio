@@ -157,6 +157,7 @@ async def _single_flight(kind, body, executor, fn):
 STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
+EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -168,6 +169,7 @@ FLATTEN_ROUTE = "/h3c/timeline/flatten"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
 CLEAR_TAKE_ROUTE = "/h3c/timeline/takes/clear"
+RECONCILE_TAKES_ROUTE = "/h3c/timeline/takes/reconcile"
 DELETE_TAKES_ROUTE = "/h3c/timeline/takes/delete"
 RATE_TAKE_ROUTE = "/h3c/timeline/takes/rate"
 PREPARE_ROUTE = "/h3c/timeline/prepare"
@@ -477,6 +479,16 @@ async def timeline_video_build(request):
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
+async def timeline_export_stems(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the stem export request is not JSON"}, status=400)
+    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_stems, body)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
 async def timeline_regeneration(request):
     from . import regeneration
     body = await _object(request)
@@ -639,6 +651,10 @@ async def timeline_use_take(request):
 
 async def timeline_clear_take(request):
     return await _takes_request(request, takes.clear)
+
+
+async def timeline_reconcile_takes(request):
+    return await _takes_request(request, takes.reconcile)
 
 
 async def timeline_delete_takes(request):
@@ -1822,6 +1838,7 @@ def register():
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
+    routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)
@@ -1834,6 +1851,7 @@ def register():
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
     routes.post(CLEAR_TAKE_ROUTE)(timeline_clear_take)
+    routes.post(RECONCILE_TAKES_ROUTE)(timeline_reconcile_takes)
     routes.post(DELETE_TAKES_ROUTE)(timeline_delete_takes)
     routes.post(RATE_TAKE_ROUTE)(timeline_rate_take)
     routes.post(PREPARE_ROUTE)(timeline_prepare)
