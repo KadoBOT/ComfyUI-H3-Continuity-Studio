@@ -1,6 +1,7 @@
 """HTTP routes: H3 Timeline status/takes/stills, H3 Story Writer jobs & AI settings, and unified project store."""
 
 import asyncio
+import atexit
 import functools
 import hashlib
 import inspect
@@ -47,6 +48,17 @@ from .timeline_api.contracts import APIError
 _SEQUENCE_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="h3c-seq")
 _FAST_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="h3c-fast")
 _INFLIGHT_BY_LOOP = weakref.WeakKeyDictionary()
+
+
+def _shutdown_executors(*, wait=False):
+    for executor in (_SEQUENCE_EXECUTOR, _FAST_EXECUTOR):
+        try:
+            executor.shutdown(wait=wait)
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_executors, wait=False)
 
 
 def _accepts_kwarg(fn, name):
@@ -1915,8 +1927,12 @@ def register():
         async def _batches_close(app):
             await runner.close()
 
+        async def _executors_close(app):
+            _shutdown_executors(wait=False)
+
         if not getattr(instance, "_h3c_studio_batches_hooks", False):
             instance.app.on_startup.append(_batches_start)
             instance.app.on_cleanup.append(_batches_close)
+            instance.app.on_cleanup.append(_executors_close)
             instance._h3c_studio_batches_hooks = True
     return True

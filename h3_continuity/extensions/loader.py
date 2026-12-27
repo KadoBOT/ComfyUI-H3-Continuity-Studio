@@ -44,6 +44,14 @@ def _evict_package(package_name: str) -> None:
         sys.modules.pop(mod_name, None)
 
 
+def invalidate_extension(ext_id: str) -> None:
+    """Evict cached LoadedExtension entries and synthetic sys.modules entries for `ext_id`."""
+    for key in [k for k in _CACHE if k[0] == ext_id]:
+        _CACHE.pop(key, None)
+    package_name = f"{_NAMESPACE_ROOT}.{sanitize_package_id(ext_id)}"
+    _evict_package(package_name)
+
+
 def load_extension(record: ExtensionRecord, *, reload: bool = False) -> LoadedExtension:
     """Load an extension's entrypoint inside synthetic package h3c_ext.<sanitized_id>."""
     cache_key = (record.id, str(record.entry))
@@ -106,6 +114,7 @@ def load_extension(record: ExtensionRecord, *, reload: bool = False) -> LoadedEx
 
 __all__ = [
     "LoadedExtension",
+    "invalidate_extension",
     "load_extension",
     "sanitize_package_id",
 ]

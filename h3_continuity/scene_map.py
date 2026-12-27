@@ -16,6 +16,8 @@ from pathlib import Path
 import folder_paths
 from comfy_api.latest import io
 
+from . import validation
+
 CATEGORY = 'H3 Continuity'
 NODE_CLASS = 'H3C_SceneMap'
 ICON_FILE = Path(__file__).resolve().parent.parent / 'web' / 'h3c_scene_map_icons.mjs'
@@ -557,8 +559,9 @@ def _preview(picture):
     name = f'h3c_scene_map_{digest}.png'
     path = os.path.join(folder_paths.get_temp_directory(), name)
     if not os.path.isfile(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        small.save(path)
+        from . import atomic_io
+        with atomic_io.atomic_write_path(path, prefix=f'.{name}.', suffix='.tmp.png') as tmp_path:
+            small.save(tmp_path, format='PNG')
     return {'filename': name, 'subfolder': '', 'type': 'temp', 'width': picture.width, 'height': picture.height}
 
 
@@ -587,11 +590,29 @@ class H3C_SceneMap(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, image='', layout='', megapixels=1.0, background=None):
-        try:
-            stamp = os.path.getmtime(image_path(image))
-        except ValueError:
-            stamp = None
-        return json.dumps([image, stamp, layout, megapixels])
+        def _compute():
+            try:
+                stamp = os.path.getmtime(image_path(image))
+            except (OSError, ValueError, TypeError):
+                stamp = None
+            return json.dumps([image, stamp, layout, megapixels])
+
+        return validation.safe_fingerprint(_compute)
+
+    @classmethod
+    def validate_inputs(cls, image=None, layout=None, megapixels=None, background=None, **kwargs):
+        checks = [
+            validation.validate_float_range(megapixels, label='megapixels', min_value=0.0, max_value=16.0,
+                                            node='H3 Scene Map'),
+        ]
+        if layout is not None:
+            checks.append(validation.validate_callable(normalize, layout))
+        if image is not None:
+            if not isinstance(image, str):
+                checks.append('H3 Scene Map: image must be a string.')
+            elif image.strip():
+                checks.append(validation.validate_callable(image_path, image))
+        return validation.first_error(*checks)
 
     @classmethod
     def execute(cls, image='', layout=DEFAULT_LAYOUT, megapixels=1.0, background=None) -> io.NodeOutput:
