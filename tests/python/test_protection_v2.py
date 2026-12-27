@@ -739,5 +739,259 @@ class TailNoiseAugTest(unittest.TestCase):
         self.assertEqual(cm_receipt.descriptor['tail_noise_aug'], 0.0)
 
 
+class SymmetricEndingFeatherTest(unittest.TestCase):
+    def test_compute_ending_head_stats_respects_phase_parity_and_lengths_1_to_9(self):
+        torch.manual_seed(501)
+        # Verify every length from 1 to 9 tokens and every phase offset mod 5.
+        for length in range(1, 10):
+            vid = torch.randn(1, 24, length, 6, 6, dtype=torch.float32) * 0.1
+            for k in range(length):
+                vid[:, :, k] += float(k + 1) * 1.0
+            for gen_end in range(10, 15):
+                st = protection.compute_ending_head_stats(vid, abs_offset=gen_end)
+                head_len = min(length, protection.CARRIED_TAIL_TOKENS)
+                p0 = [k for k in range(head_len) if (gen_end + k) % 5 == 0]
+                p1 = [k for k in range(head_len) if (gen_end + k) % 5 != 0]
+                exp_p0_idx = p0[0] if p0 else 0
+                exp_p1_idx = p1[0] if p1 else 0
+                exp_p0 = protection._tensor_stats(vid[:, :, exp_p0_idx:exp_p0_idx + 1])
+                exp_p1 = protection._tensor_stats(vid[:, :, exp_p1_idx:exp_p1_idx + 1])
+                exp_all = protection._tensor_stats(vid[:, :, :head_len])
+                for field_idx in range(6):
+                    if exp_p0[field_idx] is not None:
+                        self.assertTrue(torch.allclose(st[0][field_idx], exp_p0[field_idx], atol=1e-5))
+                    if exp_p1[field_idx] is not None:
+                        self.assertTrue(torch.allclose(st[1][field_idx], exp_p1[field_idx], atol=1e-5))
+                    if exp_all[field_idx] is not None:
+                        self.assertTrue(torch.allclose(st['all'][field_idx], exp_all[field_idx], atol=1e-5))
+                # Tokens beyond the leading 5-token cycle must never influence head stats.
+                if length > protection.CARRIED_TAIL_TOKENS:
+                    vid_mod = vid.clone()
+                    vid_mod[:, :, protection.CARRIED_TAIL_TOKENS:] += 50.0
+                    st_mod = protection.compute_ending_head_stats(vid_mod, abs_offset=gen_end)
+                    self.assertTrue(torch.allclose(st_mod[0].mean, st[0].mean, atol=1e-6))
+                    self.assertTrue(torch.allclose(st_mod[1].mean, st[1].mean, atol=1e-6))
+                    self.assertTrue(torch.allclose(st_mod['all'].mean, st['all'].mean, atol=1e-6))
+
+    def test_full_mode_two_sided_feather_converges_smoothly_without_2_token_cliff(self):
+        torch.manual_seed(502)
+        # Prefix tail is dark (-1.0), anchor is neutral (-0.5), frozen ending is bright (+1.5).
+        anchor = torch.randn(1, 24, 15, 6, 6) * 0.2 - 0.5
+        carried_tail = torch.randn(1, 24, 12, 6, 6) * 0.2 - 1.0
+        ending_head = torch.randn(1, 24, 7, 6, 6) * 0.2 + 1.5
+        t = 24
+        abs_offset = 12
+        stats = protection.compute_phase_stats(anchor, abs_offset=0)
+        tail_stats = protection.compute_carried_tail_stats(carried_tail)
+        end_stats = protection.compute_ending_head_stats(ending_head, abs_offset=abs_offset + t)
+
+        # Flat generated latent at 0.0 so per-token output mean directly reveals the target_mean * mean_ramp curve.
+        gen = torch.randn(1, 24, t, 6, 6) * 0.15
+        out = protection._stabilize_video(
+            gen, stats, abs_offset=abs_offset, strength=1.0, mean_strength=1.0, match_mean=True,
+            tail_stats=tail_stats, end_stats=end_stats, same_shot=True,
+            seam_feather=protection.SEAM_FEATHER_TOKENS, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS,
+            local_mean=True)
+
+        # Opening token converges to tail_mean, closing token converges to end_mean.
+        p1_tail = tail_stats[1].mean.mean().item()
+        p1_end = end_stats[1].mean.mean().item()
+        self.assertLess(abs(out[:, :, 0].mean().item() - p1_tail), 0.15)
+        self.assertLess(abs(out[:, :, t - 1].mean().item() - p1_end), 0.15)
+
+        # No 2-token cliff at t-2: closing window tokens rise monotonically toward end_mean.
+        p1_closing = [k for k in range(t - protection.SEAM_FEATHER_TOKENS, t) if (abs_offset + k) % 5 != 0]
+        closing_means = [out[:, :, k].mean().item() for k in p1_closing]
+        for a, b in zip(closing_means, closing_means[1:]):
+            self.assertGreater(b, a - 1e-3)
+        self.assertGreater(out[:, :, t - 1].mean().item(), out[:, :, t - 2].mean().item())
+        self.assertGreater(out[:, :, t - 2].mean().item(), out[:, :, t - 3].mean().item())
+
+        # detail_ramp still tapers std damping over end_ramp at the closing seam.
+        gen_hot = torch.randn(1, 24, t, 6, 6) * 2.0
+        out_hot = protection._stabilize_video(
+            gen_hot, stats, abs_offset=abs_offset, strength=1.0, mean_strength=1.0, match_mean=False,
+            tail_stats=tail_stats, end_stats=end_stats, same_shot=True,
+            seam_feather=protection.SEAM_FEATHER_TOKENS, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS,
+            local_mean=True)
+        # At t-1 (dist_end=0, end_fade=1/3) std is damped less than at t-3 (dist_end=2, end_fade=1.0).
+        self.assertGreater(out_hot[:, :, t - 1].std().item(), out_hot[:, :, t - 3].std().item())
+
+    def test_short_span_and_post_cut_bridge_monotonically_with_no_overshoot(self):
+        torch.manual_seed(503)
+        # Put anchor far outside [tail, end] (+5.0) to prove short spans and post-cut never overshoot toward anchor.
+        anchor = torch.full((1, 24, 10, 6, 6), 5.0) + torch.randn(1, 24, 10, 6, 6) * 0.2
+        tail_vid = torch.full((1, 24, 10, 6, 6), -1.0) + torch.randn(1, 24, 10, 6, 6) * 0.05
+        end_vid = torch.full((1, 24, 6, 6, 6), 1.0) + torch.randn(1, 24, 6, 6, 6) * 0.05
+        stats = protection.compute_phase_stats(anchor, abs_offset=0)
+        tail_stats = protection.compute_carried_tail_stats(tail_vid)
+
+        for t, same_shot in ((1, True), (2, True), (10, True), (22, False)):
+            abs_offset = 10
+            end_stats = protection.compute_ending_head_stats(end_vid, abs_offset=abs_offset + t)
+            gen = torch.zeros(1, 24, t, 6, 6)
+            out = protection._stabilize_video(
+                gen, stats, abs_offset=abs_offset, strength=1.0, mean_strength=1.0, match_mean=True,
+                tail_stats=tail_stats, end_stats=end_stats, same_shot=same_shot,
+                seam_feather=protection.SEAM_FEATHER_TOKENS, end_feather=protection.SEAM_FEATHER_TOKENS,
+                seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS,
+                local_mean=True)
+            self.assertTrue(bool(torch.isfinite(out).all()))
+            lo = min(tail_stats[0].mean.mean().item(), tail_stats[1].mean.mean().item()) - 0.1
+            hi = max(end_stats[0].mean.mean().item(), end_stats[1].mean.mean().item()) + 0.1
+            means = [out[:, :, k].mean().item() for k in range(t)]
+            for m in means:
+                self.assertGreaterEqual(m, lo)
+                self.assertLessEqual(m, hi)
+            if t == 1:
+                self.assertLess(abs(means[0]), 0.15)
+            else:
+                self.assertLess(abs(means[0] - tail_stats[0].mean.mean().item()), 0.15)
+                end_phase = 0 if (abs_offset + t - 1) % 5 == 0 else 1
+                self.assertLess(abs(means[-1] - end_stats[end_phase].mean.mean().item()), 0.15)
+                p1_idx = [k for k in range(t) if (abs_offset + k) % 5 != 0]
+                p1_means = [means[k] for k in p1_idx]
+                for a, b in zip(p1_means, p1_means[1:]):
+                    self.assertGreaterEqual(b, a - 1e-4)
+
+    def test_photometric_mode_feathers_toward_ending_targets_and_preserves_orthogonal_subspace(self):
+        torch.manual_seed(504)
+        u_full, _, _ = torch.linalg.svd(protection._H3_LATENT_RGB_FACTORS, full_matrices=True)
+        u_perp = u_full[:, 3:]  # [24, 21]
+
+        # Root/prefix has highlights +0.35 and shadows -0.60.
+        # Ending is brighter within the [0.22, 0.42] photometric gate: highlights +0.50, shadows -0.35.
+        root_rgb = torch.zeros(1, 3, 10, 8, 8)
+        root_rgb[:, :, :, :4, :] = -0.60
+        root_rgb[:, :, :, 4:, :] = 0.35
+        end_rgb = torch.zeros(1, 3, 6, 8, 8)
+        end_rgb[:, :, :, :4, :] = -0.35
+        end_rgb[:, :, :, 4:, :] = 0.50
+
+        t = 18
+        abs_offset = 12
+        stats = protection.compute_phase_stats(_latent_from_rgb_map(root_rgb), abs_offset=0)
+        tail_stats = protection.compute_carried_tail_stats(_latent_from_rgb_map(root_rgb))
+        end_stats = protection.compute_ending_head_stats(_latent_from_rgb_map(end_rgb), abs_offset=abs_offset + t)
+
+        # Generated clip sits near root (+0.35 / -0.60) plus 21D orthogonal geometry content.
+        gen_rgb = torch.zeros(1, 3, t, 8, 8)
+        gen_rgb[:, :, :, :4, :] = -0.60
+        gen_rgb[:, :, :, 4:, :] = 0.35
+        ortho = torch.einsum('bthwk,ck->bcthw', torch.randn(1, t, 8, 8, 21) * 0.5, u_perp)
+        gen = _latent_from_rgb_map(gen_rgb) + ortho
+
+        out = protection._stabilize_video(
+            gen, stats, abs_offset=abs_offset, strength=0.0, mean_strength=1.0,
+            match_mean=False, photometric=True,
+            tail_stats=tail_stats, end_stats=end_stats, same_shot=True,
+            seam_feather=protection.SEAM_FEATHER_TOKENS, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS)
+
+        # Interior token stays near root (+0.35), while closing token pulls strongly toward ending (+0.50).
+        p95_mid, y15_mid, _ = protection._compute_rgb_photometric_stats(out[:, :, 6:7])
+        p95_end, y15_end, _ = protection._compute_rgb_photometric_stats(out[:, :, t - 1:t])
+        self.assertLess(abs(p95_mid.mean().item() - 0.35), 0.03)
+        self.assertGreater(p95_end.mean().item(), p95_mid.mean().item() + 0.08)
+        self.assertGreater(y15_end.item(), y15_mid.item() + 0.05)
+
+        # All 21 orthogonal channels remain strictly untouched (< 1e-5).
+        ortho_delta = torch.einsum('bcthw,ck->bthwk', out - gen, u_perp)
+        self.assertLess(ortho_delta.abs().max().item(), 1e-5)
+
+        # Out-of-gate ending shift (||d_rgb|| > 0.42) is gated off to a no-op at the closing seam.
+        cut_end_rgb = torch.zeros(1, 3, 6, 8, 8)
+        cut_end_rgb[:, :, :, :4, :] = 0.20
+        cut_end_rgb[:, :, :, 4:, :] = 0.95  # delta = [0.60, 0.60, 0.60], norm ~ 1.04 >> 0.42
+        cut_end_stats = protection.compute_ending_head_stats(
+            _latent_from_rgb_map(cut_end_rgb), abs_offset=abs_offset + t)
+        out_cut = protection._stabilize_video(
+            gen, stats, abs_offset=abs_offset, strength=0.0, mean_strength=1.0,
+            match_mean=False, photometric=True,
+            tail_stats=tail_stats, end_stats=cut_end_stats, same_shot=True,
+            seam_feather=protection.SEAM_FEATHER_TOKENS, end_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS)
+        self.assertTrue(torch.allclose(out_cut[:, :, t - 1:t], gen[:, :, t - 1:t], atol=1e-5))
+
+    def test_patch_model_end_to_end_ending_true_and_none_invariance(self):
+        torch.manual_seed(505)
+        # (a) ending=True in both 'full' and 'photometric' modes preserves originals & ending_video bit-identically
+        #     and pulls closing generated tokens toward ending_video in post-CFG denoised output.
+        for mode in ('full', 'photometric'):
+            latent, segment, front = carried(ending=True)
+            # Make prefix dark and ending bright so the closing-seam pull is clearly measurable.
+            if mode == 'full':
+                segment.carried_video.fill_(-1.0)
+                segment.ending_video.fill_(1.5)
+                latent['samples'].tensors[0][:, :, :12] = segment.carried_video
+                latent['samples'].tensors[0][:, :, -7:] = segment.ending_video
+                latent['samples'].tensors[0][:, :, 12:-7] = 0.0
+                anchor = torch.full((1, 24, 12, 4, 4), -0.8) + torch.randn(1, 24, 12, 4, 4) * 0.2
+            else:
+                pref_rgb = torch.zeros(1, 3, 12, 4, 4)
+                pref_rgb[:, :, :, :2, :] = -0.55
+                pref_rgb[:, :, :, 2:, :] = 0.30
+                end_rgb = torch.zeros(1, 3, 7, 4, 4)
+                end_rgb[:, :, :, :2, :] = -0.35
+                end_rgb[:, :, :, 2:, :] = 0.45
+                segment.carried_video.copy_(_latent_from_rgb_map(pref_rgb))
+                segment.ending_video.copy_(_latent_from_rgb_map(end_rgb))
+                latent['samples'].tensors[0][:, :, :12] = segment.carried_video
+                latent['samples'].tensors[0][:, :, -7:] = segment.ending_video
+                gen_rgb = torch.zeros(1, 3, latent['samples'].tensors[0].shape[2] - 19, 4, 4)
+                gen_rgb[:, :, :, :2, :] = -0.55
+                gen_rgb[:, :, :, 2:, :] = 0.30
+                latent['samples'].tensors[0][:, :, 12:-7] = _latent_from_rgb_map(gen_rgb)
+                anchor = _latent_from_rgb_map(pref_rgb)
+
+            prepared, originals = protection.prepare_latent(latent, segment, front)
+            base = patcher()
+            with mock.patch.object(protection, '_current_source'):
+                model, receipt = protection.patch_model(
+                    base, prepared, segment, originals, None,
+                    dict(method=protection.METHOD, source_stamp=[1, 2]),
+                    anchor_video=anchor, anchor_offset=0, strength=0.80, mode=mode)
+                outputs, guider = run(model, prepared, steps=3)
+            self.assertTrue(receipt.complete)
+            for out in outputs:
+                self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, :12], originals))
+                self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, -7:], segment.ending_video))
+            # Inspect stabilized post-CFG denoised x0: closing generated token pulled toward ending vs opening token.
+            import comfy.utils
+            den_v, _ = comfy.utils.unpack_latents(guider.denoised_outputs[-1], guider.model_patcher.model.latent_shapes)
+            if mode == 'full':
+                self.assertGreater(den_v[:, :, -8].mean().item(), den_v[:, :, 12].mean().item() + 0.5)
+            else:
+                p95_open, _, _ = protection._compute_rgb_photometric_stats(den_v[:, :, 12:13])
+                p95_close, _, _ = protection._compute_rgb_photometric_stats(den_v[:, :, -8:-7])
+                self.assertGreater(p95_close.mean().item(), p95_open.mean().item() + 0.03)
+
+        # (b) ending_video is None -> output is strictly identical to calling _stabilize_video without end_stats.
+        torch.manual_seed(506)
+        latent_no_end, seg_no_end, front_no_end = carried(ending=False)
+        self.assertIsNone(seg_no_end.ending_video)
+        prep_no_end, orig_no_end = protection.prepare_latent(latent_no_end, seg_no_end, front_no_end)
+        anc = torch.randn(1, 24, 12, 4, 4) * 0.4 + 0.2
+        base = patcher()
+        with mock.patch.object(protection, '_current_source'):
+            m1, r1 = protection.patch_model(
+                base, prep_no_end, seg_no_end, orig_no_end, None,
+                dict(method=protection.METHOD, source_stamp=[1, 2]),
+                anchor_video=anc, anchor_offset=0, strength=0.70, mode='full')
+            out1, _ = run(m1, prep_no_end, steps=3)
+        self.assertTrue(r1.complete)
+        for out in out1:
+            self.assertTrue(torch.equal(out['samples'].tensors[0][:, :, :12], orig_no_end))
+        # Direct _stabilize_video equivalence when end_stats=None, end_feather=0.
+        gen = torch.randn(1, 24, 16, 4, 4) * 0.5
+        st = protection.compute_phase_stats(anc, abs_offset=0)
+        ts = protection.compute_carried_tail_stats(orig_no_end)
+        a = protection._stabilize_video(gen, st, abs_offset=12, strength=0.70, tail_stats=ts, seam_feather=8, seam_ramp=2, local_mean=True)
+        b = protection._stabilize_video(gen, st, abs_offset=12, strength=0.70, tail_stats=ts, end_stats=None, seam_feather=8, end_feather=0, seam_ramp=2, end_ramp=0, local_mean=True)
+        self.assertTrue(torch.equal(a, b))
+
+
 if __name__ == '__main__':
     unittest.main()
