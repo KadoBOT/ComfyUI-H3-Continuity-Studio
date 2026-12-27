@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (65 tools)
+## Tool catalog (68 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -103,6 +103,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `project_id`
 - **Routes**: `GET /h3c/projects/{id}/export`
 - **Behavior**: Exports a lightweight `h3c-project-json` archive (metadata, `timeline`, `bible`, `story_settings`; zero media bytes).
+
+#### `h3_export_dataset`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `project_id`, `output_dir?` (relative or contained path under host `output/h3_datasets`; defaults to `output/h3_datasets/<project_id>`), `min_rating` (`0`–`5`, default `0`), `required_tags?` (list of strings), `excluded_tags?` (list of strings), `active_only` (default `false`), `continuation_only` (default `false`), `include_video` (default `true`), `include_overlap` (default `true`), `link_mode` (`hardlink` | `copy`, default `hardlink`), `overwrite` (default `false`)
+- **Routes**: `POST /h3c/projects/{id}/export-dataset`
+- **Behavior**: Exports a curated training dataset bundle (`.safetensors` video/audio latents, optional played `.mp4` and `_overlap.mp4` sidecars, deterministic `manifest.jsonl`, and `dataset.json` metadata) from rated active segments and archived takes under a sequence read lock without decoding latents or re-encoding video. Preserves compiled prose prompts, validated `prompt_spec` JSON when present, `carried_from` lineage, `context_frames`, `played`, `rating`, `tag`, and `generation` provenance; refuses path traversal and non-empty directory overwrites unless `overwrite=true`.
 
 #### `h3_project_import_json`
 - **Safety**: `WRITE`
