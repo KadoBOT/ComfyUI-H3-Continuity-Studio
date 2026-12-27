@@ -99,6 +99,33 @@ class H3C_JoinChain(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, name=None, first_segment=1, last_segment=0, **kwargs):
+        from .nodes import sequences_root
+        if (name is None or first_segment is None or last_segment is None
+                or isinstance(first_segment, bool) or isinstance(last_segment, bool)):
+            return float("nan")
+        try:
+            folder = store.sequence_dir(sequences_root(), name)
+            manifest_fp = store.manifest_fingerprint(folder)
+            if manifest_fp == "none":
+                return float("nan")
+            manifest = store.load_manifest(folder)
+            entries = {int(entry["index"]): entry for entry in manifest.get("segments", []) if "index" in entry}
+            first = int(first_segment)
+            last = int(last_segment) or max(entries, default=0)
+            if first < 1 or last < first or first not in entries or last not in entries:
+                return float("nan")
+            stamps = []
+            for index in range(first, last + 1):
+                entry = entries.get(index)
+                if entry is None:
+                    return float("nan")
+                stamps.append((index, *store.latent_stamp(folder, entry)))
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            return float("nan")
+        return (manifest_fp, first, last, tuple(stamps))
+
+    @classmethod
     def execute(cls, name, first_segment, last_segment):
         from .nodes import sequence_read_lock, sequences_root
         folder = store.sequence_dir(sequences_root(), name)

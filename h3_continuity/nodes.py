@@ -1346,7 +1346,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     stack_meta = takes.read_entry(os.path.join(folder, stack_stem + ".safetensors")) or {}
                     sample_rate = stack_meta.get("audio_sample_rate")
                     if raw_wave is not None and sample_rate:
-                        if not stack_meta.get("stack") and int(stack_meta.get("context_frames") or 0) > 0:
+                        if int(stack_meta.get("context_frames") or 0) > 0:
                             s_ctx = int(stack_meta["context_frames"])
                             vis = int(record.get("played") or store.played_frames(stack_meta))
                             p0 = timing.sample_at_frame(s_ctx, int(sample_rate))

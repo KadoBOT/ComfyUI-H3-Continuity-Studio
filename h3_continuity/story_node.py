@@ -443,6 +443,7 @@ class H3C_StoryTurn(io.ComfyNode):
             inputs=[io.String.Input("write")],
             is_output_node=True,
             is_dev_only=True,
+            not_idempotent=True,
         )
 
     @classmethod
@@ -462,6 +463,7 @@ class H3C_ReleaseLocalAI(io.ComfyNode):
             inputs=[io.String.Input("release_id")],
             is_output_node=True,
             is_dev_only=True,
+            not_idempotent=True,
         )
 
     @classmethod

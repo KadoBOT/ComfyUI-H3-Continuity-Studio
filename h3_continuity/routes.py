@@ -1469,17 +1469,8 @@ async def projects_list(request):
         query = getattr(request, "query", None) or {}
         seq = str(query.get("sequence", "") or "").strip()
         if seq:
-            from . import studio_db
             matched_id = await _run(_FAST_EXECUTOR, project_store.find_project_by_sequence, seq)
-            all_projects = await _run(_FAST_EXECUTOR, project_store.list_projects)
-            meta_map = await _run(_FAST_EXECUTOR, studio_db.meta_get_many, [p["id"] for p in all_projects])
-            target = seq.lower()
-            matching = [
-                p
-                for p in all_projects
-                if str(p.get("sequence") or "").strip().lower() == target
-                and (meta_map.get(p["id"]) or {}).get("trashed_at") is None
-            ]
+            matching = await _run(_FAST_EXECUTOR, project_store.list_projects_by_sequence, seq)
             return web.json_response({"projects": matching, "project_id": matched_id})
         return web.json_response({"projects": await _run(_FAST_EXECUTOR, project_store.list_projects)})
     except (ValueError, OSError) as error:
