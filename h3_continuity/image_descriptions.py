@@ -378,6 +378,31 @@ async def gpu_turn(candidates, free_vram):
             story_vram.end_turn(comfy, identity)
 
 
+async def _await_thread_to_completion(fn, *args):
+    """Run `fn(*args)` on a worker thread and wait for it to exit even if cancelled.
+
+    Prevents releasing GPU barriers such as `H3C_StoryTurn` while the worker thread is
+    still executing inference or its `finally:` VRAM cleanup. Re-raises the caller's
+    `asyncio.CancelledError` once the worker thread has finished.
+    """
+    task = asyncio.create_task(asyncio.to_thread(fn, *args))
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+        except Exception:
+            if cancelled is not None:
+                break
+            raise
+    if cancelled is not None:
+        if not task.cancelled():
+            task.exception()
+        raise cancelled
+    return task.result()
+
+
 @asynccontextmanager
 async def _local_vl_turn(*, comfy_available: bool = True, wait_timeout: float | None = None):
     """Acquire an H3C_StoryTurn queue barrier for local TextGenerateV2 continuity fallback.
@@ -975,7 +1000,7 @@ async def describe_continuity(
                     if not acquired:
                         return _empty_continuity()
                     try:
-                        raw_reply = await asyncio.to_thread(
+                        raw_reply = await _await_thread_to_completion(
                             _run_local_textgen_vl,
                             model_name,
                             png_list,
