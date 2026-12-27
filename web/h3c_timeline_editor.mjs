@@ -75,12 +75,14 @@ export function buildRunRequest({
   layer = null,
   patch = null,
   flatten = null,
+  continuousExport = null,
   seedOverride = null,
   deferFullVideo = false,
   unfreezeEnding = false,
 } = {}) {
   const request = {};
-  if (flatten != null) request.render_flatten = flatten;
+  if (continuousExport != null) request.render_continuous_export = continuousExport;
+  else if (flatten != null) request.render_flatten = flatten;
   else if (patch != null) request.render_patch = patch;
   else if (layer != null) request.render_layer = layer;
   else if (bridge != null) request.render_bridge = bridge;

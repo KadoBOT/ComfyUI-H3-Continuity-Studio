@@ -26,9 +26,9 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=0b944f719d47';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=8b0fb5c9f43b';
+import { studio } from './h3c_studio.mjs?v=01ef6b2e9ab0';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5030da078730';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=81a203edc946';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=8725234a9adc';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=04f900371037';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=01d2eb23f44e';
 import { pictureRefs } from './h3c_pictures.mjs?v=2de7f36dbc31';
@@ -96,6 +96,7 @@ function setTimelineControl(control, value) {
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
+const CONTINUOUS_EXPORT_PREFLIGHT_URL = '/h3c/timeline/continuous-export/preflight';
 const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
@@ -531,6 +532,18 @@ export class TimelineHost {
         }
         this.executedAt = performance.now();
         this.schedule(0, {force: true});
+      }
+      const continuous = message?.h3c_continuous_export?.[0];
+      if (continuous) {
+        this.continuousExportState = {
+          busy: false,
+          promptId: null,
+          result: continuous,
+          error: null,
+        };
+        this.showProgress();
+        const shown = studio();
+        if (shown.host === this) shown.refresh();
       }
     });
     this.hook('onRemoved', () => {
@@ -3415,7 +3428,7 @@ export class TimelineHost {
   }
 
   // Posts one run of the Timeline's video outputs to ComfyUI and returns its prompt id.
-  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, seedOverride = null, deferFullVideo = false, unfreezeEnding = false } = {}) {
+  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, continuousExport = null, seedOverride = null, deferFullVideo = false, unfreezeEnding = false } = {}) {
     if(receipt?.editor) await this.saved.flush();
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
@@ -3424,7 +3437,7 @@ export class TimelineHost {
     }
     const outputs=videoOutputs(snapshot,id,definitions),prompt=isolateVideoPrompt(snapshot,id,outputs);
     const target=prompt.output[id];
-    const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,seedOverride,deferFullVideo,unfreezeEnding});
+    const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,continuousExport,seedOverride,deferFullVideo,unfreezeEnding});
     if(Object.keys(request).length) {
       if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline boxes must be editable here to render ${one}.`);
       target.inputs.timeline=stringifyJSON({...parseJSON(target.inputs.timeline),...request});
@@ -3589,6 +3602,55 @@ export class TimelineHost {
     entry.promise = run;
     this.statusInFlight = entry;
     return run;
+  }
+
+  async preflightContinuousExport(options = {}) {
+    if (this.projectAttached || this.project) {
+      return { ok: false, error: 'Continuous Export is only available when the Timeline node is open in ComfyUI.' };
+    }
+    const name = this.project?.project?.sequence ?? widgetValue(this.node, 'name');
+    if (!name) return { ok: false, error: 'Give this Timeline a sequence name before exporting.' };
+    const response = await api.fetchApi(CONTINUOUS_EXPORT_PREFLIGHT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: stringifyJSON({ name, ...options }),
+    });
+    return response.json();
+  }
+
+  async queueContinuousExport(options = {}) {
+    if (this.projectAttached || this.project) {
+      throw new Error('Continuous Export is only available when the Timeline node is open in ComfyUI.');
+    }
+    if (this.batchActive()) {
+      throw new Error('A server batch is running. Pause it first, or wait for it to finish.');
+    }
+    this.continuousExportState = { busy: true, promptId: null, result: null, error: null };
+    this.showProgress();
+    const shown = studio();
+    if (shown.host === this) shown.refresh();
+    try {
+      const definitions = await this.loadOutputNodeDefinitions();
+      const payload = options && Object.keys(options).length ? options : true;
+      const promptId = await this.postRun(definitions, null, null, 'continuous latent export', null, null, {
+        continuousExport: payload,
+      });
+      if (this.continuousExportState?.busy) {
+        this.continuousExportState = { ...this.continuousExportState, promptId };
+      }
+      return { ok: true, prompt_id: promptId };
+    } catch (error) {
+      this.continuousExportState = {
+        busy: false,
+        promptId: null,
+        result: null,
+        error: error?.message ?? String(error),
+      };
+      this.showProgress();
+      const activeStudio = studio();
+      if (activeStudio.host === this) activeStudio.refresh();
+      throw error;
+    }
   }
 
   async buildVideo(quality = 'draft', options = null) {
@@ -3948,6 +4010,34 @@ app.registerExtension({
                 host.pendingRenderStatus = { box: finishedBox, bridge: finishedBridge };
               } else if (type !== 'execution_success') {
                 host.pendingRenderStatus = null;
+              }
+              const contState = host.continuousExportState;
+              if (contState?.busy && endedPromptId && contState.promptId === endedPromptId) {
+                if (type === 'execution_error') {
+                  const detailMsg = String(event.detail?.exception_message ?? '').trim();
+                  host.continuousExportState = {
+                    busy: false,
+                    promptId: null,
+                    result: null,
+                    error: detailMsg ? `Continuous Export failed: ${detailMsg}` : 'Continuous Export failed.',
+                  };
+                } else if (type === 'execution_interrupted') {
+                  host.continuousExportState = {
+                    busy: false,
+                    promptId: null,
+                    result: null,
+                    error: 'Continuous Export interrupted.',
+                  };
+                } else if (type === 'execution_success') {
+                  host.continuousExportState = {
+                    busy: false,
+                    promptId: null,
+                    result: contState.result ?? null,
+                    error: contState.result ? null : 'Continuous Export finished without output.',
+                  };
+                }
+                const shown = studio();
+                if (shown.host === host) shown.refresh();
               }
               host.requested = host.requestedBridge = host.activeRendering = null;
               host.recoverImageResult(endedPromptId);
