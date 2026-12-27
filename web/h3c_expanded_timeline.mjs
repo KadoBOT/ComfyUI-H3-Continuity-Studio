@@ -1,21 +1,21 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import * as model from './h3c_timeline_model.mjs?v=b4c2e06b5cf1';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=417ffedd42c8';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=30bf32e720c2';
+import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=b4c2e06b5cf1';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=8de811a299fb';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=c9c59e310f88';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=92429c78f7ec';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=191d7899d135';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=f7cfbe8b96ee';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=bc9d86fb0f37';
 import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=417ffedd42c8';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=b4c2e06b5cf1';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=c9c2c52f7bf3';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,

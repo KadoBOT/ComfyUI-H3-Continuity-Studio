@@ -53,6 +53,11 @@ def _box_source_take(timeline, index: int):
     return st_list[index] if index < len(st_list) else None
 
 
+def _box_audio_source_take(timeline, index: int):
+    ast_list = getattr(timeline, "audio_source_take", None) or []
+    return ast_list[index] if index < len(ast_list) else None
+
+
 def _box_patches(timeline, index: int) -> list[dict]:
     p_list = getattr(timeline, "patches", None) or []
     return p_list[index] if index < len(p_list) else []
@@ -77,6 +82,8 @@ def has_clip_edits(timeline, index: int) -> bool:
     if _box_freeze(timeline, index) is not None:
         return True
     if _box_source_take(timeline, index) is not None:
+        return True
+    if _box_audio_source_take(timeline, index) is not None:
         return True
     trim_in, trim_end, base_frames = _box_trim(timeline, index)
     if trim_in > 0 or trim_end < base_frames:
@@ -329,6 +336,7 @@ def sources(
             "trim_end": trim_end,
             "base_frames": base_frames,
             "source_take": _box_source_take(timeline, index),
+            "audio_source_take": _box_audio_source_take(timeline, index),
             "freeze": _box_freeze(timeline, index),
             "patches": patch_stamps,
         }
@@ -717,7 +725,18 @@ _AUDIO_MODE_HANDLERS = {
 }
 
 
-def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(0, None), entry_dirs=None):
+def _sound(
+    folder,
+    clip_id,
+    switch,
+    entries,
+    played,
+    *,
+    patch_spans=None,
+    trim=(0, None),
+    entry_dirs=None,
+    audio_base=None,
+):
     """`(waveform, sample_rate)` of the stack in clip-local coordinates sliced by `trim`, or None when silent/absent.
 
     Applies legacy `switch` first (when provided), then dispatches each active non-stale `patch_spans` item by
@@ -746,10 +765,18 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
                  for k, (start, video) in enumerate(spans)]
             )
     else:
-        base_entry = entries[clip_id]
-        base_dir = entry_dirs.get(clip_id, folder)
+        if audio_base is not None:
+            base_dir, base_entry = audio_base
+        else:
+            base_entry = entries[clip_id]
+            base_dir = entry_dirs.get(clip_id, folder)
         base_sr = base_entry.get("audio_sample_rate")
         base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
+        if base_wave is None and audio_base is not None:
+            base_entry = entries[clip_id]
+            base_dir = entry_dirs.get(clip_id, folder)
+            base_sr = base_entry.get("audio_sample_rate")
+            base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
         if base_wave is not None and base_sr:
             base_ctx = int(base_entry.get("context_frames") or 0)
             base_origin = _patch_origin_frame(base_entry)
@@ -866,6 +893,8 @@ def build(
         else:
             sound = None
     else:
+        audio_source_take = _box_audio_source_take(timeline, index)
+        audio_override = _find_take_by_created(folder, manifest, audio_source_take) if audio_source_take else None
         sound = _sound(
             folder,
             clip_id,
@@ -875,6 +904,7 @@ def build(
             patch_spans=patch_spans,
             trim=(trim_in, trim_end),
             entry_dirs=entry_dirs,
+            audio_base=audio_override,
         )
 
     fast = _single_pass_patch(timeline, index, switch, active_patches, played)
