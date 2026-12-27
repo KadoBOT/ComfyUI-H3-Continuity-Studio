@@ -3,11 +3,12 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import * as model from './h3c_timeline_model.mjs?v=c9eebefaa717';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=ce1fd63b102d';
+import * as model from './h3c_timeline_model.mjs?v=61d8590183d0';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=56a21fe33839';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=941b114f3b01';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
@@ -1375,19 +1376,23 @@ export class PatchInspector {
     this.fadeInInput = el('input', 'h3ct-number h3cp-num');
     Object.assign(this.fadeInInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
     this.fadeInInput.setAttribute('aria-label', 'Fade In');
+    markCommittedNumberInput(this.fadeInInput);
     this.fadeInInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeInInput.value) || 0)));
       this.fadeInInput.value = String(val);
       this._update({fade_in: val});
+      markCommittedNumberInput(this.fadeInInput);
     });
 
     this.fadeOutInput = el('input', 'h3ct-number h3cp-num');
     Object.assign(this.fadeOutInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
     this.fadeOutInput.setAttribute('aria-label', 'Fade Out');
+    markCommittedNumberInput(this.fadeOutInput);
     this.fadeOutInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeOutInput.value) || 0)));
       this.fadeOutInput.value = String(val);
       this._update({fade_out: val});
+      markCommittedNumberInput(this.fadeOutInput);
     });
 
     this.fadeRowEl = el('div', 'h3cp-fade-wrap');
@@ -1783,8 +1788,14 @@ export class PatchInspector {
     this.loosenInput.disabled = readOnly;
 
     this.fadeRowEl.hidden = !showFades;
-    if (document.activeElement !== this.fadeInInput) this.fadeInInput.value = String(patch.fade_in ?? 0);
-    if (document.activeElement !== this.fadeOutInput) this.fadeOutInput.value = String(patch.fade_out ?? 0);
+    if (document.activeElement !== this.fadeInInput || this.fadeInInput.value === this.fadeInInput.dataset.h3cCommittedValue) {
+      this.fadeInInput.value = String(patch.fade_in ?? 0);
+      markCommittedNumberInput(this.fadeInInput);
+    }
+    if (document.activeElement !== this.fadeOutInput || this.fadeOutInput.value === this.fadeOutInput.dataset.h3cCommittedValue) {
+      this.fadeOutInput.value = String(patch.fade_out ?? 0);
+      markCommittedNumberInput(this.fadeOutInput);
+    }
     this.fadeInInput.disabled = readOnly;
     this.fadeOutInput.disabled = readOnly;
 
@@ -1885,6 +1896,7 @@ PatchInspector.registerAudioMode('duck', {
       const num = el('input', 'h3ct-number h3cp-num');
       Object.assign(num, {type: 'number', min: '-60', max: '12', step: '0.5', value: String(currentGain)});
       num.setAttribute('aria-label', 'Duck gain (dB)');
+      markCommittedNumberInput(num);
 
       const readout = el('span', 'h3cp-duck-readout', model.formatGainDb(currentGain));
 
@@ -1899,6 +1911,7 @@ PatchInspector.registerAudioMode('duck', {
         const val = parseGain(slider.value);
         slider.value = String(val);
         num.value = String(val);
+        markCommittedNumberInput(num);
         setText(readout, model.formatGainDb(val));
         nodes.ctx.updatePatch({gain_db: val}, {typing: false});
       });
@@ -1908,6 +1921,7 @@ PatchInspector.registerAudioMode('duck', {
         num.value = String(val);
         setText(readout, model.formatGainDb(val));
         nodes.ctx.updatePatch({gain_db: val}, {typing: false});
+        markCommittedNumberInput(num);
       });
 
       row.append(el('span', 'h3cp-label', 'Gain'), slider, num, readout);
@@ -1919,7 +1933,10 @@ PatchInspector.registerAudioMode('duck', {
     nodes.slider.disabled = readOnly;
     nodes.num.disabled = readOnly;
     if (document.activeElement !== nodes.slider) nodes.slider.value = String(currentGain);
-    if (document.activeElement !== nodes.num) nodes.num.value = String(currentGain);
+    if (document.activeElement !== nodes.num || nodes.num.value === nodes.num.dataset.h3cCommittedValue) {
+      nodes.num.value = String(currentGain);
+      markCommittedNumberInput(nodes.num);
+    }
     const displayGain = document.activeElement === nodes.slider ? parseGain(nodes.slider.value) : currentGain;
     setText(nodes.readout, model.formatGainDb(displayGain));
   },
@@ -2003,6 +2020,7 @@ PatchInspector.registerKindSection('keyframe_chunk', {
       const guideInput = el('input', 'h3ct-number h3cp-num');
       Object.assign(guideInput, {type: 'number', step: '1'});
       guideInput.setAttribute('aria-label', 'Guide frame');
+      markCommittedNumberInput(guideInput);
       const usePlayheadBtn = button('Use playhead', '', () => nodes.ctx.inspector.setGuideFrameFromPlayhead());
       head.append(guideLabel, guideInput, usePlayheadBtn);
 
@@ -2087,6 +2105,7 @@ PatchInspector.registerKindSection('keyframe_chunk', {
         cur.inspector._kfNotes.delete(curKey);
         cur.inspector._dismissPatchReceipt(cur.editor, cur.box.id, cur.patch.id);
         cur.updatePatch({guide_frame: clamped});
+        markCommittedNumberInput(guideInput);
       });
 
       stillPromptEl.addEventListener('input', () => {
@@ -2111,7 +2130,10 @@ PatchInspector.registerKindSection('keyframe_chunk', {
     setText(nodes.guideLabel, `Guide frame: f${k}`);
     nodes.guideInput.min = String(minFrame);
     nodes.guideInput.max = String(maxFrame);
-    if (document.activeElement !== nodes.guideInput) nodes.guideInput.value = String(k);
+    if (document.activeElement !== nodes.guideInput || nodes.guideInput.value === nodes.guideInput.dataset.h3cCommittedValue) {
+      nodes.guideInput.value = String(k);
+      markCommittedNumberInput(nodes.guideInput);
+    }
     nodes.guideInput.disabled = readOnly;
     nodes.usePlayheadBtn.title = `Set guide frame to the current playhead frame (clamped to f${minFrame}–f${maxFrame})`;
     nodes.usePlayheadBtn.disabled = readOnly;

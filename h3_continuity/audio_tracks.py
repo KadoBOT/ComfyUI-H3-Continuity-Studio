@@ -270,6 +270,20 @@ def soundtrack_audio(clips, parts, *, loop_wrap=False):
     return place(clips, {clip["slot"]: read(clip["file"]) for clip in clips}, parts, loop_wrap=loop_wrap)
 
 
+def soundtrack_slot_audios(clips, parts, *, loop_wrap=False):
+    """Return `{slot: (waveform, sample_rate)}` for each active soundtrack clip on the output clock."""
+    if not clips:
+        return {}
+    sources = {clip["slot"]: read(clip["file"]) for clip in clips}
+    result = {}
+    for clip in clips:
+        slot = clip["slot"]
+        # Strip bridge `own` audio when rendering isolated soundtrack slot stems.
+        slot_parts = [{k: v for k, v in p.items() if k != "own"} for p in parts]
+        result[slot] = place([clip], {slot: sources[slot]}, slot_parts, loop_wrap=loop_wrap)
+    return result
+
+
 def named(clips):
     """'@audio1', '@audio1 and @audio2' or '@audio1, @audio2 and @audio3'."""
     slots = [f"@{clip['slot']}" for clip in clips]
