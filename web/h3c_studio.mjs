@@ -1,5 +1,5 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
+import {LibraryManager} from './h3c_library_manager.mjs?v=f2cafec37867';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -16,6 +16,7 @@ import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBad
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=8f112735497a';
 import {historyShortcut} from './h3c_history.mjs?v=941b114f3b01';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=21501d9024e6';
@@ -702,6 +703,11 @@ export class Studio {
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
     root.setAttribute('aria-label', 'H3 Studio');
+    this.focusManager = createModalFocusManager({
+      container: () => this.root,
+      inertSiblingsOf: () => this.root,
+      initialFocus: () => this.root,
+    });
     rememberDisclosures(root);
     root.addEventListener('keydown', (event) => this.key(event));
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
@@ -2233,7 +2239,11 @@ export class Studio {
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
-    this.root.focus();
+    if (opening) {
+      this.focusManager?.activate({previousFocus: this.before, initialFocus: () => this.root});
+    } else {
+      this.root.focus();
+    }
   }
 
   snapshot() {
@@ -2382,9 +2392,8 @@ export class Studio {
     this.moving = false;
     this.pendingFullPlay = false;
     this.pendingRegion = null;
-    const before = this.before;
     this.before = null;
-    if (before?.isConnected && before !== document.body) before.focus();
+    this.focusManager?.deactivate({restoreFocus: true});
   }
 
   setLibrary(page, {link = true, refreshCast = true} = {}) {
@@ -2770,22 +2779,43 @@ export class Studio {
 
     const caps = editor.status?.delivery_capabilities ?? null;
     const defaultProfiles = {
-      h264_mp4: {label: 'H.264 MP4 (Delivery)', container: 'mp4', video_codec: 'h264', audio_format: 'aac', crf: 18, available: true},
-      hevc_mp4: {label: 'HEVC / H.265 MP4', container: 'mp4', video_codec: 'hevc', audio_format: 'aac', crf: 20, available: true},
-      prores_422_mov: {label: 'Apple ProRes 422 MOV', container: 'mov', video_codec: 'prores_422', audio_format: 'pcm_s24le', crf: null, available: true},
-      prores_422_hq_mov: {label: 'Apple ProRes 422 HQ MOV', container: 'mov', video_codec: 'prores_422_hq', audio_format: 'pcm_s24le', crf: null, available: true},
-      dnxhr_hq_mov: {label: 'Avid DNxHR HQ MOV', container: 'mov', video_codec: 'dnxhr_hq', audio_format: 'pcm_s24le', crf: null, available: true},
-      ffv1_mkv: {label: 'FFV1 Lossless MKV', container: 'mkv', video_codec: 'ffv1', audio_format: 'flac', crf: null, available: true},
+      h264_mp4: {id: 'h264_mp4', label: 'H.264 MP4', container: 'mp4', video_codec: 'H.264', audio_format: 'aac', default_crf: 16, available: true},
+      hevc_mp4: {id: 'hevc_mp4', label: 'HEVC MP4', container: 'mp4', video_codec: 'HEVC', audio_format: 'aac', default_crf: 18, available: true},
+      prores_422_mov: {id: 'prores_422_mov', label: 'ProRes 422 MOV', container: 'mov', video_codec: 'ProRes 422', audio_format: 'pcm_s24le', default_crf: null, available: true},
+      prores_422_hq_mov: {id: 'prores_422_hq_mov', label: 'ProRes 422 HQ MOV', container: 'mov', video_codec: 'ProRes 422 HQ', audio_format: 'pcm_s24le', default_crf: null, available: true},
+      dnxhr_mov: {id: 'dnxhr_mov', label: 'DNxHR MOV', container: 'mov', video_codec: 'DNxHR', audio_format: 'pcm_s24le', default_crf: null, available: true},
+      ffv1_mkv: {id: 'ffv1_mkv', label: 'FFV1 MKV', container: 'mkv', video_codec: 'FFV1', audio_format: 'flac', default_crf: null, available: true},
     };
-    const profiles = caps?.profiles && Object.keys(caps.profiles).length ? caps.profiles : defaultProfiles;
-    const codecs = caps?.video_codecs ?? {
-      h264: {label: 'H.264 (libx264)', supports_crf: true, available: true},
-      hevc: {label: 'HEVC / H.265 (libx265)', supports_crf: true, available: true},
-      prores_422: {label: 'Apple ProRes 422', supports_crf: false, available: true},
-      prores_422_hq: {label: 'Apple ProRes 422 HQ', supports_crf: false, available: true},
-      dnxhr_hq: {label: 'Avid DNxHR HQ', supports_crf: false, available: true},
-      dnxhr_hqx: {label: 'Avid DNxHR HQX (10-bit)', supports_crf: false, available: true},
-      ffv1: {label: 'FFV1 (Lossless)', supports_crf: false, available: true},
+    const defaultCodecs = {
+      'H.264': {id: 'H.264', label: 'H.264', supports_crf: true, available: true},
+      'HEVC': {id: 'HEVC', label: 'HEVC', supports_crf: true, available: true},
+      'ProRes 422': {id: 'ProRes 422', label: 'ProRes 422', supports_crf: false, available: true},
+      'ProRes 422 HQ': {id: 'ProRes 422 HQ', label: 'ProRes 422 HQ', supports_crf: false, available: true},
+      'DNxHR': {id: 'DNxHR', label: 'DNxHR', supports_crf: false, available: true},
+      'FFV1': {id: 'FFV1', label: 'FFV1', supports_crf: false, available: true},
+    };
+    const normalizeById = raw => {
+      const map = {};
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (item && typeof item === 'object' && item.id) map[item.id] = item;
+        }
+      } else if (raw && typeof raw === 'object') {
+        for (const [key, item] of Object.entries(raw)) {
+          if (item && typeof item === 'object') map[item.id || key] = item;
+        }
+      }
+      return map;
+    };
+    const parsedProfiles = normalizeById(caps?.profiles);
+    const profiles = Object.keys(parsedProfiles).length ? parsedProfiles : defaultProfiles;
+    const parsedCodecs = normalizeById(caps?.video_codecs);
+    const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
+    const resolveCodecKey = raw => {
+      if (!raw) return null;
+      if (Object.prototype.hasOwnProperty.call(codecs, raw)) return raw;
+      const needle = String(raw).toLowerCase().replace(/[^a-z0-9]/g, '');
+      return Object.keys(codecs).find(k => k.toLowerCase().replace(/[^a-z0-9]/g, '') === needle) ?? null;
     };
 
     const dialog = el('dialog', 'h3cx-export-dialog');
@@ -2826,7 +2856,7 @@ export class Studio {
       c.available === false,
     ]));
 
-    const crfInput = Object.assign(el('input'), {type: 'number', min: '0', max: '51', step: '1', value: '18'});
+    const crfInput = Object.assign(el('input'), {type: 'number', min: '0', max: '51', step: '1', value: '16'});
     crfInput.setAttribute('data-export-field', 'crf');
 
     const audioFormatSelect = el('select');
@@ -2860,21 +2890,25 @@ export class Studio {
     addOptions(stemFormatSelect, [['wav', '24-bit WAV (.wav)'], ['flac', 'FLAC (.flac)']]);
 
     const syncCrfState = () => {
-      const c = codecs[codecSelect.value];
+      const key = resolveCodecKey(codecSelect.value);
+      const c = key ? codecs[key] : null;
       crfInput.disabled = c ? !c.supports_crf : false;
     };
     const applyProfile = (key) => {
       const p = profiles[key];
       if (!p) return;
       if (p.container) containerSelect.value = p.container;
-      if (p.video_codec) codecSelect.value = p.video_codec;
+      if (p.video_codec) codecSelect.value = resolveCodecKey(p.video_codec) ?? p.video_codec;
       if (p.audio_format) audioFormatSelect.value = p.audio_format;
-      if (p.crf != null) crfInput.value = String(p.crf);
+      const crf = p.default_crf ?? p.crf;
+      if (crf != null) crfInput.value = String(crf);
       syncCrfState();
     };
     profileSelect.addEventListener('change', () => applyProfile(profileSelect.value));
     codecSelect.addEventListener('change', syncCrfState);
-    applyProfile(profileSelect.value || 'h264_mp4');
+    const initialProfileKey = profileSelect.value || Object.keys(profiles)[0] || 'h264_mp4';
+    if (!profileSelect.value) profileSelect.value = initialProfileKey;
+    applyProfile(initialProfileKey);
 
     const videoGrid = el('div', 'h3cx-export-grid');
     videoGrid.append(

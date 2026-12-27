@@ -89,17 +89,19 @@ test('Studio Export dialog button shows even when default master MP4 is ready', 
   assert.equal(studio.exportDialogButton.disabled, false);
 });
 
-test('Studio Export dialog switches presets, disables CRF for ProRes, and triggers delivery and stem exports', async () => {
+test('Studio Export dialog handles probe_capabilities() list shape, disables CRF for ProRes, and triggers delivery and stem exports', async () => {
   const {studio, calls} = makeExportStudio({
     ok: true,
     delivery_capabilities: {
-      profiles: {
-        h264_mp4: {label: 'H.264 MP4', container: 'mp4', video_codec: 'h264', audio_format: 'aac', crf: 18, available: true},
-        prores_422_hq_mov: {label: 'ProRes 422 HQ MOV', container: 'mov', video_codec: 'prores_422_hq', audio_format: 'pcm_s24le', crf: null, available: true},
-      },
+      profiles: [
+        {id: 'h264_mp4', label: 'H.264 MP4', container: 'mp4', video_codec: 'H.264', audio_format: 'aac', default_crf: 16, extension: '.mp4', available: true},
+        {id: 'hevc_mp4', label: 'HEVC MP4', container: 'mp4', video_codec: 'HEVC', audio_format: 'aac', default_crf: 18, extension: '.mp4', available: true},
+        {id: 'prores_422_hq_mov', label: 'ProRes 422 HQ MOV', container: 'mov', video_codec: 'ProRes 422 HQ', audio_format: 'pcm_s24le', default_crf: null, extension: '.mov', available: true},
+      ],
       video_codecs: {
-        h264: {label: 'H.264', supports_crf: true, available: true},
-        prores_422_hq: {label: 'ProRes 422 HQ', supports_crf: false, available: true},
+        'H.264': {id: 'H.264', encoder: 'libx264', supports_crf: true, default_crf: 16, available: true},
+        'HEVC': {id: 'HEVC', encoder: 'libx265', supports_crf: true, default_crf: 18, available: true},
+        'ProRes 422 HQ': {id: 'ProRes 422 HQ', encoder: 'prores_ks', supports_crf: false, default_crf: null, available: true},
       },
     },
   });
@@ -119,11 +121,26 @@ test('Studio Export dialog switches presets, disables CRF for ProRes, and trigge
   const stemsCb = byField('export_stems');
   const stemFmt = byField('stem_format');
 
+  // Option values must be profile IDs (not numeric array indices '0', '1', ...)
+  const profileOptionValues = findAll(profileSel, n => n.tagName === 'OPTION').map(o => o.value);
+  assert.deepEqual(profileOptionValues, ['h264_mp4', 'hevc_mp4', 'prores_422_hq_mov']);
+  assert.equal(profileSel.value, 'h264_mp4');
+  assert.equal(codecSel.value, 'H.264');
+  assert.equal(crfInput.value, '16');
+  assert.equal(crfInput.disabled, false);
+
+  // Switch preset to HEVC MP4 and verify default_crf updates
+  profileSel.value = 'hevc_mp4';
+  profileSel.dispatchEvent({type: 'change'});
+  assert.equal(codecSel.value, 'HEVC');
+  assert.equal(crfInput.value, '18');
+  assert.equal(crfInput.disabled, false);
+
   // Switch preset to ProRes 422 HQ MOV
   profileSel.value = 'prores_422_hq_mov';
   profileSel.dispatchEvent({type: 'change'});
   assert.equal(containerSel.value, 'mov');
-  assert.equal(codecSel.value, 'prores_422_hq');
+  assert.equal(codecSel.value, 'ProRes 422 HQ');
   assert.equal(audioFmtSel.value, 'pcm_s24le');
   assert.equal(crfInput.disabled, true);
 
@@ -144,7 +161,7 @@ test('Studio Export dialog switches presets, disables CRF for ProRes, and trigge
   assert.equal(calls.buildVideo[0].quality, 'master');
   assert.equal(calls.buildVideo[0].options.profile, 'prores_422_hq_mov');
   assert.equal(calls.buildVideo[0].options.container, 'mov');
-  assert.equal(calls.buildVideo[0].options.video_codec, 'prores_422_hq');
+  assert.equal(calls.buildVideo[0].options.video_codec, 'ProRes 422 HQ');
   assert.equal(calls.buildVideo[0].options.audio_routing, 'mix');
   assert.equal(calls.buildVideo[0].options.generated_gain_db, -3);
   assert.equal(calls.buildVideo[0].options.soundtrack_gain_db, -1.5);
@@ -160,4 +177,37 @@ test('Studio Export dialog switches presets, disables CRF for ProRes, and trigge
 
   studio.closeExportDialog();
   assert.equal(studio.exportDialog, null);
+});
+
+test('Studio Export dialog also supports legacy map-shaped profiles with crf field', () => {
+  const {studio} = makeExportStudio({
+    ok: true,
+    delivery_capabilities: {
+      profiles: {
+        h264_mp4: {label: 'H.264 MP4', container: 'mp4', video_codec: 'h264', audio_format: 'aac', crf: 20, available: true},
+        prores_422_hq_mov: {label: 'ProRes 422 HQ MOV', container: 'mov', video_codec: 'prores_422_hq', audio_format: 'pcm_s24le', crf: null, available: true},
+      },
+      video_codecs: {
+        h264: {label: 'H.264', supports_crf: true, available: true},
+        prores_422_hq: {label: 'ProRes 422 HQ', supports_crf: false, available: true},
+      },
+    },
+  });
+
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const profileSel = byField('profile');
+  const codecSel = byField('video_codec');
+  const crfInput = byField('crf');
+
+  assert.equal(profileSel.value, 'h264_mp4');
+  assert.equal(crfInput.value, '20');
+  assert.equal(crfInput.disabled, false);
+
+  profileSel.value = 'prores_422_hq_mov';
+  profileSel.dispatchEvent({type: 'change'});
+  assert.equal(codecSel.value, 'prores_422_hq');
+  assert.equal(crfInput.disabled, true);
+
+  studio.closeExportDialog();
 });

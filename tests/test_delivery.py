@@ -365,6 +365,58 @@ class ArtifactsMultiFormatTest(unittest.TestCase):
             with self.assertRaises(APIError):
                 arts._source({"type": "output", "subfolder": "../../etc", "filename": "passwd.mp4"})
 
+    def test_export_project_verifies_expected_revision(self):
+        import types
+        with tempfile.TemporaryDirectory() as tmp:
+            arts, _, APIError = self._make_artifacts(tmp)
+            # Load TimelineAPI.export_project directly without importing full ComfyUI runtime
+            contracts = sys.modules["h3_continuity.timeline_api.contracts"]
+            if not hasattr(contracts, "API_VERSION"):
+                contracts.API_VERSION = 1
+            if not hasattr(contracts, "LIMITS"):
+                contracts.LIMITS = {}
+            if not hasattr(contracts, "SCHEMAS"):
+                contracts.SCHEMAS = {}
+            if not hasattr(contracts, "schemas"):
+                contracts.schemas = lambda: {}
+            if not hasattr(contracts, "validate"):
+                contracts.validate = lambda _name, body: body
+            if "h3_continuity.timeline_api.records" not in sys.modules:
+                rec_mod = types.ModuleType("h3_continuity.timeline_api.records")
+                rec_mod.Records = object
+                sys.modules["h3_continuity.timeline_api.records"] = rec_mod
+            if "h3_continuity.timeline_api.profiles" not in sys.modules:
+                prof_mod = types.ModuleType("h3_continuity.timeline_api.profiles")
+                prof_mod.Profiles = object
+                sys.modules["h3_continuity.timeline_api.profiles"] = prof_mod
+            if "h3_continuity.timeline_api.jobs" not in sys.modules:
+                jobs_mod = types.ModuleType("h3_continuity.timeline_api.jobs")
+                jobs_mod.Jobs = object
+                sys.modules["h3_continuity.timeline_api.jobs"] = jobs_mod
+            service_mod = _load_module("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
+
+            class StubRecords:
+                def get_project(self, project_id):
+                    return {"id": project_id, "revision": 4, "lease": None}
+
+            api = object.__new__(service_mod.TimelineAPI)
+            api.artifacts = arts
+            api.records = StubRecords()
+
+            # Missing or non-int expected_revision -> 400 invalid_request
+            for bad in ({}, {"expected_revision": None}, {"expected_revision": "4"}, {"expected_revision": True}, {"expected_revision": 0}):
+                with self.assertRaises(APIError) as ctx:
+                    api.export_project("proj_1", {"kind": "video", **bad})
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(ctx.exception.code, "invalid_request")
+
+            # Mismatched expected_revision -> 409 revision_conflict
+            with self.assertRaises(APIError) as ctx:
+                api.export_project("proj_1", {"kind": "video", "expected_revision": 3})
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(ctx.exception.code, "revision_conflict")
+            self.assertEqual(ctx.exception.details.get("details", ctx.exception.details).get("current_revision"), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

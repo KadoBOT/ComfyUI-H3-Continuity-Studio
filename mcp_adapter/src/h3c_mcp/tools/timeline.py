@@ -1854,8 +1854,8 @@ class TimelineTools(ToolGroup):
             extra['stem_format'] = stem_format
         if target.kind == 'managed':
             return self.post(
-                f'/h3c/api/v1/projects/{target.id}/export',
-                {'kind': 'video', **extra},
+                managed_project_path(target, '/export'),
+                {'kind': 'video', 'expected_revision': managed_revision(expected_revision), **extra},
                 timeout=self.client.long_timeout,
             )
         _, body = self.ctx.domain(target, expected_revision, extra)
@@ -1887,8 +1887,8 @@ class TimelineTools(ToolGroup):
         }
         if target.kind == 'managed':
             return self.post(
-                f'/h3c/api/v1/projects/{target.id}/export',
-                {'kind': 'stems', **extra},
+                managed_project_path(target, '/export'),
+                {'kind': 'stems', 'expected_revision': managed_revision(expected_revision), **extra},
                 timeout=self.client.long_timeout,
             )
         _, body = self.ctx.domain(target, expected_revision, extra)

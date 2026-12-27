@@ -417,9 +417,15 @@ class TimelineAPI:
         kind = str(body.get("kind") or "video").lower()
         if kind not in ("video", "stems"):
             raise APIError("invalid_request", f"Unsupported export kind {kind!r}; choose 'video' or 'stems'.", status=400)
+        expected_revision = body.get("expected_revision")
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise APIError("invalid_request", "expected_revision must be a positive integer.", status=400)
         project = self.records.get_project(project_id)
         if project.get("lease"):
             raise APIError("project_busy", "Project has an active render job or take mutation; wait for it to finish before exporting.", status=409)
+        if project["revision"] != expected_revision:
+            raise APIError("revision_conflict", "Project revision has changed.", status=409,
+                           details={"current_revision": project["revision"]})
 
         from .. import nodes, store, timeline_node, track_output
         export_job = {

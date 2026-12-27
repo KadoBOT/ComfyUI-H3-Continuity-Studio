@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from h3c_mcp.tools import StudioTools, Target
-from h3c_mcp.transport import StudioClient
+from h3c_mcp.transport import StudioClient, StudioError
 from tests.support import FixtureStudio
 
 
@@ -22,7 +22,7 @@ class DeliveryToolsTest(unittest.TestCase):
         self.native_target = Target(kind='native', project_id='p1', timeline_node='2')
         self.managed_target = Target(kind='managed', id='proj-123')
         self.native_rev = {'project': 1, 'snapshot': 1}
-        self.managed_rev = {'revision': 1}
+        self.managed_rev = {'project': 3}
 
         context_resp = {
             'ok': True,
@@ -75,6 +75,11 @@ class DeliveryToolsTest(unittest.TestCase):
         )
         self.assertEqual(res['echo']['kind'], 'video')
         self.assertEqual(res['echo']['profile'], 'ffv1_mkv')
+        self.assertEqual(res['echo']['expected_revision'], 3)
+
+        with self.assertRaises(StudioError) as ctx:
+            self.tools.h3_timeline_build_video(self.managed_target, {'revision': 3}, quality='master')
+        self.assertEqual(ctx.exception.code, 'revision_conflict')
 
     def test_export_stems_native_and_managed(self):
         native_res = self.tools.h3_export_stems(
@@ -88,8 +93,22 @@ class DeliveryToolsTest(unittest.TestCase):
             self.managed_target, self.managed_rev, stem_format='flac', audio_routing='generated_only'
         )
         self.assertEqual(managed_res['echo']['kind'], 'stems')
+        self.assertEqual(managed_res['echo']['expected_revision'], 3)
         self.assertEqual(managed_res['echo']['stem_format'], 'flac')
         self.assertEqual(managed_res['echo']['audio_routing'], 'generated_only')
+
+        with self.assertRaises(StudioError) as ctx:
+            self.tools.h3_export_stems(self.managed_target, {'revision': 3}, stem_format='wav')
+        self.assertEqual(ctx.exception.code, 'revision_conflict')
+
+        # Verify managed_project_path URL-quotes project IDs with slashes/special characters
+        quoted_target = Target(kind='managed', id='proj/with space')
+        self.host.routes[('POST', '/h3c/api/v1/projects/proj%2Fwith%20space/export')] = lambda req: (
+            200,
+            {'api_version': 1, 'echo': json.loads(req['body'])},
+        )
+        quoted_res = self.tools.h3_export_stems(quoted_target, self.managed_rev, stem_format='wav')
+        self.assertEqual(quoted_res['echo']['expected_revision'], 3)
 
 
 if __name__ == '__main__':
