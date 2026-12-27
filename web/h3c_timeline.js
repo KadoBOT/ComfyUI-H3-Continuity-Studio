@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=3b6df09b3dee';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=54a4422f5301';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -26,18 +26,18 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=45f6f34bf697';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=00260bb7a69e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=e31ba1a39af8';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=255b2cbcb54e';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=b9f7af4c2b89';
-import { pictureRefs } from './h3c_pictures.mjs?v=971830ec1be5';
-import { voiceRefs } from './h3c_voices.mjs?v=08b3597e1e70';
+import { studio } from './h3c_studio.mjs?v=1e2c8bd8eaaf';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=4e3bd5f59896';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7365981379d7';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=908be6eadeba';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=d409f99e0223';
+import { pictureRefs } from './h3c_pictures.mjs?v=3388c3faa9f3';
+import { voiceRefs } from './h3c_voices.mjs?v=27fc5e4b131e';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=50b0e7b8ec9d';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=107b85ec20c1';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=d1f7b2cfbca7';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=2e009804e3d9';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7aa131cf1bb7';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=52c700ee0129';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=aef678559a31';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=47cff42f4676';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -96,6 +96,7 @@ function setTimelineControl(control, value) {
 const NODE_TYPE = 'H3C_Timeline';
 const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
+const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
 const CONVERT_PROMPT_URL = '/h3c/prompts/convert';
@@ -3574,12 +3575,13 @@ export class TimelineHost {
     return run;
   }
 
-  async buildVideo(quality = 'draft') {
+  async buildVideo(quality = 'draft', options = null) {
     if (this.projectAttached || this.project) return null;
     const name = widgetValue(this.node, 'name');
     if (!name) return null;
     const body = this.requestBody();
     const request = ++this.request;
+    const payload = options && typeof options === 'object' ? {...body, ...options, quality} : {...body, quality};
     const unchanged = () => {
       const now = this.requestBody();
       return now.timeline === body.timeline && stringifyJSON([now.name, now.settings]) === stringifyJSON([body.name, body.settings]);
@@ -3588,13 +3590,13 @@ export class TimelineHost {
       const response = await api.fetchApi(VIDEO_BUILD_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: stringifyJSON({...body, quality}),
+        body: stringifyJSON(payload),
       });
       const status = await response.json();
       if (this.removed) return status;
       if (status?.ok && request === this.request && unchanged()) {
         this.editor.setStatus(status);
-        if (status.video_export?.building || status.full_video_building || status.preview_video_building) {
+        if (status.video_export?.building || status.full_video_building || status.preview_video_building || status.delivery_video?.building) {
           this.schedule(15000, {force: true});
         }
       } else if (status && status.ok === false && request === this.request && unchanged()) {
@@ -3615,6 +3617,23 @@ export class TimelineHost {
         }
       }
       return {ok: false, error: message};
+    }
+  }
+
+  async exportStems(options = {}) {
+    if (this.projectAttached || this.project) return {ok: false, error: 'Stem export is unavailable on attached API projects.'};
+    const name = widgetValue(this.node, 'name');
+    if (!name) return {ok: false, error: 'Sequence name is required.'};
+    const body = this.requestBody();
+    try {
+      const response = await api.fetchApi(EXPORT_STEMS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
+      });
+      return await response.json();
+    } catch (error) {
+      return {ok: false, error: `Stem export failed: ${error?.message ?? error}`};
     }
   }
 

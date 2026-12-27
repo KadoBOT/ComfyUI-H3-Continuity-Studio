@@ -1797,6 +1797,38 @@ def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False):
     return audio_tracks.soundtrack_audio(soundtrack, heard, loop_wrap=loop_wrap)
 
 
+def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *, loop_wrap=False, manifest=None,
+                           timeline=None, delivery=None):
+    """Assemble final audio according to `delivery['audio_routing']` (`replace`, `mix`, `generated_only`),
+    returning `(final_audio, generated_audio, soundtrack_slot_audios)`."""
+    spec = delivery or {}
+    routing = spec.get("audio_routing", "replace")
+    gen_gain = float(spec.get("generated_gain_db", 0.0) or 0.0)
+    st_gain = float(spec.get("soundtrack_gain_db", 0.0) or 0.0)
+    need_stems = bool(spec.get("export_stems", False))
+
+    need_gen = need_stems or routing in ("mix", "generated_only") or not soundtrack
+    need_st = bool(soundtrack) and (need_stems or routing in ("replace", "mix"))
+
+    gen_audio = (_generated_audio(folder, ordered, loop_wrap=loop_wrap, manifest=manifest, timeline=timeline)
+                 if need_gen else None)
+    st_audio = None
+    slot_audios = {}
+    if need_st:
+        parts = parts_for_soundtrack if parts_for_soundtrack is not None else audio_parts(manifest, ordered, timeline=timeline)
+        st_audio = _soundtrack_audio(folder, soundtrack, parts, ordered, loop_wrap=loop_wrap)
+        if need_stems:
+            slot_audios = audio_tracks.soundtrack_slot_audios(soundtrack, parts, loop_wrap=loop_wrap)
+    final_audio = media.mix_audio_buses(
+        gen_audio,
+        st_audio,
+        mode=routing,
+        generated_gain_db=gen_gain,
+        soundtrack_gain_db=st_gain,
+    )
+    return final_audio, gen_audio, slot_audios
+
+
 def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=None):
     """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams.
     Zero-time `edit` bridges with `audio_mode == 'keep_original'` expand into the untouched original audio
@@ -1920,10 +1952,10 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
-                       timeline=None, check_cancel=None):
+                       timeline=None, delivery=None, check_cancel=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
-    place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it plays them instead of the
-    segments' audio, on the Timeline's clock: only spliced bridges add time, and each plays its own audio there.
+    place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it routes audio according to
+    `delivery['audio_routing']` (`replace`, `mix`, or `generated_only`).
     `manifest["segments"]` are the segments joined, in order (a Timeline passes the segments of its boxes only).
     The segments are read and checked under SEQUENCE_LOCK, then encoded without it (unless the caller holds it), so
     status requests never wait for an encode. With `background`, the encode runs on its own thread and this returns at
@@ -1933,6 +1965,8 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
     (`_draft.mp4`, promoted directly to master when zero seams exist and packet-copy succeeds), and "preview" joins
     the first boxes rendered so far (`_sofar.mp4`) without seam blending.
     `restack` (stacks.restacker) puts each stacked clip's stack in its segment's place, building it when missing."""
+    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    effective_crf = spec["crf"] if spec.get("crf") is not None else crf
     if blend_seams is None:
         blend_seams = (kind == "full")
     if preset is None:
@@ -1941,18 +1975,19 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
     from .timeline_api.service import authorize_sequence
     authorize_sequence(name, managed_owner, "full_video")
     if restack is not None:
-        manifest = restack(folder, manifest, crf)
+        manifest = restack(folder, manifest, effective_crf)
     if manifest.get('_track_timeline') is not None:
         from . import track_output
         mode = 'full' if kind in ('full', 'draft') else 'so_far'
         quality = 'master' if kind == 'full' else 'draft'
         record, building, note = track_output.ensure(
-            folder, name, manifest['_track_timeline'], manifest, crf, mode, quality=quality,
+            folder, name, manifest['_track_timeline'], manifest, effective_crf, mode, quality=quality,
             active_bridges={e['box'] for e in spliced} if spliced is not None else None,
+            delivery=spec,
         )
         return BUILDING if building else (f"Full video: {record['file']}" if record else note)
     with sequence_lock(folder):
-        if kind == "draft":
+        if kind == "draft" and spec.get("is_default_mp4", True):
             try:
                 sources = audio_tracks.soundtrack_sources(soundtrack)
             except ValueError:
@@ -1963,15 +1998,15 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             if existing_master is not None:
                 return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
-            plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
+            plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
                                           defer_audio=True, blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim, timeline=timeline)
+                                          loop_trim=effective_loop_trim, timeline=timeline, delivery=spec)
         else:
-            plan, note = _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
+            plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
                                           blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim, timeline=timeline)
+                                          loop_trim=effective_loop_trim, timeline=timeline, delivery=spec)
         if plan is not None:
-            plan["kind"] = kind
+            plan["kind"] = kind if spec.get("is_default_mp4", True) else "delivery"
             plan["restack"] = restack
             if not background and check_cancel is not None:
                 plan["check_cancel"] = check_cancel
@@ -1991,6 +2026,7 @@ VIDEO_KINDS = {
     "full": ("full_video", "_full.mp4"),
     "draft": ("draft_video", "_draft.mp4"),
     "preview": ("preview_video", "_sofar.mp4"),
+    "delivery": ("delivery_video", "_delivery.mp4"),
 }
 
 
@@ -2064,8 +2100,10 @@ def _notify(name):
 
 
 def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False,
-                     blend_seams=True, preset="medium", loop_trim=False, timeline=None):
+                     blend_seams=True, preset="medium", loop_trim=False, timeline=None, delivery=None):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
+    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    dkey = media.delivery_fingerprint_key(spec)
     segments = manifest["segments"]
     if not segments:
         return None, "Full video not rebuilt: no segments are saved."
@@ -2080,12 +2118,12 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     except ValueError as error:
         return None, _not_rebuilt(error)
     fingerprint = store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
-                                               blend_seams=blend_seams, loop_trim=loop_trim)
+                                               blend_seams=blend_seams, loop_trim=loop_trim, delivery_key=dkey)
     if fingerprint is None:
         return None, "Full video not rebuilt: a segment video or audio source is missing."
     master_fingerprint = (fingerprint if blend_seams
                           else store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
-                                                            blend_seams=True, loop_trim=loop_trim))
+                                                            blend_seams=True, loop_trim=loop_trim, delivery_key=dkey))
     try:
         ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
     except ValueError as error:
@@ -2093,6 +2131,8 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     raw_seams = _video_seams(folder, ordered)
     has_active_seams = any(item is not None for item in raw_seams)
     deferred_audio = None
+    gen_audio = None
+    slot_audios = {}
     if defer_audio:
         audio = None
         deferred_audio = (
@@ -2102,21 +2142,28 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             copy.deepcopy(manifest),
             timeline,
         )
-    elif soundtrack:
+    else:
         try:
-            audio = _soundtrack_audio(folder, soundtrack, audio_parts(manifest, ordered, timeline=timeline),
-                                      ordered, loop_wrap=loop_trim)
+            audio, gen_audio, slot_audios = _assemble_routed_audio(
+                folder,
+                soundtrack,
+                audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None,
+                ordered,
+                loop_wrap=loop_trim,
+                manifest=manifest,
+                timeline=timeline,
+                delivery=spec,
+            )
         except ValueError as error:
             return None, _not_rebuilt(error)
-    else:
-        audio = _generated_audio(folder, ordered, loop_wrap=loop_trim, manifest=manifest, timeline=timeline)
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
-            "loop_trim": bool(loop_trim),
+            "loop_trim": bool(loop_trim), "delivery": spec,
             "windows": _video_windows(folder, ordered),
-            "seams": raw_seams if blend_seams else None, "audio": audio, "_deferred_audio": deferred_audio,
+            "seams": raw_seams if blend_seams else None, "audio": audio,
+            "_generated_audio": gen_audio, "_slot_audios": slot_audios, "_deferred_audio": deferred_audio,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
 
 
@@ -2138,26 +2185,60 @@ def _prune_video_files(folder, name, suffix, keep_file=None):
 def _finish_full_video(plan):
     folder, name = plan["folder"], plan["name"]
     kind = plan.get("kind", "full")
-    key, suffix = VIDEO_KINDS[kind]
+    spec = plan.get("delivery") or media.resolve_delivery_spec(None, default_crf=plan["crf"], check_available=False)
+    dkey = media.delivery_fingerprint_key(spec)
+    key, base_suffix = VIDEO_KINDS[kind]
+    ext = spec.get("extension", ".mp4")
+    if kind == "delivery":
+        profile_tag = spec.get("profile") or spec.get("video_codec", "custom").lower().replace(" ", "_")
+        suffix = f"_{profile_tag}_{plan['fingerprint'][:8]}{ext}"
+    else:
+        suffix = base_suffix
     loop_trim = bool(plan.get("loop_trim", False))
     audio = plan["audio"]
+    gen_audio = plan.get("_generated_audio")
+    slot_audios = plan.get("_slot_audios") or {}
     deferred = plan.get("_deferred_audio")
     if audio is None and deferred is not None:
         soundtrack, parts_for_soundtrack, ordered = deferred[:3]
         deferred_manifest = deferred[3] if len(deferred) > 3 else plan.get("manifest")
         deferred_timeline = deferred[4] if len(deferred) > 4 else None
-        if soundtrack:
-            try:
-                audio = _soundtrack_audio(folder, soundtrack, parts_for_soundtrack, ordered, loop_wrap=loop_trim)
-            except ValueError as error:
-                return _not_rebuilt(error)
-        else:
-            audio = _generated_audio(folder, ordered, loop_wrap=loop_trim,
-                                     manifest=deferred_manifest, timeline=deferred_timeline)
-    temporary = os.path.join(folder, f"{name}{suffix.removesuffix('.mp4')}.{threading.get_ident()}.tmp.mp4")
+        try:
+            audio, gen_audio, slot_audios = _assemble_routed_audio(
+                folder,
+                soundtrack,
+                parts_for_soundtrack,
+                ordered,
+                loop_wrap=loop_trim,
+                manifest=deferred_manifest,
+                timeline=deferred_timeline,
+                delivery=spec,
+            )
+        except ValueError as error:
+            return _not_rebuilt(error)
+    stems = []
+    if spec.get("export_stems"):
+        stems = media.export_audio_stems(
+            folder,
+            f"{name}_{plan['fingerprint'][:8]}",
+            generated=gen_audio,
+            soundtrack_slots=slot_audios,
+            mixed=audio,
+            stem_format=spec.get("stem_format", "wav"),
+        )
+    temporary = os.path.join(folder, f"{name}{suffix.removesuffix(ext)}.{threading.get_ident()}.tmp{ext}")
     seams = plan.get("seams")
     report = {}
-    kwargs = {"temporary": temporary, "preset": plan.get("preset", "medium"), "report": report}
+    kwargs = {
+        "temporary": temporary,
+        "preset": plan.get("preset", "medium"),
+        "report": report,
+        "codec": spec.get("video_codec") if not spec.get("is_default_mp4", True) else None,
+        "container_format": spec.get("container"),
+        "video_bitrate": spec.get("video_bitrate"),
+        "audio_format": spec.get("audio_format", "aac"),
+        "audio_bitrate": spec.get("audio_bitrate"),
+    }
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
     if plan.get("check_cancel") is not None:
@@ -2166,8 +2247,8 @@ def _finish_full_video(plan):
                                            plan["crf"], **kwargs)
     if written is None:
         return note
-    promoted = (kind == "draft" and report.get("copy") is True and not plan.get("has_active_seams")
-                and plan.get("master_fingerprint") is not None)
+    promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
+                and not plan.get("has_active_seams") and plan.get("master_fingerprint") is not None)
     expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
     verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
     target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
@@ -2180,7 +2261,7 @@ def _finish_full_video(plan):
         joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
         if (joined != plan["segments"] or store.full_video_fingerprint(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                blend_seams=verify_blend, loop_trim=loop_trim) != expected_fp):
+                blend_seams=verify_blend, loop_trim=loop_trim, delivery_key=dkey) != expected_fp):
             discarded_written = True
         elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
@@ -2201,6 +2282,10 @@ def _finish_full_video(plan):
             record = {"file": os.path.basename(written), "sources": expected_fp}
             if key == "preview_video":
                 record["boxes"] = len(plan["segments"])
+            if not spec.get("is_default_mp4", True):
+                record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
+            if stems:
+                record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
             latest[key] = record
             if key == "full_video":
                 latest.pop("draft_video", None)
@@ -2213,7 +2298,8 @@ def _finish_full_video(plan):
         except OSError:
             pass
         return "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
-    _prune_video_files(folder, name, suffix, keep_file=record["file"])
+    if kind != "delivery":
+        _prune_video_files(folder, name, suffix, keep_file=record["file"])
     if key == "full_video":
         _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
     heard = f", with the soundtrack from {plan['heard']}" if plan["heard"] else ""
