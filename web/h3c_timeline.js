@@ -18,16 +18,17 @@ import {
   isBatchBlocking,
   isBatchNotice,
   isBatchPaused,
+  isBatchPausedOnError,
   listBatches,
   normalizeBatchEvent,
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=7e79d74f39f5';
+} from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=02df3bab626e';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a07d0d204ebf';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=bfd2e61b79ee';
+import { studio } from './h3c_studio.mjs?v=db227635ab93';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=07254b84b526';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7d7460152b53';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=12ce49fad0c4';
 import { pictureRefs } from './h3c_pictures.mjs?v=b7297837b72d';
@@ -36,7 +37,7 @@ import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recip
 import {StillBatchClient} from './h3c_still_batch.mjs?v=5f14350da057';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=f02019dbc8ca';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7aa131cf1bb7';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=6f42f00c68d0';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=340c9247abb5';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=0b060432f65b';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -372,7 +373,7 @@ export class TimelineHost {
       batchActive: () => this.batchActive(),
       batchState: () => this.batchState(),
       pauseBatch: (opts) => this.pauseBatch(opts),
-      resumeBatch: () => this.resumeBatch(),
+      resumeBatch: (opts) => this.resumeBatch(opts),
       batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
@@ -471,7 +472,7 @@ export class TimelineHost {
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
       pauseBatch: () => this.pauseBatch().catch(() => {}),
-      resumeBatch: () => this.resumeBatch().catch(() => {}),
+      resumeBatch: (opts) => this.resumeBatch(opts).catch(() => {}),
       stopBatch: (opts) => this.stop(opts).catch(() => {}),
     });
     this.saved = this.mountProjectPersistence(face.root);
@@ -729,18 +730,18 @@ export class TimelineHost {
     }
   }
 
-  async resumeBatch() {
+  async resumeBatch({skipFailed = false} = {}) {
     const batch = this.serverBatch;
     if (!isBatchPaused(batch) || !batch?.id) return null;
     try {
       await this.saved?.flush?.({ifDirty: true});
-      const updated = await resumeServerBatch(this._batchFetch(), batch.id);
+      const updated = await resumeServerBatch(this._batchFetch(), batch.id, {skipFailed});
       this.feedMessage = null;
       this.serverBatch = updated;
       this._refreshBatchUi();
       return updated;
     } catch (error) {
-      this.feedMessage = `Could not resume batch: ${error?.message ?? error}`;
+      this.feedMessage = `Could not ${skipFailed ? 'skip failed step' : 'resume batch'}: ${error?.message ?? error}`;
       this.showProgress();
       this.syncServerBatch().catch(() => {});
       throw error;
@@ -3910,7 +3911,7 @@ app.registerExtension({
             }
             host.serverBatch = null;
           }
-          if (normalized.step_completed || (wasBlocking && isTerminal)) {
+          if (normalized.step_completed || (wasBlocking && (isTerminal || isBatchPausedOnError(normalized)))) {
             host.schedule(0, {force: true});
           }
           host._refreshBatchUi();

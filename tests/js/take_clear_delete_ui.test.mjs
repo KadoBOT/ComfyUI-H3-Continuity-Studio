@@ -404,3 +404,32 @@ test('reconcileMissingNote formats clear user feedback naming deleted takes', ()
   assert.match(note, /bridge before clip 2 take 12-05 10:05 \(2026-12-05T10:05:00\)/);
   assert.match(note, /no longer on disk/);
 });
+
+test('TakesPanel displays predecessor clip number from part.before even when selected clip is at array position 1', () => {
+  const {panel} = makePanel({takesHandler: async () => ({ok: true})});
+  panel.list = {
+    box: 'b1',
+    found: {
+      ok: true,
+      busy: false,
+      box: {
+        in_use: {created: '2026-12-05T10:05:00', seed: 42, carried_from: '2026-12-05T10:00:00'},
+        takes: [
+          {
+            folder: 'takes/seg_0001_old',
+            created: '2026-12-05T10:04:00',
+            seed: 41,
+            usable: true,
+            why: '',
+            carried_from: '2026-12-05T09:50:00',
+          },
+        ],
+        warnings: [],
+        before: {created: '2026-12-05T10:00:00', number: 3},
+      },
+    },
+  };
+  panel.show();
+  assert.match(panel.boxSection.inUseEl.textContent, /from box 3’s take of 12-05 10:00 \(in use\)/);
+  assert.match(panel.boxSection.rowsEl.textContent, /from box 3’s take of 12-05 09:50/);
+});
