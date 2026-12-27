@@ -2198,9 +2198,12 @@ test('Studio.refreshPlayer holds live preview across execution_success until ren
     studio.refreshPlayer({ ...idleWatch(), failure: { node: '1', type: 'KSampler', message: 'OOM' } });
     assert.equal(studio.screen.firstElementChild?.classList?.contains?.('h3cx-live'), false, 'failure tears down live preview');
 
-    // 6) Structural check: web/h3c_timeline.js sets pendingRenderStatus on owned execution_success and clears in refresh()
+    // 6) Structural check: web/h3c_timeline.js sets pendingRenderStatus on owned execution_success,
+    // forces a fresh post-render status poll on RUN_ENDS, and clears pendingRenderStatus in refresh()
     const timelineJs = readWeb('h3c_timeline.js');
     assert.match(timelineJs, /host\.pendingRenderStatus\s*=\s*\{\s*box:\s*finishedBox,\s*bridge:\s*finishedBridge\s*\}/);
+    assert.match(timelineJs, /host\.recoverImageResult\(endedPromptId\);\s*\n\s*host\.schedule\(0,\s*\{\s*force:\s*true\s*\}\)/);
+    assert.match(timelineJs, /if\s*\(this\.pendingRenderStatus\s*&&\s*!this\.timer\)/);
     assert.match(timelineJs, /this\.pendingRenderStatus\s*=\s*null/);
   } finally {
     studio.giveBack();
