@@ -7,7 +7,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import folder_paths
 import torch
@@ -254,6 +254,7 @@ class SegmentPlan:
     audio_vae: object = None
     patch_meta: dict | None = None
     audio_continuation: str = "freeze"
+    lora_overrides: list = field(default_factory=list)
 
     def get(self, key: str, default=None):
         """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""

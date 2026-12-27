@@ -19,6 +19,7 @@ from .constants import (
 from .schema import (
     BoxPlan,
     _cache,
+    active_lora_overrides,
 )
 from .frame_grid import (
     active_audio_clips,
@@ -374,6 +375,9 @@ def _layout_payload(timeline, index, context=39, *, round_audio_windows=True):
     sources = memory_sources(timeline, index)
     if sources:
         value["visual_memory"] = [[timeline.boxes[source].id, frame, label] for source, frame, label in sources]
+    active_loras = active_lora_overrides(box.lora_overrides)
+    if active_loras:
+        value["lora_overrides"] = active_loras
     return value
 
 

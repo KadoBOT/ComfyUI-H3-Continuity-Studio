@@ -55,10 +55,13 @@ from .nodes_core.assembly import (  # noqa: F401
     write_previews,
 )
 from .nodes_core.sequence_nodes import (  # noqa: F401
+    H3C_ClipLoraRouter,
     H3C_ContinuationModel,
     H3C_Continue,
     H3C_Sequence,
     H3C_SigmasTail,
+    _iter_router_loras,
+    apply_clip_loras,
     prepare_segment,
 )
 from .nodes_core.save_segment import (  # noqa: F401

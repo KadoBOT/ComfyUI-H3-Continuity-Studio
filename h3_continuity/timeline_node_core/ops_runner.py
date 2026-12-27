@@ -72,6 +72,7 @@ def layer(cls, state, parsed, name, folder, manifest, by_index, is_done, known, 
     segment.box_order = [box.id for box in parsed.boxes]
     segment.restack = stacks.restacker(parsed, len(parsed.boxes))
     segment.description = plan.prompt
+    segment.lora_overrides = rules.active_lora_overrides(parsed.boxes[index].lora_overrides)
     effective_seed = render_seed if render_seed is not None else item["seed"]
     seeded_item = item if effective_seed == item["seed"] else {**item, "seed": effective_seed}
     segment.timeline = {"layer": item["id"], "box": parsed.boxes[index].id,

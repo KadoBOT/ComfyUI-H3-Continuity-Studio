@@ -2,13 +2,13 @@
 // (`Studio.inspect({ kind: 'patch', boxId, patchId })`).
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
-import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=f3365888cb6a';
-import * as model from './h3c_timeline_model.mjs?v=fce48fb118ab';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=171a50a94d33';
+import * as model from './h3c_timeline_model.mjs?v=0c586a9a9e08';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=ac7a67f25b10';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=9e784af7527f';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=987a2188fe2a';
+import {setText} from './h3c_dom.mjs?v=4bdcd46a346b';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=8d3858ae0a3d';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
@@ -105,6 +105,12 @@ const CSS = `
 .h3cp-duck-readout { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: #d6e5ff;
   min-width: 50px; text-align: right; white-space: nowrap; }
 .h3cp-ticks-readout { margin: 0; font-size: 11px; color: #c9b5f2; font-variant-numeric: tabular-nums; }
+.h3cp-kf-anchors { display: flex; flex-direction: column; gap: 6px; }
+.h3cp-kf-anchor-list { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cp-kf-anchor-chip { font-size: 12px; min-height: 24px; padding: 2px 8px; font-variant-numeric: tabular-nums; }
+.h3cp-kf-anchor-chip[aria-pressed="true"] { border-color: #5cc98f; background: rgba(92,201,143,.18); color: #e6fff0; font-weight: 600; }
+.h3cp-kf-anchor-chip.has-image::after { content: ' •'; color: #5cc98f; }
+.h3cp-kf-anchor-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3cp-kf-head { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
 .h3cp-kf-label { font-size: 12px; font-weight: 500; color: #c3cad4; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .h3cp-kf-thumb-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -230,8 +236,48 @@ function guideFrameOf(patch) {
   if (!patch) return 0;
   const min = Number.isInteger(patch.in_frame) ? patch.in_frame : 0;
   const max = Number.isInteger(patch.out_frame) ? Math.max(min, patch.out_frame - 1) : min;
+  if (Array.isArray(patch.keyframe_guides) && patch.keyframe_guides.length) {
+    const first = patch.keyframe_guides[0]?.frame;
+    if (Number.isInteger(first)) return Math.max(min, Math.min(max, first));
+  }
   const raw = Number.isInteger(patch.guide_frame) ? patch.guide_frame : min;
   return Math.max(min, Math.min(max, raw));
+}
+
+function guidesOf(patch) {
+  if (!patch) return [];
+  if (Array.isArray(patch.keyframe_guides)) {
+    return patch.keyframe_guides
+      .filter((g) => g && typeof g === 'object' && Number.isInteger(g.frame))
+      .map((g) => ({
+        frame: g.frame,
+        image: g.image ?? null,
+        retouch_prompt: typeof g.retouch_prompt === 'string' ? g.retouch_prompt : '',
+      }));
+  }
+  return [{
+    frame: guideFrameOf(patch),
+    image: patch.keyframe_image ?? null,
+    retouch_prompt: typeof patch.retouch_prompt === 'string' ? patch.retouch_prompt : '',
+  }];
+}
+
+function nextAvailableGuideFrame(patch, preferredFrame = null) {
+  if (!patch) return null;
+  const lo = Number.isInteger(patch.in_frame) ? patch.in_frame : 0;
+  const hi = Number.isInteger(patch.out_frame) ? patch.out_frame - 1 : lo;
+  if (hi < lo) return null;
+  const used = new Set(guidesOf(patch).map((g) => g.frame));
+  if (Number.isFinite(preferredFrame)) {
+    const clamped = Math.max(lo, Math.min(hi, Math.round(preferredFrame)));
+    if (!used.has(clamped)) return clamped;
+  }
+  const mid = Math.floor((lo + hi) / 2);
+  if (!used.has(mid)) return mid;
+  for (let f = lo; f <= hi; f += 1) {
+    if (!used.has(f)) return f;
+  }
+  return null;
 }
 
 function clipLocalPlayhead(inspector, editor, boxIndex) {
@@ -361,6 +407,7 @@ export class PatchInspector {
     this._kfTicket = 0;
     this._kfNotes = new Map();
     this._kfDismissedReceipts = new Map();
+    this._selectedGuideFrames = new Map();
     this._maskBusy = false;
     this._maskTicket = 0;
     this._maskLoadTicket = 0;
@@ -382,7 +429,6 @@ export class PatchInspector {
     this._maskOverlayEl = null;
     this._maskCanvasEl = null;
     this._maskOverlayToolButtons = new Map();
-    this._stillFixPrompts = new Map();
     this._stillGeneratorState = null;
     this._stillProbeTicket = 0;
     this._stillProbeKey = null;
@@ -893,20 +939,124 @@ export class PatchInspector {
     return {available: false, reason: 'Checking connected still image generator…', label: ''};
   }
 
-  _pendingPatchStillReceipt(editor, boxId, patchId) {
+  _activeGuide(boxId, patch) {
+    const guides = guidesOf(patch);
+    if (!guides.length) return null;
+    const reqKey = `${boxId}:${patch.id}`;
+    const selectedFrame = this._selectedGuideFrames.get(reqKey);
+    const matched = Number.isInteger(selectedFrame)
+      ? guides.find((g) => g.frame === selectedFrame)
+      : null;
+    const active = matched ?? guides[0];
+    this._selectedGuideFrames.set(reqKey, active.frame);
+    return active;
+  }
+
+  _kfNoteKey(boxId, patchId, frame) {
+    return Number.isInteger(frame) ? `${boxId}:${patchId}:${frame}` : `${boxId}:${patchId}`;
+  }
+
+  _updateGuideAtFrame(boxId, patchId, targetFrame, updater, options = {}) {
+    const live = this._resolveTarget(boxId, patchId);
+    if (!live || live.readOnly) return null;
+    const nextGuides = guidesOf(live.patch).map((g) => ({
+      frame: g.frame,
+      image: g.image ? structuredClone(g.image) : null,
+      retouch_prompt: g.retouch_prompt,
+    }));
+    let entry = nextGuides.find((g) => g.frame === targetFrame);
+    if (!entry) {
+      if (options.insertIfMissing
+          && Number.isInteger(targetFrame)
+          && targetFrame >= live.patch.in_frame
+          && targetFrame < live.patch.out_frame) {
+        entry = { frame: targetFrame, image: null, retouch_prompt: '' };
+        nextGuides.push(entry);
+      } else {
+        return null;
+      }
+    }
+    updater(entry, nextGuides);
+    nextGuides.sort((a, b) => a.frame - b.frame);
+    return this._updateSpecific(boxId, patchId, { keyframe_guides: nextGuides }, options);
+  }
+
+  selectGuideFrame(frame) {
+    const ctx = this._resolve();
+    if (!ctx) return null;
+    const guides = guidesOf(ctx.patch);
+    const matched = guides.find((g) => g.frame === frame);
+    if (!matched) return null;
+    this._selectedGuideFrames.set(`${ctx.box.id}:${ctx.patch.id}`, matched.frame);
+    this.render();
+    return matched;
+  }
+
+  addGuideAnchor(preferredFrame = null) {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly) return null;
+    const playhead = preferredFrame != null ? preferredFrame : clipLocalPlayhead(this, ctx.editor, ctx.boxIndex);
+    const nextFrame = nextAvailableGuideFrame(ctx.patch, playhead);
+    const active = this._activeGuide(ctx.box.id, ctx.patch);
+    const noteKey = this._kfNoteKey(ctx.box.id, ctx.patch.id, active?.frame);
+    if (nextFrame == null) {
+      this._kfNotes.set(noteKey, { text: 'Every frame in this patch already has an anchor.', problem: true });
+      this.render();
+      return null;
+    }
+    const nextGuides = guidesOf(ctx.patch).map((g) => ({
+      frame: g.frame,
+      image: g.image ? structuredClone(g.image) : null,
+      retouch_prompt: g.retouch_prompt,
+    }));
+    nextGuides.push({ frame: nextFrame, image: null, retouch_prompt: '' });
+    nextGuides.sort((a, b) => a.frame - b.frame);
+    this._selectedGuideFrames.set(`${ctx.box.id}:${ctx.patch.id}`, nextFrame);
+    const updated = this._update({ keyframe_guides: nextGuides });
+    return updated ? nextFrame : null;
+  }
+
+  removeGuideAnchor(frame = null) {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly) return null;
+    const guides = guidesOf(ctx.patch);
+    if (guides.length <= 1) return null;
+    const targetFrame = Number.isInteger(frame) ? frame : this._activeGuide(ctx.box.id, ctx.patch)?.frame;
+    const idx = guides.findIndex((g) => g.frame === targetFrame);
+    if (idx < 0) return null;
+    const nextGuides = guides
+      .filter((g) => g.frame !== targetFrame)
+      .map((g) => ({
+        frame: g.frame,
+        image: g.image ? structuredClone(g.image) : null,
+        retouch_prompt: g.retouch_prompt,
+      }));
+    const nextSelected = nextGuides[Math.min(idx, nextGuides.length - 1)]?.frame;
+    const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
+    if (Number.isInteger(nextSelected)) this._selectedGuideFrames.set(reqKey, nextSelected);
+    else this._selectedGuideFrames.delete(reqKey);
+    this._kfNotes.delete(this._kfNoteKey(ctx.box.id, ctx.patch.id, targetFrame));
+    this._dismissPatchReceipt(ctx.editor, ctx.box.id, ctx.patch.id, targetFrame);
+    return this._update({ keyframe_guides: nextGuides });
+  }
+
+  _pendingPatchStillReceipt(editor, boxId, patchId, frame = null) {
     const list = editor?.state?.still_requests;
     if (!Array.isArray(list) || !list.length) return null;
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const item = list[i];
       if (item?.box === boxId && item?.target?.kind === 'patch_frame' && item?.target?.patch === patchId) {
+        if (Number.isInteger(frame) && Number.isInteger(item?.target?.frame) && item.target.frame !== frame) {
+          continue;
+        }
         return item;
       }
     }
     return null;
   }
 
-  _patchStillReceiptById(editor, boxId, patchId, promptId) {
-    if (!promptId) return this._pendingPatchStillReceipt(editor, boxId, patchId);
+  _patchStillReceiptById(editor, boxId, patchId, promptId, frame = null) {
+    if (!promptId) return this._pendingPatchStillReceipt(editor, boxId, patchId, frame);
     const list = editor?.state?.still_requests;
     if (!Array.isArray(list) || !list.length) return null;
     for (let i = list.length - 1; i >= 0; i -= 1) {
@@ -919,11 +1069,11 @@ export class PatchInspector {
     return null;
   }
 
-  _dismissPatchReceipt(editor, boxId, patchId) {
-    const reqKey = `${boxId}:${patchId}`;
-    const latest = this._pendingPatchStillReceipt(editor, boxId, patchId);
+  _dismissPatchReceipt(editor, boxId, patchId, frame = null) {
+    const noteKey = this._kfNoteKey(boxId, patchId, frame);
+    const latest = this._pendingPatchStillReceipt(editor, boxId, patchId, frame);
     if (latest?.prompt_id && ['complete', 'failed', 'cancelled'].includes(latest.state)) {
-      this._kfDismissedReceipts.set(reqKey, latest.prompt_id);
+      this._kfDismissedReceipts.set(noteKey, latest.prompt_id);
     }
   }
 
@@ -956,30 +1106,43 @@ export class PatchInspector {
   setGuideFrameFromPlayhead() {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly) return null;
+    const active = this._activeGuide(ctx.box.id, ctx.patch);
+    if (!active) return null;
     const local = clipLocalPlayhead(this, ctx.editor, ctx.boxIndex);
-    const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
+    const noteKey = this._kfNoteKey(ctx.box.id, ctx.patch.id, active.frame);
     if (local == null) {
-      this._kfNotes.set(reqKey, {text: 'Move the playhead inside this clip first.', problem: true});
+      this._kfNotes.set(noteKey, {text: 'Move the playhead inside this clip first.', problem: true});
       this.render();
       return null;
     }
     const clamped = Math.max(ctx.patch.in_frame, Math.min(ctx.patch.out_frame - 1, local));
-    this._kfNotes.delete(reqKey);
-    this._dismissPatchReceipt(ctx.editor, ctx.box.id, ctx.patch.id);
-    return this._update({guide_frame: clamped});
+    const guides = guidesOf(ctx.patch);
+    if (clamped !== active.frame && guides.some((g) => g.frame === clamped)) {
+      this._kfNotes.set(noteKey, {text: `Anchor already exists at frame f${clamped}.`, problem: true});
+      this.render();
+      return null;
+    }
+    this._kfNotes.delete(noteKey);
+    this._dismissPatchReceipt(ctx.editor, ctx.box.id, ctx.patch.id, active.frame);
+    this._selectedGuideFrames.set(`${ctx.box.id}:${ctx.patch.id}`, clamped);
+    return this._updateGuideAtFrame(ctx.box.id, ctx.patch.id, active.frame, (entry) => {
+      entry.frame = clamped;
+    });
   }
 
   async downloadGuideFrame() {
     const ctx = this._resolve();
     if (!ctx || this._kfBusy) return null;
+    const active = this._activeGuide(ctx.box.id, ctx.patch);
+    if (!active) return null;
     const reqBoxId = ctx.box.id;
     const reqPatchId = ctx.patch.id;
-    const reqKey = `${reqBoxId}:${reqPatchId}`;
-    const k = guideFrameOf(ctx.patch);
+    const k = active.frame;
+    const noteKey = this._kfNoteKey(reqBoxId, reqPatchId, k);
     const clipNum = ctx.boxIndex + 1;
     const ticket = ++this._kfTicket;
     this._kfBusy = true;
-    this._kfNotes.set(reqKey, {text: `Extracting frame f${k}…`, problem: false});
+    this._kfNotes.set(noteKey, {text: `Extracting frame f${k}…`, problem: false});
     this.render();
     try {
       const extracted = await this._extractFrame(ctx.editor, reqBoxId, k);
@@ -992,10 +1155,10 @@ export class PatchInspector {
       document.body?.append?.(anchor);
       anchor.click();
       anchor.remove?.();
-      this._kfNotes.set(reqKey, {text: `Downloaded frame f${k}.`, problem: false});
+      this._kfNotes.set(noteKey, {text: `Downloaded frame f${k}.`, problem: false});
       return extracted.file;
     } catch (error) {
-      this._kfNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      this._kfNotes.set(noteKey, {text: error?.message ?? String(error), problem: true});
       return null;
     } finally {
       if (ticket === this._kfTicket) this._kfBusy = false;
@@ -1006,26 +1169,28 @@ export class PatchInspector {
   async fixStillFrame() {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this._kfBusy) return null;
+    const active = this._activeGuide(ctx.box.id, ctx.patch);
+    if (!active) return null;
     const reqBoxId = ctx.box.id;
     const reqPatchId = ctx.patch.id;
-    const reqKey = `${reqBoxId}:${reqPatchId}`;
-    const k = guideFrameOf(ctx.patch);
+    const k = active.frame;
+    const noteKey = this._kfNoteKey(reqBoxId, reqPatchId, k);
     const hasGenerate = typeof ctx.editor.host?.generateStill === 'function'
       || typeof ctx.editor.host?.stillClient?.generate === 'function';
     if (!hasGenerate) {
-      this._kfNotes.set(reqKey, {
+      this._kfNotes.set(noteKey, {
         text: 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix with AI.',
         problem: true,
       });
       this.render();
       return null;
     }
-    const typedPrompt = String(this._stillFixPrompts.get(reqKey) ?? '').trim();
+    const typedPrompt = String(active.retouch_prompt ?? '').trim();
     const prompt = typedPrompt || String(ctx.patch.prompt ?? '').trim() || String(ctx.box.prompt ?? '').trim();
     const ticket = ++this._kfTicket;
     this._kfBusy = true;
-    this._kfDismissedReceipts.delete(reqKey);
-    this._kfNotes.set(reqKey, {text: `Extracting frame f${k}…`, problem: false});
+    this._kfDismissedReceipts.delete(noteKey);
+    this._kfNotes.set(noteKey, {text: `Extracting frame f${k}…`, problem: false});
     this.render();
     try {
       const extracted = await this._extractFrame(ctx.editor, reqBoxId, k);
@@ -1045,7 +1210,7 @@ export class PatchInspector {
         seed: live.patch.seed ?? model.newSeed(),
         source: null,
       };
-      this._kfNotes.set(reqKey, {text: `Generating fixed guide still for f${k}…`, problem: false});
+      this._kfNotes.set(noteKey, {text: `Generating fixed guide still for f${k}…`, problem: false});
       if (this.target?.boxId === reqBoxId && this.target?.patchId === reqPatchId) this.render();
 
       const receipt = typeof live.editor.host?.generateStill === 'function'
@@ -1054,22 +1219,25 @@ export class PatchInspector {
 
       const after = this._resolveTarget(reqBoxId, reqPatchId);
       const liveReceipt = after && receipt?.prompt_id
-        ? this._patchStillReceiptById(after.editor, reqBoxId, reqPatchId, receipt.prompt_id)
+        ? this._patchStillReceiptById(after.editor, reqBoxId, reqPatchId, receipt.prompt_id, k)
         : null;
       const effectiveReceipt = liveReceipt ?? receipt;
       if (effectiveReceipt?.state === 'complete') {
         const file = effectiveReceipt.images?.[0]?.file ?? null;
-        if (after && file && JSON.stringify(after.patch.keyframe_image) !== JSON.stringify(file)) {
-          this._updateSpecific(reqBoxId, reqPatchId, {keyframe_image: structuredClone(file)});
+        const existingGuide = after ? guidesOf(after.patch).find((g) => g.frame === k) : null;
+        if (after && file && JSON.stringify(existingGuide?.image ?? null) !== JSON.stringify(file)) {
+          this._updateGuideAtFrame(reqBoxId, reqPatchId, k, (entry) => {
+            entry.image = structuredClone(file);
+          }, { insertIfMissing: true });
         }
-        this._kfNotes.set(reqKey, {text: `Guide still ready for f${k}.`, problem: false});
+        this._kfNotes.set(noteKey, {text: `Guide still ready for f${k}.`, problem: false});
       } else if (effectiveReceipt?.state === 'failed' || effectiveReceipt?.state === 'cancelled') {
-        this._kfNotes.set(reqKey, {
+        this._kfNotes.set(noteKey, {
           text: effectiveReceipt.error || `Still generation ${effectiveReceipt.state}.`,
           problem: true,
         });
       } else {
-        this._kfNotes.set(reqKey, {
+        this._kfNotes.set(noteKey, {
           fromReceipt: true,
           promptId: effectiveReceipt?.prompt_id ?? null,
           frame: k,
@@ -1079,7 +1247,7 @@ export class PatchInspector {
       }
       return receipt;
     } catch (error) {
-      this._kfNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      this._kfNotes.set(noteKey, {text: error?.message ?? String(error), problem: true});
       return null;
     } finally {
       if (ticket === this._kfTicket) this._kfBusy = false;
@@ -1091,12 +1259,15 @@ export class PatchInspector {
     if (!fileObj) return null;
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this._kfBusy) return null;
+    const active = this._activeGuide(ctx.box.id, ctx.patch);
+    if (!active) return null;
     const reqBoxId = ctx.box.id;
     const reqPatchId = ctx.patch.id;
-    const reqKey = `${reqBoxId}:${reqPatchId}`;
+    const targetFrame = active.frame;
+    const noteKey = this._kfNoteKey(reqBoxId, reqPatchId, targetFrame);
     const ticket = ++this._kfTicket;
     this._kfBusy = true;
-    this._kfNotes.set(reqKey, {text: 'Uploading retouched still…', problem: false});
+    this._kfNotes.set(noteKey, {text: 'Uploading retouched still…', problem: false});
     this.render();
     try {
       let imported;
@@ -1117,13 +1288,15 @@ export class PatchInspector {
       if (!imported?.filename) throw new Error('Imported still descriptor is missing filename.');
       const live = this._resolveTarget(reqBoxId, reqPatchId);
       if (live) {
-        this._dismissPatchReceipt(live.editor, reqBoxId, reqPatchId);
-        this._updateSpecific(reqBoxId, reqPatchId, {keyframe_image: structuredClone(imported)});
+        this._dismissPatchReceipt(live.editor, reqBoxId, reqPatchId, targetFrame);
+        this._updateGuideAtFrame(reqBoxId, reqPatchId, targetFrame, (entry) => {
+          entry.image = structuredClone(imported);
+        }, { insertIfMissing: true });
       }
-      this._kfNotes.set(reqKey, {text: 'Uploaded retouched guide still.', problem: false});
+      this._kfNotes.set(noteKey, {text: 'Uploaded retouched guide still.', problem: false});
       return imported;
     } catch (error) {
-      this._kfNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      this._kfNotes.set(noteKey, {text: error?.message ?? String(error), problem: true});
       return null;
     } finally {
       if (ticket === this._kfTicket) this._kfBusy = false;
@@ -2670,21 +2843,40 @@ PatchInspector.registerKindSection('keyframe_chunk', {
   showStaleBanner: true,
   preserveDom: true,
   canRender(patch) {
-    return patch?.keyframe_image
+    const hasGuideImage = guidesOf(patch).some((g) => Boolean(g.image?.filename));
+    return hasGuideImage
       ? {ok: true}
       : {ok: false, reason: 'Generate or upload a guide still first'};
   },
   render(container, renderCtx) {
     const {inspector, editor, box, patch, readOnly} = renderCtx;
-    const reqKey = `${box.id}:${patch.id}`;
-    const k = guideFrameOf(patch);
+    const guides = guidesOf(patch);
+    const activeGuide = inspector._activeGuide(box.id, patch);
+    const k = activeGuide ? activeGuide.frame : guideFrameOf(patch);
+    const noteKey = inspector._kfNoteKey(box.id, patch.id, activeGuide?.frame);
+    const anchorKey = `${box.id}:${patch.id}:${activeGuide ? activeGuide.frame : 'none'}`;
     const minFrame = patch.in_frame;
     const maxFrame = Math.max(minFrame, patch.out_frame - 1);
 
     let nodes = container._h3cpNodes;
     if (!nodes) {
       const card = el('div', 'h3cp-card');
-      const stepHeading = el('p', 'h3cp-group-title', 'Step 1: Guide frame');
+      const stepHeading = el('p', 'h3cp-group-title', 'Step 1: Guide frames');
+
+      // 0. Anchor selector strip + Add / Remove anchor controls
+      const anchorsWrap = el('div', 'h3cp-kf-anchors');
+      const anchorListEl = el('div', 'h3cp-kf-anchor-list');
+      anchorListEl.setAttribute('role', 'group');
+      anchorListEl.setAttribute('aria-label', 'Keyframe anchors');
+      const anchorControlsRow = el('div', 'h3cp-kf-anchor-controls');
+      const addAnchorBtn = button('+ Add anchor', 'Add another keyframe anchor inside this patch', () => {
+        nodes.ctx.inspector.addGuideAnchor();
+      });
+      const removeAnchorBtn = button('Remove anchor', 'Remove the selected keyframe anchor', () => {
+        nodes.ctx.inspector.removeGuideAnchor();
+      });
+      anchorControlsRow.append(addAnchorBtn, removeAnchorBtn);
+      anchorsWrap.append(anchorListEl, anchorControlsRow);
 
       // 1. Frame picker + Use playhead
       const head = el('div', 'h3cp-kf-head');
@@ -2701,14 +2893,18 @@ PatchInspector.registerKindSection('keyframe_chunk', {
       const thumbImg = el('img', 'h3cp-kf-thumb');
       const clearBtn = button('Clear', 'Clear the current guide still', () => {
         const cur = nodes.ctx;
-        const curKey = `${cur.box.id}:${cur.patch.id}`;
-        cur.inspector._kfNotes.delete(curKey);
-        cur.inspector._dismissPatchReceipt(cur.editor, cur.box.id, cur.patch.id);
-        cur.updatePatch({keyframe_image: null});
+        const curActive = cur.inspector._activeGuide(cur.box.id, cur.patch);
+        if (!curActive) return;
+        const curNoteKey = cur.inspector._kfNoteKey(cur.box.id, cur.patch.id, curActive.frame);
+        cur.inspector._kfNotes.delete(curNoteKey);
+        cur.inspector._dismissPatchReceipt(cur.editor, cur.box.id, cur.patch.id, curActive.frame);
+        cur.inspector._updateGuideAtFrame(cur.box.id, cur.patch.id, curActive.frame, (entry) => {
+          entry.image = null;
+        });
       });
       const emptyThumbNote = el('span', 'h3cp-note', 'No guide still yet — fix with AI or upload a still.');
 
-      // 3. Nested still-edit prompt
+      // 3. Nested still-edit prompt (persisted in timeline state as anchor.retouch_prompt)
       const promptField = el('label', 'h3cp-field');
       const stillPromptEl = el('textarea', 'h3ct-text h3cp-kf-prompt');
       stillPromptEl.rows = 2;
@@ -2748,6 +2944,11 @@ PatchInspector.registerKindSection('keyframe_chunk', {
 
       nodes = {
         ctx: renderCtx,
+        anchorListEl,
+        addAnchorBtn,
+        removeAnchorBtn,
+        anchorsKey: null,
+        renderedAnchorKey: null,
         guideLabel,
         guideInput,
         usePlayheadBtn,
@@ -2767,22 +2968,39 @@ PatchInspector.registerKindSection('keyframe_chunk', {
 
       guideInput.addEventListener('change', () => {
         const cur = nodes.ctx;
+        const curActive = cur.inspector._activeGuide(cur.box.id, cur.patch);
+        if (!curActive) return;
         const lo = cur.patch.in_frame;
         const hi = Math.max(lo, cur.patch.out_frame - 1);
         const raw = String(guideInput.value ?? '').trim();
         const parsed = raw === '' ? lo : Math.round(Number(raw));
         const clamped = Number.isFinite(parsed) ? Math.max(lo, Math.min(hi, parsed)) : lo;
+        const curNoteKey = cur.inspector._kfNoteKey(cur.box.id, cur.patch.id, curActive.frame);
+        const curGuides = guidesOf(cur.patch);
+        if (clamped !== curActive.frame && curGuides.some((g) => g.frame === clamped)) {
+          guideInput.value = String(curActive.frame);
+          cur.inspector._kfNotes.set(curNoteKey, {text: `Anchor already exists at frame f${clamped}.`, problem: true});
+          cur.inspector.render();
+          return;
+        }
         guideInput.value = String(clamped);
-        const curKey = `${cur.box.id}:${cur.patch.id}`;
-        cur.inspector._kfNotes.delete(curKey);
-        cur.inspector._dismissPatchReceipt(cur.editor, cur.box.id, cur.patch.id);
-        cur.updatePatch({guide_frame: clamped});
+        cur.inspector._kfNotes.delete(curNoteKey);
+        cur.inspector._dismissPatchReceipt(cur.editor, cur.box.id, cur.patch.id, curActive.frame);
+        cur.inspector._selectedGuideFrames.set(`${cur.box.id}:${cur.patch.id}`, clamped);
+        cur.inspector._updateGuideAtFrame(cur.box.id, cur.patch.id, curActive.frame, (entry) => {
+          entry.frame = clamped;
+        });
         markCommittedNumberInput(guideInput);
       });
 
       stillPromptEl.addEventListener('input', () => {
         const cur = nodes.ctx;
-        cur.inspector._stillFixPrompts.set(`${cur.box.id}:${cur.patch.id}`, stillPromptEl.value);
+        const curActive = cur.inspector._activeGuide(cur.box.id, cur.patch);
+        if (!curActive) return;
+        const nextVal = stillPromptEl.value;
+        cur.inspector._updateGuideAtFrame(cur.box.id, cur.patch.id, curActive.frame, (entry) => {
+          entry.retouch_prompt = nextVal;
+        }, { typing: true });
       });
 
       fileInput.addEventListener('change', () => {
@@ -2791,34 +3009,58 @@ PatchInspector.registerKindSection('keyframe_chunk', {
         fileInput.value = '';
       });
 
-      card.append(stepHeading, head, thumbSlot, promptField, controlsRow, genHintEl, statusNoteEl);
+      card.append(stepHeading, anchorsWrap, head, thumbSlot, promptField, controlsRow, genHintEl, statusNoteEl);
       container.replaceChildren(card);
       container._h3cpNodes = nodes;
     }
 
     nodes.ctx = renderCtx;
+    const anchorSwitched = nodes.renderedAnchorKey !== anchorKey;
+    nodes.renderedAnchorKey = anchorKey;
+
+    // 0. Update Anchor selector strip + Add / Remove anchor buttons
+    const anchorsKey = `${box.id}:${patch.id}:${activeGuide?.frame ?? 'none'}:${readOnly ? 1 : 0}:${guides.map((g) => `${g.frame}:${g.image?.filename ? 1 : 0}`).join(',')}`;
+    if (nodes.anchorsKey !== anchorsKey) {
+      nodes.anchorsKey = anchorsKey;
+      nodes.anchorListEl.replaceChildren(...guides.map((g) => {
+        const isSelected = activeGuide?.frame === g.frame;
+        const hasImg = Boolean(g.image?.filename);
+        const chip = button(
+          `f${g.frame}`,
+          hasImg ? `Select anchor at frame f${g.frame} (guide still attached)` : `Select anchor at frame f${g.frame}`,
+          () => nodes.ctx.inspector.selectGuideFrame(g.frame),
+          `h3cp-kf-anchor-chip${hasImg ? ' has-image' : ''}`,
+        );
+        chip.dataset.guideFrame = String(g.frame);
+        chip.setAttribute('aria-pressed', String(isSelected));
+        return chip;
+      }));
+    }
+    const canAddMore = nextAvailableGuideFrame(patch) != null;
+    nodes.addAnchorBtn.disabled = readOnly || inspector._kfBusy || !canAddMore;
+    nodes.removeAnchorBtn.disabled = readOnly || inspector._kfBusy || guides.length <= 1;
 
     // 1. Update Guide Frame controls
-    setText(nodes.guideLabel, `Guide frame: f${k}`);
+    setText(nodes.guideLabel, activeGuide ? `Guide frame: f${k}` : 'Guide frame: none');
     nodes.guideInput.min = String(minFrame);
     nodes.guideInput.max = String(maxFrame);
-    if (document.activeElement !== nodes.guideInput || nodes.guideInput.value === nodes.guideInput.dataset.h3cCommittedValue) {
-      nodes.guideInput.value = String(k);
+    if (anchorSwitched || document.activeElement !== nodes.guideInput || nodes.guideInput.value === nodes.guideInput.dataset.h3cCommittedValue) {
+      nodes.guideInput.value = activeGuide ? String(k) : '';
       markCommittedNumberInput(nodes.guideInput);
     }
-    nodes.guideInput.disabled = readOnly;
+    nodes.guideInput.disabled = readOnly || !activeGuide;
     nodes.usePlayheadBtn.title = `Set guide frame to the current playhead frame (clamped to f${minFrame}–f${maxFrame})`;
-    nodes.usePlayheadBtn.disabled = readOnly;
+    nodes.usePlayheadBtn.disabled = readOnly || !activeGuide;
 
     // 2. Update thumbnail preview + Clear + Download frame
-    const hasImage = Boolean(patch.keyframe_image?.filename);
+    const hasImage = Boolean(activeGuide?.image?.filename);
     if (nodes.hasImage !== hasImage) {
       nodes.hasImage = hasImage;
       if (hasImage) nodes.thumbSlot.replaceChildren(nodes.thumbImg, nodes.clearBtn);
       else nodes.thumbSlot.replaceChildren(nodes.emptyThumbNote);
     }
     if (hasImage) {
-      const nextSrc = editor.host?.viewUrl?.(patch.keyframe_image) ?? defaultViewUrl(patch.keyframe_image);
+      const nextSrc = editor.host?.viewUrl?.(activeGuide.image) ?? defaultViewUrl(activeGuide.image);
       if (nodes.thumbImg.getAttribute('src') !== nextSrc) {
         nodes.thumbImg.src = nextSrc;
         if (nodes.thumbImg.getAttribute('src') !== nextSrc) nodes.thumbImg.setAttribute('src', nextSrc);
@@ -2827,21 +3069,21 @@ PatchInspector.registerKindSection('keyframe_chunk', {
       nodes.clearBtn.disabled = readOnly || inspector._kfBusy;
     }
     nodes.downloadBtn.title = `Extract frame f${k} from the active clip take and download as PNG`;
-    nodes.downloadBtn.disabled = inspector._kfBusy;
+    nodes.downloadBtn.disabled = inspector._kfBusy || !activeGuide;
 
     // 3. Update Still edit prompt + Fix with AI + Upload controls
-    if (document.activeElement !== nodes.stillPromptEl) {
-      nodes.stillPromptEl.value = inspector._stillFixPrompts.get(reqKey) ?? '';
+    if (anchorSwitched || document.activeElement !== nodes.stillPromptEl) {
+      nodes.stillPromptEl.value = activeGuide?.retouch_prompt ?? '';
     }
-    nodes.stillPromptEl.disabled = readOnly || inspector._kfBusy;
+    nodes.stillPromptEl.disabled = readOnly || inspector._kfBusy || !activeGuide;
 
     const genStatus = inspector._stillGeneratorStatus(editor, box.id, patch.id);
     nodes.fixBtn.title = genStatus.available
       ? `Extract frame f${k} and generate a fixed guide still via ${genStatus.label || 'still generator'}`
       : genStatus.reason;
-    nodes.fixBtn.disabled = readOnly || inspector._kfBusy || !genStatus.available;
-    nodes.fileInput.disabled = readOnly || inspector._kfBusy;
-    nodes.uploadBtn.disabled = readOnly || inspector._kfBusy;
+    nodes.fixBtn.disabled = readOnly || inspector._kfBusy || !activeGuide || !genStatus.available;
+    nodes.fileInput.disabled = readOnly || inspector._kfBusy || !activeGuide;
+    nodes.uploadBtn.disabled = readOnly || inspector._kfBusy || !activeGuide;
 
     const showGenHint = Boolean(!genStatus.available && genStatus.reason);
     setText(nodes.genHintEl, showGenHint ? genStatus.reason : '');
@@ -2850,18 +3092,18 @@ PatchInspector.registerKindSection('keyframe_chunk', {
     // 4. Live status note (supersedes queued _kfNotes when async receipt transitions to complete/failed/cancelled)
     let statusText = '';
     let statusProblem = false;
-    const kfNote = inspector._kfNotes.get(reqKey);
+    const kfNote = inspector._kfNotes.get(noteKey);
     if (kfNote?.fromReceipt) {
-      const tracked = inspector._patchStillReceiptById(editor, box.id, patch.id, kfNote.promptId);
+      const tracked = inspector._patchStillReceiptById(editor, box.id, patch.id, kfNote.promptId, activeGuide?.frame);
       if (tracked?.state === 'complete') {
         const readyFrame = tracked.target?.frame ?? kfNote.frame ?? k;
         const readyNote = {text: `Guide still ready for f${readyFrame}.`, problem: false};
-        inspector._kfNotes.set(reqKey, readyNote);
+        inspector._kfNotes.set(noteKey, readyNote);
         statusText = readyNote.text;
         statusProblem = false;
       } else if (tracked?.state === 'failed' || tracked?.state === 'cancelled') {
         const errNote = {text: tracked.error || `Still generation ${tracked.state}.`, problem: true};
-        inspector._kfNotes.set(reqKey, errNote);
+        inspector._kfNotes.set(noteKey, errNote);
         statusText = errNote.text;
         statusProblem = true;
       } else if (tracked) {
@@ -2879,9 +3121,9 @@ PatchInspector.registerKindSection('keyframe_chunk', {
     } else if (kfNote?.text) {
       statusText = kfNote.text;
       statusProblem = Boolean(kfNote.problem);
-    } else {
-      const pendingReceipt = inspector._pendingPatchStillReceipt(editor, box.id, patch.id);
-      const dismissedId = inspector._kfDismissedReceipts.get(reqKey);
+    } else if (activeGuide) {
+      const pendingReceipt = inspector._pendingPatchStillReceipt(editor, box.id, patch.id, activeGuide.frame);
+      const dismissedId = inspector._kfDismissedReceipts.get(noteKey);
       if (pendingReceipt && pendingReceipt.state !== 'complete'
           && (!pendingReceipt.prompt_id || pendingReceipt.prompt_id !== dismissedId)) {
         const isErr = pendingReceipt.state === 'failed' || pendingReceipt.state === 'cancelled' || Boolean(pendingReceipt.error);

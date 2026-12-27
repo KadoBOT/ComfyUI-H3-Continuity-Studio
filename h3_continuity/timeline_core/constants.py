@@ -115,11 +115,12 @@ JOIN_BRIDGES_FEATURE = "join-bridges-1"
 
 
 STRUCTURED_PROMPTS_FEATURE = prompt_spec.FEATURE
+CLIP_LORAS_FEATURE = "clip-loras-1"
 
 
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH,
             VIDEO_LAYERS_FEATURE, TRACKS_FEATURE, SCENE_MAPS_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE,
-            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE)
+            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE, CLIP_LORAS_FEATURE)
 
 def reference_disabled(name, disabled):
     return name in disabled or (name.startswith("video_audio") and name.replace("video_audio", "video") in disabled)

@@ -496,6 +496,7 @@ def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, c
         audio_continuation=parsed.audio_continuation)
     segment.preserve_following = True
     segment.regeneration = recovery
+    segment.lora_overrides = rules.active_lora_overrides(box.box.lora_overrides)
     following_index = rules.following_index(parsed,next_index)
     following = by_index.get(following_index+1) if following_index is not None else None
     ending = 0
