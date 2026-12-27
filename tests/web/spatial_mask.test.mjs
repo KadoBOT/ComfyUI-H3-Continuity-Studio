@@ -380,3 +380,278 @@ test('PatchInspector Stage mask editor mounts on studio.stage, paints, uploads, 
     globalThis.fetch = origFetch;
   }
 });
+
+test('PatchInspector resets per-patch mask strokes, dirty flag, base image, and default feather/invert when switching targets', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const stageEl = document.createElement('div');
+  stageEl.classList.add('h3c-stage');
+  document.body.append(stageEl);
+
+  const patchA = {
+    id: 'p_a',
+    kind: 'ai_chunk',
+    in_frame: 0,
+    out_frame: 30,
+    prompt: 'Fix A',
+    audio_mode: 'keep_original',
+    bypass: false,
+  };
+  const patchB = {
+    id: 'p_b',
+    kind: 'ai_chunk',
+    in_frame: 30,
+    out_frame: 60,
+    prompt: 'Fix B',
+    audio_mode: 'keep_original',
+    bypass: false,
+  };
+  const clip = { id: 'b1', frames: 90, patches: [patchA, patchB] };
+  const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+
+  const editor = {
+    state,
+    status: {},
+    host: {
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+    },
+    commit: () => {},
+    sync: () => {},
+    _isPatchStale: () => false,
+  };
+  const studio = { stage: stageEl, editor, refresh: () => {} };
+
+  const origFetch = globalThis.fetch;
+  let uploadCount = 0;
+  globalThis.fetch = async () => {
+    uploadCount += 1;
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        file: { filename: `mask_${uploadCount}.png`, subfolder: 'h3_previews', type: 'output' },
+      }),
+    };
+  };
+
+  try {
+    const inspector = new PatchInspector({ editor, studio });
+    document.body.append(inspector.root);
+
+    // Paint strokes and customize feather/invert on Patch A
+    inspector.show('b1', 'p_a');
+    inspector.openMaskEditor();
+    inspector.maskFeatherInput.value = '36';
+    inspector.maskFeatherInput.dispatchEvent({ type: 'change', target: inspector.maskFeatherInput });
+    inspector.maskInvertInput.checked = true;
+    inspector.maskInvertInput.dispatchEvent({ type: 'change', target: inspector.maskInvertInput });
+
+    inspector._maskCanvasEl.dispatchEvent({
+      type: 'pointerdown', clientX: 64, clientY: 36, pointerId: 1, button: 0, preventDefault() {},
+    });
+    inspector._maskCanvasEl.dispatchEvent({
+      type: 'pointermove', clientX: 192, clientY: 144, pointerId: 1, preventDefault() {},
+    });
+    inspector._maskCanvasEl.dispatchEvent({
+      type: 'pointerup', clientX: 192, clientY: 144, pointerId: 1, preventDefault() {},
+    });
+    assert.equal(inspector._maskStrokes.length, 1);
+    assert.equal(inspector._maskDirty, true);
+    assert.equal(inspector._maskFeatherPx, 36);
+    assert.equal(inspector._maskInvert, true);
+
+    // Switch to unmasked Patch B -> all per-patch mask state must reset to defaults
+    inspector.show('b1', 'p_b');
+    assert.equal(inspector._maskOpen, false);
+    assert.equal(inspector._maskStrokes.length, 0);
+    assert.equal(inspector._maskDirty, false);
+    assert.equal(inspector._maskBaseImage, null);
+    assert.equal(inspector._maskBaseBbox, null);
+    assert.equal(inspector._maskFeatherPx, 12);
+    assert.equal(inspector._maskInvert, false);
+    assert.equal(inspector.maskFeatherInput.value, '12');
+    assert.equal(inspector.maskInvertInput.checked, false);
+
+    // Opening and saving on Patch B must not carry over Patch A's strokes, feather, or invert
+    inspector.openMaskEditor();
+    inspector._maskCanvasEl._ops.length = 0;
+    inspector._redrawMaskCanvas();
+    assert.equal(inspector._maskCanvasEl._ops.some(([op]) => op === 'drawImage' || op === 'stroke' || op === 'arc'), false);
+
+    await inspector.saveSpatialMask();
+    assert.equal(clip.patches[1].spatial_mask.feather_px, 12);
+    assert.equal(clip.patches[1].spatial_mask.invert, false);
+    assert.equal(clip.patches[1].spatial_mask.bbox, undefined);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('PatchInspector loads existing spatial_mask.file as base canvas layer, preserves/recomputes bbox, cancels stale loads, and resets on clear', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const stageEl = document.createElement('div');
+  stageEl.classList.add('h3c-stage');
+  document.body.append(stageEl);
+
+  const patchA = {
+    id: 'p_a',
+    kind: 'ai_chunk',
+    in_frame: 0,
+    out_frame: 30,
+    prompt: 'Fix A',
+    audio_mode: 'keep_original',
+    bypass: false,
+    spatial_mask: {
+      file: { filename: 'mask_existing.png', subfolder: 'h3_previews', type: 'output' },
+      feather_px: 18,
+      invert: true,
+      bbox: [0.1, 0.2, 0.3, 0.4],
+    },
+  };
+  const patchB = {
+    id: 'p_b',
+    kind: 'ai_chunk',
+    in_frame: 30,
+    out_frame: 60,
+    prompt: 'Fix B',
+    audio_mode: 'keep_original',
+    bypass: false,
+  };
+  const clip = { id: 'b1', frames: 90, patches: [patchA, patchB] };
+  const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+
+  const editor = {
+    state,
+    status: {},
+    host: {
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+    },
+    commit: () => {},
+    sync: () => {},
+    _isPatchStale: () => false,
+  };
+  const studio = { stage: stageEl, editor, refresh: () => {} };
+
+  const origFetch = globalThis.fetch;
+  const origImage = globalThis.Image;
+  let uploadCount = 0;
+  globalThis.fetch = async () => {
+    uploadCount += 1;
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        file: { filename: `mask_saved_${uploadCount}.png`, subfolder: 'h3_previews', type: 'output' },
+      }),
+    };
+  };
+
+  try {
+    const inspector = new PatchInspector({ editor, studio });
+    document.body.append(inspector.root);
+    inspector.show('b1', 'p_a');
+
+    // 1. Re-opening mask editor on an already-masked patch loads existing.file as base canvas layer
+    inspector.openMaskEditor();
+    assert.ok(inspector._maskBaseImage);
+    assert.equal(inspector._maskBaseImage.src, '/view?filename=mask_existing.png');
+    const drawIdx = inspector._maskCanvasEl._ops.findIndex(([op]) => op === 'drawImage');
+    assert.ok(drawIdx >= 0, 'existing mask base image should be drawn onto canvas');
+
+    // 2. Painting an eraser stroke draws base layer first, then eraser stroke on top
+    inspector.setMaskTool('eraser');
+    inspector._maskCanvasEl._ops.length = 0;
+    inspector._maskCanvasEl.dispatchEvent({
+      type: 'pointerdown', clientX: 120, clientY: 120, pointerId: 2, button: 0, preventDefault() {},
+    });
+    inspector._maskCanvasEl.dispatchEvent({
+      type: 'pointerup', clientX: 120, clientY: 120, pointerId: 2, preventDefault() {},
+    });
+    const baseDrawPos = inspector._maskCanvasEl._ops.findIndex(([op]) => op === 'drawImage');
+    const eraserArcPos = inspector._maskCanvasEl._ops.findIndex(([op]) => op === 'arc');
+    assert.ok(baseDrawPos >= 0 && eraserArcPos > baseDrawPos, 'base image must be drawn under subsequent strokes');
+
+    // 3. Saving without adding brush/rect strokes preserves existing bbox when canvas getImageData has no rasterized pixels
+    await inspector.saveSpatialMask();
+    assert.deepEqual(clip.patches[0].spatial_mask.bbox, [0.1, 0.2, 0.3, 0.4]);
+    assert.equal(clip.patches[0].spatial_mask.feather_px, 18);
+    assert.equal(clip.patches[0].spatial_mask.invert, true);
+
+    // 4. Adding a rectangle stroke unions with existing bbox
+    inspector.setMaskTool('rect');
+    inspector._maskCanvasEl.dispatchEvent({
+      type: 'pointerdown', clientX: 320, clientY: 180, pointerId: 3, button: 0, preventDefault() {},
+    });
+    inspector._maskCanvasEl.dispatchEvent({
+      type: 'pointerup', clientX: 512, clientY: 288, pointerId: 3, preventDefault() {},
+    });
+    await inspector.saveSpatialMask();
+    assert.deepEqual(clip.patches[0].spatial_mask.bbox, [0.1, 0.2, 0.7, 0.6]);
+
+    // 5. When canvas getImageData exposes non-zero luma pixels, _computeMaskBbox recomputes from canvas pixels
+    const canvas = inspector._maskCanvasEl;
+    const ctx2d = canvas.getContext('2d');
+    const origGetImageData = ctx2d.getImageData;
+    ctx2d.getImageData = (x, y, w, h) => {
+      const data = new Uint8ClampedArray(w * h * 4);
+      // Light up a 64x36 region starting at (160, 90) -> [0.25, 0.25, 0.1, 0.1]
+      for (let py = 90; py < 126; py += 1) {
+        for (let px = 160; px < 224; px += 1) {
+          const i = (py * w + px) * 4;
+          data[i] = 255;
+          data[i + 1] = 255;
+          data[i + 2] = 255;
+          data[i + 3] = 255;
+        }
+      }
+      return { data };
+    };
+    try {
+      assert.deepEqual(inspector._computeMaskBbox(), [0.25, 0.25, 0.1, 0.1]);
+    } finally {
+      ctx2d.getImageData = origGetImageData;
+    }
+
+    // 6. clearSpatialMask resets base layer and bbox
+    inspector._maskCanvasEl._ops.length = 0;
+    inspector.clearSpatialMask({ commit: false });
+    assert.equal(inspector._maskBaseImage, null);
+    assert.equal(inspector._maskBaseBbox, null);
+    assert.equal(inspector._computeMaskBbox(), null);
+    assert.equal(inspector._maskCanvasEl._ops.some(([op]) => op === 'drawImage'), false);
+
+    // 7. Ticket cancellation: stale async Image load finishing after close/switch must be ignored
+    const pendingImages = [];
+    globalThis.Image = class DeferredImage {
+      set src(v) {
+        this._src = v;
+        pendingImages.push(this);
+      }
+      get src() { return this._src; }
+    };
+    inspector.closeMaskEditor();
+    inspector.openMaskEditor();
+    assert.equal(pendingImages.length, 1);
+    const staleImg = pendingImages[0];
+
+    // Switch to Patch B before Patch A's mask image finishes loading
+    inspector.show('b1', 'p_b');
+    inspector.openMaskEditor();
+    inspector._maskCanvasEl._ops.length = 0;
+    staleImg.onload?.();
+    assert.equal(inspector._maskBaseImage, null);
+    assert.equal(inspector._maskCanvasEl._ops.some(([op]) => op === 'drawImage'), false);
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.Image = origImage;
+  }
+});

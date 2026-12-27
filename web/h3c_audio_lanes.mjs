@@ -1,10 +1,10 @@
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import * as model from './h3c_timeline_model.mjs?v=04f900371037';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=32e4f5235147';
+import * as model from './h3c_timeline_model.mjs?v=fce48fb118ab';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=fc531e07e8f8';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
-import {freeAudioSlot} from './h3c_voices.mjs?v=03c13e7c3c08';
+import {freeAudioSlot} from './h3c_voices.mjs?v=4e7dde6c0c2f';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1c1f0d134d6d';
 
 const node = (tag, cls, text) => {

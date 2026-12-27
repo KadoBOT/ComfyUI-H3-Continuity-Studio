@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=f3365888cb6a';
-import * as model from './h3c_timeline_model.mjs?v=04f900371037';
+import * as model from './h3c_timeline_model.mjs?v=fce48fb118ab';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=834849f1f604';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=ac7a67f25b10';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1c1f0d134d6d';
@@ -363,6 +363,8 @@ export class PatchInspector {
     this._kfDismissedReceipts = new Map();
     this._maskBusy = false;
     this._maskTicket = 0;
+    this._maskLoadTicket = 0;
+    this._maskTargetKey = null;
     this._maskOpen = false;
     this._maskTool = 'brush'; // 'brush' | 'eraser' | 'rect'
     this._maskBrushSize = 28;
@@ -373,6 +375,9 @@ export class PatchInspector {
     this._maskDragStart = null;
     this._maskDragCurrent = null;
     this._maskStrokes = [];
+    this._maskBaseImage = null;
+    this._maskBaseFileKey = null;
+    this._maskBaseBbox = null;
     this._maskNotes = new Map();
     this._maskOverlayEl = null;
     this._maskCanvasEl = null;
@@ -490,6 +495,8 @@ export class PatchInspector {
     this.target = nextKey ? {boxId, patchId} : null;
     if (prevKey !== nextKey) {
       this.closeMaskEditor();
+      this._resetMaskCanvasState({resetParams: true});
+      this._maskTargetKey = nextKey;
       this.note = null;
       this.activeTab = 'edit';
       if (this.refsDetailsEl) this.refsDetailsEl.open = false;
@@ -1126,6 +1133,64 @@ export class PatchInspector {
 
   // --- Spatial Mask Editor Overlay & Upload ---
 
+  _maskFileKey(file) {
+    if (!file?.filename) return null;
+    return `${file.type ?? 'output'}:${file.subfolder ?? ''}:${file.filename}`;
+  }
+
+  _resetMaskCanvasState({resetParams = true} = {}) {
+    this._maskLoadTicket += 1;
+    this._maskStrokes = [];
+    this._maskDirty = false;
+    this._maskDrawing = false;
+    this._maskDragStart = null;
+    this._maskDragCurrent = null;
+    this._maskBaseImage = null;
+    this._maskBaseFileKey = null;
+    this._maskBaseBbox = null;
+    if (resetParams) {
+      this._maskFeatherPx = 12;
+      this._maskInvert = false;
+    }
+    if (this._maskCanvasEl) this._redrawMaskCanvas();
+  }
+
+  _loadExistingMaskBase(ctx, existing) {
+    const file = existing?.file;
+    const fileKey = this._maskFileKey(file);
+    if (!fileKey) {
+      this._maskLoadTicket += 1;
+      this._maskBaseImage = null;
+      this._maskBaseFileKey = null;
+      this._maskBaseBbox = null;
+      return;
+    }
+    this._maskBaseBbox = Array.isArray(existing.bbox) && existing.bbox.length === 4
+      ? existing.bbox.map((v) => Number(v))
+      : null;
+    if (this._maskBaseImage && this._maskBaseFileKey === fileKey) return;
+    const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
+    const ticket = ++this._maskLoadTicket;
+    this._maskBaseImage = null;
+    this._maskBaseFileKey = null;
+    const url = ctx.editor.host?.viewUrl?.(file) ?? defaultViewUrl(file);
+    if (!url || typeof globalThis.Image !== 'function') return;
+    const img = new globalThis.Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (ticket !== this._maskLoadTicket || !this._maskOpen || this._targetKey() !== reqKey) return;
+      this._maskBaseImage = img;
+      this._maskBaseFileKey = fileKey;
+      this._redrawMaskCanvas();
+    };
+    img.onerror = () => {
+      if (ticket !== this._maskLoadTicket) return;
+      this._maskBaseImage = null;
+      this._maskBaseFileKey = null;
+    };
+    img.src = url;
+  }
+
   _maskCanvasDims() {
     const stageVideo = this.studio?.stage?.querySelector?.('video');
     const vw = Number(stageVideo?.videoWidth) || 0;
@@ -1249,6 +1314,9 @@ export class PatchInspector {
     ctx2d.save?.();
     ctx2d.fillStyle = '#000000';
     ctx2d.fillRect?.(0, 0, canvas.width, canvas.height);
+    if (this._maskBaseImage) {
+      ctx2d.drawImage?.(this._maskBaseImage, 0, 0, canvas.width, canvas.height);
+    }
     for (const stroke of this._maskStrokes) {
       if (stroke.tool === 'rect') {
         ctx2d.fillStyle = '#ffffff';
@@ -1284,8 +1352,56 @@ export class PatchInspector {
     ctx2d.restore?.();
   }
 
+  _computeMaskBboxFromCanvas(canvas) {
+    if (!canvas) return null;
+    const width = canvas.width || 0;
+    const height = canvas.height || 0;
+    if (width <= 0 || height <= 0) return null;
+    const ctx2d = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!ctx2d || typeof ctx2d.getImageData !== 'function') return null;
+    let imgData;
+    try {
+      imgData = ctx2d.getImageData(0, 0, width, height);
+    } catch {
+      return null;
+    }
+    const data = imgData?.data;
+    if (!data || data.length < width * height * 4) return null;
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < height; y += 1) {
+      const rowOffset = y * width * 4;
+      for (let x = 0; x < width; x += 1) {
+        const i = rowOffset + x * 4;
+        if (data[i + 3] > 0 && (data[i] > 0 || data[i + 1] > 0 || data[i + 2] > 0)) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return null;
+    const x0 = Math.max(0, Math.min(1, minX / width));
+    const y0 = Math.max(0, Math.min(1, minY / height));
+    const x1 = Math.max(x0, Math.min(1, (maxX + 1) / width));
+    const y1 = Math.max(y0, Math.min(1, (maxY + 1) / height));
+    const bw = Math.max(1e-4, x1 - x0);
+    const bh = Math.max(1e-4, y1 - y0);
+    return [
+      Number(x0.toFixed(4)),
+      Number(y0.toFixed(4)),
+      Number(Math.min(1 - x0, bw).toFixed(4)),
+      Number(Math.min(1 - y0, bh).toFixed(4)),
+    ];
+  }
+
   _computeMaskBbox() {
     const canvas = this._maskCanvasEl;
+    const pixelBbox = this._computeMaskBboxFromCanvas(canvas);
+    if (pixelBbox) return pixelBbox;
     const width = canvas?.width || 640;
     const height = canvas?.height || 360;
     let minX = width;
@@ -1293,6 +1409,16 @@ export class PatchInspector {
     let maxX = 0;
     let maxY = 0;
     let any = false;
+    if (Array.isArray(this._maskBaseBbox) && this._maskBaseBbox.length === 4) {
+      const [bx, by, bw, bh] = this._maskBaseBbox;
+      if (Number.isFinite(bx) && Number.isFinite(by) && Number.isFinite(bw) && Number.isFinite(bh) && bw > 0 && bh > 0) {
+        minX = Math.min(minX, bx * width);
+        minY = Math.min(minY, by * height);
+        maxX = Math.max(maxX, (bx + bw) * width);
+        maxY = Math.max(maxY, (by + bh) * height);
+        any = true;
+      }
+    }
     for (const stroke of this._maskStrokes) {
       if (stroke.tool === 'eraser') continue;
       if (stroke.tool === 'rect') {
@@ -1356,11 +1482,19 @@ export class PatchInspector {
     if (this.maskInlineHostEl) {
       this.maskInlineHostEl.hidden = mountTarget !== this.maskInlineHostEl;
     }
+    this._loadExistingMaskBase(ctx, existing);
     this._redrawMaskCanvas();
     this.render();
   }
 
   closeMaskEditor() {
+    this._maskLoadTicket += 1;
+    if (!this._maskDirty) {
+      this._maskStrokes = [];
+      this._maskBaseImage = null;
+      this._maskBaseFileKey = null;
+      this._maskBaseBbox = null;
+    }
     if (!this._maskOpen && !this._maskOverlayEl?.parentNode) return;
     this._maskOpen = false;
     this._maskDrawing = false;
@@ -1372,9 +1506,7 @@ export class PatchInspector {
   }
 
   clearSpatialMask({commit = true} = {}) {
-    this._maskStrokes = [];
-    this._maskDirty = false;
-    this._redrawMaskCanvas();
+    this._resetMaskCanvasState({resetParams: false});
     const ctx = this._resolve();
     if (commit && ctx && !ctx.readOnly && ctx.patch.spatial_mask != null) {
       const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
@@ -1408,7 +1540,7 @@ export class PatchInspector {
     return new Blob([pngBytes], {type: 'image/png'});
   }
 
-  async uploadSpatialMaskFile(fileObj, {bbox = null} = {}) {
+  async uploadSpatialMaskFile(fileObj, {bbox = null, fromCanvas = false} = {}) {
     if (!fileObj) return null;
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this._maskBusy) return null;
@@ -1416,6 +1548,8 @@ export class PatchInspector {
     const reqBoxId = ctx.box.id;
     const reqPatchId = ctx.patch.id;
     const reqKey = `${reqBoxId}:${reqPatchId}`;
+    const reqFeatherPx = Math.max(0, Math.min(model.MAX_MASK_FEATHER_PX, Number(this._maskFeatherPx) || 0));
+    const reqInvert = Boolean(this._maskInvert);
     const ticket = ++this._maskTicket;
     this._maskBusy = true;
     this._maskNotes.set(reqKey, {text: 'Saving spatial mask…', problem: false});
@@ -1438,17 +1572,29 @@ export class PatchInspector {
       }
       if (!uploaded?.filename) throw new Error('Uploaded spatial mask descriptor is missing filename.');
       const live = this._resolveTarget(reqBoxId, reqPatchId);
+      let nextMask = null;
       if (live) {
-        const featherPx = Math.max(0, Math.min(model.MAX_MASK_FEATHER_PX, Number(this._maskFeatherPx) || 0));
-        const nextMask = {
+        nextMask = {
           file: structuredClone(uploaded),
-          feather_px: featherPx,
-          invert: Boolean(this._maskInvert),
+          feather_px: reqFeatherPx,
+          invert: reqInvert,
           ...(bbox ? {bbox} : {}),
         };
         this._updateSpecific(reqBoxId, reqPatchId, {spatial_mask: nextMask});
       }
-      this._maskDirty = false;
+      if (this._targetKey() === reqKey) {
+        this._maskDirty = false;
+        this._maskBaseBbox = nextMask?.bbox ? [...nextMask.bbox] : null;
+        if (!fromCanvas) {
+          this._maskStrokes = [];
+          this._maskBaseImage = null;
+          this._maskBaseFileKey = null;
+          if (this._maskOpen && live && nextMask) {
+            this._loadExistingMaskBase(live, nextMask);
+            this._redrawMaskCanvas();
+          }
+        }
+      }
       this._maskNotes.set(reqKey, {text: `Saved spatial mask (${uploaded.filename}).`, problem: false});
       return uploaded;
     } catch (error) {
@@ -1463,7 +1609,7 @@ export class PatchInspector {
   async saveSpatialMask() {
     const blob = await this._exportMaskBlob();
     const bbox = this._computeMaskBbox();
-    return this.uploadSpatialMaskFile(blob, {bbox});
+    return this.uploadSpatialMaskFile(blob, {bbox, fromCanvas: true});
   }
 
   _syncTakesTabBadge() {
@@ -1984,11 +2130,21 @@ export class PatchInspector {
     const ctx = this._resolve();
     if (!ctx) {
       this.closeMaskEditor();
+      if (this._maskTargetKey !== null) {
+        this._resetMaskCanvasState({resetParams: true});
+        this._maskTargetKey = null;
+      }
       this._kindSectionKey = null;
       this._audioExtraKey = null;
       this.emptyEl.hidden = false;
       this.contentEl.hidden = true;
       return;
+    }
+    const currentKey = `${ctx.box.id}:${ctx.patch.id}`;
+    if (this._maskTargetKey !== currentKey) {
+      this.closeMaskEditor();
+      this._resetMaskCanvasState({resetParams: true});
+      this._maskTargetKey = currentKey;
     }
     this.emptyEl.hidden = true;
     this.contentEl.hidden = false;
