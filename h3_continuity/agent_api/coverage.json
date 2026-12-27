@@ -669,6 +669,11 @@
         "h3_takes_rate"
       ]
     },
+    "POST /h3c/timeline/takes/reconcile": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Session-only browser undo/redo manifest reconciliation; MCP agents switch or clear takes via h3_takes_use, h3_takes_clear, or h3_checkpoints."
+    },
     "POST /h3c/timeline/takes/use": {
       "status": "mcp_covered",
       "tools": [

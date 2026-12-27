@@ -6,7 +6,7 @@ import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin
 import {replaceChanged, setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import {freeAudioSlot} from './h3c_voices.mjs?v=27fc5e4b131e';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=941b114f3b01';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=47cff42f4676';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
