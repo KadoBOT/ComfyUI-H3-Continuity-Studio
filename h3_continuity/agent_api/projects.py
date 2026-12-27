@@ -609,47 +609,138 @@ def _text_audio_assets(line, api, timeline_node):
     return [dict(file=file, sha256=checksum, bindings=[binding])]
 
 
+def _fetch_saved_project_rows():
+    with studio_db.connect() as db:
+        return db.execute(
+            """
+            SELECT p.id, p.title, p.sequence, p.revision, p.box_count,
+                   p.timeline_json, p.workflow_snapshot_json,
+                   (SELECT COUNT(*) FROM project_checkpoints c WHERE c.project_id = p.id) AS checkpoints
+            FROM projects p
+            WHERE p.revision > 0
+            ORDER BY p.id ASC
+            """
+        ).fetchall()
+
+
+def _parse_workflow_snapshot(raw_snapshot):
+    if not raw_snapshot:
+        return None
+    try:
+        parsed = json.loads(raw_snapshot)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _parse_timeline_json(raw_timeline):
+    try:
+        parsed = json.loads(raw_timeline or '{}')
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _discover_timeline_nodes(snapshot):
+    timeline_nodes = []
+    if isinstance(snapshot, dict):
+        ui = snapshot.get('workflow_ui')
+        if isinstance(ui, dict) and isinstance(ui.get('nodes'), list):
+            timeline_nodes = [
+                str(n['id'])
+                for n in ui['nodes']
+                if isinstance(n, dict) and n.get('type') == 'H3C_Timeline' and 'id' in n
+            ]
+        if not timeline_nodes and snapshot.get('timeline_node'):
+            timeline_nodes = [str(snapshot['timeline_node'])]
+    if not timeline_nodes:
+        timeline_nodes = ['1']
+    timeline_nodes.sort()
+    return timeline_nodes
+
+
+def _summarize_target(target, project_revision, sequence, snapshot, current):
+    target = _target(target)
+    if isinstance(snapshot, dict) and isinstance(snapshot.get('workflow_ui'), dict):
+        ui_raw = snapshot['workflow_ui']
+        if not isinstance(ui_raw.get('nodes'), list) or not isinstance(ui_raw.get('links'), list):
+            raise APIError('invalid_workflow', 'Workflow must be a valid ComfyUI graph object.')
+        ui = _apply_current_to_ui(target, ui_raw, current)
+        ui = _effective_controls(ui)
+        _guard(target, ui)
+        api, _ = _execution(snapshot, ui)
+        execution_ready = api is not None
+    else:
+        _guard_sequence(sequence)
+        execution_ready = False
+    revision = {
+        'project': project_revision,
+        'snapshot': snapshot.get('revision', 0) if isinstance(snapshot, dict) else 0,
+    }
+    return revision, execution_ready
+
+
 def list_projects(cursor=None, limit=50):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise APIError('invalid_request', 'Native page size must be 1..100.')
     offset = int(cursor or 0)
     if offset < 0:
         raise APIError('invalid_request', 'Invalid native project cursor.')
+
+    db_rows = _fetch_saved_project_rows()
+    target_count = offset + limit + 1
     rows = []
-    with project_store.LOCK:
-        for item in project_store.list_projects():
-            pid = item['id']
-            snapshot = project_store.load_workflow_snapshot(pid)
-            timeline_nodes = []
-            if isinstance(snapshot, dict):
-                ui = snapshot.get('workflow_ui')
-                if isinstance(ui, dict) and isinstance(ui.get('nodes'), list):
-                    timeline_nodes = [str(n['id']) for n in ui['nodes'] if n.get('type') == 'H3C_Timeline']
-                if not timeline_nodes and snapshot.get('timeline_node'):
-                    timeline_nodes = [str(snapshot['timeline_node'])]
-            if not timeline_nodes:
-                timeline_nodes = ['1']
-            for tnode in timeline_nodes:
-                target = {'kind': 'native', 'project_id': pid, 'timeline_node': tnode}
-                try:
-                    view = read(target)
-                    rows.append({
-                        'target': target,
-                        'revision': view['revision'],
-                        'execution_ready': view['execution_ready'],
-                        'title': item.get('title') or '',
-                        'sequence': item.get('sequence') or '',
-                        'boxes': item.get('boxes', 0),
-                        'checkpoints': item.get('checkpoints', 0),
-                    })
-                except APIError as error:
-                    if error.code != 'managed_target':
-                        logging.warning(
-                            "Skipping unreadable native project %s (timeline node %s): %s",
-                            pid,
-                            tnode,
-                            error,
-                        )
-                    continue
-    rows.sort(key=lambda row: (row['target']['project_id'], row['target']['timeline_node']))
-    return dict(projects=rows[offset:offset + limit], next_cursor=str(offset + limit) if len(rows) > offset + limit else None)
+
+    for row in db_rows:
+        if len(rows) >= target_count:
+            break
+        pid = row['id']
+        title = row['title'] or 'Untitled project'
+        sequence = row['sequence'] or ''
+        project_revision = int(row['revision'])
+        boxes = int(row['box_count'])
+        checkpoints = int(row['checkpoints'])
+
+        raw_snapshot = row['workflow_snapshot_json']
+        snapshot = _parse_workflow_snapshot(raw_snapshot) if raw_snapshot else None
+        timeline_nodes = _discover_timeline_nodes(snapshot)
+
+        current = None
+        if isinstance(snapshot, dict) and isinstance(snapshot.get('workflow_ui'), dict):
+            current = {
+                'sequence': sequence,
+                'timeline': _parse_timeline_json(row['timeline_json']),
+                'revision': project_revision,
+            }
+
+        for tnode in timeline_nodes:
+            target = {'kind': 'native', 'project_id': pid, 'timeline_node': tnode}
+            try:
+                revision, execution_ready = _summarize_target(
+                    target, project_revision, sequence, snapshot, current
+                )
+            except APIError as error:
+                if error.code != 'managed_target':
+                    logging.warning(
+                        "Skipping unreadable native project %s (timeline node %s): %s",
+                        pid,
+                        tnode,
+                        error,
+                    )
+                continue
+            rows.append({
+                'target': target,
+                'revision': revision,
+                'execution_ready': execution_ready,
+                'title': title,
+                'sequence': sequence,
+                'boxes': boxes,
+                'checkpoints': checkpoints,
+            })
+            if len(rows) >= target_count:
+                break
+
+    return dict(
+        projects=rows[offset:offset + limit],
+        next_cursor=str(offset + limit) if len(rows) > offset + limit else None,
+    )

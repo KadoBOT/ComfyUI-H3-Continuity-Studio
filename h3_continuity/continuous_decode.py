@@ -396,8 +396,8 @@ def _assemble_fallback_audio(folder: str, entries: list[dict], *, loop_trim: boo
         wave = store.load_waveform(folder, entry) if sr else None
         played = store.played_frames(entry)
         count = played - 1 if (loop_trim and idx == len(entries) - 1 and played > 1) else played
-        break_seam = idx == 0 or int(entry.get("context_frames") or 0) <= 0
-        items.append((entry, 0, count, played, wave, sr, break_seam))
+        continues_prev = idx > 0 and int(entry.get("context_frames") or 0) > 0
+        items.append((entry, 0, count, played, wave, sr, False, continues_prev))
     return media.assemble_entry_audio(items, loop_wrap=loop_trim)
 
 
@@ -518,9 +518,6 @@ def export_continuous_latent(
             else:
                 notes.append("audio_vae not connected: reused saved segment waveforms.")
 
-    sr = audio_halo._resolve_sample_rate(audio_vae) if has_latent_audio else (fallback_audio[1] if fallback_audio else 32000)
-    will_mux_audio = has_latent_audio or (fallback_audio is not None)
-
     safe_suffix = _sanitize_suffix(output_suffix)
     ext = spec["extension"]
     target_audio_fmt = spec["audio_format"]
@@ -548,13 +545,15 @@ def export_continuous_latent(
                 video_bitrate=spec["video_bitrate"],
             )
             audio_stream = None
+            stream_sr: int | None = None
             stream_audio_channels = 2
-            if will_mux_audio:
-                stream_audio_channels = min(2, max(1, int(fallback_audio[0].shape[0]))) if fallback_audio is not None else 2
+            if not has_latent_audio and fallback_audio is not None:
+                stream_sr = int(fallback_audio[1])
+                stream_audio_channels = min(2, max(1, int(fallback_audio[0].shape[0])))
                 audio_stream = media._add_audio_stream(
                     container_out,
                     torch.zeros((stream_audio_channels, 1)),
-                    sr,
+                    stream_sr,
                     audio_format=target_audio_fmt,
                     audio_bitrate=spec["audio_bitrate"],
                 )
@@ -577,6 +576,50 @@ def export_continuous_latent(
                 if loop_trim and is_last_scene and keep_frames > 1:
                     keep_frames -= 1
                 end_frame = drop_head + keep_frames
+
+                if has_latent_audio and scene_audio is not None:
+                    raw_wave, wave_sr = audio_halo.decode_audio_halo(
+                        audio_vae,
+                        scene_audio,
+                        core_ticks=int(audio_core_ticks),
+                        halo_ticks=int(audio_halo_ticks),
+                        normalize="raw",
+                    )
+                    wave_sr = int(wave_sr)
+                    if audio_stream is None:
+                        stream_sr = wave_sr
+                        stream_audio_channels = min(2, max(1, int(raw_wave.shape[0])))
+                        audio_stream = media._add_audio_stream(
+                            container_out,
+                            torch.zeros((stream_audio_channels, 1)),
+                            stream_sr,
+                            audio_format=target_audio_fmt,
+                            audio_bitrate=spec["audio_bitrate"],
+                        )
+                    elif wave_sr != stream_sr and raw_wave.shape[-1] > 1:
+                        target_len = max(2, round(int(raw_wave.shape[-1]) * stream_sr / wave_sr))
+                        raw_wave = audio_halo._sinc_resample(raw_wave.detach().float().cpu(), target_len)
+                    assert stream_sr is not None
+                    hop = audio_halo._resolve_hop(audio_vae, stream_sr)
+                    tol = max(hop, 800)
+                    skip_s = timing.sample_at_frame(drop_head, stream_sr)
+                    if skip_s > 0:
+                        raw_wave = raw_wave[:, skip_s:]
+                    want_s = timing.sample_at_frame(keep_frames, stream_sr)
+                    if loop_trim and is_last_scene and scene.played_frames > keep_frames:
+                        full_want_s = timing.sample_at_frame(scene.played_frames, stream_sr)
+                        fitted_full = audio_halo.fit_audio_samples(raw_wave, full_want_s, stream_sr, tolerance_samples=tol)
+                        fitted = fitted_full[:, :want_s]
+                        extra_want = max(timing.sample_at_frame(1, stream_sr), round(media.LOOP_AUDIO_CROSSFADE_SECONDS * stream_sr))
+                        tail_slice = fitted_full[:, want_s : want_s + extra_want]
+                        if tail_slice.shape[1] >= 2:
+                            loop_extra_tail = tail_slice.clone()
+                        del fitted_full
+                    else:
+                        fitted = audio_halo.fit_audio_samples(raw_wave, want_s, stream_sr, tolerance_samples=tol)
+                    scene_waves.append(fitted)
+                    del raw_wave
+                del scene_audio
 
                 dec_mode, chunk_iter = iter_video_vae_chunks(vae, scene_video)
                 if dec_mode not in decoder_modes:
@@ -617,41 +660,13 @@ def export_continuous_latent(
                 finally:
                     chunk_iter.close()
 
-                if has_latent_audio and scene_audio is not None:
-                    raw_wave, wave_sr = audio_halo.decode_audio_halo(
-                        audio_vae,
-                        scene_audio,
-                        core_ticks=int(audio_core_ticks),
-                        halo_ticks=int(audio_halo_ticks),
-                        normalize="raw",
-                    )
-                    sr = wave_sr
-                    hop = audio_halo._resolve_hop(audio_vae, sr)
-                    tol = max(hop, 800)
-                    skip_s = timing.sample_at_frame(drop_head, sr)
-                    if skip_s > 0:
-                        raw_wave = raw_wave[:, skip_s:]
-                    want_s = timing.sample_at_frame(keep_frames, sr)
-                    if loop_trim and is_last_scene and scene.played_frames > keep_frames:
-                        full_want_s = timing.sample_at_frame(scene.played_frames, sr)
-                        fitted_full = audio_halo.fit_audio_samples(raw_wave, full_want_s, sr, tolerance_samples=tol)
-                        fitted = fitted_full[:, :want_s]
-                        extra_want = max(timing.sample_at_frame(1, sr), round(media.LOOP_AUDIO_CROSSFADE_SECONDS * sr))
-                        tail_slice = fitted_full[:, want_s : want_s + extra_want]
-                        if tail_slice.shape[1] >= 2:
-                            loop_extra_tail = tail_slice.clone()
-                        del fitted_full
-                    else:
-                        fitted = audio_halo.fit_audio_samples(raw_wave, want_s, sr, tolerance_samples=tol)
-                    scene_waves.append(fitted)
-                    del raw_wave
-
-                del scene_video, scene_audio
+                del scene_video
 
             container_out.mux(video_stream.encode(None))
 
             if audio_stream is not None:
                 if has_latent_audio and scene_waves:
+                    assert stream_sr is not None
                     max_ch = stream_audio_channels
                     norm_waves = [
                         w[:max_ch] if w.shape[0] >= max_ch else w.repeat(max_ch, 1)[:max_ch]
@@ -667,20 +682,21 @@ def export_continuous_latent(
                     total_s = int(full_wave.shape[1])
                     for idx_c, cut_pos in enumerate(cut_positions):
                         seg_len = int(norm_waves[idx_c + 1].shape[1])
-                        media._declick_cut(full_wave, cut_pos, seg_len, total_s, sr)
+                        media._declick_cut(full_wave, cut_pos, seg_len, total_s, stream_sr)
                     if loop_trim:
-                        full_wave = media.apply_loop_audio_crossfade(full_wave, sr, extra_tail=loop_extra_tail)
+                        full_wave = media.apply_loop_audio_crossfade(full_wave, stream_sr, extra_tail=loop_extra_tail)
                     if audio_normalize == "film_std5":
                         full_wave = audio_halo.apply_std5_normalization(full_wave)
                     if target_audio_fmt == "aac":
-                        _mux_audio_chunked(container_out, audio_stream, full_wave, sr)
+                        _mux_audio_chunked(container_out, audio_stream, full_wave, stream_sr)
                     else:
-                        media._mux_audio(container_out, audio_stream, full_wave, sr, audio_format=target_audio_fmt)
+                        media._mux_audio(container_out, audio_stream, full_wave, stream_sr, audio_format=target_audio_fmt)
                 elif fallback_audio is not None:
+                    fallback_sr = stream_sr or fallback_audio[1]
                     if target_audio_fmt == "aac":
-                        _mux_audio_chunked(container_out, audio_stream, fallback_audio[0], fallback_audio[1])
+                        _mux_audio_chunked(container_out, audio_stream, fallback_audio[0], fallback_sr)
                     else:
-                        media._mux_audio(container_out, audio_stream, fallback_audio[0], fallback_audio[1], audio_format=target_audio_fmt)
+                        media._mux_audio(container_out, audio_stream, fallback_audio[0], fallback_sr, audio_format=target_audio_fmt)
 
         written_path, replace_note = media._replace(tmp_path, dst_path)
         tmp_path = None
