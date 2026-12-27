@@ -204,7 +204,7 @@ const CSS = `
 .h3cl-pin {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px;
-  background: transparent; color: #677080; cursor: pointer;
+  background: transparent; color: var(--h3c-icon-muted, #8892a4); cursor: pointer;
 }
 .h3cl-pin:hover { background: rgba(255, 255, 255, 0.06); color: #dfe3ea; }
 .h3cl-pin[aria-pressed="true"] { color: #e2b857; }
