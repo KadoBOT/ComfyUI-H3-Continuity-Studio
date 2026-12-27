@@ -1,24 +1,25 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
+import * as model from './h3c_timeline_model.mjs?v=04f900371037';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=908be6eadeba';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=8943d58c0a19';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=04f900371037';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=475aa9f8a4d5';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=cfea900f0374';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=cd10ecd4d326';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=2c1861f4bf72';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=da95432cbe9f';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=a4b6a45db7fd';
-import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=05afe0741cb2';
+import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=908be6eadeba';
+import { icon } from './h3c_icons.mjs?v=f3365888cb6a';
+import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=04f900371037';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=99cdd3613405';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=47cff42f4676';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=b671b61719a4';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=987a2188fe2a';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -34,8 +35,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=470ff14ed0f6';
-import { placeClip } from './h3c_track_editor.mjs?v=47682d34ab64';
+} from './h3c_timeline_interactions.mjs?v=ecada1d02306';
+import { placeClip } from './h3c_track_editor.mjs?v=cc76e8551af3';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -6779,6 +6780,7 @@ export class ExpandedTimeline {
     pick.type = 'button';
     pick.dataset.action = 'section-picker';
     pick.setAttribute('aria-haspopup', 'menu');
+    pick.setAttribute('aria-expanded', 'false');
     pick.title = 'Choose the part of the prompt to write';
     pick.append(el('span', 'h3cet-sec-word', 'Section'), el('span', null, activeSec.label), icon('chevron'));
     pick.addEventListener('click', (e) => {
@@ -7208,6 +7210,7 @@ export class ExpandedTimeline {
   }
 
   _openSectionMenu(box, summary, anchorEl) {
+    const menuItems = [];
     this._openAnchoredPopover(`sec:${box.id}`, anchorEl, (pop) => {
       pop.setAttribute('aria-label', 'Prompt sections');
       for (const [groupKey, groupTitle] of SECTION_GROUPS) {
@@ -7229,11 +7232,26 @@ export class ExpandedTimeline {
             this._composerSection = sec.key;
             this._closeSubPopover();
             this._renderComposer();
+            this._composerEl?.querySelector?.('[data-action="section-picker"]')?.focus?.();
           });
+          menuItems.push(row);
           pop.append(row);
         }
       }
-    }, { className: 'h3cet-sec-menu', align: 'left' });
+    }, {
+      className: 'h3cet-sec-menu',
+      align: 'left',
+      role: 'menu',
+      ariaLabel: 'Prompt section',
+      onMount: (pop) => bindMenuPopover({
+        menu: pop,
+        trigger: anchorEl,
+        items: menuItems,
+        itemRole: 'menuitemradio',
+        label: 'Prompt section',
+        onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
+      }),
+    });
   }
 
   _buildChipsRow(state, box, idx, layer, layerId, video, summary, readOnly) {
@@ -8679,21 +8697,23 @@ export class ExpandedTimeline {
     pop.style.top = `${Math.round(top)}px`;
   }
 
-  _openAnchoredPopover(key, anchorEl, build, { preferUp = false, align = 'center', className = '', label = '' } = {}) {
+  _openAnchoredPopover(key, anchorEl, build, { preferUp = false, align = 'center', className = '', label = '', role = 'dialog', ariaLabel = null, onMount = null } = {}) {
     if (this._activePopover?.key === key) {
-      this._closeSubPopover();
+      this._closeSubPopover({ restoreFocus: true });
       return;
     }
     this._closeSubPopover();
     const pop = el('div', `h3cet-popover ${className}`.trim());
     pop.tabIndex = -1;
     pop.dataset.popover = key;
-    pop.setAttribute('role', 'dialog');
-    pop.setAttribute('aria-modal', 'true');
+    pop.setAttribute('role', role);
+    if (role === 'dialog') pop.setAttribute('aria-modal', 'true');
+    const explicitLabel = ariaLabel || label;
+    if (explicitLabel) pop.setAttribute('aria-label', explicitLabel);
     pop.addEventListener('click', (event) => event.stopPropagation());
     build(pop);
     if (pop.getAttribute('aria-label') == null && pop.getAttribute('aria-labelledby') == null) {
-      const derivedLabel = label
+      const derivedLabel = explicitLabel
         || pop.querySelector?.('.h3cet-pop-title')?.textContent?.trim()
         || anchorEl?.getAttribute?.('aria-label')?.trim()
         || anchorEl?.textContent?.trim()
@@ -8703,7 +8723,8 @@ export class ExpandedTimeline {
     this.root.append(pop);
     this._positionPopover(pop, anchorEl, { preferUp, align });
     anchorEl.classList.add('is-open');
-    const focusTrap = createModalFocusManager({
+    const mountHandle = typeof onMount === 'function' ? onMount(pop) : null;
+    const focusTrap = mountHandle ? null : createModalFocusManager({
       container: pop,
       fallbackFocus: () => {
         if (anchorEl?.isConnected) return anchorEl;
@@ -8711,7 +8732,7 @@ export class ExpandedTimeline {
         return this.root;
       },
     });
-    focusTrap.activate();
+    focusTrap?.activate();
     this._activePopover = {
       key,
       el: pop,
@@ -8722,10 +8743,12 @@ export class ExpandedTimeline {
         if (!liveAnchor) { this._closeSubPopover(); return; }
         this._positionPopover(pop, liveAnchor, { preferUp, align });
       },
-      close: () => {
+      close: (opts = {}) => {
+        if (typeof mountHandle?.destroy === 'function') mountHandle.destroy(opts);
+        else if (typeof mountHandle === 'function') mountHandle(opts);
         pop.remove();
         anchorEl.classList.remove('is-open');
-        focusTrap.deactivate({ restoreFocus: true });
+        focusTrap?.deactivate({ restoreFocus: opts.restoreFocus !== false });
       },
     };
   }
@@ -9623,11 +9646,11 @@ export class ExpandedTimeline {
     if (this.playheadCap) this.playheadCap.style.left = `${trackX}px`;
   }
 
-  _closeSubPopover() {
+  _closeSubPopover(opts = {}) {
     const current = this._activePopover;
     if (!current) return false;
     this._activePopover = null;
-    if (typeof current.close === 'function') current.close();
+    if (typeof current.close === 'function') current.close(opts);
     else if (typeof current.remove === 'function') current.remove();
     else if (current.el) current.el.hidden = true;
     return true;
@@ -9636,7 +9659,7 @@ export class ExpandedTimeline {
   // Escape hierarchy: connect popover -> sub-popover -> floating composer -> return false (Studio handles Escape).
   closePopover() {
     if (this._closeMemConnectPopover()) return true;
-    if (this._closeSubPopover()) return true;
+    if (this._closeSubPopover({ restoreFocus: true })) return true;
     if (this.closeComposer()) return true;
     return false;
   }

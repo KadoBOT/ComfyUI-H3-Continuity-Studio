@@ -1,0 +1,424 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {findAll, installDom} from './fake_dom.mjs';
+
+installDom();
+const proto = Object.getPrototypeOf(document.createElement('div'));
+proto.getBoundingClientRect ??= () => ({left: 0, top: 0, right: 900, bottom: 300, width: 900, height: 300});
+if (!('validity' in proto)) Object.defineProperty(proto, 'validity', {get: () => ({valid: true})});
+proto.querySelectorAll ??= function querySelectorAll(selector) {
+  if (selector === '[data-focus]') return findAll(this, (n) => n.dataset?.focus != null);
+  return [];
+};
+proto.querySelector ??= function querySelector(selector) {
+  if (selector === '[data-action="section-picker"]') {
+    return findAll(this, (n) => n.dataset?.action === 'section-picker')[0] ?? null;
+  }
+  return null;
+};
+proto.setCustomValidity ??= () => {};
+proto.focus = function focus() { document.activeElement = this; };
+proto.blur = function blur() { if (document.activeElement === this) document.activeElement = null; };
+proto.closest ??= function closest(selector) {
+  const classes = selector.split(',').map((part) => part.trim()).filter((part) => part.startsWith('.')).map((part) => part.slice(1));
+  for (let node = this; node; node = node.parentNode) {
+    if (classes.some((cls) => node.classList?.contains?.(cls))) return node;
+  }
+  return null;
+};
+
+globalThis.window ??= {
+  addEventListener() {},
+  removeEventListener() {},
+  devicePixelRatio: 1,
+};
+globalThis.document.body ??= document.createElement('body');
+globalThis.document.documentElement ??= document.createElement('html');
+globalThis.document.addEventListener ??= () => {};
+globalThis.document.removeEventListener ??= () => {};
+globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+globalThis.innerWidth ??= 1440;
+globalThis.innerHeight ??= 900;
+
+const {bindTablist, bindSplitter, bindMenuPopover} = await import('../../web/h3c_a11y.mjs');
+const {Studio} = await import('../../web/h3c_studio.mjs');
+const {CameraPickerModal} = await import('../../web/h3c_camera_picker.mjs');
+const {LibraryManager} = await import('../../web/h3c_library_manager.mjs');
+const {SceneMapPage} = await import('../../web/h3c_scene_map_panel.mjs');
+const {ReferencePreparationPanel} = await import('../../web/h3c_reference_preparation.mjs');
+const {formHarness} = await import('./prompt_form_fixture.mjs');
+const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
+
+// prompt_form_fixture.mjs calls installDom(), so ensure document helpers exist after import
+const origCreateElement = globalThis.document.createElement;
+globalThis.document.createElement = (tag) => {
+  const node = origCreateElement(tag);
+  node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+  node.style.removeProperty ??= (k) => { delete node.style[k]; };
+  return node;
+};
+globalThis.document.body ??= document.createElement('body');
+globalThis.document.documentElement ??= document.createElement('html');
+globalThis.document.addEventListener ??= () => {};
+globalThis.document.removeEventListener ??= () => {};
+
+function keydown(target, key) {
+  let prevented = false;
+  let stopped = false;
+  target.dispatchEvent({
+    type: 'keydown',
+    key,
+    bubbles: true,
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  return {prevented, stopped};
+}
+
+test('bindTablist enforces ARIA roles, removes aria-pressed, links IDs, skips hidden tabs, and supports keyboard nav', () => {
+  const container = document.createElement('div');
+  const panel = document.createElement('div');
+  const a = document.createElement('button');
+  const b = document.createElement('button');
+  const c = document.createElement('button');
+  a.setAttribute('aria-pressed', 'true');
+  b.hidden = true;
+  container.append(a, b, c);
+
+  let selected = 'a';
+  const tl = bindTablist({
+    container,
+    tabs: [{key: 'a', tab: a}, {key: 'b', tab: b}, {key: 'c', tab: c}],
+    panel,
+    activeKey: selected,
+    prefix: 'unit-tl',
+    label: 'Unit tabs',
+    onSelect: (key) => { selected = key; },
+  });
+
+  assert.equal(container.getAttribute('role'), 'tablist');
+  assert.equal(container.getAttribute('aria-label'), 'Unit tabs');
+  assert.equal(panel.getAttribute('role'), 'tabpanel');
+  assert.equal(panel.id, 'unit-tl-panel');
+  assert.equal(a.getAttribute('role'), 'tab');
+  assert.equal(a.getAttribute('aria-pressed'), null);
+  assert.equal(a.getAttribute('aria-selected'), 'true');
+  assert.equal(a.getAttribute('aria-controls'), 'unit-tl-panel');
+  assert.equal(panel.getAttribute('aria-labelledby'), 'unit-tl-tab-a');
+  assert.equal(a.tabIndex, 0);
+  assert.equal(b.tabIndex, -1);
+  assert.equal(c.tabIndex, -1);
+
+  // ArrowRight skips hidden tab b and selects c
+  keydown(a, 'ArrowRight');
+  assert.equal(selected, 'c');
+  assert.equal(c.getAttribute('aria-selected'), 'true');
+  assert.equal(a.getAttribute('aria-selected'), 'false');
+  assert.equal(c.tabIndex, 0);
+  assert.equal(a.tabIndex, -1);
+  assert.equal(panel.getAttribute('aria-labelledby'), 'unit-tl-tab-c');
+  assert.equal(document.activeElement, c);
+
+  // Home returns to a
+  keydown(c, 'Home');
+  assert.equal(selected, 'a');
+  assert.equal(document.activeElement, a);
+
+  // End jumps to c
+  keydown(a, 'End');
+  assert.equal(selected, 'c');
+  assert.equal(document.activeElement, c);
+
+  tl.destroy();
+});
+
+test('bindSplitter enforces separator ARIA range attributes and updates on sync and keyboard steps', () => {
+  const el = document.createElement('div');
+  let val = 260;
+  let saved = 0;
+  const handle = bindSplitter({
+    element: el,
+    orientation: 'vertical',
+    label: 'References width',
+    getLimits: () => ({min: 256, max: 576}),
+    getValue: () => val,
+    formatValueText: (v) => `${v} px`,
+    step: 24,
+    onStep: (next) => { val = next; },
+    onKeyChange: () => { saved += 1; },
+  });
+
+  assert.equal(el.getAttribute('role'), 'separator');
+  assert.equal(el.getAttribute('aria-orientation'), 'vertical');
+  assert.equal(el.getAttribute('aria-label'), 'References width');
+  assert.equal(el.tabIndex, 0);
+  assert.equal(el.getAttribute('aria-valuemin'), '256');
+  assert.equal(el.getAttribute('aria-valuemax'), '576');
+  assert.equal(el.getAttribute('aria-valuenow'), '260');
+  assert.equal(el.getAttribute('aria-valuetext'), '260 px');
+
+  keydown(el, 'ArrowRight');
+  assert.equal(val, 284);
+  assert.equal(saved, 1);
+  assert.equal(el.getAttribute('aria-valuenow'), '284');
+  assert.equal(el.getAttribute('aria-valuetext'), '284 px');
+
+  keydown(el, 'Home');
+  assert.equal(val, 256);
+  assert.equal(el.getAttribute('aria-valuenow'), '256');
+
+  keydown(el, 'End');
+  assert.equal(val, 576);
+  assert.equal(el.getAttribute('aria-valuenow'), '576');
+
+  val = 400;
+  handle.sync();
+  assert.equal(el.getAttribute('aria-valuenow'), '400');
+  handle.destroy();
+});
+
+test('bindMenuPopover wires menu semantics, initial focus, arrow keys, and Escape focus restoration', () => {
+  const trigger = document.createElement('button');
+  const menu = document.createElement('div');
+  const i1 = document.createElement('button');
+  const i2 = document.createElement('button');
+  const i3 = document.createElement('button');
+  i1.setAttribute('role', 'menuitemradio'); i1.setAttribute('aria-checked', 'false');
+  i2.setAttribute('role', 'menuitemradio'); i2.setAttribute('aria-checked', 'true');
+  i3.setAttribute('role', 'menuitemradio'); i3.setAttribute('aria-checked', 'false');
+  menu.append(i1, i2, i3);
+
+  let closeInfo = null;
+  const handle = bindMenuPopover({
+    menu,
+    trigger,
+    items: [i1, i2, i3],
+    itemRole: 'menuitemradio',
+    label: 'Prompt section',
+    onClose: (info) => {
+      closeInfo = info;
+      handle.destroy(info);
+    },
+  });
+
+  assert.equal(menu.getAttribute('role'), 'menu');
+  assert.equal(menu.getAttribute('aria-label'), 'Prompt section');
+  assert.equal(trigger.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement, i2);
+
+  keydown(i2, 'ArrowDown');
+  assert.equal(document.activeElement, i3);
+  keydown(i3, 'ArrowDown');
+  assert.equal(document.activeElement, i1);
+  keydown(i1, 'End');
+  assert.equal(document.activeElement, i3);
+  keydown(i3, 'Home');
+  assert.equal(document.activeElement, i1);
+
+  keydown(i1, 'Escape');
+  assert.equal(closeInfo?.reason, 'escape');
+  assert.equal(closeInfo?.restoreFocus, true);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, trigger);
+});
+
+test('Studio workspace tabs omit aria-pressed, preserve storyQuickButton aria-pressed, and splitters expose live range values', () => {
+  const studio = new Studio();
+  studio.renderNavigation();
+
+  for (const name of ['viewer', 'story', 'cast', 'assets']) {
+    const tab = studio.pageButtons[name];
+    assert.equal(tab.id, `h3cx-tab-${name}`);
+    assert.equal(tab.getAttribute('role'), 'tab');
+    assert.equal(tab.getAttribute('aria-pressed'), null, `workspace tab ${name} must not have aria-pressed`);
+    assert.equal(tab.getAttribute('aria-controls'), `h3cx-page-${name}`);
+  }
+  assert.equal(studio.pageButtons.viewer.getAttribute('aria-selected'), 'true');
+  assert.equal(studio.pageButtons.viewer.tabIndex, 0);
+  assert.equal(studio.pageButtons.story.tabIndex, -1);
+  assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'false');
+
+  keydown(studio.pageButtons.viewer, 'ArrowRight');
+  assert.equal(studio.focusPage, 'story');
+  assert.equal(studio.pageButtons.story.getAttribute('aria-selected'), 'true');
+  assert.equal(studio.pageButtons.story.getAttribute('aria-pressed'), null);
+  assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(document.activeElement, studio.pageButtons.story);
+
+  // Splitters
+  const splitters = findAll(studio.root, (n) => n.getAttribute?.('role') === 'separator');
+  assert.equal(splitters.length, 3);
+  for (const sp of splitters) {
+    const min = Number(sp.getAttribute('aria-valuemin'));
+    const max = Number(sp.getAttribute('aria-valuemax'));
+    const now = Number(sp.getAttribute('aria-valuenow'));
+    assert.equal(Number.isFinite(min), true);
+    assert.equal(Number.isFinite(max), true);
+    assert.equal(Number.isFinite(now), true);
+    assert.ok(min <= now && now <= max, `expected ${min} <= ${now} <= ${max}`);
+    assert.match(sp.getAttribute('aria-valuetext') ?? '', /^\d+ px$/);
+  }
+
+  const libSplit = splitters.find((s) => s.classList.contains('h3cx-split-lib'));
+  studio.library.getBoundingClientRect = () => ({left: 0, top: 0, right: 280, bottom: 600, width: 280, height: 600});
+  studio.syncSplitters();
+  assert.equal(Number(libSplit.getAttribute('aria-valuenow')), 280);
+  keydown(libSplit, 'ArrowRight');
+  assert.equal(Number(libSplit.getAttribute('aria-valuenow')), 304);
+  libSplit.dispatchEvent({type: 'dblclick', bubbles: true, preventDefault() {}});
+  assert.equal(studio.layout.lib, null);
+  assert.equal(Number(libSplit.getAttribute('aria-valuenow')), 280);
+});
+
+test('CameraPickerModal mode tabs link tabpanel and preserve keyboard focus across re-renders', () => {
+  const modal = new CameraPickerModal({onApply: () => ({ok: true}), onClear: () => ({ok: true})});
+  modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+
+  const framingTab = modal._modeTabs.get('framing');
+  const movementTab = modal._modeTabs.get('movement');
+  assert.equal(framingTab.getAttribute('role'), 'tab');
+  assert.equal(framingTab.getAttribute('aria-selected'), 'true');
+  assert.equal(framingTab.tabIndex, 0);
+  assert.equal(movementTab.tabIndex, -1);
+  assert.equal(modal._bodyEl.getAttribute('role'), 'tabpanel');
+  assert.equal(framingTab.getAttribute('aria-controls'), modal._bodyEl.id);
+  assert.equal(modal._bodyEl.getAttribute('aria-labelledby'), framingTab.id);
+
+  keydown(framingTab, 'ArrowRight');
+  assert.equal(modal.mode, 'movement');
+  const newMovementTab = modal._modeTabs.get('movement');
+  assert.equal(newMovementTab.getAttribute('aria-selected'), 'true');
+  assert.equal(newMovementTab.tabIndex, 0);
+  assert.equal(modal._bodyEl.getAttribute('aria-labelledby'), newMovementTab.id);
+  assert.equal(document.activeElement, newMovementTab);
+});
+
+test('LibraryManager project view tabs link tabpanel without overwriting listbox role and skip hidden conditional tabs', () => {
+  const manager = new LibraryManager({
+    adapter: {
+      list: async () => ({projects: [], counts: {active: 2, pinned: 1, archived: 0, trash: 0, duplicates: 0, empty: 0}, folders: []}),
+      currentId: () => null,
+    },
+  });
+  assert.equal(manager.panelEl.getAttribute('role'), 'tabpanel');
+  assert.equal(manager.listEl.getAttribute('role'), 'listbox');
+  assert.equal(manager.viewButtons.active.getAttribute('aria-controls'), manager.panelEl.id);
+  assert.equal(manager.panelEl.getAttribute('aria-labelledby'), manager.viewButtons.active.id);
+  assert.equal(manager.viewButtons.duplicates.hidden, true);
+  assert.equal(manager.viewButtons.empty.hidden, true);
+
+  keydown(manager.viewButtons.active, 'End');
+  assert.equal(manager.view, 'trash');
+  assert.equal(document.activeElement, manager.viewButtons.trash);
+  assert.equal(manager.panelEl.getAttribute('aria-labelledby'), manager.viewButtons.trash.id);
+});
+
+test('SceneMapPage phase tabs link tabpanel and support keyboard navigation', () => {
+  const root = document.createElement('div');
+  const page = new SceneMapPage(root);
+  assert.equal(page.holder.getAttribute('role'), 'tabpanel');
+  assert.equal(page.tabs.opening.getAttribute('aria-controls'), page.holder.id);
+  assert.equal(page.holder.getAttribute('aria-labelledby'), page.tabs.opening.id);
+  assert.equal(page.tabs.opening.tabIndex, 0);
+  assert.equal(page.tabs.end.tabIndex, -1);
+
+  keydown(page.tabs.opening, 'ArrowRight');
+  assert.equal(page.phase, 'end');
+  assert.equal(page.tabs.end.getAttribute('aria-selected'), 'true');
+  assert.equal(page.tabs.end.tabIndex, 0);
+  assert.equal(page.holder.getAttribute('aria-labelledby'), page.tabs.end.id);
+  assert.equal(document.activeElement, page.tabs.end);
+});
+
+test('ReferencePreparationPanel category tabs link workspace tabpanel and preserve focus on keyboard switch', async () => {
+  const rows = [{key: 'a', name: 'Mara', category: 'cast', role: 'character', status: 'missing', input_fingerprint: 'a1', included: true, clips: ['A'], prompt: 'Mara', candidates: [], existing_images: []}];
+  const editor = {
+    state: {boxes: [{id: 'A', frames: 48, cut: true}], reference_preparation: {version: 1, generate: {cast: true, locations: true, props: false}, assets: [], requests: []}},
+    readOnly: [], selected: 0, commit() {}, inspectClip() {},
+    host: {referenceContext: () => 'fixture', referenceCatalog: async () => rows, stillControls: async () => ({adapter: 'pixels'}), viewUrl: () => '/image'},
+  };
+  const panel = new ReferencePreparationPanel(editor);
+  panel.root.open = true;
+  await panel.refresh();
+
+  const workspace = findAll(panel.body, (n) => n.classList?.contains('h3cr-workspace'))[0];
+  const tabs = findAll(panel.body, (n) => n.getAttribute?.('role') === 'tab');
+  assert.equal(workspace.getAttribute('role'), 'tabpanel');
+  assert.equal(tabs[0].getAttribute('aria-controls'), workspace.id);
+  assert.equal(workspace.getAttribute('aria-labelledby'), tabs[0].id);
+
+  keydown(tabs[0], 'ArrowRight');
+  assert.equal(panel.filter, 'cast');
+  const nextTabs = findAll(panel.body, (n) => n.getAttribute?.('role') === 'tab');
+  assert.equal(nextTabs[1].getAttribute('aria-selected'), 'true');
+  assert.equal(document.activeElement, nextTabs[1]);
+});
+
+test('PromptForm section tabs link tabpanel, preserve focus across re-renders, and respect canLeave()', () => {
+  const h = formHarness({prompt: 'subject_definitions:\n<Subject 1> is Mara.\nsummary:\nA pause.\nintegrated_multimodal_description:\n[Shot 1] A room.\n[Shot 2] At 00:02.000, doorway.'});
+  const getTabs = () => findAll(h.panel.root, (n) => n.getAttribute?.('role') === 'tab');
+  const getPanel = () => findAll(h.panel.root, (n) => n.getAttribute?.('role') === 'tabpanel')[0];
+
+  const tabs0 = getTabs();
+  const panel0 = getPanel();
+  assert.equal(tabs0[0].getAttribute('aria-controls'), panel0.id);
+  assert.equal(panel0.getAttribute('aria-labelledby'), tabs0[0].id);
+
+  keydown(tabs0[0], 'ArrowRight');
+  assert.equal(h.panel.section, 'summary');
+  const tabs1 = getTabs();
+  const panel1 = getPanel();
+  assert.equal(tabs1[1].getAttribute('aria-selected'), 'true');
+  assert.equal(panel1.getAttribute('aria-labelledby'), tabs1[1].id);
+  assert.equal(document.activeElement, tabs1[1]);
+
+  // Invalid draft blocks keyboard tab navigation via canLeave()
+  h.panel.section = 'integrated_multimodal_description';
+  h.panel.render();
+  h.input('Shot 2 start (seconds)', '-1');
+  assert.equal(h.panel.canLeave(), false);
+  const shotsTab = getTabs().find((t) => t.getAttribute('aria-selected') === 'true');
+  keydown(shotsTab, 'ArrowRight');
+  assert.equal(h.panel.section, 'integrated_multimodal_description');
+});
+
+test('ExpandedTimeline _openSectionMenu renders role=menu with keyboard navigation and Escape focus restoration', () => {
+  const et = new ExpandedTimeline({
+    state: {version: 1, boxes: [{id: 'b1', frames: 48, prompt: 'summary:\nHello.', seed: 1, cut: true}]},
+    selected: 0,
+    readOnly: [],
+    box: () => ({id: 'b1', frames: 48, prompt: 'summary:\nHello.', seed: 1, cut: true}),
+  });
+  et._composerSection = 'summary';
+  const anchor = document.createElement('button');
+  anchor.setAttribute('aria-haspopup', 'menu');
+  anchor.setAttribute('aria-expanded', 'false');
+  et.root.append(anchor);
+
+  const summary = {sections: {sections: {summary: true}, count: 1, total: 6}};
+  et._openSectionMenu({id: 'b1'}, summary, anchor);
+
+  const pop = et._activePopover?.el;
+  assert.ok(pop);
+  assert.equal(pop.getAttribute('role'), 'menu');
+  assert.equal(anchor.getAttribute('aria-expanded'), 'true');
+  const items = findAll(pop, (n) => n.getAttribute?.('role') === 'menuitemradio');
+  assert.ok(items.length >= 2);
+  const activeItem = items.find((item) => item.getAttribute('aria-checked') === 'true');
+  assert.equal(document.activeElement, activeItem);
+
+  keydown(activeItem, 'ArrowDown');
+  assert.notEqual(document.activeElement, activeItem);
+
+  keydown(document.activeElement, 'Escape');
+  assert.equal(et._activePopover, null);
+  assert.equal(anchor.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, anchor);
+
+  // Non-menu popovers still default to role="dialog"
+  et._openAnchoredPopover('other:b1', anchor, (p) => { p.append(document.createElement('div')); });
+  assert.equal(et._activePopover?.el?.getAttribute('role'), 'dialog');
+  et._closeSubPopover();
+});
