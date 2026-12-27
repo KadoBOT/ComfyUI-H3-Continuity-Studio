@@ -1365,3 +1365,52 @@ class TimelineEditTest(unittest.TestCase):
                 with self.assertRaises(StudioError) as err:
                     self.tools.h3_timeline_edit(self.target, {'project': 3, 'snapshot': 1}, [bad_op])
                 self.assertEqual(err.exception.code, 'invalid_arguments')
+
+    def test_patch_per_channel_non_overlap_parity(self):
+        # Active ai_chunk (keep_original) + overlapping active audio_patch are allowed together
+        ops = [
+            TimelineOperation(
+                op='add_patch',
+                box_id='b1',
+                patch={'id': 'p_vis', 'kind': 'ai_chunk', 'in_frame': 10, 'out_frame': 40, 'audio_mode': 'keep_original'},
+            ),
+            TimelineOperation(
+                op='add_patch',
+                box_id='b1',
+                patch={'id': 'p_aud', 'kind': 'audio_patch', 'in_frame': 10, 'out_frame': 40, 'audio_mode': 'mute'},
+            ),
+        ]
+        res = self.tools.h3_timeline_edit(self.target, {'project': 1, 'snapshot': 1}, ops)
+        self.assertEqual(res['revision']['project'], 2)
+
+        # Overlapping active visual patch is rejected on video channel
+        with self.assertRaises(StudioError) as err_v:
+            self.tools.h3_timeline_edit(
+                self.target,
+                {'project': 2, 'snapshot': 1},
+                [TimelineOperation(op='add_patch', box_id='b1', patch={'id': 'p_vis2', 'kind': 'keyframe_chunk', 'in_frame': 20, 'out_frame': 50})],
+            )
+        self.assertEqual(err_v.exception.code, 'invalid_arguments')
+        self.assertIn('video channel', str(err_v.exception))
+
+        # Switching visual patch audio_mode to regenerate while overlapping active audio_patch is rejected on audio channel
+        with self.assertRaises(StudioError) as err_a:
+            self.tools.h3_timeline_edit(
+                self.target,
+                {'project': 2, 'snapshot': 1},
+                [TimelineOperation(op='update_patch', box_id='b1', patch_id='p_vis', patch={'audio_mode': 'regenerate'})],
+            )
+        self.assertEqual(err_a.exception.code, 'invalid_arguments')
+        self.assertIn('audio channel', str(err_a.exception))
+
+        # Bypassing the overlapping audio_patch in the same atomic edit allows switching p_vis to regenerate
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [
+                TimelineOperation(op='update_patch', box_id='b1', patch_id='p_vis', patch={'audio_mode': 'regenerate'}),
+                TimelineOperation(op='update_patch', box_id='b1', patch_id='p_aud', patch={'bypass': True}),
+            ],
+        )
+        self.assertEqual(res2['revision']['project'], 3)
+
