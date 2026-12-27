@@ -1,7 +1,7 @@
 // Inspector sections headed by an on/off switch, as in DaVinci Resolve: off hides the section's controls and dims its
 // header, on always shows them. The caller owns what on means: render() passes the state the project data gives, and
 // a press calls onToggle(on), which changes that data and draws again.
-import { setText } from './h3c_dom.mjs?v=1a4d69a3913b';
+import { setText } from './h3c_dom.mjs?v=3674cfc74770';
 
 const STYLE_ID = 'h3sw-style';
 const CSS = `
