@@ -18,15 +18,16 @@ import {
   isBatchBlocking,
   isBatchNotice,
   isBatchPaused,
+  isBatchPausedOnError,
   listBatches,
   normalizeBatchEvent,
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=7e79d74f39f5';
+} from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=e8a7abdddcfe';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a07d0d204ebf';
+import { studio } from './h3c_studio.mjs?v=8866a0a31610';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=07254b84b526';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=810a368a9ef3';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=12ce49fad0c4';
@@ -283,6 +284,7 @@ export class TimelineHost {
     this.aiHttpReady = false;
     this._aiSettingsChecked = false;
     this._aiSettingsPromise = null;
+    this._outputNodeDefinitionsPromise = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
       identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? this.node.properties?.h3c_project_id ?? ''}`,
@@ -368,7 +370,7 @@ export class TimelineHost {
       batchActive: () => this.batchActive(),
       batchState: () => this.batchState(),
       pauseBatch: (opts) => this.pauseBatch(opts),
-      resumeBatch: () => this.resumeBatch(),
+      resumeBatch: (opts) => this.resumeBatch(opts),
       batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
@@ -465,7 +467,7 @@ export class TimelineHost {
       renderNext: () => editor.queueNext(),
       renderAll: () => editor.queue(),
       pauseBatch: () => this.pauseBatch().catch(() => {}),
-      resumeBatch: () => this.resumeBatch().catch(() => {}),
+      resumeBatch: (opts) => this.resumeBatch(opts).catch(() => {}),
       stopBatch: (opts) => this.stop(opts).catch(() => {}),
     });
     this.saved = this.mountProjectPersistence(face.root);
@@ -723,18 +725,18 @@ export class TimelineHost {
     }
   }
 
-  async resumeBatch() {
+  async resumeBatch({skipFailed = false} = {}) {
     const batch = this.serverBatch;
     if (!isBatchPaused(batch) || !batch?.id) return null;
     try {
       await this.saved?.flush?.({ifDirty: true});
-      const updated = await resumeServerBatch(this._batchFetch(), batch.id);
+      const updated = await resumeServerBatch(this._batchFetch(), batch.id, {skipFailed});
       this.feedMessage = null;
       this.serverBatch = updated;
       this._refreshBatchUi();
       return updated;
     } catch (error) {
-      this.feedMessage = `Could not resume batch: ${error?.message ?? error}`;
+      this.feedMessage = `Could not ${skipFailed ? 'skip failed step' : 'resume batch'}: ${error?.message ?? error}`;
       this.showProgress();
       this.syncServerBatch().catch(() => {});
       throw error;
@@ -3046,8 +3048,35 @@ export class TimelineHost {
     };
   }
 
+  loadOutputNodeDefinitions() {
+    if (!this._outputNodeDefinitionsPromise) {
+      const promise = (async () => {
+        const response = await api.fetchApi('/object_info');
+        if (!response || response.ok === false) {
+          throw new Error(`Failed to load /object_info (${response?.status ?? 'error'}).`);
+        }
+        const raw = await response.json();
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('Invalid /object_info response.');
+        }
+        return Object.fromEntries(
+          Object.entries(raw)
+            .filter(([, def]) => Boolean(def?.output_node))
+            .map(([classType]) => [classType, {output_node: true}]),
+        );
+      })().catch((error) => {
+        if (this._outputNodeDefinitionsPromise === promise) {
+          this._outputNodeDefinitionsPromise = null;
+        }
+        throw error;
+      });
+      this._outputNodeDefinitionsPromise = promise;
+    }
+    return this._outputNodeDefinitionsPromise;
+  }
+
   async captureBatchGraph() {
-    const definitions = await (await api.fetchApi('/object_info')).json();
+    const definitions = await this.loadOutputNodeDefinitions();
     const snapshot = await app.graphToPrompt();
     const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
     if (!this.project && this.projectStore.projectId) {
@@ -3129,7 +3158,7 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions=await (await api.fetchApi('/object_info')).json();
+      const definitions = await this.loadOutputNodeDefinitions();
       const post = () => this.postRun(definitions, box, bridge, one, receipt, layer, {
         patch,
         flatten: opts.flatten ?? null,
@@ -3198,7 +3227,7 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions = await (await api.fetchApi('/object_info')).json();
+      const definitions = await this.loadOutputNodeDefinitions();
       const postStep = async (stepIndex) => {
         const step = steps[stepIndex];
         if (!step) throw Object.assign(new Error(`Batch step ${stepIndex + 1} is missing.`), {status: 400});
@@ -3756,7 +3785,7 @@ app.registerExtension({
             }
             host.serverBatch = null;
           }
-          if (normalized.step_completed || (wasBlocking && isTerminal)) {
+          if (normalized.step_completed || (wasBlocking && (isTerminal || isBatchPausedOnError(normalized)))) {
             host.schedule(0, {force: true});
           }
           host._refreshBatchUi();
