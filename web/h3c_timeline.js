@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=ce7012a38467';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=344a6e00994b';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -29,18 +29,19 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=d307fede690b';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=509ea6411ee6';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=718ba90eb1b1';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0c586a9a9e08';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=3892ef28daf6';
-import { pictureRefs } from './h3c_pictures.mjs?v=2218ee195840';
-import { voiceRefs } from './h3c_voices.mjs?v=9923545e2cd6';
+import { studio } from './h3c_studio.mjs?v=c1f059331a92';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=407a328ae4af';
+import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=677f5e7ed7c2';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=7d2f5d047ced';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=4d20a2b581e7';
+import { pictureRefs } from './h3c_pictures.mjs?v=73aee1255147';
+import { voiceRefs } from './h3c_voices.mjs?v=cf4eaaf4c870';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=19d1e0358584';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=82a3bc2a5658';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=32b8b4dc64a9';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=b97d3375ea9e';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f340a5b7bc31';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=9e784af7527f';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=d97b9c9c8eaf';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=8d3858ae0a3d';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -500,7 +501,15 @@ export class TimelineHost {
     if (dom.options) dom.options.serialize = false;
     dom.computeSize = (width) => [width ?? node.size?.[0] ?? 420, face.height()];
     dom.computeLayoutSize = () => ({ minHeight: face.height(), maxHeight: face.height(), minWidth: 0 });
-    face.mountWidgets(node);
+    face.mountWidgets(node, {
+      optionalSockets: () => optionalSocketsExpanded(node),
+      onToggleOptionalSockets: (expanded) => {
+        setOptionalSocketsExpanded(node, expanded);
+        this.fit();
+        node.setDirtyCanvas?.(true, true);
+      },
+    });
+    syncOptionalSockets(node);
     for (const name of ['name', ...SETTINGS]) this.chain(findWidget(node, name), () => this.settingChanged(name));
     this.hook('onConfigure', () => {
       try {
@@ -508,6 +517,8 @@ export class TimelineHost {
         hide(this.widget);
         this.projectIdWidget = findWidget(node, 'project_id');
         if (this.projectIdWidget) hide(this.projectIdWidget);
+        syncOptionalSockets(node);
+        if (face.optionalSocketsWidget) face.optionalSocketsWidget.value = optionalSocketsExpanded(node);
         if (!this.project) this.saved.sync?.();
         Promise.resolve(this.saved?.ready).then(() => {
           if (!this.removed) return this.migrateLegacyStoryOnce();
@@ -4188,6 +4199,25 @@ app.registerExtension({
   },
   beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData?.name !== NODE_TYPE) return;
+    const getExtraMenuOptions = nodeType.prototype.getExtraMenuOptions;
+    nodeType.prototype.getExtraMenuOptions = function (canvas, options) {
+      const result = getExtraMenuOptions?.apply(this, arguments);
+      if (Array.isArray(options)) {
+        const expanded = optionalSocketsExpanded(this);
+        options.push(null, {
+          content: expanded ? 'Hide unconnected optional sockets' : 'Show optional sockets',
+          callback: () => {
+            setOptionalSocketsExpanded(this, !expanded);
+            if (this.h3cTimeline?.face?.optionalSocketsWidget) {
+              this.h3cTimeline.face.optionalSocketsWidget.value = !expanded;
+            }
+            this.h3cTimeline?.fit?.();
+            this.setDirtyCanvas?.(true, true);
+          },
+        });
+      }
+      return result;
+    };
     const onNodeCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function (...args) {
       const result = onNodeCreated?.apply(this, args);

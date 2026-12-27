@@ -1,11 +1,11 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {MentionLayer} from './h3c_mentions.mjs?v=f4d5c6492de4';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=8b227ca5dbbb';
+import {MentionLayer} from './h3c_mentions.mjs?v=319cc647b4af';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=2bd6ff639820';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=171a50a94d33';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=e4d94cbc06ff';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=bee589cd04b4';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=782eef99e688';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=80ba29eff460';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {setAccessibleLabel} from './h3c_dom.mjs?v=4bdcd46a346b';
 import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
@@ -36,7 +36,7 @@ const style=()=>{
 .h3pf .h3pf-tabs-wrap .h3pf-tabs.h3ct-section-tabs{flex:1 1 auto;min-width:0;width:auto;max-width:100%;margin:0;padding:0;background:transparent;border-radius:5px;display:flex;flex-wrap:nowrap;align-items:center;gap:2px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none}
 .h3pf .h3pf-tabs-wrap .h3pf-tabs.h3ct-section-tabs::-webkit-scrollbar{display:none}
 .h3pf .h3pf-tabs-wrap .h3pf-tabs [role=tab]{flex:0 0 auto}
-.h3pf-tabs [aria-selected=true]{border-color:#809fcc;background:#293545}.h3pf-tabs .empty>.h3ci-caption{opacity:.6}
+.h3pf-tabs [aria-selected=true]{border-color:#809fcc;background:#293545;color:#e3edff}.h3pf-tabs .empty:not([aria-selected=true]):not(:hover)>.h3ci-caption{color:var(--h3c-text-muted,#9ca5b5);opacity:1}
 .h3pf-tabs-wrap.has-right .h3pf-tabs{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent)}
 .h3pf-tabs-wrap.has-left .h3pf-tabs{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 26px),transparent)}
 .h3pf-tabs-wrap.has-left.has-right .h3pf-tabs{-webkit-mask-image:linear-gradient(to right,transparent,#000 24px,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(to right,transparent,#000 24px,#000 calc(100% - 24px),transparent)}
@@ -49,8 +49,8 @@ const style=()=>{
 .h3pf-field{display:flex;flex-direction:column;gap:4px;margin:6px 0;min-width:0}.h3pf-field>span,.h3pf-label-row>label{font-size:12px;color:var(--h3b-muted,#aab2bf)}
 .h3pf-label-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .h3pf-input-wrap{position:relative;min-width:0}
-.h3pf-row-actions{display:inline-flex;align-items:center;gap:2px;flex:none}
-.h3pf-icon-btn{padding:2px 5px;min-height:22px;line-height:1;opacity:.82;flex:none;transition:opacity .12s ease,color .12s ease,background-color .12s ease,border-color .12s ease}
+.h3pf-row-actions{display:inline-flex;align-items:center;gap:var(--h3c-target-gap,4px);flex:none}
+.h3pf-icon-btn{padding:2px 5px;min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);line-height:1;opacity:.82;flex:none;transition:opacity .12s ease,color .12s ease,background-color .12s ease,border-color .12s ease}
 .h3pf-icon-btn:hover,.h3pf-icon-btn:focus-visible{opacity:1;border-color:#5b8fe8}
 .h3pf-icon-btn.h3pf-icon-danger:hover:not(:disabled),.h3pf-icon-btn.h3pf-icon-danger:focus-visible:not(:disabled){color:#ffb3b3;background:rgba(201,84,84,.18);border-color:rgba(224,96,90,.45)}
 .h3cx-studio .h3ci-button.h3pf-icon-danger:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled),.h3cx-studio .h3ci-button.h3pf-icon-danger:not([role=tab]):has(>.h3ci-sr):focus-visible:not(:disabled){color:#ffb3b3;background:rgba(201,84,84,.18);border-color:transparent}

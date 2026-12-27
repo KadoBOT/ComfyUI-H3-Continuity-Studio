@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0c586a9a9e08';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=7d2f5d047ced';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0c586a9a9e08';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=7d2f5d047ced';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -1128,6 +1128,7 @@ export function parseState(text) {
     ...(record(data.bible) ? { bible: parseBible(data.bible) } : {}),
     ...(record(data.story) ? { story: parseStoryMeta(data.story) } : {}),
     ...(Array.isArray(data.bridges) ? { bridges: structuredClone(data.bridges).filter(record) } : {}),
+    ...(Array.isArray(data.cut_transitions) ? { cut_transitions: structuredClone(data.cut_transitions).filter(record) } : {}),
     ...(record(data.dialogue) ? { dialogue: parseDialogue(data.dialogue) } : {}),
     ...(Array.isArray(data.requires) ? { requires: data.requires.filter((item) => typeof item === 'string') } : {}),
     ...(Number.isInteger(data.max_frames) ? { max_frames: data.max_frames } : {}),
@@ -1209,6 +1210,7 @@ export function serialize(state) {
     ...(state.bible ? { bible: state.bible } : {}),
     ...(record(state.story) ? { story: parseStoryMeta(state.story) } : {}),
     ...(keptBridges(state).length ? { bridges: keptBridges(state) } : {}),
+    ...(keptCutTransitions(state).length ? { cut_transitions: keptCutTransitions(state) } : {}),
     ...(state.dialogue ? { dialogue: state.dialogue } : {}),
     ...(Number.isInteger(state.max_frames) ? { max_frames: state.max_frames } : {}),
     ...(markers.length ? { markers } : {}),
@@ -1271,10 +1273,14 @@ export const CLIP_EDITS_FEATURE = 'clip-edits-1';
 export const IMPORTED_VIDEOS_FEATURE = 'imported-videos-1';
 export const JOIN_BRIDGES_FEATURE = 'join-bridges-1';
 export const STRUCTURED_PROMPTS_FEATURE = STRUCTURED_PROMPTS_TOKEN;
+export const CUT_TRANSITIONS_FEATURE = 'cut-transitions-1';
+export const CUT_TRANSITION_TYPES = ['none', 'cross_dissolve', 'dip_to_black', 'dip_to_white', 'wipe'];
+export const WIPE_DIRECTIONS = ['left', 'right', 'up', 'down'];
+export const CUT_TRANSITION_MAX_FRAMES = 72;
 export const CLIP_LORAS_FEATURE = 'clip-loras-1';
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
-  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CLIP_LORAS_FEATURE];
+  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE];
 
 export function normalizeLoraOverrides(raw) {
   if (!Array.isArray(raw)) return [];
@@ -1332,6 +1338,7 @@ export function requiredFeatures(state) {
   if (hasClipEdits(state)) own.push(CLIP_EDITS_FEATURE);
   if (state.boxes.some(box => box.imported === true)) own.push(IMPORTED_VIDEOS_FEATURE);
   if (hasStructuredPrompts(state)) own.push(STRUCTURED_PROMPTS_FEATURE);
+  if (keptCutTransitions(state).length) own.push(CUT_TRANSITIONS_FEATURE);
   if (hasClipLoras(state)) own.push(CLIP_LORAS_FEATURE);
   return [...new Set([...(state.requires ?? []).filter((item) => !OWN_FEATURES.includes(item)), ...own])].sort();
 }
@@ -1403,7 +1410,124 @@ export function normalize(state, context) {
   }
   clearNonLastLoop(state);
   if (state.bridges) state.bridges = keptBridges(state);
+  if (state.cut_transitions) state.cut_transitions = keptCutTransitions(state);
   return state;
+}
+
+export function isCutTransitionVisualActive(tr) {
+  return Boolean(tr && tr.bypass !== true && (tr.type || 'none') !== 'none' && Number(tr.frames || 0) > 0);
+}
+
+export function isCutTransitionAudioActive(tr) {
+  return Boolean(tr && tr.bypass !== true && (Number(tr.audio_offset || 0) !== 0 || Number(tr.audio_crossfade || 0) > 0));
+}
+
+export function normalizeCutTransition(raw) {
+  const type = CUT_TRANSITION_TYPES.includes(raw?.type) ? raw.type : 'none';
+  const rawFrames = Number.isFinite(Number(raw?.frames)) ? Math.round(Number(raw.frames)) : 0;
+  const frames = type === 'none' ? 0 : Math.max(0, Math.min(CUT_TRANSITION_MAX_FRAMES, rawFrames));
+  const rawOffset = Number.isFinite(Number(raw?.audio_offset)) ? Math.round(Number(raw.audio_offset)) : 0;
+  const audio_offset = Math.max(-CUT_TRANSITION_MAX_FRAMES, Math.min(CUT_TRANSITION_MAX_FRAMES, rawOffset));
+  const rawFade = Number.isFinite(Number(raw?.audio_crossfade)) ? Math.round(Number(raw.audio_crossfade)) : 0;
+  const audio_crossfade = Math.max(0, Math.min(CUT_TRANSITION_MAX_FRAMES, rawFade));
+  const entry = {
+    before: String(raw?.before || ''),
+    type,
+    frames,
+    audio_offset,
+    audio_crossfade,
+  };
+  if (type === 'wipe') {
+    entry.direction = WIPE_DIRECTIONS.includes(raw?.direction) ? raw.direction : 'left';
+  }
+  if (raw?.bypass === true) entry.bypass = true;
+  return entry;
+}
+
+export function keptCutTransitions(state) {
+  const seen = new Set();
+  const out = [];
+  for (const item of state.cut_transitions ?? []) {
+    if (!item || typeof item !== 'object') continue;
+    const index = state.boxes.findIndex((box) => box.id === item.before);
+    const before = index < 0 ? null : tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+    if (before === null || !state.boxes[index].cut || seen.has(item.before)) continue;
+    seen.add(item.before);
+    out.push(normalizeCutTransition(item));
+  }
+  return out;
+}
+
+export function cutTransitionOf(state, index) {
+  return keptCutTransitions(state).find((item) => item.before === state.boxes[index]?.id) || null;
+}
+
+export function setCutTransition(state, index, patch = {}) {
+  const box = state.boxes[index];
+  if (!box) return null;
+  const existing = cutTransitionOf(state, index);
+  const merged = normalizeCutTransition({
+    before: box.id,
+    type: existing?.type ?? 'none',
+    frames: existing?.frames ?? 0,
+    direction: existing?.direction ?? 'left',
+    audio_offset: existing?.audio_offset ?? 0,
+    audio_crossfade: existing?.audio_crossfade ?? 0,
+    ...(existing?.bypass === true ? { bypass: true } : {}),
+    ...patch,
+    before: box.id,
+  });
+  if (patch.type && patch.type !== 'none' && patch.frames === undefined && (!existing || existing.type === 'none' || !existing.frames)) {
+    merged.frames = 12;
+  }
+  if (merged.type === 'none') {
+    merged.frames = 0;
+    delete merged.direction;
+  }
+  state.cut_transitions = [...keptCutTransitions(state).filter((item) => item.before !== box.id), merged]
+    .sort((a, b) => state.boxes.findIndex((x) => x.id === a.before) - state.boxes.findIndex((x) => x.id === b.before));
+  return merged;
+}
+
+export function removeCutTransition(state, index) {
+  const id = state.boxes[index]?.id;
+  if (!id) return;
+  state.cut_transitions = keptCutTransitions(state).filter((item) => item.before !== id);
+}
+
+export function cutTransitionProblem(state, index) {
+  const box = state.boxes[index];
+  if (!box) return '';
+  const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+  if (before === null) return 'A cut transition needs a clip right before this one on the same track.';
+  if (!box.cut) return 'Cut transitions only apply on Cut or New scene joins.';
+  const tr = cutTransitionOf(state, index);
+  const br = bridgeOf(state, index);
+  if (tr && isCutTransitionVisualActive(tr) && br && br.bypass !== true) {
+    return 'Cannot run an active visual cut transition alongside an active AI bridge. Bypass or remove one.';
+  }
+  return '';
+}
+
+export function cutTransitionBadgeLabel(tr) {
+  if (!tr) return '';
+  const parts = [];
+  if (tr.type && tr.type !== 'none' && Number(tr.frames || 0) > 0) {
+    const shortType = {
+      cross_dissolve: 'Dissolve',
+      dip_to_black: 'Dip Black',
+      dip_to_white: 'Dip White',
+      wipe: `Wipe ${tr.direction || 'left'}`,
+    }[tr.type] || tr.type;
+    parts.push(`${shortType} ${tr.frames}f`);
+  }
+  const off = Number(tr.audio_offset || 0);
+  if (off < 0) parts.push(`J ${off}f`);
+  else if (off > 0) parts.push(`L +${off}f`);
+  const fade = Number(tr.audio_crossfade || 0);
+  if (fade > 0) parts.push(`XF ${fade}f`);
+  if (!parts.length) return '';
+  return tr.bypass === true ? `${parts.join(' · ')} (bypassed)` : parts.join(' · ');
 }
 
 // The bridges timeline.py accepts: the first one into each box after box 1 that starts with Cut or New scene.
