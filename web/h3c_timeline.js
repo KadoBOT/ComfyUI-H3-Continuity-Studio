@@ -14,21 +14,24 @@ import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressT
 import {
   batchProgressText,
   createBatch,
+  extractRetrySteps,
+  getBatch,
   isBatchActive,
   isBatchBlocking,
   isBatchNotice,
   isBatchPaused,
   isBatchPausedOnError,
+  isBatchRecoverable,
   listBatches,
   normalizeBatchEvent,
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=0b944f719d47';
+} from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=3fd6ff648ee7';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=f9a6d96bbcea';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=63d87b322f4f';
+import { studio } from './h3c_studio.mjs?v=369e26b63b67';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=6abd534174a7';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=6a8dd8c047ad';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=31c8689305c0';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=fac0fd2055a2';
 import { pictureRefs } from './h3c_pictures.mjs?v=905ae63521d7';
@@ -377,6 +380,9 @@ export class TimelineHost {
       batchState: () => this.batchState(),
       pauseBatch: (opts) => this.pauseBatch(opts),
       resumeBatch: (opts) => this.resumeBatch(opts),
+      retryFailedBatch: () => this.retryFailedBatch(),
+      continueRemainingBatch: () => this.continueRemainingBatch(),
+      dismissBatchNotice: () => this.dismissBatchNotice(),
       batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
@@ -477,6 +483,9 @@ export class TimelineHost {
       pauseBatch: () => this.pauseBatch().catch(() => {}),
       resumeBatch: (opts) => this.resumeBatch(opts).catch(() => {}),
       stopBatch: (opts) => this.stop(opts).catch(() => {}),
+      retryFailedBatch: () => this.retryFailedBatch().catch(() => {}),
+      continueRemainingBatch: () => this.continueRemainingBatch().catch(() => {}),
+      dismissBatchNotice: () => this.dismissBatchNotice(),
     });
     this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
@@ -759,6 +768,54 @@ export class TimelineHost {
       this.feedMessage = `Could not ${skipFailed ? 'skip failed step' : 'resume batch'}: ${error?.message ?? error}`;
       this.showProgress();
       this.syncServerBatch().catch(() => {});
+      throw error;
+    }
+  }
+
+  dismissBatchNotice() {
+    this._dismissBatchNotice();
+    this.feedMessage = null;
+    this._refreshBatchUi();
+  }
+
+  async retryFailedBatch() {
+    if (this.project || this.feeding()) return null;
+    const batch = this.serverBatch;
+    if (!isBatchRecoverable(batch)) return null;
+    try {
+      let full = batch;
+      if ((!Array.isArray(full.steps) || !full.steps.length) && typeof full.id === 'string' && full.id.trim()) {
+        const loaded = await getBatch(this._batchFetch(), full.id);
+        if (loaded) full = loaded;
+      }
+      const {mode, steps, remainingCount} = extractRetrySteps(full);
+      this.feedMessage = null;
+      if (mode === 'steps' && steps.length > 0) {
+        await this.editor.submitSteps(steps);
+        return this.serverBatch;
+      }
+      if (mode === 'unrendered' && remainingCount > 0) {
+        await this.editor.submit(remainingCount);
+        return this.serverBatch;
+      }
+      await this.editor.queue();
+      return this.serverBatch;
+    } catch (error) {
+      this.feedMessage = `Could not retry batch: ${error?.message ?? error}`;
+      this.showProgress();
+      throw error;
+    }
+  }
+
+  async continueRemainingBatch() {
+    if (this.project || this.feeding()) return null;
+    try {
+      this.feedMessage = null;
+      await this.editor.queue();
+      return this.serverBatch;
+    } catch (error) {
+      this.feedMessage = `Could not continue batch: ${error?.message ?? error}`;
+      this.showProgress();
       throw error;
     }
   }
@@ -2381,6 +2438,7 @@ export class TimelineHost {
       batchState: this.serverBatch,
       directRunning: Boolean(scopedWatch.running && !scopedWatch.turn),
       warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch) || watchStatus(scopedWatch).warn,
+      managed: Boolean(this.project),
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
@@ -3376,11 +3434,11 @@ export class TimelineHost {
     this.requestedBridge = null;
     this.feedMessage = null;
     this.lastEndedPromptId = null;
+    this._dismissBatchNotice();
     try {
       if (steps.length >= 2) {
         const seq = this.sequenceName();
         if (!seq) throw new Error('Give this Timeline a sequence name before running a batch.');
-        this._dismissBatchNotice();
         await this.saved.flush?.({ifDirty: true});
         const graph = await this.captureBatchGraph();
         const batch = await createBatch(this._batchFetch(), {
