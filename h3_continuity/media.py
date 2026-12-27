@@ -534,19 +534,24 @@ def _declick_cut(merged, cut, actual_len, end, sample_rate):
 
 
 def _slice_wave_padded(waveform, start_sample, length, channels):
-    """Extract `[channels, length]` from `waveform` starting at `start_sample` (clamping <0 and zero-padding past end)."""
+    """Extract `[channels, length]` from `waveform` starting at signed `start_sample` (zero-padding <0 and past end)."""
+    length = int(length)
     if length <= 0:
         return torch.zeros(channels, 0)
     if waveform is None:
         return torch.zeros(channels, length)
-    s0 = max(0, int(start_sample))
-    s1 = s0 + int(length)
+    s0 = int(start_sample)
+    s1 = s0 + length
     avail = waveform.shape[1]
-    if s0 >= avail:
+    if s1 <= 0 or s0 >= avail:
         return torch.zeros(channels, length)
-    piece = waveform[:, s0:min(s1, avail)]
-    if piece.shape[1] < length:
-        piece = torch.nn.functional.pad(piece, (0, length - piece.shape[1]))
+    pad_left = max(0, -s0)
+    src_start = max(0, s0)
+    src_end = min(avail, s1)
+    piece = waveform[:, src_start:src_end]
+    pad_right = length - pad_left - piece.shape[1]
+    if pad_left > 0 or pad_right > 0:
+        piece = torch.nn.functional.pad(piece, (pad_left, max(0, pad_right)))
     return piece
 
 
@@ -612,6 +617,10 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
             sample_rate,
         )
         shift = resolved["shift_samples"]
+        if shift < 0:
+            shift = max(shift, -curr_head_handle)
+        elif shift > 0:
+            shift = min(shift, prev_tail_handle)
         cut_pos = max(cuts[i - 1], min(orig_ends[i], orig_starts[i] + shift))
         cuts[i] = cut_pos
         shifts[i] = cut_pos - orig_starts[i]
@@ -621,12 +630,8 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         fades[i] = min(resolved["fade_samples"], left_avail, right_avail)
 
     def _source_pos_for(idx, out_sample):
-        """Source sample index in `waves[idx]` corresponding to timeline `out_sample`."""
-        delta = out_sample - orig_starts[idx]
-        if delta < 0:
-            # J-cut pre-roll: use available head handle first, clamping safely to 0.
-            return max(0, locals_[idx] + delta)
-        return locals_[idx] + delta
+        """Signed source sample index in `waves[idx]` corresponding to timeline `out_sample`."""
+        return locals_[idx] + (out_sample - orig_starts[idx])
 
     # Fill each segment's non-overlapping primary span `[cuts[i], cuts[i+1])`.
     real_end = 0
@@ -1367,6 +1372,15 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 encoded += 1
                                 position += 1
                                 container.mux(video_stream.encode(out))
+                        if in_tr is not None and not in_a_flushed and in_tr["a_tail"]:
+                            for a_idx, a_rgb in enumerate(in_tr["a_tail"]):
+                                if check_cancel is not None and (a_idx % _CANCEL_CHECK_INTERVAL == 0):
+                                    check_cancel()
+                                out = _rgb_to_frame(a_rgb, video_stream, space, hdr)
+                                out.pts, out.time_base = encoded, 1 / rate
+                                encoded += 1
+                                container.mux(video_stream.encode(out))
+                            in_a_flushed = True
                         incoming_gain = 1.0
                         if next_tr is not None and next_left + next_right > 0:
                             a_last = tr_tail_buf[-1] if tr_tail_buf else last_visible_rgb
@@ -1409,6 +1423,15 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         container.mux(packet)
                         count += 1
                     offset += Fraction(count) / source.average_rate
+            if not copy and pending_tr is not None and pending_tr["a_tail"]:
+                for a_idx, a_rgb in enumerate(pending_tr["a_tail"]):
+                    if check_cancel is not None and (a_idx % _CANCEL_CHECK_INTERVAL == 0):
+                        check_cancel()
+                    out = _rgb_to_frame(a_rgb, video_stream, space, hdr)
+                    out.pts, out.time_base = encoded, 1 / rate
+                    encoded += 1
+                    container.mux(video_stream.encode(out))
+                pending_tr = None
             if check_cancel is not None:
                 check_cancel()
             if not copy:

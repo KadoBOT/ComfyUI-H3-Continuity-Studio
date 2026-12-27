@@ -1,8 +1,12 @@
 """Unit tests for native deterministic CPU cut transitions and J/L audio split edits."""
 
+import importlib.util
 import json
+import os
+import sys
+import tempfile
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from types import SimpleNamespace
 
 from h3_continuity import cut_transitions
@@ -12,9 +16,14 @@ try:
 except ImportError:
     _timeline_mod = None
 
+_HAS_COMFY_RUNTIME = (
+    importlib.util.find_spec("folder_paths") is not None
+    and importlib.util.find_spec("comfy_api") is not None
+)
+
 
 def _parse_cut_transitions_compat(raw):
-    if _timeline_mod is not None:
+    if _timeline_mod is not None and _HAS_COMFY_RUNTIME:
         return _timeline_mod.parse(json.dumps(raw)).cut_transitions
     boxes = [
         SimpleNamespace(
@@ -102,25 +111,30 @@ class CutTransitionsSchemaTests(unittest.TestCase):
     def test_cut_transitions_do_not_change_box_layout_or_fields(self):
         if _timeline_mod is None:
             self.skipTest("torch not installed")
-        base_tl = _timeline_mod.parse(json.dumps(_two_clip_timeline()))
-        with_tr = _timeline_mod.parse(
-            json.dumps(
-                _two_clip_timeline(
-                    cut_transitions=[
-                        {
-                            "before": "b2",
-                            "type": "cross_dissolve",
-                            "frames": 24,
-                            "audio_offset": 10,
-                            "audio_crossfade": 8,
-                        }
-                    ]
+        box_field_names = {f.name for f in fields(_timeline_mod.Box)}
+        self.assertNotIn("cut_transitions", box_field_names)
+        timeline_field_names = {f.name for f in fields(_timeline_mod.Timeline)}
+        self.assertIn("cut_transitions", timeline_field_names)
+        if _HAS_COMFY_RUNTIME:
+            base_tl = _timeline_mod.parse(json.dumps(_two_clip_timeline()))
+            with_tr = _timeline_mod.parse(
+                json.dumps(
+                    _two_clip_timeline(
+                        cut_transitions=[
+                            {
+                                "before": "b2",
+                                "type": "cross_dissolve",
+                                "frames": 24,
+                                "audio_offset": 10,
+                                "audio_crossfade": 8,
+                            }
+                        ]
+                    )
                 )
             )
-        )
-        self.assertEqual([asdict(b) for b in base_tl.boxes], [asdict(b) for b in with_tr.boxes])
-        self.assertNotIn("cut_transitions", asdict(with_tr.boxes[0]))
-        self.assertNotIn("cut_transitions", asdict(with_tr.boxes[1]))
+            self.assertEqual([asdict(b) for b in base_tl.boxes], [asdict(b) for b in with_tr.boxes])
+            self.assertNotIn("cut_transitions", asdict(with_tr.boxes[0]))
+            self.assertNotIn("cut_transitions", asdict(with_tr.boxes[1]))
 
     def test_bounds_and_seam_validation(self):
         bad_cases = [
@@ -208,31 +222,48 @@ class CutTransitionsSchemaTests(unittest.TestCase):
         try:
             from h3_continuity import store
         except ImportError:
-            self.skipTest("torch not installed")
-        base = store.full_video_fingerprint(
-            [("b1", "t1", 0), ("b2", "t2", 0)],
-            audio_clips=[],
-            cut_transitions=[],
-        )
-        dissolve = store.full_video_fingerprint(
-            [("b1", "t1", 0), ("b2", "t2", 0)],
-            audio_clips=[],
-            cut_transitions=[{"before": "b2", "type": "cross_dissolve", "frames": 12}],
-        )
-        bypassed = store.full_video_fingerprint(
-            [("b1", "t1", 0), ("b2", "t2", 0)],
-            audio_clips=[],
-            cut_transitions=[{"before": "b2", "type": "cross_dissolve", "frames": 12, "bypass": True}],
-        )
-        jl_split = store.full_video_fingerprint(
-            [("b1", "t1", 0), ("b2", "t2", 0)],
-            audio_clips=[],
-            cut_transitions=[{"before": "b2", "type": "none", "frames": 0, "audio_offset": -8, "audio_crossfade": 4}],
-        )
-        self.assertNotEqual(base, dissolve)
-        self.assertEqual(base, bypassed)
-        self.assertNotEqual(base, jl_split)
-        self.assertNotEqual(dissolve, jl_split)
+            self.skipTest("torch/safetensors not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("seg1.mp4", "seg2.mp4"):
+                with open(os.path.join(tmp, name), "wb") as handle:
+                    handle.write(b"dummy")
+            manifest = {
+                "segments": [
+                    {"stem": "seg1", "video": {"file": "seg1.mp4"}},
+                    {"stem": "seg2", "video": {"file": "seg2.mp4"}},
+                ]
+            }
+            base = store.full_video_fingerprint(
+                tmp,
+                manifest,
+                cut_transitions=cut_transitions.fingerprint_payload([]),
+            )
+            dissolve = store.full_video_fingerprint(
+                tmp,
+                manifest,
+                cut_transitions=cut_transitions.fingerprint_payload(
+                    [{"before": "b2", "type": "cross_dissolve", "frames": 12}]
+                ),
+            )
+            bypassed = store.full_video_fingerprint(
+                tmp,
+                manifest,
+                cut_transitions=cut_transitions.fingerprint_payload(
+                    [{"before": "b2", "type": "cross_dissolve", "frames": 12, "bypass": True}]
+                ),
+            )
+            jl_split = store.full_video_fingerprint(
+                tmp,
+                manifest,
+                cut_transitions=cut_transitions.fingerprint_payload(
+                    [{"before": "b2", "type": "none", "frames": 0, "audio_offset": -8, "audio_crossfade": 4}]
+                ),
+            )
+            self.assertIsNotNone(base)
+            self.assertNotEqual(base, dissolve)
+            self.assertEqual(base, bypassed)
+            self.assertNotEqual(base, jl_split)
+            self.assertNotEqual(dissolve, jl_split)
 
 
 class CutTransitionsMathTests(unittest.TestCase):
@@ -329,25 +360,170 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             self.skipTest("torch not installed")
 
         sr = 24000
-        # 2 seconds each: clip A = +1.0, clip B = -1.0
-        a = torch.ones((1, 2, sr * 2), dtype=torch.float32)
-        b = -torch.ones((1, 2, sr * 2), dtype=torch.float32)
-        # J-cut of -12 frames (-0.5s at 24 fps) with 0 crossfade
+        # 48 frames = 2.0s each at 24 fps; clip B has 24 frames (1.0s) of head handle before visible start
+        a = torch.ones((2, sr * 2), dtype=torch.float32)
+        b = -torch.ones((2, sr * 3), dtype=torch.float32)
+        parts = [
+            (48, 0, a, sr, None, None),
+            (72, 24, b, sr, None, {"offset_frames": -12, "crossfade_frames": 0}),
+        ]
+        out, out_sr = media.assemble_audio(parts, crossfade_seconds=0.0)
+        self.assertEqual(out_sr, sr)
+        self.assertEqual(out.shape, (2, sr * 4))
+        # At 1.25s (before J-cut at 1.5s) -> still clip A (+1)
+        self.assertGreater(float(out[0, int(1.25 * sr)]), 0.9)
+        # At 1.75s (after J-cut at 1.5s, before visual cut at 2.0s) -> already clip B (-1)
+        self.assertLess(float(out[0, int(1.75 * sr)]), -0.9)
+
+    def test_assemble_audio_jl_lip_sync_alignment_with_and_without_handles(self):
+        try:
+            import torch
+            from h3_continuity import media
+        except ImportError:
+            self.skipTest("torch not installed")
+
+        sr = 24000
+        orig_start_b = sr * 2  # 48 frames at 24 fps
+        # Distinct monotonic ramps so any sample shift immediately fails lip-sync assertions
+        a_base = torch.linspace(0.1, 0.4, sr * 2, dtype=torch.float32).repeat(2, 1)
+        a_with_tail = torch.linspace(0.1, 0.55, sr * 3, dtype=torch.float32).repeat(2, 1)
+        b_no_handle = torch.linspace(-0.2, -0.8, sr * 2, dtype=torch.float32).repeat(2, 1)
+        b_with_handle = torch.linspace(-0.05, -0.8, sr * 3, dtype=torch.float32).repeat(2, 1)
+
+        # 1) J-cut (-12f) WITH head handle (24f = 1.0s): boundary shifts to 1.5s, orig_starts[1] stays synced to b[:, locals_[1]]
+        out, _ = media.assemble_audio(
+            [
+                (48, 0, a_base, sr, None, None),
+                (72, 24, b_with_handle, sr, None, {"offset_frames": -12, "crossfade_frames": 0}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        self.assertEqual(out.shape, (2, sr * 4))
+        self.assertAlmostEqual(float(out[0, int(1.25 * sr)]), float(a_base[0, int(1.25 * sr)]), places=5)
+        self.assertAlmostEqual(float(out[0, int(1.75 * sr)]), float(b_with_handle[0, int(0.75 * sr)]), places=5)
+        self.assertAlmostEqual(float(out[0, orig_start_b]), float(b_with_handle[0, sr]), places=5)
+        self.assertAlmostEqual(float(out[0, -1]), float(b_with_handle[0, -1]), places=5)
+
+        # 2) J-cut (-12f) with ZERO head handle: must NOT shift clip B early or zero-pad its tail
+        out_zero_j, _ = media.assemble_audio(
+            [
+                (48, 0, a_base, sr, None, None),
+                (48, 0, b_no_handle, sr, None, {"offset_frames": -12, "crossfade_frames": 0}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        self.assertEqual(out_zero_j.shape, (2, sr * 4))
+        self.assertAlmostEqual(float(out_zero_j[0, orig_start_b]), float(b_no_handle[0, 0]), places=5)
+        self.assertAlmostEqual(float(out_zero_j[0, orig_start_b + sr]), float(b_no_handle[0, sr]), places=5)
+        self.assertAlmostEqual(float(out_zero_j[0, -1]), float(b_no_handle[0, -1]), places=5)
+
+        # 3) J-cut (-12f) with ZERO head handle AND crossfade (6f): crossfade stays aligned, post-fade stays synced
+        out_zero_j_xf, _ = media.assemble_audio(
+            [
+                (48, 0, a_base, sr, None, None),
+                (48, 0, b_no_handle, sr, None, {"offset_frames": -12, "crossfade_frames": 6}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        self.assertEqual(out_zero_j_xf.shape, (2, sr * 4))
+        self.assertAlmostEqual(float(out_zero_j_xf[0, orig_start_b + sr]), float(b_no_handle[0, sr]), places=5)
+        self.assertAlmostEqual(float(out_zero_j_xf[0, -1]), float(b_no_handle[0, -1]), places=5)
+
+        # 4) L-cut (+12f) WITH tail handle (24f = 1.0s): A trails to 2.5s, B enters in sync at 2.5s
+        out_l, _ = media.assemble_audio(
+            [
+                (48, 0, a_with_tail, sr, None, None),
+                (48, 0, b_no_handle, sr, None, {"offset_frames": 12, "crossfade_frames": 0}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        self.assertEqual(out_l.shape, (2, sr * 4))
+        self.assertAlmostEqual(float(out_l[0, int(2.25 * sr)]), float(a_with_tail[0, int(2.25 * sr)]), places=5)
+        self.assertAlmostEqual(float(out_l[0, int(2.5 * sr)]), float(b_no_handle[0, int(0.5 * sr)]), places=5)
+        self.assertAlmostEqual(float(out_l[0, -1]), float(b_no_handle[0, -1]), places=5)
+
+        # 5) L-cut (+12f) with ZERO tail handle: clamps cleanly without dead silence and preserves clip B sync at orig_starts[1]
+        out_zero_l, _ = media.assemble_audio(
+            [
+                (48, 0, a_base, sr, None, None),
+                (48, 0, b_no_handle, sr, None, {"offset_frames": 12, "crossfade_frames": 0}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        self.assertEqual(out_zero_l.shape, (2, sr * 4))
+        self.assertAlmostEqual(float(out_zero_l[0, orig_start_b]), float(b_no_handle[0, 0]), places=5)
+        self.assertAlmostEqual(float(out_zero_l[0, -1]), float(b_no_handle[0, -1]), places=5)
+
+    def test_assemble_entry_audio_with_cut_audio_and_trim_handle(self):
+        try:
+            import torch
+            from h3_continuity import media
+        except ImportError:
+            self.skipTest("torch not installed")
+
+        sr = 24000
+        a = torch.full((2, sr * 2), 0.75, dtype=torch.float32)
+        # Clip B has 12 frames (0.5s) of trim_start_frames head handle + 48 visible frames (2.0s)
+        b = torch.linspace(-0.25, -0.75, int(sr * 2.5), dtype=torch.float32).repeat(2, 1)
+        items = [
+            ({"context_frames": 0, "trim_start_frames": 0}, 0, 48, 48, a, sr, True, False),
+            ({"context_frames": 0, "trim_start_frames": 12}, 0, 48, 48, b, sr, True, False),
+        ]
         cut_audio = [
             None,
-            {
-                "offset_frames": -12,
-                "crossfade_frames": 0,
-                "post_roll_a": None,
-                "pre_roll_b": -torch.ones((1, 2, sr), dtype=torch.float32),
-            },
+            {"offset_frames": -12, "crossfade_frames": 4},
         ]
-        out = media.assemble_audio([a, b], [0, 0], fps=24, sr=sr, cut_audio=cut_audio)
-        self.assertEqual(out.shape[-1], sr * 4)
-        # At 1.25s (before J-cut at 1.5s) -> still clip A (+1)
-        self.assertGreater(float(out[0, 0, int(1.25 * sr)]), 0.9)
-        # At 1.75s (after J-cut at 1.5s, before visual cut at 2.0s) -> already clip B (-1)
-        self.assertLess(float(out[0, 0, int(1.75 * sr)]), -0.9)
+        out, out_sr = media.assemble_entry_audio(items, crossfade_seconds=0.0, cut_audio=cut_audio)
+        self.assertEqual(out_sr, sr)
+        self.assertEqual(out.shape, (2, sr * 4))
+        # Before J-cut + half-fade (~1.42s): clip A (+0.75)
+        self.assertAlmostEqual(float(out[0, int(1.25 * sr)]), 0.75, places=5)
+        # Inside J-cut pre-roll after fade (1.75s): clip B's head handle at 0.25s
+        self.assertAlmostEqual(float(out[0, int(1.75 * sr)]), float(b[0, int(0.25 * sr)]), places=5)
+        # At visual cut (2.0s): exact lip-sync to b[:, 0.5s]
+        self.assertAlmostEqual(float(out[0, sr * 2]), float(b[0, int(0.5 * sr)]), places=5)
+
+    def test_build_full_video_preserves_frame_count_and_flushes_a_tail_on_short_window(self):
+        try:
+            import av
+            import torch
+            from h3_continuity import media
+        except ImportError:
+            self.skipTest("torch/av not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clip_a = os.path.join(tmp, "a.mp4")
+            clip_b = os.path.join(tmp, "b.mp4")
+            out_normal = os.path.join(tmp, "out_normal.mp4")
+            out_short = os.path.join(tmp, "out_short.mp4")
+
+            img_a = torch.full((12, 32, 32, 3), 0.2, dtype=torch.float32)
+            img_b = torch.full((12, 32, 32, 3), 0.8, dtype=torch.float32)
+            media.write_segment_video(clip_a, img_a, fps=24, crf=23)
+            media.write_segment_video(clip_b, img_b, fps=24, crf=23)
+
+            tr = [None, {"type": "cross_dissolve", "frames": 8, "direction": "left"}]
+
+            # Standard 2-clip transition: 12 + 12 = 24 frames exact
+            report = {}
+            media.build_full_video(out_normal, [clip_a, clip_b], None, crf=23, transitions=tr, report=report)
+            self.assertFalse(report["copy"])
+            self.assertEqual(report["applied_transitions"], 1)
+            with av.open(out_normal) as c:
+                frames_normal = sum(1 for _ in c.decode(video=0))
+            self.assertEqual(frames_normal, 24)
+
+            # Trailing window starts past end of clip_b (0 decoded frames): buffered a_tail must still flush!
+            media.build_full_video(
+                out_short,
+                [(clip_a, 0, 12), (clip_b, 20, 4)],
+                None,
+                crf=23,
+                transitions=tr,
+            )
+            with av.open(out_short) as c:
+                frames_short = sum(1 for _ in c.decode(video=0))
+            self.assertEqual(frames_short, 12)
 
 
 if __name__ == "__main__":
