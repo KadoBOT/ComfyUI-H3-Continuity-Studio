@@ -144,7 +144,7 @@ It links all eight skills (Windows junctions), preserving ordinary existing fold
 | **Projects & checkpoints** | `h3_list_projects`, `h3_get_project`, `h3_create_project`, `h3_save_project`, `h3_register_workflow`, `h3_export_workflow`, `h3_project_export_json`, `h3_export_dataset`, `h3_project_import_json`, `h3_project_manage`, `h3_checkpoints` |
 | **Library Manager** | `h3_library_search`, `h3_library_update_meta`, `h3_library_lifecycle`, `h3_library_folders` |
 | **Timeline & render** | `h3_timeline_status`, `h3_timeline_regeneration`, `h3_timeline_edit`, `h3_plan_video`, `h3_render_video`, `h3_timeline_build_video`, `h3_export_stems`, `h3_timeline_flatten` |
-| **Media & visual review** | `h3_upload_media`, `h3_import_video`, `h3_extract_frame`, `h3_download_media`, `h3_view_image` |
+| **Media & visual review** | `h3_upload_media` (including `kind="mask"` for spatial patch masks), `h3_import_video`, `h3_extract_frame`, `h3_download_media`, `h3_view_image` |
 | **Takes** | `h3_takes_list`, `h3_takes_use`, `h3_takes_clear`, `h3_takes_rate`, `h3_takes_delete` |
 | **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run`, `h3_story_draft`, `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_convert`, `h3_prompt_assist` |
 | **Stills, references & scene maps** | `h3_stills_sources`, `h3_stills_pin`, `h3_stills_prepare`, `h3_stills_generate`, `h3_stills_generate_batch`, `h3_references_catalog`, `h3_references_prepare`, `h3_references_generate`, `h3_references_approve`, `h3_still_prompt_instructions`, `h3_image_description_read`, `h3_image_description_update`, `h3_scene_map_images`, `h3_scene_map_preview` |

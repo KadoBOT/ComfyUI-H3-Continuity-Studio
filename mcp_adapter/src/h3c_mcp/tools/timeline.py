@@ -382,6 +382,51 @@ def _normalize_seed_in_dict(obj: dict[str, Any]) -> None:
         obj['seed'] = parse_uint64_seed(obj['seed'])
 
 
+def _validate_patch_spatial_mask(kind: str | None, mask: Any) -> None:
+    if mask is None:
+        return
+    if kind is not None and kind not in ('ai_chunk', 'keyframe_chunk'):
+        raise StudioError('spatial_mask is only supported on ai_chunk and keyframe_chunk patches.', code='invalid_arguments')
+    if not isinstance(mask, dict):
+        raise StudioError('spatial_mask must be a JSON object or null.', code='invalid_arguments')
+    file_desc = mask.get('file')
+    if not isinstance(file_desc, dict) or not isinstance(file_desc.get('filename'), str) or not file_desc['filename'].strip():
+        raise StudioError('spatial_mask.file must be a PNG file descriptor object.', code='invalid_arguments')
+    filename = file_desc['filename'].strip()
+    subfolder = str(file_desc.get('subfolder') or '')
+    file_type = file_desc.get('type')
+    if (
+        not filename.lower().endswith('.png')
+        or '/' in filename
+        or '\\' in filename
+        or '..' in filename
+        or subfolder.startswith(('/', '\\'))
+        or ':' in subfolder
+        or '\x00' in subfolder
+        or '..' in subfolder.replace('\\', '/').split('/')
+        or file_type not in ('output', 'input', 'temp')
+    ):
+        raise StudioError('spatial_mask.file must be a safe PNG inside a ComfyUI folder.', code='invalid_arguments')
+    feather = mask.get('feather_px', 0)
+    if feather is not None:
+        if isinstance(feather, bool) or not isinstance(feather, (int, float)) or not math.isfinite(float(feather)) or not 0.0 <= float(feather) <= 128.0:
+            raise StudioError('spatial_mask.feather_px must be a finite number between 0 and 128.', code='invalid_arguments')
+    invert = mask.get('invert', False)
+    if invert is not None and type(invert) is not bool:
+        raise StudioError('spatial_mask.invert must be a boolean.', code='invalid_arguments')
+    bbox = mask.get('bbox')
+    if bbox is not None:
+        if (
+            not isinstance(bbox, list)
+            or len(bbox) != 4
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in bbox)
+        ):
+            raise StudioError('spatial_mask.bbox must be a 4-element normalized [x, y, w, h] list.', code='invalid_arguments')
+        bx, by, bw, bh = (float(v) for v in bbox)
+        if not (0.0 <= bx <= 1.0 and 0.0 <= by <= 1.0 and bw > 0.0 and bh > 0.0 and bx + bw <= 1.0 + 1e-6 and by + bh <= 1.0 + 1e-6):
+            raise StudioError('spatial_mask.bbox must stay normalized within [0, 1].', code='invalid_arguments')
+
+
 def _validate_loop_target(tl: dict[str, Any], idx: int) -> None:
     boxes = tl.get('boxes') or []
     last_idx = _last_clip_index(tl)
@@ -1088,6 +1133,8 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _, box = _find_box(tl, item.box_id)
             patch = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(patch)
+            if 'spatial_mask' in patch:
+                _validate_patch_spatial_mask(patch.get('kind'), patch.get('spatial_mask'))
             patches = box.setdefault('patches', [])
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
                 raise StudioError(f"Patch id {patch['id']!r} already exists on box {item.box_id!r}.", code='invalid_arguments')
@@ -1107,6 +1154,9 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 raise StudioError(f'Patch {pid!r} not found on box {item.box_id!r}.', code='invalid_arguments')
             updates = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(updates)
+            if 'spatial_mask' in updates:
+                next_kind = updates.get('kind', target_patch.get('kind'))
+                _validate_patch_spatial_mask(next_kind, updates.get('spatial_mask'))
             target_patch.update(updates)
             patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')

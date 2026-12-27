@@ -186,7 +186,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)
   - `split_box` (`box_id`, `frame`, `new_box_id?`, `source_take?`, `seed?`) — transfers `loop_to_start` from `left` to `right` when splitting a looped last clip
   - `freeze_frame` (`box_id`, `freeze` or `frame` + `source_take`, `new_box_id?`, `index?`)
-  - `add_patch` (`box_id`, `patch`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
+  - `add_patch` (`box_id`, `patch` including optional `spatial_mask` `{file, feather_px?, invert?, bbox?}` on `ai_chunk`/`keyframe_chunk`), `update_patch` (`box_id`, `patch_id`, `patch`), `remove_patch` (`box_id`, `patch_id`)
   - `add_marker` (`marker`), `remove_marker` (`marker_id`)
   - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`) — enforces the same `400 invalid_arguments` write-conflict guard if a differing raw `prompt` is sent onto an existing `prompt_spec`-backed layer without updating or detaching `prompt_spec`
   - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`; `"through_bridges": true` keeps the recording running while inserted bridges play and adds `audio-through-bridges-1` to `requires`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
@@ -232,15 +232,15 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`
 - **Parameters**: `target` (native), `expected_revision`, `box`, `dry_run` (default `false`), `submit_gpu` (default `false`), `request_key?`, `defer_full_video` (default `false`)
 - **Routes**: `POST /h3c/timeline/flatten`, `POST /prompt`
-- **Behavior**: Flattens a clip's non-destructive comp/layers into a first-class take: Tier 1 runs instant lossless CPU latent stitching when all active spans are on-grid and unfaded; Tier 2 returns a GPU flatten plan and optionally submits `render_flatten` when `submit_gpu=true` with a `request_key`.
+- **Behavior**: Flattens a clip's non-destructive comp/layers into a first-class take: Tier 1 runs instant lossless CPU latent stitching when all active spans are on-grid, unfaded, and unmasked; Tier 2 returns a GPU flatten plan and optionally submits `render_flatten` when `submit_gpu=true` with a `request_key` (required for active `spatial_mask` patches).
 
 ### Media tools
 
 #### `h3_upload_media`
 - **Safety**: `WRITE`
-- **Parameters**: `path` (allowed local file), `kind` (`picture` | `guide` | `audio` | `video` | `whisper` | `still`), `scope` (`managed` | `native`, default `native`), `subfolder` (default `""`), `overwrite` (default `true`)
-- **Routes**: `POST /h3c/api/v1/assets`, `POST /h3c/stills/import`, `POST /upload/image`
-- **Behavior**: Uploads original local media bytes from allowed `--workspace-root` directories to managed Timeline API assets (`scope="managed"`), the native still importer (`scope="native", kind="still"`, preserving real filename/extension), or ComfyUI `/upload/image` (`scope="native"` for `picture`, `guide`, `audio`, `video`, `whisper`).
+- **Parameters**: `path` (allowed local file), `kind` (`picture` | `guide` | `audio` | `video` | `whisper` | `still` | `mask`), `scope` (`managed` | `native`, default `native`), `subfolder` (default `""`), `overwrite` (default `true`)
+- **Routes**: `POST /h3c/api/v1/assets`, `POST /h3c/stills/import`, `POST /h3c/patches/mask-upload`, `POST /upload/image`
+- **Behavior**: Uploads original local media bytes from allowed `--workspace-root` directories to managed Timeline API assets (`scope="managed"`), the native still importer (`scope="native", kind="still"`, preserving real filename/extension), the native grayscale spatial mask uploader (`scope="native", kind="mask"` -> `POST /h3c/patches/mask-upload`, returning an immutable `output/h3_previews/mask_<sha256>.png` descriptor for `patch.spatial_mask.file`), or ComfyUI `/upload/image` (`scope="native"` for `picture`, `guide`, `audio`, `video`, `whisper`).
 
 #### `h3_import_video`
 - **Safety**: `WRITE`
