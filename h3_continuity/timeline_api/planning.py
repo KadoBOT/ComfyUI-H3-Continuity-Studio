@@ -320,6 +320,14 @@ class Planner:
         else:
             forced = {"box:" + box_id for box_id in selected} if selection.get("rerender") else set()
             explicit_bridges = set()
+        record_keys = [
+            project["id"] + ":" + unit["id"]
+            for unit in units
+            if unit["kind"] != "replacement"
+            and not (unit["kind"] == "bridge" and unit.get("bypass") and unit["id"] not in explicit_bridges)
+        ]
+        batch_getter = getattr(self.assets.records, "get_blob_records", None)
+        prefetched = batch_getter("unit", record_keys) if callable(batch_getter) else None
         by_id = {}
         for unit in units:
             native = native_states.get(unit["id"], {})
@@ -341,7 +349,7 @@ class Planner:
                 )
                 by_id[unit["id"]] = unit
                 continue
-            record = self._record(project, unit)
+            record = prefetched.get(project["id"] + ":" + unit["id"]) if prefetched is not None else self._record(project, unit)
             evidence = status.get("unit_evidence", {}).get(unit["id"])
             reusable = (native.get("status") == "done" and record and record.get("verified")
                         and record.get("input_sha256") in (unit["input_sha256"], legacy.get(unit["id"]))

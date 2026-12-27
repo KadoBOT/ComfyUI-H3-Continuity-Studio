@@ -745,7 +745,10 @@
         "39",
         true,
         "match",
-        "{\"version\":1,\"boxes\":[{\"id\":\"a\",\"frames\":124,\"prompt\":\"A quiet mountain lake at sunrise.\",\"seed\":43,\"flf_refmods\":true}]}"
+        "{\"version\":1,\"boxes\":[{\"id\":\"a\",\"frames\":124,\"prompt\":\"A quiet mountain lake at sunrise.\",\"seed\":43,\"flf_refmods\":true}]}",
+        0,
+        "",
+        false
       ],
       "widgets_values_named": {
         "name": "flf2va_cached_refmods_experiment",
@@ -754,7 +757,10 @@
         "context_frames": "39",
         "carry_audio": true,
         "ref_image_size": "match",
-        "timeline": "{\"version\":1,\"boxes\":[{\"id\":\"a\",\"frames\":124,\"prompt\":\"A quiet mountain lake at sunrise.\",\"seed\":43,\"flf_refmods\":true}]}"
+        "timeline": "{\"version\":1,\"boxes\":[{\"id\":\"a\",\"frames\":124,\"prompt\":\"A quiet mountain lake at sunrise.\",\"seed\":43,\"flf_refmods\":true}]}",
+        "audio_context_frames": 0,
+        "project_id": "",
+        "pin_target_audio": false
       }
     },
     {
@@ -1269,12 +1275,16 @@
       "widgets_values": [
         24,
         true,
-        16
+        16,
+        "sRGB",
+        "H.264"
       ],
       "widgets_values_named": {
         "fps": 24,
         "write_full_video": true,
-        "crf": 16
+        "crf": 16,
+        "color_space": "sRGB",
+        "codec": "H.264"
       }
     },
     {

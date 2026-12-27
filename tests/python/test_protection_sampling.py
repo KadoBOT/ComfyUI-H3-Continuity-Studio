@@ -522,5 +522,81 @@ class ProtectionSamplingTest(unittest.TestCase):
         for output in outputs:
             self.assertTrue(torch.equal(output['samples'].tensors[0][:,:,:12],original.float()))
 
+    def test_device_stats_caches_clear_after_normal_and_failed_runs_and_repopulate_on_reroll(self):
+        _, model, prepared, segment, original, receipt = self.setup_run()
+        seen_caches = []
+        misses = []
+        real_stats_on_device = protection._stats_on_device
+
+        def spy_stats_on_device(stats, device, cache):
+            if not any(c is cache for c in seen_caches):
+                seen_caches.append(cache)
+            if str(device) not in cache:
+                misses.append(id(cache))
+            return real_stats_on_device(stats, device, cache)
+
+        with (mock.patch.object(protection, '_current_source'),
+              mock.patch.object(protection, '_stats_on_device', side_effect=spy_stats_on_device)):
+            populated_in_run1 = []
+            run(model, prepared, steps=4,
+                callback=lambda *a: populated_in_run1.append(len(seen_caches) == 2 and all(len(c) == 1 for c in seen_caches)))
+            self.assertEqual(len(seen_caches), 2)
+            self.assertEqual(len(misses), 2)
+            self.assertTrue(populated_in_run1 and all(populated_in_run1))
+            self.assertTrue(all(len(c) == 0 for c in seen_caches))
+
+            # Pre-populate stale entries to confirm sample() clears both caches on entry as well as on failure.
+            for c in seen_caches:
+                c['stale'] = object()
+            misses.clear()
+            stale_during_predict = []
+
+            def check_cleared(xx, tt, **c):
+                stale_during_predict.append(any('stale' in cache for cache in seen_caches))
+                return xx.clone()
+
+            with self.assertRaisesRegex(RuntimeError, 'sampler failed'):
+                run(model, prepared, steps=4, fail=True, custom_predict=check_cleared)
+            self.assertTrue(stale_during_predict)
+            self.assertFalse(any(stale_during_predict))
+            self.assertEqual(len(misses), 2)
+            self.assertTrue(all(len(c) == 0 for c in seen_caches))
+
+            # A subsequent reroll repopulates both caches from CPU stats and clears them again on exit.
+            misses.clear()
+            populated_in_reroll = []
+            run(model, prepared, steps=4,
+                callback=lambda *a: populated_in_reroll.append(all(len(c) == 1 for c in seen_caches)))
+            self.assertEqual(len(misses), 2)
+            self.assertTrue(populated_in_reroll and all(populated_in_reroll))
+            self.assertTrue(all(len(c) == 0 for c in seen_caches))
+            self.assertTrue(receipt.complete)
+
+    def test_callback_defers_sample_digest_until_after_sampling(self):
+        _, model, prepared, segment, original, receipt = self.setup_run()
+        with (mock.patch.object(protection, '_current_source'),
+              mock.patch.object(protection, '_sample_digest', wraps=protection._sample_digest) as digest_spy):
+            calls_during_steps = []
+            (normal, denoised), _ = run(
+                model, prepared, steps=8,
+                callback=lambda *a: calls_during_steps.append(digest_spy.call_count))
+            # Only the initial latent_image validation runs before the step loop; callbacks never hash per step.
+            self.assertEqual(calls_during_steps, [1] * 8)
+            # 1 for latent_image input validation + 1 for final result + 1 for final last_restored.
+            self.assertEqual(digest_spy.call_count, 3)
+            self.assertIn(disk_cache.content_digest(normal['samples']), receipt.accepted)
+            self.assertIn(disk_cache.content_digest(denoised['samples']), receipt.accepted)
+
+            digest_spy.reset_mock()
+
+            def fail_on_step_1(step, x0, x, total):
+                if step == 1:
+                    raise RuntimeError('preview failed')
+
+            with self.assertRaisesRegex(RuntimeError, 'preview failed'):
+                run(model, prepared, steps=4, callback=fail_on_step_1)
+            self.assertEqual(digest_spy.call_count, 1)
+            self.assertFalse(receipt.accepted)
+
 
 if __name__=='__main__':unittest.main()

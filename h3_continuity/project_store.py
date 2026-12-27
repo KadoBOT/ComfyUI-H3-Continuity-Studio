@@ -5,6 +5,7 @@ import copy
 import datetime
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,7 @@ import folder_paths
 from . import nodes, prompt_spec, store, studio_db, takes, timing
 
 LOCK = threading.RLock()
+logger = logging.getLogger(__name__)
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _CURRENT_FILE = "current.json"
 _SNAPSHOT_FILE = "workflow_snapshot.json"
@@ -611,6 +613,31 @@ def _notify_project_updated(
             pass
 
 
+def _validate_save_current_payload(
+    project_id,
+    *,
+    title,
+    sequence,
+    timeline,
+    story_settings=None,
+    expected_revision=None,
+    folder: str | None = None,
+) -> tuple[str, str, str | None, dict | None, str | None]:
+    """Validate and normalize save_current inputs without touching SQLite or disk."""
+    pid = _validate_id(project_id, "project_id")
+    seq = _validate_sequence(sequence)
+    provided_title = _normalize_title(title) if title is not None else None
+    provided_tl = _normalize_timeline(timeline) if timeline is not None else None
+    if isinstance(provided_tl, dict):
+        prompt_spec.sync_timeline_prompts(provided_tl)
+    if story_settings is not None and not isinstance(story_settings, dict):
+        raise ValueError("story_settings must be a JSON object.")
+    if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+        raise ValueError("expected_revision must be a non-negative integer.")
+    norm_folder = studio_db._validate_mandatory_folder(folder) if folder is not None else None
+    return pid, seq, provided_title, provided_tl, norm_folder
+
+
 def save_current(
     project_id,
     *,
@@ -624,17 +651,15 @@ def save_current(
     _notify: bool = True,
 ) -> dict:
     """Atomically upsert a project in studio.sqlite3; returns {id, revision, updated, disk_sig, conflict?}."""
-    pid = _validate_id(project_id, "project_id")
-    seq = _validate_sequence(sequence)
-    provided_title = _normalize_title(title) if title is not None else None
-    provided_tl = _normalize_timeline(timeline) if timeline is not None else None
-    if isinstance(provided_tl, dict):
-        prompt_spec.sync_timeline_prompts(provided_tl)
-    if story_settings is not None and not isinstance(story_settings, dict):
-        raise ValueError("story_settings must be a JSON object.")
-    if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
-        raise ValueError("expected_revision must be a non-negative integer.")
-    norm_folder = studio_db._validate_mandatory_folder(folder) if folder is not None else None
+    pid, seq, provided_title, provided_tl, norm_folder = _validate_save_current_payload(
+        project_id,
+        title=title,
+        sequence=sequence,
+        timeline=timeline,
+        story_settings=story_settings,
+        expected_revision=expected_revision,
+        folder=folder,
+    )
     clean_client_id = str(client_id or "")
 
     with LOCK:
@@ -1201,10 +1226,37 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
             if raw_wanted is not None and not isinstance(raw_wanted, dict):
                 raise ValueError("Checkpoint active_takes must be a JSON object.")
 
+            # Phase 1: Pre-validate checkpoint payload (title, sequence, timeline/prompt_spec, story_settings)
+            # and every required take BEFORE saving "Before restore" or moving any file on disk.
+            title = (current.get("title") if current else None) or cp.get("name") or "Untitled project"
+            raw_story_settings = current.get("story_settings") if current else None
+            story_settings = raw_story_settings if raw_story_settings is not None else {}
+            cp_timeline = cp.get("timeline") if cp.get("timeline") is not None else {}
+            _, seq, validated_title, validated_tl, _ = _validate_save_current_payload(
+                pid,
+                title=title,
+                sequence=seq,
+                timeline=cp_timeline,
+                story_settings=story_settings,
+            )
+
+            manifest = None
+            pre_restore_manifest = None
+            manifest_path = os.path.join(folder, store.MANIFEST)
+            manifest_existed = False
+            wanted = None
+            kept_entries = {}
+            to_restore = []
+            displaced = []
+            restore_stems = set()
+            displaced_by_stem = {}
+
             if raw_wanted is not None:
                 wanted = raw_wanted
                 folder_exists = os.path.isdir(folder)
+                manifest_existed = folder_exists and os.path.isfile(manifest_path)
                 manifest = store.load_manifest(folder) if folder_exists else store.empty_manifest(seq)
+                pre_restore_manifest = copy.deepcopy(manifest)
                 archived_list = takes.saved_takes(folder) if folder_exists else []
 
                 active_items = _manifest_entries(manifest)
@@ -1220,9 +1272,6 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                     if isinstance(entry, dict) and isinstance(entry.get("created"), str) and entry["created"]:
                         archived_by_created.setdefault(entry["created"], take)
 
-                # Phase 1: Pre-validate every required take BEFORE saving "Before restore" or moving any file on disk.
-                kept_entries = {}
-                to_restore = []
                 required_stems = {}
 
                 for key, created_id in wanted.items():
@@ -1274,20 +1323,26 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                 restore_stems = {take["entry"]["stem"] for _, _, take in to_restore}
                 displaced_by_stem = {entry["stem"]: (kind, entry) for kind, _, entry in displaced if entry.get("stem")}
 
-                # Phase 1 succeeded: capture safety checkpoint right before Phase 2 file/manifest mutations.
-                safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
+            # Phase 1 succeeded: capture safety checkpoint right before Phase 2/3 mutations.
+            safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
 
-                # Phase 2: Perform swaps/archives with full rollback tracking.
-                now = datetime.datetime.now()
-                all_moves = []
-                created_archives = []
-                changed = bool(to_restore or displaced)
+            # Unified Phase 2 + Phase 3 rollback block under sequence_lock and LOCK.
+            all_moves = []
+            created_archives = []
+            manifest_written = False
+            new_manifest = None
 
-                if changed:
-                    new_manifest = copy.deepcopy(manifest)
-                    new_takes = list(new_manifest.get("takes", []))
-                    restored_entries = {}
-                    try:
+            try:
+                if raw_wanted is not None:
+                    # Phase 2: Perform swaps/archives with full rollback tracking.
+                    now = datetime.datetime.now()
+                    changed = bool(to_restore or displaced)
+
+                    if changed:
+                        new_manifest = copy.deepcopy(manifest)
+                        new_takes = list(new_manifest.get("takes", []))
+                        restored_entries = {}
+
                         for kind, _, entry in displaced:
                             stem = entry.get("stem")
                             if not stem or stem in restore_stems:
@@ -1330,7 +1385,7 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                             new_manifest["patches"] = new_patches
                         new_manifest["takes"] = new_takes
 
-                        boxes = (cp.get("timeline") or {}).get("boxes")
+                        boxes = validated_tl.get("boxes") if isinstance(validated_tl, dict) else None
                         if isinstance(boxes, list):
                             box_ids = [b["id"] for b in boxes if isinstance(b, dict) and b.get("id")]
                             if box_ids:
@@ -1339,31 +1394,71 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                         new_manifest.pop("full_video", None)
                         new_manifest.pop("preview_video", None)
                         new_manifest.pop("partial_video", None)
-                        store.write_manifest(folder, new_manifest)
-                    except Exception:
-                        store.undo_moves(folder, all_moves, None)
-                        for rel in reversed(created_archives):
-                            path = os.path.join(folder, rel)
-                            if os.path.isdir(path) and not os.listdir(path):
-                                os.rmdir(path)
-                        raise
-            else:
-                # Timeline-only checkpoint (e.g. migrated legacy checkpoint with active_takes=None):
-                # skip Phase 1/2 take swaps completely so active renders are never displaced or wiped.
-                safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
+                        store.write_manifest(folder, new_manifest, release_held_files=False)
+                        manifest_written = True
 
-            # Phase 3: Update current project to the restored checkpoint's timeline & sequence.
-            title = (current.get("title") if current else None) or cp.get("name") or "Untitled project"
-            story_settings = (current.get("story_settings") if current else {}) or {}
-            save_current(
-                pid,
-                title=title,
-                sequence=seq,
-                timeline=cp.get("timeline") or {},
-                story_settings=story_settings,
-                client_id=client_id,
-                _notify=False,
-            )
+                # Phase 3: Update current project to the restored checkpoint's timeline & sequence.
+                save_current(
+                    pid,
+                    title=validated_title,
+                    sequence=seq,
+                    timeline=validated_tl,
+                    story_settings=story_settings,
+                    client_id=client_id,
+                    _notify=False,
+                )
+            except Exception:
+                if manifest_written:
+                    try:
+                        if manifest_existed:
+                            store.write_manifest(
+                                folder,
+                                copy.deepcopy(pre_restore_manifest),
+                                release_held_files=False,
+                            )
+                        elif os.path.exists(manifest_path):
+                            os.remove(manifest_path)
+                    except Exception:
+                        logger.exception(
+                            "Failed to restore pre-restore manifest during checkpoint rollback for %s/%s",
+                            pid,
+                            cid,
+                        )
+                if all_moves:
+                    try:
+                        store.undo_moves(folder, all_moves, None)
+                    except Exception:
+                        logger.exception(
+                            "Failed to undo take file moves during checkpoint rollback for %s/%s",
+                            pid,
+                            cid,
+                        )
+                for rel in reversed(created_archives):
+                    try:
+                        path = os.path.join(folder, rel)
+                        if os.path.isdir(path) and not os.listdir(path):
+                            os.rmdir(path)
+                    except Exception:
+                        logger.exception(
+                            "Failed to remove empty archive dir %s during checkpoint rollback for %s/%s",
+                            rel,
+                            pid,
+                            cid,
+                        )
+                try:
+                    delete_checkpoint(pid, safety_checkpoint["id"])
+                except Exception:
+                    logger.exception(
+                        "Failed to remove safety checkpoint %s during checkpoint rollback for %s/%s",
+                        safety_checkpoint["id"],
+                        pid,
+                        cid,
+                    )
+                raise
+
+            if manifest_written and new_manifest is not None:
+                store.flush_held(folder, new_manifest)
+
             updated_project = load_current(pid)
             result = {
                 "project": updated_project,
