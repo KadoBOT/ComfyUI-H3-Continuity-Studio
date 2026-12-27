@@ -625,6 +625,93 @@ class M2AudioAndStacksTests(unittest.TestCase):
         self.assertLess(float(end_mute[0, 31999:32000 + r + 1].diff().abs().max()), 0.01)
         self.assertEqual(float(end_mute[:, 32000 + r:].abs().max()), 0.0)
 
+    def test_overlapping_visual_and_audio_patches_composite_and_flatten_deterministically(self):
+        from h3_continuity import flatten
+
+        frames = 39  # 12 video tokens, 65 audio ticks
+        v_tokens = timing.tokens_for_frames(frames)
+        a_ticks = timing.ticks_for_frames(frames)
+        n_samples = timing.sample_at_frame(frames, RATE)
+
+        base_imgs = coded(frames, 0, SIZE)
+        base_wave = torch.full((2, n_samples), 0.5, dtype=torch.float32)
+        base_v_lat = torch.full((1, 24, v_tokens, 2, 2), 1.0, dtype=torch.float32)
+        base_a_lat = torch.full((1, 32, 2, a_ticks), 1.0, dtype=torch.float32)
+        base_entry = _write_seg(
+            self.folder, "seg_0001", base_imgs, base_wave,
+            created="2026-11-30T12:00:00", sr=RATE, fps=24, index=1, box_id="a", played=frames,
+        )
+        store.save_segment(self.folder, base_entry, base_v_lat, base_a_lat, base_wave)
+
+        # Full-clip unfaded visual patch (keep_original) with distinct video pixels (channel 1) and video latents (2.0)
+        vis_imgs = coded(frames, 1, SIZE)
+        vis_v_lat = torch.full((1, 24, v_tokens, 2, 2), 2.0, dtype=torch.float32)
+        vis_a_lat = torch.full((1, 32, 2, a_ticks), 9.0, dtype=torch.float32)
+        vis_entry = _write_seg(
+            self.folder, "patch@p_vis", vis_imgs, base_wave,
+            created="2026-11-30T12:01:00", sr=RATE, fps=24, played=frames,
+        )
+        vis_entry["patch"] = "p_vis"
+        vis_entry["base_take"] = base_entry["created"]
+        vis_entry["patch_window"] = {"is_full_clip": True}
+        store.save_segment(self.folder, vis_entry, vis_v_lat, vis_a_lat, base_wave)
+
+        # Full-clip unfaded ai_audio_only patch with distinct audio waveform (-0.25) and audio latents (3.0)
+        aud_wave = torch.full((2, n_samples), -0.25, dtype=torch.float32)
+        aud_v_lat = torch.full((1, 24, v_tokens, 2, 2), 8.0, dtype=torch.float32)
+        aud_a_lat = torch.full((1, 32, 2, a_ticks), 3.0, dtype=torch.float32)
+        aud_entry = _write_seg(
+            self.folder, "patch@p_aud", base_imgs, aud_wave,
+            created="2026-11-30T12:02:00", sr=RATE, fps=24, played=frames,
+        )
+        aud_entry["patch"] = "p_aud"
+        aud_entry["base_take"] = base_entry["created"]
+        aud_entry["audio_window"] = {"is_full_clip": True}
+        store.save_segment(self.folder, aud_entry, aud_v_lat, aud_a_lat, aud_wave)
+
+        manifest = {
+            "version": 1,
+            "name": "seq_coexist",
+            "segments": [base_entry],
+            "patches": [vis_entry, aud_entry],
+            "takes": [],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        # 1. Compositing full-clip visual (keep_original) + overlapping CPU mute uses single-pass video stream-copy
+        # while applying the mute envelope to the audio stream.
+        tl_mute = rules.parse(json.dumps(document([
+            box("a", frames, "Coexist.", cut=True, exact=True, patches=[
+                {"id": "p_vis", "kind": "ai_chunk", "in_frame": 5, "out_frame": 30, "fade_in": 0, "fade_out": 0, "audio_mode": "keep_original"},
+                {"id": "p_mute", "kind": "audio_patch", "in_frame": 10, "out_frame": 25, "audio_mode": "mute"},
+            ])
+        ], requires=[patches.FEATURE])))
+        with mock.patch.object(av.VideoFrame, "from_ndarray", side_effect=AssertionError("single-pass visual+audio must stream-copy video")):
+            view_mute, notes_mute = stacks.substitute(self.folder, tl_mute, manifest, 1, 16)
+        self.assertEqual(notes_mute, [])
+        stack_mute = view_mute["segments"][0]
+        mute_wave = store.load_waveform(self.folder, stack_mute)
+        self.assertIsNotNone(mute_wave)
+        s_mid = timing.sample_at_frame(17, RATE)
+        self.assertLess(float(mute_wave[:, s_mid - 100:s_mid + 100].abs().max()), 1e-3)
+        self.assertGreater(float(mute_wave[:, :timing.sample_at_frame(5, RATE)].abs().mean()), 0.4)
+
+        # 2. Instant CPU flatten with coexisting full-clip visual (keep_original) + full-clip ai_audio_only
+        # writes visual patch video latents (2.0) and audio patch audio latents (3.0) losslessly.
+        tl_ai_combo = rules.parse(json.dumps(document([
+            box("a", frames, "Coexist AI.", cut=True, exact=True, patches=[
+                {"id": "p_vis", "kind": "ai_chunk", "in_frame": 5, "out_frame": 30, "fade_in": 0, "fade_out": 0, "audio_mode": "keep_original"},
+                {"id": "p_aud", "kind": "audio_patch", "in_frame": 5, "out_frame": 30, "fade_in": 0, "fade_out": 0, "audio_mode": "ai_audio_only"},
+            ])
+        ], requires=[patches.FEATURE])))
+        elig = patches.check_flatten_eligibility(tl_ai_combo, 0, self.folder, manifest)
+        self.assertEqual((elig.mode, elig.needs_audio_vae), ("instant", False))
+        flat_res = flatten.flatten_instant_cpu(self.folder, tl_ai_combo, manifest, 0)
+        flat_entry = flat_res["entry"]
+        flat_v, flat_a = store.load_segment_latents(self.folder, flat_entry)
+        self.assertTrue(torch.allclose(flat_v, vis_v_lat))
+        self.assertTrue(torch.allclose(flat_a, aud_a_lat))
+
 
 if __name__ == "__main__":
     unittest.main()
