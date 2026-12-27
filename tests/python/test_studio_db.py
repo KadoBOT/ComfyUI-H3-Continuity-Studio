@@ -510,6 +510,193 @@ class StudioDbTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             studio_db.folder_delete("Client B", move_to="Client B")
 
+    def test_query_plans_use_take_refs_fts_rowid_and_sequence_indexes(self):
+        studio_db.fts_upsert("p-plan", title="Plan Film", sequence="Seq_Plan", folder="General", body="bridge")
+        with studio_db.connect() as db:
+            take_plan = [
+                row["detail"]
+                for row in db.execute(
+                    "EXPLAIN QUERY PLAN DELETE FROM project_take_refs WHERE owner_kind = ? AND owner_id = ?",
+                    ("project", "p-plan"),
+                ).fetchall()
+            ]
+            self.assertTrue(
+                any("idx_take_refs_owner" in line for line in take_plan),
+                f"Expected idx_take_refs_owner in plan, got: {take_plan}",
+            )
+
+            fts_rowid = db.execute(
+                "SELECT fts_rowid FROM projects_fts_map WHERE project_key = ?", ("p-plan",)
+            ).fetchone()["fts_rowid"]
+            fts_del_plan = [
+                row["detail"]
+                for row in db.execute(
+                    "EXPLAIN QUERY PLAN DELETE FROM projects_fts WHERE rowid = ?",
+                    (int(fts_rowid),),
+                ).fetchall()
+            ]
+            self.assertTrue(
+                any("INDEX 0:=" in line for line in fts_del_plan),
+                f"Expected FTS rowid seek (INDEX 0:=) in plan, got: {fts_del_plan}",
+            )
+
+            fts_join_plan = [
+                row["detail"]
+                for row in db.execute(
+                    """
+                    EXPLAIN QUERY PLAN
+                    SELECT m.project_key, m.fts_rowid, f.title, f.sequence, f.body
+                    FROM projects_fts_map m
+                    JOIN projects_fts f ON f.rowid = m.fts_rowid
+                    WHERE m.project_key IN (?)
+                    """,
+                    ("p-plan",),
+                ).fetchall()
+            ]
+            self.assertTrue(
+                any("projects_fts_map" in line for line in fts_join_plan)
+                and any("INDEX 0:=" in line for line in fts_join_plan),
+                f"Expected projects_fts_map + FTS rowid seek in plan, got: {fts_join_plan}",
+            )
+
+            seq_plan = [
+                row["detail"]
+                for row in db.execute(
+                    """
+                    EXPLAIN QUERY PLAN
+                    SELECT p.id, p.sequence, COALESCE(m.archived, 0) AS archived, p.updated
+                    FROM projects p
+                    LEFT JOIN library_meta m ON m.project_key = p.id
+                    WHERE LOWER(TRIM(p.sequence)) = ?
+                      AND p.revision > 0
+                      AND m.trashed_at IS NULL
+                    ORDER BY COALESCE(m.archived, 0) ASC, p.updated DESC, p.id ASC
+                    """,
+                    ("seq_plan",),
+                ).fetchall()
+            ]
+            self.assertTrue(
+                any("idx_projects_sequence_lower" in line for line in seq_plan),
+                f"Expected idx_projects_sequence_lower in plan, got: {seq_plan}",
+            )
+
+    def test_legacy_db_backfills_projects_fts_map_and_keeps_user_version_1(self):
+        target = studio_db.db_path()
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        raw = sqlite3.connect(target)
+        try:
+            raw.executescript(
+                """
+                CREATE TABLE studio_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE library_meta (
+                    project_key TEXT PRIMARY KEY,
+                    folder TEXT NOT NULL DEFAULT '',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    trashed_at REAL,
+                    custom_title TEXT NOT NULL DEFAULT '',
+                    origin TEXT NOT NULL DEFAULT 'studio',
+                    content_hash TEXT NOT NULL DEFAULT '',
+                    created REAL NOT NULL,
+                    updated REAL NOT NULL
+                );
+                CREATE TABLE library_folders (name TEXT PRIMARY KEY, created REAL NOT NULL);
+                CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    sequence TEXT NOT NULL,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    disk_sig TEXT NOT NULL DEFAULT '',
+                    box_count INTEGER NOT NULL DEFAULT 0,
+                    duration_s REAL NOT NULL DEFAULT 0.0,
+                    checkpoint_name TEXT NOT NULL DEFAULT '',
+                    timeline_json TEXT NOT NULL DEFAULT '{}',
+                    story_settings_json TEXT NOT NULL DEFAULT '{}',
+                    workflow_snapshot_json TEXT,
+                    created REAL NOT NULL,
+                    updated REAL NOT NULL
+                );
+                CREATE VIRTUAL TABLE projects_fts USING fts5(
+                    project_key UNINDEXED,
+                    title,
+                    sequence,
+                    folder,
+                    body,
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_state_migrated_v1', '1');
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_agent_migrated_v1', '1');
+                INSERT INTO studio_meta (key, value) VALUES ('h3c_projects_migrated_v1', '1');
+                INSERT INTO studio_meta (key, value) VALUES ('mandatory_folders_v1', '1');
+                INSERT INTO library_folders (name, created) VALUES ('General', 1700000000.0);
+                INSERT INTO library_folders (name, created) VALUES ('LegacyFolder', 1700000000.0);
+                INSERT INTO library_meta
+                    (project_key, folder, pinned, archived, trashed_at, custom_title,
+                     origin, content_hash, created, updated)
+                VALUES
+                    ('legacy-1', 'LegacyFolder', 0, 0, NULL, '', 'studio', 'h1', 1700000001.0, 1700000001.0),
+                    ('legacy-2', 'General', 0, 0, NULL, '', 'studio', 'h2', 1700000002.0, 1700000002.0);
+                INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+                VALUES
+                    ('legacy-1', 'Legacy One', 'seq_leg1', 'LegacyFolder', 'moonlit harbor'),
+                    ('legacy-2', 'Legacy Two', 'seq_leg2', 'General', 'desert highway');
+                PRAGMA user_version = 1;
+                """
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        studio_db._SCHEMA_READY.clear()
+        studio_db._MIGRATED_PATHS.clear()
+
+        with studio_db.connect() as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            flag = db.execute(
+                "SELECT value FROM studio_meta WHERE key = 'projects_fts_map_v1'"
+            ).fetchone()
+            mapped = {
+                row["project_key"]: int(row["fts_rowid"])
+                for row in db.execute("SELECT project_key, fts_rowid FROM projects_fts_map").fetchall()
+            }
+            actual = {
+                row["project_key"]: int(row["rowid"])
+                for row in db.execute("SELECT project_key, rowid FROM projects_fts").fetchall()
+            }
+
+        self.assertEqual(version, 1)
+        self.assertIsNotNone(flag)
+        self.assertEqual(flag["value"], "1")
+        self.assertEqual(mapped, actual)
+        self.assertEqual(set(mapped.keys()), {"legacy-1", "legacy-2"})
+
+        # Folder rename updates FTS + map cleanly without leaving stale FTS rows.
+        studio_db.folder_rename("LegacyFolder", "RenamedLegacy")
+        self.assertEqual(studio_db.fts_search("RenamedLegacy"), ["legacy-1"])
+        self.assertEqual(studio_db.fts_search("LegacyFolder"), [])
+        self.assertEqual(studio_db.fts_search("moonlit harbor"), ["legacy-1"])
+
+        # Upsert replaces old row via rowid and keeps map synchronized.
+        studio_db.fts_upsert(
+            "legacy-2",
+            title="Legacy Two Revised",
+            sequence="seq_leg2",
+            folder="General",
+            body="glacier ridge",
+        )
+        self.assertEqual(studio_db.fts_search("glacier ridge"), ["legacy-2"])
+        self.assertEqual(studio_db.fts_search("desert highway"), [])
+
+        # Deleting a missing key is a safe no-op; deleting an existing key removes both rows.
+        studio_db.fts_delete("does-not-exist")
+        studio_db.fts_delete("legacy-1")
+        self.assertEqual(studio_db.fts_search("moonlit harbor"), [])
+        with studio_db.connect() as db:
+            fts_keys = [r["project_key"] for r in db.execute("SELECT project_key FROM projects_fts").fetchall()]
+            map_keys = [r["project_key"] for r in db.execute("SELECT project_key FROM projects_fts_map").fetchall()]
+        self.assertEqual(fts_keys, ["legacy-2"])
+        self.assertEqual(map_keys, ["legacy-2"])
+
 
 class SqliteBackedModulesTest(unittest.TestCase):
     def setUp(self):
