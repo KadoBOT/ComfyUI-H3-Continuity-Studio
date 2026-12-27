@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=149a4c3d144c';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=670f4947ef60';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=8cb4e17b5f73';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=e16dced96cea';
 import * as videoLayers from './h3c_layers.mjs?v=e16dced96cea';
@@ -26,13 +26,13 @@ import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v
 import { DialoguePanel } from './h3c_dialogue.mjs?v=367495a58632';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=b2aff677b079';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=ff5d2531d201';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=3cd874f00303';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=4bdcd46a346b';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a9c886e1bc29';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0a41bb9b9ec';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=ed3ed0959de9';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=ac5af07cdfbc';
 import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=165923808d31';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=bde4c2e38a03';
 

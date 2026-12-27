@@ -29,10 +29,10 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=4c8f33c0a1e9';
+import { studio } from './h3c_studio.mjs?v=2d3cef52d4e0';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fc6b839f3972';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=2db2985a6c9b';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=284eda21ac85';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=e16dced96cea';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=e4b6c37ab9b2';
 import { pictureRefs } from './h3c_pictures.mjs?v=0feb009f42ce';
@@ -41,7 +41,7 @@ import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recip
 import {StillBatchClient} from './h3c_still_batch.mjs?v=9cd2151d1393';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=5b9a79f23f55';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=98af33ac63de';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=ff5d2531d201';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=3cd874f00303';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=bde4c2e38a03';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
