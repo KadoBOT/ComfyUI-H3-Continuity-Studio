@@ -5,6 +5,9 @@ import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=4c6f9f
 import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
+import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+
+let nextSceneMapPageId = 0;
 
 const MARKER_LOOK = ['label', 'icon', 'color', 'size', 'legend', 'text'];
 const CAMERA_LOOK = ['fov', 'height', 'label', 'color'];
@@ -238,17 +241,23 @@ export class SceneMapPage {
     this.phase = 'opening';
     this.tabs = Object.fromEntries([['opening', 'Opening'], ['end', 'End']].map(([phase, text]) => {
       const tab = el('button', {type: 'button', className: 'h3ct-button h3csm-tab', textContent: text, title: `Where everything is at the clip’s ${text.toLowerCase()}`});
-      tab.setAttribute('role', 'tab');
       tab.addEventListener('click', () => { this.phase = phase; this.refresh(this.timeline); });
       return [phase, tab];
     }));
     this.message = el('p', {className: 'h3cx-note'});
     this.absentRow = el('div', {className: 'h3csm-page-head'});
     const tabTrack = el('div', {className: 'h3csm-tabs'}, ...Object.values(this.tabs));
-    tabTrack.setAttribute('role', 'tablist');
-    tabTrack.setAttribute('aria-label', 'Scene map phase');
     this.head = el('div', {className: 'h3csm-page-head'}, tabTrack);
     this.holder = el('div', {className: 'h3csm-holder'});
+    this.phaseTabs = bindTablist({
+      container: tabTrack,
+      tabs: Object.entries(this.tabs).map(([key, tab]) => ({key, tab})),
+      panel: this.holder,
+      activeKey: this.phase,
+      prefix: `h3csm-${++nextSceneMapPageId}`,
+      label: 'Scene map phase',
+      onSelect: (phase) => { this.phase = phase; this.refresh(this.timeline); },
+    });
     this.root.append(this.head, this.absentRow, this.message, this.holder);
   }
 
@@ -264,10 +273,9 @@ export class SceneMapPage {
     }
     if (this.shown?.split(':')[0] !== box.id) this.phase = 'opening';
     for (const [phase, tab] of Object.entries(this.tabs)) {
-      const active = phase === this.phase;
-      tab.classList.toggle('on', active);
-      tab.setAttribute('aria-selected', String(active));
+      tab.classList.toggle('on', phase === this.phase);
     }
+    this.phaseTabs.sync(this.phase);
     const other = this.phase === 'opening' ? 'end' : 'opening';
     const notice = this.phase === 'opening' && resolved.source !== null ? `Shared with clip ${resolved.source + 1}’s end` : '';
     const layout = resolved[this.phase], ghost = resolved[other], image = pictureName(resolved.picture);

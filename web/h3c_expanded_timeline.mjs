@@ -1,23 +1,25 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
+import * as model from './h3c_timeline_model.mjs?v=31c8689305c0';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=908be6eadeba';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=8943d58c0a19';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=31c8689305c0';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=57a1ad86f896';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=cfea900f0374';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=cd10ecd4d326';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=ad4f391ca61b';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=da95432cbe9f';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=a4b6a45db7fd';
-import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=9c489d7c89bc';
+import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=908be6eadeba';
+import { icon } from './h3c_icons.mjs?v=f3365888cb6a';
+import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=31c8689305c0';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=99cdd3613405';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=47cff42f4676';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=279ed084d6d8';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=987a2188fe2a';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -33,8 +35,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=470ff14ed0f6';
-import { placeClip } from './h3c_track_editor.mjs?v=f2959a72af7f';
+} from './h3c_timeline_interactions.mjs?v=f3b536c9ac1a';
+import { placeClip } from './h3c_track_editor.mjs?v=718550f8a8ef';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -3933,25 +3935,80 @@ export class ExpandedTimeline {
 
       // Direct hover edge-drag handles (non-destructive trim on rendered clips; H3 grid resize on unrendered clips!)
       if (!readOnly) {
+        const boxId = box.id;
         const stopHandleClick = (e) => { e.preventDefault(); e.stopPropagation(); };
         if (isRendered && !box.freeze) {
           const leftH = el('div', 'h3cet-edge-handle left');
           leftH.dataset.trimEdge = 'left';
-          leftH.title = 'Drag to trim In (non-destructive)';
+          leftH.title = 'Drag or use Arrow keys to trim In (non-destructive)';
           leftH.addEventListener('pointerdown', (e) => this._edgeDragStart(e, idx, 'trim-left', durEl));
           leftH.addEventListener('click', stopHandleClick);
+          attachAccessibleSlider(leftH, {
+            handleKey: `expanded-trim-in-${boxId}`,
+            label: () => {
+              const curIdx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+              return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} trim In`;
+            },
+            hintKind: 'trim',
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            getMin: () => this._edgeBounds(boxId).minIn,
+            getMax: () => Math.max(this._edgeBounds(boxId).minIn, this._edgeBounds(boxId).origOut - 1),
+            getValue: () => this._edgeBounds(boxId).origIn,
+            step: 1,
+            coarseStep: 10,
+            formatValue: (v) => `In ${formatFrameTime(v, model.FPS)}`,
+            onChange: (next) => this._nudgeEdge(boxId, 'trim-left', next),
+          });
           const rightH = el('div', 'h3cet-edge-handle right');
           rightH.dataset.trimEdge = 'right';
-          rightH.title = 'Drag to trim Out (non-destructive)';
+          rightH.title = 'Drag or use Arrow keys to trim Out (non-destructive)';
           rightH.addEventListener('pointerdown', (e) => this._edgeDragStart(e, idx, 'trim-right', durEl));
           rightH.addEventListener('click', stopHandleClick);
+          attachAccessibleSlider(rightH, {
+            handleKey: `expanded-trim-out-${boxId}`,
+            label: () => {
+              const curIdx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+              return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} trim Out`;
+            },
+            hintKind: 'trim',
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            getMin: () => this._edgeBounds(boxId).origIn + 1,
+            getMax: () => this._edgeBounds(boxId).maxOut,
+            getValue: () => this._edgeBounds(boxId).origOut,
+            step: 1,
+            coarseStep: 10,
+            formatValue: (v) => `Out ${formatFrameTime(v, model.FPS)}`,
+            onChange: (next) => this._nudgeEdge(boxId, 'trim-right', next),
+          });
           card.append(leftH, rightH);
         } else if (!model.isImported(state, idx) && !box.freeze) {
           const resizeH = el('div', 'h3cet-edge-handle right');
           resizeH.dataset.resizeEdge = 'right';
-          resizeH.title = 'Drag to change duration on H3 frame grid';
+          resizeH.title = 'Drag or use Arrow keys to change duration on H3 frame grid';
           resizeH.addEventListener('pointerdown', (e) => this._edgeDragStart(e, idx, 'resize', durEl));
           resizeH.addEventListener('click', stopHandleClick);
+          attachAccessibleSlider(resizeH, {
+            handleKey: `expanded-resize-${boxId}`,
+            label: () => {
+              const curIdx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+              return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} duration`;
+            },
+            hintKind: 'resize',
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            getMin: () => this._edgeBounds(boxId).resizeMin,
+            getMax: () => this._edgeBounds(boxId).resizeMax,
+            getValue: () => this._edgeBounds(boxId).origVis,
+            getStep: () => {
+              const curBox = this.editor.state.boxes.find((b) => b.id === boxId);
+              return curBox?.exact ? 1 : model.GRID;
+            },
+            getCoarseStep: () => {
+              const curBox = this.editor.state.boxes.find((b) => b.id === boxId);
+              return curBox?.exact ? model.FPS : model.GRID * 2;
+            },
+            formatValue: (v) => formatFrameTime(v, model.FPS),
+            onChange: (next) => this._nudgeEdge(boxId, 'resize', next),
+          });
           card.append(resizeH);
         }
       }
@@ -4234,7 +4291,9 @@ export class ExpandedTimeline {
       }
     }
 
-    this.videoGrid.replaceChildren(...gridNodes);
+    preserveHandleFocus(this.videoGrid, () => {
+      this.videoGrid.replaceChildren(...gridNodes);
+    });
     showImages(this.videoGrid);
     this._syncVideoSelectionClasses(state, selIdx, rememberedMap);
     this._syncLivePreviewDom();
@@ -4508,6 +4567,88 @@ export class ExpandedTimeline {
     this._positionBridgesLane(state, spans, layout);
     for (const [, bEntry] of this._bridgeNodes) {
       bEntry.card.classList.toggle('is-selected', this._selectedBridgeBefore === bEntry.before);
+    }
+  }
+
+  _edgeBounds(boxId) {
+    const editor = this.editor;
+    const state = editor.state;
+    const idx = state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0) {
+      return { idx: -1, origIn: 0, origOut: 1, origVis: 1, minIn: 0, maxOut: 1, resizeMin: 1, resizeMax: model.MAX_FRAMES, trackMaxPlayed: Infinity, fresh: true, ctx: 39, maxF: model.MAX_FRAMES };
+    }
+    const box = state.boxes[idx];
+    const renderedTotal = model.renderedFrames(state, idx);
+    const origVis = model.visibleFrames(state, idx);
+    const origIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const origOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
+    const fresh = model.isFresh(state, idx);
+    const ctx = editor.host?.context?.() ?? 39;
+    const maxF = model.maxFrames(state);
+    let minIn = 0;
+    let maxOut = renderedTotal;
+    let trackMaxPlayed = Infinity;
+    if (tracks.enabled(state)) {
+      const spans = tracks.placements(state, (_, i) => model.visibleFrames(state, i));
+      const curStart = box.start;
+      const curEnd = curStart + origVis;
+      let minStart = 0;
+      let maxEnd = Infinity;
+      for (const p of spans) {
+        if (p.id === box.id || p.track !== box.track) continue;
+        if (p.end <= curStart && p.end > minStart) minStart = p.end;
+        if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
+      }
+      const origin = curStart - origIn;
+      minIn = Math.max(0, minStart - origin);
+      maxOut = Number.isFinite(maxEnd) ? Math.min(renderedTotal, maxEnd - origin) : renderedTotal;
+      if (Number.isFinite(maxEnd)) trackMaxPlayed = Math.max(origVis, maxEnd - curStart);
+    }
+    const lim = model.limits(fresh, ctx, maxF);
+    const resizeMin = box.exact ? 1 : lim.min;
+    const resizeMax = Number.isFinite(trackMaxPlayed) ? Math.min(lim.max, trackMaxPlayed) : lim.max;
+    return { idx, box, renderedTotal, origIn, origOut, origVis, minIn, maxOut, resizeMin, resizeMax, trackMaxPlayed, fresh, ctx, maxF };
+  }
+
+  _nudgeEdge(boxId, mode, targetVal) {
+    const editor = this.editor;
+    if (editor?.readOnly?.length || editor?.promptDraftsReady?.() === false) return;
+    const state = editor.state;
+    const b = this._edgeBounds(boxId);
+    if (b.idx < 0 || !b.box) return;
+    if (mode === 'trim-left') {
+      const nextVal = Math.max(b.minIn, Math.min(b.origOut - 1, Math.round(targetVal)));
+      if (nextVal === b.origIn) return;
+      editor.host?.undoStep?.();
+      model.trimClip(state, b.idx, { trim_in: nextVal });
+      editor.commit();
+      editor.host?.undoStep?.();
+    } else if (mode === 'trim-right') {
+      const nextVal = Math.max(b.origIn + 1, Math.min(b.maxOut, Math.round(targetVal)));
+      if (nextVal === b.origOut) return;
+      editor.host?.undoStep?.();
+      model.trimClip(state, b.idx, { trim_out: nextVal });
+      editor.commit();
+      editor.host?.undoStep?.();
+    } else if (mode === 'resize') {
+      let nextVal;
+      if (b.box.exact) {
+        const fitted = model.fitExact(targetVal, b.fresh, b.ctx, b.maxF);
+        nextVal = Number.isFinite(b.trackMaxPlayed) ? Math.min(b.trackMaxPlayed, fitted) : fitted;
+      } else {
+        let snapped = model.snapFrames(targetVal, b.fresh, b.ctx, b.maxF);
+        if (Number.isFinite(b.trackMaxPlayed) && snapped > b.trackMaxPlayed) {
+          const offset = b.fresh ? model.GRID_BASE : 0;
+          const maxSteps = Math.floor((b.trackMaxPlayed - offset) / model.GRID);
+          snapped = maxSteps >= 1 ? model.GRID * maxSteps + offset : b.origVis;
+        }
+        nextVal = snapped;
+      }
+      if (nextVal === b.origVis) return;
+      editor.host?.undoStep?.();
+      model.setFrames(state, b.idx, nextVal, b.ctx);
+      editor.commit();
+      editor.host?.undoStep?.();
     }
   }
 
@@ -6639,6 +6780,7 @@ export class ExpandedTimeline {
     pick.type = 'button';
     pick.dataset.action = 'section-picker';
     pick.setAttribute('aria-haspopup', 'menu');
+    pick.setAttribute('aria-expanded', 'false');
     pick.title = 'Choose the part of the prompt to write';
     pick.append(el('span', 'h3cet-sec-word', 'Section'), el('span', null, activeSec.label), icon('chevron'));
     pick.addEventListener('click', (e) => {
@@ -7068,6 +7210,7 @@ export class ExpandedTimeline {
   }
 
   _openSectionMenu(box, summary, anchorEl) {
+    const menuItems = [];
     this._openAnchoredPopover(`sec:${box.id}`, anchorEl, (pop) => {
       pop.setAttribute('aria-label', 'Prompt sections');
       for (const [groupKey, groupTitle] of SECTION_GROUPS) {
@@ -7089,11 +7232,26 @@ export class ExpandedTimeline {
             this._composerSection = sec.key;
             this._closeSubPopover();
             this._renderComposer();
+            this._composerEl?.querySelector?.('[data-action="section-picker"]')?.focus?.();
           });
+          menuItems.push(row);
           pop.append(row);
         }
       }
-    }, { className: 'h3cet-sec-menu', align: 'left' });
+    }, {
+      className: 'h3cet-sec-menu',
+      align: 'left',
+      role: 'menu',
+      ariaLabel: 'Prompt section',
+      onMount: (pop) => bindMenuPopover({
+        menu: pop,
+        trigger: anchorEl,
+        items: menuItems,
+        itemRole: 'menuitemradio',
+        label: 'Prompt section',
+        onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
+      }),
+    });
   }
 
   _buildChipsRow(state, box, idx, layer, layerId, video, summary, readOnly) {
@@ -8539,21 +8697,23 @@ export class ExpandedTimeline {
     pop.style.top = `${Math.round(top)}px`;
   }
 
-  _openAnchoredPopover(key, anchorEl, build, { preferUp = false, align = 'center', className = '', label = '' } = {}) {
+  _openAnchoredPopover(key, anchorEl, build, { preferUp = false, align = 'center', className = '', label = '', role = 'dialog', ariaLabel = null, onMount = null } = {}) {
     if (this._activePopover?.key === key) {
-      this._closeSubPopover();
+      this._closeSubPopover({ restoreFocus: true });
       return;
     }
     this._closeSubPopover();
     const pop = el('div', `h3cet-popover ${className}`.trim());
     pop.tabIndex = -1;
     pop.dataset.popover = key;
-    pop.setAttribute('role', 'dialog');
-    pop.setAttribute('aria-modal', 'true');
+    pop.setAttribute('role', role);
+    if (role === 'dialog') pop.setAttribute('aria-modal', 'true');
+    const explicitLabel = ariaLabel || label;
+    if (explicitLabel) pop.setAttribute('aria-label', explicitLabel);
     pop.addEventListener('click', (event) => event.stopPropagation());
     build(pop);
     if (pop.getAttribute('aria-label') == null && pop.getAttribute('aria-labelledby') == null) {
-      const derivedLabel = label
+      const derivedLabel = explicitLabel
         || pop.querySelector?.('.h3cet-pop-title')?.textContent?.trim()
         || anchorEl?.getAttribute?.('aria-label')?.trim()
         || anchorEl?.textContent?.trim()
@@ -8563,7 +8723,8 @@ export class ExpandedTimeline {
     this.root.append(pop);
     this._positionPopover(pop, anchorEl, { preferUp, align });
     anchorEl.classList.add('is-open');
-    const focusTrap = createModalFocusManager({
+    const mountHandle = typeof onMount === 'function' ? onMount(pop) : null;
+    const focusTrap = mountHandle ? null : createModalFocusManager({
       container: pop,
       fallbackFocus: () => {
         if (anchorEl?.isConnected) return anchorEl;
@@ -8571,7 +8732,7 @@ export class ExpandedTimeline {
         return this.root;
       },
     });
-    focusTrap.activate();
+    focusTrap?.activate();
     this._activePopover = {
       key,
       el: pop,
@@ -8582,10 +8743,12 @@ export class ExpandedTimeline {
         if (!liveAnchor) { this._closeSubPopover(); return; }
         this._positionPopover(pop, liveAnchor, { preferUp, align });
       },
-      close: () => {
+      close: (opts = {}) => {
+        if (typeof mountHandle?.destroy === 'function') mountHandle.destroy(opts);
+        else if (typeof mountHandle === 'function') mountHandle(opts);
         pop.remove();
         anchorEl.classList.remove('is-open');
-        focusTrap.deactivate({ restoreFocus: true });
+        focusTrap?.deactivate({ restoreFocus: opts.restoreFocus !== false });
       },
     };
   }
@@ -9483,11 +9646,11 @@ export class ExpandedTimeline {
     if (this.playheadCap) this.playheadCap.style.left = `${trackX}px`;
   }
 
-  _closeSubPopover() {
+  _closeSubPopover(opts = {}) {
     const current = this._activePopover;
     if (!current) return false;
     this._activePopover = null;
-    if (typeof current.close === 'function') current.close();
+    if (typeof current.close === 'function') current.close(opts);
     else if (typeof current.remove === 'function') current.remove();
     else if (current.el) current.el.hidden = true;
     return true;
@@ -9496,7 +9659,7 @@ export class ExpandedTimeline {
   // Escape hierarchy: connect popover -> sub-popover -> floating composer -> return false (Studio handles Escape).
   closePopover() {
     if (this._closeMemConnectPopover()) return true;
-    if (this._closeSubPopover()) return true;
+    if (this._closeSubPopover({ restoreFocus: true })) return true;
     if (this.closeComposer()) return true;
     return false;
   }

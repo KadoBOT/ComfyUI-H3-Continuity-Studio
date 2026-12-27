@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
+import * as model from './h3c_timeline_model.mjs?v=31c8689305c0';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=99cdd3613405';
+import {drawsSame, setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import {decorateIcon} from './h3c_icons.mjs?v=f3365888cb6a';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=279ed084d6d8';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -173,8 +173,12 @@ export function generationText(generation) {
   if (frames) parts.push(`${frames} frames${fps ? ` at ${rounded(fps)} fps` : ''}`);
   if (models?.length) parts.push(`Model: ${models.map(shortName).join(', ')}`);
   if (loras) {
-    parts.push(loras.length ? `LoRAs: ${loras.map(({name, strength}) =>
-      `${shortName(name)}${strength != null ? ` (${rounded(strength)})` : ''}`).join(', ')}` : 'No LoRAs');
+    parts.push(loras.length ? `LoRAs: ${loras.map(({name, strength, strength_clip: strengthClip}) => {
+      const weights = strength != null
+        ? (strengthClip != null && strengthClip !== 0 ? `${rounded(strength)} / ${rounded(strengthClip)}` : `${rounded(strength)}`)
+        : (strengthClip != null && strengthClip !== 0 ? `clip ${rounded(strengthClip)}` : '');
+      return `${shortName(name)}${weights ? ` (${weights})` : ''}`;
+    }).join(', ')}` : 'No LoRAs');
   }
   return parts.join(' · ');
 }

@@ -148,6 +148,15 @@ For pinpoint visual fixes—an object detail, a face expression, a prop swap, or
     - **External retouch:** Click **Download frame** to save the extracted PNG, paint or retouch it in any image editor, and click **Upload still** to attach the retouched image.
 2. **Step 2: Motion prompt and render.** Describe how the clip should move around the guide frame (or use **AI Assist**), adjust **After this patch**, **Soundtrack**, and **Edge blend** under **Settings**, and click **Render patch**. H3 renders using Arm A + `MiniMaxH3AddGuide` anchored at the guide frame's exact relative index, with single-pass decode and `H3C_ContinuityProtection`.
 
+## Feathered spatial mask compositing
+
+Both **Visual AI** (`ai_chunk`) and **Fix frame** (`keyframe_chunk`) patches include an optional **Spatial mask** card in the Patch Inspector's **Edit** tab so you can isolate a localized repair—a distorted hand, a prop cleanup, or a background fix—without letting the rest of the frame drift:
+
+1. **Draw or upload a mask:** Click **Edit mask on Stage** to open the Stage drawing overlay directly over the video frame. Use **Brush**, **Eraser**, or **Rectangle** (adjusting **Brush px** as needed) to paint white over the region to replace, or click **Upload mask** to attach an existing grayscale PNG.
+2. **Feather and invert:** Set **Feather px** (`0`–`128` px) for a smooth Gaussian edge transition and toggle **Invert** to keep the painted region instead. Click **Save mask** to store an immutable grayscale PNG in `output/h3_previews/` and attach `spatial_mask` to the patch (full Undo/Redo and eye-icon A/B bypass supported).
+3. **Native 8-bit & 10-bit YUV compositing:** Diffusion still runs with H3's proven binary temporal recipe (zero extra ControlNet checkpoints required). During compositing, Studio blends the rendered patch over the base clip in native 4:2:0 YUV (`yuv420p` for SDR, `yuv420p10le` for HDR), multiplying the feathered spatial alpha by the temporal fade weight so every pixel outside the mask stays bit-identical to the base clip.
+4. **Flattening:** Clips with an active spatial mask automatically use **GPU Flatten** (`Bake edits`) so the spatially composited frames receive a unified latent encode before downstream continuing clips carry from them.
+
 ## Comping takes, the edit tray, and Baking / Flattening
 
 ### The `Edits on Clip N` tray
