@@ -2,11 +2,11 @@ import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {
   FPS, isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled, continuingFollower, isLastFrameDisabled,
   firstClipIndex, lastClipIndex, isLastClip, isLoopClosing, isLoopTrimActive, loopDisallowedReason, playedFrames, renderedFrames,
-} from './h3c_timeline_model.mjs?v=ba191a4faa4e';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+} from './h3c_timeline_model.mjs?v=e16dced96cea';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
 import {framePrompt} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=0a4cfd5b613d';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=98af33ac63de';
 
 const SHOT = /^\[Shot (\d+)\]$/i;
 // Every edit and redraw reads the shots of every clip, and parsing a long prompt is slow; the text alone decides them.

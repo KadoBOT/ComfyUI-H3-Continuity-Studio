@@ -1,0 +1,71 @@
+schema_version: 1
+name: seam_continuity_lora
+description: >-
+  Rank-4 50-block MiniMaxH3Model DiT continuation seam-continuity LoRA trained
+  under masked continuation Rectified-Flow Matching with cross-seam velocity
+  and phase-aware photometric consistency.
+kind: dit_lora
+
+artifact:
+  filename: h3_seam_continuity_lora_v1.safetensors
+  version: v1
+  storage: bundled
+  comfyui_loader: LoraLoaderModelOnly
+  compatible_nodes:
+    - H3C_ContinuationModel
+
+base_checkpoints:
+  dit: Comfy-Org/MiniMax-H3:diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors
+  vae: Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors
+
+dataset:
+  crop_h: 16
+  crop_w: 24
+  max_tokens: 22
+  split_seed: 42
+  test_fraction: 0.25
+  held_out_sequences:
+    - generation_64933481474b4b2abef0f94d0afaff08
+    - orixas_ep01_the_11_pm_street
+    - lantern_pier_19b12075
+
+runtime:
+  target: auto
+  precision: auto
+  vram_budget_gb: auto
+  block_streaming: auto
+  activation_checkpointing: auto
+  hf_cache_dir: .tmp/hf_cache
+  output_dir: .tmp/training_out/seam_continuity_lora
+  seed: 42
+
+model:
+  architecture: MiniMaxH3Model
+  lora_rank: 4
+  lora_alpha: 4.0
+  target_blocks: [20, 24, 28, 32, 36, 40, 44, 47]
+  target_projections: [qkv_proj, out_proj]
+  export_dtype: float16
+
+training:
+  objective: masked_continuation_rf_plus_seam_velocity
+  steps: 72
+  steps_16gb: 56
+  learning_rate: 1.6e-4
+  min_learning_rate: 2.0e-5
+  weight_decay: 1.0e-3
+  grad_clip_norm: 1.0
+  ctx_tokens: [7, 12]
+  sigma_min: 0.20
+  sigma_max: 0.80
+  seam_span_tokens: 4
+  seam_token_weight: 2.0
+  velocity_loss_weight: 0.35
+  photometric_loss_weight: 0.25
+  hf_overshoot_weight: 0.0
+
+evaluation:
+  eval_sigmas: [0.30, 0.55, 0.75]
+  euler_sigmas: [0.75, 0.50, 0.25, 0.0]
+  max_eval_windows: 8
+  max_eval_windows_16gb: 6

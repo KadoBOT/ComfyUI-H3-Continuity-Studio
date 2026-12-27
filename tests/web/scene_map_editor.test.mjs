@@ -71,3 +71,237 @@ test('choosing a picture reports it; setImage does not', () => {
   assert.deepEqual(names, ['maps/b.png']);
   assert.equal(made.image, 'maps/b.png');
 });
+
+function keyEvent(key, extra = {}) {
+  let prevented = false, stopped = false;
+  return {
+    key,
+    shiftKey: false,
+    ...extra,
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+    get prevented() { return prevented; },
+    get stopped() { return stopped; },
+  };
+}
+
+function inputByLabel(root, labelText) {
+  const label = findAll(root, node => node.tagName === 'LABEL' && node.textContent.trim().startsWith(labelText))[0];
+  assert.ok(label, `expected label starting with "${labelText}"`);
+  const control = findAll(label, node => node.tagName === 'INPUT' || node.tagName === 'SELECT')[0];
+  assert.ok(control, `expected input/select inside "${labelText}" label`);
+  return control;
+}
+
+test('canvas exposes ARIA semantics, live region, summary, and focus-visible ring CSS', () => {
+  const {made} = editor();
+  const styleNode = document.getElementById('h3csm-style');
+  assert.ok(styleNode);
+  assert.equal(styleNode.textContent.includes('.h3csm-stage canvas{width:100%;height:100%;display:block;outline:none'), false);
+  assert.ok(styleNode.textContent.includes('.h3csm-stage canvas:focus-visible{outline:var(--h3c-focus-width) solid var(--h3c-focus-color);outline-offset:var(--h3c-focus-offset-inset)}'));
+
+  assert.equal(made.canvas.getAttribute('role'), 'application');
+  assert.equal(made.canvas.getAttribute('aria-roledescription'), 'interactive scene map');
+  assert.ok(made.canvas.getAttribute('aria-label'));
+  const describedBy = made.canvas.getAttribute('aria-describedby');
+  assert.ok(describedBy);
+  assert.equal(made.summary.id, describedBy);
+  assert.match(made.summary.textContent, /Mode: Move/);
+  assert.match(made.summary.textContent, /Camera at 50%, 90% aiming at 50%, 40%/);
+  assert.match(made.summary.textContent, /1 marker/);
+  assert.equal(made.liveStatus.getAttribute('aria-live'), 'polite');
+  assert.equal(made.root.getAttribute('role'), null);
+});
+
+test('keyboard Enter and Space place markers and camera at center and announce', () => {
+  const {made, reported} = editor({layout: {width: 2000, height: 1000, markers: [], camera: null}, markerId: () => 'm99'});
+  made.mode = 'marker';
+  made.renderTools();
+  const addEv = keyEvent('Enter');
+  made.keyDown(addEv);
+  assert.equal(addEv.prevented, true);
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0].markers.length, 1);
+  assert.equal(reported[0].markers[0].id, 'm99');
+  assert.deepEqual([reported[0].markers[0].x, reported[0].markers[0].y], [0.5, 0.5]);
+  assert.match(made.liveStatus.textContent, /Added/);
+
+  made.mode = 'camera';
+  made.renderTools();
+  const camEv = keyEvent(' ');
+  made.keyDown(camEv);
+  assert.equal(camEv.prevented, true);
+  assert.equal(made.mode, 'move');
+  assert.ok(reported.at(-1).camera);
+  assert.deepEqual([reported.at(-1).camera.x, reported.at(-1).camera.y], [0.5, 0.5]);
+  assert.deepEqual(made.selected, {kind: 'camera'});
+  assert.match(made.liveStatus.textContent, /Placed/);
+});
+
+test('arrow keys nudge selected marker, camera, and target with Shift fine step and clamping', () => {
+  const {made, reported} = editor();
+  made.select({kind: 'marker', index: 0});
+
+  const right = keyEvent('ArrowRight');
+  made.keyDown(right);
+  assert.equal(right.prevented, true);
+  assert.ok(Math.abs(reported.at(-1).markers[0].x - 0.22) < 1e-9);
+  assert.match(made.liveStatus.textContent, /22%, 50%/);
+
+  const fineUp = keyEvent('ArrowUp', {shiftKey: true});
+  made.keyDown(fineUp);
+  assert.ok(Math.abs(reported.at(-1).markers[0].y - 0.495) < 1e-9);
+
+  // Clamping at 0
+  made.layout.markers[0].x = 0.01;
+  made.keyDown(keyEvent('ArrowLeft'));
+  assert.equal(reported.at(-1).markers[0].x, 0);
+
+  // Camera and aim target nudging + non-zero offset when coinciding
+  made.layout.camera = {x: 0.5, y: 0.52, tx: 0.5, ty: 0.5, fov: 55, height: 1.5, label: 'CAMERA', color: '#ffffff'};
+  made.select({kind: 'camera'});
+  made.keyDown(keyEvent('ArrowUp'));
+  const cam = reported.at(-1).camera;
+  assert.equal(cam.x, 0.5);
+  assert.equal(cam.y, 0.5);
+  assert.ok(cam.tx !== cam.x || cam.ty !== cam.y, 'camera target must stay separated from camera position');
+
+  made.select({kind: 'target'});
+  const beforeTx = made.layout.camera.tx;
+  made.keyDown(keyEvent('ArrowRight'));
+  assert.ok(Math.abs(reported.at(-1).camera.tx - (beforeTx + 0.02)) < 1e-9);
+});
+
+test('keyboard cycling with brackets wraps and Tab/Shift+Tab releases at boundaries', () => {
+  const {made} = editor();
+  // Items: marker 0, camera, target
+  const tab1 = keyEvent('Tab');
+  made.keyDown(tab1);
+  assert.equal(tab1.prevented, true);
+  assert.deepEqual(made.selected, {kind: 'marker', index: 0});
+
+  const tab2 = keyEvent('Tab');
+  made.keyDown(tab2);
+  assert.equal(tab2.prevented, true);
+  assert.deepEqual(made.selected, {kind: 'camera'});
+
+  const tab3 = keyEvent('Tab');
+  made.keyDown(tab3);
+  assert.equal(tab3.prevented, true);
+  assert.deepEqual(made.selected, {kind: 'target'});
+
+  // At last item, Tab releases focus to the browser
+  const tab4 = keyEvent('Tab');
+  made.keyDown(tab4);
+  assert.equal(tab4.prevented, false);
+
+  // Shift+Tab steps backward and releases at first item
+  const stab1 = keyEvent('Tab', {shiftKey: true});
+  made.keyDown(stab1);
+  assert.equal(stab1.prevented, true);
+  assert.deepEqual(made.selected, {kind: 'camera'});
+
+  const stab2 = keyEvent('Tab', {shiftKey: true});
+  made.keyDown(stab2);
+  assert.equal(stab2.prevented, true);
+  assert.deepEqual(made.selected, {kind: 'marker', index: 0});
+
+  const stab3 = keyEvent('Tab', {shiftKey: true});
+  made.keyDown(stab3);
+  assert.equal(stab3.prevented, false);
+
+  // Brackets wrap around
+  made.keyDown(keyEvent('['));
+  assert.deepEqual(made.selected, {kind: 'target'});
+  made.keyDown(keyEvent(']'));
+  assert.deepEqual(made.selected, {kind: 'marker', index: 0});
+
+  // Escape clears selection, Delete removes selected item
+  made.keyDown(keyEvent('Escape'));
+  assert.equal(made.selected, null);
+  assert.match(made.liveStatus.textContent, /cleared/i);
+
+  made.select({kind: 'marker', index: 0});
+  made.keyDown(keyEvent('Delete'));
+  assert.equal(made.layout.markers.length, 0);
+  assert.match(made.liveStatus.textContent, /Removed/);
+});
+
+test('single-pointer item picker and coordinate inputs edit marker and camera without dragging', () => {
+  const {made, reported} = editor();
+  const picker = inputByLabel(made.root, 'Selected item');
+  assert.equal(picker, made.itemSelect);
+  assert.deepEqual(picker.options.map(option => option.value), ['', 'marker:0', 'camera', 'target']);
+
+  picker.value = 'marker:0';
+  picker.fire('change');
+  assert.deepEqual(made.selected, {kind: 'marker', index: 0});
+
+  const xInput = inputByLabel(made.panel, 'X %');
+  const yInput = inputByLabel(made.panel, 'Y %');
+  assert.equal(Number(xInput.value), 20);
+  assert.equal(Number(yInput.value), 50);
+  xInput.value = '75';
+  xInput.fire('input');
+  assert.equal(reported.at(-1).markers[0].x, 0.75);
+
+  // Calling setLayout with the same layout leaves the panel untouched (preserves focus)
+  const panelChildrenBefore = [...made.panel.childNodes];
+  made.setLayout(reported.at(-1));
+  assert.deepEqual(made.panel.childNodes, panelChildrenBefore);
+
+  // Camera coordinate inputs
+  picker.value = 'camera';
+  picker.fire('change');
+  assert.deepEqual(made.selected, {kind: 'camera'});
+  const camX = inputByLabel(made.panel, 'X %');
+  const camY = inputByLabel(made.panel, 'Y %');
+  const aimX = inputByLabel(made.panel, 'Aim X %');
+  const aimY = inputByLabel(made.panel, 'Aim Y %');
+  assert.deepEqual([Number(camX.value), Number(camY.value), Number(aimX.value), Number(aimY.value)], [50, 90, 50, 40]);
+
+  aimX.value = '50';
+  aimX.fire('input');
+  aimY.value = '90';
+  aimY.fire('input');
+  const cam = reported.at(-1).camera;
+  assert.ok(cam.tx !== cam.x || cam.ty !== cam.y, 'numeric input must keep camera and aim separated');
+});
+
+test('toolbar controls have accessible labels, groups, color names, and aria-pressed states', () => {
+  const {made} = editor();
+  // Map select wrapped in <label>
+  const mapSelect = inputByLabel(made.root, 'Map');
+  assert.equal(mapSelect, made.imageSelect);
+
+  // Legend position and custom color input have aria-label
+  assert.equal(made.legendPosition.getAttribute('aria-label'), 'Legend position');
+  assert.equal(made.colorInput.getAttribute('aria-label'), 'Custom marker color');
+
+  // Groups for mode, icon, and color
+  const groups = findAll(made.root, node => node.getAttribute('role') === 'group');
+  const groupLabels = groups.map(node => node.getAttribute('aria-label'));
+  assert.ok(groupLabels.includes('Map edit mode'));
+  assert.ok(groupLabels.includes('Marker icon'));
+  assert.ok(groupLabels.includes('Marker color'));
+
+  // Icon buttons: nested canvas aria-hidden and button aria-pressed
+  for (const button of made.iconButtons) {
+    assert.equal(button.firstChild.getAttribute('aria-hidden'), 'true');
+    assert.ok(button.getAttribute('aria-label'));
+    assert.equal(button.getAttribute('aria-pressed'), String(button.dataset.icon === made.icon));
+  }
+  made.iconButtons[1].click();
+  assert.equal(made.iconButtons[1].getAttribute('aria-pressed'), 'true');
+  assert.equal(made.iconButtons[0].getAttribute('aria-pressed'), 'false');
+
+  // Color swatches: human-readable names (not hex codes) and aria-pressed
+  for (const swatch of made.swatches) {
+    assert.equal(swatch.title.startsWith('#'), false, `expected color name instead of hex for ${swatch.dataset.color}`);
+    assert.equal(swatch.getAttribute('aria-label'), swatch.title);
+    assert.equal(swatch.getAttribute('aria-pressed'), String(swatch.dataset.color === made.color));
+  }
+  made.swatches[2].click();
+  assert.equal(made.swatches[2].getAttribute('aria-pressed'), 'true');
+  assert.equal(made.swatches[0].getAttribute('aria-pressed'), 'false');
+});

@@ -5,7 +5,13 @@ import {installDom, findAll, buttonNamed} from './fake_dom.mjs';
 import * as editorMod from '../../web/h3c_timeline_editor.mjs';
 import {TimelineFace} from '../../web/h3c_timeline_face.mjs';
 const {buildRunRequest, prepareBatchStep, TimelineEditor} = editorMod;
-import {resolveBatchSteps, openBatchRenderDialog} from '../../web/h3c_batch_render.mjs';
+import {
+  formatBatchDuration,
+  itemFrameCount,
+  openBatchRenderDialog,
+  resolveBatchSteps,
+  summarizeBatchWorkload,
+} from '../../web/h3c_batch_render.mjs';
 
 function setupDialogDom() {
   installDom();
@@ -24,6 +30,7 @@ function setupDialogDom() {
   if (!('validity' in proto)) Object.defineProperty(proto, 'validity', {get: () => ({valid: true})});
   proto.querySelectorAll ??= () => [];
   proto.querySelector ??= () => null;
+  proto.matches ??= () => false;
   proto.setCustomValidity ??= () => {};
   proto.pause ??= () => {};
   proto.load ??= () => {};
@@ -309,7 +316,7 @@ test('resolveBatchSteps and openBatchRenderDialog lock externally required cycle
 
   const promise = openBatchRenderDialog({plan, mount: body});
   const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
-  let checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  let checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox' && n.dataset?.key);
   assert.equal(checkboxes.length, 3);
   assert.equal(checkboxes[0].disabled, true);
   assert.equal(checkboxes[1].disabled, true);
@@ -319,7 +326,7 @@ test('resolveBatchSteps and openBatchRenderDialog lock externally required cycle
   // Unchecking C unlocks A and B into a mutual cycle without losing them from selectedKeys.
   checkboxes[2].checked = false;
   checkboxes[2].fire('change');
-  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox' && n.dataset?.key);
   assert.equal(checkboxes[0].checked, true);
   assert.equal(checkboxes[1].checked, true);
   assert.equal(checkboxes[2].checked, false);
@@ -331,7 +338,7 @@ test('resolveBatchSteps and openBatchRenderDialog lock externally required cycle
   // Unchecking A now cleanly unchecks both A and B.
   checkboxes[0].checked = false;
   checkboxes[0].fire('change');
-  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox' && n.dataset?.key);
   assert.equal(checkboxes[0].checked, false);
   assert.equal(checkboxes[1].checked, false);
   assert.equal(checkboxes[2].checked, false);
@@ -509,7 +516,7 @@ test('openBatchRenderDialog renders badges, sub-rows, notices, live order update
   assert.match(dialog.textContent, /Also updates Clip 3/);
   assert.match(dialog.textContent, /Replacement bridge/i);
 
-  const checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  const checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox' && n.dataset?.key);
   assert.equal(checkboxes.length, 2);
   assert.equal(checkboxes.every((cb) => cb.checked), true);
   assert.ok(buttonNamed(dialog, 'Render 5 in order'));
@@ -549,7 +556,7 @@ test('openBatchRenderDialog keeps mutual cycle checkboxes enabled and toggles th
 
   const promise = openBatchRenderDialog({plan, mount: body});
   const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
-  let checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  let checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox' && n.dataset?.key);
   assert.equal(checkboxes.length, 2);
   assert.equal(checkboxes[0].disabled, false, 'mutual cycle checkbox 1 must stay enabled');
   assert.equal(checkboxes[1].disabled, false, 'mutual cycle checkbox 2 must stay enabled');
@@ -559,7 +566,7 @@ test('openBatchRenderDialog keeps mutual cycle checkboxes enabled and toggles th
   // Unchecking Clip 1 removes BOTH Clip 1 and Clip 2.
   checkboxes[0].checked = false;
   checkboxes[0].fire('change');
-  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox' && n.dataset?.key);
   assert.equal(checkboxes[0].checked, false);
   assert.equal(checkboxes[1].checked, false);
   assert.equal(buttonNamed(dialog, 'Re-render 0 in order').disabled, true);
@@ -567,7 +574,7 @@ test('openBatchRenderDialog keeps mutual cycle checkboxes enabled and toggles th
   // Re-checking Clip 1 adds its mutual partner Clip 2 back cleanly.
   checkboxes[0].checked = true;
   checkboxes[0].fire('change');
-  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox');
+  checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.attributes.get('type') === 'checkbox' && n.dataset?.key);
   assert.equal(checkboxes[0].checked, true);
   assert.equal(checkboxes[1].checked, true);
   assert.equal(checkboxes[0].disabled, false);
@@ -1851,6 +1858,18 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
     host.feedMessage = null;
     mock.fetchImpl = baseFetch;
 
+    // 9b) WebSocket reconnecting/reconnected updates watch connection state and resynchronizes server batch on reconnect.
+    mock.fetchCalls.length = 0;
+    mock.emit('reconnecting', null);
+    assert.equal(host.watch().connection, 'reconnecting');
+    mock.emit('reconnected', null);
+    await flushMicrotasks();
+    assert.equal(host.watch().connection, 'connected');
+    assert.ok(
+      mock.fetchCalls.some((c) => c.url.startsWith('/h3c/timeline/batches?')),
+      'reconnected event must trigger syncServerBatch()',
+    );
+
     // 10) Regression (Final Review): captureBatchGraph() leaves linked context_frames null (no node ID parse, no stale widget fallback) and preserves literal 0.
     const origGraphToPrompt = mock.graphToPrompt;
     const ctxWidget = node.widgets.find((w) => w.name === 'context_frames');
@@ -2178,4 +2197,398 @@ test('rerender_all mode resolves done clips/layers/bridges, preserves seeds by d
   const resBridgeOnly = await pSelectNone;
   assert.equal(resBridgeOnly.action, 'render');
   assert.deepEqual(resBridgeOnly.steps.map((s) => [s.kind, s.id, s.role]), [['bridge', 'b3', 'rerender']]);
+});
+
+test('outdated mode renders Keep current seeds unchecked by default and attaches keep_seed when checked', async () => {
+  const body = setupDialogDom();
+  const plan = {
+    ...makePlan({
+      order: ['b1', 'b2'],
+      boxes: [
+        {id: 'b1', number: 1, frames: 72, status: 'outdated', reason: 'Prompt changed'},
+        {id: 'b2', number: 2, frames: 48, status: 'pending'},
+      ],
+      layers: [
+        {id: 'l1', box_id: 'b1', box_number: 1, label: 'A', status: 'outdated', reason: 'Prompt changed'},
+      ],
+      bridges: [
+        {id: 'b2', number: 2, prev_id: 'b1', mode: 'insert', frames: 24, status: 'pending', can_auto_render: true, is_replacement: false},
+      ],
+    }),
+    fps: 24,
+  };
+
+  // Default in outdated mode: Keep current seeds is visible and unchecked -> no keep_seed on steps.
+  const pDefault = openBatchRenderDialog({plan, mount: body});
+  let dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const keepCbDefault = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.option === 'keep-seeds')[0];
+  assert.ok(keepCbDefault, 'outdated mode must render Keep current seeds checkbox');
+  assert.equal(keepCbDefault.checked, false, 'outdated mode must default Keep current seeds to unchecked');
+  buttonNamed(dialog, 'Render 4 in order').click();
+  const resDefault = await pDefault;
+  assert.equal(resDefault.action, 'render');
+  assert.equal(resDefault.keepSeeds, false);
+  assert.equal(resDefault.steps.some((s) => s.keep_seed === true), false);
+
+  // Checking Keep current seeds in outdated mode attaches keep_seed: true to box & layer steps, not bridge steps.
+  const pChecked = openBatchRenderDialog({plan, mount: body});
+  dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const keepCb = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.option === 'keep-seeds')[0];
+  keepCb.checked = true;
+  keepCb.fire('change');
+  buttonNamed(dialog, 'Render 4 in order').click();
+  const resChecked = await pChecked;
+  assert.equal(resChecked.action, 'render');
+  assert.equal(resChecked.keepSeeds, true);
+  assert.deepEqual(
+    resChecked.steps.map((s) => [s.kind, s.id, Boolean(s.keep_seed)]),
+    [
+      ['box', 'b1', true],
+      ['layer', 'l1', true],
+      ['box', 'b2', true],
+      ['bridge', 'b2', false],
+    ],
+  );
+});
+
+test('batch dialog displays per-item cost and updates aggregate workload summary live', async () => {
+  assert.equal(formatBatchDuration(0), '0.0s');
+  assert.equal(formatBatchDuration(4.5), '4.5s');
+  assert.equal(formatBatchDuration(72.5), '1m 12.5s');
+
+  const body = setupDialogDom();
+  const plan = {
+    ...makePlan({
+      order: ['b1', 'b2'],
+      boxes: [
+        {id: 'b1', number: 1, frames: 96, status: 'outdated', reason: 'Prompt changed'},
+        {id: 'b2', number: 2, frames: 48, status: 'outdated', reason: 'Seed changed'},
+      ],
+      layers: [
+        {id: 'l1', box_id: 'b1', box_number: 1, label: 'A', status: 'outdated', reason: 'Layer prompt changed'},
+      ],
+    }),
+    fps: 24,
+  };
+
+  assert.equal(itemFrameCount({kind: 'box', id: 'b1'}, plan), 96);
+  assert.equal(itemFrameCount({kind: 'layer', id: 'l1', box_id: 'b1'}, plan), 96);
+  assert.deepEqual(
+    summarizeBatchWorkload(plan, [
+      {kind: 'box', id: 'b1'},
+      {kind: 'layer', id: 'l1', box_id: 'b1'},
+      {kind: 'box', id: 'b2'},
+    ]),
+    {stepCount: 3, totalFrames: 240, knownFrameSteps: 3, fps: 24, totalSeconds: 10},
+  );
+
+  const p = openBatchRenderDialog({plan, mount: body});
+  const dialog = findAll(body, (n) => n.tagName === 'DIALOG')[0];
+  const costs = findAll(dialog, (n) => n.classList?.contains?.('h3cb-item-cost')).map((n) => n.textContent);
+  assert.deepEqual(costs, ['96 frames · 4.0s', '48 frames · 2.0s', '96 frames · 4.0s']);
+
+  const summary = findAll(dialog, (n) => n.dataset?.role === 'workload-summary')[0];
+  assert.ok(summary);
+  assert.equal(summary.textContent, '3 steps · 240 frames · 10.0s video');
+
+  // Unchecking Clip 2 updates summary immediately to 2 steps, 192 frames, 8.0s video.
+  const b2Cb = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset?.key === 'box:b2')[0];
+  b2Cb.checked = false;
+  b2Cb.fire('change');
+  assert.equal(summary.textContent, '2 steps · 192 frames · 8.0s video');
+
+  // Select none updates summary to 0 steps selected.
+  buttonNamed(dialog, 'Select none').click();
+  assert.equal(summary.textContent, '0 steps selected');
+
+  // Select all restores 3 steps, 240 frames, 10.0s video.
+  buttonNamed(dialog, 'Select all').click();
+  assert.equal(summary.textContent, '3 steps · 240 frames · 10.0s video');
+
+  buttonNamed(dialog, 'Cancel').click();
+  await p;
+});
+
+test('TimelineFace shows Retry failed, Continue remaining, and Dismiss on recoverable failures and hides them when managed or active', () => {
+  setupDialogDom();
+  const {editor} = makeEditor({version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One', seed: 1}]});
+  let retried = 0;
+  let continued = 0;
+  let dismissed = 0;
+  const face = new TimelineFace({
+    open() {},
+    renderNext() {},
+    renderAll() {},
+    editor,
+    retryFailedBatch: () => { retried += 1; },
+    continueRemainingBatch: () => { continued += 1; },
+    dismissBatchNotice: () => { dismissed += 1; },
+  });
+
+  // Idle -> recovery buttons hidden.
+  face.update({summary: '1 clip', progress: '', allLabel: '▶ Render', canRender: true, batchState: null});
+  assert.equal(face.retryBatchButton.hidden, true);
+  assert.equal(face.continueBatchButton.hidden, true);
+  assert.equal(face.dismissBatchButton.hidden, true);
+
+  // Failed -> all 3 recovery buttons visible and wired.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch failed (Clip 3: Out of memory) · 5 runs remaining.',
+    allLabel: '▶ Render',
+    canRender: true,
+    batchState: {id: 'b-fail', state: 'failed', current_index: 2, error: {code: 'execution_error', message: 'Out of memory'}},
+  });
+  assert.equal(face.retryBatchButton.hidden, false);
+  assert.equal(face.continueBatchButton.hidden, false);
+  assert.equal(face.dismissBatchButton.hidden, false);
+  assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), true);
+  face.retryBatchButton.click();
+  face.continueBatchButton.click();
+  face.dismissBatchButton.click();
+  assert.equal(retried, 1);
+  assert.equal(continued, 1);
+  assert.equal(dismissed, 1);
+
+  // Interrupted cancelled -> all 3 recovery buttons visible.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch stopped (the running prompt was interrupted) · 2 runs remaining.',
+    allLabel: '▶ Render',
+    canRender: true,
+    batchState: {id: 'b-int', state: 'cancelled', error: {code: 'interrupted'}},
+  });
+  assert.equal(face.retryBatchButton.hidden, false);
+  assert.equal(face.continueBatchButton.hidden, false);
+  assert.equal(face.dismissBatchButton.hidden, false);
+
+  // User-initiated cancel -> recovery buttons hidden.
+  face.update({
+    summary: '1 clip',
+    progress: '',
+    allLabel: '▶ Render',
+    canRender: true,
+    batchState: {id: 'b-can', state: 'cancelled', error: {code: 'cancelled'}},
+  });
+  assert.equal(face.retryBatchButton.hidden, true);
+  assert.equal(face.continueBatchButton.hidden, true);
+  assert.equal(face.dismissBatchButton.hidden, true);
+
+  // Managed workflow (managed: true) -> recovery buttons hidden even when failed.
+  face.update({
+    summary: '1 clip',
+    progress: 'Batch failed (Clip 3: Out of memory) · 5 runs remaining.',
+    allLabel: '▶ Render',
+    canRender: true,
+    managed: true,
+    batchState: {id: 'b-fail', state: 'failed', error: {code: 'execution_error'}},
+  });
+  assert.equal(face.retryBatchButton.hidden, true);
+  assert.equal(face.continueBatchButton.hidden, true);
+  assert.equal(face.dismissBatchButton.hidden, true);
+});
+
+test('TimelineHost retryFailedBatch, continueRemainingBatch, and dismissBatchNotice recover and clear failed batches', async () => {
+  setupDialogDom();
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= globalThis;
+  globalThis.window.addEventListener ??= () => {};
+  globalThis.window.removeEventListener ??= () => {};
+  const mock = globalThis.__h3cBatchHostMock;
+  const {TimelineHost} = await import('../../web/h3c_timeline.js');
+  const {studio} = await import('../../web/h3c_studio.mjs');
+  const ext = mock.extensions.find((item) => item.name === 'h3c.timeline');
+  const jsonResp = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+
+  const timelineText = JSON.stringify({
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, prompt: 'One', seed: 1},
+      {id: 'b2', frames: 39, prompt: 'Two', seed: 2},
+      {id: 'b3', frames: 39, prompt: 'Three', seed: 3},
+    ],
+  });
+  const widgets = [
+    {name: 'name', value: 'seq-rec'},
+    {name: 'context_frames', value: 39},
+    {name: 'timeline', value: timelineText},
+  ];
+  const node = {
+    id: 1,
+    type: 'H3C_Timeline',
+    title: 'Timeline',
+    properties: {},
+    size: [420, 200],
+    widgets,
+    outputs: [{name: 'video', links: [1]}],
+    inputs: [],
+    addWidget(type, name, value, callback, options = {}) {
+      const w = {type, name, value, callback, options: {...options}};
+      widgets.push(w);
+      return w;
+    },
+    addDOMWidget(name, type, element, options = {}) {
+      return {name, type, element, options: {...options}};
+    },
+    setDirtyCanvas() {},
+  };
+  mock.rootGraph = {id: 'g-rec', _nodes: [node], getNodeById: (id) => (id === 1 ? node : null), links: {1: {id: 1, origin_id: 1}}};
+  node.graph = mock.rootGraph;
+  const origGraphToPrompt = mock.graphToPrompt;
+  mock.graphToPrompt = async () => ({
+    workflow: {nodes: [{id: 1, type: 'H3C_Timeline'}]},
+    output: {
+      '1': {class_type: 'H3C_Timeline', inputs: {name: 'seq-rec', context_frames: 39, timeline: timelineText}},
+      '2': {class_type: 'H3C_SaveSegment', inputs: {images: ['1', 0]}},
+    },
+  });
+
+  const createdPayloads = [];
+  const fullFailedBatch = {
+    id: 'srv-fail-1',
+    sequence: 'seq-rec',
+    state: 'failed',
+    mode: 'steps',
+    total_steps: 3,
+    current_index: 1,
+    completed_steps: 1,
+    current_label: 'Clip 2',
+    error: {code: 'execution_error', message: 'CUDA OOM'},
+    finished: 1000,
+    updated: 1000,
+    steps: [
+      {index: 0, kind: 'box', id: 'b1', number: 1, label: 'Clip 1', state: 'succeeded', defer_full_video: true},
+      {index: 1, kind: 'box', id: 'b2', number: 2, label: 'Clip 2', role: 'outdated', keep_seed: true, state: 'failed', defer_full_video: true},
+      {index: 2, kind: 'box', id: 'b3', number: 3, label: 'Clip 3', role: 'unrendered', keep_seed: true, state: 'pending', defer_full_video: false},
+    ],
+  };
+
+  mock.fetchImpl = async (url, init = {}) => {
+    if (url === '/object_info') {
+      return jsonResp(200, {H3C_SaveSegment: {output_node: true}});
+    }
+    if (url === '/h3c/timeline/batches/srv-fail-1' && (!init.method || init.method === 'GET')) {
+      return jsonResp(200, {ok: true, batch: fullFailedBatch});
+    }
+    if (url === '/h3c/timeline/batches' && init.method === 'POST') {
+      const parsed = JSON.parse(init.body);
+      createdPayloads.push(parsed);
+      return jsonResp(201, {
+        ok: true,
+        batch: {
+          id: 'srv-retry-2',
+          sequence: 'seq-rec',
+          state: 'running',
+          mode: parsed.mode,
+          total_steps: parsed.steps.length,
+          current_index: 0,
+          completed_steps: 0,
+          current_label: parsed.steps[0]?.label ?? 'Clip 2',
+          steps: parsed.steps,
+        },
+      });
+    }
+    if (url.startsWith('/h3c/timeline/batches?')) {
+      return jsonResp(200, {ok: true, batches: [fullFailedBatch], active_batch_id: null, sequence_prompts: []});
+    }
+    if (url === '/h3c/timeline/status') {
+      return jsonResp(200, {ok: true, boxes: [{id: 'b1', status: 'done'}, {id: 'b2', status: 'pending'}, {id: 'b3', status: 'pending'}]});
+    }
+    return jsonResp(200, {ok: true});
+  };
+
+  const host = new TimelineHost(node);
+  try {
+    // 1) Failed summary without steps -> retryFailedBatch fetches full batch via getBatch and requeues from current_index=1.
+    host.serverBatch = {
+      id: 'srv-fail-1',
+      sequence: 'seq-rec',
+      state: 'failed',
+      mode: 'steps',
+      total_steps: 3,
+      current_index: 1,
+      completed_steps: 1,
+      current_label: 'Clip 2',
+      error: {code: 'execution_error', message: 'CUDA OOM'},
+      finished: 1000,
+    };
+    host._refreshBatchUi();
+    assert.equal(host.face.retryBatchButton.hidden, false);
+    assert.equal(host.face.continueBatchButton.hidden, false);
+    assert.equal(host.face.dismissBatchButton.hidden, false);
+
+    await host.retryFailedBatch();
+    assert.equal(createdPayloads.length, 1);
+    assert.equal(createdPayloads[0].mode, 'steps');
+    assert.deepEqual(
+      createdPayloads[0].steps.map((s) => [s.kind, s.id, Boolean(s.keep_seed), s.defer_full_video]),
+      [
+        ['box', 'b2', true, true],
+        ['box', 'b3', true, false],
+      ],
+    );
+    assert.equal(host.serverBatch?.id, 'srv-retry-2');
+    assert.equal(host.face.retryBatchButton.hidden, true);
+
+    // 2) Dismiss hides warning & recovery buttons, and syncServerBatch does not resurrect the dismissed batch.
+    host.serverBatch = {...fullFailedBatch};
+    host._refreshBatchUi();
+    assert.equal(host.face.dismissBatchButton.hidden, false);
+    host.dismissBatchNotice();
+    assert.equal(host.serverBatch, null);
+    assert.equal(host.face.dismissBatchButton.hidden, true);
+    assert.equal(host.face.retryBatchButton.hidden, true);
+    await host.syncServerBatch();
+    assert.equal(host.serverBatch, null, 'dismissed terminal batch must stay hidden across syncServerBatch');
+
+    // 3) continueRemainingBatch invokes editor.queue() for a fresh preflight.
+    let queueCalls = 0;
+    const origQueue = host.editor.queue.bind(host.editor);
+    host.editor.queue = async () => { queueCalls += 1; };
+    await host.continueRemainingBatch();
+    assert.equal(queueCalls, 1);
+    host.editor.queue = origQueue;
+
+    // 4) Studio activity bar shows Retry failed / Continue remaining / Dismiss on failed batch,
+    //    hides them when projectAttached === true, and collapses when dismissed.
+    const st = studio();
+    st.host = host;
+    st.root.hidden = false;
+    try {
+      host.serverBatch = {...fullFailedBatch};
+      st.refresh();
+      assert.equal(st.retryBatchButton.hidden, false);
+      assert.equal(st.continueBatchButton.hidden, false);
+      assert.equal(st.dismissBatchButton.hidden, false);
+      assert.equal(st.activity.classList.contains('h3cx-empty'), false);
+
+      host.editor.host.projectAttached = true;
+      st.refresh();
+      assert.equal(st.retryBatchButton.hidden, true);
+      assert.equal(st.continueBatchButton.hidden, true);
+      assert.equal(st.dismissBatchButton.hidden, true);
+
+      host.editor.host.projectAttached = false;
+      st.refresh();
+      assert.equal(st.retryBatchButton.hidden, false);
+      st.dismissBatchButton.dispatchEvent({type: 'click', target: st.dismissBatchButton, preventDefault() {}, stopPropagation() {}});
+      st.refresh();
+      assert.equal(st.retryBatchButton.hidden, true);
+      assert.equal(st.continueBatchButton.hidden, true);
+      assert.equal(st.dismissBatchButton.hidden, true);
+      assert.equal(st.activity.classList.contains('h3cx-empty'), true);
+    } finally {
+      st.host = null;
+      st.root.hidden = true;
+    }
+  } finally {
+    mock.graphToPrompt = origGraphToPrompt;
+    if (!host.removed) node.onRemoved?.();
+  }
 });

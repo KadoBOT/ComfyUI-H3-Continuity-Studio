@@ -1107,6 +1107,11 @@ class BatchPlanTest(unittest.TestCase):
         # Default (include_all=False): rendered_items populated, steps empty because everything is done.
         default_plan = batch_plan.inspect(self.folder, parsed, KNOWN)
         self.assertTrue(default_plan["ok"])
+        self.assertEqual(default_plan["fps"], timing.FPS)
+        self.assertEqual(default_plan["box_meta"]["b1"]["frames"], 73)
+        self.assertEqual(default_plan["box_meta"]["b2"]["frames"], 51)
+        self.assertEqual(default_plan["box_meta"]["b3"]["frames"], 73)
+        self.assertEqual(default_plan["bridges_meta"][0]["frames"], 12)
         self.assertEqual(default_plan["outdated_items"], [])
         self.assertEqual([item["key"] for item in default_plan["rendered_items"]], ["box:b1", "box:b2", "box:b3", "layer:l1"])
         self.assertEqual(default_plan["steps"], [])

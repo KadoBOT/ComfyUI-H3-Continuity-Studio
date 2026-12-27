@@ -1,8 +1,8 @@
 {
   "id": "b7c9d4e2-3a1f-4c8b-9e6d-1f2a3b4c5d6e",
   "revision": 0,
-  "last_node_id": 72,
-  "last_link_id": 111,
+  "last_node_id": 73,
+  "last_link_id": 114,
   "nodes": [
     {
       "id": 1,
@@ -249,7 +249,8 @@
           "type": "CLIP",
           "links": [
             18,
-            22
+            22,
+            114
           ]
         }
       ],
@@ -473,7 +474,8 @@
           "type": "MODEL",
           "links": [
             29,
-            111
+            111,
+            112
           ]
         }
       ],
@@ -2674,7 +2676,8 @@
           "links": [
             30,
             34,
-            40
+            40,
+            113
           ]
         },
         {
@@ -2776,6 +2779,14 @@
       ],
       "properties": {
         "Node name for S&R": "H3C_ContinuationModel"
+      },
+      "widgets_values": [
+        0.0,
+        false
+      ],
+      "widgets_values_named": {
+        "seam_lora_strength": 0.0,
+        "seam_lora_scoped": false
       }
     },
     {
@@ -3026,6 +3037,7 @@
         1.0,
         "31-33, 36-44, 47",
         0.55,
+        0.0,
         0.0
       ],
       "widgets_values_named": {
@@ -3035,7 +3047,8 @@
         "attention_balance": 1.0,
         "attention_blocks": "31-33, 36-44, 47",
         "feature_guard": 0.55,
-        "tail_noise_aug": 0.0
+        "tail_noise_aug": 0.0,
+        "seam_adapter_strength": 0.0
       }
     },
     {
@@ -3691,13 +3704,15 @@
         "raw",
         40,
         256,
-        "full_clip"
+        "full_clip",
+        0.0
       ],
       "widgets_values_named": {
         "audio_normalize": "raw",
         "halo_ticks": 40,
         "core_ticks": 256,
-        "video_output": "full_clip"
+        "video_output": "full_clip",
+        "vae_calibrator_strength": 0.0
       }
     },
     {
@@ -5609,10 +5624,10 @@
       "title": "Continuous Latent Export & Legacy Chain Nodes",
       "properties": {},
       "widgets_values": [
-        "H3C_ExportContinuousLatent / H3C_JoinChain (bypassed):\nJoins saved clip latents and decodes the full sequence in one continuous VAE pass\n(avoiding inter-clip seam flashes). Enable or trigger from Studio -> Continuous Export.\n\nH3C_Sequence & H3C_Continue (bypassed):\nLegacy multi-node chaining pattern, superseded by H3C_Timeline."
+        "H3C_ExportContinuousLatent / H3C_JoinChain (bypassed):\nJoins saved clip latents and decodes the full sequence in one continuous VAE pass\n(avoiding inter-clip seam flashes). Enable or click Continuous Export in Studio (next to Export master).\n\nH3C_Sequence & H3C_Continue (bypassed):\nLegacy multi-node chaining pattern, superseded by H3C_Timeline."
       ],
       "widgets_values_named": {
-        "text": "H3C_ExportContinuousLatent / H3C_JoinChain (bypassed):\nJoins saved clip latents and decodes the full sequence in one continuous VAE pass\n(avoiding inter-clip seam flashes). Enable or trigger from Studio -> Continuous Export.\n\nH3C_Sequence & H3C_Continue (bypassed):\nLegacy multi-node chaining pattern, superseded by H3C_Timeline."
+        "text": "H3C_ExportContinuousLatent / H3C_JoinChain (bypassed):\nJoins saved clip latents and decodes the full sequence in one continuous VAE pass\n(avoiding inter-clip seam flashes). Enable or click Continuous Export in Studio (next to Export master).\n\nH3C_Sequence & H3C_Continue (bypassed):\nLegacy multi-node chaining pattern, superseded by H3C_Timeline."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -5740,6 +5755,26 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "localized_name": "container",
+          "name": "container",
+          "type": "COMBO",
+          "widget": {
+            "name": "container"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_format",
+          "name": "audio_format",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio_format"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -5769,7 +5804,9 @@
         "_continuous",
         256,
         40,
-        false
+        false,
+        "auto",
+        "auto"
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -5781,7 +5818,9 @@
         "output_suffix": "_continuous",
         "audio_core_ticks": 256,
         "audio_halo_ticks": 40,
-        "loop_trim": false
+        "loop_trim": false,
+        "container": "auto",
+        "audio_format": "auto"
       }
     },
     {
@@ -6212,6 +6251,73 @@
       "widgets_values_named": {
         "shift_video": 12.0,
         "shift_audio": 3.0
+      }
+    },
+    {
+      "id": 73,
+      "type": "H3C_ClipLoraRouter",
+      "pos": [
+        3930,
+        180
+      ],
+      "size": [
+        300,
+        126
+      ],
+      "flags": {},
+      "order": 32,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 112
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 113
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "link": 114,
+          "shape": 7
+        },
+        {
+          "localized_name": "continuation_model",
+          "name": "continuation_model",
+          "type": "MODEL",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "lora_stack",
+          "name": "lora_stack",
+          "type": "LORA_STACK",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "links": []
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3C_ClipLoraRouter"
       }
     }
   ],
@@ -7095,6 +7201,30 @@
       72,
       0,
       "MODEL"
+    ],
+    [
+      112,
+      8,
+      0,
+      73,
+      0,
+      "MODEL"
+    ],
+    [
+      113,
+      31,
+      3,
+      73,
+      1,
+      "H3C_SEGMENT"
+    ],
+    [
+      114,
+      5,
+      0,
+      73,
+      2,
+      "CLIP"
     ]
   ],
   "groups": [

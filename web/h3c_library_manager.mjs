@@ -1,6 +1,11 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=b83a29808810';
+import {icon} from './h3c_icons.mjs?v=941c0446c981';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=4bdcd46a346b';
+import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+
+let nextLibraryId = 0;
 
 const STYLE_ID = 'h3cl-style';
 const MOBILE_QUERY = '(max-width:600px)';
@@ -52,7 +57,7 @@ const CSS = `
 .h3cl-search {
   width: 100%; min-width: 0; min-height: 34px; padding: 6px 10px 6px 32px;
   background: #15171c; color: #dfe3ea; border: 1px solid #2c313c; border-radius: 6px;
-  font: inherit; outline: none;
+  font: inherit;
 }
 .h3cl-search::placeholder { color: #aab1bd; }
 .h3cl-search:focus { border-color: #3d6bb8; }
@@ -128,6 +133,9 @@ const CSS = `
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea; cursor: pointer;
 }
 
+.h3cl-panel {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+}
 .h3cl-list {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; background: #15171c;
   padding: 0; margin: 0; list-style: none;
@@ -299,6 +307,7 @@ const CSS = `
 `;
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -495,15 +504,12 @@ export class LibraryManager {
     const filters = el('div', 'h3cl-filters');
     const viewsRow = el('div', 'h3cl-views-row');
     const views = this.viewsEl = el('div', 'h3cl-views');
-    views.setAttribute('role', 'tablist');
-    views.setAttribute('aria-label', 'Project views');
     this.viewButtons = {};
+    const viewEntries = [];
     for (const [key, label, conditional] of VIEWS) {
       const btn = el('button', 'h3cl-pill');
       btn.type = 'button';
       btn.dataset.view = key;
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', String(key === this.view));
       const labelEl = el('span', 'h3cl-pill-label', label);
       const countEl = el('span', 'h3cl-pill-count', '');
       btn.append(labelEl, countEl);
@@ -514,6 +520,7 @@ export class LibraryManager {
         this.setView(key);
       });
       this.viewButtons[key] = btn;
+      viewEntries.push({key, tab: btn});
       views.append(btn);
     }
 
@@ -590,23 +597,42 @@ export class LibraryManager {
     this.folderBar.hidden = true;
 
     this.confirmBar = el('div', 'h3cl-banner h3cl-banner-confirm');
+    this.confirmBar.tabIndex = -1;
     this.confirmBar.setAttribute('role', 'alertdialog');
+    this.confirmBar.setAttribute('aria-label', 'Confirm deletion');
     this.confirmBar.hidden = true;
+    this.confirmFocus = createModalFocusManager({
+      container: this.confirmBar,
+      inertSiblingsOf: this.confirmBar,
+      clearAriaModalOnDeactivate: true,
+      fallbackFocus: () => this.searchInput ?? this.dialog,
+    });
 
     this.statusBanner = el('div', 'h3cl-banner');
     this.statusBanner.setAttribute('role', 'status');
     this.statusBanner.hidden = true;
 
-    // Project list
+    // Project list inside a persistent tabpanel so role="tabpanel" does not collide with listEl's role="listbox"
+    this.panelEl = el('div', 'h3cl-panel');
     this.listEl = el('div', 'h3cl-list');
     this.listEl.setAttribute('role', 'listbox');
     this.listEl.setAttribute('aria-label', 'Projects');
+    this.panelEl.append(this.listEl);
+    this.viewsTablist = bindTablist({
+      container: views,
+      tabs: viewEntries,
+      panel: this.panelEl,
+      activeKey: this.view,
+      prefix: `h3cl-${++nextLibraryId}`,
+      label: 'Project views',
+      onSelect: (key) => this.setView(key),
+    });
 
     // Bottom bulk bar
     this.bulkBar = el('div', 'h3cl-bulk');
     this.bulkBar.hidden = true;
 
-    dialog.append(head, filters, this.hintBanner, this.folderBar, this.confirmBar, this.statusBanner, this.listEl, this.bulkBar);
+    dialog.append(head, filters, this.hintBanner, this.folderBar, this.confirmBar, this.statusBanner, this.panelEl, this.bulkBar);
   }
 
   hasSubState() {
@@ -669,6 +695,7 @@ export class LibraryManager {
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
+    this.confirmFocus?.deactivate({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     if (active && typeof active.blur === 'function') {
       let cur = active;
@@ -740,12 +767,11 @@ export class LibraryManager {
       const btn = this.viewButtons[key];
       const count = this.counts[key] ?? 0;
       const selected = this.view === key;
-      btn.setAttribute('aria-selected', String(selected));
-      btn.tabIndex = selected ? 0 : -1;
       const countEl = btn.children[1];
       if (countEl) countEl.textContent = count > 0 ? `(${count})` : '';
       if (conditional) btn.hidden = count <= 0 && !selected;
     }
+    this.viewsTablist?.sync(this.view);
     const extras = this.view === 'duplicates' ? selectDuplicateExtras(this.projects) : [];
     this.selectExtrasButton.hidden = this.view !== 'duplicates' || extras.length === 0;
   }
@@ -865,9 +891,13 @@ export class LibraryManager {
     const state = this.confirmState;
     this.confirmBar.hidden = !state;
     this.confirmBar.replaceChildren();
-    if (!state) return;
+    if (!state) {
+      this.confirmFocus?.deactivate({restoreFocus: true});
+      return;
+    }
 
     if (state.kind === 'delete-folder') {
+      this.confirmBar.setAttribute('aria-label', `Confirm delete folder ${state.folder}`);
       const destinations = this.folderOptionNames().filter((name) => name !== state.folder);
       if (!destinations.length) destinations.push(this.defaultFolder);
       const defaultDest = destinations.includes(this.defaultFolder) ? this.defaultFolder : destinations[0];
@@ -909,9 +939,11 @@ export class LibraryManager {
         }),
       );
       this.confirmBar.append(copy, actions);
+      this.confirmFocus?.activate({initialFocus: destSelect});
       return;
     }
 
+    this.confirmBar.setAttribute('aria-label', 'Confirm permanent deletion');
     const targets = state.projects ?? [];
     const label = targets.length === 1
       ? `Permanently delete “${displayTitleOf(targets[0])}”? This cannot be undone.`
@@ -930,11 +962,12 @@ export class LibraryManager {
     }
 
     const actions = el('div', 'h3cl-banner-actions');
+    const cancelBtn = makeButton('Cancel', 'h3cl-btn', () => {
+      this.confirmState = null;
+      this.renderConfirmBar();
+    });
     actions.append(
-      makeButton('Cancel', 'h3cl-btn', () => {
-        this.confirmState = null;
-        this.renderConfirmBar();
-      }),
+      cancelBtn,
       makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', async () => {
         const deleteMedia = deleteMediaCheckbox ? Boolean(deleteMediaCheckbox.checked) : undefined;
         this.confirmState = null;
@@ -947,6 +980,7 @@ export class LibraryManager {
       }),
     );
     this.confirmBar.append(copy, actions);
+    this.confirmFocus?.activate({initialFocus: deleteMediaCheckbox ?? cancelBtn});
   }
 
   async post(path, body = {}) {

@@ -1,6 +1,6 @@
-import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=b83a29808810';
+import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=941c0446c981';
 // One explicit batch owns the editable prompts; previews and render jobs do not invalidate its source.
-import {replaceChanged,setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {replaceChanged,setText} from './h3c_dom.mjs?v=4bdcd46a346b';
 const canonical = target => target?.kind==='shot'&&target.shot===1?{kind:'first'}:target;
 const sameTarget = (a,b) => {a=canonical(a);b=canonical(b);return a?.kind===b?.kind&&a?.shot===b?.shot;};
 const copy = value => structuredClone(value);

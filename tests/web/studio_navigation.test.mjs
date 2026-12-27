@@ -181,11 +181,11 @@ test('test_mobile_css_exempts_bridge_mark_and_marker_with_touch_hit_targets', ()
     'Mobile media query must not retain unexempted .h3cx-studio button blanket rule',
   );
 
-  // Coarse/mobile touch hit-target rules keep visual diamonds crisp and expand ::after hit areas.
+  // Coarse/mobile touch hit-target rules keep visual diamonds crisp and expand pseudo-element hit areas.
   assert.match(css, /@media\s+[^{]*\(pointer:\s*coarse\)[^{]*\{[\s\S]*?\.h3ct-bridge-mark\s*\{[^}]*width:\s*14px[^}]*height:\s*14px[^}]*padding:\s*0/i);
   assert.match(css, /\.h3ct-bridge-mark::after\s*\{[^}]*content:\s*["']["'][^}]*position:\s*absolute[^}]*inset:\s*-15px/i);
-  assert.match(css, /\.h3ct-marker\s*\{[^}]*width:\s*11px[^}]*height:\s*11px[^}]*padding:\s*0/i);
-  assert.match(css, /\.h3ct-marker::after\s*\{[^}]*content:\s*["']["'][^}]*position:\s*absolute[^}]*inset:\s*-16px/i);
+  assert.match(css, /\.h3ct-marker\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)[^}]*height:\s*var\(--h3c-target-min,\s*24px\)[^}]*padding:\s*0/i);
+  assert.match(css, /\.h3ct-marker::before\s*\{[^}]*content:\s*["']["'][^}]*position:\s*absolute[^}]*inset:\s*-10px/i);
 });
 
 test('viewer bar groups Full/Clip switcher into segmented track and iconizes Open/Download/Pin controls with clean borrow restore', () => {
