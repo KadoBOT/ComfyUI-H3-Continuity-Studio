@@ -775,7 +775,7 @@ async def refmod_library(request):
 async def refmod_thumbnail(request):
     def _find(name):
         pack, _ = refmods.backend()
-        return refmods.thumbnail(pack._find_mod_path(name))
+        return refmods.thumbnail(refmods.find_mod_path(name, pack))
 
     try:
         path = await _run(_FAST_EXECUTOR, _find, request.query.get("name", ""))
