@@ -178,6 +178,52 @@ class ProjectTools(ToolGroup):
         return dict(project_id=project_id, archive_json=encoded(archive).decode())
 
     @studio_tool(
+        'h3_export_dataset',
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+        routes=('POST /h3c/projects/{id}/export-dataset',),
+    )
+    def h3_export_dataset(
+        self,
+        project_id: str,
+        output_dir: str | None = None,
+        min_rating: int = Field(0, ge=0, le=5),
+        required_tags: list[str] | None = None,
+        excluded_tags: list[str] | None = None,
+        active_only: bool = False,
+        continuation_only: bool = False,
+        include_video: bool = True,
+        include_overlap: bool = True,
+        link_mode: Literal['hardlink', 'copy'] = 'hardlink',
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Export a curated training dataset bundle (latents, prompts, lineage, overlap clips) from rated project takes."""
+        if not project_id.strip():
+            raise StudioError('project_id must be non-empty.', code='invalid_arguments')
+        body: dict[str, Any] = {
+            'min_rating': min_rating,
+            'active_only': active_only,
+            'continuation_only': continuation_only,
+            'include_video': include_video,
+            'include_overlap': include_overlap,
+            'link_mode': link_mode,
+            'overwrite': overwrite,
+        }
+        if output_dir is not None:
+            body['output_dir'] = output_dir
+        if required_tags is not None:
+            body['required_tags'] = required_tags
+        if excluded_tags is not None:
+            body['excluded_tags'] = excluded_tags
+        return self.post(
+            '/h3c/projects/' + quote(project_id, safe='') + '/export-dataset',
+            body,
+            timeout=self.client.long_timeout,
+        )
+
+    @studio_tool(
         'h3_project_import_json',
         read_only=False,
         destructive=False,

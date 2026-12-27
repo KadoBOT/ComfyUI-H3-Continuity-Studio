@@ -45,7 +45,7 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 65)
+        self.assertEqual(len(defs), 66)
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
         self.assertTrue(defs['h3_takes_delete'].annotations.destructive_hint)
@@ -60,6 +60,7 @@ class DomainTest(unittest.TestCase):
         self.assertIn('POST /h3c/timeline/flatten', routes)
         self.assertIn('POST /h3c/prompt/field-assist', routes)
         self.assertIn('POST /h3c/prompts/convert', routes)
+        self.assertIn('POST /h3c/projects/{id}/export-dataset', routes)
 
     def test_host_tools_need_no_dummy_target_and_filter_nodes(self):
         self.route('GET', '/h3c/api/v1/capabilities', {'profiles': [], 'readiness': {'render': True}})
@@ -105,6 +106,49 @@ class DomainTest(unittest.TestCase):
         self.route('GET', '/h3c/projects/p1/export', {'format': 'h3c-project-json', 'timeline': {'boxes': [{'seed': 18446744073709551615}]}})
         exported = self.tools.h3_project_export_json('p1')
         self.assertEqual(json.loads(exported['archive_json'])['timeline']['boxes'][0]['seed'], 18446744073709551615)
+
+        captured_dataset_body = {}
+
+        def _export_dataset_handler(req):
+            captured_dataset_body.update(json.loads(req['body'].decode()) if req.get('body') else {})
+            return (
+                200,
+                {
+                    'ok': True,
+                    'format': 'h3c-dataset-v1',
+                    'project_id': 'p1',
+                    'output_dir': '/out/h3_datasets/lora_v1',
+                    'sample_count': 2,
+                    'skipped_count': 1,
+                    'skipped': [{'source': 'take', 'created': '2026-11-04T07:28:00', 'reason': 'rating_below_min'}],
+                },
+            )
+
+        self.host.routes[('POST', '/h3c/projects/p1/export-dataset')] = _export_dataset_handler
+        ds = self.tools.h3_export_dataset(
+            'p1',
+            output_dir='lora_v1',
+            min_rating=4,
+            required_tags=['keeper'],
+            excluded_tags=['blurry'],
+            active_only=False,
+            continuation_only=True,
+            include_video=True,
+            include_overlap=True,
+            link_mode='hardlink',
+            overwrite=False,
+        )
+        self.assertTrue(ds['ok'])
+        self.assertEqual(ds['sample_count'], 2)
+        self.assertEqual(ds['output_dir'], '/out/h3_datasets/lora_v1')
+        self.assertEqual(ds['skipped'][0]['reason'], 'rating_below_min')
+        self.assertEqual(captured_dataset_body['min_rating'], 4)
+        self.assertEqual(captured_dataset_body['required_tags'], ['keeper'])
+        self.assertEqual(captured_dataset_body['excluded_tags'], ['blurry'])
+        self.assertTrue(captured_dataset_body['continuation_only'])
+        self.assertEqual(captured_dataset_body['link_mode'], 'hardlink')
+        with self.assertRaises(StudioError):
+            self.tools.h3_export_dataset('   ')
 
         self.route('POST', '/h3c/projects/import', {'project': {'id': 'p3', 'title': 'Imp'}})
         imported = self.tools.h3_project_import_json(exported['archive_json'])
