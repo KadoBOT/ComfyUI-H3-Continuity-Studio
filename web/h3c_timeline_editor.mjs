@@ -1,38 +1,39 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f3365888cb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=113c6b2f8e9b';
+import {TrackEditor} from './h3c_track_editor.mjs?v=718550f8a8ef';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=c2cd2b8e288e';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=222d97ad3f10';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=48282a1ccec5';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b7b7788df572';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=5e165a8553af';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=46639e84ab28';
-import * as videoLayers from './h3c_layers.mjs?v=46639e84ab28';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=1c831033c7c1';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=46639e84ab28';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=510220fbd291';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=6682f4f5053e';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=89cf2f6c6daa';
+import * as model from './h3c_timeline_model.mjs?v=31c8689305c0';
+import * as videoLayers from './h3c_layers.mjs?v=31c8689305c0';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=36fd139ed29c';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=31c8689305c0';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=facb2e12b3b0';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=1b957d0cd5a2';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=f33d613b68d9';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=242ff7a217fd';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0000325b07aa';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=08582a70029e';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=b2f63a74d800';
-import { CastPage } from './h3c_cast.mjs?v=cb08e418d722';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=4b03658dbdd5';
+import { CastPage } from './h3c_cast.mjs?v=9c489d7c89bc';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=905ae63521d7';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=4cb7d8f08462';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=3ebdc10a1b7a';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=1e6e25c268d0';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=57a1ad86f896';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=95a2d9b87f35';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=80517b006b91';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=a418a61794f2';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=e9db5dbfb66d';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=11adfe12bd24';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=7ae618fa47dc';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=279ed084d6d8';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=41f24c6307ae';
-import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=d8f804e29bd0';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=01eca75991be';
+import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=f3b536c9ac1a';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=987a2188fe2a';
 
 export { MAX_TAKES };
@@ -954,13 +955,23 @@ export class TimelineEditor {
     this.playheadFrame = null;
     this.playheadOverlay = el('div', 'h3ct-playhead-overlay');
     this.playheadOverlay.hidden = true;
-    this.playheadOverlay.setAttribute('aria-hidden', 'true');
     this.playheadEl = el('div', 'h3ct-playhead');
     this.playheadEl.hidden = true;
-    this.playheadEl.setAttribute('aria-hidden', 'true');
     this.playheadHandleEl = el('div', 'h3ct-playhead-handle');
-    this.playheadHandleEl.title = 'Drag to scrub playhead';
+    this.playheadHandleEl.title = 'Drag or use Arrow keys to scrub playhead';
     this.playheadHandleEl.addEventListener('pointerdown', (event) => this.scrubStart(event));
+    attachAccessibleSlider(this.playheadHandleEl, {
+      handleKey: 'timeline-playhead',
+      label: 'Timeline playhead',
+      hintKind: 'playhead',
+      getMin: () => 0,
+      getMax: () => Math.max(0, Math.round(this.span ?? this.defaultSpan())),
+      getValue: () => Math.max(0, Math.round(this.playheadFrame ?? 0)),
+      step: 1,
+      coarseStep: model.FPS,
+      formatValue: (v, _min, max) => formatTimecode(v, max, model.FPS),
+      onChange: (next) => this.seekPlayheadTo(next),
+    });
     this.playheadEl.append(this.playheadHandleEl);
     this.playheadOverlay.append(this.playheadEl);
     this.playheads = [this.playheadEl];
@@ -1430,6 +1441,13 @@ export class TimelineEditor {
     this.loopSection = section('Loop to start', (on) => this.setLoopToStart(on), this.loopBody);
     this.loopSection.root.classList.add('h3ct-loop-section');
     this.loopSection.titleEl.title = 'Turn the last clip’s final frame into Clip 1’s opening frame for a seamless infinite loop.';
+    this.loraChoices = null;
+    this.loraLoading = false;
+    this.loraError = '';
+    this.loraBody = el('div', 'h3ct-lora-body');
+    this.loraSection = section('Clip LoRAs', (on) => this.setClipLorasEnabled(on), this.loraBody);
+    this.loraSection.root.classList.add('h3ct-lora-section');
+    this.loraSection.titleEl.title = 'Apply per-clip LoRA overrides from models/loras via H3 Clip LoRA Router without affecting other clips.';
     this.refmodHint = el('p', 'h3ct-hint',
       'First/Last become start and end frames; mentioned images become cached RefMods; audio stays. Experimental — needs FLF2VA weights and FLF2VA-compatible LoRAs.');
     this.refmodProblemEl = el('p', 'h3ct-hint problem h3ct-refmod-problem');
@@ -1462,7 +1480,7 @@ export class TimelineEditor {
       this.loopSection.root,
       this.sceneMap.root,
     );
-    this.advancedSettingsDetails = disclosure('Advanced and experimental', this.videoSettings, this.refmodSection.root);
+    this.advancedSettingsDetails = disclosure('Advanced and experimental', this.videoSettings, this.loraSection.root, this.refmodSection.root);
     this.advancedSettingsDetails.classList.add('h3ct-settings-advanced');
     this.advancedSettingsDetails.dataset.settingsGroup = 'advanced';
     this.tabPanels.box.append(
@@ -4368,6 +4386,73 @@ export class TimelineEditor {
     }
   }
 
+  // Seeks playhead programmatically (keyboard or single-pointer stepper) and notifies Studio via `h3c-seek`.
+  seekPlayheadTo(frame) {
+    const span = Math.max(0, Math.round(this.span ?? this.defaultSpan()));
+    const clamped = Math.max(0, Math.min(span, Math.round(Number(frame) || 0)));
+    this.setPlayhead(clamped);
+    const evt = typeof CustomEvent === 'function'
+      ? new CustomEvent('h3c-seek', { bubbles: true, detail: { frame: clamped } })
+      : { type: 'h3c-seek', bubbles: true, detail: { frame: clamped } };
+    this.rulerEl?.dispatchEvent?.(evt);
+  }
+
+  // Keyboard / single-pointer trim commit for Classic Timeline rendered clip handles.
+  nudgeClipTrim(boxId, edge, nextVal) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return;
+    const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0 || !this.isClipRendered(idx)) return;
+    const box = this.state.boxes[idx];
+    const rendered = model.renderedFrames(this.state, idx);
+    const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    this.host.undoStep?.();
+    const res = model.trimClip(this.state, idx, edge === 'left' ? { trim_in: nextVal } : { trim_out: nextVal });
+    if (res.trim_in !== prevIn || res.trim_out !== prevOut) {
+      this.commit();
+      this.host.undoStep?.();
+    }
+  }
+
+  // Keyboard / single-pointer seam slide commit for Classic Timeline seam and abutting trim handles.
+  nudgeSeamSlide(leftBoxId, rightBoxId, delta) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false || !delta) return;
+    const leftIdx = this.state.boxes.findIndex((b) => b.id === leftBoxId);
+    const rightIdx = this.state.boxes.findIndex((b) => b.id === rightBoxId);
+    if (leftIdx < 0 || rightIdx < 0 || !this.isClipRendered(leftIdx) || !this.isClipRendered(rightIdx)) return;
+    this.host.undoStep?.();
+    try {
+      const res = model.slideSeam(this.state, leftIdx, rightIdx, delta);
+      if (res.delta !== 0) {
+        this.commit();
+        this.host.undoStep?.();
+      }
+    } catch { /* ignore invalid boundary */ }
+  }
+
+  // Keyboard / single-pointer resize commit for Classic Timeline unrendered clip handles.
+  nudgeClipResize(boxId, targetFrames) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return;
+    const idx = this.state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0 || this.isClipRendered(idx)) return;
+    const box = this.state.boxes[idx];
+    const fresh = model.isFresh(this.state, idx);
+    const context = this.host.context();
+    const fit = box.exact ? model.fitExact : model.snapFrames;
+    const startVisible = model.visibleFrames(this.state, idx);
+    const frames = fit(targetFrames, fresh, context, model.maxFrames(this.state));
+    if (frames === box.frames && box.trim_in == null && box.trim_out == null) return;
+    this.host.undoStep?.();
+    box.frames = frames;
+    delete box.trim_in;
+    delete box.trim_out;
+    if (tracks.enabled(this.state) && model.visibleFrames(this.state, idx) > startVisible) {
+      tracks.resolveOverlaps(this.state, { trackId: box.track, duration: (_, i) => model.visibleFrames(this.state, i) });
+    }
+    this.commit();
+    this.host.undoStep?.();
+  }
+
   // Shows the playhead at Timeline `frame` (24 fps), or hides it for null.
   setPlayhead(frame) {
     const wasHidden = this.playheadFrame == null;
@@ -4398,6 +4483,18 @@ export class TimelineEditor {
     for (const line of this.playheads) {
       if (line.hidden !== hidden) line.hidden = hidden;
       if (!hidden && line.style.left !== left) line.style.left = left;
+    }
+    if (this.playheadHandleEl) {
+      const maxFrame = Math.max(0, Math.round(span ?? 0));
+      const curFrame = Math.max(0, Math.round(frame ?? 0));
+      syncAccessibleSlider(this.playheadHandleEl, {
+        label: 'Timeline playhead',
+        min: 0,
+        max: maxFrame,
+        value: curFrame,
+        valueText: formatTimecode(curFrame, maxFrame, model.FPS),
+        handleKey: 'timeline-playhead',
+      });
     }
     if (this.expandedTimeline?.active) this.expandedTimeline.placePlayhead(frame);
   }
@@ -4973,19 +5070,133 @@ export class TimelineEditor {
         checkIssue ? 'Continuity check found issues (open Takes → Continuity check).' : '',
         ...info.warnings].filter(Boolean).join('\n');
       if (isRendered) {
+        const boxId = box.id;
         const leftHandle = el('div', 'h3ct-handle left');
         leftHandle.dataset.trimEdge = 'left';
-        leftHandle.title = 'Drag to trim In (non-destructive; Shift+Drag slides shared seam)';
+        leftHandle.title = 'Drag or use Arrow keys to trim In (Shift+Arrow slides shared seam)';
         leftHandle.addEventListener('pointerdown', (event) => this.trimStart(event, index, 'left'));
+        attachAccessibleSlider(leftHandle, {
+          handleKey: `classic-trim-in-${boxId}`,
+          label: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            return `Clip ${(curIdx >= 0 ? curIdx : index) + 1} trim In`;
+          },
+          hintKind: 'trim',
+          isDisabled: () => this.readOnly.length > 0,
+          getMin: () => 0,
+          getMax: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            if (curIdx < 0) return 0;
+            const curBox = this.state.boxes[curIdx];
+            const total = model.renderedFrames(this.state, curIdx);
+            const curOut = Number.isInteger(curBox.trim_out) ? Math.min(total, curBox.trim_out) : total;
+            return Math.max(0, curOut - 1);
+          },
+          getValue: () => {
+            const curBox = this.state.boxes.find((b) => b.id === boxId);
+            return Number.isInteger(curBox?.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
+          },
+          step: 1,
+          coarseStep: 10,
+          formatValue: (v) => `In ${formatFrameTime(v, model.FPS)}`,
+          onChange: (next) => this.nudgeClipTrim(boxId, 'left', next),
+          onShiftStep: (delta) => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            if (curIdx > 0 && this.isClipRendered(curIdx - 1)) {
+              this.nudgeSeamSlide(this.state.boxes[curIdx - 1].id, boxId, delta);
+            } else {
+              const curBox = this.state.boxes[curIdx];
+              const curIn = Number.isInteger(curBox?.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
+              this.nudgeClipTrim(boxId, 'left', curIn + delta * 10);
+            }
+          },
+        });
         const rightHandle = el('div', 'h3ct-handle right');
         rightHandle.dataset.trimEdge = 'right';
-        rightHandle.title = 'Drag to trim Out (non-destructive; Shift+Drag slides shared seam)';
+        rightHandle.title = 'Drag or use Arrow keys to trim Out (Shift+Arrow slides shared seam)';
         rightHandle.addEventListener('pointerdown', (event) => this.trimStart(event, index, 'right'));
+        attachAccessibleSlider(rightHandle, {
+          handleKey: `classic-trim-out-${boxId}`,
+          label: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            return `Clip ${(curIdx >= 0 ? curIdx : index) + 1} trim Out`;
+          },
+          hintKind: 'trim',
+          isDisabled: () => this.readOnly.length > 0,
+          getMin: () => {
+            const curBox = this.state.boxes.find((b) => b.id === boxId);
+            const curIn = Number.isInteger(curBox?.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
+            return curIn + 1;
+          },
+          getMax: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            return curIdx >= 0 ? model.renderedFrames(this.state, curIdx) : 1;
+          },
+          getValue: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            if (curIdx < 0) return 0;
+            const curBox = this.state.boxes[curIdx];
+            const total = model.renderedFrames(this.state, curIdx);
+            return Number.isInteger(curBox.trim_out) ? Math.min(total, curBox.trim_out) : total;
+          },
+          step: 1,
+          coarseStep: 10,
+          formatValue: (v) => `Out ${formatFrameTime(v, model.FPS)}`,
+          onChange: (next) => this.nudgeClipTrim(boxId, 'right', next),
+          onShiftStep: (delta) => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            if (curIdx >= 0 && curIdx + 1 < this.state.boxes.length && this.isClipRendered(curIdx + 1)) {
+              this.nudgeSeamSlide(boxId, this.state.boxes[curIdx + 1].id, delta);
+            } else {
+              const curBox = this.state.boxes[curIdx];
+              const total = model.renderedFrames(this.state, curIdx);
+              const curOut = Number.isInteger(curBox?.trim_out) ? Math.min(total, curBox.trim_out) : total;
+              this.nudgeClipTrim(boxId, 'right', curOut + delta * 10);
+            }
+          },
+        });
         item.append(leftHandle, rightHandle);
       } else {
+        const boxId = box.id;
         const handle = el('div', 'h3ct-handle');
-        handle.title = 'Drag to change the length';
+        handle.title = 'Drag or use Arrow keys to change the length';
         handle.addEventListener('pointerdown', (event) => this.resizeStart(event, index));
+        attachAccessibleSlider(handle, {
+          handleKey: `classic-resize-${boxId}`,
+          label: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            return `Clip ${(curIdx >= 0 ? curIdx : index) + 1} duration`;
+          },
+          hintKind: 'resize',
+          isDisabled: () => this.readOnly.length > 0,
+          getMin: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            if (curIdx < 0) return 1;
+            const curBox = this.state.boxes[curIdx];
+            const fresh = model.isFresh(this.state, curIdx);
+            return curBox.exact ? 1 : model.limits(fresh, this.host.context(), model.maxFrames(this.state)).min;
+          },
+          getMax: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            if (curIdx < 0) return model.MAX_FRAMES;
+            const fresh = model.isFresh(this.state, curIdx);
+            return model.limits(fresh, this.host.context(), model.maxFrames(this.state)).max;
+          },
+          getValue: () => {
+            const curIdx = this.state.boxes.findIndex((b) => b.id === boxId);
+            return curIdx >= 0 ? model.visibleFrames(this.state, curIdx) : 0;
+          },
+          getStep: () => {
+            const curBox = this.state.boxes.find((b) => b.id === boxId);
+            return curBox?.exact ? 1 : model.GRID;
+          },
+          getCoarseStep: () => {
+            const curBox = this.state.boxes.find((b) => b.id === boxId);
+            return curBox?.exact ? model.FPS : model.GRID * 2;
+          },
+          formatValue: (v) => formatFrameTime(v, model.FPS),
+          onChange: (next) => this.nudgeClipResize(boxId, next),
+        });
         item.append(handle);
       }
       item.addEventListener('pointerdown', (event) => {
@@ -5012,11 +5223,12 @@ export class TimelineEditor {
     // Shared seam slide handles between adjacent rendered clips in legacy sequential mode.
     for (let i = 0; i < this.state.boxes.length - 1; i += 1) {
       if (!this.isClipRendered(i) || !this.isClipRendered(i + 1)) continue;
+      const leftBoxId = this.state.boxes[i].id;
+      const rightBoxId = this.state.boxes[i + 1].id;
       const seam = el('div', 'h3ct-seam-handle');
       seam.dataset.seamLeft = String(i);
       seam.dataset.seamRight = String(i + 1);
-      seam.setAttribute('aria-label', `Seam ${i + 1}-${i + 2}`);
-      seam.title = `Drag side to trim Clip ${i + 1} / Clip ${i + 2}; Shift+Drag to slide seam`;
+      seam.title = `Drag side or use Arrow keys to trim Clip ${i + 1} / Clip ${i + 2}; Shift+Drag or Shift+Arrow to slide seam`;
       seam.style.left = percent(ends[i] / span);
       seam.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
@@ -5035,6 +5247,39 @@ export class TimelineEditor {
         }
         const onLeft = event.clientX < center;
         this.trimStart(event, onLeft ? i : i + 1, onLeft ? 'right' : 'left');
+      });
+      attachAccessibleSlider(seam, {
+        handleKey: `classic-seam-${leftBoxId}-${rightBoxId}`,
+        label: () => {
+          const lIdx = this.state.boxes.findIndex((b) => b.id === leftBoxId);
+          const rIdx = this.state.boxes.findIndex((b) => b.id === rightBoxId);
+          return `Seam ${(lIdx >= 0 ? lIdx : i) + 1}-${(rIdx >= 0 ? rIdx : i + 1) + 1}`;
+        },
+        hintKind: 'seam',
+        isDisabled: () => this.readOnly.length > 0,
+        getMin: () => {
+          const lIdx = this.state.boxes.findIndex((b) => b.id === leftBoxId);
+          if (lIdx < 0) return 0;
+          const curBox = this.state.boxes[lIdx];
+          const curIn = Number.isInteger(curBox.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
+          return curIn + 1;
+        },
+        getMax: () => {
+          const lIdx = this.state.boxes.findIndex((b) => b.id === leftBoxId);
+          return lIdx >= 0 ? model.renderedFrames(this.state, lIdx) : 1;
+        },
+        getValue: () => {
+          const lIdx = this.state.boxes.findIndex((b) => b.id === leftBoxId);
+          if (lIdx < 0) return 0;
+          const curBox = this.state.boxes[lIdx];
+          const total = model.renderedFrames(this.state, lIdx);
+          return Number.isInteger(curBox.trim_out) ? Math.min(total, curBox.trim_out) : total;
+        },
+        step: 1,
+        coarseStep: 10,
+        formatValue: (v) => `Seam ${formatFrameTime(v, model.FPS)}`,
+        onChange: (next) => this.nudgeClipTrim(leftBoxId, 'right', next),
+        onShiftStep: (delta) => this.nudgeSeamSlide(leftBoxId, rightBoxId, delta),
       });
       nodes.push(seam);
     }
@@ -5100,20 +5345,23 @@ export class TimelineEditor {
       nodes.push(el('span', 'h3ct-empty', 'Start with + Clip or drag on the track to add a clip. Use Story in Studio to write prompts.'));
     }
     // Clips' and bridges' listeners use only their place and rendered state, which their key names.
-    replaceChanged(this.trackEl, nodes, (node) => [
-      node.getAttribute('aria-label') ?? '',
-      node.dataset?.rendered ?? '',
-      node.dataset?.imported ?? '',
-      node.dataset?.status ?? '',
-      node.dataset?.loop ?? '',
-      node.dataset?.seamLeft ?? '',
-      node.dataset?.seamRight ?? '',
-      node.dataset?.bridgeBox ?? '',
-      node.dataset?.bridgeMode ?? '',
-      node.dataset?.bypass ?? '',
-      node.dataset?.dropSlot ?? '',
-      node.dataset?.tailStart ?? '',
-    ].join('|'));
+    preserveHandleFocus(this.trackEl, () => {
+      replaceChanged(this.trackEl, nodes, (node) => [
+        node.getAttribute('aria-label') ?? '',
+        node.dataset?.handleKey ?? '',
+        node.dataset?.rendered ?? '',
+        node.dataset?.imported ?? '',
+        node.dataset?.status ?? '',
+        node.dataset?.loop ?? '',
+        node.dataset?.seamLeft ?? '',
+        node.dataset?.seamRight ?? '',
+        node.dataset?.bridgeBox ?? '',
+        node.dataset?.bridgeMode ?? '',
+        node.dataset?.bypass ?? '',
+        node.dataset?.dropSlot ?? '',
+        node.dataset?.tailStart ?? '',
+      ].join('|'));
+    });
     const cache = {connected: connectedObj, connectedSets: connected, renderIndex, described};
     this.renderStack(span, cache);
     this.renderRuler(span);
@@ -5350,16 +5598,33 @@ export class TimelineEditor {
             const fadeIn = patch.fade_in ?? 0;
             const fadeOut = patch.fade_out ?? 0;
             for (const [edge, value] of [['in', fadeIn], ['out', fadeOut]]) {
+              const boxId = box.id;
+              const patchId = patch.id;
               const handle = el('div', `h3ct-fade-handle ${edge}`);
               handle.dataset.fadeEdge = edge;
-              handle.dataset.box = box.id;
-              handle.dataset.patch = patch.id;
+              handle.dataset.box = boxId;
+              handle.dataset.patch = patchId;
               handle.dataset.fadeFrames = String(value);
-              handle.setAttribute('aria-label', `Patch ${patch.id} fade ${edge}`);
-              handle.title = `Fade ${edge === 'in' ? 'In' : 'Out'}: ${value}f — drag to adjust (0–${model.MAX_PATCH_FADE}f)`;
+              handle.title = `Fade ${edge === 'in' ? 'In' : 'Out'}: ${value}f — drag or use Arrow keys to adjust (0–${model.MAX_PATCH_FADE}f)`;
               if (value > 0) handle.style.width = percent(Math.min(0.45, value / spanFrames));
-              handle.addEventListener('click', (event) => event.stopPropagation());
               handle.addEventListener('pointerdown', (event) => this.patchFadeStart(event, handle, bar));
+              attachAccessibleSlider(handle, {
+                handleKey: `patch-fade-${boxId}-${patchId}-${edge}`,
+                label: `Patch ${patchId} fade ${edge}`,
+                hintKind: 'fade',
+                isDisabled: () => this.readOnly.length > 0,
+                getMin: () => 0,
+                getMax: () => model.MAX_PATCH_FADE,
+                getValue: () => {
+                  const curBox = this.state.boxes.find((b) => b.id === boxId);
+                  const curPatch = (curBox?.patches ?? []).find((p) => p.id === patchId);
+                  return edge === 'in' ? (curPatch?.fade_in ?? 0) : (curPatch?.fade_out ?? 0);
+                },
+                step: 1,
+                coarseStep: 4,
+                formatValue: (v) => `Fade ${edge} ${formatFrameTime(v, model.FPS)}`,
+                onChange: (next) => this.updatePatch(boxId, patchId, edge === 'in' ? { fade_in: next } : { fade_out: next }),
+              });
               bar.append(handle);
             }
           }
@@ -5459,7 +5724,9 @@ export class TimelineEditor {
       const actions = el('div', 'h3ct-stack-header-actions');
       actions.append(addTakeBtn, flattenBtn, collapseBtn);
       header.append(info, actions);
-      replaceChanged(this.stackEl, [header, rows], (node) => node.dataset?.stackKey ?? node.className);
+      preserveHandleFocus(this.stackEl, () => {
+        replaceChanged(this.stackEl, [header, rows], (node) => node.dataset?.stackKey ?? node.className);
+      });
       this.stackRows = this.stackEl.lastChild;
       return;
     }
@@ -5475,8 +5742,10 @@ export class TimelineEditor {
     rows.append(foot);
 
     const title = `Clip ${index + 1} videos`;
-    replaceChanged(this.stackEl, [el('div', 'h3ct-stack-title', title), rows],
-      (node) => node.dataset?.stackKey ?? node.className);
+    preserveHandleFocus(this.stackEl, () => {
+      replaceChanged(this.stackEl, [el('div', 'h3ct-stack-title', title), rows],
+        (node) => node.dataset?.stackKey ?? node.className);
+    });
     this.stackRows = this.stackEl.lastChild;
   }
 
@@ -5658,6 +5927,175 @@ export class TimelineEditor {
       detail: { enabled: model.isLoopEnabled(this.state), boxId: box.id },
     }));
     return true;
+  }
+
+  ensureLorasLoaded() {
+    if (this.loraChoices !== null || this.loraLoading || typeof this.host?.listLoras !== 'function') return;
+    this.loraLoading = true;
+    this.loraError = '';
+    Promise.resolve(this.host.listLoras())
+      .then((list) => {
+        this.loraChoices = Array.isArray(list) ? list.filter((item) => typeof item === 'string' && item) : [];
+        this.loraLoading = false;
+        this.renderClipLorasSection();
+      })
+      .catch((error) => {
+        this.loraLoading = false;
+        this.loraError = error?.message || 'Could not load installed LoRAs.';
+        this.renderClipLorasSection();
+      });
+  }
+
+  setClipLorasEnabled(on, index = this.selected) {
+    if (this.readOnly.length) return false;
+    const box = this.state.boxes[index];
+    if (!box) return false;
+    if (on) {
+      this.ensureLorasLoaded();
+      if (!Array.isArray(box.lora_overrides) || !box.lora_overrides.length) {
+        const firstChoice = this.loraChoices?.[0] ?? '';
+        box.lora_overrides = firstChoice ? [{ name: firstChoice, strength_model: 1.0, enabled: true }] : [];
+        this._loraOpenForBox = box.id;
+      }
+    } else {
+      if (this._loraOpenForBox === box.id) this._loraOpenForBox = null;
+      delete box.lora_overrides;
+    }
+    this.commit();
+    return true;
+  }
+
+  renderClipLorasSection(layer = null) {
+    if (!this.loraSection) return;
+    const box = this.state.boxes[this.selected];
+    const show = Boolean(box) && !layer && box.imported !== true && !box.freeze;
+    this.loraSection.hidden = !show;
+    if (!show) return;
+    const locked = this.readOnly.length > 0;
+    const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
+    const on = overrides.length > 0 || this._loraOpenForBox === box.id;
+    const activeCount = overrides.filter((item) => item?.enabled !== false && item?.name).length;
+    this.loraSection.set(on, {
+      disabled: locked,
+      state: activeCount ? `${activeCount} active` : (on ? 'None' : ''),
+      title: 'Apply per-clip LoRA overrides from models/loras.',
+    });
+    this.loraBody.replaceChildren();
+    if (!on) return;
+    this.ensureLorasLoaded();
+    if (this.loraError) {
+      this.loraBody.append(el('p', 'h3ct-hint problem', this.loraError));
+    }
+    const choices = this.loraChoices ?? [];
+    for (let i = 0; i < overrides.length; i++) {
+      const entry = overrides[i];
+      const row = el('div', 'h3ct-lora-row');
+      const toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.checked = entry.enabled !== false;
+      toggle.disabled = locked;
+      toggle.title = 'Enable or disable this LoRA override for this clip';
+      toggle.setAttribute('aria-label', `Enable LoRA ${i + 1}`);
+      toggle.addEventListener('change', () => {
+        if (this.readOnly.length) return;
+        entry.enabled = toggle.checked;
+        this.commit();
+      });
+
+      const select = el('select', 'h3ct-lora-select');
+      select.disabled = locked;
+      select.setAttribute('aria-label', `LoRA ${i + 1}`);
+      const names = [...choices];
+      if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
+      if (!names.length) {
+        const opt = el('option', null, this.loraLoading ? 'Loading LoRAs…' : 'No LoRAs found in models/loras');
+        opt.value = '';
+        select.append(opt);
+      } else {
+        for (const name of names) {
+          const opt = el('option', null, name);
+          opt.value = name;
+          select.append(opt);
+        }
+      }
+      select.value = entry.name || names[0] || '';
+      select.addEventListener('change', () => {
+        if (this.readOnly.length) return;
+        entry.name = select.value;
+        this.commit();
+      });
+
+      const smInput = el('input', 'h3ct-lora-strength');
+      smInput.type = 'number';
+      smInput.step = '0.05';
+      smInput.min = '-5';
+      smInput.max = '5';
+      smInput.value = String(entry.strength_model ?? 1.0);
+      smInput.disabled = locked;
+      smInput.title = 'Model strength';
+      smInput.setAttribute('aria-label', `Model strength ${i + 1}`);
+      smInput.addEventListener('change', () => {
+        if (this.readOnly.length) return;
+        const val = Number(smInput.value);
+        if (!Number.isFinite(val)) return;
+        entry.strength_model = val;
+        this.commit();
+      });
+
+      const scInput = el('input', 'h3ct-lora-strength');
+      scInput.type = 'number';
+      scInput.step = '0.05';
+      scInput.min = '-5';
+      scInput.max = '5';
+      scInput.placeholder = 'CLIP';
+      scInput.value = entry.strength_clip != null ? String(entry.strength_clip) : '';
+      scInput.disabled = locked;
+      scInput.title = 'Optional CLIP strength (leave blank for model-only)';
+      scInput.setAttribute('aria-label', `CLIP strength ${i + 1}`);
+      scInput.addEventListener('change', () => {
+        if (this.readOnly.length) return;
+        if (scInput.value.trim() === '') {
+          delete entry.strength_clip;
+        } else {
+          const val = Number(scInput.value);
+          if (!Number.isFinite(val)) return;
+          entry.strength_clip = val;
+        }
+        this.commit();
+      });
+
+      const removeBtn = button('Remove', `Remove LoRA ${i + 1}`, () => {
+        if (this.readOnly.length) return;
+        box.lora_overrides.splice(i, 1);
+        if (!box.lora_overrides.length) {
+          delete box.lora_overrides;
+          if (this._loraOpenForBox === box.id) this._loraOpenForBox = null;
+        }
+        this.commit();
+      });
+      removeBtn.disabled = locked;
+
+      row.append(toggle, select, smInput, scInput, removeBtn);
+      this.loraBody.append(row);
+    }
+
+    const addBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => {
+      if (this.readOnly.length) return;
+      const picked = choices.find((name) => !overrides.some((o) => o.name === name)) ?? choices[0] ?? '';
+      if (!picked) {
+        this.loraError = 'No installed LoRAs found in models/loras.';
+        this.renderClipLorasSection();
+        return;
+      }
+      if (!Array.isArray(box.lora_overrides)) box.lora_overrides = [];
+      box.lora_overrides.push({ name: picked, strength_model: 1.0, enabled: true });
+      this.commit();
+    });
+    addBtn.disabled = locked || this.loraLoading;
+    this.loraBody.append(
+      addBtn,
+      el('p', 'h3ct-hint', 'Connect H3 Clip LoRA Router in your graph to apply these per-clip LoRAs without affecting other clips.'),
+    );
   }
 
   renderLoopSection(cache = null) {
@@ -7106,6 +7544,7 @@ export class TimelineEditor {
     this.modeEl.replaceChildren(...modeNodes);
     this.modeEl.classList.toggle('problem', info.problems.length > 0);
     this.renderLoopSection(cache);
+    this.renderClipLorasSection(layer);
     if (!layer && model.isLoopClosing(this.state, this.selected, trackIndex)) {
       this.fillEndpointNote(this.lastNote, this.selected, 'last', cache);
       if (this.frameImages?.isLoopLinkedLast?.()) this.frameImages.render();

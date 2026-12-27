@@ -53,9 +53,9 @@ class ReferenceWorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.links), 50)
         self.assertGreaterEqual(len(self.groups), 6)
 
-    def test_all_25_h3c_nodes_present(self):
+    def test_all_26_h3c_nodes_present(self):
         expected = _discover_extension_h3c_nodes()
-        self.assertEqual(len(expected), 25)
+        self.assertEqual(len(expected), 26)
         try:
             from h3_continuity.extension import H3ContinuityExtension
             runtime_set = {cls.__name__ for cls in asyncio.run(H3ContinuityExtension().get_node_list())}

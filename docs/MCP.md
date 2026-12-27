@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (67 tools)
+## Tool catalog (68 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -53,6 +53,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: none
 - **Routes**: `GET /h3c/refmods`
 - **Behavior**: Lists installed H3 RefMod entries available on the Studio host.
+
+#### `h3_list_loras`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: none
+- **Routes**: `GET /h3c/loras`
+- **Behavior**: Lists installed LoRA filenames available under `models/loras` on the Studio host for per-clip `lora_overrides` and profile `settings.lora_overrides`.
 
 #### `h3_inspect_audio`
 - **Safety**: `RO`, `IDEM`
@@ -196,6 +202,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `set_prompt_spec` (`box_id`, `layer_id?`, `prompt_spec`: v1 structured prompt JSON object with `version: 1` and non-empty `shots[]`, where each `shots[].camera_chain` optionally accepts 2-axis secondary camera fields `secondary_movement_id`, `secondary_variant_id`, `secondary_movement`, `secondary_direction`) — sets `prompt_spec` on the target box or layer and adds `"structured-prompts-1"` to `timeline.requires`; the host save endpoint authoritatively validates and compiles `prompt` into clean label-free MiniMax-H3 prose (including compound 2-axis camera clauses)
   - `patch_prompt_spec` (`box_id`, `layer_id?`, `prompt_spec_patch`) — deep-merges partial updates into top-level fields (`advanced`, `mode`, `task_types`, `subject_definitions`, `summary`, `retention_analysis`, `alignment`, `style`, `overall_soundscape`, `non_diegetic_music`) and per-shot `shots[]` keyed by `number` (`composition`, `subject_state`, `action_chain`, `camera_chain` including optional `secondary_movement_id`/`secondary_variant_id`/`secondary_movement`/`secondary_direction`, `environment_feedback`, `lighting`, `continuity`, `dialogue`, `scene_sound`, `style`, `start_ms`, `transition`) without clobbering untouched sibling fields; rejects raw-only boxes/layers with `400 invalid_arguments` (use `h3_prompt_convert` + `set_prompt_spec` first)
   - `detach_prompt_spec` (`box_id`, `layer_id?`, `carry_ms?` `>= 0`) — removes `prompt_spec` while keeping the compiled `prompt` text intact for freehand editing (when `carry_ms > 0` on a continuing multi-shot clip, shifts `[Shot 2+]` `At MM:SS.mmm,` timestamps forward by `carry_ms` into raw generation-clock time, matching Studio UI detach), pruning `"structured-prompts-1"` from `timeline.requires` when no remaining box or layer carries `prompt_spec`
+  - `set_box_loras` (`box_id`, `lora_overrides`: list of `{name, strength_model, strength_clip?, enabled?}` or `[]` to clear) — sets or clears per-clip LoRA overrides applied by `H3C_ClipLoraRouter` during video rendering without affecting other clips, automatically adding or pruning `"clip-loras-1"` in `timeline.requires` (also accepted on `upsert_box` inside `box.lora_overrides`)
 
 #### `h3_plan_video`
 - **Safety**: `RO`, `IDEM`
