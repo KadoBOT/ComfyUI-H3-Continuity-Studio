@@ -1,0 +1,478 @@
+"""Unit tests for feathered 2D spatial mask compositing across patches, stills, shot_preview, and stacks."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+from PIL import Image
+
+# Allow running cleanly in environments without a full ComfyUI installation.
+if "folder_paths" not in sys.modules:
+    _fp = types.ModuleType("folder_paths")
+    _fp._out = tempfile.mkdtemp(prefix="h3c_mask_out_")
+    _fp._in = tempfile.mkdtemp(prefix="h3c_mask_in_")
+    _fp._tmp = tempfile.mkdtemp(prefix="h3c_mask_tmp_")
+    _fp.get_output_directory = lambda: _fp._out
+    _fp.get_input_directory = lambda: _fp._in
+    _fp.get_temp_directory = lambda: _fp._tmp
+    _fp.is_within_directory = (
+        lambda base, target: os.path.commonpath([os.path.realpath(base), os.path.realpath(target)])
+        == os.path.realpath(base)
+    )
+    sys.modules["folder_paths"] = _fp
+
+if "torch" not in sys.modules:
+    _torch = types.ModuleType("torch")
+    _torch.__path__ = []
+    _torch.Tensor = type("Tensor", (), {})
+    _torch.dtype = type("dtype", (), {})
+    _torch.device = type("device", (), {})
+    _torch.float32 = "float32"
+    _torch.tensor = lambda data, *a, **kw: np.asarray(data, dtype=np.float32)
+    _nn = types.ModuleType("torch.nn")
+    _nn.__path__ = []
+    _nn.Module = object
+    _fn = types.ModuleType("torch.nn.functional")
+    _nn.functional = _fn
+    _torch.nn = _nn
+    sys.modules["torch"] = _torch
+    sys.modules["torch.nn"] = _nn
+    sys.modules["torch.nn.functional"] = _fn
+    if "safetensors.torch" not in sys.modules:
+        _st_torch = types.ModuleType("safetensors.torch")
+        _st_torch.save_file = lambda *a, **kw: None
+        _st_torch.load_file = lambda *a, **kw: {}
+        sys.modules["safetensors.torch"] = _st_torch
+
+if "comfy" not in sys.modules:
+    _comfy = types.ModuleType("comfy")
+    _nt = types.ModuleType("comfy.nested_tensor")
+    _nt.NestedTensor = type("NestedTensor", (), {})
+    _comfy.nested_tensor = _nt
+    sys.modules["comfy"] = _comfy
+    sys.modules["comfy.nested_tensor"] = _nt
+
+if "comfy_api" not in sys.modules:
+    class _CallableType:
+        @staticmethod
+        def Input(*a, **kw):
+            return None
+
+        @staticmethod
+        def Output(*a, **kw):
+            return None
+
+        def __call__(self, *a, **kw):
+            return self
+
+    class _DynamicIO:
+        ComfyNode = object
+
+        def __getattr__(self, name):
+            if name in ("Schema", "NodeOutput"):
+                return lambda *a, **kw: (a, kw)
+            return _CallableType()
+
+    _ca = types.ModuleType("comfy_api")
+    _ca.__path__ = []
+    _latest = types.ModuleType("comfy_api.latest")
+    _latest.__path__ = []
+    _latest.io = _DynamicIO()
+    _latest.ui = types.SimpleNamespace()
+    _impl = types.ModuleType("comfy_api.latest._input_impl")
+    _impl.__path__ = []
+    _vtypes = types.ModuleType("comfy_api.latest._input_impl.video_types")
+    _vtypes.set_video_color_properties = lambda *a, **kw: None
+    _vtypes.video_stream_color_space = lambda *a, **kw: None
+    _ca.latest = _latest
+    sys.modules["comfy_api"] = _ca
+    sys.modules["comfy_api.latest"] = _latest
+    sys.modules["comfy_api.latest._input_impl"] = _impl
+    sys.modules["comfy_api.latest._input_impl.video_types"] = _vtypes
+
+if "comfy_extras" not in sys.modules:
+    _ce = types.ModuleType("comfy_extras")
+    _ce.__path__ = []
+    _na = types.ModuleType("comfy_extras.nodes_audio")
+    _na.load = lambda *a, **kw: None
+    _ce.nodes_audio = _na
+    sys.modules["comfy_extras"] = _ce
+    sys.modules["comfy_extras.nodes_audio"] = _na
+
+if "comfy_execution" not in sys.modules:
+    _cx = types.ModuleType("comfy_execution")
+    _cx.__path__ = []
+    _gu = types.ModuleType("comfy_execution.graph_utils")
+    _gu.ExecutionBlocker = type("ExecutionBlocker", (), {"__init__": lambda self, *a, **kw: None})
+    _cx.graph_utils = _gu
+    sys.modules["comfy_execution"] = _cx
+    sys.modules["comfy_execution.graph_utils"] = _gu
+
+import folder_paths  # noqa: E402
+from h3_continuity import patches, shot_preview, stacks, stills, timeline as rules  # noqa: E402
+
+
+def _png_bytes(img: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class SpatialMaskSchemaAndEligibilityTests(unittest.TestCase):
+    def test_parse_spatial_mask_on_visual_patches_and_clear_on_non_visual(self):
+        parsed = patches.parse_patches({
+            "frames": 124,
+            "patches": [
+                {
+                    "id": "p_ai",
+                    "kind": "ai_chunk",
+                    "in_frame": 10,
+                    "out_frame": 40,
+                    "spatial_mask": {
+                        "file": {"filename": "mask_abc.png", "subfolder": "h3_previews", "type": "output"},
+                        "feather_px": 16,
+                        "invert": True,
+                        "bbox": [0.1, 0.2, 0.5, 0.6],
+                    },
+                },
+                {
+                    "id": "p_kf",
+                    "kind": "keyframe_chunk",
+                    "in_frame": 40,
+                    "out_frame": 80,
+                    "guide_frame": 50,
+                    "spatial_mask": {
+                        "file": {"filename": "mask_kf.png", "subfolder": "h3_previews", "type": "output"},
+                        "feather_px": 0,
+                        "invert": False,
+                    },
+                },
+                {
+                    "id": "p_aud",
+                    "kind": "audio_patch",
+                    "in_frame": 0,
+                    "out_frame": 10,
+                    "audio_mode": "mute",
+                    "spatial_mask": {
+                        "file": {"filename": "mask_ignored.png", "subfolder": "h3_previews", "type": "output"},
+                        "feather_px": 8,
+                        "invert": False,
+                    },
+                },
+                {
+                    "id": "p_take",
+                    "kind": "take",
+                    "in_frame": 80,
+                    "out_frame": 100,
+                    "source_take": "2026-12-01T00:00:00",
+                    "spatial_mask": {
+                        "file": {"filename": "mask_ignored2.png", "subfolder": "h3_previews", "type": "output"},
+                        "feather_px": 8,
+                        "invert": False,
+                    },
+                },
+            ],
+        })
+        self.assertEqual(
+            parsed[0]["spatial_mask"],
+            {
+                "file": {"filename": "mask_abc.png", "subfolder": "h3_previews", "type": "output"},
+                "feather_px": 16,
+                "invert": True,
+                "bbox": [0.1, 0.2, 0.5, 0.6],
+            },
+        )
+        self.assertEqual(
+            parsed[1]["spatial_mask"],
+            {
+                "file": {"filename": "mask_kf.png", "subfolder": "h3_previews", "type": "output"},
+                "feather_px": 0,
+                "invert": False,
+            },
+        )
+        self.assertIsNone(parsed[2]["spatial_mask"])
+        self.assertIsNone(parsed[3]["spatial_mask"])
+
+    def test_reject_invalid_spatial_mask_payloads(self):
+        base = {"id": "p1", "kind": "ai_chunk", "in_frame": 0, "out_frame": 30}
+        good_file = {"filename": "mask_ok.png", "subfolder": "h3_previews", "type": "output"}
+        bad_masks = [
+            "not-a-dict",
+            {"feather_px": 8},  # missing file
+            {"file": {"filename": "../evil.png", "subfolder": "h3_previews", "type": "output"}},
+            {"file": {"filename": "a/b.png", "subfolder": "h3_previews", "type": "output"}},
+            {"file": {"filename": "mask.png", "subfolder": "../etc", "type": "output"}},
+            {"file": {"filename": "mask.png", "subfolder": "h3_previews", "type": "invalid_root"}},
+            {"file": good_file, "feather_px": -1},
+            {"file": good_file, "feather_px": patches.MAX_MASK_FEATHER_PX + 1},
+            {"file": good_file, "feather_px": True},
+            {"file": good_file, "feather_px": float("nan")},
+            {"file": good_file, "feather_px": float("inf")},
+            {"file": good_file, "invert": "yes"},
+            {"file": good_file, "bbox": [0.0, 0.0, 0.5]},
+            {"file": good_file, "bbox": [-0.1, 0.0, 0.5, 0.5]},
+            {"file": good_file, "bbox": [0.0, 0.0, 0.0, 0.5]},
+            {"file": good_file, "bbox": [0.0, 0.0, 1.5, 0.5]},
+        ]
+        for bad in bad_masks:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    patches.parse_patches({"frames": 60, "patches": [{**base, "spatial_mask": bad}]})
+
+    def test_backward_compatibility_without_spatial_mask(self):
+        parsed = patches.parse_patches({
+            "frames": 60,
+            "patches": [{"id": "p_legacy", "kind": "ai_chunk", "in_frame": 0, "out_frame": 30}],
+        })
+        self.assertIsNone(parsed[0]["spatial_mask"])
+
+    def test_flatten_eligibility_requires_gpu_for_active_spatial_mask(self):
+        mask = {
+            "file": {"filename": "mask_1.png", "subfolder": "h3_previews", "type": "output"},
+            "feather_px": 12,
+            "invert": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            clip_dir = Path(tmp)
+            (clip_dir / "base.mp4").write_bytes(b"base")
+            (clip_dir / "patch.mp4").write_bytes(b"patch")
+            (clip_dir / "seg_001.safetensors").write_bytes(b"s")
+            (clip_dir / "patch_001.safetensors").write_bytes(b"p")
+            main_entry = {
+                "stem": "seg_001",
+                "index": 1,
+                "timeline": {"box": "b1"},
+                "created": "2026-12-01T00:00:00",
+                "frames": 56,
+                "context_frames": 0,
+                "video": {"file": "base.mp4", "fps": 24},
+            }
+            patch_entry = {
+                "stem": "patch_001",
+                "created": "2026-12-01T00:01:00",
+                "patch": "p1",
+                "base_take": "2026-12-01T00:00:00",
+                "frames": 56,
+                "played": 56,
+                "context_frames": 0,
+                "video": {"file": "patch.mp4", "fps": 24},
+            }
+            manifest = {"segments": [main_entry], "patches": [patch_entry]}
+
+            def _tl(patch_obj):
+                return rules.parse(json.dumps({
+                    "version": 1,
+                    "prompt": "",
+                    "boxes": [{"id": "b1", "frames": 56, "patches": [patch_obj]}],
+                }))
+
+            # Full-clip unmasked AI patch -> instant
+            with mock.patch.object(patches, "_entry_latent_shape", return_value=(1, 24, 4, 4, 4)):
+                res_unmasked = patches.flatten_eligibility(
+                    _tl({"id": "p1", "kind": "ai_chunk", "in_frame": 0, "out_frame": 56, "fade_in": 0, "fade_out": 0}),
+                    0,
+                    str(clip_dir),
+                    manifest,
+                )
+                self.assertEqual(res_unmasked.mode, "instant")
+
+                # Full-clip spatially masked AI patch -> gpu
+                res_masked = patches.check_flatten_eligibility(
+                    _tl({"id": "p1", "kind": "ai_chunk", "in_frame": 0, "out_frame": 56, "fade_in": 0, "fade_out": 0, "spatial_mask": mask}),
+                    0,
+                    str(clip_dir),
+                    manifest,
+                )
+                self.assertEqual(res_masked.mode, "gpu")
+                self.assertIn("spatial mask", res_masked.reason.lower())
+
+                # Bypassed spatially masked patch -> instant
+                res_bypassed = patches.flatten_eligibility(
+                    _tl({
+                        "id": "p1",
+                        "kind": "ai_chunk",
+                        "in_frame": 0,
+                        "out_frame": 56,
+                        "fade_in": 0,
+                        "fade_out": 0,
+                        "bypass": True,
+                        "spatial_mask": mask,
+                    }),
+                    0,
+                    str(clip_dir),
+                    manifest,
+                )
+                self.assertEqual(res_bypassed.mode, "instant")
+
+
+class MaskUploadAndCompositingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out_dir = Path(self.tmp.name) / "output"
+        self.in_dir = Path(self.tmp.name) / "input"
+        self.tmp_dir = Path(self.tmp.name) / "temp"
+        for d in (self.out_dir, self.in_dir, self.tmp_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        self._p1 = mock.patch.object(folder_paths, "get_output_directory", return_value=str(self.out_dir))
+        self._p2 = mock.patch.object(folder_paths, "get_input_directory", return_value=str(self.in_dir))
+        self._p3 = mock.patch.object(folder_paths, "get_temp_directory", return_value=str(self.tmp_dir))
+        self._p1.start()
+        self._p2.start()
+        self._p3.start()
+        self.addCleanup(self._p1.stop)
+        self.addCleanup(self._p2.stop)
+        self.addCleanup(self._p3.stop)
+
+    def test_import_mask_writes_grayscale_png_and_resolves_safely(self):
+        # RGBA image with a white opaque rectangle in the middle over transparent background.
+        rgba = Image.new("RGBA", (64, 64), (255, 255, 255, 0))
+        for y in range(20, 44):
+            for x in range(20, 44):
+                rgba.putpixel((x, y), (255, 255, 255, 255))
+        desc = stills.import_mask(_png_bytes(rgba))
+        self.assertEqual(desc["subfolder"], "h3_previews")
+        self.assertEqual(desc["type"], "output")
+        self.assertTrue(desc["filename"].startswith("mask_"))
+        self.assertTrue(desc["filename"].endswith(".png"))
+
+        resolved = shot_preview.resolve_patch_mask_path(desc)
+        self.assertTrue(os.path.isfile(resolved))
+        with Image.open(resolved) as loaded:
+            self.assertEqual(loaded.mode, "L")
+            self.assertEqual(loaded.size, (64, 64))
+            self.assertEqual(loaded.getpixel((0, 0)), 0)
+            self.assertEqual(loaded.getpixel((32, 32)), 255)
+
+        # Path traversal must be rejected
+        with self.assertRaises(ValueError):
+            shot_preview.resolve_patch_mask_path({"filename": "../escape.png", "subfolder": "h3_previews", "type": "output"})
+        with self.assertRaises(ValueError):
+            shot_preview.resolve_patch_mask_path({"filename": "missing.png", "subfolder": "h3_previews", "type": "output"})
+
+    def test_8bit_and_10bit_yuv420_feathered_compositing_bit_identical_outside_mask(self):
+        w, h = 64, 64
+        mask = Image.new("L", (w, h), 0)
+        for y in range(20, 44):
+            for x in range(20, 44):
+                mask.putpixel((x, y), 255)
+        desc = stills.import_mask(_png_bytes(mask))
+
+        spatial_mask = {"file": desc, "feather_px": 4, "invert": False}
+        alpha = stacks._load_spatial_mask_yuv420(spatial_mask, w, h)
+        self.assertEqual(alpha.shape, (h * 3 // 2, w))
+        self.assertEqual(alpha.dtype, np.float32)
+
+        # Corners far outside blur support must be strictly 0.0 in Y and UV
+        self.assertEqual(float(alpha[0, 0]), 0.0)
+        self.assertEqual(float(alpha[h, 0]), 0.0)
+        # Center well inside mask must be 1.0
+        self.assertEqual(float(alpha[32, 32]), 1.0)
+        # Feather boundary must contain fractional values strictly between 0 and 1
+        edge_slice = alpha[16:24, 32]
+        self.assertTrue(np.any((edge_slice > 0.05) & (edge_slice < 0.95)))
+
+        # 8-bit SDR yuv420p compositing
+        base_8 = np.full((h * 3 // 2, w), 37, dtype=np.uint8)
+        patch_8 = np.full((h * 3 // 2, w), 219, dtype=np.uint8)
+        out_8 = np.rint(stacks._blend_patch_yuv(base_8, patch_8, 1.0, alpha)).clip(0, 255).astype(np.uint8)
+        self.assertTrue(np.array_equal(out_8[alpha == 0.0], base_8[alpha == 0.0]))
+        self.assertTrue(np.array_equal(out_8[alpha == 1.0], patch_8[alpha == 1.0]))
+        self.assertGreater(int(out_8[20, 32]), 37)
+        self.assertLess(int(out_8[20, 32]), 219)
+
+        # 10-bit HDR yuv420p10le compositing
+        base_10 = np.full((h * 3 // 2, w), 148, dtype=np.uint16)
+        patch_10 = np.full((h * 3 // 2, w), 876, dtype=np.uint16)
+        out_10 = np.rint(stacks._blend_patch_yuv(base_10, patch_10, 1.0, alpha)).clip(0, 1023).astype(np.uint16)
+        self.assertTrue(np.array_equal(out_10[alpha == 0.0], base_10[alpha == 0.0]))
+        self.assertTrue(np.array_equal(out_10[alpha == 1.0], patch_10[alpha == 1.0]))
+        self.assertGreater(int(out_10[20, 32]), 148)
+        self.assertLess(int(out_10[20, 32]), 876)
+
+        # Temporal _patch_weight multiplies spatial alpha (e.g., 0.5 at fade boundary)
+        out_half = np.rint(stacks._blend_patch_yuv(base_8, patch_8, 0.5, alpha)).clip(0, 255).astype(np.uint8)
+        self.assertEqual(int(out_half[0, 0]), 37)
+        self.assertEqual(int(out_half[32, 32]), round(37 * 0.5 + 219 * 0.5))
+
+        # Invert swaps inside and outside
+        inv_alpha = stacks._load_spatial_mask_yuv420({**spatial_mask, "invert": True}, w, h)
+        self.assertEqual(float(inv_alpha[0, 0]), 1.0)
+        self.assertEqual(float(inv_alpha[32, 32]), 0.0)
+
+    def test_single_pass_bypass_and_sources_cache_invalidation(self):
+        mask = Image.new("L", (32, 32), 255)
+        desc = stills.import_mask(_png_bytes(mask))
+
+        clip_dir = Path(self.tmp.name) / "clip"
+        clip_dir.mkdir(parents=True, exist_ok=True)
+        base_vid = clip_dir / "base.mp4"
+        patch_vid = clip_dir / "patch.mp4"
+        base_vid.write_bytes(b"base-video-bytes")
+        patch_vid.write_bytes(b"patch-video-bytes")
+
+        main_entry = {"stem": "seg_001", "created": "2026-12-01T00:00:00", "frames": 56, "video": {"file": "base.mp4", "fps": 24}}
+        patch_entry = {
+            "stem": "patch_001",
+            "created": "2026-12-01T00:01:00",
+            "patch": "p1",
+            "base_take": "2026-12-01T00:00:00",
+            "frames": 56,
+            "played": 56,
+            "video": {"file": "patch.mp4", "fps": 24},
+        }
+        manifest = {"segments": [main_entry], "patches": [patch_entry]}
+
+        def _tl(spatial_mask):
+            doc = json.dumps({
+                "version": 1,
+                "prompt": "",
+                "boxes": [{
+                    "id": "b1",
+                    "frames": 56,
+                    "patches": [{
+                        "id": "p1",
+                        "kind": "ai_chunk",
+                        "in_frame": 0,
+                        "out_frame": 56,
+                        "fade_in": 0,
+                        "fade_out": 0,
+                        "audio_mode": "regenerate",
+                        **({"spatial_mask": spatial_mask} if spatial_mask is not None else {}),
+                    }],
+                }],
+            })
+            return rules.parse(doc)
+
+        # Without spatial_mask, full-clip patch qualifies for single-pass shortcut
+        tl_unmasked = _tl(None)
+        active_unmasked = stacks._active_patches(str(clip_dir), tl_unmasked, manifest, 0, main_entry)
+        self.assertIsNotNone(stacks._single_pass_patch(tl_unmasked, 0, None, active_unmasked, 56))
+
+        # With spatial_mask, single-pass shortcut MUST be bypassed
+        tl_masked_f0 = _tl({"file": desc, "feather_px": 0, "invert": False})
+        active_masked_f0 = stacks._active_patches(str(clip_dir), tl_masked_f0, manifest, 0, main_entry)
+        self.assertIsNone(stacks._single_pass_patch(tl_masked_f0, 0, None, active_masked_f0, 56))
+
+        # Changing feather_px or invert must invalidate stacks.sources() fingerprint
+        tl_masked_f12 = _tl({"file": desc, "feather_px": 12, "invert": False})
+        tl_masked_inv = _tl({"file": desc, "feather_px": 12, "invert": True})
+        s0 = stacks.sources(str(clip_dir), tl_masked_f0, 0, main_entry, manifest=manifest)
+        s12 = stacks.sources(str(clip_dir), tl_masked_f12, 0, main_entry, manifest=manifest)
+        sinv = stacks.sources(str(clip_dir), tl_masked_inv, 0, main_entry, manifest=manifest)
+        self.assertIsNotNone(s0)
+        self.assertNotEqual(s0, s12)
+        self.assertNotEqual(s12, sinv)
+
+
+if __name__ == "__main__":
+    unittest.main()

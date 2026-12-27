@@ -766,7 +766,8 @@ test('Camera summary bar renders interactive clickable Framing, Move, Angle, Len
     assert.equal(pill.tagName,'BUTTON');
     assert.equal(pill.type,'button');
     assert.ok(pill.title);
-    assert.ok(pill.getAttribute('aria-label'));
+    assert.equal(pill.getAttribute('aria-label'),null);
+    assert.equal(pill.getAttribute('aria-description'),pill.title);
   }
 
   // Framing pill opens CameraPickerModal on framing tab
@@ -796,6 +797,8 @@ test('Camera summary bar renders interactive clickable Framing, Move, Angle, Len
   assert.equal(muted.tagName,'BUTTON');
   assert.equal(muted.classList.contains('muted'),true);
   assert.equal(muted.textContent,'No camera cues set');
+  assert.equal(muted.getAttribute('aria-label'),null);
+  assert.equal(muted.getAttribute('aria-description'),'Open Camera Picker for Shot 1');
   muted.click();
   assert.equal(empty.panel.cameraPicker.isOpen(),true);
   assert.equal(empty.panel.cameraPicker.mode,'framing');

@@ -165,3 +165,57 @@ def saved_takes(folder, *, cancelled=None):
         except OSError:
             continue
     return sorted(found, key=_take_sort_key, reverse=True)
+
+
+def _active_manifest_items(manifest):
+    """Return `(kind, key, target_id, entry)` tuples across active segments, bridges, layers, and patches."""
+    found = []
+    for entry in manifest.get("segments", []):
+        if not isinstance(entry, dict):
+            continue
+        box_id = store.box_of(entry)
+        if box_id:
+            found.append(("box", box_id, box_id, entry))
+    for entry in manifest.get("bridges", []):
+        if not isinstance(entry, dict):
+            continue
+        box_id = entry.get("box") or (entry.get("timeline") or {}).get("bridge")
+        if box_id:
+            found.append(("bridge", f"bridge:{box_id}", box_id, entry))
+    for entry in manifest.get("layers", []):
+        if not isinstance(entry, dict):
+            continue
+        layer_id = entry.get("layer") or (entry.get("timeline") or {}).get("layer")
+        if layer_id:
+            found.append(("layer", f"layer:{layer_id}", layer_id, entry))
+    for entry in manifest.get("patches", []):
+        if not isinstance(entry, dict):
+            continue
+        patch_id = entry.get("patch") or (entry.get("timeline") or {}).get("patch")
+        if patch_id:
+            found.append(("patch", f"patch:{patch_id}", patch_id, entry))
+    return found
+
+
+def active_takes_map(manifest, parsed=None):
+    """Map each box, bridge, and non-take patch target to its active immutable `created` ID or None when vacated."""
+    from . import bridge_prompt
+    result = {}
+    if parsed is not None:
+        for box in getattr(parsed, "boxes", ()):
+            result[box.id] = None
+        for bridge in getattr(parsed, "all_bridges", ()):
+            if isinstance(bridge, dict) and bridge.get("before") and bridge_prompt.bridge_mode(bridge) != "replace":
+                result[f"bridge:{bridge['before']}"] = None
+        for box_patches in getattr(parsed, "patches", ()):
+            for patch in box_patches or ():
+                if isinstance(patch, dict) and patch.get("kind") != "take" and patch.get("id"):
+                    result[f"patch:{patch['id']}"] = None
+    for _kind, key, _target_id, entry in _active_manifest_items(manifest or {}):
+        created = entry.get("created")
+        if isinstance(created, str) and created:
+            result[key] = created
+    for box_id in (manifest or {}).get("vacated") or ():
+        if isinstance(box_id, str) and box_id and box_id not in result:
+            result[box_id] = None
+    return result

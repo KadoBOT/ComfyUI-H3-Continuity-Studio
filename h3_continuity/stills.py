@@ -115,6 +115,69 @@ def _import_image(data: bytes) -> dict:
     return file
 
 
+_mask_imports = OrderedDict()
+_mask_imports_lock = Lock()
+
+
+def import_mask(data: bytes) -> dict:
+    """Import an uploaded spatial mask as an immutable 8-bit grayscale PNG in output/h3_previews."""
+    root = _root()
+    key = (root, hashlib.sha256(data).hexdigest())
+    with _mask_imports_lock:
+        file = _mask_imports.get(key)
+        if file is not None:
+            try:
+                path = file_path(file)
+            except ValueError:
+                if os.path.lexists(os.path.join(root, file["filename"])):
+                    raise
+                del _mask_imports[key]
+            else:
+                digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                if file["filename"] != "mask_" + digest + ".png":
+                    raise ValueError("H3 Timeline: the imported mask PNG has changed; restore its immutable file")
+                _mask_imports.move_to_end(key)
+                return dict(file)
+        file = _import_mask(data)
+        _mask_imports[key] = dict(file)
+        if len(_mask_imports) > 32:
+            _mask_imports.popitem(last=False)
+        return file
+
+
+def _import_mask(data: bytes) -> dict:
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            image = ImageOps.exif_transpose(source)
+            if "A" in image.getbands() or "transparency" in image.info:
+                rgba = image.convert("RGBA")
+                bg = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
+                image = Image.alpha_composite(bg, rgba).convert("L")
+            else:
+                image = image.convert("L")
+            image.info.clear()
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG")
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as error:
+        raise ValueError(f"H3 Timeline: could not read the spatial mask image: {error}") from None
+    png = buffer.getvalue()
+    file = {
+        "filename": "mask_" + hashlib.sha256(png).hexdigest() + ".png",
+        "subfolder": "h3_previews",
+        "type": "output",
+    }
+    root = _root()
+    os.makedirs(root, exist_ok=True)
+    path = os.path.join(root, file["filename"])
+    try:
+        with open(path, "xb") as output:
+            output.write(png)
+    except FileExistsError:
+        if Path(file_path(file)).read_bytes() != png:
+            raise ValueError("H3 Timeline: the imported mask PNG has changed; restore its immutable file")
+    return file
+
+
 def _contained(root, *parts):
     root = os.path.realpath(root)
     path = os.path.realpath(os.path.join(root, *parts))

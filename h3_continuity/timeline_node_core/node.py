@@ -127,6 +127,14 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, name, **kwargs):
+        raw_tl = kwargs.get("timeline")
+        if isinstance(raw_tl, str) and "render_continuous_export" in raw_tl:
+            try:
+                loaded_tl = json.loads(raw_tl or "{}")
+                if isinstance(loaded_tl, dict) and loaded_tl.get("render_continuous_export"):
+                    return float("nan")
+            except ValueError:
+                pass
         def _compute():
             folder = store.sequence_dir(continuity.sequences_root(), name)
             parsed = rules.parse(kwargs.get("timeline") or EMPTY_TIMELINE)
@@ -218,7 +226,7 @@ class H3C_Timeline(io.ComfyNode):
                     raw = loaded_raw
         except ValueError:
             pass
-        if raw is not None and raw.get("render_flatten") is not None:
+        if raw is not None and (raw.get("render_flatten") is not None or raw.get("render_continuous_export")):
             return []
         parsed = rules.parse(timeline)
         disabled = parsed.disabled_refs

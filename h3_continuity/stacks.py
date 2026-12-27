@@ -19,10 +19,10 @@ import av
 import numpy as np
 import torch
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 from safetensors import safe_open
 
-from . import layers, media, patches, store, timing
+from . import layers, media, patches, shot_preview, store, timing
 from . import timeline as rules
 from .stacks_helpers import (  # noqa: F401
     AUDIO_MODE_ALIASES,
@@ -91,6 +91,74 @@ def _file_stamp(directory: str, entry: dict | None, *, require_latents: bool = T
     ]
 
 
+def _spatial_mask_stamp(spatial_mask: dict | None):
+    if not isinstance(spatial_mask, dict):
+        return None
+    file_desc = spatial_mask.get("file")
+    size = mtime_ns = None
+    if isinstance(file_desc, dict):
+        try:
+            mask_path = shot_preview.resolve_patch_mask_path(file_desc)
+            st = os.stat(mask_path)
+            size, mtime_ns = st.st_size, st.st_mtime_ns
+        except (OSError, ValueError):
+            pass
+    return [
+        file_desc,
+        size,
+        mtime_ns,
+        spatial_mask.get("feather_px", 0),
+        bool(spatial_mask.get("invert", False)),
+        spatial_mask.get("bbox"),
+    ]
+
+
+def _load_spatial_mask_yuv420(spatial_mask: dict, width: int, height: int) -> np.ndarray:
+    """Load a patch spatial_mask PNG, apply invert and Gaussian feathering, and pack into 4:2:0 [H * 3 // 2, W] float32 alpha."""
+    mask_path = shot_preview.resolve_patch_mask_path(spatial_mask["file"])
+    with Image.open(mask_path) as src:
+        mask_img = ImageOps.exif_transpose(src).convert("L")
+    if mask_img.size != (width, height):
+        mask_img = mask_img.resize((width, height), resample=Image.Resampling.BILINEAR)
+    if spatial_mask.get("invert"):
+        mask_img = ImageOps.invert(mask_img)
+    feather_px = float(spatial_mask.get("feather_px") or 0.0)
+    if feather_px > 0.0:
+        mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=feather_px))
+    alpha_y = np.asarray(mask_img, dtype=np.float32) * (1.0 / 255.0)
+    # Exact 2x2 box average for 4:2:0 chroma subsampling: zero-alpha 2x2 blocks stay strictly 0.0 in U/V.
+    alpha_uv = (
+        alpha_y[0:height:2, 0:width:2]
+        + alpha_y[0:height:2, 1:width:2]
+        + alpha_y[1:height:2, 0:width:2]
+        + alpha_y[1:height:2, 1:width:2]
+    ) * 0.25
+    packed = np.concatenate((alpha_y.reshape(-1), alpha_uv.reshape(-1), alpha_uv.reshape(-1)))
+    return packed.reshape((height * 3 // 2, width))
+
+
+def _blend_patch_yuv(
+    picture: np.ndarray,
+    incoming: np.ndarray,
+    weight: float,
+    spatial_alpha: np.ndarray | None = None,
+) -> np.ndarray:
+    """Blend `incoming` over `picture` in native packed 4:2:0 YUV using temporal `weight` and optional `spatial_alpha`."""
+    if spatial_alpha is None:
+        return (
+            incoming
+            if weight >= 1.0
+            else picture.astype(np.float32) * (1.0 - weight) + incoming.astype(np.float32) * weight
+        )
+    alpha = spatial_alpha if weight >= 1.0 else (spatial_alpha * float(weight))
+    base_f = picture.astype(np.float32)
+    inc_f = incoming.astype(np.float32)
+    blended = base_f * (1.0 - alpha) + inc_f * alpha
+    blended = np.where(alpha <= 0.0, base_f, blended)
+    blended = np.where(alpha >= 1.0, inc_f, blended)
+    return blended
+
+
 def sources(
     folder,
     timeline,
@@ -157,6 +225,7 @@ def sources(
                     "source_take": patch.get("source_take"),
                     "base_take": (p_entry or {}).get("base_take"),
                     "file": p_stamp,
+                    "spatial_mask": _spatial_mask_stamp(patch.get("spatial_mask")),
                 }
             )
         payload["edits"] = {
@@ -850,6 +919,8 @@ def _single_pass_patch(timeline, index, switch, active_patches, played):
         return None
     if int(patch.get("fade_in") or 0) != 0 or int(patch.get("fade_out") or 0) != 0:
         return None
+    if patch.get("spatial_mask") is not None:
+        return None
     if not _is_full_clip_patch(patch_entry, played):
         return None
     return patch, patch_dir, patch_entry
@@ -1057,7 +1128,13 @@ def build(
                     local_f = max(0.0, center_time - p_origin)
                     p_picks.append(max(0, int(local_f * float(p_fps) / FPS)))
             p_iter = _frames(os.path.join(patch_dir or folder, patch_entry["video"]["file"]), p_picks, (width, height), fmt)
-            patch_streams.append((patch, p_iter))
+            spatial_mask = patch.get("spatial_mask")
+            spatial_alpha = (
+                _load_spatial_mask_yuv420(spatial_mask, width, height)
+                if spatial_mask is not None
+                else None
+            )
+            patch_streams.append((patch, p_iter, spatial_alpha))
         held_frame = None
 
     align = (switch or {}).get("align", {})
@@ -1084,16 +1161,12 @@ def build(
                                 break
                             incoming = arrays[cut["to"]]
                             picture = incoming if weight >= 1 else picture.astype(np.float32) * (1 - weight) + incoming * weight
-                    for patch, p_iter in patch_streams:
+                    for patch, p_iter, spatial_alpha in patch_streams:
                         weight = _patch_weight(patch, frame_time)
                         if weight <= 0.0:
                             continue
                         incoming = next(p_iter)
-                        picture = (
-                            incoming
-                            if weight >= 1.0
-                            else picture.astype(np.float32) * (1.0 - weight) + incoming.astype(np.float32) * weight
-                        )
+                        picture = _blend_patch_yuv(picture, incoming, weight, spatial_alpha)
                 picture = np.clip(np.rint(picture), 0, (1 << bits) - 1).astype(np.uint16 if bits > 8 else np.uint8)
                 frame = av.VideoFrame.from_ndarray(picture, format=fmt)
                 set_video_color_properties(frame, space)

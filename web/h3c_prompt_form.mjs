@@ -1,12 +1,16 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {MentionLayer} from './h3c_mentions.mjs?v=3346489a9d7a';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=cfea900f0374';
-import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=3a773d178a77';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=cd10ecd4d326';
+import {MentionLayer} from './h3c_mentions.mjs?v=ec45fd9fadef';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=2196baddf870';
+import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=f3365888cb6a';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=28e400045cda';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=da95432cbe9f';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+import {setAccessibleLabel} from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+
+let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',shots:'shots',integrated_multimodal_description:'shots',
@@ -765,7 +769,7 @@ export class PromptFormPanel {
         pill.textContent=value;
       }
       pill.title=tip;
-      pill.setAttribute('aria-label',prefix?`${prefix}: ${value} — ${tip}`:tip);
+      setAccessibleLabel(pill,{description:tip});
       pill.addEventListener('click',()=>this.openCameraPicker(section,shot,mode));
       pills.append(pill);
     };
@@ -2075,7 +2079,8 @@ export class PromptFormPanel {
     if(!keys.includes(this.section))this.section=visual;
     const hasSceneSound=specMode?false:shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
     const tabsWrap=el('div','h3pf-tabs-wrap');
-    const tabs=el('div','h3pf-tabs h3ct-section-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Prompt sections');
+    this._a11yPrefix??=`h3pf-${++nextPromptFormId}`;
+    const tabs=el('div','h3pf-tabs h3ct-section-tabs');
     const scrollTabs=(dir)=>{
       const step=Math.max(120,Math.round((tabs.clientWidth||240)*0.7));
       if(typeof tabs.scrollBy==='function')tabs.scrollBy({left:dir*step,behavior:'smooth'});
@@ -2086,6 +2091,7 @@ export class PromptFormPanel {
     const nextTabs=iconButton('right','Scroll tabs right',()=>scrollTabs(1));
     nextTabs.classList.add('h3pf-tabs-nav');nextTabs.tabIndex=-1;nextTabs.hidden=true;
     let activeTabEl=null;
+    const tabEntries=[];
     for(const name of keys) {
       const tab=button('',()=>{if(!this.canLeave())return;this.section=name;this.render();});
       const detail=DETAIL_TABS.find(t=>t.key===name);
@@ -2095,11 +2101,9 @@ export class PromptFormPanel {
         :(detail?!shotEntries.some(e=>e.kind==='cue'&&detail.fields.includes(e.value.key)&&e.value.text.trim())
           :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
       tab.classList.toggle('empty',isEmpty);
-      tab.setAttribute('role','tab');tab.setAttribute('aria-selected',String(name===this.section));tab.tabIndex=name===this.section?0:-1;
       if(name===this.section)activeTabEl=tab;
-      tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
-        const at=keys.indexOf(this.section),next=event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
-        if(this.canLeave()){this.section=keys[next];this.render();}});tabs.append(tab);
+      tabEntries.push({key:name,tab});
+      tabs.append(tab);
     }
     const syncTabScroll=()=>{
       const maxScroll=Math.max(0,(tabs.scrollWidth||0)-(tabs.clientWidth||0));
@@ -2182,12 +2186,32 @@ export class PromptFormPanel {
     this.note=el('p','h3pf-error',this.message);this.note.setAttribute('role','status');this.root.append(this.note);
     this.discardButton=button('Discard draft',()=>this.discardDrafts());this.discardButton.hidden=!this.hasDrafts();this.root.append(this.discardButton);
     const panel=el('div');panel.setAttribute('role','tabpanel');panel.setAttribute('aria-label',titleOf(this.section));this.root.append(panel);
+    this._sectionTabs=bindTablist({
+      container:tabs,
+      tabs:tabEntries,
+      panel,
+      activeKey:this.section,
+      prefix:this._a11yPrefix,
+      label:'Prompt sections',
+      canSelect:()=>this.canLeave(),
+      onSelect:(nextSection,{viaKeyboard})=>{
+        this._focusSectionTab=viaKeyboard?nextSection:null;
+        this.section=nextSection;
+        this.render();
+      },
+    });
     let body=panel;
     const finish=()=>{
       this.assist.endRender();
       for(const [node,top] of savedScroll)node.scrollTop=top;
-      const restored=this.controls.get(key);
-      if(restored){restored.focus?.({preventScroll:true});if(selection)restored.setSelectionRange?.(...selection);}
+      if(this._focusSectionTab){
+        const focusTab=this._focusSectionTab;
+        this._focusSectionTab=null;
+        this._sectionTabs?.focus(focusTab);
+      }else{
+        const restored=this.controls.get(key);
+        if(restored){restored.focus?.({preventScroll:true});if(selection)restored.setSelectionRange?.(...selection);}
+      }
       this._suppressAcFocusKey=null;
     };
     const detail=DETAIL_TABS.find(t=>t.key===this.section);
