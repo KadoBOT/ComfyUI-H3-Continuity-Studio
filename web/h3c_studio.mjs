@@ -5,7 +5,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
-import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=7e79d74f39f5';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -18,7 +18,7 @@ import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=47070fc1095d';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=a62ae974e2c5';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -859,6 +859,9 @@ export class Studio {
     this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped',
       () => this.host?.resumeBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-resume');
     this.resumeButton.hidden = true;
+    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps',
+      () => this.host?.resumeBatch?.({skipFailed: true})?.catch?.(() => {}), 'h3cx-skip-step');
+    this.skipStepButton.hidden = true;
     this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
       () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
@@ -928,7 +931,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -941,7 +944,7 @@ export class Studio {
       'Blend continuation seams and write the final full MP4 for download', () => this.requestExportMaster());
     this.exportMasterButton.hidden = true;
     this.exportDialogButton = button('Export…',
-      'Delivery presets (MP4, ProRes, DNxHR, FFV1), audio stems, and NLE interchange (.otio, .fcpxml, .edl)',
+      'Delivery presets (MP4, ProRes, DNxHR, FFV1) and lossless audio stems (WAV, FLAC)',
       () => this.openExportDialog(), 'h3cx-export-dialog-btn');
     this.exportDialogButton.hidden = true;
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
@@ -1765,6 +1768,7 @@ export class Studio {
       && (this.livePipButton?.hidden ?? true)
       && (this.pauseButton?.hidden ?? true)
       && (this.resumeButton?.hidden ?? true)
+      && (this.skipStepButton?.hidden ?? true)
       && (this.cancelBatchButton?.hidden ?? true)
       && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
@@ -2785,8 +2789,8 @@ export class Studio {
     };
 
     const dialog = el('dialog', 'h3cx-export-dialog');
-    dialog.setAttribute('aria-label', 'Export delivery, audio stems, and NLE interchange');
-    dialog.append(el('h3', null, 'Export Delivery & NLE Interchange'));
+    dialog.setAttribute('aria-label', 'Export delivery and audio stems');
+    dialog.append(el('h3', null, 'Export Delivery & Audio Stems'));
 
     const makeField = (labelText, control) => {
       const wrap = el('label', 'h3cx-export-field');
@@ -2979,34 +2983,11 @@ export class Studio {
       }
     });
 
-    const nleSection = el('div', 'h3cx-export-section');
-    nleSection.append(el('h3', null, 'NLE Interchange'));
-    const nleActions = el('div', 'h3cx-export-actions');
-    for (const [fmt, label] of [['otio', 'Download .otio'], ['fcpxml', 'Download .fcpxml'], ['edl', 'Download .edl']]) {
-      const btn = button(label, `Export timeline as ${fmt.toUpperCase()} for NLE interchange`, async () => {
-        setText(statusLine, `Generating ${fmt.toUpperCase()} interchange…`);
-        resultsBox.textContent = '';
-        const res = await host.exportInterchange?.(fmt);
-        if (!res || res.ok === false) {
-          setText(statusLine, res?.error || `${fmt.toUpperCase()} export failed.`);
-          return;
-        }
-        setText(statusLine, `Ready: ${res.filename || fmt}`);
-        if (res.file) {
-          const a = renderLink(`Download ${res.filename || res.file.filename}`, res.file, res.filename);
-          if (a) resultsBox.append(a);
-        }
-      });
-      btn.setAttribute('data-export-interchange', fmt);
-      nleActions.append(btn);
-    }
-    nleSection.append(nleActions);
-
     const actions = el('div', 'h3cx-export-actions');
     const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
     actions.append(exportVideoBtn, exportStemsBtn, closeBtn);
 
-    dialog.append(videoGrid, audioSection, nleSection, actions, statusLine, resultsBox);
+    dialog.append(videoGrid, audioSection, actions, statusLine, resultsBox);
     dialog.addEventListener?.('close', () => {
       if (this.exportDialog === dialog) this.exportDialog = null;
       dialog.remove?.();
@@ -3027,12 +3008,15 @@ export class Studio {
     const batch = host.batchState?.() ?? null;
     const batchActive = isBatchActive(batch);
     const batchPaused = isBatchPaused(batch);
+    const batchPausedError = isBatchPausedOnError(batch);
     const batchWarn = isBatchNotice(batch);
     const managed = host.editor.host.projectAttached === true;
     this.showStory(host);
     this.syncSaveStatus();
     this.refreshProjectTrigger();
-    setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
+    const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id));
+    setText(this.progressEl, progressCopy);
+    this.progressEl.title = progressCopy || '';
     this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn));
     const directRunning = Boolean(watch.running && !watch.turn);
     this.stopButton.hidden = managed || !(batchActive || directRunning);
@@ -3057,8 +3041,18 @@ export class Studio {
         ? 'Waiting for the current clip to finish before pausing'
         : 'Pause after the current clip finishes';
     }
-    if (this.resumeButton) this.resumeButton.hidden = managed || !batchPaused;
-    if (this.cancelBatchButton) this.cancelBatchButton.hidden = managed || !batchPaused;
+    if (this.resumeButton) {
+      this.resumeButton.hidden = managed || !batchPaused;
+      setText(this.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+      this.resumeButton.title = batchPausedError
+        ? 'Retry the failed step and continue the batch'
+        : 'Resume the paused server batch from where it stopped';
+    }
+    if (this.skipStepButton) this.skipStepButton.hidden = managed || !batchPausedError;
+    if (this.cancelBatchButton) {
+      this.cancelBatchButton.hidden = managed || !batchPaused;
+      setText(this.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+    }
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();

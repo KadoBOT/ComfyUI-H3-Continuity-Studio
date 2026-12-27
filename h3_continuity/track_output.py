@@ -8,7 +8,6 @@ from fractions import Fraction
 import av
 import numpy as np
 import torch
-from comfy_api.latest._input_impl.video_types import set_video_color_properties
 from PIL import Image, ImageDraw
 
 from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color
@@ -198,12 +197,11 @@ def _missing(folder, parsed, row, entries):
     return None
 
 
-def _track_frames(path, picks, size, source_space):
-    """Decode picked frames of `path` to sRGB uint8 [H, W, 3] at `size`, using BT.709/BT.2020 matrix and
-    converting HDR sources through `color.convert`."""
-    hdr = source_space in color.HDR_SPACES
-    src_cs = 'bt2020' if hdr else 'itu709'
-    fmt = 'rgb48le' if hdr else 'rgb24'
+def _track_frames(path, picks, size, source_space, target_space='sRGB'):
+    """Decode picked frames of `path` to float32 [H, W, 3] in [0, 1] in `target_space` at `size`."""
+    if not picks:
+        return
+    width, height = size
     position, last = 0, None
     with av.open(path) as container:
         for number, frame in enumerate(container.decode(video=0)):
@@ -211,12 +209,7 @@ def _track_frames(path, picks, size, source_space):
                 break
             if number < picks[position]:
                 continue
-            arr = frame.reformat(width=size[0], height=size[1], format=fmt, src_colorspace=src_cs).to_ndarray()
-            if hdr:
-                rgb = color.convert(torch.from_numpy(arr.astype(np.float32) / 65535.0), source_space, 'sRGB')
-                last = (rgb * 255.0).round().clamp(0, 255).to(torch.uint8).numpy()
-            else:
-                last = arr
+            last = media._frame_to_rgb(frame, source_space, target_space, width, height, color)
             while position < len(picks) and picks[position] == number:
                 yield last
                 position += 1
@@ -256,8 +249,11 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 row = {**row, 'sources': [], 'sound': None, 'missing': missing}
         rows.append(row)
     if not rows: return None, note or 'No visible footage is ready.'
-    used = {s['id'] for row in rows for s in row['sources']}
+    used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
     sig_by_id = {identity: media._signature(os.path.join(folder, entries[identity]['video']['file'])) for identity in used}
+    target_space = color.target_space([sig_by_id[identity][5] for identity in used])
+    hdr = target_space in color.HDR_SPACES
+    codec = media.CODEC_OF_STREAM.get(sig_by_id[used[0]][0], 'H.264') if used else 'H.264'
     width, height = min((s[2:4] for s in sig_by_id.values()), key=lambda p: p[0] * p[1], default=(256, 144))
     out_fps = max((float((entries[s].get('video') or {}).get('fps') or FPS)
                    for s in used if s in entries and entries[s].get('video')), default=float(FPS))
@@ -279,7 +275,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 src_idx = min(total_src - 1, max(0, int((Fraction(source['first']) + tl_offset) * fps_frac / Fraction(FPS))))
                 picks[source['id']].append(src_idx)
     streams = {identity: _track_frames(os.path.join(folder, entries[identity]['video']['file']), frames,
-                                       (width, height), sig_by_id[identity][5]) for identity, frames in picks.items()}
+                                       (width, height), sig_by_id[identity][5], target_space)
+               for identity, frames in picks.items()}
     source_sound=None
     if source and source.get('audio'):
         from safetensors import safe_open
@@ -287,10 +284,17 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             source_sound=(stream.get_tensor('waveform'),int(stream.metadata()['sample_rate']))
     sound_items, own_sound = [], []
     prev_sound_id = None
+    waveform_cache = {}
     for row in rows:
         count = row['outputEnd']-row['outputStart']
-        entry = entries.get(row['sound'])
-        wave = store.load_waveform(folder, entry) if entry and entry.get('audio_sample_rate') else None
+        sound_id = row['sound']
+        entry = entries.get(sound_id)
+        if entry and entry.get('audio_sample_rate'):
+            if sound_id not in waveform_cache:
+                waveform_cache[sound_id] = store.load_waveform(folder, entry)
+            wave = waveform_cache[sound_id]
+        else:
+            wave = None
         p = parsed.placements.get(row['sound'])
         if p:
             first = _trim_offset(parsed, entries, row['sound']) + row['start'] - p['start']
@@ -397,68 +401,67 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             return None
         return centry if store.has_overlap_video(folder, centry) else None
 
-    def _mux_span_frames(container, video_stream, span_frames):
-        for arr in span_frames:
-            frame = av.VideoFrame.from_ndarray(arr, format='rgb24')
-            frame = frame.reformat(width=width, height=height, format=video_stream.pix_fmt,
-                                   dst_colorspace=video_stream.codec_context.colorspace)
-            set_video_color_properties(frame, 'sRGB')
-            container.mux(video_stream.encode(frame))
-
     preset = 'veryfast' if quality == 'draft' else 'medium'
     blend_seams = (quality != 'draft')
-    target_codec = spec.get('video_codec', 'H.264')
+    target_codec = codec if spec.get('is_default_mp4', True) else spec.get('video_codec', codec)
     target_audio_fmt = spec.get('audio_format', 'aac')
+    black_rgb = np.zeros((height, width, 3), dtype=np.float32)
     try:
         with av.open(temporary, mode='w') as container:
-            video = media._add_video_stream(container, out_rate, width, height, effective_crf, 'sRGB', target_codec,
+            video = media._add_video_stream(container, out_rate, width, height, effective_crf, target_space, target_codec,
                                             preset=preset, threads=media._export_encoder_threads(),
                                             video_bitrate=spec.get('video_bitrate'))
             audio = (media._add_audio_stream(container, *sound, audio_format=target_audio_fmt,
                                              audio_bitrate=spec.get('audio_bitrate'))
                      if sound is not None else None)
-            pending_frames = pending_row = decay_box_id = None
+            decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0
-            for row, out_count in zip(rows, row_out_counts):
-                overlap_entry = _continuing_pair(pending_row, row) if blend_seams else None
-                if overlap_entry is not None and pending_frames:
-                    tail_keep = min(len(pending_frames), 3 * k_mult + max(0, k_mult - 1))
-                    tail_list = [f.astype(np.float32) / 255.0 for f in pending_frames[-tail_keep:]]
-                    overlap_rgb = media._decode_overlap(store.overlap_video_path(folder, overlap_entry),
-                                                        'sRGB', width, height, out_rate, color)
-                    blended, gain_delta, applied = media._blend_continuation_seam(tail_list, overlap_rgb, k_mult, False)
-                    if applied:
-                        pending_frames[-tail_keep:] = [np.clip(np.rint(rgb * 255.0), 0, 255).astype(np.uint8) for rgb in blended]
-                        incoming_gain, decay_pos = gain_delta, 0
-                        decay_box_id = row['sources'][0]['id']
-                if pending_frames is not None:
-                    _mux_span_frames(container, video, pending_frames)
+            for row_idx, (row, out_count) in enumerate(zip(rows, row_out_counts)):
                 curr_id = row['sources'][0]['id'] if (not row['bridgeId'] and len(row['sources']) == 1 and row['sources'][0]['weight'] == 1) else None
                 if curr_id != decay_box_id:
                     incoming_gain, decay_pos, decay_box_id = 1.0, 0, None
-                slate = None
+                next_row = rows[row_idx + 1] if row_idx + 1 < len(rows) else None
+                next_overlap = _continuing_pair(row, next_row) if (blend_seams and next_row is not None) else None
+                tail_keep = min(out_count, 3 * k_mult + max(0, k_mult - 1)) if next_overlap is not None else 0
+                tail_start = out_count - tail_keep
+                tail_buf = []
+                slate_rgb = None
                 if row.get('missing'):
-                    slate = Image.new('RGB', (width,height), '#252933')
-                    ImageDraw.Draw(slate).text((12,12), f'Missing clip {row["missing"]}', fill='white')
-                curr_frames = []
-                for _ in range(out_count):
-                    if slate is not None:
-                        arr = np.asarray(slate)
+                    slate = Image.new('RGB', (width, height), '#252933')
+                    ImageDraw.Draw(slate).text((12, 12), f'Missing clip {row["missing"]}', fill='white')
+                    slate_rgb = np.asarray(slate, dtype=np.float32) / 255.0
+                    if target_space != 'sRGB':
+                        slate_rgb = color.convert(torch.from_numpy(slate_rgb), 'sRGB', target_space).clamp(0.0, 1.0).numpy()
+                for pos in range(out_count):
+                    if slate_rgb is not None:
+                        rgb = slate_rgb
                     elif row['sources']:
-                        picture = sum(next(streams[s['id']]).astype(np.float32)*s['weight'] for s in row['sources'])
+                        if len(row['sources']) == 1 and row['sources'][0]['weight'] == 1:
+                            rgb = next(streams[row['sources'][0]['id']])
+                        else:
+                            rgb = sum(next(streams[s['id']]) * np.float32(s['weight']) for s in row['sources'])
                         if incoming_gain != 1.0 and decay_pos < decay_len:
                             w_decay = 0.5 * (1.0 + math.cos(math.pi * (decay_pos + 1) / (decay_len + 1)))
-                            picture = picture * (1.0 + (incoming_gain - 1.0) * w_decay)
+                            rgb = rgb * np.float32(1.0 + (incoming_gain - 1.0) * w_decay)
                             decay_pos += 1
                             if decay_pos >= decay_len:
                                 incoming_gain, decay_box_id = 1.0, None
-                        arr = np.clip(np.rint(picture),0,255).astype(np.uint8)
+                        rgb = np.clip(rgb, 0.0, 1.0)
                     else:
-                        arr = np.zeros((height,width,3), dtype=np.uint8)
-                    curr_frames.append(arr)
-                pending_frames, pending_row = curr_frames, row
-            if pending_frames is not None:
-                _mux_span_frames(container, video, pending_frames)
+                        rgb = black_rgb
+                    if tail_keep > 0 and pos >= tail_start:
+                        tail_buf.append(rgb.copy())
+                    else:
+                        container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
+                if next_overlap is not None and tail_buf:
+                    overlap_rgb = media._decode_overlap(store.overlap_video_path(folder, next_overlap),
+                                                        target_space, width, height, out_rate, color)
+                    blended, gain_delta, applied = media._blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
+                    for rgb in blended:
+                        container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
+                    if applied:
+                        incoming_gain, decay_pos = gain_delta, 0
+                        decay_box_id = next_row['sources'][0]['id']
             container.mux(video.encode(None))
             if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         os.replace(temporary,path)

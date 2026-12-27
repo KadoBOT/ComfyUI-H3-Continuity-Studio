@@ -20,7 +20,6 @@ from .delivery import (
     AUDIO_ROUTING_MODES,
     CONTAINERS,
     DELIVERY_PROFILES,
-    INTERCHANGE_FORMATS,
     STEM_FORMATS,
     VIDEO_CODECS,
     delivery_fingerprint_key,
@@ -45,6 +44,7 @@ OVERLAP_MAX_ALIGNED_MAD = 0.12
 OVERLAP_MAX_RAW_MAD = 0.25
 _BT709 = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 _BT2020 = np.array([0.2627, 0.6780, 0.0593], dtype=np.float32)
+_CANCEL_CHECK_INTERVAL = 16
 
 
 def _layout(channels):
@@ -229,34 +229,51 @@ def _mux_audio(container, stream, waveform, sample_rate, audio_format="aac"):
 
 
 def write_segment_video(path, images, fps, crf, audio=None, color_space="sRGB", size=None, codec="H.264",
-                        metadata=None):
+                        metadata=None, check_cancel=None):
     """Encode `images` ([N, H, W, C], 0-1) with optional `audio` = (waveform [C, S], sample_rate) in `codec`
     (a CODECS name). Returns the encoded (width, height); odd sizes are padded by one edge pixel, unless
     `size` = (width, height) scales every frame to it. `metadata` ({tag: text or a JSON value}) is written as the
     file's tags the way ComfyUI's Save Video writes them, so ComfyUI loads a `workflow` tag from the dropped file."""
+    if check_cancel is not None:
+        check_cancel()
     height, width = images.shape[1], images.shape[2]
     pad_h, pad_w = (0, 0) if size else (height % 2, width % 2)
     out_width, out_height = size or (width + pad_w, height + pad_h)
     hdr = color_space in ("HDR", "HDR PQ")
     # Without this flag the MP4 muxer keeps only the tags it knows, such as title.
     options = {"movflags": "use_metadata_tags"} if metadata else None
-    with av.open(path, mode="w", options=options) as container:
-        for key, value in (metadata or {}).items():
-            container.metadata[key] = value if isinstance(value, str) else json.dumps(value)
-        video_stream = _add_video_stream(container, fps, out_width, out_height, crf, color_space, codec)
-        audio_stream = _add_audio_stream(container, *audio) if audio is not None else None
-        for image in images:
-            array = (image[..., :3].float().clamp(0, 1) * (65535 if hdr else 255)).round().cpu().numpy().astype(np.uint16 if hdr else np.uint8)
-            if pad_h or pad_w:
-                array = np.pad(array, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
-            frame = av.VideoFrame.from_ndarray(array, format="rgb48le" if hdr else "rgb24")
-            frame = frame.reformat(width=out_width, height=out_height, format=video_stream.pix_fmt,
-                                   dst_colorspace=video_stream.codec_context.colorspace)
-            set_video_color_properties(frame, color_space)
-            container.mux(video_stream.encode(frame))
-        container.mux(video_stream.encode(None))
-        if audio_stream is not None:
-            _mux_audio(container, audio_stream, *audio)
+    completed = False
+    try:
+        with av.open(path, mode="w", options=options) as container:
+            for key, value in (metadata or {}).items():
+                container.metadata[key] = value if isinstance(value, str) else json.dumps(value)
+            video_stream = _add_video_stream(container, fps, out_width, out_height, crf, color_space, codec)
+            audio_stream = _add_audio_stream(container, *audio) if audio is not None else None
+            for idx, image in enumerate(images):
+                if check_cancel is not None and (idx % _CANCEL_CHECK_INTERVAL == 0):
+                    check_cancel()
+                array = (image[..., :3].float().clamp(0, 1) * (65535 if hdr else 255)).round().cpu().numpy().astype(np.uint16 if hdr else np.uint8)
+                if pad_h or pad_w:
+                    array = np.pad(array, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
+                frame = av.VideoFrame.from_ndarray(array, format="rgb48le" if hdr else "rgb24")
+                frame = frame.reformat(width=out_width, height=out_height, format=video_stream.pix_fmt,
+                                       dst_colorspace=video_stream.codec_context.colorspace)
+                set_video_color_properties(frame, color_space)
+                container.mux(video_stream.encode(frame))
+            if check_cancel is not None:
+                check_cancel()
+            container.mux(video_stream.encode(None))
+            if audio_stream is not None:
+                if check_cancel is not None:
+                    check_cancel()
+                _mux_audio(container, audio_stream, *audio)
+        completed = True
+    finally:
+        if not completed and path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
     return out_width, out_height
 
 
@@ -295,16 +312,26 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
     context = int(entry.get("context_frames") or 0)
     if context <= 0:
         return None
-    source_frames = int(prev_entry.get("frames") or 0)
+    if prev_entry.get("stack"):
+        if not prev_entry.get("base_created") or not prev_entry.get("base_frames"):
+            return None
+        prev_created = prev_entry["base_created"]
+        source_frames = int(prev_entry["base_frames"])
+    else:
+        prev_created = prev_entry.get("created")
+        source_frames = int(prev_entry.get("frames") or 0)
     if source_frames < context:
         return None
-    if entry.get("carried_from") and prev_entry.get("created") and entry["carried_from"] != prev_entry["created"]:
+    if entry.get("carried_from") and prev_created and entry["carried_from"] != prev_created:
         return None
     source_ticks = ticks_for_frames(source_frames)
     tail_start = audio_tail_start(source_frames, source_ticks, context)
     target_start = int((entry.get("audio_pin") or {}).get("start_tick") or 0)
     source_start = tail_start + target_start
-    return max(0, int(prev_end_sample) - round(source_start * sample_rate / AUDIO_TICKS_PER_SECOND)
+    effective_end_sample = int(prev_end_sample)
+    if prev_entry.get("stack") and prev_entry.get("base_offset_frames"):
+        effective_end_sample += sample_at_frame(int(prev_entry["base_offset_frames"]), sample_rate)
+    return max(0, effective_end_sample - round(source_start * sample_rate / AUDIO_TICKS_PER_SECOND)
                + round(target_start * sample_rate / AUDIO_TICKS_PER_SECOND))
 
 
@@ -914,7 +941,8 @@ def _active_seams(windows, signatures, rate, seams):
 
 
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, preset="medium", report=None,
-                     codec=None, container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None):
+                     codec=None, container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
+                     check_cancel=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -928,6 +956,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     blending is needed, and the requested output is standard MP4 with matching codec and default AAC audio;
     otherwise the frames are re-encoded in the requested codec (or the first video's codec).
     Returns (written path or None, note)."""
+    if check_cancel is not None:
+        check_cancel()
     from . import color
     windows = [(video, 0, None) if isinstance(video, str) else tuple(video) for video in videos]
     signatures = [_signature(video) for video, _, _ in windows]
@@ -986,6 +1016,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             offset, encoded, clock = Fraction(0), 0, Fraction(0)
             incoming_gain = 1.0
             for idx, ((video, start, frames), signature) in enumerate(zip(windows, signatures)):
+                if check_cancel is not None:
+                    check_cancel()
                 with av.open(video) as source_container:
                     source = source_container.streams.video[0]
                     if not copy:
@@ -1000,6 +1032,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         tail_buf = []
                         position = 0
                         for number, frame in enumerate(source_container.decode(source)):
+                            if check_cancel is not None and (number % _CANCEL_CHECK_INTERVAL == 0):
+                                check_cancel()
                             if position >= len(picks):
                                 break
                             if number < picks[position]:
@@ -1053,7 +1087,9 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                             blended, incoming_gain, applied = _blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
                             if applied:
                                 blended_seams += 1
-                            for rgb in blended:
+                            for rgb_idx, rgb in enumerate(blended):
+                                if check_cancel is not None and (rgb_idx % _CANCEL_CHECK_INTERVAL == 0):
+                                    check_cancel()
                                 out = _rgb_to_frame(rgb, video_stream, space, hdr)
                                 out.pts, out.time_base = encoded, 1 / rate
                                 encoded += 1
@@ -1061,7 +1097,9 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         continue
                     origin, count = None, 0
                     end = None if frames is None else start + frames
-                    for packet in source_container.demux(source):
+                    for pkt_idx, packet in enumerate(source_container.demux(source)):
+                        if check_cancel is not None and (pkt_idx % _CANCEL_CHECK_INTERVAL == 0):
+                            check_cancel()
                         if packet.pts is None or packet.size == 0:
                             continue
                         if end is not None and count >= end:
@@ -1075,10 +1113,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         container.mux(packet)
                         count += 1
                     offset += Fraction(count) / source.average_rate
+            if check_cancel is not None:
+                check_cancel()
             if not copy:
                 container.mux(video_stream.encode(None))
             if audio_stream is not None:
+                if check_cancel is not None:
+                    check_cancel()
                 _mux_audio(container, audio_stream, *audio, audio_format=target_audio_fmt)
+        if check_cancel is not None:
+            check_cancel()
         written, note = _replace(temporary, path)
         temporary = None
     finally:

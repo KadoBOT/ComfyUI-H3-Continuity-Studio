@@ -31,7 +31,7 @@ function makeExportStudio(status, overrides = {}) {
   studio.pendingFullPlay = false;
   studio.pendingRegion = null;
 
-  const calls = {buildVideo: [], exportStems: [], exportInterchange: []};
+  const calls = {buildVideo: [], exportStems: []};
   const editor = {
     selected: 0,
     state: {version: 1, boxes: [{id: 'a', frames: 24}, {id: 'b', frames: 24}]},
@@ -73,15 +73,6 @@ function makeExportStudio(status, overrides = {}) {
         ],
       });
     },
-    exportInterchange: (format) => {
-      calls.exportInterchange.push(format);
-      return Promise.resolve({
-        ok: true,
-        format,
-        filename: `demo.${format}`,
-        file: {filename: `demo.${format}`},
-      });
-    },
   };
   return {studio, editor, calls};
 }
@@ -98,7 +89,7 @@ test('Studio Export dialog button shows even when default master MP4 is ready', 
   assert.equal(studio.exportDialogButton.disabled, false);
 });
 
-test('Studio Export dialog switches presets, disables CRF for ProRes, and triggers delivery, stem, and NLE exports', async () => {
+test('Studio Export dialog switches presets, disables CRF for ProRes, and triggers delivery and stem exports', async () => {
   const {studio, calls} = makeExportStudio({
     ok: true,
     delivery_capabilities: {
@@ -166,15 +157,6 @@ test('Studio Export dialog switches presets, disables CRF for ProRes, and trigge
   assert.equal(calls.exportStems.length, 1);
   assert.equal(calls.exportStems[0].stem_format, 'wav');
   assert.equal(calls.exportStems[0].audio_routing, 'mix');
-
-  // Click OTIO, FCPXML, EDL download buttons
-  for (const fmt of ['otio', 'fcpxml', 'edl']) {
-    const btn = findAll(dialog, n => n.getAttribute?.('data-export-interchange') === fmt)[0];
-    assert.ok(btn, `Missing button for ${fmt}`);
-    click(btn);
-    await new Promise(r => setTimeout(r, 0));
-  }
-  assert.deepEqual(calls.exportInterchange, ['otio', 'fcpxml', 'edl']);
 
   studio.closeExportDialog();
   assert.equal(studio.exportDialog, null);

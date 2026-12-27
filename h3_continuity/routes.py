@@ -146,7 +146,6 @@ STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
-EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -477,16 +476,6 @@ async def timeline_export_stems(request):
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
-async def timeline_export_interchange(request):
-    from . import timeline_node
-    try:
-        body = await request.json()
-    except ValueError:
-        return web.json_response({"ok": False, "error": "H3 Timeline: the interchange export request is not JSON"}, status=400)
-    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_interchange, body)
-    return web.json_response(result, status=200 if result.get("ok") else 400)
-
-
 async def timeline_regeneration(request):
     from . import regeneration
     body = await _object(request)
@@ -581,8 +570,33 @@ async def timeline_batch_pause(request):
 
 
 async def timeline_batch_resume(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: resume request is not valid JSON", "code": "invalid_batch"},
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: resume request requires a JSON object", "code": "invalid_batch"},
+                    status=400,
+                )
+            if "skip_failed" in parsed and not isinstance(parsed["skip_failed"], bool):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: skip_failed must be a boolean", "code": "invalid_batch"},
+                    status=400,
+                )
+            body = parsed
     try:
-        summary = await _batch_runner().resume_batch(request.match_info["id"])
+        summary = await _batch_runner().resume_batch(
+            request.match_info["id"],
+            skip_failed=bool(body.get("skip_failed", False)),
+        )
         return web.json_response({"ok": True, "batch": summary})
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
@@ -1454,17 +1468,8 @@ async def projects_list(request):
         query = getattr(request, "query", None) or {}
         seq = str(query.get("sequence", "") or "").strip()
         if seq:
-            from . import studio_db
             matched_id = await _run(_FAST_EXECUTOR, project_store.find_project_by_sequence, seq)
-            all_projects = await _run(_FAST_EXECUTOR, project_store.list_projects)
-            meta_map = await _run(_FAST_EXECUTOR, studio_db.meta_get_many, [p["id"] for p in all_projects])
-            target = seq.lower()
-            matching = [
-                p
-                for p in all_projects
-                if str(p.get("sequence") or "").strip().lower() == target
-                and (meta_map.get(p["id"]) or {}).get("trashed_at") is None
-            ]
+            matching = await _run(_FAST_EXECUTOR, project_store.list_projects_by_sequence, seq)
             return web.json_response({"projects": matching, "project_id": matched_id})
         return web.json_response({"projects": await _run(_FAST_EXECUTOR, project_store.list_projects)})
     except (ValueError, OSError) as error:
@@ -1817,7 +1822,6 @@ def register():
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
-    routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)

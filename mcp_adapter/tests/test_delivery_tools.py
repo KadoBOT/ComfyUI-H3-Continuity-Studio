@@ -1,4 +1,4 @@
-"""Unit tests for MCP delivery, audio stem, and NLE interchange export tools."""
+"""Unit tests for MCP delivery and audio stem export tools."""
 
 import json
 from pathlib import Path
@@ -40,7 +40,6 @@ class DeliveryToolsTest(unittest.TestCase):
         self.host.routes[('POST', '/h3c/agent/projects/context')] = (200, context_resp)
         self.host.routes[('POST', '/h3c/timeline/video/build')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/timeline/export/stems')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
-        self.host.routes[('POST', '/h3c/timeline/export/interchange')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/api/v1/projects/proj-123/export')] = lambda req: (200, {'api_version': 1, 'echo': json.loads(req['body'])})
 
     def test_build_video_native_default_and_mezzanine_options(self):
@@ -91,15 +90,6 @@ class DeliveryToolsTest(unittest.TestCase):
         self.assertEqual(managed_res['echo']['kind'], 'stems')
         self.assertEqual(managed_res['echo']['stem_format'], 'flac')
         self.assertEqual(managed_res['echo']['audio_routing'], 'generated_only')
-
-    def test_export_interchange_native_and_managed(self):
-        native_res = self.tools.h3_export_interchange(self.native_target, self.native_rev, format='otio', fps=24.0)
-        self.assertEqual(native_res['echo']['format'], 'otio')
-        self.assertEqual(native_res['echo']['fps'], 24.0)
-
-        managed_res = self.tools.h3_export_interchange(self.managed_target, self.managed_rev, format='fcpxml')
-        self.assertEqual(managed_res['echo']['kind'], 'interchange')
-        self.assertEqual(managed_res['echo']['format'], 'fcpxml')
 
 
 if __name__ == '__main__':

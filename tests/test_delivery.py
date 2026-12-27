@@ -1,4 +1,4 @@
-"""Unit tests for unified PyAV delivery profiles, audio routing/stems, NLE interchange, and multi-format artifacts."""
+"""Unit tests for unified PyAV delivery profiles, audio routing/stems, and multi-format artifacts."""
 
 import importlib.util
 import json
@@ -7,7 +7,6 @@ import os
 import sys
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import av
@@ -52,7 +51,6 @@ delivery = _load_module("h3_continuity.delivery", "h3_continuity/delivery.py")
 timing = _load_module("h3_continuity.timing", "h3_continuity/timing.py")
 timeline = _load_module("h3_continuity.timeline", "h3_continuity/timeline.py")
 tracks = _load_module("h3_continuity.tracks", "h3_continuity/tracks.py")
-nle_export = _load_module("h3_continuity.nle_export", "h3_continuity/nle_export.py")
 
 
 def _encode_synthetic_video(path, *, container_name, video_codec_key, audio_format_key, width=256, height=144, fps=24, num_frames=12):
@@ -256,116 +254,6 @@ class RealPyAVEncodingAndStemsTest(unittest.TestCase):
                             self.assertEqual(decoded_samples, n)
 
 
-class NLEInterchangeTest(unittest.TestCase):
-    def _sample_timeline_and_manifest(self):
-        raw_tl = {
-            "version": 1,
-            "boxes": [
-                {"id": "b1", "frames": 48, "prompt": "Opening establishing shot", "trim_in": 4, "trim_out": 44},
-                {"id": "b2", "frames": 48, "prompt": "Closing hero shot", "cut": True, "loop_to_start": True},
-            ],
-            "bridges": [
-                {"before": "b2", "mode": "insert", "frames": 29, "prompt": "Bridge transition"},
-            ],
-            "audio_clips": [
-                {
-                    "id": "ac1",
-                    "slot": "audio1",
-                    "name": "Score Bed",
-                    "file": {"filename": "score.wav", "subfolder": "", "type": "input"},
-                    "start": 0,
-                    "source_start": 0,
-                    "duration": 4.0,
-                    "in_full_video": True,
-                }
-            ],
-        }
-        parsed = timeline.parse(json.dumps(raw_tl))
-        manifest = {
-            "segments": [
-                {"index": 1, "box": "b1", "stem": "seg_001", "frames": 48, "video": {"file": "seg_001.mp4"}},
-                {"index": 2, "box": "b2", "stem": "seg_002", "frames": 48, "video": {"file": "seg_002.mp4"}},
-            ],
-            "bridges": [
-                {"before": "b2", "stem": "br_b2", "frames": 29, "video": {"file": "br_b2.mp4"}},
-            ],
-        }
-        return parsed, manifest
-
-    def test_otio_fcpxml_edl_serialization_and_schema_validation(self):
-        parsed, manifest = self._sample_timeline_and_manifest()
-        with tempfile.TemporaryDirectory() as tmp:
-            model = nle_export.build_timeline_model(
-                parsed, manifest, tmp, name="test_seq", fps=24, width=1280, height=720, loop_trim=True
-            )
-            # b1: trim(4..44) = 40 frames; bridge: 29 frames; b2: played(56) - 1 (loop_trim) = 55 frames => total 124 frames
-            self.assertEqual(model["duration_frames"], 124)
-            self.assertEqual(len(model["video_tracks"]), 1)
-            self.assertEqual(len(model["video_tracks"][0]["items"]), 3)
-            self.assertEqual(len(model["audio_tracks"]), 1)
-
-            # OTIO
-            otio_text = nle_export.export_otio(model)
-            otio_summary = nle_export.validate_interchange("otio", otio_text)
-            self.assertEqual(otio_summary["format"], "otio")
-            self.assertEqual(otio_summary["track_count"], 2)  # 1 video + 1 audio
-            otio_doc = json.loads(otio_text)
-            self.assertEqual(otio_doc["OTIO_SCHEMA"], "Timeline.1")
-            v_clips = otio_doc["tracks"]["children"][0]["children"]
-            self.assertEqual(sum(c["source_range"]["duration"]["value"] for c in v_clips), 124)
-
-            # FCPXML
-            fcpxml_text = nle_export.export_fcpxml(model)
-            fcp_summary = nle_export.validate_interchange("fcpxml", fcpxml_text)
-            self.assertEqual(fcp_summary["format"], "fcpxml")
-            self.assertEqual(fcp_summary["version"], "1.10")
-            root = ET.fromstring(fcpxml_text)
-            self.assertEqual(root.tag, "fcpxml")
-            spine = root.find(".//spine")
-            self.assertIsNotNone(spine)
-            spine_clips = spine.findall("asset-clip")
-            self.assertEqual(len([c for c in spine_clips if "lane" not in c.attrib]), 3)
-            self.assertEqual(len([c for c in spine_clips if c.attrib.get("lane") == "-1"]), 1)
-
-            # EDL
-            edl_text = nle_export.export_edl(model)
-            edl_summary = nle_export.validate_interchange("edl", edl_text)
-            self.assertEqual(edl_summary["format"], "edl")
-            self.assertEqual(edl_summary["event_count"], 4)  # 3 video + 1 soundtrack audio
-            self.assertIn("TITLE: test_seq", edl_text)
-            self.assertIn("FCM: NON-DROP FRAME", edl_text)
-
-    def test_multitrack_tracks_document_matches_output_spans(self):
-        raw_tl = {
-            "version": 1,
-            "requires": ["timeline-tracks-1"],
-            "tracks": [
-                {"id": "v1", "type": "video", "name": "Main"},
-            ],
-            "boxes": [
-                {"id": "b1", "frames": 48, "prompt": "Clip 1", "track": "v1", "start": 0, "trim_in": 4, "trim_out": 44},
-                {"id": "b2", "frames": 48, "prompt": "Clip 2", "track": "v1", "start": 48},
-            ],
-        }
-        parsed = timeline.parse(json.dumps(raw_tl))
-        manifest = {
-            "segments": [
-                {"index": 1, "box": "b1", "stem": "seg_001", "frames": 48, "video": {"file": "seg_001.mp4"}},
-                {"index": 2, "box": "b2", "stem": "seg_002", "frames": 48, "video": {"file": "seg_002.mp4"}},
-            ],
-        }
-        expected_spans = tracks.output_spans(tracks.document(parsed))
-        expected_total = max((s["end"] for s in expected_spans), default=0)
-        with tempfile.TemporaryDirectory() as tmp:
-            model = nle_export.build_timeline_model(parsed, manifest, tmp, name="mt_seq", fps=24)
-            self.assertEqual(model["duration_frames"], expected_total)
-            # Includes gap between frame 40 and 48 in OTIO
-            otio_doc = json.loads(nle_export.export_otio(model))
-            v_children = otio_doc["tracks"]["children"][0]["children"]
-            schemas = [c["OTIO_SCHEMA"] for c in v_children]
-            self.assertEqual(schemas, ["Clip.2", "Gap.1", "Clip.2"])
-
-
 class ArtifactsMultiFormatTest(unittest.TestCase):
     def _make_artifacts(self, tmp):
         import types
@@ -420,7 +308,7 @@ class ArtifactsMultiFormatTest(unittest.TestCase):
         out_root.mkdir(parents=True, exist_ok=True)
         return artifacts_mod.Artifacts(FakeRecords(rec_root), out_root), out_root, contracts.APIError
 
-    def test_snapshot_supports_video_audio_and_interchange_and_rejects_invalid(self):
+    def test_snapshot_supports_video_and_audio_and_rejects_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:
             arts, out_root, APIError = self._make_artifacts(tmp)
             seq_dir = out_root / "h3_sequences" / "demo"
@@ -468,33 +356,7 @@ class ArtifactsMultiFormatTest(unittest.TestCase):
                 self.assertEqual(rec["extension"], f".{stem_fmt}")
                 self.assertEqual(rec["audio"]["sample_rate"], sr)
 
-            # 3. OTIO, FCPXML, EDL
-            model = {
-                "name": "demo",
-                "fps": 24.0,
-                "width": 256,
-                "height": 144,
-                "duration_frames": 24,
-                "loop_trim": False,
-                "video_tracks": [{"id": "v1", "name": "Video 1", "clips": [
-                    {"id": "c1", "name": "Clip 1", "box_id": "b1", "kind": "box",
-                     "timeline_start": 0, "source_in": 0, "duration": 24, "source_frames": 24, "media_file": "seg_001.mp4"}
-                ]}],
-                "audio_tracks": [],
-            }
-            for fmt in ("otio", "fcpxml", "edl"):
-                written = nle_export.write_interchange_file(str(seq_dir), "demo", fmt, model)
-                rec = arts.snapshot(
-                    project,
-                    job,
-                    {"type": "output", "subfolder": "h3_sequences/demo", "filename": written["file"]},
-                    expected_frames=0,
-                    kind=f"interchange_{fmt}",
-                )
-                self.assertEqual(rec["extension"], f".{fmt}")
-                self.assertEqual(rec["interchange"]["format"], fmt)
-
-            # 4. Reject unsupported extension and path traversal
+            # 3. Reject unsupported extension and path traversal
             (seq_dir / "bad.txt").write_text("nope", encoding="utf-8")
             with self.assertRaises(APIError):
                 arts._source({"type": "output", "subfolder": "h3_sequences/demo", "filename": "bad.txt"})

@@ -11,7 +11,7 @@ import os
 import re
 import threading
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Callable, Iterator
 
 import av
 import numpy as np
@@ -22,7 +22,10 @@ from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
 from . import audio_halo, latents, media, store, timing
+from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
+
+_CANCEL_CHECK_INTERVAL = 16
 
 EXPORT_AUDIO_NORMALIZE_MODES = ("raw", "film_std5")
 CONTEXT_VIDEO_OUTPUT_MODES = ("full_clip", "new_frames_only")
@@ -117,8 +120,16 @@ def partition_scenes(entries: list[dict], *, folder: str | None = None) -> list[
     return runs
 
 
-def _iter_temporal_stream(vae, fsm, z: torch.Tensor) -> Iterator[torch.Tensor]:
+def _iter_temporal_stream(
+    vae,
+    fsm,
+    z: torch.Tensor,
+    *,
+    check_cancel: Callable[[], None] | None = None,
+) -> Iterator[torch.Tensor]:
     """Path A: chunk-by-chunk temporal decode mirroring `MiniMaxH3VideoVAE.decode_temporal` in O(1) RAM."""
+    if check_cancel is not None:
+        check_cancel()
     device = getattr(vae, "device", z.device)
     dtype = getattr(vae, "vae_dtype", z.dtype)
     z_len = int(z.shape[2])
@@ -135,6 +146,8 @@ def _iter_temporal_stream(vae, fsm, z: torch.Tensor) -> Iterator[torch.Tensor]:
 
     with comfy.model_management.cuda_device_context(device), torch.no_grad():
         if z_len == 1:
+            if check_cancel is not None:
+                check_cancel()
             z1 = z[:1].to(device=device, dtype=dtype) * latents_std + latents_mean
             if getattr(fsm, "still_frame", None) is not None:
                 dec = fsm._adaptive_decode(z1, slice(fsm.still_frame, fsm.still_frame + 1))
@@ -166,6 +179,8 @@ def _iter_temporal_stream(vae, fsm, z: torch.Tensor) -> Iterator[torch.Tensor]:
             return px[0, :3, :take].permute(1, 2, 3, 0).detach().float().cpu().contiguous()
 
         for i in range(num_chunks):
+            if check_cancel is not None:
+                check_cancel()
             t0 = i * chunk_tokens
             t1 = min(padded_len, t0 + chunk_tokens + overlap_tokens)
             if t1 <= z_len:
@@ -202,8 +217,17 @@ def _iter_temporal_stream(vae, fsm, z: torch.Tensor) -> Iterator[torch.Tensor]:
             del clip_dec, clip_z
 
 
-def _iter_noncausal_stream(vae, fsm, z: torch.Tensor, est_vram: int) -> Iterator[torch.Tensor]:
+def _iter_noncausal_stream(
+    vae,
+    fsm,
+    z: torch.Tensor,
+    est_vram: int,
+    *,
+    check_cancel: Callable[[], None] | None = None,
+) -> Iterator[torch.Tensor]:
     """Path B1: stream blocks directly out of `NonCausalViT3DDecoder.iter_decode` without full-scene RAM buffer."""
+    if check_cancel is not None:
+        check_cancel()
     device = getattr(vae, "device", z.device)
     dtype = getattr(vae, "vae_dtype", z.dtype)
     if hasattr(vae, "prepare_decode"):
@@ -213,24 +237,44 @@ def _iter_noncausal_stream(vae, fsm, z: torch.Tensor, est_vram: int) -> Iterator
     latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
 
     with comfy.model_management.cuda_device_context(device), torch.no_grad():
+        if check_cancel is not None:
+            check_cancel()
         still = z.shape[2] == 1
         z_in = z[:1].to(device=device, dtype=dtype) * latents_std + latents_mean
         if still:
             z_in = z_in.repeat(1, 1, int(fsm.decoder.block), 1, 1)
-        for _f0, part in fsm.decoder.iter_decode(fsm.post_quant_conv(z_in)):
-            px = fsm._finalize_pixels(part[:, :, :1] if still else part)
-            yield px[0, :3].permute(1, 2, 3, 0).detach().float().cpu().contiguous()
-            if still:
-                break
+        dec_iter = fsm.decoder.iter_decode(fsm.post_quant_conv(z_in))
+        try:
+            for _f0, part in dec_iter:
+                if check_cancel is not None:
+                    check_cancel()
+                px = fsm._finalize_pixels(part[:, :, :1] if still else part)
+                yield px[0, :3].permute(1, 2, 3, 0).detach().float().cpu().contiguous()
+                if still:
+                    break
+        finally:
+            close = getattr(dec_iter, "close", None)
+            if callable(close):
+                close()
 
 
-def _iter_noncausal_windowed(vae, fsm, z: torch.Tensor, w_blocks: int, block: int) -> Iterator[torch.Tensor]:
+def _iter_noncausal_windowed(
+    vae,
+    fsm,
+    z: torch.Tensor,
+    w_blocks: int,
+    block: int,
+    *,
+    check_cancel: Callable[[], None] | None = None,
+) -> Iterator[torch.Tensor]:
     """Path B2: VRAM-bounded 3-block (15-token) overlapping super-windows for oversized `Sol-H3-VAE` scenes.
 
     Each non-final window discards its noisy outer trailing 5-token block (17 frames) and holds its penultimate
     5-token block (17 frames) as `overlap_tail`; the next window (starting 15 tokens earlier) discards its noisy
     outer leading 5-token block and linearly blends its interior second 5-token block against `overlap_tail`.
     """
+    if check_cancel is not None:
+        check_cancel()
     device = getattr(vae, "device", z.device)
     dtype = getattr(vae, "vae_dtype", z.dtype)
     z_len = int(z.shape[2])
@@ -250,6 +294,8 @@ def _iter_noncausal_windowed(vae, fsm, z: torch.Tensor, w_blocks: int, block: in
 
     with comfy.model_management.cuda_device_context(device), torch.no_grad():
         for w_idx, (a, b) in enumerate(windows):
+            if check_cancel is not None:
+                check_cancel()
             is_first = w_idx == 0
             is_last = w_idx == len(windows) - 1
             sub = z[:1, :, a:b]
@@ -261,21 +307,29 @@ def _iter_noncausal_windowed(vae, fsm, z: torch.Tensor, w_blocks: int, block: in
             # Stream blocks immediately with a 2-block sliding queue so CPU RAM stays O(1) (~2 blocks).
             pending: list[torch.Tensor] = []
             blk_idx = 0
-            for _f0, part in fsm.decoder.iter_decode(fsm.post_quant_conv(sub_denorm)):
-                px = fsm._finalize_pixels(part)[0, :3].permute(1, 2, 3, 0).detach().float().cpu().contiguous()
-                if not is_first and blk_idx == 0:
+            dec_iter = fsm.decoder.iter_decode(fsm.post_quant_conv(sub_denorm))
+            try:
+                for _f0, part in dec_iter:
+                    if check_cancel is not None:
+                        check_cancel()
+                    px = fsm._finalize_pixels(part)[0, :3].permute(1, 2, 3, 0).detach().float().cpu().contiguous()
+                    if not is_first and blk_idx == 0:
+                        blk_idx += 1
+                        continue
+                    if not is_first and blk_idx == 1 and overlap_tail is not None:
+                        px = _linear_blend_frames(overlap_tail, px, int(px.shape[0]))
+                        overlap_tail = None
+                    if is_last:
+                        yield px
+                    else:
+                        pending.append(px)
+                        if len(pending) > 2:
+                            yield pending.pop(0)
                     blk_idx += 1
-                    continue
-                if not is_first and blk_idx == 1 and overlap_tail is not None:
-                    px = _linear_blend_frames(overlap_tail, px, int(px.shape[0]))
-                    overlap_tail = None
-                if is_last:
-                    yield px
-                else:
-                    pending.append(px)
-                    if len(pending) > 2:
-                        yield pending.pop(0)
-                blk_idx += 1
+            finally:
+                close = getattr(dec_iter, "close", None)
+                if callable(close):
+                    close()
             del sub_denorm
 
             if not is_last:
@@ -284,8 +338,15 @@ def _iter_noncausal_windowed(vae, fsm, z: torch.Tensor, w_blocks: int, block: in
                 pending.clear()
 
 
-def _iter_generic_vae_chunked(vae, z: torch.Tensor) -> Iterator[torch.Tensor]:
+def _iter_generic_vae_chunked(
+    vae,
+    z: torch.Tensor,
+    *,
+    check_cancel: Callable[[], None] | None = None,
+) -> Iterator[torch.Tensor]:
     """Path C: generic `vae.decode` fallback sliding 12-token (39-frame) windows with 5-frame overlap blend."""
+    if check_cancel is not None:
+        check_cancel()
     z_len = int(z.shape[2])
     window_tokens = 12
     step_tokens = 10
@@ -293,6 +354,8 @@ def _iter_generic_vae_chunked(vae, z: torch.Tensor) -> Iterator[torch.Tensor]:
 
     with torch.no_grad():
         if z_len <= window_tokens:
+            if check_cancel is not None:
+                check_cancel()
             px = vae.decode(z[:1])
             px = px.reshape(-1, *px.shape[-3:])[..., :3].detach().float().cpu().contiguous()
             yield px
@@ -301,6 +364,8 @@ def _iter_generic_vae_chunked(vae, z: torch.Tensor) -> Iterator[torch.Tensor]:
         dec_overlap: torch.Tensor | None = None
         t0 = 0
         while t0 < z_len:
+            if check_cancel is not None:
+                check_cancel()
             t1 = min(z_len, t0 + window_tokens)
             is_last = t1 >= z_len
             px = vae.decode(z[:1, :, t0:t1])
@@ -316,10 +381,17 @@ def _iter_generic_vae_chunked(vae, z: torch.Tensor) -> Iterator[torch.Tensor]:
             t0 += step_tokens
 
 
-def iter_video_vae_chunks(vae, video_latent: torch.Tensor) -> tuple[str, Iterator[torch.Tensor]]:
+def iter_video_vae_chunks(
+    vae,
+    video_latent: torch.Tensor,
+    *,
+    check_cancel: Callable[[], None] | None = None,
+) -> tuple[str, Iterator[torch.Tensor]]:
     """Return `(decoder_mode, chunk_iterator)` streaming float32 CPU `[F_chunk, H, W, 3]` frames in O(1) RAM."""
     if vae is None:
         raise ValueError("H3 Continuous Decode: vae is required.")
+    if check_cancel is not None:
+        check_cancel()
     z = video_latent[:1]
     fsm = getattr(vae, "first_stage_model", None)
 
@@ -331,7 +403,7 @@ def iter_video_vae_chunks(vae, video_latent: torch.Tensor) -> tuple[str, Iterato
             for attr in ("_decode_temporal_chunks", "_adaptive_decode", "blend", "_finalize_pixels", "latents_mean", "latents_std", "decode_output_shape")
         )
     ):
-        return "temporal_stream", _iter_temporal_stream(vae, fsm, z)
+        return "temporal_stream", _iter_temporal_stream(vae, fsm, z, check_cancel=check_cancel)
 
     if (
         fsm is not None
@@ -353,7 +425,7 @@ def iter_video_vae_chunks(vae, video_latent: torch.Tensor) -> tuple[str, Iterato
         )
         est = int(vae.memory_used_decode(z.shape, dtype)) if hasattr(vae, "memory_used_decode") else 0
         if est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
-            return "noncausal_stream", _iter_noncausal_stream(vae, fsm, z, est)
+            return "noncausal_stream", _iter_noncausal_stream(vae, fsm, z, est, check_cancel=check_cancel)
         # Choose largest block-aligned super-window W_blocks >= 4 fitting inside 0.70 * free_vram
         budget = int(0.70 * free_vram)
         max_blocks = max(4, (int(z.shape[2]) - 1) // block)
@@ -364,14 +436,21 @@ def iter_video_vae_chunks(vae, video_latent: torch.Tensor) -> tuple[str, Iterato
                 w_blocks = cand
             else:
                 break
-        return "noncausal_windowed", _iter_noncausal_windowed(vae, fsm, z, w_blocks, block)
+        return "noncausal_windowed", _iter_noncausal_windowed(vae, fsm, z, w_blocks, block, check_cancel=check_cancel)
 
     if not hasattr(vae, "decode"):
         raise ValueError("H3 Continuous Decode: vae must expose decode().")
-    return "vae_chunked", _iter_generic_vae_chunked(vae, z)
+    return "vae_chunked", _iter_generic_vae_chunked(vae, z, check_cancel=check_cancel)
 
 
-def _mux_audio_chunked(container, stream, waveform: torch.Tensor, sample_rate: int) -> None:
+def _mux_audio_chunked(
+    container,
+    stream,
+    waveform: torch.Tensor,
+    sample_rate: int,
+    *,
+    check_cancel: Callable[[], None] | None = None,
+) -> None:
     """Mux `[C, S]` float32 CPU audio in 1-second frames so AAC encoding stays O(1) memory."""
     arr = np.ascontiguousarray(waveform.float().cpu().numpy())
     channels, total = arr.shape[0], arr.shape[1]
@@ -379,12 +458,16 @@ def _mux_audio_chunked(container, stream, waveform: torch.Tensor, sample_rate: i
     pts = 0
     step = max(1, int(sample_rate))
     for s0 in range(0, total, step):
+        if check_cancel is not None:
+            check_cancel()
         chunk = np.ascontiguousarray(arr[:, s0 : min(total, s0 + step)])
         frame = av.AudioFrame.from_ndarray(chunk, format="fltp", layout=layout)
         frame.sample_rate = int(sample_rate)
         frame.pts = pts
         pts += chunk.shape[1]
         container.mux(stream.encode(frame))
+    if check_cancel is not None:
+        check_cancel()
     container.mux(stream.encode(None))
 
 
@@ -460,6 +543,7 @@ def export_continuous_latent(
     video_bitrate: int | None = None,
     audio_format: str | None = None,
     audio_bitrate: int | None = None,
+    check_cancel: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
     """Stream scene-partitioned stitched H3 latents directly to a PyAV container in bounded RAM."""
     spec = media.resolve_delivery_spec(
@@ -478,6 +562,8 @@ def export_continuous_latent(
         raise ValueError(
             f"H3 Export Continuous Latent: audio_normalize must be one of {EXPORT_AUDIO_NORMALIZE_MODES}, got {audio_normalize!r}."
         )
+    if check_cancel is not None:
+        check_cancel()
 
     with sequence_read_lock(folder):
         manifest = copy.deepcopy(store.load_manifest(folder))
@@ -559,9 +645,13 @@ def export_continuous_latent(
                 )
 
             for s_idx, scene in enumerate(scenes):
+                if check_cancel is not None:
+                    check_cancel()
                 is_last_scene = s_idx == len(scenes) - 1
                 parts = []
                 for pos, entry in enumerate(scene.entries):
+                    if check_cancel is not None:
+                        check_cancel()
                     v, a = store.load_segment_latents(folder, entry)
                     ctx = int(entry.get("context_frames") or 0) if pos > 0 else 0
                     parts.append((v, a if has_latent_audio else None, ctx))
@@ -578,12 +668,15 @@ def export_continuous_latent(
                 end_frame = drop_head + keep_frames
 
                 if has_latent_audio and scene_audio is not None:
+                    if check_cancel is not None:
+                        check_cancel()
                     raw_wave, wave_sr = audio_halo.decode_audio_halo(
                         audio_vae,
                         scene_audio,
                         core_ticks=int(audio_core_ticks),
                         halo_ticks=int(audio_halo_ticks),
                         normalize="raw",
+                        check_cancel=check_cancel,
                     )
                     wave_sr = int(wave_sr)
                     if audio_stream is None:
@@ -598,7 +691,9 @@ def export_continuous_latent(
                         )
                     elif wave_sr != stream_sr and raw_wave.shape[-1] > 1:
                         target_len = max(2, round(int(raw_wave.shape[-1]) * stream_sr / wave_sr))
-                        raw_wave = audio_halo._sinc_resample(raw_wave.detach().float().cpu(), target_len)
+                        raw_wave = audio_halo._sinc_resample(
+                            raw_wave.detach().float().cpu(), target_len, check_cancel=check_cancel
+                        )
                     assert stream_sr is not None
                     hop = audio_halo._resolve_hop(audio_vae, stream_sr)
                     tol = max(hop, 800)
@@ -608,7 +703,9 @@ def export_continuous_latent(
                     want_s = timing.sample_at_frame(keep_frames, stream_sr)
                     if loop_trim and is_last_scene and scene.played_frames > keep_frames:
                         full_want_s = timing.sample_at_frame(scene.played_frames, stream_sr)
-                        fitted_full = audio_halo.fit_audio_samples(raw_wave, full_want_s, stream_sr, tolerance_samples=tol)
+                        fitted_full = audio_halo.fit_audio_samples(
+                            raw_wave, full_want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
+                        )
                         fitted = fitted_full[:, :want_s]
                         extra_want = max(timing.sample_at_frame(1, stream_sr), round(media.LOOP_AUDIO_CROSSFADE_SECONDS * stream_sr))
                         tail_slice = fitted_full[:, want_s : want_s + extra_want]
@@ -616,18 +713,22 @@ def export_continuous_latent(
                             loop_extra_tail = tail_slice.clone()
                         del fitted_full
                     else:
-                        fitted = audio_halo.fit_audio_samples(raw_wave, want_s, stream_sr, tolerance_samples=tol)
+                        fitted = audio_halo.fit_audio_samples(
+                            raw_wave, want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
+                        )
                     scene_waves.append(fitted)
                     del raw_wave
                 del scene_audio
 
-                dec_mode, chunk_iter = iter_video_vae_chunks(vae, scene_video)
+                dec_mode, chunk_iter = iter_video_vae_chunks(vae, scene_video, check_cancel=check_cancel)
                 if dec_mode not in decoder_modes:
                     decoder_modes.append(dec_mode)
 
                 cursor = 0
                 try:
                     for chunk in chunk_iter:
+                        if check_cancel is not None:
+                            check_cancel()
                         c_len = int(chunk.shape[0])
                         c_start = cursor
                         c_end = cursor + c_len
@@ -641,7 +742,9 @@ def export_continuous_latent(
                             del chunk
                             continue
                         sub = chunk[lo - c_start : hi - c_start]
-                        for img in sub:
+                        for img_idx, img in enumerate(sub):
+                            if check_cancel is not None and (img_idx % _CANCEL_CHECK_INTERVAL == 0):
+                                check_cancel()
                             arr = (img[..., :3].float().clamp(0.0, 1.0) * 255.0).round().numpy().astype(np.uint8)
                             h_img, w_img = arr.shape[0], arr.shape[1]
                             if (h_img % 2) or (w_img % 2):
@@ -662,9 +765,13 @@ def export_continuous_latent(
 
                 del scene_video
 
+            if check_cancel is not None:
+                check_cancel()
             container_out.mux(video_stream.encode(None))
 
             if audio_stream is not None:
+                if check_cancel is not None:
+                    check_cancel()
                 if has_latent_audio and scene_waves:
                     assert stream_sr is not None
                     max_ch = stream_audio_channels
@@ -688,16 +795,18 @@ def export_continuous_latent(
                     if audio_normalize == "film_std5":
                         full_wave = audio_halo.apply_std5_normalization(full_wave)
                     if target_audio_fmt == "aac":
-                        _mux_audio_chunked(container_out, audio_stream, full_wave, stream_sr)
+                        _mux_audio_chunked(container_out, audio_stream, full_wave, stream_sr, check_cancel=check_cancel)
                     else:
                         media._mux_audio(container_out, audio_stream, full_wave, stream_sr, audio_format=target_audio_fmt)
                 elif fallback_audio is not None:
                     fallback_sr = stream_sr or fallback_audio[1]
                     if target_audio_fmt == "aac":
-                        _mux_audio_chunked(container_out, audio_stream, fallback_audio[0], fallback_sr)
+                        _mux_audio_chunked(container_out, audio_stream, fallback_audio[0], fallback_sr, check_cancel=check_cancel)
                     else:
                         media._mux_audio(container_out, audio_stream, fallback_audio[0], fallback_sr, audio_format=target_audio_fmt)
 
+        if check_cancel is not None:
+            check_cancel()
         written_path, replace_note = media._replace(tmp_path, dst_path)
         tmp_path = None
         if replace_note:
@@ -756,10 +865,6 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                              tooltip="0 exports through the last saved segment."),
                 io.String.Input("output_suffix", default="_continuous", optional=True,
                                 tooltip="Filename suffix inside the sequence folder (writes <name><suffix>.<ext>)."),
-                io.Combo.Input("container", options=["auto", *media.CONTAINERS.keys()], default="auto", optional=True, advanced=True,
-                               tooltip="Output container format (auto chooses default container for the selected codec)."),
-                io.Combo.Input("audio_format", options=["auto", *media.AUDIO_FORMATS.keys()], default="auto", optional=True, advanced=True,
-                               tooltip="Audio stream codec (auto chooses default audio format for the container)."),
                 io.Int.Input("audio_core_ticks", default=audio_halo.DEFAULT_CORE_TICKS, min=32, max=1024, step=32,
                              optional=True, advanced=True,
                              tooltip="Core 40 Hz ticks decoded per BigVGAN chunk (256 = 6.4 s)."),
@@ -768,12 +873,58 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                              tooltip="Overlap-discard halo ticks per side (40 = 1.0 s; >= 32 covers BigVGAN's ~30.5-tick half-RF)."),
                 io.Boolean.Input("loop_trim", default=False, optional=True, advanced=True,
                                  tooltip="Trim 1 wrap frame on the final scene and apply cyclic loop audio crossfade."),
+                io.Combo.Input("container", options=["auto", *media.CONTAINERS.keys()], default="auto", optional=True, advanced=True,
+                               tooltip="Output container format (auto chooses default container for the selected codec)."),
+                io.Combo.Input("audio_format", options=["auto", *media.AUDIO_FORMATS.keys()], default="auto", optional=True, advanced=True,
+                               tooltip="Audio stream codec (auto chooses default audio format for the container)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
                 io.String.Output(display_name="info"),
             ],
         )
+
+    @classmethod
+    def fingerprint_inputs(
+        cls,
+        name=None,
+        first_segment=1,
+        last_segment=0,
+        output_suffix="_continuous",
+        **kwargs,
+    ):
+        if (
+            name is None
+            or first_segment is None
+            or last_segment is None
+            or output_suffix is None
+            or isinstance(first_segment, bool)
+            or isinstance(last_segment, bool)
+        ):
+            return float("nan")
+        try:
+            folder = store.sequence_dir(sequences_root(), name)
+            safe_suffix = _sanitize_suffix(output_suffix)
+            manifest_fp = store.manifest_fingerprint(folder)
+            if manifest_fp == "none":
+                return float("nan")
+            manifest = store.load_manifest(folder)
+            by_index = {int(e["index"]): e for e in manifest.get("segments", []) if "index" in e}
+            if not by_index:
+                return float("nan")
+            first = int(first_segment)
+            last = int(last_segment) or max(by_index)
+            if first < 1 or last < first:
+                return float("nan")
+            stamps = []
+            for idx in range(first, last + 1):
+                entry = by_index.get(idx)
+                if entry is None:
+                    return float("nan")
+                stamps.append((idx, *store.latent_stamp(folder, entry)))
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            return float("nan")
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix)
 
     @classmethod
     def execute(
@@ -811,8 +962,19 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             audio_core_ticks=audio_core_ticks,
             audio_halo_ticks=audio_halo_ticks,
             loop_trim=loop_trim,
+            check_cancel=check_interrupted,
         )
         return io.NodeOutput(video_path, info, ui=ui.PreviewText(info))
+
+
+def _collect_video_chunks(chunks: Iterator[torch.Tensor]) -> torch.Tensor:
+    """Consume a Video VAE chunk generator and guarantee it is closed on completion or interruption."""
+    try:
+        return torch.cat(list(chunks), dim=0)
+    finally:
+        close = getattr(chunks, "close", None)
+        if callable(close):
+            close()
 
 
 def decode_context_av(
@@ -825,6 +987,7 @@ def decode_context_av(
     halo_ticks: int = audio_halo.DEFAULT_HALO_TICKS,
     core_ticks: int = audio_halo.DEFAULT_CORE_TICKS,
     video_output: str = "full_clip",
+    check_cancel: Callable[[], None] | None = None,
 ) -> tuple[torch.Tensor, dict | None, str]:
     """Decode one MiniMax H3 AV latent with Halo audio lookback and optional 1-chunk-warmed `new_frames_only` crop."""
     if video_output not in CONTEXT_VIDEO_OUTPUT_MODES:
@@ -835,6 +998,8 @@ def decode_context_av(
         raise ValueError(
             f"H3 Context AV Decode: audio_normalize must be one of {audio_halo.AUDIO_NORMALIZE_MODES}, got {audio_normalize!r}."
         )
+    if check_cancel is not None:
+        check_cancel()
 
     video, audio_latent = latents.split_h3_latent(samples, "H3 Context AV Decode")
     video, audio_latent = video[:1], audio_latent[:1]
@@ -864,27 +1029,27 @@ def decode_context_av(
         ):
             pre_v = prev_video[:1, :, -7:-2].to(device=video.device, dtype=video.dtype)
             warmed_v = torch.cat([pre_v, video], dim=2)
-            dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v)
-            images = torch.cat(list(chunks), dim=0)[17 : 17 + total_frames]
+            dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v, check_cancel=check_cancel)
+            images = _collect_video_chunks(chunks)[17 : 17 + total_frames]
             video_note = f"{dec_mode} (5-token seam warm-up)"
         else:
-            dec_mode, chunks = iter_video_vae_chunks(vae, video)
-            images = torch.cat(list(chunks), dim=0)[:total_frames]
+            dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel)
+            images = _collect_video_chunks(chunks)[:total_frames]
             video_note = dec_mode
     else:
         # Lightweight `new_frames_only` mode
         if is_noncausal:
-            dec_mode, chunks = iter_video_vae_chunks(vae, video)
-            images = torch.cat(list(chunks), dim=0)[context_frames:total_frames]
+            dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel)
+            images = _collect_video_chunks(chunks)[context_frames:total_frames]
             video_note = f"{dec_mode} (noncausal cropped to new frames)"
         else:
             ctx_tokens = timing.tokens_for_frames(context_frames)
             if ctx_tokens >= 7:
                 start_tok = ctx_tokens - 7
                 skipped_chunks = start_tok // 5
-                dec_mode, chunks = iter_video_vae_chunks(vae, video[:, :, start_tok:])
+                dec_mode, chunks = iter_video_vae_chunks(vae, video[:, :, start_tok:], check_cancel=check_cancel)
                 warmup_frames = timing.frames_for_tokens(7)  # 22
-                images = torch.cat(list(chunks), dim=0)[warmup_frames:]
+                images = _collect_video_chunks(chunks)[warmup_frames:]
                 video_note = f"{dec_mode} (skipped {skipped_chunks} carried {'chunk' if skipped_chunks == 1 else 'chunks'})"
             elif (
                 prev_video is not None
@@ -893,18 +1058,20 @@ def decode_context_av(
             ):
                 pre_v = prev_video[:1, :, -7:-2].to(device=video.device, dtype=video.dtype)
                 warmed_v = torch.cat([pre_v, video], dim=2)
-                dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v)
+                dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v, check_cancel=check_cancel)
                 warmup_frames = timing.frames_for_tokens(7)  # 22
-                images = torch.cat(list(chunks), dim=0)[warmup_frames:]
+                images = _collect_video_chunks(chunks)[warmup_frames:]
                 video_note = f"{dec_mode} (5-token prev warm-up)"
             else:
-                dec_mode, chunks = iter_video_vae_chunks(vae, video)
-                images = torch.cat(list(chunks), dim=0)[context_frames:total_frames]
+                dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel)
+                images = _collect_video_chunks(chunks)[context_frames:total_frames]
                 video_note = dec_mode
 
     audio_out = None
     audio_note = "no audio_vae"
     if audio_vae is not None:
+        if check_cancel is not None:
+            check_cancel()
         sr = audio_halo._resolve_sample_rate(audio_vae)
         hop = audio_halo._resolve_hop(audio_vae, sr)
         carried_ticks = int(getattr(segment, "carried_ticks", 0) or 0) if segment is not None else 0
@@ -934,6 +1101,7 @@ def decode_context_av(
                 halo_ticks=int(halo_ticks),
                 prepend_latent=prepend_audio,
                 normalize=audio_normalize,
+                check_cancel=check_cancel,
             )
             pre_used = min(int(halo_ticks), int(prepend_audio.shape[-1])) if prepend_audio is not None else 0
             audio_out = {"waveform": wave.unsqueeze(0), "sample_rate": sr}
@@ -961,9 +1129,12 @@ def decode_context_av(
                 halo_ticks=int(halo_ticks),
                 prepend_latent=prepend_audio,
                 normalize="raw",
+                check_cancel=check_cancel,
             )
             sliced = raw_wave[:, local_offset : local_offset + want_samples]
-            wave = audio_halo.fit_audio_samples(sliced, want_samples, sr, tolerance_samples=max(hop, 800))
+            wave = audio_halo.fit_audio_samples(
+                sliced, want_samples, sr, tolerance_samples=max(hop, 800), check_cancel=check_cancel
+            )
             if audio_normalize == "std5":
                 wave = audio_halo.apply_std5_normalization(wave)
             pre_used = min(int(halo_ticks), int(prepend_audio.shape[-1])) if prepend_audio is not None else 0
@@ -1037,5 +1208,6 @@ class H3C_ContextAVDecode(io.ComfyNode):
             halo_ticks=halo_ticks,
             core_ticks=core_ticks,
             video_output=video_output,
+            check_cancel=check_interrupted,
         )
         return io.NodeOutput(images, audio_out, info)

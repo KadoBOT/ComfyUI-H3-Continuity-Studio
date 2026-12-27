@@ -1895,34 +1895,6 @@ class TimelineTools(ToolGroup):
         return self.post('/h3c/timeline/export/stems', body, timeout=self.client.long_timeout)
 
     @studio_tool(
-        'h3_export_interchange',
-        read_only=False,
-        destructive=False,
-        idempotent=True,
-        open_world=False,
-        routes=('POST /h3c/timeline/export/interchange', 'POST /h3c/api/v1/projects/{project_id}/export'),
-    )
-    def h3_export_interchange(
-        self,
-        target: Target,
-        expected_revision: dict[str, StrictInt],
-        format: Literal['otio', 'fcpxml', 'edl'] = 'otio',
-        fps: float | None = None,
-    ) -> dict[str, Any]:
-        """Serialize and export the timeline as an NLE interchange document (.otio, .fcpxml, or .edl)."""
-        extra: dict[str, Any] = {'format': format}
-        if fps is not None:
-            extra['fps'] = fps
-        if target.kind == 'managed':
-            return self.post(
-                f'/h3c/api/v1/projects/{target.id}/export',
-                {'kind': 'interchange', **extra},
-                timeout=self.client.long_timeout,
-            )
-        _, body = self.ctx.domain(target, expected_revision, extra)
-        return self.post('/h3c/timeline/export/interchange', body, timeout=self.client.long_timeout)
-
-    @studio_tool(
         'h3_timeline_flatten',
         read_only=False,
         destructive=False,

@@ -278,8 +278,7 @@
       "status": "mcp_covered",
       "tools": [
         "h3_timeline_build_video",
-        "h3_export_stems",
-        "h3_export_interchange"
+        "h3_export_stems"
       ]
     },
     "POST /h3c/api/v1/projects/{project_id}/jobs": {
@@ -650,12 +649,6 @@
       "status": "mcp_covered",
       "tools": [
         "h3_takes_clear"
-      ]
-    },
-    "POST /h3c/timeline/export/interchange": {
-      "status": "mcp_covered",
-      "tools": [
-        "h3_export_interchange"
       ]
     },
     "POST /h3c/timeline/export/stems": {
@@ -1092,7 +1085,7 @@
       ],
       "source": "docs/MCP.md"
     },
-    "delivery_and_interchange": {
+    "delivery_and_stems": {
       "exposure": "tools",
       "skills": [
         "h3-continuity-video",
@@ -1101,8 +1094,7 @@
       ],
       "tools": [
         "h3_timeline_build_video",
-        "h3_export_stems",
-        "h3_export_interchange"
+        "h3_export_stems"
       ],
       "source": "docs/TIMELINE-FULL-VIDEO.md"
     },

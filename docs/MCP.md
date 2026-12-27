@@ -221,12 +221,6 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `POST /h3c/timeline/export/stems`, `POST /h3c/api/v1/projects/{project_id}/export`
 - **Behavior**: Exports standalone lossless 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) audio stems for the generated clip bus, each soundtrack slot, and the combined mix with per-bus dB gain controls and soft-knee clipping protection. On managed targets, snapshots verified `.wav`/`.flac` artifacts.
 
-#### `h3_export_interchange`
-- **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target` (native or managed), `expected_revision`, `format` (`otio` | `fcpxml` | `edl`, default `otio`), `fps?`
-- **Routes**: `POST /h3c/timeline/export/interchange`, `POST /h3c/api/v1/projects/{project_id}/export`
-- **Behavior**: Serializes the timeline (including multi-track `tracks.document` clips, trims, bridges, `loop_to_start` wrap trim, soundtrack placements, and any exported stems) into a pure-Python NLE interchange document (`.otio`, `.fcpxml`, or CMX 3600 `.edl`) with zero external binary dependencies. On managed targets, snapshots a schema-verified interchange artifact.
-
 #### `h3_timeline_flatten`
 - **Safety**: `WRITE`
 - **Parameters**: `target` (native), `expected_revision`, `box`, `dry_run` (default `false`), `submit_gpu` (default `false`), `request_key?`, `defer_full_video` (default `false`)
@@ -473,9 +467,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_batch_jobs`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `action` (`list` | `get` | `pause` | `resume` | `cancel`), `batch_id?` (required for `get`/`pause`/`resume`/`cancel`), `sequence?` (optional filter for `list`), `immediate` (default `false`; for `pause`, interrupt active clip instead of waiting for it to finish), `include_finished` (default `false`; for `list`)
+- **Parameters**: `action` (`list` | `get` | `pause` | `resume` | `cancel`), `batch_id?` (required for `get`/`pause`/`resume`/`cancel`), `sequence?` (optional filter for `list`), `immediate` (default `false`; for `pause`, interrupt active clip instead of waiting for it to finish), `include_finished` (default `false`; for `list`), `skip_failed` (default `false`; for `resume`, mark a `step_failed`/`step_interrupted` step as `skipped` and advance to the next step instead of retrying it)
 - **Routes**: `GET /h3c/timeline/batches`, `GET /h3c/timeline/batches/{id}`, `POST /h3c/timeline/batches/{id}/pause`, `POST /h3c/timeline/batches/{id}/resume`, `POST /h3c/timeline/batches/{id}/cancel`
-- **Behavior**: Host-global management tool for server-side Studio batch renders (no dummy `target` or local receipt required). Lists active/paused (or finished) batches and sequence-matched direct prompts (`sequence_prompts` when `sequence` is supplied), inspects full per-step batch state, pauses gracefully after the current clip (or immediately when `immediate=true`), resumes a `paused` batch (refreshing saved project timeline edits), or performs a scoped cancel affecting only that batch's queued/running prompt.
+- **Behavior**: Host-global management tool for server-side Studio batch renders (no dummy `target` or local receipt required). Lists active/paused (or finished) batches and sequence-matched direct prompts (`sequence_prompts` when `sequence` is supplied), inspects full per-step batch state, pauses gracefully after the current clip (or immediately when `immediate=true`), resumes a `paused` batch (refreshing saved project timeline edits, retrying a `step_failed`/`step_interrupted` step by default or skipping it with `skip_failed=true`), or performs a scoped cancel affecting only that batch's queued/running prompt. Pausing on failure/interruption or cancelling after at least one completed step also triggers a non-blocking background draft video build.
 
 #### `h3_abandon_job`
 - **Safety**: `DESTRUCTIVE`, `IDEM`

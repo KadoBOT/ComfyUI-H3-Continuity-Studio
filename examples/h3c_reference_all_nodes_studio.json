@@ -1500,6 +1500,7 @@
         "Warm paper lanterns glowing along a weathered wooden harbor pier at twilight, calm indigo reflections on water.",
         "Create one polished cinematic still.",
         101,
+        "fixed",
         1344,
         768,
         0.0,
@@ -1512,6 +1513,7 @@
         "prompt": "Warm paper lanterns glowing along a weathered wooden harbor pier at twilight, calm indigo reflections on water.",
         "instruction": "Create one polished cinematic still.",
         "seed": 101,
+        "control_after_generate": "fixed",
         "width": 1344,
         "height": 768,
         "megapixels": 0.0,
@@ -2122,6 +2124,7 @@
         "Warm paper lanterns along a wooden harbor pier at twilight.",
         "Create one polished cinematic still.",
         102,
+        "fixed",
         3872,
         2176,
         "p-h3-image_prompt_upsampler_int8_convrot.safetensors",
@@ -2134,6 +2137,7 @@
         "prompt": "Warm paper lanterns along a wooden harbor pier at twilight.",
         "instruction": "Create one polished cinematic still.",
         "seed": 102,
+        "control_after_generate": "fixed",
         "width": 3872,
         "height": 2176,
         "prompt_upsampler": "p-h3-image_prompt_upsampler_int8_convrot.safetensors",
@@ -5736,6 +5740,26 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "localized_name": "container",
+          "name": "container",
+          "type": "COMBO",
+          "widget": {
+            "name": "container"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_format",
+          "name": "audio_format",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio_format"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -5765,7 +5789,9 @@
         "_continuous",
         256,
         40,
-        false
+        false,
+        "auto",
+        "auto"
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -5777,7 +5803,9 @@
         "output_suffix": "_continuous",
         "audio_core_ticks": 256,
         "audio_halo_ticks": 40,
-        "loop_trim": false
+        "loop_trim": false,
+        "container": "auto",
+        "audio_format": "auto"
       }
     },
     {

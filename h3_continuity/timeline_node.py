@@ -1595,9 +1595,13 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                 )
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
             wave = stack_wave.float().cpu()
+            s_ctx = int(stack_entry.get("context_frames") or 0)
             if not stack_entry.get("stack"):
-                s_ctx = int(stack_entry.get("context_frames") or 0)
                 p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
+                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                wave = wave[:, p0:p0 + want_vis]
+            elif s_ctx > 0:
+                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                 want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                 wave = wave[:, p0:p0 + want_vis]
             want_src = timing.sample_at_frame(context, int(stack_sr))
@@ -1815,9 +1819,13 @@ def _resolve_bridge_edge(
                 )
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
             wave = stack_wave.float().cpu()
+            s_ctx = int(stack_entry.get("context_frames") or 0)
             if not stack_entry.get("stack"):
-                s_ctx = int(stack_entry.get("context_frames") or 0)
                 p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
+                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                wave = wave[:, p0:p0 + want_vis]
+            elif s_ctx > 0:
+                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                 want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                 wave = wave[:, p0:p0 + want_vis]
             want_src = timing.sample_at_frame(edge_frames, int(stack_sr))
@@ -2785,55 +2793,6 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             for s in stems
         ]
         return {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
-    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
-        return {"ok": False, "error": str(error)}
-
-
-def request_export_interchange(body, *, managed_owner=None, cancelled=None):
-    """Serialize and write an NLE interchange document (.otio, .fcpxml, or .edl) for the timeline."""
-    if not isinstance(body, dict):
-        return {"ok": False, "error": "H3 Timeline: the interchange export request must be a JSON object"}
-    fmt = str(body.get("format") or "otio").lower().lstrip(".")
-    try:
-        from . import nle_export
-        if fmt not in nle_export.INTERCHANGE_FORMATS:
-            raise ValueError(
-                f"H3 Timeline: unsupported interchange format {fmt!r}; choose one of {', '.join(nle_export.INTERCHANGE_FORMATS)}."
-            )
-        _check_cancelled(cancelled)
-        parsed, folder, known, context = read_request(body)
-        name = os.path.basename(folder)
-        with continuity.sequence_read_lock(folder):
-            _check_cancelled(cancelled)
-            manifest = copy.deepcopy(store.load_manifest(folder))
-            store.align(manifest, [box.id for box in parsed.boxes])
-        fps = float(body.get("fps") or timing.FPS)
-        width = int(known.get("width") or 1344)
-        height = int(known.get("height") or 768)
-        loop_trim = rules.is_loop_trim_active(parsed)
-        delivery_rec = manifest.get("track_delivery" if parsed.tracks is not None else "delivery_video")
-        stems = delivery_rec.get("stems") if isinstance(delivery_rec, dict) else None
-        model = nle_export.build_timeline_model(
-            parsed,
-            manifest,
-            folder,
-            name=name,
-            fps=fps,
-            width=width,
-            height=height,
-            loop_trim=loop_trim,
-            stems=stems,
-        )
-        written = nle_export.write_interchange_file(folder, name, fmt, model)
-        return {
-            "ok": True,
-            "format": fmt,
-            "filename": written["file"],
-            "media_type": written["media_type"],
-            "file": _view(name, written["file"], str(len(written["content"]))),
-            "content": written["content"],
-            "summary": {k: v for k, v in written.items() if k not in ("content", "path")},
-        }
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 
@@ -4548,7 +4507,7 @@ class H3C_Timeline(io.ComfyNode):
                     raise ValueError("H3 Timeline: connect audio_vae to GPU-flatten composited audio")
                 vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
                 wave = stack_wave.float().cpu()
-                if not stack_entry.get("stack") and int(stack_entry.get("context_frames") or 0) > 0:
+                if int(stack_entry.get("context_frames") or 0) > 0:
                     s_ctx = int(stack_entry["context_frames"])
                     p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                     want_vis = timing.sample_at_frame(visible, int(stack_sr))

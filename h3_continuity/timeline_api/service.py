@@ -71,7 +71,7 @@ def authorize_sequence(name, owner, operation):
                 and secrets.compare_digest(supplied, attempt.get("owner_token", ""))):
             return job
     elif lease["kind"] == "mutation" and owner.get("operation_id") == lease["id"]:
-        with records.transaction() as db:
+        with records.read_transaction() as db:
             row = db.execute("SELECT data,state FROM mutations WHERE id=?", (lease["id"],)).fetchone()
         if row and row["state"] == "pending":
             mutation = json.loads(row["data"])
@@ -278,6 +278,7 @@ class TimelineAPI:
             if not listing.get("ok"): raise APIError("invalid_selection","Native takes cannot be listed for this box.",status=409)
             saved_by_folder = {take["folder"]: take for take in sequence.saved}
             result = {"api_version":1,"project_id":project_id,"revision":project["revision"],"busy":bool(project["lease"]) or listing["busy"],"box":None,"bridge":None}
+            pending_videos = []
             for kind in ("box","bridge"):
                 group = listing.get(kind)
                 if group is None: continue
@@ -290,12 +291,25 @@ class TimelineAPI:
                     identity = {"project_id":project_id,"box_id":box_id,"kind":kind,"folder":item["folder"],"proof":proof}
                     identifier = "take_"+digest(identity)
                     self.records.put_immutable_blob_record("take",{**identity,"id":identifier,"seed":item["seed"],"created":item["created"]})
-                    items.append({key:copy.deepcopy(item[key]) for key in ("seed","created","usable","why","bytes")})
-                    items[-1]["id"] = identifier
+                    entry_dto = {key:copy.deepcopy(item[key]) for key in ("seed","created","usable","why","bytes")}
+                    entry_dto["id"] = identifier
+                    items.append(entry_dto)
                     if self.artifacts:
-                        artifact = self.records.find_artifact(project_id,proof["files"][native["entry"]["video"]["file"]])
-                        if artifact: items[-1]["video"] = self.artifacts.get(artifact["id"])
+                        pending_videos.append((entry_dto, proof["files"][native["entry"]["video"]["file"]]))
                 result[kind] = {"in_use":group["in_use"],"takes":items,"warnings":group.get("warnings",[])}
+            if self.artifacts and pending_videos:
+                batch_finder = getattr(self.records, "find_artifacts", None)
+                if callable(batch_finder):
+                    artifacts_by_sha = batch_finder(project_id, [sha for _, sha in pending_videos])
+                    for entry_dto, video_sha in pending_videos:
+                        artifact = artifacts_by_sha.get(video_sha)
+                        if artifact:
+                            entry_dto["video"] = {key: copy.deepcopy(value) for key, value in artifact.items() if key != "blob"}
+                else:
+                    for entry_dto, video_sha in pending_videos:
+                        artifact = self.records.find_artifact(project_id, video_sha)
+                        if artifact:
+                            entry_dto["video"] = self.artifacts.get(artifact["id"])
             return result
 
     def _take_fault(self, point):
@@ -395,14 +409,14 @@ class TimelineAPI:
                 LOGGER.warning("Timeline take mutation remains reserved: %s",operation["id"])
 
     def export_project(self, project_id, body):
-        """Export a managed project as a delivery video, lossless audio stems, or NLE interchange artifact."""
+        """Export a managed project as a delivery video or lossless audio stems artifact."""
         if self.artifacts is None:
             raise APIError("artifacts_unavailable", "Artifacts are unavailable.", status=503)
         if not isinstance(body, dict):
             raise APIError("invalid_request", "Export request must be a JSON object.", status=400)
         kind = str(body.get("kind") or "video").lower()
-        if kind not in ("video", "stems", "interchange"):
-            raise APIError("invalid_request", f"Unsupported export kind {kind!r}; choose 'video', 'stems', or 'interchange'.", status=400)
+        if kind not in ("video", "stems"):
+            raise APIError("invalid_request", f"Unsupported export kind {kind!r}; choose 'video' or 'stems'.", status=400)
         project = self.records.get_project(project_id)
         if project.get("lease"):
             raise APIError("project_busy", "Project has an active render job or take mutation; wait for it to finish before exporting.", status=409)
@@ -413,24 +427,6 @@ class TimelineAPI:
             "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         native = _native_body(project)
-
-        if kind == "interchange":
-            req = {**native, **{k: body[k] for k in ("format", "fps") if k in body and body[k] is not None}}
-            res = timeline_node.request_export_interchange(req)
-            if not res.get("ok"):
-                raise APIError("export_failed", res.get("error", "Interchange export failed."), status=422)
-            artifact = self.artifacts.snapshot(
-                project, export_job, res["file"], expected_frames=0, kind=f"interchange_{res['format']}"
-            )
-            return {
-                "api_version": 1,
-                "project_id": project_id,
-                "revision": project["revision"],
-                "kind": "interchange",
-                "format": res["format"],
-                "artifact": artifact,
-                "summary": res.get("summary"),
-            }
 
         if kind == "stems":
             stem_fields = ("stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db", "audio_clip_protection")

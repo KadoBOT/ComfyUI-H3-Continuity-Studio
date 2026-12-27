@@ -22,7 +22,6 @@ DEFAULT_AUDIO_BIT_RATE = 192000
 
 AUDIO_ROUTING_MODES = ("replace", "mix", "generated_only")
 STEM_FORMATS = ("wav", "flac")
-INTERCHANGE_FORMATS = ("otio", "fcpxml", "edl")
 
 CONTAINERS: dict[str, dict[str, Any]] = {
     "mp4": {
@@ -309,11 +308,6 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
         "stem_formats": [
             {"id": "wav", "label": "24-bit WAV", "extension": ".wav", "available": audio_formats["pcm_s24le"]["available"]},
             {"id": "flac", "label": "FLAC (lossless)", "extension": ".flac", "available": audio_formats["flac"]["available"]},
-        ],
-        "interchange_formats": [
-            {"id": "otio", "label": "OpenTimelineIO (.otio)", "extension": ".otio", "available": True},
-            {"id": "fcpxml", "label": "Final Cut Pro XML (.fcpxml)", "extension": ".fcpxml", "available": True},
-            {"id": "edl", "label": "CMX 3600 EDL (.edl)", "extension": ".edl", "available": True},
         ],
     }
     with _CAPABILITIES_LOCK:

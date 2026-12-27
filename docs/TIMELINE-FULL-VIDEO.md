@@ -66,10 +66,10 @@ frame, and `trim_out` has not already cut off the closing frame:
   and full-video fingerprints all account for `loop_trim`. If `trim_out` cuts off the last clip's closing frame, loop
   trimming is inactive and `/h3c/timeline/status` emits a `loop_tail_trimmed` seam warning.
 
-## Unified PyAV mezzanine delivery, audio stems, and NLE interchange
+## Unified PyAV mezzanine delivery and lossless audio stems
 
 In addition to default H.264 MP4 (`quality: "draft"` / `quality: "master"`), Studio's **Export…** dialog,
-`POST /h3c/timeline/video/build`, `POST /h3c/timeline/export/stems`, `POST /h3c/timeline/export/interchange`,
+`POST /h3c/timeline/video/build`, `POST /h3c/timeline/export/stems`,
 and `POST /h3c/api/v1/projects/{project_id}/export` support:
 
 - **Mezzanine & delivery profiles** (probed at runtime via `av.codecs_available` and exposed in `status.delivery_capabilities` and `GET /h3c/api/v1/capabilities`):
@@ -82,8 +82,6 @@ and `POST /h3c/api/v1/projects/{project_id}/export` support:
 - **Configurable audio bus routing & lossless stems**:
   - `audio_routing`: `"replace"` (default: soundtrack replaces generated clip audio when present), `"mix"` (blend generated clip audio + soundtrack with `generated_gain_db` / `soundtrack_gain_db` and soft-knee clipping protection), or `"generated_only"`.
   - Standalone or sidecar lossless stems in 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) for the generated bus, each soundtrack slot, and combined mix.
-- **Pure-Python NLE interchange** (`h3_continuity/nle_export.py`, zero external binary dependencies):
-  - OpenTimelineIO (`.otio`), Final Cut Pro XML v1.10 (`.fcpxml`), and CMX 3600 (`.edl`) capturing multi-track spans, trims, bridges, `loop_to_start` wrap trimming, and soundtrack placements.
 
 `tests/verify_full_video.py <artifact-directory> [--serve PORT]` verifies four synthetic boxes through
 the real Timeline/Save Segment/status path on CPU. The optional server exposes the fixture for browser
