@@ -1,5 +1,5 @@
 // Shared controls; the linked Timeline owns the saved reference selection.
-import { decorateIcon, icon } from './h3c_icons.mjs?v=df334a014872';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=7a80f9a8ac8d';
 
 const CSS = `
 .h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }

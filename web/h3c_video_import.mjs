@@ -1,6 +1,6 @@
 // Pure helpers for multi-video import, drag-and-drop filtering, resolution/aspect matching,
 // relinking missing imported clips, and applying Takes box_patch updates.
-import * as model from './h3c_timeline_model.mjs?v=43dab143aa19';
+import * as model from './h3c_timeline_model.mjs?v=9fd1684aa0f7';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
 export const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.avi']);
@@ -114,6 +114,10 @@ export async function importVideoBatch(
       if (!result || result.ok === false) {
         failed.push({ name: displayName, error: result?.error || 'Import failed.' });
         continue;
+      }
+      const importedBoxId = result.box_id || boxId;
+      if (typeof result.entry?.created === 'string' && result.entry.created) {
+        host.setActiveTake?.(importedBoxId, result.entry.created);
       }
       const frames = Math.max(1, Math.round(Number(result.frames) || existing?.frames || 1));
       const importName = String(result.entry?.source_name || displayName).trim();

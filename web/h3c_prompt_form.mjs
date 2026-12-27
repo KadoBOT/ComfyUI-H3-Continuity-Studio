@@ -1,13 +1,16 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {SwitchSection} from './h3c_switch_section.mjs?v=7bfc6038f13c';
-import {MentionLayer} from './h3c_mentions.mjs?v=5c4e9ee95575';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=1202cfaaade0';
-import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=df334a014872';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=a5c4be212384';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=59fe4b20c97d';
+import {SwitchSection} from './h3c_switch_section.mjs?v=ce5edc414f99';
+import {MentionLayer} from './h3c_mentions.mjs?v=0a1af893633b';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=a5d4c3bc5e45';
+import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=7a80f9a8ac8d';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=4f5f49e4756b';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=b564e3535d91';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import {setText,syncChildren} from './h3c_dom.mjs?v=bce9f42fbb19';
+import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=1a4d69a3913b';
+import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+
+let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',shots:'shots',integrated_multimodal_description:'shots',
@@ -272,7 +275,7 @@ export class PromptFormPanel {
     this.message='Finish or discard the unsaved field before leaving this clip.';this.render();return false;
   }
   discardDrafts(message=''){this.cameraPicker?.close?.();this.assist.reset();this.drafts.clear();this.newRows=[];this.newShot=false;this.message=message;this.render();}
-  destroy(){this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._resetPanel();this._shell=null;}
+  destroy(){this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._sectionTabs?.destroy?.();this._sectionTabs=null;this._sectionTabsKey=null;this._resetPanel();this._shell=null;}
   dispose(){this.cameraPicker?.destroy?.();this.cameraPicker=null;this.assist.dispose();this.destroy();}
   _resetPanel(){
     for(const mark of this.marks)mark.destroy();
@@ -1045,7 +1048,7 @@ export class PromptFormPanel {
         pill.textContent=value;
       }
       pill.title=tip;
-      pill.setAttribute('aria-label',prefix?`${prefix}: ${value} — ${tip}`:tip);
+      setAccessibleLabel(pill,{description:tip});
       pill.addEventListener('click',()=>this.openCameraPicker(section,shot,mode));
       pills.append(pill);
     };
@@ -2470,11 +2473,12 @@ export class PromptFormPanel {
     if(!specMode&&this.section==='alignment')this.section='existing';
     if(!keys.includes(this.section))this.section=visual;
     const hasSceneSound=specMode?false:shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
-
     const shell=this._ensureShell();
+    this._a11yPrefix??=`h3pf-${++nextPromptFormId}`;
     const {legend,tabs,syncTabScroll,tabPool,advanced,legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,panel}=shell;
     let activeTabEl=null;
     const activeTabs=[];
+    const tabEntries=[];
     for(const name of keys) {
       let tab=tabPool.get(name);
       if(!tab) {
@@ -2482,10 +2486,6 @@ export class PromptFormPanel {
         const detailMeta=DETAIL_TABS.find(t=>t.key===name);
         decorateIcon(tab,detailMeta?.icon??SECTION_ICONS[name]??'text',titleOf(name),{text:true});
         tab.setAttribute('role','tab');
-        tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();
-          const curKeys=this._currentKeys;
-          const at=curKeys.indexOf(this.section),next=event.key==='Home'?0:event.key==='End'?curKeys.length-1:(at+(event.key==='ArrowRight'?1:-1)+curKeys.length)%curKeys.length;
-          if(this.canLeave()){this.section=curKeys[next];this.render();}});
         tabPool.set(name,tab);
       }
       tab.hidden=false;
@@ -2495,11 +2495,9 @@ export class PromptFormPanel {
         :(detailMeta?!shotEntries.some(e=>e.kind==='cue'&&detailMeta.fields.includes(e.value.key)&&e.value.text.trim())
           :!(parsed.sections.filter(s=>s.key===name).some(s=>s.entries.some(e=>e.range.before.trim()))||name==='overall_soundscape'&&hasSceneSound));
       tab.classList.toggle('empty',isEmpty);
-      const isSel=name===this.section;
-      if(tab.getAttribute('aria-selected')!==String(isSel))tab.setAttribute('aria-selected',String(isSel));
-      tab.tabIndex=isSel?0:-1;
-      if(isSel)activeTabEl=tab;
+      if(name===this.section)activeTabEl=tab;
       activeTabs.push(tab);
+      tabEntries.push({key:name,tab});
     }
     syncChildren(tabs,activeTabs);
     this.controls.set('Advanced',advanced.head);
@@ -2549,6 +2547,27 @@ export class PromptFormPanel {
     syncChildren(this.root,rootChildren);
     const wantPanelLabel=titleOf(this.section);
     if(panel.getAttribute('aria-label')!==wantPanelLabel)panel.setAttribute('aria-label',wantPanelLabel);
+    const tabsKey=keys.join('|');
+    if(!this._sectionTabs||this._sectionTabsKey!==tabsKey) {
+      this._sectionTabs?.destroy?.();
+      this._sectionTabs=bindTablist({
+        container:tabs,
+        tabs:tabEntries,
+        panel,
+        activeKey:this.section,
+        prefix:this._a11yPrefix,
+        label:'Prompt sections',
+        canSelect:()=>this.canLeave(),
+        onSelect:(nextSection,{viaKeyboard})=>{
+          this._focusSectionTab=viaKeyboard?nextSection:null;
+          this.section=nextSection;
+          this.render();
+        },
+      });
+      this._sectionTabsKey=tabsKey;
+    } else {
+      this._sectionTabs.sync(this.section);
+    }
 
     const detail=DETAIL_TABS.find(t=>t.key===this.section);
     const canPool=!this.assist.canAssist()&&!this.drafts.size&&!this.newRows.length&&!this.newShot&&(
@@ -2563,7 +2582,6 @@ export class PromptFormPanel {
     }
     this._pooling=canPool;
     if(canPool)this._beginPool(panel);
-
     let body=panel;
     const finish=()=>{
       if(canPool) {
@@ -2573,8 +2591,14 @@ export class PromptFormPanel {
       this._pooling=false;
       this.assist.endRender();
       for(const [node,top] of savedScroll)node.scrollTop=top;
-      const restored=this.controls.get(key);
-      if(restored){restored.focus?.({preventScroll:true});if(selection)restored.setSelectionRange?.(...selection);}
+      if(this._focusSectionTab){
+        const focusTab=this._focusSectionTab;
+        this._focusSectionTab=null;
+        this._sectionTabs?.focus(focusTab);
+      }else{
+        const restored=this.controls.get(key);
+        if(restored){restored.focus?.({preventScroll:true});if(selection)restored.setSelectionRange?.(...selection);}
+      }
       this._suppressAcFocusKey=null;
     };
     if(specMode) {

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {EditHistory, TimelineHistory, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=05bdcd14acbb';
-import {Studio} from '../../web/h3c_studio.mjs?v=f09834740389';
+import {EditHistory, TimelineHistory, activeTakesDiff, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=482dd406343b';
+import {Studio} from '../../web/h3c_studio.mjs?v=f527af1306dd';
 
 const state = (prompt = '', boxes = [{id:'a', prompt, frames:124, seed:1}]) => ({timeline:{prompt:'', boxes}, settings:{width:960}});
 
@@ -238,4 +238,34 @@ test('Studio handles project shortcuts once and blocks ComfyUI from handling the
   Studio.prototype.key.call(studio, {...event, target:{closest:() => ({})}});
   // Stops ComfyUI's global canvas undo without preventDefault, keeping native text undo inside the field.
   assert.deepEqual(calls, ['stop']);
+});
+
+test('activeTakesDiff detects only changed or vacated takes and skips identical or unknown maps', () => {
+  assert.equal(activeTakesDiff(null, {a: 't1'}), null);
+  assert.equal(activeTakesDiff({a: 't1', b: 't2'}, {a: 't1', b: 't2'}), null);
+  assert.equal(activeTakesDiff({a: 't1', b: null}, {a: 't1'}), null);
+  assert.deepEqual(activeTakesDiff({a: 't1', b: 't2'}, {a: null, b: 't2'}), {a: 't1'});
+  assert.deepEqual(activeTakesDiff({a: null, b: 't2'}, {a: 't1', b: 't2'}), {a: null});
+  assert.deepEqual(
+    activeTakesDiff({a: 't1', 'bridge:b': 'tb1', 'patch:p1': 'tp1'}, {a: 't2', 'bridge:b': 'tb1', 'patch:p1': null}),
+    {a: 't1', 'patch:p1': 'tp1'},
+  );
+});
+
+test('patchCurrent backfills active_takes without creating an undo entry and editLabel names take steps', () => {
+  const initial = {...state('shot'), active_takes: null};
+  const history = new EditHistory(initial);
+  assert.equal(history.patchCurrent(cur => ({...cur, active_takes: {a: 't1'}})), true);
+  assert.equal(history.entries.length, 1);
+  assert.equal(history.canUndo, false);
+  assert.deepEqual(history.value.active_takes, {a: 't1'});
+
+  const cleared = {...state('shot'), active_takes: {a: null}};
+  assert.equal(editLabel(history.value, cleared), 'Clear clip 1 take');
+  const switched = {...state('shot'), active_takes: {a: 't2'}};
+  assert.equal(editLabel(history.value, switched), 'Switch clip 1 take');
+  const bridgeSwitched = {...state('shot'), active_takes: {a: 't1', 'bridge:a': 'tb1'}};
+  assert.equal(editLabel(history.value, bridgeSwitched), 'Switch bridge 1 take');
+  const patchSwitched = {...state('shot'), active_takes: {a: 't1', 'patch:p1': 'tp1'}};
+  assert.equal(editLabel(history.value, patchSwitched), 'Switch patch take');
 });
