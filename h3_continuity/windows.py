@@ -2,7 +2,7 @@
 
 from comfy_api.latest import io
 
-from . import latents, riflex, seam_refiner, store, timing
+from . import latents, riflex, seam_refiner, store, timing, validation
 
 CATEGORY = "H3 Continuity"
 NEEDS_CORE = ("This ComfyUI has no MiniMax H3 context windows (Comfy-Org/ComfyUI pull request 17425); update ComfyUI "
@@ -77,6 +77,19 @@ class H3C_ContextWindows(io.ComfyNode):
                                        "duration exceeds H3's 362-frame native training horizon."),
             ],
             outputs=[io.Model.Output(), io.String.Output(display_name="info")],
+        )
+
+    @classmethod
+    def validate_inputs(cls, context_length=None, context_overlap=None, fuse_method=None, **kwargs):
+        return validation.first_error(
+            validation.validate_int_range(context_length, label="context_length", min_value=22, max_value=1000,
+                                          node="H3 Context Windows"),
+            validation.validate_int_range(context_overlap, label="context_overlap", min_value=5, max_value=1000,
+                                          node="H3 Context Windows"),
+            validation.validate_choice(
+                fuse_method, ("pyramid", "relative", "flat", "overlap-linear"),
+                label="fuse_method", node="H3 Context Windows",
+            ),
         )
 
     @classmethod
@@ -183,6 +196,45 @@ class H3C_JoinChain(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, name=None, first_segment=1, last_segment=0, **kwargs):
+        from .nodes import sequences_root
+        if (name is None or first_segment is None or last_segment is None
+                or isinstance(first_segment, bool) or isinstance(last_segment, bool)):
+            return float("nan")
+        try:
+            folder = store.sequence_dir(sequences_root(), name)
+            manifest_fp = store.manifest_fingerprint(folder)
+            if manifest_fp == "none":
+                return float("nan")
+            manifest = store.load_manifest(folder)
+            entries = {int(entry["index"]): entry for entry in manifest.get("segments", []) if "index" in entry}
+            first = int(first_segment)
+            last = int(last_segment) or max(entries, default=0)
+            if first < 1 or last < first or first not in entries or last not in entries:
+                return float("nan")
+            stamps = []
+            for index in range(first, last + 1):
+                entry = entries.get(index)
+                if entry is None:
+                    return float("nan")
+                stamps.append((index, *store.latent_stamp(folder, entry)))
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            return float("nan")
+        return (manifest_fp, first, last, tuple(stamps))
+
+    @classmethod
+    def validate_inputs(cls, name=None, first_segment=None, last_segment=None, **kwargs):
+        checks = [
+            validation.validate_segment_range(first_segment, last_segment, node="H3 Join Chain"),
+        ]
+        if name is not None:
+            if not isinstance(name, str):
+                checks.append("H3 Join Chain: name must be a string.")
+            else:
+                checks.append(validation.validate_callable(store.validate_name, name))
+        return validation.first_error(*checks)
+
+    @classmethod
     def execute(
         cls,
         name,
@@ -193,16 +245,17 @@ class H3C_JoinChain(io.ComfyNode):
         seam_window_frames=seam_refiner.DEFAULT_WINDOW_FRAMES,
         refine_audio=True,
     ):
-        from .nodes import sequences_root
+        from .nodes import sequence_read_lock, sequences_root
         folder = store.sequence_dir(sequences_root(), name)
-        latent, info = chain_latent(
-            folder,
-            store.load_manifest(folder),
-            first_segment,
-            last_segment,
-            refine_mode=refine_mode,
-            seam_denoise=seam_denoise,
-            seam_window_frames=int(seam_window_frames),
-            refine_audio=refine_audio,
-        )
+        with sequence_read_lock(folder):
+            latent, info = chain_latent(
+                folder,
+                store.load_manifest(folder),
+                first_segment,
+                last_segment,
+                refine_mode=refine_mode,
+                seam_denoise=seam_denoise,
+                seam_window_frames=int(seam_window_frames),
+                refine_audio=refine_audio,
+            )
         return io.NodeOutput(latent, info)

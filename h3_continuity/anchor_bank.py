@@ -424,6 +424,32 @@ def _is_explicit_location_memory_item(item: dict, place_names: set[str]) -> bool
     return bool(_PIN_LOCATION_LABEL_RE.search(norm_label))
 
 
+def _selected_memory_target(parsed, index: int) -> int | None:
+    """First valid earlier box referenced by a same-scene (`new_scene=False`) `memory='selected'` cut."""
+    box = parsed.boxes[index]
+    if not box.cut or box.new_scene or box.memory != "selected":
+        return None
+    for item in box.memories:
+        if not isinstance(item, dict):
+            continue
+        candidates = [i for i, source in enumerate(parsed.boxes) if source.id == item.get("box")]
+        if len(candidates) != 1:
+            continue
+        source = candidates[0]
+        frame = item.get("frame", 0)
+        if type(frame) is not int or frame < 0:
+            continue
+        if (
+            source >= index
+            if parsed.tracks is None
+            else timeline.box_start(parsed, source) * timeline.FPS + frame
+            >= timeline.box_start(parsed, index) * timeline.FPS
+        ):
+            continue
+        return source
+    return None
+
+
 class LocationAnchorBank:
     """Per-track canonical location root registry across `parsed.boxes`."""
 
@@ -481,21 +507,33 @@ class LocationAnchorBank:
                 if box.memory == "off":
                     prior_root = None
                 else:
-                    start_pos = max(
-                        p
-                        for p, i in enumerate(indices[: pos + 1])
-                        if p == 0
-                        or (parsed.boxes[i].cut and parsed.boxes[i].new_scene)
-                        or is_in_chain_appearance_reset(parsed, i)
-                    )
-                    start = indices[start_pos]
-                    if start == idx:
-                        prior_root = None
-                    elif is_in_chain_appearance_reset(parsed, start):
-                        prior_root = start
+                    target = _selected_memory_target(parsed, idx)
+                    if target is not None:
+                        if is_in_chain_appearance_reset(parsed, target):
+                            prior_root = target
+                        elif target in self.resolved_roots:
+                            t_root = self.resolved_roots[target]
+                            prior_root = target if t_root is None else t_root
+                        else:
+                            t_root = resolve_location_root(parsed, target, entries=self.entries)
+                            prior_root = target if t_root is None else t_root
                     else:
-                        s_root = self.resolved_roots.get(start)
-                        prior_root = start if s_root is None else s_root
+                        start_pos = max(
+                            p
+                            for p, i in enumerate(indices[: pos + 1])
+                            if p == 0
+                            or (parsed.boxes[i].cut and parsed.boxes[i].new_scene)
+                            or is_in_chain_appearance_reset(parsed, i)
+                            or _selected_memory_target(parsed, i) is not None
+                        )
+                        start = indices[start_pos]
+                        if start == idx:
+                            prior_root = None
+                        elif is_in_chain_appearance_reset(parsed, start):
+                            prior_root = start
+                        else:
+                            s_root = self.resolved_roots.get(start)
+                            prior_root = start if s_root is None else s_root
 
             self.resolved_roots[idx] = prior_root
             if matched is not None:

@@ -1,0 +1,516 @@
+"""Unit tests for the built-in Studio dataset exporter service and CLI."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from h3_continuity import dataset_export, prompt_spec
+
+
+def _write_fake_safetensors(path: str, entry: dict, tensors: dict[str, bytes] | None = None) -> None:
+    """Write a valid safetensors v1 binary file containing `__metadata__.h3c` and dummy tensor payloads."""
+    tensor_map = tensors if tensors is not None else {"video": b"\x00" * 16, "audio": b"\x01" * 8}
+    header: dict = {"__metadata__": {"h3c": json.dumps(entry)}}
+    offset = 0
+    payload_parts: list[bytes] = []
+    for name, raw in tensor_map.items():
+        header[name] = {
+            "dtype": "U8",
+            "shape": [len(raw)],
+            "data_offsets": [offset, offset + len(raw)],
+        }
+        offset += len(raw)
+        payload_parts.append(raw)
+    header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<Q", len(header_bytes)))
+        handle.write(header_bytes)
+        for part in payload_parts:
+            handle.write(part)
+
+
+def _sample_prompt_spec() -> dict:
+    return {
+        "version": 1,
+        "advanced": False,
+        "mode": "base",
+        "shots": [
+            {
+                "number": 1,
+                "composition": {"shot_size": "Medium close-up"},
+                "subject_state": {"summary": "A violinist stands on a rainy cobblestone alley"},
+                "action_chain": {"primary_action": "She lifts the bow and plays a slow melancholic note"},
+                "camera_chain": {"movement": "push in", "speed": "slow"},
+            }
+        ],
+    }
+
+
+def _build_fixture_sequence(root: str) -> tuple[str, dict, dict]:
+    """Create a realistic sequence folder with active segments, archived takes, marks, video, and overlap sidecars."""
+    seq_dir = os.path.join(root, "h3_sequences", "demo_seq")
+    os.makedirs(seq_dir, exist_ok=True)
+
+    spec = _sample_prompt_spec()
+    timeline = {
+        "version": 1,
+        "requires": ["structured-prompts-1"],
+        "boxes": [
+            {
+                "id": "b1",
+                "frames": 81,
+                "seed": 111,
+                "prompt_spec": spec,
+                "prompt": "stale raw prompt that should be compiled from prompt_spec",
+            },
+            {
+                "id": "b2",
+                "frames": 81,
+                "seed": 222,
+                "prompt": "Raindrops splash as the camera follows her footsteps.",
+            },
+            {
+                "id": "b3",
+                "frames": 45,
+                "seed": 333,
+                "prompt": "Imported stock footage clip.",
+            },
+        ],
+    }
+
+    seg1 = {
+        "index": 1,
+        "stem": "seg_0001",
+        "frames": 81,
+        "context_frames": 0,
+        "played": 81,
+        "carried_audio": False,
+        "latent_width": 832,
+        "latent_height": 480,
+        "audio_sample_rate": 48000,
+        "created": "2026-11-04T07:30:00",
+        "timeline": {"box": "b1", "seed": 111},
+        "generation": {"models": ["h3_base.safetensors"], "loras": [{"name": "style.safetensors", "strength": 0.7}]},
+        "video": {"file": "seg_0001.mp4", "fps": 24, "width": 832, "height": 480, "frames": 81},
+    }
+    seg2 = {
+        "index": 2,
+        "stem": "seg_0002",
+        "frames": 97,
+        "context_frames": 16,
+        "played": 81,
+        "carried_audio": True,
+        "carried_from": "2026-11-04T07:30:00",
+        "latent_width": 832,
+        "latent_height": 480,
+        "audio_sample_rate": 48000,
+        "created": "2026-11-04T07:31:00",
+        "timeline": {"box": "b2", "seed": 222},
+        "generation": {"models": ["h3_base.safetensors"], "loras": []},
+        "video": {
+            "file": "seg_0002.mp4",
+            "fps": 24,
+            "width": 832,
+            "height": 480,
+            "frames": 81,
+            "overlap": {"file": "seg_0002_overlap.mp4", "frames": 4, "fps": 24},
+        },
+    }
+    seg3_imported = {
+        "index": 3,
+        "stem": "seg_0003",
+        "frames": 45,
+        "context_frames": 0,
+        "played": 45,
+        "imported": True,
+        "created": "2026-11-04T07:32:00",
+        "timeline": {"box": "b3", "seed": 333},
+        "video": {"file": "seg_0003.mp4", "fps": 24, "width": 832, "height": 480, "frames": 45},
+    }
+
+    manifest = {"version": 1, "name": "demo_seq", "segments": [seg1, seg2, seg3_imported], "takes": []}
+    with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2)
+
+    _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg1)
+    _write_fake_safetensors(
+        os.path.join(seq_dir, "seg_0002.safetensors"),
+        seg2,
+        {"video": b"\x02" * 16, "audio": b"\x03" * 8, "waveform": b"\x04" * 8},
+    )
+    _write_fake_safetensors(os.path.join(seq_dir, "seg_0003.safetensors"), seg3_imported, {"_imported": b""})
+    with open(os.path.join(seq_dir, "seg_0001.mp4"), "wb") as handle:
+        handle.write(b"MP4_SEG1")
+    with open(os.path.join(seq_dir, "seg_0002.mp4"), "wb") as handle:
+        handle.write(b"MP4_SEG2")
+    with open(os.path.join(seq_dir, "seg_0002_overlap.mp4"), "wb") as handle:
+        handle.write(b"MP4_SEG2_OVERLAP")
+    with open(os.path.join(seq_dir, "seg_0003.mp4"), "wb") as handle:
+        handle.write(b"MP4_SEG3")
+
+    # Archived takes: one high-rated keeper continuation, one low-rated blurry take
+    take1_dir = os.path.join(seq_dir, "takes", "2026-11-04T07-29-00")
+    take1_entry = {
+        "index": 2,
+        "stem": "seg_0002",
+        "frames": 97,
+        "context_frames": 16,
+        "played": 81,
+        "carried_audio": True,
+        "carried_from": "2026-11-04T07:30:00",
+        "latent_width": 832,
+        "latent_height": 480,
+        "audio_sample_rate": 48000,
+        "created": "2026-11-04T07:29:00",
+        "timeline": {"box": "b2", "seed": 999},
+        "generation": {"models": ["h3_base.safetensors"], "loras": [{"name": "rain.safetensors", "strength": 0.5}]},
+        "video": {
+            "file": "seg_0002.mp4",
+            "fps": 24,
+            "width": 832,
+            "height": 480,
+            "frames": 81,
+            "overlap": {"file": "seg_0002_overlap.mp4", "frames": 4, "fps": 24},
+        },
+    }
+    _write_fake_safetensors(os.path.join(take1_dir, "seg_0002.safetensors"), take1_entry)
+    with open(os.path.join(take1_dir, "seg_0002.mp4"), "wb") as handle:
+        handle.write(b"MP4_TAKE1")
+    with open(os.path.join(take1_dir, "seg_0002_overlap.mp4"), "wb") as handle:
+        handle.write(b"MP4_TAKE1_OVERLAP")
+
+    take2_dir = os.path.join(seq_dir, "takes", "2026-11-04T07-28-00")
+    take2_entry = {
+        "index": 1,
+        "stem": "seg_0001",
+        "frames": 81,
+        "context_frames": 0,
+        "played": 81,
+        "created": "2026-11-04T07:28:00",
+        "timeline": {"box": "b1", "seed": 888},
+        "generation": {"models": ["h3_base.safetensors"], "loras": []},
+    }
+    _write_fake_safetensors(os.path.join(take2_dir, "seg_0001.safetensors"), take2_entry)
+
+    marks = {
+        "version": 1,
+        "takes": {
+            "2026-11-04T07:30:00": {"rating": 5, "tag": "keeper, hero"},
+            "2026-11-04T07:31:00": {"rating": 4, "tag": "keeper"},
+            "2026-11-04T07:29:00": {"rating": 4, "tag": "alt, keeper"},
+            "2026-11-04T07:28:00": {"rating": 2, "tag": "blurry"},
+        },
+    }
+    with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+        json.dump(marks, handle, indent=1)
+
+    project_meta = {"id": "proj_demo", "title": "Rainy Violinist", "sequence": "demo_seq", "revision": 7}
+    return seq_dir, project_meta, timeline
+
+
+class DatasetExportTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.seq_dir, self.project_meta, self.timeline = _build_fixture_sequence(self.tmp.name)
+
+    def _read_jsonl(self, path: str) -> list[dict]:
+        with open(path, encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+
+    def test_full_export_preserves_latents_prompts_lineage_overlap_and_provenance(self):
+        out_dir = os.path.join(self.tmp.name, "exports", "full")
+        res = dataset_export.export_sequence_dataset(
+            self.seq_dir,
+            out_dir,
+            project_metadata=self.project_meta,
+            timeline=self.timeline,
+            min_rating=4,
+            required_tags=["keeper"],
+            excluded_tags=["blurry"],
+            link_mode="hardlink",
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["sample_count"], 3)
+        self.assertEqual(res["skipped_count"], 2)  # seg3 imported + take2 low rating
+        skip_reasons = {item["reason"] for item in res["skipped"]}
+        self.assertEqual(skip_reasons, {"imported_no_latents", "rating_below_min"})
+
+        records = self._read_jsonl(res["manifest_path"])
+        self.assertEqual(len(records), 3)
+
+        # Record 1: active seg_0001 with validated & compiled prompt_spec
+        r1 = records[0]
+        self.assertEqual(r1["source"], "active")
+        self.assertEqual(r1["created"], "2026-11-04T07:30:00")
+        self.assertIsNone(r1["carried_from"])
+        self.assertEqual(r1["context_frames"], 0)
+        self.assertEqual(r1["played"], 81)
+        self.assertEqual(r1["rating"], 5)
+        self.assertEqual(r1["tag"], "keeper, hero")
+        expected_spec = prompt_spec.validate_prompt_spec(_sample_prompt_spec())
+        self.assertEqual(r1["prompt_spec"], expected_spec)
+        self.assertEqual(r1["prompt"], prompt_spec.compile_prompt_spec(expected_spec))
+        self.assertEqual(r1["generation"]["models"], ["h3_base.safetensors"])
+        self.assertIn("video", r1["tensors"])
+        self.assertIn("audio", r1["tensors"])
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, r1["files"]["latent"])))
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, r1["files"]["video"])))
+        self.assertNotIn("overlap", r1["files"])
+
+        # Record 2: active continuation seg_0002 with carried_from + overlap sidecar + raw prompt
+        r2 = records[1]
+        self.assertEqual(r2["source"], "active")
+        self.assertEqual(r2["created"], "2026-11-04T07:31:00")
+        self.assertEqual(r2["carried_from"], "2026-11-04T07:30:00")
+        self.assertEqual(r2["context_frames"], 16)
+        self.assertEqual(r2["played"], 81)
+        self.assertEqual(r2["rating"], 4)
+        self.assertEqual(r2["prompt"], "Raindrops splash as the camera follows her footsteps.")
+        self.assertNotIn("prompt_spec", r2)
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, r2["files"]["overlap"])))
+        self.assertEqual(r2["tensors"], ["audio", "video", "waveform"])
+
+        # Record 3: archived continuation take with overlap sidecar and generation provenance
+        r3 = records[2]
+        self.assertEqual(r3["source"], "take")
+        self.assertEqual(r3["created"], "2026-11-04T07:29:00")
+        self.assertEqual(r3["carried_from"], "2026-11-04T07:30:00")
+        self.assertEqual(r3["generation"]["loras"][0]["name"], "rain.safetensors")
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, r3["files"]["overlap"])))
+
+        # Verify hardlink actually linked inode on POSIX
+        src_stat = os.stat(os.path.join(self.seq_dir, "seg_0001.safetensors"))
+        dst_stat = os.stat(os.path.join(out_dir, r1["files"]["latent"]))
+        self.assertEqual(src_stat.st_ino, dst_stat.st_ino)
+
+    def test_active_only_continuation_only_and_tag_filters(self):
+        out_cont = os.path.join(self.tmp.name, "exports", "cont_active")
+        res = dataset_export.export_sequence_dataset(
+            self.seq_dir,
+            out_cont,
+            timeline=self.timeline,
+            active_only=True,
+            continuation_only=True,
+            include_video=False,
+            include_overlap=True,
+            link_mode="copy",
+        )
+        self.assertEqual(res["sample_count"], 1)
+        records = self._read_jsonl(res["manifest_path"])
+        self.assertEqual(records[0]["created"], "2026-11-04T07:31:00")
+        self.assertNotIn("video", records[0]["files"])
+        self.assertIn("overlap", records[0]["files"])
+        # Copy mode creates a distinct inode
+        src_stat = os.stat(os.path.join(self.seq_dir, "seg_0002.safetensors"))
+        dst_stat = os.stat(os.path.join(out_cont, records[0]["files"]["latent"]))
+        self.assertNotEqual(src_stat.st_ino, dst_stat.st_ino)
+
+        # Excluded tag filters out alt take
+        out_exc = os.path.join(self.tmp.name, "exports", "excluded")
+        res_exc = dataset_export.export_sequence_dataset(
+            self.seq_dir,
+            out_exc,
+            timeline=self.timeline,
+            min_rating=4,
+            excluded_tags=["alt"],
+        )
+        self.assertEqual(res_exc["sample_count"], 2)
+        self.assertTrue(any(s["reason"] == "excluded_tag" for s in res_exc["skipped"]))
+
+    def test_path_traversal_and_overwrite_guard(self):
+        allowed_root = os.path.join(self.tmp.name, "h3_datasets")
+        os.makedirs(allowed_root, exist_ok=True)
+
+        # Traversal rejected
+        for bad in ("../escape", "sub/../../escape", os.path.join(self.tmp.name, "outside"), "bad\x00path"):
+            with self.assertRaises(ValueError):
+                dataset_export.export_sequence_dataset(
+                    self.seq_dir,
+                    bad,
+                    allowed_root=allowed_root,
+                )
+
+        # Exporting into sequence folder itself rejected
+        with self.assertRaises(ValueError):
+            dataset_export.export_sequence_dataset(self.seq_dir, os.path.join(self.seq_dir, "nested"))
+
+        # First export succeeds; second without overwrite fails; with overwrite=True succeeds
+        res1 = dataset_export.export_sequence_dataset(
+            self.seq_dir,
+            "run_a",
+            allowed_root=allowed_root,
+            min_rating=5,
+        )
+        self.assertEqual(res1["sample_count"], 1)
+        with self.assertRaises(ValueError):
+            dataset_export.export_sequence_dataset(
+                self.seq_dir,
+                "run_a",
+                allowed_root=allowed_root,
+                min_rating=5,
+                overwrite=False,
+            )
+        res2 = dataset_export.export_sequence_dataset(
+            self.seq_dir,
+            "run_a",
+            allowed_root=allowed_root,
+            min_rating=4,
+            overwrite=True,
+        )
+        self.assertEqual(res2["sample_count"], 3)
+
+    def test_atomic_staging_leaves_no_partial_bundle_on_error(self):
+        out_dir = os.path.join(self.tmp.name, "exports", "atomic_fail")
+        with mock.patch.object(dataset_export, "_link_or_copy", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                dataset_export.export_sequence_dataset(self.seq_dir, out_dir, min_rating=4)
+        self.assertFalse(os.path.exists(out_dir))
+        exports_parent = os.path.dirname(out_dir)
+        self.assertEqual(os.listdir(exports_parent), [])
+
+    def test_export_project_dataset_acquires_sequence_read_lock(self):
+        datasets_dir = os.path.join(self.tmp.name, "h3_datasets")
+        lock_events: list[tuple[str, str]] = []
+
+        @contextlib.contextmanager
+        def _fake_read_lock(folder: str):
+            lock_events.append(("enter", folder))
+            try:
+                yield
+            finally:
+                lock_events.append(("exit", folder))
+
+        fake_project_store = types.SimpleNamespace(
+            LOCK=contextlib.nullcontext(),
+            _validate_id=lambda pid, label="project_id": pid,
+            load_current=lambda pid: {
+                "id": pid,
+                "title": self.project_meta["title"],
+                "sequence": "demo_seq",
+                "revision": 7,
+                "timeline": self.timeline,
+            },
+        )
+        fake_nodes = types.SimpleNamespace(
+            sequences_root=lambda: os.path.join(self.tmp.name, "h3_sequences"),
+            sequence_read_lock=_fake_read_lock,
+        )
+        fake_store = types.SimpleNamespace(
+            sequence_dir=lambda root, name: os.path.join(root, name),
+        )
+        fake_folder_paths = types.SimpleNamespace(
+            get_output_directory=lambda: self.tmp.name,
+        )
+
+        import h3_continuity
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "folder_paths": fake_folder_paths,
+                "h3_continuity.project_store": fake_project_store,
+                "h3_continuity.nodes": fake_nodes,
+                "h3_continuity.store": fake_store,
+            },
+        ), mock.patch.object(
+            h3_continuity, "project_store", fake_project_store, create=True
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "store", fake_store, create=True
+        ):
+            res = dataset_export.export_project_dataset(
+                "proj_demo",
+                output_dir="curated_v1",
+                min_rating=4,
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["sample_count"], 3)
+        self.assertEqual(res["output_dir"], os.path.realpath(os.path.join(datasets_dir, "curated_v1")))
+        self.assertEqual(lock_events, [("enter", self.seq_dir), ("exit", self.seq_dir)])
+
+    def test_cli_produces_identical_bundle_and_manifest(self):
+        proj_json_path = os.path.join(self.tmp.name, "project.json")
+        with open(proj_json_path, "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "format": "h3c-project-json",
+                    "version": 1,
+                    "metadata": {
+                        "source_id": self.project_meta["id"],
+                        "title": self.project_meta["title"],
+                        "sequence": self.project_meta["sequence"],
+                        "revision": self.project_meta["revision"],
+                    },
+                    "timeline": self.timeline,
+                },
+                handle,
+            )
+
+        api_out = os.path.join(self.tmp.name, "exports", "via_api")
+        cli_out = os.path.join(self.tmp.name, "exports", "via_cli")
+
+        dataset_export.export_sequence_dataset(
+            self.seq_dir,
+            api_out,
+            project_metadata=self.project_meta,
+            timeline=self.timeline,
+            min_rating=4,
+            required_tags=["keeper"],
+            link_mode="copy",
+        )
+
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                os.path.join(repo_root, "tools", "export_dataset.py"),
+                "--sequence-dir",
+                self.seq_dir,
+                "--project-json",
+                proj_json_path,
+                "--output",
+                cli_out,
+                "--min-rating",
+                "4",
+                "--require-tag",
+                "keeper",
+                "--link-mode",
+                "copy",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        cli_summary = json.loads(proc.stdout)
+        self.assertTrue(cli_summary["ok"])
+        self.assertEqual(cli_summary["sample_count"], 3)
+
+        # Deterministic manifest.jsonl must be byte-for-byte identical
+        with open(os.path.join(api_out, "manifest.jsonl"), encoding="utf-8") as f1, open(
+            os.path.join(cli_out, "manifest.jsonl"), encoding="utf-8"
+        ) as f2:
+            self.assertEqual(f1.read(), f2.read())
+
+        self.assertEqual(
+            sorted(os.listdir(os.path.join(api_out, "samples"))),
+            sorted(os.listdir(os.path.join(cli_out, "samples"))),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

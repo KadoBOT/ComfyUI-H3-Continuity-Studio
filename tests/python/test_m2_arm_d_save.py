@@ -645,13 +645,19 @@ class M2ArmDSaveTests(unittest.TestCase):
             av.VideoFrame, "from_ndarray", side_effect=AssertionError("stack must stream-copy")
         ):
             view, _ = stacks.substitute(self.folder, parsed, saved_manifest, 1, 16)
-        stack_wave = store.load_waveform(self.folder, view["segments"][0])
+        stack_entry = view["segments"][0]
+        stack_wave = store.load_waveform(self.folder, stack_entry)
+        stack_ctx = int(stack_entry.get("context_frames") or 0)
+        ctx_s = timing.sample_at_frame(stack_ctx, sr)
+        if ctx_s > 0:
+            self.assertTrue(torch.allclose(stack_wave[:, :ctx_s], torch.full((2, ctx_s), 0.1), atol=1e-5))
+        played_wave = stack_wave[:, ctx_s:]
         c0 = timing.sample_at_frame(in_frame, sr)
         c1 = timing.sample_at_frame(out_frame, sr)
-        self.assertTrue(torch.allclose(stack_wave[:, :c0], torch.full((2, c0), 0.4), atol=1e-5))
-        self.assertTrue(torch.allclose(stack_wave[:, c1:], torch.full((2, stack_wave.shape[1] - c1), 0.4), atol=1e-5))
+        self.assertTrue(torch.allclose(played_wave[:, :c0], torch.full((2, c0), 0.4), atol=1e-5))
+        self.assertTrue(torch.allclose(played_wave[:, c1:], torch.full((2, played_wave.shape[1] - c1), 0.4), atol=1e-5))
         self.assertTrue(torch.allclose(
-            stack_wave[:, c0 + xf : c1 - xf],
+            played_wave[:, c0 + xf : c1 - xf],
             torch.full((2, c1 - c0 - 2 * xf), -0.65),
             atol=1e-4,
         ))

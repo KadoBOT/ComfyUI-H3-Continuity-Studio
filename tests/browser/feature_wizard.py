@@ -60,6 +60,117 @@ def _assert_no_overflow(page, label: str) -> None:
     assert dims["sw"] <= dims["cw"], f"Horizontal overflow at {label}: scrollWidth={dims['sw']} > clientWidth={dims['cw']}"
 
 
+_CONTRAST_JS = """(els) => {
+  function parseRgba(str) {
+    const m = str.match(/rgba?\\((\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?)(?:,\\s*(\\d+(?:\\.\\d+)?))?\\)/);
+    if (!m) return [0, 0, 0, 0];
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  }
+  function composite(fg, bg) {
+    const a = fg[3];
+    return [
+      fg[0] * a + bg[0] * (1 - a),
+      fg[1] * a + bg[1] * (1 - a),
+      fg[2] * a + bg[2] * (1 - a),
+      1,
+    ];
+  }
+  function effectiveBg(el) {
+    const layers = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+      if (bg[3] > 0) layers.push(bg);
+      if (bg[3] >= 1) break;
+      cur = cur.parentElement;
+    }
+    let acc = [255, 255, 255, 1];
+    for (let i = layers.length - 1; i >= 0; i--) {
+      acc = composite(layers[i], acc);
+    }
+    return acc;
+  }
+  function relLum(rgb) {
+    const ch = rgb.slice(0, 3).map((v) => {
+      const s = v / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  }
+  function contrastRatio(fg, bg) {
+    const l1 = relLum(fg);
+    const l2 = relLum(bg);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+  return els.map((el) => {
+    const fg = parseRgba(getComputedStyle(el).color);
+    const bg = effectiveBg(el);
+    const effFg = fg[3] < 1 ? composite(fg, bg) : fg;
+    return {
+      text: (el.textContent || '').trim(),
+      cls: el.className,
+      ratio: Number(contrastRatio(effFg, bg).toFixed(2)),
+    };
+  });
+}"""
+
+
+def _assert_badges_contrast(page, label: str, min_ratio: float = 4.5) -> None:
+    results = page.locator("#h3-wizard-root .h3w-badge--accent, #h3-wizard-root .h3w-badge--ok").evaluate_all(_CONTRAST_JS)
+    assert results, f"Expected at least one accent/ok badge at {label}"
+    low = [r for r in results if r["ratio"] < min_ratio]
+    assert not low, f"Low badge contrast at {label} (< {min_ratio}:1): {low}"
+
+
+def _assert_primary_hover_contrast(page, label: str, min_ratio: float = 4.5) -> None:
+    btn = page.locator("#h3-wizard-root .h3w-btn--primary:not(:disabled)").first
+    btn.hover()
+    res = btn.evaluate(f"el => ({_CONTRAST_JS})([el])[0]")
+    assert res["ratio"] >= min_ratio, f"Low primary button hover contrast at {label}: {res}"
+
+
+def _assert_scrollable_regions_focusable(page, selector: str, expected_min: int, label: str) -> None:
+    regions = page.locator(selector).evaluate_all(
+        """els => els.map(el => ({
+          tag: el.tagName.toLowerCase(),
+          tabindex: el.getAttribute('tabindex'),
+          role: el.getAttribute('role'),
+          ariaLabel: el.getAttribute('aria-label') || '',
+        }))"""
+    )
+    assert len(regions) >= expected_min, f"Expected >= {expected_min} scrollable regions ({selector}) at {label}, got {len(regions)}"
+    for reg in regions:
+        assert reg["tabindex"] == "0", f"Missing tabindex='0' on {selector} at {label}: {reg}"
+        assert reg["role"] == "region", f"Missing role='region' on {selector} at {label}: {reg}"
+        assert reg["ariaLabel"].strip(), f"Missing aria-label on {selector} at {label}: {reg}"
+
+
+def _active_element_info(page) -> dict:
+    return page.evaluate(
+        """() => {
+          const el = document.activeElement;
+          const root = document.getElementById('h3-wizard-root');
+          return {
+            tag: el ? el.tagName.toLowerCase() : '',
+            id: el ? el.id : '',
+            inWizard: Boolean(el && root && root.contains(el)),
+            step: el ? el.getAttribute('data-step') : null,
+            goalId: el ? el.getAttribute('data-goal-id') : null,
+            ifaceId: el ? el.getAttribute('data-iface-id') : null,
+            addonId: el ? el.getAttribute('data-addon-id') : null,
+            stage: el ? el.getAttribute('data-stage') : null,
+            nodeId: el ? el.getAttribute('data-node-id') : null,
+            scenarioId: el ? el.getAttribute('data-scenario-id') : null,
+            clientId: el ? el.getAttribute('data-client-id') : null,
+            access: el ? el.getAttribute('data-access') : null,
+            cat: el ? el.getAttribute('data-cat') : null,
+            toolName: el ? el.getAttribute('data-tool-name') : null,
+            ariaCurrent: el ? el.getAttribute('aria-current') : null,
+          };
+        }"""
+    )
+
+
 def _verify_all_wizard_links(base_url: str, urls: set[str]) -> None:
     wizard_base = f"{base_url}{SUBPATH}/wizard/"
     checked = 0
@@ -223,7 +334,7 @@ def run_tests() -> None:
                     collected_links.add(href)
             _assert_no_overflow(page, "matrix tab desktop")
 
-            # 5. Tab 4 — MCP & Automation Builder (all 66 tools + client configurator)
+            # 5. Tab 4 — MCP & Automation Builder (all 67 tools + client configurator)
             page.locator("#h3w-tab-mcp").click()
             assert page.locator("#h3w-tab-mcp").get_attribute("aria-selected") == "true"
             assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in mcp tab"
@@ -235,7 +346,7 @@ def run_tests() -> None:
             assert "https://studio.example.com/comfy" in page.locator('[data-mcp-snippet="true"]').inner_text()
 
             tool_rows = page.locator('[data-tool-list="true"] button.h3w-item-row')
-            assert tool_rows.count() == 66, f"Expected 66 MCP tool rows, got {tool_rows.count()}"
+            assert tool_rows.count() == 67, f"Expected 67 MCP tool rows, got {tool_rows.count()}"
             page.locator('button.h3w-chip[data-cat="timeline"]').click()
             assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == 8
             page.locator('button.h3w-chip[data-cat="all"]').click()
@@ -274,13 +385,110 @@ def run_tests() -> None:
             assert page.locator("#h3w-tab-matrix").get_attribute("aria-selected") == "true"
             assert page.locator('button.h3w-chip[data-scenario-id="locked_music_cut"]').get_attribute("aria-pressed") == "true"
 
-            # 7b. Theme compatibility (MkDocs Material default vs slate)
+            # 7b. Theme compatibility (MkDocs Material default vs slate) & badge/hover contrast
             page.goto(f"{wizard_url}#tab=guided", wait_until="networkidle")
+            for scheme in ("default", "slate"):
+                page.evaluate(f"document.body.setAttribute('data-md-color-scheme', '{scheme}')")
+                page.locator("#h3w-tab-guided").click()
+                page.locator('button.h3w-step-btn[data-step="1"]').click()
+                _assert_badges_contrast(page, f"guided step 1 ({scheme})")
+                _assert_primary_hover_contrast(page, f"guided step 1 ({scheme})")
+                page.locator('button.h3w-step-btn[data-step="2"]').click()
+                _assert_badges_contrast(page, f"guided step 2 ({scheme})")
+                page.locator('button.h3w-step-btn[data-step="3"]').click()
+                _assert_badges_contrast(page, f"guided step 3 ({scheme})")
+                page.locator("#h3w-tab-nodes").click()
+                _assert_badges_contrast(page, f"nodes ({scheme})")
+                _assert_primary_hover_contrast(page, f"nodes ({scheme})")
+                page.locator("#h3w-tab-mcp").click()
+                _assert_badges_contrast(page, f"mcp ({scheme})")
+
             page.evaluate("document.body.setAttribute('data-md-color-scheme', 'default')")
             bg_light = page.locator("#h3-wizard-root").evaluate("el => getComputedStyle(el).backgroundColor")
             page.evaluate("document.body.setAttribute('data-md-color-scheme', 'slate')")
             bg_dark = page.locator("#h3-wizard-root").evaluate("el => getComputedStyle(el).backgroundColor")
             assert bg_light != bg_dark, f"Expected distinct light/dark wizard backgrounds, got {bg_light} == {bg_dark}"
+
+            # 7c. Focusable scrollable regions (.h3w-table-wrap and .h3w-pre)
+            page.goto(f"{wizard_url}#tab=nodes&node=H3C_Timeline", wait_until="networkidle")
+            _assert_scrollable_regions_focusable(page, "#h3-wizard-root .h3w-table-wrap", 1, "nodes tab")
+            page.goto(f"{wizard_url}#tab=matrix", wait_until="networkidle")
+            _assert_scrollable_regions_focusable(page, "#h3-wizard-root .h3w-table-wrap", 3, "matrix tab")
+            page.goto(f"{wizard_url}#tab=mcp", wait_until="networkidle")
+            _assert_scrollable_regions_focusable(page, "#h3-wizard-root pre.h3w-pre", 2, "mcp tab")
+
+            # 7d. Focus preservation across update() re-renders and non-stealing on initial load / hashchange
+            page.goto("about:blank")
+            page.goto(f"{wizard_url}#tab=guided&step=1", wait_until="networkidle")
+            assert not _active_element_info(page)["inWizard"], "Initial load should not steal focus into wizard"
+            page.evaluate("window.location.hash = '#tab=matrix'")
+            assert not _active_element_info(page)["inWizard"], "External hashchange should not steal focus into wizard"
+
+            page.locator("#h3w-tab-guided").click()
+            assert _active_element_info(page)["id"] == "h3w-tab-guided"
+
+            second_goal = catalog["guided"]["goals"][1]["id"]
+            page.locator(f'button.h3w-choice[data-goal-id="{second_goal}"]').click()
+            assert _active_element_info(page)["goalId"] == second_goal
+
+            page.locator('button.h3w-step-btn[data-step="2"]').click()
+            assert _active_element_info(page)["step"] == "2"
+
+            # Next on step 2 disappears on step 3 -> fallback to active step button
+            page.locator('button[data-wizard-next="true"]').click()
+            info = _active_element_info(page)
+            assert info["inWizard"] and info["tag"] != "body" and info["ariaCurrent"] == "step" and info["step"] == "3"
+
+            # Add-on toggle retains focus
+            first_addon = catalog["guided"]["addons"][0]["id"]
+            page.locator(f'button.h3w-choice[data-addon-id="{first_addon}"]').click()
+            assert _active_element_info(page)["addonId"] == first_addon
+
+            # Previous from step 2 -> step 1 disables Previous -> fallback to active step button
+            page.locator('button.h3w-step-btn[data-step="2"]').click()
+            page.locator('button[data-wizard-prev="true"]').click()
+            info = _active_element_info(page)
+            assert info["inWizard"] and info["tag"] != "body" and info["ariaCurrent"] == "step" and info["step"] == "1"
+
+            # Compare views & joins jumps to matrix tab and focuses tab button
+            page.locator('button[data-compare-views="true"]').click()
+            assert _active_element_info(page)["id"] == "h3w-tab-matrix"
+
+            # Matrix scenario chip retains focus, Clear highlight falls back to #h3w-tab-matrix
+            first_scen = catalog["matrix"]["scenarios"][0]["id"]
+            page.locator(f'button.h3w-chip[data-scenario-id="{first_scen}"]').click()
+            assert _active_element_info(page)["scenarioId"] == first_scen
+            page.locator('button[data-clear-scenario="true"]').click()
+            assert _active_element_info(page)["id"] == "h3w-tab-matrix"
+
+            # Cross-tab jump from Guided node pill -> focuses target node row
+            page.locator("#h3w-tab-guided").click()
+            page.locator('[data-recipe-panel="true"] button.h3w-pill-btn--accent', has_text="H3C_Timeline").first.click()
+            assert _active_element_info(page)["nodeId"] == "H3C_Timeline"
+
+            # Nodes stage chip & row retain focus
+            page.locator('button.h3w-chip[data-stage="continuity"]').click()
+            assert _active_element_info(page)["stage"] == "continuity"
+            page.locator('button.h3w-chip[data-stage="all"]').click()
+            assert _active_element_info(page)["stage"] == "all"
+            page.locator('[data-node-list="true"] button[data-node-id="H3C_ContinuityProtection"]').click()
+            assert _active_element_info(page)["nodeId"] == "H3C_ContinuityProtection"
+
+            # MCP client chip, checkbox, access chip, category chip, and tool row retain focus
+            page.locator("#h3w-tab-mcp").click()
+            assert _active_element_info(page)["id"] == "h3w-tab-mcp"
+            page.locator('button.h3w-chip[data-client-id="claude"]').click()
+            assert _active_element_info(page)["clientId"] == "claude"
+            page.locator("#h3w-use-token").click()
+            assert _active_element_info(page)["id"] == "h3w-use-token"
+            page.locator('button.h3w-chip[data-access="ro"]').click()
+            assert _active_element_info(page)["access"] == "ro"
+            page.locator('button.h3w-chip[data-access="all"]').click()
+            assert _active_element_info(page)["access"] == "all"
+            page.locator('button.h3w-chip[data-cat="timeline"]').click()
+            assert _active_element_info(page)["cat"] == "timeline"
+            page.locator('[data-tool-list="true"] button[data-tool-name="h3_timeline_edit"]').click()
+            assert _active_element_info(page)["toolName"] == "h3_timeline_edit"
 
             # 8. Mobile responsiveness (390x844 and 360x740) across all 4 tabs
             for vw, vh in ((390, 844), (360, 740)):
@@ -301,7 +509,7 @@ def run_tests() -> None:
         assert not page_errors, f"Page errors observed: {page_errors}"
         assert not http_errors, f"HTTP >=400 responses observed: {http_errors}"
         print(
-            f"PASS: feature_wizard.py verified 28 nodes, 66 MCP tools, all 6 goals, "
+            f"PASS: feature_wizard.py verified 28 nodes, 67 MCP tools, all 6 goals, "
             f"hash deep links, desktop+mobile zero overflow, and {len(collected_links)} guide links."
         )
     finally:

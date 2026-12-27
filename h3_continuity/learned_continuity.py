@@ -1316,7 +1316,7 @@ if _comfy_io is not None:
         @classmethod
         def define_schema(cls):
             cal_opts = list_bundled_safetensors(VAE_CALIBRATOR_FILENAME)
-            lora_opts = list_bundled_safetensors(VAE_CALIBRATOR_FILENAME)
+            lora_opts = list_bundled_safetensors(SEAM_LORA_FILENAME)
             return _comfy_io.Schema(
                 node_id="H3C_LearnedContinuity",
                 display_name=LEARNED_CONTINUITY_WHO,
@@ -1392,6 +1392,35 @@ if _comfy_io is not None:
                     _comfy_io.String.Output(display_name="info"),
                 ],
             )
+
+        @classmethod
+        def validate_inputs(
+            cls,
+            enable_vae_calibrator=None,
+            calibrator_weights=None,
+            calibrator_blend=None,
+            enable_seam_lora=None,
+            lora_weights=None,
+            seam_lora_strength=None,
+            seam_scoped=None,
+            **kwargs,
+        ):
+            from . import validation
+            checks = [
+                validation.validate_float_range(
+                    calibrator_blend, label="calibrator_blend", min_value=0.0, max_value=1.0,
+                    node=LEARNED_CONTINUITY_WHO,
+                ),
+                validation.validate_float_range(
+                    seam_lora_strength, label="seam_lora_strength", min_value=0.0, max_value=2.0,
+                    node=LEARNED_CONTINUITY_WHO,
+                ),
+            ]
+            if calibrator_weights is not None and not isinstance(calibrator_weights, str):
+                checks.append(f"{LEARNED_CONTINUITY_WHO}: calibrator_weights must be a string.")
+            if lora_weights is not None and not isinstance(lora_weights, str):
+                checks.append(f"{LEARNED_CONTINUITY_WHO}: lora_weights must be a string.")
+            return validation.first_error(*checks)
 
         @classmethod
         def execute(
@@ -1527,6 +1556,37 @@ if _comfy_io is not None:
                     _comfy_io.String.Output(display_name="info"),
                 ],
             )
+
+        @classmethod
+        def validate_inputs(
+            cls,
+            enable_seam_adapter=None,
+            adapter_weights=None,
+            seam_adapter_strength=None,
+            enable_phase_deflicker=None,
+            deflicker_strength=None,
+            enable_audio_stabilizer=None,
+            audio_stabilizer_strength=None,
+            **kwargs,
+        ):
+            from . import validation
+            checks = [
+                validation.validate_float_range(
+                    seam_adapter_strength, label="seam_adapter_strength", min_value=0.0, max_value=1.0,
+                    node=SEAM_POLISH_WHO,
+                ),
+                validation.validate_float_range(
+                    deflicker_strength, label="deflicker_strength", min_value=0.0, max_value=1.0,
+                    node=SEAM_POLISH_WHO,
+                ),
+                validation.validate_float_range(
+                    audio_stabilizer_strength, label="audio_stabilizer_strength", min_value=0.0, max_value=1.0,
+                    node=SEAM_POLISH_WHO,
+                ),
+            ]
+            if adapter_weights is not None and not isinstance(adapter_weights, str):
+                checks.append(f"{SEAM_POLISH_WHO}: adapter_weights must be a string.")
+            return validation.first_error(*checks)
 
         @classmethod
         def execute(

@@ -1,16 +1,33 @@
 """Render a scene file's boxes on a ComfyUI server, one queued run per box, timing each run.
 
-python tools/render_scene.py --server http://127.0.0.1:8189 --graph speed_graph.json --scene scene.json
-    --project lamps_off [--copy-from lamps_shared] [--box 1] [--cap 120] [--set key=json]
-    [--context 22] [--frames lamps=107]"""
+python tools/render_scene.py --server http://127.0.0.1:8189 --scene scene.json --project lamps_off
+    [--graph examples/prefixstream_scenes/smoke/graphs/canonical_h3_api.json]
+    [--sequences $COMFY_ROOT/output/h3_sequences] [--copy-from lamps_shared]
+    [--box 1] [--cap 120] [--set key=json] [--context 22] [--frames lamps=107]"""
 
 import argparse
 import copy
 import json
+import os
 import shutil
 import time
 import urllib.request
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_GRAPH = ROOT / "examples" / "prefixstream_scenes" / "smoke" / "graphs" / "canonical_h3_api.json"
+
+
+def default_sequences_root(env=None):
+    comfy = (os.environ if env is None else env).get("COMFY_ROOT")
+    return str(Path(comfy) / "output" / "h3_sequences") if comfy else None
+
+
+def resolve_sequences_root(sequences, copy_from, env=None):
+    resolved = sequences or default_sequences_root(env)
+    if copy_from and not resolved:
+        raise ValueError("--copy-from requires --sequences or the COMFY_ROOT environment variable")
+    return resolved
 
 
 def call(server, path, body=None):
@@ -70,26 +87,32 @@ def render(server, graph, scene, project, cap, box=None, overrides=None, context
             break
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--server", default="http://127.0.0.1:8189")
-    parser.add_argument("--graph", required=True)
+    parser.add_argument("--graph", default=str(DEFAULT_GRAPH),
+                        help="ComfyUI API prompt graph; defaults to the canonical H3 smoke graph")
     parser.add_argument("--scene", required=True)
     parser.add_argument("--project", required=True)
-    parser.add_argument("--sequences", default="D:/development/rambrogi/work/.h3c-wave1-worker/output/h3_sequences")
+    parser.add_argument("--sequences", default=default_sequences_root(),
+                        help="Sequences root for --copy-from; defaults to $COMFY_ROOT/output/h3_sequences")
     parser.add_argument("--copy-from")
     parser.add_argument("--box", type=int)
     parser.add_argument("--cap", type=float, default=120)
     parser.add_argument("--set", action="append", default=[], help="timeline key=json value")
     parser.add_argument("--context", type=int, help="override the Timeline's context_frames")
     parser.add_argument("--frames", action="append", default=[], help="box id=generated frames")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    try:
+        sequences_root = resolve_sequences_root(args.sequences, args.copy_from)
+    except ValueError as exc:
+        parser.error(str(exc))
     graph = json.loads(Path(args.graph).read_text(encoding="utf-8"))
     scene = json.loads(Path(args.scene).read_text(encoding="utf-8"))
     overrides = {key: json.loads(value) for key, value in (item.split("=", 1) for item in args.set)}
     frames = {key: int(value) for key, value in (item.split("=", 1) for item in args.frames)}
     if args.copy_from:
-        shutil.copytree(Path(args.sequences) / args.copy_from, Path(args.sequences) / args.project)
+        shutil.copytree(Path(sequences_root) / args.copy_from, Path(sequences_root) / args.project)
     for result in render(args.server, graph, scene, args.project, args.cap, args.box, overrides, args.context, frames):
         print(json.dumps({key: result[key] for key in ("seconds", "status", "info")}))
 

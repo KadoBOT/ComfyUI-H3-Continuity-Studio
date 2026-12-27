@@ -6,12 +6,13 @@ import copy
 import hashlib
 import json
 import os
+import tempfile
 import threading
 
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from . import audio_tracks, media, sequence_mastering, store, timing
+from . import atomic_io, audio_tracks, media, sequence_mastering, store, timing
 from . import timeline as rules
 from .nodes import _notify, _prune_video_files, sequence_lock
 
@@ -39,20 +40,37 @@ def keep_source(folder, name, slot, images, audios, width, height, digest):
         return False
     os.makedirs(folder, exist_ok=True)
     frames = images[slot]
-    temporary = os.path.join(folder, f"{name}_source.mp4.tmp.mp4")
-    media.write_segment_video(temporary, frames, timing.FPS, SOURCE_CRF, size=(width, height))
-    written, _ = media._replace(temporary, os.path.join(folder, f"{name}_source.mp4"))
+    video_dst = os.path.join(folder, f"{name}_source.mp4")
     audio_file = f"{name}_source.safetensors"
-    if heard:
-        waveform = audios[sound]["waveform"][0, :2].float().cpu().contiguous()
-        save_file({"waveform": waveform}, os.path.join(folder, audio_file),
-                  metadata={"sample_rate": str(int(audios[sound]["sample_rate"]))})
-    with sequence_lock(folder):
-        manifest = store.load_manifest(folder)
-        manifest["source"] = {"file": os.path.basename(written), "audio": audio_file if heard else None, "slot": slot,
-                              "frames": int(frames.shape[0]), "width": width, "height": height,
-                              "fingerprint": fingerprint}
-        store.write_manifest(folder, manifest)
+    audio_dst = os.path.join(folder, audio_file)
+    video_tmp = None
+    audio_tmp = None
+    try:
+        fd, video_tmp = tempfile.mkstemp(dir=folder, prefix=f".{name}_source.", suffix=".tmp.mp4")
+        os.close(fd)
+        media.write_segment_video(video_tmp, frames, timing.FPS, SOURCE_CRF, size=(width, height))
+        atomic_io.fsync_path(video_tmp)
+        if heard:
+            waveform = audios[sound]["waveform"][0, :2].float().cpu().contiguous()
+            fd, audio_tmp = tempfile.mkstemp(dir=folder, prefix=f".{name}_source.", suffix=".tmp.safetensors")
+            os.close(fd)
+            save_file({"waveform": waveform}, audio_tmp,
+                      metadata={"sample_rate": str(int(audios[sound]["sample_rate"]))})
+            atomic_io.fsync_path(audio_tmp)
+        with sequence_lock(folder):
+            written, _ = media._replace(video_tmp, video_dst)
+            video_tmp = None
+            if heard:
+                atomic_io.replace_with_retry(audio_tmp, audio_dst)
+                audio_tmp = None
+            manifest = store.load_manifest(folder)
+            manifest["source"] = {"file": os.path.basename(written), "audio": audio_file if heard else None, "slot": slot,
+                                  "frames": int(frames.shape[0]), "width": width, "height": height,
+                                  "fingerprint": fingerprint}
+            store.write_manifest(folder, manifest)
+    finally:
+        atomic_io._remove_quiet(video_tmp)
+        atomic_io._remove_quiet(audio_tmp)
     return True
 
 

@@ -15,6 +15,7 @@ from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, refer
 from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos, sequence_mastering
 from . import nodes as continuity
 from . import timeline as rules
+from . import validation
 from .story_node import StoryType
 from .still_nodes import StillRecipeType
 
@@ -228,7 +229,7 @@ def _check_cancelled(cancelled):
 
 def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None,
             *, stale_cache=None, cancelled=None, _lock_held=False, materialize_video=None, include_cached_videos=True,
-            background_video=True, pin_target_audio=False):
+            background_video=True, pin_target_audio=False, precomputed_stacks=None, take_index=None):
     """`known` holds the node settings a bridge compares, None where they are unknown."""
     from contextlib import nullcontext
     do_video = materialize if materialize_video is None else materialize_video
@@ -236,6 +237,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         continuity.sequence_lock(folder) if (materialize or do_video) else continuity.sequence_read_lock(folder))
     with lock_ctx:
         _check_cancelled(cancelled)
+        if take_index is None:
+            take_index = stacks.TakeIndex(folder, cancelled=cancelled)
         segments = manifest["segments"]
         count = len(parsed.boxes)
         placed = store.placed(manifest, count)
@@ -252,7 +255,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if i in done or i in kept:
                 continue
             if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
-                resolved = stacks._resolve_base_entry(folder, parsed, manifest, i)
+                resolved = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
                 if (resolved is not None and resolved[1].get("video")
                         and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
                     done.add(i)
@@ -278,8 +281,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
         if parsed.layers or has_edits:
             restack = stacks.restacker(parsed, count, partial=True)
-            view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
-                                              make=materialize)
+            if precomputed_stacks is not None:
+                view, waiting = precomputed_stacks
+            else:
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
+                                                  make=materialize, take_index=take_index)
         complete = bool(count) and len(done | kept) == count and not missing and next_index is None
         track_mode = parsed.tracks is not None
         loop_trim = rules.is_loop_trim_active(parsed)
@@ -625,7 +631,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 or stacks._box_freeze(parsed, prev_idx) is not None
             )
             prev_entry = None if has_pinned else placed.get(prev_idx + 1)
-            prev_pair = (folder, prev_entry) if prev_entry is not None else stacks._resolve_base_entry(folder, parsed, manifest, prev_idx)
+            prev_pair = (
+                (folder, prev_entry)
+                if prev_entry is not None
+                else stacks._resolve_base_entry(folder, parsed, manifest, prev_idx, take_index=take_index)
+            )
             if prev_pair is None:
                 continue
             prev_base = prev_pair[1]
@@ -634,7 +644,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 continue
             carried_audio_flag = bool(entry.get("carried_audio", True))
             current_tail = _tail_carry_digest(
-                folder, parsed, prev_idx, prev_entry, manifest, carried_c, carried_audio=carried_audio_flag
+                folder, parsed, prev_idx, prev_entry, manifest, carried_c,
+                carried_audio=carried_audio_flag, take_index=take_index,
             )
             recorded_tail = (entry.get("timeline") or {}).get("carried_tail")
             prev_trim_in, prev_trim_end, _ = stacks._box_trim(parsed, prev_idx)
@@ -661,7 +672,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 })
         last_idx = rules.last_clip_index(parsed)
         loop_info = _resolve_loop_source(
-            folder, name, parsed, manifest, context=context if context is not None else 39
+            folder, name, parsed, manifest, context=context if context is not None else 39, take_index=take_index
         ) if count else None
         if loop_info is not None:
             loop_box_idx = loop_info["box_index"]
@@ -735,7 +746,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     item["source_name"] = src_name
                 vid_entry = entry
                 if vid_entry is None and stacks._box_source_take(parsed, index) is not None:
-                    res_imp = stacks._resolve_base_entry(folder, parsed, manifest, index)
+                    res_imp = stacks._resolve_base_entry(folder, parsed, manifest, index, take_index=take_index)
                     vid_entry = res_imp[1] if res_imp is not None else None
                 imp_vid = (vid_entry or {}).get("video") if isinstance(vid_entry, dict) else None
                 if isinstance(imp_vid, dict) and imp_vid.get("width") and imp_vid.get("height"):
@@ -756,14 +767,16 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             box_patches = parsed.patches[index] if index < len(getattr(parsed, "patches", ())) else []
             has_box_layers = bool(box.id in parsed.layers and parsed.layers[box.id])
             if box_patches:
-                base_res = stacks._resolve_base_entry(folder, parsed, manifest, index)
+                base_res = stacks._resolve_base_entry(folder, parsed, manifest, index, take_index=take_index)
                 active_base = base_res[1].get("created") if base_res is not None else stacks._box_source_take(parsed, index)
                 patch_items = []
                 for patch in box_patches:
                     p_kind = patch.get("kind")
                     p_audio_mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
                     is_cpu_audio = p_kind == "audio_patch" and p_audio_mode in ("mute", "duck")
-                    resolved_patch = None if is_cpu_audio else stacks._resolve_patch_entry(folder, manifest, patch)
+                    resolved_patch = (
+                        None if is_cpu_audio else stacks._resolve_patch_entry(folder, manifest, patch, take_index=take_index)
+                    )
                     p_entry = resolved_patch[1] if resolved_patch is not None else None
                     is_stale = patches.is_stale_ai_patch(patch, p_entry, active_base)
                     if is_stale:
@@ -799,7 +812,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     patch_items.append(p_item)
                 item["patches"] = patch_items
             if box_patches or has_box_layers or stacks.has_clip_edits(parsed, index):
-                elig = patches.check_flatten_eligibility(parsed, index, folder, manifest)
+                elig = patches.check_flatten_eligibility(parsed, index, folder, manifest, take_index=take_index)
                 item["flatten"] = {
                     "mode": elig.mode,
                     "reason": elig.reason,
@@ -912,6 +925,10 @@ def read_request(body):
     return parsed, folder, known, None if context in (None, "") else int(context)
 
 
+def _layer_entries(manifest):
+    return {entry["layer"]: entry for entry in (manifest or {}).get("layers", []) if entry.get("layer")}
+
+
 def saved_manifest(folder, parsed, persist=False):
     """The sequence's manifest with every saved segment numbered by its box's place in `parsed` (store.align), so a
     box that moved keeps its take. With `persist`, a changed numbering is written back."""
@@ -968,17 +985,21 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
         reason = str(error).removeprefix("H3 Timeline: ")
         return "length", reason[:1].upper() + reason[1:] + ("" if reason.endswith(".") else ".")
     saved = record.get("memories", [])
+    layer_manifest = manifest if manifest is not None else (store.load_manifest(folder) if parsed.layers else None)
+    layer_entries = _layer_entries(layer_manifest)
     try:
-        memories = visual_memory.records(parsed, index, folder, entries, is_done, known.get("width"), known.get("height"))
+        memories = visual_memory.records(
+            parsed, index, folder, entries, is_done, known.get("width"), known.get("height"), layer_entries
+        )
     except ValueError as error:
         reason = str(error).removeprefix("H3 Timeline: ")
         return "memory", reason[:1].upper() + reason[1:] + "."
     if not store.has_segment_latents(files or folder, entry):
         return "files", "Its saved latents are missing."
     if ([[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-          item.get("new_scene", False)] for item in saved]
+          item.get("new_scene", False), item.get("layer")] for item in saved]
             != [[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-                 item.get("new_scene", False)] for item in memories]):
+                 item.get("new_scene", False), item.get("layer")] for item in memories]):
         return "sources", "Its visual memory sources changed."
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."
@@ -1119,7 +1140,7 @@ def _resize_stretch_to_canvas(image, width, height):
     return _resize_to_canvas(image, width, height, crop="disabled")
 
 
-def _resolve_loop_source(folder, name, parsed, manifest, *, context=39):
+def _resolve_loop_source(folder, name, parsed, manifest, *, context=39, take_index=None):
     """Metadata-only (zero PyAV decode) descriptor of the timeline's Loop-to-start source and readiness."""
     first_idx = rules.first_clip_index(parsed)
     last_idx = rules.last_clip_index(parsed)
@@ -1146,7 +1167,7 @@ def _resolve_loop_source(folder, name, parsed, manifest, *, context=39):
 
     # Priority 1 (multi-clip only): active rendered/imported/pinned/frozen Clip 1 visible Frame 0.
     if not is_single:
-        resolved = stacks._resolve_base_entry(folder, parsed, manifest, first_idx)
+        resolved = stacks._resolve_base_entry(folder, parsed, manifest, first_idx, take_index=take_index)
         if resolved is not None:
             cand_dir, cand_entry = resolved
             vid = cand_entry.get("video") if isinstance(cand_entry, dict) else None
@@ -1154,7 +1175,9 @@ def _resolve_loop_source(folder, name, parsed, manifest, *, context=39):
                 base_dir, base_entry = cand_dir, cand_entry
                 trim_in = stacks._box_trim(parsed, first_idx)[0]
                 freeze = stacks._box_freeze(parsed, first_idx)
-                active_patches = stacks._active_patches(folder, parsed, manifest, first_idx, base_entry)
+                active_patches = stacks._active_patches(
+                    folder, parsed, manifest, first_idx, base_entry, take_index=take_index
+                )
                 patches_at_start = [
                     (p, p_dir, p_entry)
                     for (p, p_dir, p_entry) in active_patches
@@ -1383,14 +1406,14 @@ def _default_tail_digest(base_entry, context, *, has_layers=False):
     })
 
 
-def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context, *, carried_audio=True):
+def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context, *, carried_audio=True, take_index=None):
     """Fingerprint of clip `prev_index`'s effective closing `context` frames (trim_out, freeze, layers, active patches)."""
     has_pinned = (
         stacks._box_source_take(parsed, prev_index) is not None
         or stacks._box_freeze(parsed, prev_index) is not None
     )
     base_pair = (
-        stacks._resolve_base_entry(folder, parsed, manifest, prev_index)
+        stacks._resolve_base_entry(folder, parsed, manifest, prev_index, take_index=take_index)
         if (has_pinned or prev_entry is None)
         else (folder, prev_entry)
     )
@@ -1400,7 +1423,7 @@ def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context
     trim_in, trim_end, _ = stacks._box_trim(parsed, prev_index)
     freeze = stacks._box_freeze(parsed, prev_index)
     tail_start = max(trim_in, trim_end - int(context))
-    active = stacks._active_patches(folder, parsed, manifest, prev_index, base_entry)
+    active = stacks._active_patches(folder, parsed, manifest, prev_index, base_entry, take_index=take_index)
     tail_patches = []
     for p, _pdir, p_entry in active:
         if p["out_frame"] <= tail_start or p["in_frame"] >= trim_end:
@@ -1640,9 +1663,13 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                 )
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
             wave = stack_wave.float().cpu()
+            s_ctx = int(stack_entry.get("context_frames") or 0)
             if not stack_entry.get("stack"):
-                s_ctx = int(stack_entry.get("context_frames") or 0)
                 p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
+                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                wave = wave[:, p0:p0 + want_vis]
+            elif s_ctx > 0:
+                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                 want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                 wave = wave[:, p0:p0 + want_vis]
             want_src = timing.sample_at_frame(context, int(stack_sr))
@@ -1860,9 +1887,13 @@ def _resolve_bridge_edge(
                 )
             vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
             wave = stack_wave.float().cpu()
+            s_ctx = int(stack_entry.get("context_frames") or 0)
             if not stack_entry.get("stack"):
-                s_ctx = int(stack_entry.get("context_frames") or 0)
                 p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
+                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                wave = wave[:, p0:p0 + want_vis]
+            elif s_ctx > 0:
+                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                 want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                 wave = wave[:, p0:p0 + want_vis]
             want_src = timing.sample_at_frame(edge_frames, int(stack_sr))
@@ -2436,20 +2467,30 @@ def status_test(parsed, folder, entries, known, context, *, stale_cache=None, ma
     return is_done, reasons
 
 
-def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True,
-                             pin_target_audio=False):
-    """Check (read-only) whether a materializing status actually needs to write manifest.json or start a build."""
+def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True,
+                               pin_target_audio=False, take_index=None):
+    """Check (read-only) whether a materializing status needs to write manifest.json or build stacks/videos.
+
+    Returns `(needs_write, precomputed_stacks)` where `precomputed_stacks` is `(view, waiting)` when stacks were
+    inspected and all fresh, or `None` otherwise.
+    """
     if aligned and os.path.isdir(folder):
-        return True
+        return True, None
     count = len(parsed.boxes)
+    view, waiting, precomputed_stacks = manifest, [], None
     if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(count)):
-        return True
+        view, waiting, needs_stack_build = stacks.inspect(
+            folder, parsed, manifest, count, partial=True, take_index=take_index
+        )
+        if needs_stack_build:
+            return True, None
+        precomputed_stacks = (view, waiting)
     if not materialize_video:
-        return False
+        return False, precomputed_stacks
     if parsed.tracks is not None:
-        return True
+        return True, None
     if not count:
-        return False
+        return False, precomputed_stacks
     placed = store.placed(manifest, count)
     done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
     kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
@@ -2457,7 +2498,7 @@ def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_
         if i in done or i in kept:
             continue
         if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
-            resolved = stacks._resolve_base_entry(folder, parsed, manifest, i)
+            resolved = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
             if (resolved is not None and resolved[1].get("video")
                     and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
                 done.add(i)
@@ -2468,29 +2509,39 @@ def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_
     spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
     _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known)
     if unchecked:
-        return False
+        return False, precomputed_stacks
     try:
         soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError:
-        return False
-    if complete:
-        joined = {**manifest, "segments": placed}
-        return store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                        loop_trim=rules.is_loop_trim_active(parsed)) is None
+        return False, precomputed_stacks
+    if complete and not waiting:
+        joined = {**view, "segments": store.placed(view, count)}
+        needs_video = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                               loop_trim=rules.is_loop_trim_active(parsed)) is None
+        return needs_video, None if needs_video else precomputed_stacks
     if parsed.video_slices and manifest.get("source"):
-        return True
+        return True, None
     playable = done | kept
     so_far_count = next((i for i in range(count) if i not in playable), count)
-    if so_far_count < 1 or so_far_count == count:
-        return False
-    joined = {**manifest, "segments": store.placed(manifest, so_far_count)}
+    if so_far_count < 1 or (so_far_count == count and not waiting):
+        return False, precomputed_stacks
+    joined = {**view, "segments": store.placed(view, so_far_count)}
     if len(joined["segments"]) != so_far_count or not all(entry.get("video") for entry in joined["segments"]):
-        return False
+        return False, precomputed_stacks
     indices = {box.id: index for index, box in enumerate(parsed.boxes)}
     inside = [entry for entry in spliced if indices.get(entry.get("box"), so_far_count) < so_far_count]
     kept_r = [entry for entry in replaced if indices.get(entry.get("box"), so_far_count) < so_far_count]
-    return store.current_full_video(folder, joined, [*inside, *kept_r], sources, key="preview_video") is None
+    needs_video = store.current_full_video(folder, joined, [*inside, *kept_r], sources,
+                                           key="preview_video", blend_seams=False) is None
+    return needs_video, None if needs_video else precomputed_stacks
+
+
+def _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known, *, materialize_video=True,
+                             pin_target_audio=False):
+    """Check (read-only) whether a materializing status actually needs to write manifest.json or start a build."""
+    return _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known,
+                                      materialize_video=materialize_video, pin_target_audio=pin_target_audio)[0]
 
 
 def _finish_status_timed_text(status, parsed, context):
@@ -2558,14 +2609,17 @@ def _request_status_prepared(body_name, parsed, folder, known, context, *, mater
             entries = {entry["index"]: entry for entry in manifest["segments"]}
             stale_cache = {}
             is_done, reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
-        need_write = _needs_materialize_write(folder, parsed, manifest, aligned, is_done, bridge_known,
-                                              materialize_video=do_video, pin_target_audio=pin_audio)
+        take_index = stacks.TakeIndex(folder, cancelled=cancelled)
+        need_write, precomputed_stacks = _inspect_materialize_write(
+            folder, parsed, manifest, aligned, is_done, bridge_known,
+            materialize_video=do_video, pin_target_audio=pin_audio, take_index=take_index)
         if not need_write:
-            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=materialize,
+            status = _status(name, folder, parsed, manifest, is_done, reasons, materialize=False,
                              managed_owner=managed_owner, known=bridge_known, stale_cache=stale_cache,
-                             cancelled=cancelled, _lock_held=True, materialize_video=do_video,
+                             cancelled=cancelled, _lock_held=True, materialize_video=False,
                              include_cached_videos=include_cached_videos, background_video=background_video,
-                             pin_target_audio=pin_audio)
+                             pin_target_audio=pin_audio, precomputed_stacks=precomputed_stacks,
+                             take_index=take_index)
             return _finish_status_timed_text(status, parsed, context)
 
     # Exclusive per-sequence write lock only when manifest persistence or video/stack materialization is required.
@@ -2857,44 +2911,91 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, name, **kwargs):
-        try:
+        def _compute():
             folder = store.sequence_dir(continuity.sequences_root(), name)
-        except (AttributeError, ValueError):
+            parsed = rules.parse(kwargs.get("timeline") or EMPTY_TIMELINE)
+            reference_replacements.refmods(parsed)
+            refmods.resolve(parsed)
+            value = (store.manifest_fingerprint(folder), [ref.get("stamp") for ref in parsed.refmods])
+            sources = {source + 1 for index in range(len(parsed.boxes)) for source, _, _ in rules.memory_sources(parsed, index)}
+            if any(box.memory == "framepack" for box in parsed.boxes):
+                from . import framepack_memory
+                for index, box in enumerate(parsed.boxes):
+                    if box.memory == "framepack":
+                        sources.update(src + 1 for src in framepack_memory.potential_sources(parsed, index))
+            if sources:
+                entries = {entry["index"]: entry for entry in saved_manifest(folder, parsed)["segments"]}
+                stamps = []
+                for index in sorted(sources):
+                    entry = entries.get(index)
+                    if entry and (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry)):
+                        stamps.append((index, *store.latent_stamp(folder, entry)))
+                    else:
+                        stamps.append((index, None))
+                value += (stamps,)
+            if parsed.audio_clips:
+                value += (audio_tracks.fingerprint(parsed),)
+            if parsed.pictures:
+                value += (studio_pictures.fingerprint(parsed),)
+            if parsed.reference_replacements:
+                value += (reference_replacements.fingerprint(parsed),)
+            if rules.is_loop_enabled(parsed):
+                fp_manifest = saved_manifest(folder, parsed)
+                loop_info = _resolve_loop_source(
+                    folder, os.path.basename(folder), parsed, fp_manifest,
+                    context=int(kwargs.get("context_frames", 39)),
+                )
+                value += (("loop", loop_info["source_record"] if loop_info else None),)
+            return (*value, voice_clips.fingerprint(parsed)) if parsed.voice_clips else value
+
+        if not isinstance(name, str):
             return float("nan")
-        parsed = rules.parse(kwargs.get("timeline") or EMPTY_TIMELINE)
-        reference_replacements.refmods(parsed)
-        refmods.resolve(parsed)
-        value = (store.manifest_fingerprint(folder), [ref.get("stamp") for ref in parsed.refmods])
-        sources = {source + 1 for index in range(len(parsed.boxes)) for source, _, _ in rules.memory_sources(parsed, index)}
-        if any(box.memory == "framepack" for box in parsed.boxes):
-            from . import framepack_memory
-            for index, box in enumerate(parsed.boxes):
-                if box.memory == "framepack":
-                    sources.update(src + 1 for src in framepack_memory.potential_sources(parsed, index))
-        if sources:
-            entries = {entry["index"]: entry for entry in saved_manifest(folder, parsed)["segments"]}
-            stamps = []
-            for index in sorted(sources):
-                entry = entries.get(index)
-                if entry and (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry)):
-                    stamps.append((index, *store.latent_stamp(folder, entry)))
-                else:
-                    stamps.append((index, None))
-            value += (stamps,)
-        if parsed.audio_clips:
-            value += (audio_tracks.fingerprint(parsed),)
-        if parsed.pictures:
-            value += (studio_pictures.fingerprint(parsed),)
-        if parsed.reference_replacements:
-            value += (reference_replacements.fingerprint(parsed),)
-        if rules.is_loop_enabled(parsed):
-            fp_manifest = saved_manifest(folder, parsed)
-            loop_info = _resolve_loop_source(
-                folder, os.path.basename(folder), parsed, fp_manifest,
-                context=int(kwargs.get("context_frames", 39)),
-            )
-            value += (("loop", loop_info["source_record"] if loop_info else None),)
-        return (*value, voice_clips.fingerprint(parsed)) if parsed.voice_clips else value
+        return validation.safe_fingerprint(_compute)
+
+    @classmethod
+    def validate_inputs(
+        cls,
+        name=None,
+        width=None,
+        height=None,
+        context_frames=None,
+        ref_image_size=None,
+        timeline=None,
+        audio_context_frames=None,
+        **kwargs,
+    ):
+        checks = [
+            validation.validate_dimension(width, label="width", min_value=32, max_value=MAX_RESOLUTION,
+                                          multiple=32, node="H3 Timeline"),
+            validation.validate_dimension(height, label="height", min_value=32, max_value=MAX_RESOLUTION,
+                                          multiple=32, node="H3 Timeline"),
+            validation.validate_context_frames(context_frames, timing.CONTEXT_OPTIONS, node="H3 Timeline"),
+            validation.validate_choice(ref_image_size, ("match", "max"), label="ref_image_size", node="H3 Timeline"),
+            validation.validate_int_range(audio_context_frames, label="audio_context_frames", min_value=0,
+                                          node="H3 Timeline"),
+        ]
+        if name is not None:
+            if not isinstance(name, str):
+                checks.append("H3 Timeline: name must be a string.")
+            else:
+                checks.append(validation.validate_callable(store.validate_name, name))
+        if timeline is not None:
+            tl_err = validation.validate_timeline_json(timeline, rules.parse, node="H3 Timeline")
+            checks.append(tl_err)
+            if tl_err is None:
+                raw = json.loads(timeline or "{}")
+                if isinstance(raw, dict):
+                    render_seed = raw.get("render_seed")
+                    if render_seed is not None and (type(render_seed) is not int or not 0 <= render_seed <= rules.MAX_SEED):
+                        checks.append(f"H3 Timeline: render_seed must be a whole number from 0 to {rules.MAX_SEED}")
+                    unfreeze_ending = raw.get("unfreeze_ending", False)
+                    if type(unfreeze_ending) is not bool:
+                        checks.append("H3 Timeline: unfreeze_ending must be true or false")
+                    elif unfreeze_ending and raw.get("render_box") is None:
+                        checks.append("H3 Timeline: unfreeze_ending requires render_box")
+                    elif unfreeze_ending and raw.get("rebuild_continuity") is not None:
+                        checks.append("H3 Timeline: unfreeze_ending cannot be combined with rebuild_continuity")
+        return validation.first_error(*checks)
 
     @classmethod
     def check_lazy_status(cls, timeline="{}", images=None, audios=None, videos=None, video_audios=None, **kwargs):
@@ -3063,6 +3164,7 @@ class H3C_Timeline(io.ComfyNode):
         plans = {}
         checked = {}
         by_index = {entry["index"]: entry for entry in manifest["segments"]}
+        layer_entries = _layer_entries(manifest)
         voices = {}
 
         def media(target, index):
@@ -3091,7 +3193,7 @@ class H3C_Timeline(io.ComfyNode):
                 return checked[index]
             try:
                 box = plan(index)
-                memories = visual_memory.records(parsed, index, folder, by_index, is_done, width, height)
+                memories = visual_memory.records(parsed, index, folder, by_index, is_done, width, height, layer_entries)
             except ValueError:
                 checked[index] = False
                 return False
@@ -3290,7 +3392,7 @@ class H3C_Timeline(io.ComfyNode):
                 manifest, context, carried_audio=effective_carry_audio,
             )
         sequence = continuity.SequenceRef(name, folder, next_index + 1, previous, video, audio)
-        memories = visual_memory.records(parsed, next_index, folder, by_index, is_done, width, height)
+        memories = visual_memory.records(parsed, next_index, folder, by_index, is_done, width, height, layer_entries)
         memory_args = {}
         if video is not None:
             carry_tok = timing.tokens_for_frames(context) if (context >= 5 and context % 17 == 5) else int(video.shape[2])
@@ -3318,9 +3420,11 @@ class H3C_Timeline(io.ComfyNode):
                         "video; falling back to finished _last.png, which may mismatch carried latents."
                     )
         if memories:
-            memory_args["memories"] = visual_memory.load(folder, by_index, memories, vae=vae, width=width, height=height)
+            memory_args["memories"] = visual_memory.load(
+                folder, by_index, memories, layer_entries, vae=vae, width=width, height=height
+            )
             memory_args["memory_frames"] = [item.get("frames") for item in memories]
-            memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories)
+            memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories, layer_entries)
             box.prompt = visual_memory.box_prompt(parsed, next_index, context, box, memories)
             sources = list(dict.fromkeys(str(item["index"]) for item in memories))
             if any("framepack_tier" in item for item in memories):
@@ -4242,7 +4346,7 @@ class H3C_Timeline(io.ComfyNode):
         plan = layers.plan(parsed, index, item, context, carry_audio, width, height, ref_image_size, images, audios,
                            audio_context_frames=audio_context_frames)
         hashes = MediaHashes(images, audios)
-        layer_entries = {entry["layer"]: entry for entry in manifest.get("layers", [])}
+        layer_entries = _layer_entries(manifest)
         memories = visual_memory.records(view, index, folder, by_index, is_done, width, height, layer_entries)
         memory_args = {}
         if memories:
@@ -4483,7 +4587,7 @@ class H3C_Timeline(io.ComfyNode):
                     raise ValueError("H3 Timeline: connect audio_vae to GPU-flatten composited audio")
                 vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
                 wave = stack_wave.float().cpu()
-                if not stack_entry.get("stack") and int(stack_entry.get("context_frames") or 0) > 0:
+                if int(stack_entry.get("context_frames") or 0) > 0:
                     s_ctx = int(stack_entry["context_frames"])
                     p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                     want_vis = timing.sample_at_frame(visible, int(stack_sr))

@@ -71,9 +71,9 @@ def validate(parsed, raw_boxes, requires):
 
 def continue_after(index, following=None):
     """Why the clip after stacked clip `index` can't continue it."""
-    after = (index + 1) if following is None else following
-    return (f"Clip {after + 1} continues from clip {index + 1}. With several videos in clip {index + 1}, "
-            f"clip {after + 1} must start with a Cut.")
+    after = index + 2 if following is None else following + 1
+    return (f"Clip {after} continues from clip {index + 1}. With several videos in clip {index + 1}, "
+            f"clip {after} must start with a Cut.")
 
 
 def _layer(item, n, number, used, requires=()):

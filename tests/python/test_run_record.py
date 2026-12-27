@@ -51,7 +51,8 @@ class GenerationTest(unittest.TestCase):
     def test_lists_the_models_and_loras_the_save_reads_from_in_the_order_they_load(self):
         found = run_record.generation(prompt(), "9")
         self.assertEqual(found, {"models": ["h3_video.safetensors"], "loras": [
-            {"name": "h3\\detail.safetensors", "strength": 0.8}, {"name": "style.safetensors", "strength": 1.0}]})
+            {"name": "h3\\detail.safetensors", "strength": 0.8}, {"name": "style.safetensors", "strength": 1.0}],
+            "weight_dtypes": ["default"]})
 
     def test_a_continuing_clip_lists_the_continuation_model_s_loras(self):
         self.assertEqual(names(run_record.generation(prompt(), "9", continues=True)),
@@ -101,6 +102,196 @@ class GenerationTest(unittest.TestCase):
                  "3": "not a node", "4": {"class_type": "NoInputs"}, "5": {"inputs": {"model": ["missing", 0]}}}
         self.assertEqual(run_record.generation(graph, "2"), {"models": ["all_in_one.safetensors"], "loras": []})
         self.assertEqual(run_record.generation(graph), {"models": ["all_in_one.safetensors"], "loras": []})
+
+    def test_records_vae_clip_weight_dtype_and_fingerprints_when_present_and_resolved(self):
+        weights = tempfile.mkdtemp(prefix="h3c-prov-")
+        self.addCleanup(shutil.rmtree, weights, True)
+        for folder, name, data in (
+            ("diffusion_models", "h3_video.safetensors", b"unet-bytes"),
+            ("loras", "detail.safetensors", b"lora-bytes"),
+            ("vae", "h3_vae.safetensors", b"vae-bytes"),
+            ("text_encoders", "t5.safetensors", b"clip-bytes"),
+        ):
+            path = os.path.join(weights, folder, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as handle:
+                handle.write(data)
+
+        graph = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3_video.safetensors", "weight_dtype": "fp8_e4m3fn"}},
+            "2": {"class_type": "LoraLoaderModelOnly",
+                  "inputs": {"model": link(1), "lora_name": "detail.safetensors", "strength_model": 0.8}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": "h3_vae.safetensors"}},
+            "4": {"class_type": "DualCLIPLoader",
+                  "inputs": {"clip_name1": "t5.safetensors", "clip_name2": "missing_clip.safetensors"}},
+            "5": {"class_type": "CLIPTextEncode", "inputs": {"clip": link(4), "text": "hello"}},
+            "6": {"class_type": "SamplerCustomAdvanced",
+                  "inputs": {"model": link(2), "positive": link(5), "vae": link(3)}},
+            "7": {"class_type": "H3C_SaveSegment", "inputs": {"latent": link(6)}},
+        }
+
+        def resolve(folder, filename):
+            path = os.path.join(weights, folder, filename)
+            return path if os.path.isfile(path) else None
+
+        from h3_continuity import disk_cache
+        with mock.patch.object(disk_cache.folder_paths, "get_full_path", side_effect=resolve):
+            found = run_record.generation(graph, "7")
+
+        self.assertEqual(found["models"], ["h3_video.safetensors"])
+        self.assertEqual(found["loras"], [{"name": "detail.safetensors", "strength": 0.8}])
+        self.assertEqual(found["vaes"], ["h3_vae.safetensors"])
+        self.assertEqual(found["clips"], ["t5.safetensors", "missing_clip.safetensors"])
+        self.assertEqual(found["weight_dtypes"], ["fp8_e4m3fn"])
+        self.assertEqual(
+            set(found["fingerprints"].keys()),
+            {"h3_video.safetensors", "detail.safetensors", "h3_vae.safetensors", "t5.safetensors"},
+        )
+        for digest in found["fingerprints"].values():
+            self.assertEqual(len(digest), 16)
+
+        with mock.patch.object(disk_cache.folder_paths, "get_full_path", return_value=None):
+            unresolved = run_record.generation(graph, "7")
+        self.assertNotIn("fingerprints", unresolved)
+        self.assertEqual(unresolved["vaes"], ["h3_vae.safetensors"])
+        self.assertEqual(unresolved["clips"], ["t5.safetensors", "missing_clip.safetensors"])
+        self.assertEqual(unresolved["weight_dtypes"], ["fp8_e4m3fn"])
+
+    def test_a_wrapped_value_lora_list_keeps_active_rows_and_skips_companion_inline_tags(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "Lora Loader (LoraManager)", "inputs": {
+            "model": link(1),
+            "text": "<lora:active_one:0.8> <lora:disabled_one:1.0> <lora:zero_one:0>",
+            "loras": {"__value__": [
+                {"name": "active_one", "strength": 0.8, "active": True},
+                {"name": "disabled_one", "strength": 1.0, "active": False},
+                {"name": "zero_one", "strength": "0.0", "active": True},
+                {"name": "string_strength", "strength": "0.65", "active": True},
+            ]},
+        }}
+        graph["3"] = {"class_type": "Lora Loader (LoraManager)", "inputs": {
+            "model": link(2),
+            "text": "<lora:still_disabled:0.9>",
+            "loras": {"__value__": [{"name": "still_disabled", "strength": 0.9, "active": False}]},
+        }}
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "active_one", "strength": 0.8},
+            {"name": "string_strength", "strength": 0.65},
+        ])
+
+    def test_a_list_of_lora_dicts_checks_switch_flags_name_keys_and_strengths(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "CustomLoraList", "inputs": {
+            "model": link(1),
+            "loras": [
+                {"lora": "by_lora.safetensors", "strength_model": 0.7, "on": True},
+                {"lora_name": "by_lora_name.safetensors", "model_weight": "0.5", "enabled": True},
+                {"name": "by_name.safetensors", "lora_wt": True, "active": True},
+                {"lora": "off_flag.safetensors", "strength": 0.9, "on": False},
+                {"name": "disabled_flag.safetensors", "strength": 0.9, "enabled": False},
+                {"name": "inactive_flag.safetensors", "strength": 0.9, "active": False},
+                {"name": "None", "strength": 0.9, "active": True},
+                {"name": "", "strength": 0.9, "active": True},
+            ],
+        }}
+        del graph["3"]["inputs"]["lora_name"]
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "by_lora.safetensors", "strength": 0.7},
+            {"name": "by_lora_name.safetensors", "strength": 0.5},
+            {"name": "by_name.safetensors"},
+        ])
+
+    def test_a_tuple_or_nested_list_stack_is_read_and_node_links_are_skipped(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "LoraStacker", "inputs": {
+            "model": ["1", 1],
+            "lora_stack": [
+                ("first.safetensors", 0.75, 1.0),
+                ["second.safetensors", "0.4"],
+                [("nested.safetensors", 1)],
+                ("zero.safetensors", 0, 1.0),
+                ("bool_strength.safetensors", True),
+                ("None", 0.5),
+                ["not_a_lora", "text"],
+            ],
+        }}
+        del graph["3"]["inputs"]["lora_name"]
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "first.safetensors", "strength": 0.75},
+            {"name": "second.safetensors", "strength": 0.4},
+            {"name": "nested.safetensors", "strength": 1},
+        ])
+
+    def test_inline_lora_tags_are_parsed_and_malformed_or_zero_tags_are_ignored(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "InlineLoraNode", "inputs": {
+            "model": link(1),
+            "text": ("cinematic <lora:h3/detail:0.8> <lora:style:0.6:0.4> "
+                     "<lora:zero:0> <lora:zero_float:0.0> <lora:None:0.5> <lora::0.5> "
+                     "<lora:bad:abc> <lora:badclip:0.5:xyz> <lora:incomplete>"),
+        }}
+        del graph["3"]["inputs"]["lora_name"]
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "h3/detail", "strength": 0.8},
+            {"name": "style", "strength": 0.6},
+        ])
+
+    def test_duplicate_loras_across_list_and_inline_loaders_are_deduplicated(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "Lora Loader (LoraManager)", "inputs": {
+            "model": link(1),
+            "loras": {"__value__": [
+                {"name": "style.safetensors", "strength": 1.0, "active": True},
+                {"name": "detail.safetensors", "strength": 0.8, "active": True},
+            ]},
+        }}
+        graph["3"] = {"class_type": "InlineLoraNode", "inputs": {
+            "model": link(2),
+            "text": "<lora:detail.safetensors:0.8> <lora:style.safetensors:1> <lora:extra.safetensors:0.5>",
+        }}
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "style.safetensors", "strength": 1.0},
+            {"name": "detail.safetensors", "strength": 0.8},
+            {"name": "extra.safetensors", "strength": 0.5},
+        ])
+
+    def test_non_lora_nodes_do_not_leak_false_positives_from_lists_dicts_or_strings(self):
+        graph = prompt()
+        del graph["2"]["inputs"]["lora_name"]
+        del graph["3"]["inputs"]["lora_name"]
+        graph["6"]["inputs"]["timeline"] = json.dumps({
+            "prompt": "cinematic shot <lora:timeline_leak:0.8>",
+            "negative": "<lora:neg_leak:1.0>",
+        })
+        graph["10"] = {"class_type": "CLIPTextEncode", "inputs": {
+            "text": "negative prompt <lora:clip_leak:0.75>",
+            "items": [{"name": "not_a_lora"}, {"name": "also_not_a_lora", "strength": 0.9}],
+            "wrapped": {"__value__": [{"name": "wrapped_not_a_lora", "strength": 0.5}]},
+            "pairs": [["label", 1.0], ("tag", 0.5)],
+            "meta": {"name": "scene_a"},
+        }}
+        graph["7"]["inputs"]["positive"] = link(10)
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [])
+
+    def test_explicit_lora_syntax_input_on_non_lora_node_and_unscoped_names_on_lora_node(self):
+        graph = prompt()
+        graph["2"] = {"class_type": "PromptComposer", "inputs": {
+            "model": link(1),
+            "text": "<lora:ignored_prompt_tag:0.8>",
+            "lora_syntax": "<lora:explicit_syntax:0.7>",
+            "lora_text": "<lora:explicit_text:0.5>",
+        }}
+        graph["3"] = {"class_type": "CustomLoraLoader", "inputs": {
+            "model": link(2),
+            "metadata": [{"name": "preset_name", "strength": 0.9}],
+            "wrapped_meta": {"__value__": [{"name": "wrapped_preset"}]},
+            "entries": [{"lora_name": "explicit_key.safetensors", "strength": 0.6}],
+        }}
+        self.assertEqual(run_record.generation(graph, "9")["loras"], [
+            {"name": "explicit_syntax", "strength": 0.7},
+            {"name": "explicit_text", "strength": 0.5},
+            {"name": "explicit_key.safetensors", "strength": 0.6},
+        ])
 
 
 class Node:
@@ -193,7 +384,8 @@ class SavedVideoTest(unittest.TestCase):
         self.assertEqual(json.loads(found["workflow"]), Saving.WORKFLOW)
         self.assertEqual(json.loads(found["prompt"]), prompt())
         self.assertEqual(entry["generation"], {"models": ["h3_video.safetensors"], "loras": [
-            {"name": "h3\\detail.safetensors", "strength": 0.8}, {"name": "style.safetensors", "strength": 1.0}]})
+            {"name": "h3\\detail.safetensors", "strength": 0.8}, {"name": "style.safetensors", "strength": 1.0}],
+            "weight_dtypes": ["default"]})
         # The take's own record, which the Takes list reads once the take is archived, says the same.
         with safe_open(os.path.join(self.folder, entry["stem"] + ".safetensors"), framework="pt") as handle:
             self.assertEqual(json.loads(handle.metadata()["h3c"])["generation"], entry["generation"])
@@ -259,6 +451,21 @@ class ListedGenerationTest(unittest.TestCase):
         self.assertNotIn("generation", takes._in_use({"created": "c1", "timeline": {"seed": 7}}, {}))
         self.assertEqual(takes._generation({"generation": {"models": [], "loras": [], "other": 1}}),
                          {"generation": {"models": [], "loras": []}})
+
+    def test_takes_generation_includes_optional_provenance_fields(self):
+        run = {
+            "models": ["h3_video.safetensors"],
+            "loras": [{"name": "detail.safetensors", "strength": 0.8}],
+            "vaes": ["h3_vae.safetensors"],
+            "clips": ["t5.safetensors"],
+            "weight_dtypes": ["fp8_e4m3fn"],
+            "fingerprints": {"h3_video.safetensors": "0123456789abcdef"},
+        }
+        self.assertEqual(takes._generation({"generation": run}), {"generation": run})
+        self.assertEqual(
+            takes._generation({"generation": {"models": ["m.safetensors"], "loras": [], "vaes": [], "fingerprints": {}}}),
+            {"generation": {"models": ["m.safetensors"], "loras": []}},
+        )
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from safetensors import SafetensorError, safe_open
 
-from . import bridges, layers, replacement, store, timeline as rules, timeline_node
+from . import atomic_io, bridges, layers, replacement, store, timeline as rules, timeline_node
 from . import nodes as continuity
 from . import timeline as rules
 from .timing import tokens_for_frames
@@ -114,6 +114,29 @@ def read_entry(path, *, _stat=None):
     return result
 
 
+def _take_sort_key(take):
+    return (str((take["entry"] or {}).get("created") or ""), take["folder"])
+
+
+def _scan_take_folder(folder, relative):
+    """Scan one `takes/<name>` folder and return {"folder", "entry", "bytes"}; raises OSError if unreadable."""
+    subdir_path = os.path.join(folder, relative)
+    total_bytes = 0
+    latents = []
+    with os.scandir(subdir_path) as items:
+        for item in items:
+            try:
+                if item.is_file(follow_symlinks=True):
+                    st = item.stat(follow_symlinks=True)
+                    total_bytes += st.st_size
+                    if item.name.endswith(".safetensors"):
+                        latents.append((item.path, st))
+            except OSError:
+                continue
+    entry = read_entry(latents[0][0], _stat=latents[0][1]) if len(latents) == 1 else None
+    return {"folder": relative, "entry": entry, "bytes": total_bytes}
+
+
 def saved_takes(folder, *, cancelled=None):
     """The folders under takes/, newest first: {"folder": "takes/<name>", "entry": its saved entry or None,
     "bytes": the size of its files}. Takes saved in the same second come in reverse order of their folders' names,
@@ -129,24 +152,11 @@ def saved_takes(folder, *, cancelled=None):
     subdirs.sort(key=lambda e: e.name)
     for subdir in subdirs:
         _check_cancelled(cancelled)
-        total_bytes = 0
-        latents = []
         try:
-            with os.scandir(subdir.path) as items:
-                for item in items:
-                    try:
-                        if item.is_file(follow_symlinks=True):
-                            st = item.stat(follow_symlinks=True)
-                            total_bytes += st.st_size
-                            if item.name.endswith(".safetensors"):
-                                latents.append((item.path, st))
-                    except OSError:
-                        continue
+            found.append(_scan_take_folder(folder, f"takes/{subdir.name}"))
         except OSError:
             continue
-        entry = read_entry(latents[0][0], _stat=latents[0][1]) if len(latents) == 1 else None
-        found.append({"folder": f"takes/{subdir.name}", "entry": entry, "bytes": total_bytes})
-    return sorted(found, key=lambda take: (str((take["entry"] or {}).get("created") or ""), take["folder"]), reverse=True)
+    return sorted(found, key=_take_sort_key, reverse=True)
 
 
 def _target(entry):
@@ -193,15 +203,34 @@ class _Sequence:
         self._bridges_by_before = {item["before"]: item for item in self.parsed.bridges}
         self.reload()
 
-    def reload(self):
+    def reload(self, *, removed_folder=None, added_folders=()):
         self.manifest = store.load_manifest(self.folder)
         self.aligned = store.align(self.manifest, [item.id for item in self.parsed.boxes])
         self.entries = {entry["index"]: entry for entry in self.manifest["segments"]}
         self.stale_cache = {}
         self.is_done, self.reasons = timeline_node.status_test(
-            self.parsed, self.folder, self.entries, self.known, self.context, stale_cache=self.stale_cache)
-        self._saved = None
-        self._by_target = None
+            self.parsed, self.folder, self.entries, self.known, self.context,
+            stale_cache=self.stale_cache, manifest=self.manifest)
+        if (removed_folder is not None or added_folders) and self._saved is not None:
+            added_list = [rel for rel in added_folders if rel]
+            try:
+                new_items = [_scan_take_folder(self.folder, rel) for rel in added_list]
+            except OSError:
+                self._saved = None
+                self._by_target = None
+            else:
+                drop = {rel for rel in (removed_folder, *added_list) if rel}
+                updated = [take for take in self._saved if take["folder"] not in drop]
+                updated.extend(new_items)
+                updated.sort(key=_take_sort_key, reverse=True)
+                self._saved = updated
+                by_target = {}
+                for take in self._saved:
+                    by_target.setdefault(_target(take["entry"]), []).append(take)
+                self._by_target = by_target
+        else:
+            self._saved = None
+            self._by_target = None
         self._neighbor_windows = {}
 
     @property
@@ -329,7 +358,8 @@ def box_fit(sequence, index, take):
         return f"it was rendered as box {entry['index']}"
     variant = _parsed_for_native_box_take(sequence.parsed, index, seed, entry)
     problem = timeline_node.box_problem(variant, index, entry, sequence.folder, sequence.entries, sequence.known,
-                                        sequence.context, sequence.is_done, files=directory)
+                                        sequence.context, sequence.is_done, files=directory,
+                                        manifest=sequence.manifest)
     if problem:
         kind, sentence = problem
         return WHY.get(kind) or sentence[:1].lower() + sentence[1:].removesuffix(".")
@@ -340,28 +370,34 @@ def joins(sequence, index, directory, entry):
     """"" when box `index`'s take in `directory` joins the saved boxes beside it, else which one changed. A take that
     carried frames must start as the box before ends, and the box after, when it carried frames, must start as the
     take ends, within TOLERANCE."""
+    parsed = getattr(sequence, "parsed", None)
+    prev_idx = rules.previous_index(parsed, index) if parsed is not None else (index - 1 if index else None)
+    next_idx = rules.following_index(parsed, index) if parsed is not None else index + 1
     neighbor_window = getattr(sequence, "neighbor_window", None)
     entry_has_latents = store.has_segment_latents(directory, entry)
     carried = entry.get("context_frames") or 0
     if carried > 0 and entry_has_latents:
-        before, tokens = sequence.entries.get(index), tokens_for_frames(carried)
+        prev_entry_index = prev_idx + 1 if prev_idx is not None else None
+        before = sequence.entries.get(prev_entry_index) if prev_entry_index is not None else None
+        tokens = tokens_for_frames(carried)
         if before is None:
             return "the box before changed"
         if store.has_segment_latents(sequence.folder, before):
             if not (_parent(entry, before)
                     or _same(_window(directory, entry, tokens, True),
-                             neighbor_window(index, before, tokens, False) if neighbor_window is not None
+                             neighbor_window(prev_entry_index, before, tokens, False) if neighbor_window is not None
                              else _window(sequence.folder, before, tokens, False))):
                 return "the box before changed"
         elif not before.get("imported") or not store.has_segment_media(sequence.folder, before):
             return "the box before changed"
-    after = sequence.entries.get(index + 2)
+    next_entry_index = next_idx + 1 if next_idx is not None else None
+    after = sequence.entries.get(next_entry_index) if next_entry_index is not None else None
     following = (after or {}).get("context_frames") or 0
     if following > 0 and entry_has_latents and store.has_segment_latents(sequence.folder, after):
         tokens = tokens_for_frames(following)
         if not (_parent(after, entry)
                 or _same(_window(directory, entry, tokens, False),
-                         neighbor_window(index + 2, after, tokens, True) if neighbor_window is not None
+                         neighbor_window(next_entry_index, after, tokens, True) if neighbor_window is not None
                          else _window(sequence.folder, after, tokens, True))):
             return "the box after changed"
     return ""
@@ -481,23 +517,26 @@ def warnings(sequence, index):
     """What putting another take in place for box `index` leaves to render again: the later boxes that remember a
     frame of it, then the rendered bridges on either side of it."""
     box_id = sequence.parsed.boxes[index].id
-    numbers = [later + 1 for later in range(index + 1, len(sequence.parsed.boxes))
-               if sequence.done(later) and any(item.get("box") == box_id for item in
-                                               (sequence.entries[later + 1].get("timeline") or {}).get("memories", []))]
+    numbers = [later + 1 for later in rules.render_order(sequence.parsed)
+               if later != index and sequence.done(later) and any(
+                   item.get("box") == box_id for item in
+                   (sequence.entries[later + 1].get("timeline") or {}).get("memories", []))]
     found = []
     if len(numbers) == 1:
         found.append(f"Box {numbers[0]} remembers a frame of box {index + 1} and will need a new render.")
     elif numbers:
         listed = ", ".join(map(str, numbers[:-1])) + f" and {numbers[-1]}"
         found.append(f"Boxes {listed} remember a frame of box {index + 1} and will need a new render.")
+    following = rules.following_index(sequence.parsed, index)
+    adjacent = {index} if following is None else {index, following}
     done = {number for number in range(len(sequence.parsed.boxes)) if sequence.done(number)}
     for state in bridges.states(sequence.folder, sequence.parsed, sequence.manifest, done, sequence.bridge_known,
                                 pin_target_audio=getattr(sequence, "pin_target_audio", False)):
-        if state.status == "done" and state.index in (index, index + 1):
+        if state.status == "done" and state.index in adjacent:
             found.append(f"The bridge before box {state.index + 1} will need a new render.")
     for bridge in sequence.parsed.replacements:
         at = replacement.position(sequence.parsed, bridge)
-        if at in (index, index + 1) and (bridge.get("review") or bridge.get("selected")):
+        if at in adjacent and (bridge.get("review") or bridge.get("selected")):
             found.append(f"The replacement before box {at + 1} reads this box's footage: confirm its region "
                          "again and select a new candidate; until then the full video plays the original cut.")
     return found
@@ -531,9 +570,8 @@ def mark(folder, created, rating, tag):
     else:
         found.pop(created, None)
     path = os.path.join(folder, MARKS)
-    with open(path + ".tmp", "w", encoding="utf-8") as handle:
-        json.dump({"version": 1, "takes": found}, handle, ensure_ascii=False, indent=1)
-    os.replace(path + ".tmp", path)
+    atomic_io.atomic_write_json(path, {"version": 1, "takes": found}, indent=1, ensure_ascii=False,
+                                prefix=".take_marks_", suffix=".tmp")
 
 
 def _marked(created, found):
@@ -542,13 +580,18 @@ def _marked(created, found):
 
 
 def _generation(entry):
-    """{"generation": what made a take}, for its row: the size and length of its video, then the models and LoRAs its
-    run loaded. Takes saved before those were recorded have only the video's; {} when there is nothing to say."""
+    """{"generation": what made a take}, for its row: the size and length of its video, then the models, LoRAs, and
+    optional weight provenance its run loaded. Takes saved before those were recorded have only the video's; {} when
+    there is nothing to say."""
     video, run = entry.get("video"), entry.get("generation")
     found = {key: video[key] for key in ("width", "height", "frames", "fps")
              if isinstance(video, dict) and video.get(key)}
     if isinstance(run, dict):
         found.update({key: run[key] for key in ("models", "loras") if isinstance(run.get(key), list)})
+        found.update({key: run[key] for key in ("vaes", "clips", "weight_dtypes")
+                      if isinstance(run.get(key), list) and run[key]})
+        if isinstance(run.get("fingerprints"), dict) and run["fingerprints"]:
+            found["fingerprints"] = run["fingerprints"]
     return {"generation": found} if found else {}
 
 
@@ -602,7 +645,8 @@ def listing_for_sequence(sequence, box_id, *, patch_id=None, cancelled=None):
     if box_id is not None:
         index = sequence.index(box_id)
         bridge = sequence.bridge(box_id)
-        before = sequence.in_use("box", sequence.parsed.boxes[index - 1].id) if index else None
+        prev_idx = rules.previous_index(sequence.parsed, index)
+        before = sequence.in_use("box", sequence.parsed.boxes[prev_idx].id) if prev_idx is not None else None
         box_takes = []
         for take in sequence.takes_of("box", box_id):
             _check_cancelled(cancelled)
@@ -612,7 +656,10 @@ def listing_for_sequence(sequence, box_id, *, patch_id=None, cancelled=None):
                               sequence_name=sequence.name, folder=sequence.folder),
             "takes": box_takes,
             "warnings": warnings(sequence, index),
-            "before": {"created": before.get("created")} if before else None,
+            "before": (
+                {"created": before.get("created") if before else None, "number": prev_idx + 1}
+                if prev_idx is not None else None
+            ),
         }
         if bridge is not None:
             bridge_takes = []
@@ -734,7 +781,7 @@ def use(body, *, managed_owner=None):
         return {"ok": False, "error": str(error)}
 
 
-def _put_back(sequence, kind, box_id, take):
+def _put_back(sequence, kind, box_id, take, *, incremental=False):
     """Moves `take` into place for the box, bridge, or patch, and what was in place to a new folder under takes/, then
     writes the manifest; when it can't be written, the files go back where they were."""
     entry, now = take["entry"], datetime.datetime.now()
@@ -767,7 +814,11 @@ def _put_back(sequence, kind, box_id, take):
         if earlier:
             store.put_back_take(sequence.folder, current["stem"], earlier, now)
         raise
-    sequence.reload()
+    if incremental:
+        added = [rel for rel in (earlier, archived) if rel]
+        sequence.reload(removed_folder=take["folder"], added_folders=added)
+    else:
+        sequence.reload()
 
 
 def _manifest_with(manifest, kind, box_id, take, archived, now):
@@ -801,9 +852,9 @@ def _manifest_with(manifest, kind, box_id, take, archived, now):
     return manifest
 
 
-def _put_back_or_skip(sequence, kind, box_id, take):
+def _put_back_or_skip(sequence, kind, box_id, take, *, incremental=False):
     try:
-        _put_back(sequence, kind, box_id, take)
+        _put_back(sequence, kind, box_id, take, incremental=incremental)
     except OSError:
         return False
     return True
@@ -816,7 +867,8 @@ def _follow_sequence(sequence, *, cancelled=None):
         return []
     followed = []
     vacated = set(sequence.manifest.get("vacated") or ())
-    for index, item in enumerate(sequence.parsed.boxes):
+    for index in rules.render_order(sequence.parsed):
+        item = sequence.parsed.boxes[index]
         _check_cancelled(cancelled)
         if item.id in vacated or sequence.done(index):
             continue
@@ -826,7 +878,7 @@ def _follow_sequence(sequence, *, cancelled=None):
         take = next((take for take in sequence.takes_of("box", item.id)
                      if bool((take.get("entry") or {}).get("imported")) == want_imported
                      and _seed(take) == item.seed and not box_fit(sequence, index, take)), None)
-        if take is not None and _put_back_or_skip(sequence, "box", item.id, take):
+        if take is not None and _put_back_or_skip(sequence, "box", item.id, take, incremental=True):
             followed.append({"box": item.id, "created": take["entry"].get("created")})
     if sequence.parsed.bridges:
         done = {number for number in range(len(sequence.parsed.boxes)) if sequence.done(number)}
@@ -840,7 +892,7 @@ def _follow_sequence(sequence, *, cancelled=None):
             box_id = state.bridge["before"]
             take = next((take for take in sequence.takes_of("bridge", box_id)
                          if _seed(take) == state.bridge["seed"] and not bridge_fit(sequence, state.bridge, take)), None)
-            if take is not None and _put_back_or_skip(sequence, "bridge", box_id, take):
+            if take is not None and _put_back_or_skip(sequence, "bridge", box_id, take, incremental=True):
                 followed.append({"bridge": box_id, "created": take["entry"].get("created")})
     return followed
 

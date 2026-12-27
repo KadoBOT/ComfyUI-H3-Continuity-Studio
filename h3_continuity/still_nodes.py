@@ -1,9 +1,10 @@
 """A recipe describes an image branch without evaluating it."""
 import json
+import os
 
 from comfy_api.latest import io
 
-from . import conditioning, frame_refmods, refmods, reference_replacements, stills, timeline as rules
+from . import conditioning, frame_refmods, refmods, reference_replacements, stills, timeline as rules, validation
 
 StillRecipeType = io.Custom("H3C_STILL_RECIPE")
 
@@ -22,6 +23,12 @@ class H3C_StillRecipe(io.ComfyNode):
     @classmethod
     def check_lazy_status(cls, **kwargs):
         return []
+
+    @classmethod
+    def validate_inputs(cls, image=None, bindings=None, **kwargs):
+        return validation.first_error(
+            validation.validate_json_object(bindings, label="bindings", node="Still Recipe"),
+        )
 
     @classmethod
     def execute(cls, image, bindings) -> io.NodeOutput:
@@ -64,13 +71,143 @@ class _ReferenceOrder:
         return self.clip.encode_from_tokens_scheduled(tokens)
 
 
+def _fallback_still_conditioning_inputs():
+    """Static fallback schema when comfy_extras.nodes_minimax_h3 is unavailable during discovery."""
+    return [
+        io.Clip.Input('clip'),
+        io.String.Input('prompt', multiline=True, default=''),
+        io.Int.Input('width', default=1024, min=32, max=16384, step=32),
+        io.Int.Input('height', default=576, min=32, max=16384, step=32),
+        io.Int.Input('length', default=124, min=5, max=1000, step=17),
+        io.Combo.Input('ref_image_size', options=['match', 'max'], default='match', optional=True),
+        io.Vae.Input('vae', optional=True),
+        io.Vae.Input('audio_vae', optional=True),
+        io.Autogrow.Input(
+            'ref_images',
+            optional=True,
+            template=io.Autogrow.TemplatePrefix(io.Image.Input('ref_image'), prefix='ref_image_', min=0, max=8),
+        ),
+        io.Autogrow.Input(
+            'ref_videos',
+            optional=True,
+            template=io.Autogrow.TemplatePrefix(io.Image.Input('ref_video'), prefix='ref_video_', min=0, max=3),
+        ),
+        io.Autogrow.Input(
+            'ref_video_audios',
+            optional=True,
+            template=io.Autogrow.TemplatePrefix(
+                io.Audio.Input('ref_video_audio'), prefix='ref_video_audio_', min=0, max=3
+            ),
+        ),
+        io.Autogrow.Input(
+            'ref_audios',
+            optional=True,
+            template=io.Autogrow.TemplatePrefix(io.Audio.Input('ref_audio'), prefix='ref_audio_', min=0, max=3),
+        ),
+    ]
+
+
+class _SafeMiniMaxH3ReferenceToVideo:
+    @classmethod
+    def define_schema(cls):
+        try:
+            return conditioning._core().MiniMaxH3ReferenceToVideo.define_schema()
+        except (ImportError, AttributeError):
+            return io.Schema(
+                node_id='MiniMaxH3ReferenceToVideo',
+                inputs=_fallback_still_conditioning_inputs(),
+            )
+
+
+class _StillConditioningCore:
+    MiniMaxH3ReferenceToVideo = _SafeMiniMaxH3ReferenceToVideo
+
+
 class H3C_StillConditioning(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        native = conditioning._core().MiniMaxH3ReferenceToVideo.define_schema()
+        native = _StillConditioningCore.MiniMaxH3ReferenceToVideo.define_schema()
         return io.Schema(node_id='H3C_StillConditioning', display_name='H3 Still Conditioning', category='H3 Continuity',
                          inputs=[*native.inputs, io.String.Input('source_pin', multiline=True)],
                          outputs=[io.Conditioning.Output()])
+
+    @classmethod
+    def fingerprint_inputs(cls, source_pin=None, **kwargs):
+        if not isinstance(source_pin, str):
+            return float('nan')
+        try:
+            envelope = json.loads(source_pin)
+            if not isinstance(envelope, dict) or not isinstance(envelope.get('body'), dict):
+                return float('nan')
+            body = envelope['body']
+            pin = envelope.get('pin')
+            guide_source = envelope.get('guide_source')
+            parsed = rules.parse(body['timeline'])
+            reference_replacements.refmods(parsed)
+            refmods.resolve(parsed)
+            current_mods = {ref['slot']: ref for ref in parsed.refmods}
+            index = next(i for i, box in enumerate(parsed.boxes) if box.id == body['box'])
+            frame = stills._target_frame(
+                parsed, index, body['target'], int((body.get('settings') or {}).get('context_frames') or 39)
+            )
+            plates = rules.effective_plates(parsed, index, frame)
+            ref_stamps = []
+            for owner in envelope.get('references', []):
+                slot = owner['slot']
+                if 'refmod' in owner:
+                    ref = current_mods.get(slot)
+                    if ref is None or ref.get('stamp') is None:
+                        return float('nan')
+                    ref_stamps.append(('refmod', slot, ref['stamp']))
+                elif 'file' in owner:
+                    file = reference_replacements.file_for(parsed, slot)
+                    if slot in plates and slot not in parsed.reference_replacements:
+                        file = plates[slot]['image']
+                    if file is None or file != owner['file']:
+                        return float('nan')
+                    found = reference_replacements.file_path(file, slot)
+                    st = os.stat(found)
+                    ref_stamps.append(('file', slot, found, st.st_mtime_ns, st.st_size))
+            source_stamp = None
+            if pin is not None:
+                resolved = stills.resolve_pin(body, pin)
+                directory, entry = resolved['folder'], resolved['entry']
+                if resolved['conditioning'] == 'pixels':
+                    path, is_last_png = stills._pixel_source_path(directory, entry, pin)
+                    st = os.stat(path)
+                    if is_last_png:
+                        try:
+                            video_stamp = tuple(stills._stamp(directory, entry, True))
+                        except ValueError:
+                            video_stamp = None
+                        source_stamp = ('pin_pixels', path, st.st_mtime_ns, st.st_size, video_stamp)
+                    else:
+                        source_stamp = ('pin_pixels', path, st.st_mtime_ns, st.st_size)
+                else:
+                    latent_st = tuple(stills._stamp(directory, entry, False))
+                    source_stamp = ('pin_latent', directory, entry.get('stem'), latent_st)
+            elif guide_source is not None:
+                path = stills.file_path(guide_source['file'])
+                st = os.stat(path)
+                source_stamp = ('guide', path, st.st_mtime_ns, st.st_size)
+        except (AttributeError, KeyError, OSError, StopIteration, TypeError, ValueError):
+            return float('nan')
+        return (tuple(ref_stamps), source_stamp)
+
+    @classmethod
+    def validate_inputs(cls, clip=None, prompt=None, width=None, height=None, length=None, source_pin=None,
+                        ref_image_size=None, **kwargs):
+        return validation.first_error(
+            validation.validate_dimension(width, label='width', min_value=32, max_value=16384, multiple=32,
+                                          node='H3 Still Conditioning'),
+            validation.validate_dimension(height, label='height', min_value=32, max_value=16384, multiple=32,
+                                          node='H3 Still Conditioning'),
+            validation.validate_int_range(length, label='length', min_value=5, node='H3 Still Conditioning'),
+            validation.validate_choice(ref_image_size, ('match', 'max'), label='ref_image_size',
+                                       node='H3 Still Conditioning'),
+            validation.validate_json_object(source_pin, label='source_pin', required_keys=('body',),
+                                            node='H3 Still Conditioning'),
+        )
 
     @classmethod
     def execute(cls, clip, prompt, width, height, length, source_pin, ref_image_size='match', vae=None,
@@ -154,6 +291,32 @@ class H3C_StillImageSource(io.ComfyNode):
                          inputs=[io.String.Input('source',multiline=True,default='{}'),
                                  io.Int.Input('width',optional=True,force_input=True,min=1),
                                  io.Int.Input('height',optional=True,force_input=True,min=1)],outputs=[io.Image.Output()])
+
+    @classmethod
+    def fingerprint_inputs(cls, source=None, **kwargs):
+        if not isinstance(source, str):
+            return float('nan')
+        try:
+            payload = json.loads(source)
+            if not isinstance(payload, dict):
+                return float('nan')
+            if 'pin' in payload:
+                resolved = stills.resolve_pin(payload['body'], payload['pin'])
+                path, _ = stills._pixel_source_path(resolved['folder'], resolved['entry'], payload['pin'])
+            else:
+                path = reference_replacements.file_path(payload['file'], 'image')
+            st = os.stat(path)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            return float('nan')
+        return (path, st.st_mtime_ns, st.st_size)
+
+    @classmethod
+    def validate_inputs(cls, source=None, width=None, height=None, **kwargs):
+        return validation.first_error(
+            validation.validate_json_object(source, label='source', node='Still Image Source'),
+            validation.validate_int_range(width, label='width', min_value=1, node='Still Image Source'),
+            validation.validate_int_range(height, label='height', min_value=1, node='Still Image Source'),
+        )
 
     @classmethod
     def execute(cls,source,width=None,height=None):

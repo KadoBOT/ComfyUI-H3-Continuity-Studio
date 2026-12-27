@@ -17,6 +17,7 @@ the Timeline's signature changes with every saved box. A link from a key source 
 result uncacheable rather than risk returning a result made from different inputs.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -24,17 +25,23 @@ import math
 import os
 import re
 import struct
+import tempfile
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import fields, is_dataclass
 
+from . import atomic_io
+
 import torch
-from safetensors import safe_open
+from safetensors import SafetensorError, safe_open
 from safetensors.torch import save_file
 
 import folder_paths
 from comfy_api.latest import io, ui
 from comfy_execution.graph_utils import ExecutionBlocker, is_link
+
+from . import validation
 
 CATEGORY = "H3 Continuity"
 VERSION = "h3c-disk-cache-v1"
@@ -45,6 +52,30 @@ KEY_GROUP = "keys"
 # Parts of each key recorded beside a result, to say which part changed when a later run finds no result.
 PART_DEPTH = 6
 MAX_PARTS = 256
+
+WEIGHT_FOLDERS = ("diffusion_models", "unet", "checkpoints", "loras", "vae", "text_encoders", "clip")
+_WEIGHT_INPUT_FOLDERS = {
+    "unet_name": ("diffusion_models", "unet"),
+    "ckpt_name": ("checkpoints",),
+    "vae_name": ("vae",),
+}
+_CLIP_INPUT = re.compile(r"clip_name(?:_?\d+)?")
+_LORA_INPUT = re.compile(r"lora(?:_name)?(_?\d+)?")
+_WEIGHT_FINGERPRINT_BYTES = 65536
+_WEIGHT_FINGERPRINT_CACHE = OrderedDict()
+_WEIGHT_FINGERPRINT_LOCK = threading.Lock()
+_WEIGHT_FINGERPRINT_MAX = 2048
+
+# Per-namespace storage caps and miss-diagnostic scan budget (overridable via environment variables).
+DEFAULT_MAX_BYTES = 16 * 1024 * 1024 * 1024
+DEFAULT_MAX_ENTRIES = 256
+DEFAULT_MISS_SCAN_LIMIT = 64
+DEFAULT_STALE_TMP_SECONDS = 3600.0
+
+ENV_MAX_BYTES = "H3C_DISK_CACHE_MAX_BYTES"
+ENV_MAX_ENTRIES = "H3C_DISK_CACHE_MAX_ENTRIES"
+ENV_MISS_SCAN_LIMIT = "H3C_DISK_CACHE_MISS_SCAN_LIMIT"
+ENV_STALE_TMP_SECONDS = "H3C_DISK_CACHE_STALE_TMP_SECONDS"
 
 
 class Uncacheable(ValueError):
@@ -145,6 +176,96 @@ def _is_nan(value):
 
 def _literal(value):
     return json.dumps(value, sort_keys=True, default=repr)
+
+
+def _resolve_weight_path(filename, folders=WEIGHT_FOLDERS):
+    if not isinstance(filename, str):
+        return None
+    cleaned = filename.strip()
+    if not cleaned or cleaned == "None":
+        return None
+    for folder in folders:
+        try:
+            path = folder_paths.get_full_path(folder, filename)
+        except Exception:
+            path = None
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
+    """Short fingerprint of a resolved weight file on disk (stat + header/tail SHA-256), or None if unresolved."""
+    path = _resolve_weight_path(filename, folders)
+    if path is None:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    with _WEIGHT_FINGERPRINT_LOCK:
+        cached = _WEIGHT_FINGERPRINT_CACHE.get(key)
+        if cached is not None:
+            _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
+            return cached
+    h = hashlib.sha256(f"{st.st_size}:{st.st_mtime_ns}\0".encode())
+    try:
+        with open(path, "rb") as handle:
+            h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
+            if st.st_size > _WEIGHT_FINGERPRINT_BYTES:
+                tail_offset = max(_WEIGHT_FINGERPRINT_BYTES, st.st_size - _WEIGHT_FINGERPRINT_BYTES)
+                handle.seek(tail_offset)
+                h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
+    except OSError:
+        return None
+    digest = h.hexdigest()[:16]
+    with _WEIGHT_FINGERPRINT_LOCK:
+        _WEIGHT_FINGERPRINT_CACHE[key] = digest
+        _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
+        if len(_WEIGHT_FINGERPRINT_CACHE) > _WEIGHT_FINGERPRINT_MAX:
+            _WEIGHT_FINGERPRINT_CACHE.popitem(last=False)
+    return digest
+
+
+def _combine_lora_fingerprints(lora_items, single_value=False):
+    fps = []
+    seen = set()
+    for item in lora_items:
+        lora_name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(lora_name, str) or lora_name in seen:
+            continue
+        seen.add(lora_name)
+        fp = weight_fingerprint(lora_name, ("loras",))
+        if fp is not None:
+            fps.append((lora_name, fp))
+    if not fps:
+        return None
+    if single_value and len(fps) == 1:
+        return fps[0][1]
+    return hashlib.sha256("\0".join(f"{name}={fp}" for name, fp in fps).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _input_weight_fingerprint(name, value, class_type="", has_lora_list=False):
+    if isinstance(value, str):
+        if name in _WEIGHT_INPUT_FOLDERS:
+            return weight_fingerprint(value, _WEIGHT_INPUT_FOLDERS[name])
+        if _CLIP_INPUT.fullmatch(name):
+            return weight_fingerprint(value, ("text_encoders", "clip"))
+        if _LORA_INPUT.fullmatch(name):
+            return weight_fingerprint(value, ("loras",))
+        if not has_lora_list:
+            from . import run_record
+            if run_record._is_lora_node(class_type) or run_record._is_lora_input(name):
+                return _combine_lora_fingerprints(run_record._inline_loras(value))
+    elif isinstance(value, (dict, list, tuple)):
+        from . import run_record
+        is_single_dict = isinstance(value, dict) and not isinstance(value.get("__value__"), (list, tuple))
+        return _combine_lora_fingerprints(
+            run_record._loras({name: value}, class_type),
+            single_value=is_single_dict,
+        )
+    return None
 
 
 def _links(node):
@@ -284,17 +405,21 @@ class GraphHasher:
                                      'blocks', 'targets', 'spatial_crop', 'lora_path')}
         extra_desc = None
         if class_type == 'H3C_ContinuationModel':
-            segment = None
             segment_link = inputs.get('segment')
-            if is_link(segment_link):
-                segment = self._resolve_segment(segment_link)
-                if segment is None:
-                    raise Uncacheable('continuation model requires evaluated Timeline segment')
-            continues = bool(getattr(segment, 'carried_video', None) is not None)
+            if not is_link(segment_link):
+                raise Uncacheable(f'{self.label(node_id)} requires a linked segment output')
+            segment = self._resolve_segment(segment_link)
+            if segment is None or not hasattr(segment, 'carried_video'):
+                raise Uncacheable(f'{self.label(node_id)} requires evaluated Timeline segment')
+            continues = segment.carried_video is not None
             fn_win = int(getattr(segment, 'freenoise_window', 0) or 0)
-            extra_desc = {'continues': continues, 'freenoise_window': fn_win}
-            drop_keys = {'segment'} if continues else {'segment', 'continuation_model'}
-            inputs = {key: value for key, value in inputs.items() if key not in drop_keys}
+            active = 'continuation_model' if continues and is_link(inputs.get('continuation_model')) else 'model'
+            inactive = 'model' if active == 'continuation_model' else 'continuation_model'
+            stg_raw = inputs.get('stg_scale', 0.0)
+            stg_active = is_link(stg_raw) or (isinstance(stg_raw, (int, float)) and float(stg_raw) > 0.0)
+            if fn_win > 0 or stg_active:
+                extra_desc = {'continues': continues, 'freenoise_window': fn_win}
+            inputs = {key: value for key, value in inputs.items() if key not in ('segment', inactive)}
         elif class_type == 'H3C_LearnedContinuity':
             from . import learned_continuity
             for dyn_k in ('enable_vae_calibrator', 'calibrator_weights', 'calibrator_blend',
@@ -358,10 +483,20 @@ class GraphHasher:
                 raise Uncacheable(f"{self.label(node_id)} can change from run to run, so its result can't be "
                                   "identified; connect its output to a cache key instead")
             h.update(b"is_changed" + _literal(changed).encode())
+        from . import run_record
+        has_lora_list = any(
+            run_record._is_lora_input(key) and run_record._unwrap_list(val) is not None
+            for key, val in inputs.items()
+        )
         for name in sorted(inputs):
             value = inputs[name]
-            part = (self.link(node_id, name, str(value[0]), int(value[1])) if is_link(value)
-                    else "literal:" + _literal(value))
+            if is_link(value):
+                part = self.link(node_id, name, str(value[0]), int(value[1]))
+            else:
+                part = "literal:" + _literal(value)
+                fp = _input_weight_fingerprint(name, value, class_type=class_type, has_lora_list=has_lora_list)
+                if fp is not None:
+                    part += f":weight={fp}"
             h.update(f"\0{name}={part}".encode())
         self.memo[node_id] = h.hexdigest()
         return self.memo[node_id]
@@ -429,27 +564,322 @@ def _unpack(spec, reader):
     return spec["value"]
 
 
+def _env_int(name, default):
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(name, default):
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def max_cache_bytes():
+    return _env_int(ENV_MAX_BYTES, DEFAULT_MAX_BYTES)
+
+
+def max_cache_entries():
+    return _env_int(ENV_MAX_ENTRIES, DEFAULT_MAX_ENTRIES)
+
+
+def miss_scan_limit():
+    return _env_int(ENV_MISS_SCAN_LIMIT, DEFAULT_MISS_SCAN_LIMIT)
+
+
+def stale_tmp_age_seconds():
+    return _env_float(ENV_STALE_TMP_SECONDS, DEFAULT_STALE_TMP_SECONDS)
+
+
+_ACTIVE_TMP_PATHS = set()
+_ACTIVE_TMP_LOCK = threading.Lock()
+_EVICT_LOCK = threading.Lock()
+_TOUCH_LOCK = threading.Lock()
+_LAST_TOUCH_NS = 0
+_RECENT_KEYS = {}
+_RECENT_KEYS_LOCK = threading.Lock()
+_RECENT_KEYS_MAX = 512
+
+
+def _norm_path(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _namespace_scope(namespace):
+    return (_norm_path(cache_root()), namespace)
+
+
+def _record_recent(namespace, key):
+    scope = _namespace_scope(namespace)
+    with _RECENT_KEYS_LOCK:
+        recent = _RECENT_KEYS.get(scope)
+        if recent is None:
+            recent = OrderedDict()
+            _RECENT_KEYS[scope] = recent
+        recent[key] = None
+        recent.move_to_end(key)
+        cap = max(_RECENT_KEYS_MAX, miss_scan_limit())
+        while len(recent) > cap:
+            recent.popitem(last=False)
+
+
+def _forget_recent(namespace, key):
+    scope = _namespace_scope(namespace)
+    with _RECENT_KEYS_LOCK:
+        recent = _RECENT_KEYS.get(scope)
+        if recent is not None:
+            recent.pop(key, None)
+
+
+def _touch_path(path):
+    global _LAST_TOUCH_NS
+    now_ns = time.time_ns()
+    with _TOUCH_LOCK:
+        if now_ns <= _LAST_TOUCH_NS:
+            now_ns = _LAST_TOUCH_NS + 1_000
+        _LAST_TOUCH_NS = now_ns
+    try:
+        os.utime(path, ns=(now_ns, now_ns))
+    except OSError:
+        pass
+
+
+@contextlib.contextmanager
+def _active_tmp_guard(tmp_path):
+    norm_tmp = _norm_path(tmp_path)
+    with _ACTIVE_TMP_LOCK:
+        _ACTIVE_TMP_PATHS.add(norm_tmp)
+    try:
+        yield
+    finally:
+        with _ACTIVE_TMP_LOCK:
+            _ACTIVE_TMP_PATHS.discard(norm_tmp)
+
+
+def _write_safetensors_atomic(path, tensors, metadata, prefix):
+    with atomic_io.atomic_write_path(
+        path,
+        prefix=prefix,
+        suffix=".tmp",
+        track_tmp=_active_tmp_guard,
+    ) as tmp_path:
+        save_file(tensors, tmp_path, metadata=metadata)
+
+
+def _write_json_atomic(path, payload, prefix):
+    atomic_io.atomic_write_json(
+        path,
+        payload,
+        indent=1,
+        prefix=prefix,
+        suffix=".tmp",
+        track_tmp=_active_tmp_guard,
+    )
+
+
+def _validate_spec(spec, available_keys):
+    if not isinstance(spec, dict):
+        raise ValueError("disk cache spec must be a JSON object")
+    if "tensor" in spec:
+        name = spec["tensor"]
+        if not isinstance(name, str) or name not in available_keys:
+            raise ValueError(f"missing cached tensor {name!r}")
+        return
+    if "nested" in spec:
+        items = spec["nested"]
+        if not isinstance(items, list):
+            raise ValueError("invalid nested tensor spec")
+        for item in items:
+            _validate_spec(item, available_keys)
+        return
+    if "dict" in spec:
+        items = spec["dict"]
+        if not isinstance(items, dict) or not all(isinstance(k, str) for k in items):
+            raise ValueError("invalid dict spec")
+        for item in items.values():
+            _validate_spec(item, available_keys)
+        return
+    if "list" in spec:
+        items = spec["list"]
+        if not isinstance(items, list):
+            raise ValueError("invalid list spec")
+        for item in items:
+            _validate_spec(item, available_keys)
+        return
+    if "tuple" in spec:
+        items = spec["tuple"]
+        if not isinstance(items, list):
+            raise ValueError("invalid tuple spec")
+        for item in items:
+            _validate_spec(item, available_keys)
+        return
+    if "value" in spec:
+        return
+    raise ValueError("unknown disk cache spec entry")
+
+
+def _read_spec(reader):
+    meta = reader.metadata()
+    if not isinstance(meta, dict) or "h3c_disk_cache" not in meta:
+        raise ValueError("missing h3c_disk_cache metadata")
+    spec = json.loads(meta["h3c_disk_cache"])
+    _validate_spec(spec, set(reader.keys()))
+    return spec
+
+
+def remove(namespace, key):
+    """Best-effort removal of a cached entry's `.safetensors` and `.json` files."""
+    path, sidecar = entry_paths(namespace, key)
+    _forget_recent(namespace, key)
+    for target in (path, sidecar):
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+    folder = os.path.dirname(path)
+    try:
+        os.rmdir(folder)
+    except OSError:
+        pass
+
+
+def validate_entry(namespace, key):
+    """Header-only integrity check for a cached `.safetensors` entry (does not load tensor payloads)."""
+    path, _ = entry_paths(namespace, key)
+    with safe_open(path, framework="pt") as reader:
+        _read_spec(reader)
+
+
+def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=None, stale_tmp_seconds=None):
+    """Enforce per-namespace byte and entry caps by evicting the least recently used entries and stale `.tmp` files."""
+    byte_cap = max_cache_bytes() if max_bytes is None else max_bytes
+    entry_cap = max_cache_entries() if max_entries is None else max_entries
+    tmp_age = stale_tmp_age_seconds() if stale_tmp_seconds is None else stale_tmp_seconds
+    root = os.path.join(cache_root(), namespace)
+    if not os.path.isdir(root):
+        return 0
+    now = time.time()
+    evicted = 0
+    with _EVICT_LOCK:
+        entries = {}
+        shard_dirs = set()
+        stack = [root]
+        while stack:
+            folder = stack.pop()
+            try:
+                it = os.scandir(folder)
+            except OSError:
+                continue
+            with it:
+                for item in it:
+                    try:
+                        if item.is_dir(follow_symlinks=False):
+                            stack.append(item.path)
+                            shard_dirs.add(item.path)
+                            continue
+                        if not item.is_file(follow_symlinks=False):
+                            continue
+                        name = item.name
+                        st = item.stat(follow_symlinks=False)
+                        if name.endswith(".tmp"):
+                            with _ACTIVE_TMP_LOCK:
+                                active = _norm_path(item.path) in _ACTIVE_TMP_PATHS
+                            if not active and (tmp_age <= 0 or (now - st.st_mtime) >= tmp_age):
+                                try:
+                                    os.remove(item.path)
+                                except OSError:
+                                    pass
+                            continue
+                        if name.endswith(".safetensors"):
+                            stem = name[:-len(".safetensors")]
+                            rec = entries.setdefault(stem, {"size": 0, "mtime_ns": None, "sidecar_mtime_ns": None, "paths": []})
+                            rec["size"] += st.st_size
+                            rec["mtime_ns"] = st.st_mtime_ns
+                            rec["paths"].append(item.path)
+                        elif name.endswith(".json"):
+                            stem = name[:-len(".json")]
+                            rec = entries.setdefault(stem, {"size": 0, "mtime_ns": None, "sidecar_mtime_ns": None, "paths": []})
+                            rec["size"] += st.st_size
+                            rec["sidecar_mtime_ns"] = st.st_mtime_ns
+                            rec["paths"].append(item.path)
+                    except OSError:
+                        continue
+
+        total_bytes = sum(rec["size"] for rec in entries.values())
+        total_count = len(entries)
+        over_entries = entry_cap > 0 and total_count > entry_cap
+        over_bytes = byte_cap > 0 and total_bytes > byte_cap
+        if over_entries or over_bytes:
+            candidates = sorted(
+                (
+                    (rec["mtime_ns"] if rec["mtime_ns"] is not None else (rec["sidecar_mtime_ns"] or 0), stem, rec)
+                    for stem, rec in entries.items()
+                    if stem != keep_key
+                ),
+                key=lambda item: (item[0], item[1]),
+            )
+            for _, stem, rec in candidates:
+                if not ((entry_cap > 0 and total_count > entry_cap) or (byte_cap > 0 and total_bytes > byte_cap)):
+                    break
+                _forget_recent(namespace, stem)
+                for p in rec["paths"]:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+                total_bytes -= rec["size"]
+                total_count -= 1
+                evicted += 1
+
+        for folder in shard_dirs:
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+    return evicted
+
+
 def save(namespace, key, value, record):
     path, sidecar = entry_paths(namespace, key)
     tensors = {}
     spec = _pack(value, tensors)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    save_file(tensors, path + ".tmp", metadata={"h3c_disk_cache": json.dumps(spec)})
-    os.replace(path + ".tmp", path)
-    with open(sidecar + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=1)
-    os.replace(sidecar + ".tmp", sidecar)
+    prefix = f".{key[:12]}."
+    _write_safetensors_atomic(path, tensors, {"h3c_disk_cache": json.dumps(spec)}, prefix=prefix)
+    _write_json_atomic(sidecar, record, prefix=prefix)
+    _touch_path(path)
+    _record_recent(namespace, key)
+    evict_namespace(namespace, keep_key=key)
 
 
 def load(namespace, key):
     path, _ = entry_paths(namespace, key)
     with safe_open(path, framework="pt") as reader:
-        spec = json.loads(reader.metadata()["h3c_disk_cache"])
-        return _unpack(spec, reader)
+        spec = _read_spec(reader)
+        result = _unpack(spec, reader)
+    _touch_path(path)
+    _record_recent(namespace, key)
+    return result
 
 
 def has(namespace, key):
-    return os.path.isfile(entry_paths(namespace, key)[0])
+    path, _ = entry_paths(namespace, key)
+    if not os.path.isfile(path):
+        return False
+    try:
+        validate_entry(namespace, key)
+    except (OSError, ValueError, KeyError, TypeError, SafetensorError):
+        remove(namespace, key)
+        return False
+    return True
 
 
 _SIDECAR_CACHE = OrderedDict()
@@ -474,8 +904,88 @@ def _read_sidecar(path, st):
     return data
 
 
-def records(namespace):
+def records(namespace, limit=None):
     root = os.path.join(cache_root(), namespace)
+    if limit is not None:
+        if limit <= 0:
+            return
+        yielded = 0
+        seen = set()
+        scope = _namespace_scope(namespace)
+        with _RECENT_KEYS_LOCK:
+            recent_keys = list(reversed(_RECENT_KEYS.get(scope, ())))
+        for key in recent_keys:
+            _, sidecar = entry_paths(namespace, key)
+            norm = _norm_path(sidecar)
+            if norm in seen:
+                continue
+            try:
+                st = os.stat(sidecar)
+                data = _read_sidecar(sidecar, st)
+            except (OSError, ValueError):
+                _forget_recent(namespace, key)
+                continue
+            seen.add(norm)
+            yield data
+            yielded += 1
+            if yielded >= limit:
+                return
+
+        try:
+            top_entries = list(os.scandir(root))
+        except OSError:
+            return
+        subdirs = []
+        direct_files = []
+        for entry in top_entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    subdirs.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.path))
+                elif entry.name.endswith(".json") and entry.is_file(follow_symlinks=True):
+                    st = entry.stat(follow_symlinks=True)
+                    direct_files.append((st.st_mtime_ns, entry.path, st))
+            except OSError:
+                continue
+        direct_files.sort(key=lambda item: item[0], reverse=True)
+        for _, path, st in direct_files:
+            norm = _norm_path(path)
+            if norm in seen:
+                continue
+            try:
+                data = _read_sidecar(path, st)
+            except (OSError, ValueError):
+                continue
+            seen.add(norm)
+            yield data
+            yielded += 1
+            if yielded >= limit:
+                return
+        subdirs.sort(key=lambda item: item[0], reverse=True)
+        for _, folder in subdirs:
+            try:
+                it = os.scandir(folder)
+            except OSError:
+                continue
+            with it:
+                for entry in it:
+                    if not entry.name.endswith(".json"):
+                        continue
+                    try:
+                        if not entry.is_file(follow_symlinks=True):
+                            continue
+                        norm = _norm_path(entry.path)
+                        if norm in seen:
+                            continue
+                        data = _read_sidecar(entry.path, entry.stat(follow_symlinks=True))
+                    except (OSError, ValueError):
+                        continue
+                    seen.add(norm)
+                    yield data
+                    yielded += 1
+                    if yielded >= limit:
+                        return
+        return
+
     stack = [root]
     while stack:
         folder = stack.pop()
@@ -494,10 +1004,13 @@ def records(namespace):
                     continue
 
 
-def closest_difference(namespace, record):
+def closest_difference(namespace, record, limit=None):
     """Why `record` found no saved result: the parts that differ from the saved result closest to it, or ""."""
+    scan_limit = miss_scan_limit() if limit is None else limit
+    if scan_limit <= 0:
+        return ""
     best, best_score = None, -1
-    for other in records(namespace):
+    for other in records(namespace, limit=scan_limit):
         if other.get("version") != VERSION:
             continue
         same = sum(other.get("keys", {}).get(name, {}).get("digest") == item["digest"]
@@ -607,10 +1120,26 @@ class H3C_DiskCache(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, mode="use", **kwargs):
+        if mode is None or mode == "refresh":
+            return float("nan")
+        return mode
+
+    @classmethod
     def _key(cls, namespace, values):
         if not NAMESPACE.match(namespace or ""):
             raise ValueError("H3 Disk Cache: namespace must be 1-64 letters, digits, _ or -")
         return describe_key(cls.hidden.dynprompt, cls.hidden.unique_id, namespace, values, cls.hidden.execution_list)
+
+    @classmethod
+    def validate_inputs(cls, mode=None, namespace=None, **kwargs):
+        checks = [
+            validation.validate_choice(mode, MODES, label="mode", node="H3 Disk Cache"),
+        ]
+        if namespace is not None:
+            if not isinstance(namespace, str) or not NAMESPACE.match(namespace):
+                checks.append("H3 Disk Cache: namespace must be 1-64 letters, digits, _ or -")
+        return validation.first_error(*checks)
 
     @classmethod
     def check_lazy_status(cls, result=None, keys=None, mode="use", namespace="first_pass", **kwargs):
@@ -638,10 +1167,20 @@ class H3C_DiskCache(io.ComfyNode):
             return cls._done(result, f"Not cached: {reason}.")
         short = key[:12]
         if result is None:
-            if not has(namespace, key):
+            path, _ = entry_paths(namespace, key)
+            if not os.path.isfile(path):
                 raise ValueError(f"H3 Disk Cache: saved result {short} disappeared during this run; queue it again")
-            return cls._done(load(namespace, key), f"Loaded saved result {short} from {namespace}; the sampler "
-                                                   "did not run.")
+            try:
+                loaded = load(namespace, key)
+            except FileNotFoundError:
+                raise ValueError(f"H3 Disk Cache: saved result {short} disappeared during this run; queue it again")
+            except (OSError, ValueError, KeyError, TypeError, SafetensorError) as exc:
+                remove(namespace, key)
+                raise ValueError(
+                    f"H3 Disk Cache: saved result {short} in {namespace} could not be loaded ({exc}); "
+                    "the corrupt cache entry was removed, please queue the run again"
+                ) from exc
+            return cls._done(loaded, f"Loaded saved result {short} from {namespace}; the sampler did not run.")
         why = closest_difference(namespace, record) if mode == "use" else ""
         record["created"] = datetime.datetime.now().isoformat(timespec="seconds")
         try:

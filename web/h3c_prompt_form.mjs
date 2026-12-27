@@ -5,7 +5,7 @@ import {MentionLayer} from './h3c_mentions.mjs?v=c7984b629ced';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=3af40a14e8f6';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=91f67e8749b3';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=191d7899d135';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=27bb4f23e969';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=c3b60c2f49e7';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};

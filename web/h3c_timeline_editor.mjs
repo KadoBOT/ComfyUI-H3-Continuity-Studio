@@ -7,11 +7,11 @@ import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=c7984b629ced';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b0d3ff70e112';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=9b80edeb871e';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=12bbd457960d';
 import * as videoLayers from './h3c_layers.mjs?v=12bbd457960d';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=2498288edc11';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=376f91222010';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=12bbd457960d';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=3d25d05fc0f3';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=820b8fb8bc44';
@@ -22,19 +22,20 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=e62115f9dd72';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=6b5927cdc278';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=5e7311f9424f';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=88dd7d1ee7a3';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=396153a1b25d';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=3e23f1e64c16';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=076887b2db48';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=3f7eba4c18ca';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=7fe1dd5804dc';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=d3fcef4634fb';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=980ff4c03c6a';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=826e4e918ad8';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e1462727f4c3';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=e1d06a855592';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=8f75e935b637';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=2d8b6ff70df2';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=941b114f3b01';
 
 export { MAX_TAKES };
 
@@ -3916,6 +3917,7 @@ export class TimelineEditor {
     this.renderTrack();
     const fit = box.exact ? model.fitExact : model.snapFrames;
     const start = tracks.startFrame(this.state, box.id);
+    this.host.undoStep?.();
     this.capture(event, (move) => {
       let wanted = startVisible + (move.clientX - startX) * perPixel;
       // Snap to beats and markers: the edge lands on the nearest snap target within 12 pixels (Shift drags freely).
@@ -3931,10 +3933,16 @@ export class TimelineEditor {
       this.renderHead();
     }, () => {
       this.span = null;
-      if (tracks.enabled(this.state) && model.visibleFrames(this.state, index) > startVisible) {
-        tracks.resolveOverlaps(this.state, { trackId: box.track, duration: (_, i) => model.visibleFrames(this.state, i) });
+      const changed = box.frames !== startFrames || box.trim_in !== snapIn || box.trim_out !== snapOut;
+      if (changed) {
+        if (tracks.enabled(this.state) && model.visibleFrames(this.state, index) > startVisible) {
+          tracks.resolveOverlaps(this.state, { trackId: box.track, duration: (_, i) => model.visibleFrames(this.state, i) });
+        }
+        this.commit();
+        this.host.undoStep?.();
+      } else {
+        this.renderTrack();
       }
-      this.commit();
     }, this.trackEl, () => {
       box.frames = startFrames;
       if (snapIn != null) box.trim_in = snapIn; else delete box.trim_in;
@@ -4431,9 +4439,11 @@ export class TimelineEditor {
       const strength = el('input', 'h3ct-number');
       strength.type = 'number'; strength.min = '0'; strength.max = '1'; strength.step = '0.05'; strength.value = ref.strength ?? 1;
       strength.setAttribute('aria-label', `Strength for @${ref.slot}`);
+      markCommittedNumberInput(strength);
       strength.addEventListener('change', () => {
         if (!strength.checkValidity() || strength.value === '') return;
         ref.strength = Number(strength.value); changed();
+        markCommittedNumberInput(strength);
       });
       row.append(slot, select, field('Strength', strength), button('Remove', `Remove RefMod @${ref.slot}`, () => {
         this.state.refmods = refs.filter(item => item !== ref); changed();
@@ -6062,7 +6072,8 @@ export class TimelineEditor {
       const input = el('input', 'h3ct-number');
       Object.assign(input, {type: 'number', step: '1', min: String(min), max: String(max), value: String(value)});
       input.setAttribute('aria-label', aria);
-      input.addEventListener('change', () => { onChange(input.value); this.commit(); });
+      markCommittedNumberInput(input);
+      input.addEventListener('change', () => { onChange(input.value); this.commit(); markCommittedNumberInput(input); });
       return input;
     };
     const played = model.playedFrames(box.frames, box.exact, model.isFresh(this.state, index));
@@ -6175,11 +6186,13 @@ export class TimelineEditor {
       value: (draft.frame / model.FPS).toFixed(2)});
     time.setAttribute('aria-label', 'Time in the earlier clip, seconds');
     time.title = url ? 'Follows the video’s playhead; type a time to jump there' : 'Time in the earlier clip';
+    markCommittedNumberInput(time);
     time.addEventListener('change', () => {
       const frame = Math.round(Number(time.value) * model.FPS);
       if (!Number.isFinite(frame)) return;
       draft.frame = Math.min(draft.last, Math.max(0, frame));
       time.value = (draft.frame / model.FPS).toFixed(2);
+      markCommittedNumberInput(time);
       if (url) player.currentTime = draft.frame / model.FPS;
     });
 
@@ -6809,6 +6822,7 @@ export class TimelineEditor {
         const frame = this.guideFrameInput(saved.frame, 'Move this guide to another frame of the clip');
         frame.addEventListener('change', async () => {
           if (!await this.placeGuide(body, Number(frame.value), {saved, managed})) frame.value = String(saved.frame);
+          markCommittedNumberInput(frame);
         });
         controls.append(field('Frame', frame));
       }
@@ -6845,6 +6859,8 @@ export class TimelineEditor {
     const input = el('input', 'h3ct-number');
     input.type = 'number'; input.min = '0'; input.max = String(this.lastGuideFrame()); input.step = '1';
     input.value = String(value); input.title = title;
+    markCommittedNumberInput(input);
+    input.addEventListener('change', () => markCommittedNumberInput(input));
     return input;
   }
 

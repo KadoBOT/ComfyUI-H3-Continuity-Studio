@@ -1911,6 +1911,35 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
         )
 
     @classmethod
+    def validate_inputs(
+        cls,
+        enabled=None,
+        strength=None,
+        rank=None,
+        steps=None,
+        lr=None,
+        blocks=None,
+        targets=None,
+        spatial_crop=None,
+        lora_path=None,
+        **kwargs,
+    ):
+        from . import validation
+        checks = [
+            validation.validate_float_range(strength, label="strength", min_value=0.0, max_value=MAX_STRENGTH, node=WHO),
+            validation.validate_int_range(rank, label="rank", min_value=MIN_RANK, max_value=MAX_RANK, node=WHO),
+            validation.validate_int_range(steps, label="steps", min_value=MIN_STEPS, max_value=MAX_STEPS, node=WHO),
+            validation.validate_float_range(lr, label="lr", min_value=1e-5, max_value=0.1, node=WHO),
+            validation.validate_choice(targets, tuple(TARGET_PRESETS.keys()), label="targets", node=WHO),
+            validation.validate_int_range(spatial_crop, label="spatial_crop", min_value=0, max_value=256, node=WHO),
+        ]
+        if blocks is not None:
+            checks.append(validation.validate_callable(parse_blocks, blocks))
+        if spatial_crop is not None and not isinstance(spatial_crop, bool) and isinstance(spatial_crop, int) and spatial_crop > 0 and spatial_crop % 2 != 0:
+            checks.append(f"{WHO}: spatial_crop must be 0 or an even integer, got {spatial_crop}.")
+        return validation.first_error(*checks)
+
+    @classmethod
     def execute(
         cls,
         model,

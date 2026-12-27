@@ -218,6 +218,54 @@ function buildToolCliExample(tool, state) {
   return `'${argJson}' | uv run --project "${mcpProject}" h3c-mcp --studio-url ${url} --call ${tool.name} --arguments -`;
 }
 
+function escapeAttrValue(val) {
+  return String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function escapeCssId(id) {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(String(id));
+  }
+  return String(id).replace(/([^\w-])/g, '\\$1');
+}
+
+function captureFocusSelector(root) {
+  const active = document.activeElement;
+  if (!active || active === document.body || !root.contains(active)) {
+    return null;
+  }
+  if (active.id) {
+    return `#${escapeCssId(active.id)}`;
+  }
+  const dataAttrs = [
+    'data-step',
+    'data-goal-id',
+    'data-iface-id',
+    'data-addon-id',
+    'data-wizard-prev',
+    'data-wizard-reset',
+    'data-wizard-next',
+    'data-compare-views',
+    'data-stage',
+    'data-node-id',
+    'data-clear-scenario',
+    'data-scenario-id',
+    'data-client-id',
+    'data-access',
+    'data-cat',
+    'data-tool-name',
+  ];
+  for (const attr of dataAttrs) {
+    if (active.hasAttribute(attr)) {
+      return `[${attr}="${escapeAttrValue(active.getAttribute(attr))}"]`;
+    }
+  }
+  if (active.hasAttribute('aria-label')) {
+    return `${active.tagName.toLowerCase()}[aria-label="${escapeAttrValue(active.getAttribute('aria-label'))}"]`;
+  }
+  return null;
+}
+
 function renderWizard(root, catalog) {
   for (const n of catalog.nodes) NODE_MAP_CACHE.set(n.id, n);
   let state = parseHashState(catalog);
@@ -227,7 +275,7 @@ function renderWizard(root, catalog) {
     state.node = nodeId;
     state.stage = 'all';
     state.nq = '';
-    update();
+    update({ preserveFocusSelector: `[data-node-id="${escapeAttrValue(nodeId)}"]` });
   }
 
   function goToTool(toolName) {
@@ -236,7 +284,7 @@ function renderWizard(root, catalog) {
     state.cat = 'all';
     state.access = 'all';
     state.tq = '';
-    update();
+    update({ preserveFocusSelector: `[data-tool-name="${escapeAttrValue(toolName)}"]` });
   }
 
   function renderGuidedTab() {
@@ -248,18 +296,21 @@ function renderWizard(root, catalog) {
       el('button', {
         type: 'button',
         class: 'h3w-step-btn',
+        'data-step': '1',
         'aria-current': state.step === 1 ? 'step' : undefined,
         onClick: () => { state.step = 1; update(); },
       }, [el('span', { class: 'h3w-step-num', text: '1' }), 'Project goal']),
       el('button', {
         type: 'button',
         class: 'h3w-step-btn',
+        'data-step': '2',
         'aria-current': state.step === 2 ? 'step' : undefined,
         onClick: () => { state.step = 2; update(); },
       }, [el('span', { class: 'h3w-step-num', text: '2' }), 'Interface']),
       el('button', {
         type: 'button',
         class: 'h3w-step-btn',
+        'data-step': '3',
         'aria-current': state.step === 3 ? 'step' : undefined,
         onClick: () => { state.step = 3; update(); },
       }, [el('span', { class: 'h3w-step-num', text: '3' }), 'Optional add-ons']),
@@ -355,6 +406,7 @@ function renderWizard(root, catalog) {
         el('button', {
           type: 'button',
           class: 'h3w-btn',
+          'data-wizard-prev': 'true',
           disabled: state.step === 1,
           onClick: () => { state.step = Math.max(1, state.step - 1); update(); },
           text: 'Previous step',
@@ -362,6 +414,7 @@ function renderWizard(root, catalog) {
         el('button', {
           type: 'button',
           class: 'h3w-btn',
+          'data-wizard-reset': 'true',
           onClick: () => {
             state.step = 1;
             state.goal = catalog.guided.goals[0].id;
@@ -426,7 +479,8 @@ function renderWizard(root, catalog) {
           el('button', {
             type: 'button',
             class: 'h3w-btn',
-            onClick: () => { state.tab = 'matrix'; update(); },
+            'data-compare-views': 'true',
+            onClick: () => { state.tab = 'matrix'; update({ preserveFocusSelector: '#h3w-tab-matrix' }); },
             text: 'Compare views & joins',
           }),
         ]),
@@ -604,7 +658,12 @@ function renderWizard(root, catalog) {
       el('div', { class: 'h3w-recipe-block' }, [
         el('div', { class: 'h3w-recipe-label', text: `Inputs (${selected.inputs.length})` }),
         selected.inputs.length
-          ? el('div', { class: 'h3w-table-wrap' }, [
+          ? el('div', {
+            class: 'h3w-table-wrap',
+            tabindex: '0',
+            role: 'region',
+            'aria-label': `${selected.display_name} inputs table`,
+          }, [
             el('table', { class: 'h3w-table' }, [
               el('thead', {}, [
                 el('tr', {}, [
@@ -672,6 +731,7 @@ function renderWizard(root, catalog) {
           ? el('button', {
             type: 'button',
             class: 'h3w-btn',
+            'data-clear-scenario': 'true',
             onClick: () => { state.scenario = ''; update(); },
             text: 'Clear highlight',
           })
@@ -703,7 +763,12 @@ function renderWizard(root, catalog) {
         el('h3', { text: 'Studio Views & Automation (Classic Studio vs Expanded Timeline vs MCP)' }),
         el('span', { class: 'h3w-muted', style: 'font-size:0.8rem', text: 'Classic Studio, Expanded Timeline, and Headless MCP all operate on the exact same Timeline project' }),
       ]),
-      el('div', { class: 'h3w-table-wrap' }, [
+      el('div', {
+        class: 'h3w-table-wrap',
+        tabindex: '0',
+        role: 'region',
+        'aria-label': 'Studio Views and Automation comparison table',
+      }, [
         el('table', { class: 'h3w-table' }, [
           el('thead', {}, [
             el('tr', {}, [
@@ -732,7 +797,12 @@ function renderWizard(root, catalog) {
         el('h3', { text: 'Join Modes & Bridges' }),
         el('span', { class: 'h3w-muted', style: 'font-size:0.8rem', text: 'How each clip or bridge meets the one before' }),
       ]),
-      el('div', { class: 'h3w-table-wrap' }, [
+      el('div', {
+        class: 'h3w-table-wrap',
+        tabindex: '0',
+        role: 'region',
+        'aria-label': 'Join Modes and Bridges comparison table',
+      }, [
         el('table', { class: 'h3w-table' }, [
           el('thead', {}, [
             el('tr', {}, [
@@ -764,7 +834,12 @@ function renderWizard(root, catalog) {
         el('h3', { text: 'Visual Memory Modes (5f native latent windows)' }),
         el('span', { class: 'h3w-muted', style: 'font-size:0.8rem', text: 'Keep rooms, props, and characters consistent across cuts' }),
       ]),
-      el('div', { class: 'h3w-table-wrap' }, [
+      el('div', {
+        class: 'h3w-table-wrap',
+        tabindex: '0',
+        role: 'region',
+        'aria-label': 'Visual Memory Modes comparison table',
+      }, [
         el('table', { class: 'h3w-table' }, [
           el('thead', {}, [
             el('tr', {}, [
@@ -847,6 +922,7 @@ function renderWizard(root, catalog) {
       ]),
       el('label', { class: 'h3w-checkbox' }, [
         el('input', {
+          id: 'h3w-use-token',
           type: 'checkbox',
           checked: state.useToken,
           onChange: (e) => { state.useToken = e.target.checked; update(); },
@@ -863,12 +939,19 @@ function renderWizard(root, catalog) {
             text: 'Copy snippet',
           }),
         ]),
-        el('pre', { class: 'h3w-pre', 'data-mcp-snippet': 'true', text: snippet.code }),
+        el('pre', {
+          class: 'h3w-pre',
+          'data-mcp-snippet': 'true',
+          tabindex: '0',
+          role: 'region',
+          'aria-label': `${clientObj.name} MCP configuration snippet`,
+          text: snippet.code,
+        }),
       ]),
       el('p', { class: 'h3w-choice-desc', style: 'margin:0.55rem 0 0', text: clientObj.notes }),
     ]);
 
-    // 66 tools catalog
+    // 67 tools catalog
     const tq = state.tq.trim().toLowerCase();
     const filteredTools = catalog.tools.filter((t) => {
       if (state.cat !== 'all' && t.category !== state.cat) return false;
@@ -916,6 +999,7 @@ function renderWizard(root, catalog) {
           el('button', {
             type: 'button',
             class: 'h3w-chip',
+            'data-access': id,
             'aria-pressed': state.access === id ? 'true' : 'false',
             onClick: () => { state.access = id; update(); },
             text: label,
@@ -1004,7 +1088,13 @@ function renderWizard(root, catalog) {
             text: 'Copy call',
           }),
         ]),
-        el('pre', { class: 'h3w-pre', text: callSnippet }),
+        el('pre', {
+          class: 'h3w-pre',
+          tabindex: '0',
+          role: 'region',
+          'aria-label': `${selectedTool.name} CLI call example`,
+          text: callSnippet,
+        }),
       ]),
     ]);
 
@@ -1014,11 +1104,15 @@ function renderWizard(root, catalog) {
   function update(opts = {}) {
     writeHashState(state);
 
-    let focusSelector = opts.preserveFocusSelector || null;
+    const activeEl = document.activeElement;
+    const hadFocusInsideRoot = Boolean(activeEl && activeEl !== document.body && root.contains(activeEl));
+    const focusSelector = opts.preserveFocusSelector || (hadFocusInsideRoot ? captureFocusSelector(root) : null);
     let selStart = null;
     let selEnd = null;
     if (focusSelector) {
-      const active = root.querySelector(focusSelector);
+      const active = (hadFocusInsideRoot && activeEl.matches && activeEl.matches(focusSelector))
+        ? activeEl
+        : root.querySelector(focusSelector);
       if (active && typeof active.selectionStart === 'number') {
         selStart = active.selectionStart;
         selEnd = active.selectionEnd;
@@ -1047,9 +1141,7 @@ function renderWizard(root, catalog) {
           if (nextIdx !== null) {
             e.preventDefault();
             state.tab = TABS[nextIdx].id;
-            update();
-            const targetBtn = root.querySelector(`#h3w-tab-${TABS[nextIdx].id}`);
-            if (targetBtn) targetBtn.focus();
+            update({ preserveFocusSelector: `#h3w-tab-${TABS[nextIdx].id}` });
           }
         },
         text: t.label,
@@ -1084,10 +1176,18 @@ function renderWizard(root, catalog) {
 
     root.replaceChildren(header, panel);
 
-    if (focusSelector) {
-      const restored = root.querySelector(focusSelector);
-      if (restored) {
-        restored.focus();
+    if (focusSelector || hadFocusInsideRoot) {
+      let restored = focusSelector ? root.querySelector(focusSelector) : null;
+      if (!restored || restored.disabled) {
+        restored = root.querySelector('.h3w-step-btn[aria-current="step"]')
+          || root.querySelector(`#h3w-tab-${state.tab}`);
+      }
+      if (restored && typeof restored.focus === 'function') {
+        try {
+          restored.focus({ preventScroll: true });
+        } catch {
+          restored.focus();
+        }
         if (selStart !== null && typeof restored.setSelectionRange === 'function') {
           restored.setSelectionRange(selStart, selEnd);
         }

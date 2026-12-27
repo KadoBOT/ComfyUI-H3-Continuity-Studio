@@ -939,6 +939,87 @@ class VisionContinuityTest(unittest.TestCase):
                 )
         self.assertEqual(events[-3:], ["unload", "cache", "ephemeral"])
 
+    def test_local_vision_and_describe_continuity_log_failures(self):
+        import comfy.model_management
+        import nodes
+
+        png = _png_bytes((100, 90, 80))
+        model_name = "qwen3.5_9b_w4a8_gptq.safetensors"
+
+        class FakeCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                return ("FAKE_CLIP",)
+
+        class FakeTextGenOK:
+            @classmethod
+            def execute(cls, **kwargs):
+                return ('{"continuity_facts": "OK.", "conflicting_phrases": []}', "")
+
+        class FakeTextGenOOM:
+            @classmethod
+            def execute(cls, **kwargs):
+                raise RuntimeError("CUDA out of memory")
+
+        # 1. Missing node logs warning naming model and missing node
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader}, clear=True),
+            self.assertLogs(image_descriptions._log, level="WARNING") as logs,
+        ):
+            self.assertEqual(image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user"), "")
+        self.assertTrue(any(model_name in msg and "TextGenerateV2" in msg for msg in logs.output))
+
+        # 2. Inference failure + finally cleanup failure both emit logs
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGenOOM}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=RuntimeError("cleanup boom")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache"),
+            self.assertLogs(image_descriptions._log, level="WARNING") as logs,
+        ):
+            with self.assertRaises(RuntimeError):
+                image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user")
+        self.assertTrue(any("inference failed" in msg and model_name in msg for msg in logs.output))
+        self.assertTrue(any("cleanup failed" in msg and model_name in msg for msg in logs.output))
+
+        # 3. Cleanup failure on otherwise successful inference still logs warning
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGenOK}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=RuntimeError("cleanup boom")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache"),
+            self.assertLogs(image_descriptions._log, level="WARNING") as logs,
+        ):
+            out = image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user")
+        self.assertIn("OK.", out)
+        self.assertTrue(any("cleanup failed" in msg and model_name in msg for msg in logs.output))
+
+        # 4. describe_continuity logs local VL fallback exception and releases turn cleanly
+        wf = self._workflow()
+        with (
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=[model_name]),
+            mock.patch.object(image_descriptions, "_run_local_textgen_vl", side_effect=RuntimeError("CUDA out of memory")),
+            mock.patch.object(story_vram, "Comfy", side_effect=ImportError),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
+            self.assertLogs(image_descriptions._log, level="ERROR") as logs,
+        ):
+            res = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=lambda s, f: png
+            ))
+        self.assertEqual(res, {"facts": "", "conflicting_phrases": []})
+        self.assertTrue(any("fallback failed" in msg and model_name in msg for msg in logs.output))
+
+        # 5. describe_continuity logs unexpected outer exception instead of silently swallowing it
+        def exploding_extract(src, folder):
+            raise RuntimeError("frame decode boom")
+
+        with (
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=[model_name]),
+            self.assertLogs(image_descriptions._log, level="ERROR") as logs,
+        ):
+            res = asyncio.run(image_descriptions.describe_continuity(
+                [{"kind": "video_frame", "scope": "full"}], None, wf, state={}, extract_fn=exploding_extract
+            ))
+        self.assertEqual(res, {"facts": "", "conflicting_phrases": []})
+        self.assertTrue(any("Unexpected error" in msg for msg in logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()

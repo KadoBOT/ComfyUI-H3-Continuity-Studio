@@ -141,7 +141,11 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
         tokens = record.get("tokens", 2)
         entry_dir = folder
         if "layer" in record:
-            entry = layer_entries[record["layer"]]
+            entry = (layer_entries or {}).get(record["layer"])
+            if entry is None:
+                raise ValueError(
+                    f"H3 Timeline: memory source box {record['index']}'s video layer {record['layer']!r} is missing"
+                )
         elif record.get("source_take"):
             if manifest is None:
                 manifest = store.load_manifest(folder)
@@ -338,7 +342,7 @@ def box_prompt(timeline, index, context, plan, records):
     """What H3 receives for box `index` planned as `plan`, with `records` noted before its timed text and dialogue."""
     slots = plan.slots
     box = timeline.boxes[index]
-    prose = rules.rewrite(rules.assemble_prompt(timeline, index), slots.tags)
+    prose = rules.rewrite(rules.assemble_prompt(timeline, index, context), slots.tags)
     first_video = 1 + len(slots.video_inputs) + sum(ref["kind"] == "video" for ref in slots.refmods)
     if box.memory == "framepack":
         from . import framepack_memory

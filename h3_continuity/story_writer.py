@@ -584,13 +584,18 @@ def _story_meta(timeline_dict: dict) -> dict:
     if not isinstance(raw, dict):
         raw = {}
     idea_images = raw.get("idea_images")
+    sanitized_idea_images = (
+        [rules.sanitize_idea_image(item) for item in idea_images if isinstance(item, dict)]
+        if isinstance(idea_images, list)
+        else []
+    )
     return {
         "title": str(raw.get("title") or ""),
         "premise": str(raw.get("premise") or ""),
         "rules": str(raw.get("rules") or ""),
         "format": str(raw.get("format") or ""),
         "template": str(raw.get("template") or ""),
-        "idea_images": copy.deepcopy(idea_images) if isinstance(idea_images, list) else [],
+        "idea_images": sanitized_idea_images,
         "continuity_notes": str(raw.get("continuity_notes") or ""),
         "total_seconds": _clamp_story_int(raw.get("total_seconds"), 0, MAX_TOTAL_SECONDS, 0),
         "pacing": _normalize_choice(raw.get("pacing"), VALID_PACINGS, "auto"),
@@ -2144,9 +2149,29 @@ def _format_available_pictures_block(timeline_dict: dict, backend_ctx=None) -> s
     return "\n".join(lines)
 
 
+def _has_idea_image_source(item: dict) -> bool:
+    file_dict = item.get("file")
+    if isinstance(file_dict, dict) and isinstance(file_dict.get("filename"), str) and file_dict["filename"].strip():
+        return True
+    filename = item.get("filename")
+    if isinstance(filename, str) and filename.strip():
+        return True
+    if rules.is_valid_data_image_url(item.get("url")):
+        return True
+    if isinstance(item.get("pin"), dict) and isinstance(item.get("body"), dict):
+        return True
+    return False
+
+
 def _collect_prompt_images(timeline_dict: dict, backend_ctx=None, *, extra_images=()) -> list[dict]:
     story = _story_meta(timeline_dict)
-    images = [img for img in story["idea_images"] if isinstance(img, dict)]
+    images = []
+    for img in story["idea_images"]:
+        if not isinstance(img, dict):
+            continue
+        cleaned = rules.sanitize_idea_image(img)
+        if _has_idea_image_source(cleaned):
+            images.append(cleaned)
     ctx_settings = _ctx_get(backend_ctx, "settings")
     allow_pictures = True
     if isinstance(ctx_settings, dict) and ctx_settings.get("pictures") is False:

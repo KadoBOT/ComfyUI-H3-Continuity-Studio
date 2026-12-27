@@ -3242,6 +3242,32 @@
       "description": "Export a lightweight native project JSON archive (metadata, timeline, bible, story_settings; zero media)."
     },
     {
+      "name": "h3_export_dataset",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/projects/{id}/export-dataset"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "output_dir",
+        "min_rating",
+        "required_tags",
+        "excluded_tags",
+        "active_only",
+        "continuation_only",
+        "include_video",
+        "include_overlap",
+        "link_mode",
+        "overwrite"
+      ],
+      "description": "Export a curated training dataset bundle (latents, prompts, lineage, overlap clips) from rated project takes."
+    },
+    {
       "name": "h3_project_import_json",
       "category": "projects",
       "category_label": "Projects & checkpoints",
@@ -4463,6 +4489,7 @@
           "h3_register_workflow",
           "h3_export_workflow",
           "h3_project_export_json",
+          "h3_export_dataset",
           "h3_project_import_json",
           "h3_project_manage",
           "h3_checkpoints"
@@ -4856,7 +4883,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 104
+    "route_count": 105
   },
   "guided": {
     "goals": [

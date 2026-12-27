@@ -9,6 +9,8 @@ import folder_paths
 from comfy_api.latest import io
 from comfy_execution.graph_utils import GraphBuilder
 
+from . import validation
+
 
 # Same custom type as still_nodes.StillRecipeType; declared here to keep this module free of that import cycle.
 StillRecipeType = io.Custom("H3C_STILL_RECIPE")
@@ -99,6 +101,16 @@ class H3C_PH3StillSize(io.ComfyNode):
                                  io.Int.Input("height", force_input=True, min=MIN_SIZE, max=8192),
                                  io.Combo.Input("resolution", options=STUDIO_RESOLUTIONS, default="8 MP", optional=True)],
                          outputs=[io.Int.Output("width"), io.Int.Output("height")])
+
+    @classmethod
+    def validate_inputs(cls, width=None, height=None, resolution=None, **kwargs):
+        return validation.first_error(
+            validation.validate_dimension(width, label="width", min_value=MIN_SIZE, max_value=8192,
+                                          multiple=MULTIPLE, node="P-H3 Still Size"),
+            validation.validate_dimension(height, label="height", min_value=MIN_SIZE, max_value=8192,
+                                          multiple=MULTIPLE, node="P-H3 Still Size"),
+            validation.validate_choice(resolution, STUDIO_RESOLUTIONS, label="resolution", node="P-H3 Still Size"),
+        )
 
     @classmethod
     def execute(cls, width, height, resolution="8 MP"):
@@ -198,6 +210,36 @@ class H3C_PH3ImageStill(io.ComfyNode):
             ],
             outputs=[io.Image.Output("image"), StillRecipeType.Output("still_recipe")],
         )
+
+    @classmethod
+    def validate_inputs(cls, diffusion_model=None, text_encoder=None, vae=None, prompt=None, instruction=None,
+                        seed=None, width=None, height=None, prompt_upsampler=None, images=None,
+                        studio_resolution=None, lora_stack=None, **kwargs):
+        checks = [
+            None if diffusion_model == MISSING else validation.validate_model_file(diffusion_model, choose, "diffusion_model"),
+            None if text_encoder == MISSING else validation.validate_model_file(text_encoder, choose, "text_encoder"),
+            None if vae == MISSING else validation.validate_model_file(vae, choose, "vae"),
+            validation.validate_dimension(width, label="width", min_value=MIN_SIZE, max_value=8192,
+                                          multiple=MULTIPLE, node="P-H3-Image"),
+            validation.validate_dimension(height, label="height", min_value=MIN_SIZE, max_value=8192,
+                                          multiple=MULTIPLE, node="P-H3-Image"),
+            validation.validate_non_empty_text(prompt, label="prompt", node="P-H3-Image"),
+            validation.validate_int_range(seed, label="seed", min_value=0, max_value=0xffffffffffffffff,
+                                          node="P-H3-Image"),
+            validation.validate_choice(studio_resolution, STUDIO_RESOLUTIONS, label="studio_resolution",
+                                       node="P-H3-Image"),
+        ]
+        if prompt_upsampler is not None and prompt_upsampler != OFF:
+            checks.append(validation.validate_model_file(prompt_upsampler, choose, "prompt_upsampler"))
+        if isinstance(images, dict):
+            ref_count = sum(1 for pixels in images.values() if pixels is not None)
+            if ref_count > MAX_REFERENCES:
+                checks.append(f"P-H3-Image takes at most {MAX_REFERENCES} reference images; got {ref_count}.")
+            if ref_count and prompt_upsampler is not None and prompt_upsampler != OFF:
+                checks.append(
+                    "The P-H3-Image prompt upsampler does not support reference images yet. Set prompt_upsampler to off."
+                )
+        return validation.first_error(*checks)
 
     @classmethod
     def execute(cls, diffusion_model, text_encoder, vae, prompt, instruction, seed, width, height,

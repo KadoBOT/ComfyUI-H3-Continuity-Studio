@@ -1,6 +1,7 @@
 """HTTP routes: H3 Timeline status/takes/stills, H3 Story Writer jobs & AI settings, and unified project store."""
 
 import asyncio
+import atexit
 import functools
 import hashlib
 import inspect
@@ -17,6 +18,7 @@ from aiohttp import web
 
 from . import (
     audio_tracks,
+    dataset_export,
     field_assist,
     imported_videos,
     library_service,
@@ -46,6 +48,17 @@ from .timeline_api.contracts import APIError
 _SEQUENCE_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="h3c-seq")
 _FAST_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="h3c-fast")
 _INFLIGHT_BY_LOOP = weakref.WeakKeyDictionary()
+
+
+def _shutdown_executors(*, wait=False):
+    for executor in (_SEQUENCE_EXECUTOR, _FAST_EXECUTOR):
+        try:
+            executor.shutdown(wait=wait)
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_executors, wait=False)
 
 
 def _accepts_kwarg(fn, name):
@@ -324,6 +337,30 @@ async def timeline_status(request):
 _BOX_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
 
 
+def _cleanup_import_upload_temp(tmp_path):
+    if not tmp_path:
+        return
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+
+
+def _open_import_upload_temp(stage_dir):
+    os.makedirs(stage_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=stage_dir, prefix=".import_upload_", suffix=".tmp")
+    try:
+        out_f = os.fdopen(fd, "wb")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        _cleanup_import_upload_temp(tmp_path)
+        raise
+    return out_f, tmp_path
+
+
 async def timeline_import_video(request):
     """Stream a multipart video upload to disk and ingest it CPU-only as an imported Timeline clip."""
     tmp_path = None
@@ -363,22 +400,28 @@ async def timeline_import_video(request):
                 if not filename and getattr(field, "filename", None):
                     filename = os.path.basename(str(field.filename).strip())
                 stage_dir = continuity.sequences_root()
-                os.makedirs(stage_dir, exist_ok=True)
-                fd, tmp_path = tempfile.mkstemp(dir=stage_dir, prefix=".import_upload_", suffix=".tmp")
+                out_f, tmp_path = await _run(_SEQUENCE_EXECUTOR, _open_import_upload_temp, stage_dir)
+                pending_write = None
                 try:
-                    with os.fdopen(fd, "wb") as out_f:
-                        while True:
-                            chunk = await field.read_chunk(1024 * 1024)
-                            if not chunk:
-                                break
-                            total_bytes += len(chunk)
-                            if total_bytes > max_bytes:
-                                raise ValueError(
-                                    f"H3 Timeline: imported video exceeds maximum size of {max_bytes // (1024 * 1024)} MB."
-                                )
-                            out_f.write(chunk)
-                except BaseException:
-                    raise
+                    while True:
+                        chunk = await field.read_chunk(1024 * 1024)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            raise ValueError(
+                                f"H3 Timeline: imported video exceeds maximum size of {max_bytes // (1024 * 1024)} MB."
+                            )
+                        pending_write = _run(_SEQUENCE_EXECUTOR, out_f.write, chunk)
+                        await asyncio.shield(pending_write)
+                        pending_write = None
+                finally:
+                    if pending_write is not None and not pending_write.done():
+                        try:
+                            await asyncio.shield(pending_write)
+                        except BaseException:
+                            pass
+                    await _run(_SEQUENCE_EXECUTOR, out_f.close)
             else:
                 # Drain any unknown fields cleanly without buffering unbounded data in RAM.
                 while True:
@@ -406,6 +449,7 @@ async def timeline_import_video(request):
         )
         entry = result["entry"]
         thumb_file = f"{entry['stem']}_last.png"
+        has_thumb = await _run(_FAST_EXECUTOR, os.path.isfile, os.path.join(folder, thumb_file))
         result["thumb"] = (
             {
                 "filename": thumb_file,
@@ -413,18 +457,15 @@ async def timeline_import_video(request):
                 "type": "output",
                 "v": entry.get("created", ""),
             }
-            if os.path.isfile(os.path.join(folder, thumb_file))
+            if has_thumb
             else None
         )
         return web.json_response(result)
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
     finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+        if tmp_path:
+            await _run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path)
 
 
 async def timeline_video_build(request):
@@ -531,8 +572,33 @@ async def timeline_batch_pause(request):
 
 
 async def timeline_batch_resume(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: resume request is not valid JSON", "code": "invalid_batch"},
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: resume request requires a JSON object", "code": "invalid_batch"},
+                    status=400,
+                )
+            if "skip_failed" in parsed and not isinstance(parsed["skip_failed"], bool):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: skip_failed must be a boolean", "code": "invalid_batch"},
+                    status=400,
+                )
+            body = parsed
     try:
-        summary = await _batch_runner().resume_batch(request.match_info["id"])
+        summary = await _batch_runner().resume_batch(
+            request.match_info["id"],
+            skip_failed=bool(body.get("skip_failed", False)),
+        )
         return web.json_response({"ok": True, "batch": summary})
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
@@ -776,7 +842,7 @@ async def refmod_library(request):
 async def refmod_thumbnail(request):
     def _find(name):
         pack, _ = refmods.backend()
-        return refmods.thumbnail(pack._find_mod_path(name))
+        return refmods.thumbnail(refmods.find_mod_path(name, pack))
 
     try:
         path = await _run(_FAST_EXECUTOR, _find, request.query.get("name", ""))
@@ -1429,17 +1495,8 @@ async def projects_list(request):
         query = getattr(request, "query", None) or {}
         seq = str(query.get("sequence", "") or "").strip()
         if seq:
-            from . import studio_db
             matched_id = await _run(_FAST_EXECUTOR, project_store.find_project_by_sequence, seq)
-            all_projects = await _run(_FAST_EXECUTOR, project_store.list_projects)
-            meta_map = await _run(_FAST_EXECUTOR, studio_db.meta_get_many, [p["id"] for p in all_projects])
-            target = seq.lower()
-            matching = [
-                p
-                for p in all_projects
-                if str(p.get("sequence") or "").strip().lower() == target
-                and (meta_map.get(p["id"]) or {}).get("trashed_at") is None
-            ]
+            matching = await _run(_FAST_EXECUTOR, project_store.list_projects_by_sequence, seq)
             return web.json_response({"projects": matching, "project_id": matched_id})
         return web.json_response({"projects": await _run(_FAST_EXECUTOR, project_store.list_projects)})
     except (ValueError, OSError) as error:
@@ -1619,6 +1676,32 @@ async def project_export(request):
         archive = await _run(_FAST_EXECUTOR, project_store.export_json, pid)
         return web.json_response(archive)
     except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_export_dataset(request):
+    try:
+        pid = request.match_info["id"]
+        body = await _object(request)
+        if body is None:
+            body = {}
+        result = await _run(
+            _SEQUENCE_EXECUTOR,
+            dataset_export.export_project_dataset,
+            pid,
+            output_dir=body.get("output_dir"),
+            min_rating=body.get("min_rating", 0),
+            required_tags=body.get("required_tags"),
+            excluded_tags=body.get("excluded_tags"),
+            active_only=body.get("active_only", False),
+            continuation_only=body.get("continuation_only", False),
+            include_video=body.get("include_video", True),
+            include_overlap=body.get("include_overlap", True),
+            link_mode=body.get("link_mode", "hardlink"),
+            overwrite=body.get("overwrite", False),
+        )
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
 
@@ -1844,6 +1927,7 @@ def register():
     routes.delete("/h3c/projects/{id}/checkpoints/{cid}")(project_checkpoint_delete)
     routes.post("/h3c/projects/{id}/duplicate")(project_duplicate)
     routes.get("/h3c/projects/{id}/export")(project_export)
+    routes.post("/h3c/projects/{id}/export-dataset")(project_export_dataset)
     routes.get("/h3c/library/projects")(library_projects_list)
     routes.post("/h3c/library/projects/{id}/meta")(library_project_meta)
     routes.post("/h3c/library/projects/{id}/trash")(library_project_trash)
@@ -1868,8 +1952,12 @@ def register():
         async def _batches_close(app):
             await runner.close()
 
+        async def _executors_close(app):
+            _shutdown_executors(wait=False)
+
         if not getattr(instance, "_h3c_studio_batches_hooks", False):
             instance.app.on_startup.append(_batches_start)
             instance.app.on_cleanup.append(_batches_close)
+            instance.app.on_cleanup.append(_executors_close)
             instance._h3c_studio_batches_hooks = True
     return True

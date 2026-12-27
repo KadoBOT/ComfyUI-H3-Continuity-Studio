@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -21,6 +22,8 @@ from PIL import Image, ImageOps
 
 from . import llm, project_store, story_backend, story_keys, studio_db
 
+_log = logging.getLogger(__name__)
+
 IDENTITY = "identity-traits-v1"
 SCENE = "idea-scene-v1"
 CONTINUITY = "continuity-state-v1"
@@ -29,6 +32,7 @@ CACHE_SETTING_KEY = "image_descriptions"
 LOCAL_VL_PREFIX = "qwen3.5_"
 OFFICIAL_LOCAL_VL = "qwen3.5_9b_w4a8_gptq.safetensors"
 LOCAL_VL_MAX_SIDE = 1024
+LOCAL_VL_TURN_WAIT_SECONDS = 3.0
 
 DESCRIPTION_INSTRUCTION = """Describe the subject using only 3 or 4 prominent, clearly visible characteristics.
 Return one short phrase or sentence, at most 30 words. For a person, prefer distinctive hair, facial
@@ -146,24 +150,31 @@ def vision_metadata(item):
 async def has_vision(url, model, key=None):
     if not url or not model:
         return False
-    story_keys.host_of(url)
+    story_keys.validate_outbound_url(url, resolve_dns=False)
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     root = url.rstrip("/")
     endpoints = [root + "/models"]
     if root.endswith("/v1"):
         endpoints.append(root[:-3] + "/api/v1/models")
     try:
-        async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as session:
-            for endpoint in endpoints:
-                async with session.get(endpoint) as response:
-                    if response.status != 200:
-                        continue
-                    data = await response.json(content_type=None)
-                    entries = data.get("data", data.get("models", [])) if isinstance(data, dict) else []
-                    for item in entries:
-                        if isinstance(item, dict) and model in (item.get("id"), item.get("key"), item.get("model"), item.get("name")):
-                            if vision_metadata(item):
-                                return True
+        async with story_keys.outbound_connector() as connector:
+            async with aiohttp.ClientSession(
+                connector=connector,
+                connector_owner=False,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as session:
+                for endpoint in endpoints:
+                    async with session.get(endpoint, headers=headers, allow_redirects=False) as response:
+                        if 300 <= response.status < 400:
+                            return False
+                        if response.status != 200:
+                            continue
+                        data = await response.json(content_type=None)
+                        entries = data.get("data", data.get("models", [])) if isinstance(data, dict) else []
+                        for item in entries:
+                            if isinstance(item, dict) and model in (item.get("id"), item.get("key"), item.get("model"), item.get("name")):
+                                if vision_metadata(item):
+                                    return True
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
         pass
     return False
@@ -371,6 +382,88 @@ async def gpu_turn(candidates, free_vram):
         yield local
     finally:
         if local:
+            story_vram.end_turn(comfy, identity)
+
+
+async def _await_thread_to_completion(fn, *args):
+    """Run `fn(*args)` on a worker thread and wait for it to exit even if cancelled.
+
+    Prevents releasing GPU barriers such as `H3C_StoryTurn` while the worker thread is
+    still executing inference or its `finally:` VRAM cleanup. Re-raises the caller's
+    `asyncio.CancelledError` once the worker thread has finished.
+    """
+    task = asyncio.create_task(asyncio.to_thread(fn, *args))
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+        except Exception:
+            if cancelled is not None:
+                break
+            raise
+    if cancelled is not None:
+        if not task.cancelled():
+            task.exception()
+        raise cancelled
+    return task.result()
+
+
+@asynccontextmanager
+async def _local_vl_turn(*, comfy_available: bool = True, wait_timeout: float | None = None):
+    """Acquire an H3C_StoryTurn queue barrier for local TextGenerateV2 continuity fallback.
+
+    Yields True when the caller may run `_run_local_textgen_vl` (either the H3C_StoryTurn barrier
+    is held, or ComfyUI's PromptServer is unavailable in host-only test environments). Yields False
+    when ComfyUI drops, interrupts, or delays the turn beyond `wait_timeout`.
+    """
+    if not comfy_available:
+        yield True
+        return
+
+    from . import story_vram
+
+    timeout = LOCAL_VL_TURN_WAIT_SECONDS if wait_timeout is None else wait_timeout
+    try:
+        comfy = story_vram.Comfy()
+    except (ImportError, AttributeError):
+        yield True
+        return
+
+    identity = "local-vl-" + secrets.token_urlsafe(12)
+    acquired = False
+    try:
+        await asyncio.wait_for(
+            story_vram.take_turn(comfy, identity, lambda _message: None),
+            timeout=timeout,
+        )
+        acquired = True
+    except TimeoutError:
+        _log.warning(
+            "Skipping local continuity vision fallback: timed out after %.2fs waiting for H3C_StoryTurn.",
+            timeout,
+        )
+        story_vram.end_turn(comfy, identity)
+        yield False
+        return
+    except ValueError as exc:
+        _log.warning(
+            "Skipping local continuity vision fallback: H3C_StoryTurn unavailable (%s).",
+            exc,
+        )
+        story_vram.end_turn(comfy, identity)
+        yield False
+        return
+    except (ImportError, AttributeError):
+        story_vram.end_turn(comfy, identity)
+        yield True
+        return
+
+    try:
+        yield True
+    finally:
+        if acquired:
             story_vram.end_turn(comfy, identity)
 
 
@@ -641,6 +734,15 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
     clip_loader_cls = mappings.get('CLIPLoader')
     textgen_cls = mappings.get('TextGenerateV2')
     if clip_loader_cls is None or textgen_cls is None:
+        missing = [
+            name for name, cls in (('CLIPLoader', clip_loader_cls), ('TextGenerateV2', textgen_cls))
+            if cls is None
+        ]
+        _log.warning(
+            "Local continuity vision (%s) skipped: missing ComfyUI node(s) %s.",
+            model_name,
+            ", ".join(missing),
+        )
         return ''
 
     tensors = _pngs_to_comfy_tensors(png_list)
@@ -649,11 +751,15 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
 
     clip = None
     try:
-        if hasattr(clip_loader_cls, 'execute'):
-            loaded = clip_loader_cls.execute(clip_name=model_name, type='minimax', device='default')
-        else:
-            loaded = clip_loader_cls().load_clip(clip_name=model_name, type='minimax', device='default')
-        clip = loaded[0] if isinstance(loaded, (tuple, list)) else getattr(loaded, 'args', [loaded])[0]
+        try:
+            if hasattr(clip_loader_cls, 'execute'):
+                loaded = clip_loader_cls.execute(clip_name=model_name, type='minimax', device='default')
+            else:
+                loaded = clip_loader_cls().load_clip(clip_name=model_name, type='minimax', device='default')
+            clip = loaded[0] if isinstance(loaded, (tuple, list)) else getattr(loaded, 'args', [loaded])[0]
+        except Exception:
+            _log.exception("Local continuity vision failed to load model %s.", model_name)
+            raise
 
         sampling_mode = {
             'sampling_mode': 'on',
@@ -666,17 +772,21 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
             'seed': 0,
         }
         images_dict = {f'image{i}': tensor for i, tensor in enumerate(tensors, 1)}
-        out = textgen_cls.execute(
-            clip=clip,
-            prompt=user_prompt,
-            max_length=512,
-            sampling_mode=sampling_mode,
-            thinking=False,
-            use_default_template=True,
-            mtp='auto',
-            system_prompt=system_prompt,
-            images=images_dict,
-        )
+        try:
+            out = textgen_cls.execute(
+                clip=clip,
+                prompt=user_prompt,
+                max_length=512,
+                sampling_mode=sampling_mode,
+                thinking=False,
+                use_default_template=True,
+                mtp='auto',
+                system_prompt=system_prompt,
+                images=images_dict,
+            )
+        except Exception:
+            _log.exception("Local continuity vision inference failed for model %s.", model_name)
+            raise
         args = getattr(out, 'args', out)
         text = args[0] if isinstance(args, (tuple, list)) and args else str(args or '')
         return str(text or '').strip()
@@ -689,7 +799,11 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
             if callable(cleanup_ephemeral):
                 cleanup_ephemeral()
         except Exception:
-            pass
+            _log.warning(
+                "Local continuity vision cleanup failed after running model %s.",
+                model_name,
+                exc_info=True,
+            )
 
 
 async def describe_continuity(
@@ -703,6 +817,7 @@ async def describe_continuity(
     target_prompt='',
     target_kind='first',
     duration_s=None,
+    local_turn_timeout=None,
 ):
     """Extract structured camera-invariant continuity facts + conflicting preamble phrases from ready sources.
 
@@ -802,6 +917,10 @@ async def describe_continuity(
                     ):
                         candidates.append((own_url, own_model, own_key, settings.get('story_thinking') or settings.get('thinking')))
                 except Exception:
+                    _log.warning(
+                        "Failed to resolve H3C_Story vision providers; falling back if available.",
+                        exc_info=True,
+                    )
                     candidates = []
 
         from . import story_vram, story_writer
@@ -809,11 +928,12 @@ async def describe_continuity(
         async with GENERATING:
             if story_writer.WRITER_JOBS.busy():
                 return _empty_continuity()
+            comfy_available = True
             try:
                 if story_vram.Comfy().busy():
                     return _empty_continuity()
             except (ImportError, AttributeError):
-                pass
+                comfy_available = False
 
             if candidates:
                 pictures = [
@@ -869,26 +989,37 @@ async def describe_continuity(
             # 2. Local ComfyUI TextGenerateV2 fallback with installed qwen3.5_* VL model
             local_models = local_vision_models()
             if local_models:
+                model_name = local_models[0]
                 await story_vram.release_if_needed({
                     'vl_clip': {
                         'class_type': 'CLIPLoader',
-                        'inputs': {'clip_name': local_models[0], 'type': 'minimax', 'device': 'default'},
+                        'inputs': {'clip_name': model_name, 'type': 'minimax', 'device': 'default'},
                     },
                     'vl_gen': {
                         'class_type': 'TextGenerateV2',
                         'inputs': {'clip': ['vl_clip', 0]},
                     },
                 })
-                try:
-                    raw_reply = await asyncio.to_thread(
-                        _run_local_textgen_vl,
-                        local_models[0],
-                        png_list,
-                        CONTINUITY_INSTRUCTION,
-                        user_content,
-                    )
-                except Exception:
-                    raw_reply = ''
+                async with _local_vl_turn(
+                    comfy_available=comfy_available,
+                    wait_timeout=local_turn_timeout,
+                ) as acquired:
+                    if not acquired:
+                        return _empty_continuity()
+                    try:
+                        raw_reply = await _await_thread_to_completion(
+                            _run_local_textgen_vl,
+                            model_name,
+                            png_list,
+                            CONTINUITY_INSTRUCTION,
+                            user_content,
+                        )
+                    except Exception:
+                        _log.exception(
+                            "Local continuity vision fallback failed for model %s.",
+                            model_name,
+                        )
+                        raw_reply = ''
                 parsed = _parse_continuity_reply(raw_reply, scope=scope)
                 if parsed['facts'] or parsed['conflicting_phrases']:
                     encoded = _cache_result(parsed)
@@ -901,4 +1032,5 @@ async def describe_continuity(
 
         return _empty_continuity()
     except Exception:
+        _log.exception("Unexpected error during continuity image description.")
         return _empty_continuity()

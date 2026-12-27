@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Callable, Iterator
 
 import torch
 
@@ -283,6 +283,7 @@ def iter_causal_vae_overlap_add(
     overlap_frames: int = DEFAULT_VAE_OVERLAP_FRAMES,
     streaming_mode: str = "auto",
     prepend_latent: torch.Tensor | None = None,
+    check_cancel: Callable[[], None] | None = None,
 ) -> Iterator[torch.Tensor]:
     """Stream-decode `(B, 24, T, H, W)` video latents in $O(1)$ peak VRAM via Phase-0 Warm-Halo + Hann Overlap-Add.
 
@@ -351,6 +352,8 @@ def iter_causal_vae_overlap_add(
 
     with torch.no_grad():
         for spec in specs:
+            if check_cancel is not None:
+                check_cancel()
             z_win = z_full[:, :, spec.t_start : spec.t_end]
             px = _decode_single_vae_window(vae, z_win)
             del z_win
@@ -578,6 +581,7 @@ def iter_audio_halo_chunks(
     halo_ticks: int = audio_halo.DEFAULT_HALO_TICKS,
     prepend_latent: torch.Tensor | None = None,
     append_latent: torch.Tensor | None = None,
+    check_cancel: Callable[[], None] | None = None,
 ) -> tuple[int, Iterator[torch.Tensor]]:
     """Stream `[C_out, L_chunk]` float32 CPU audio chunks in $O(1)$ VRAM via BigVGAN overlap-discard + Hann guard.
 
@@ -659,6 +663,8 @@ def iter_audio_halo_chunks(
         with torch.no_grad():
             # Single-chunk fast path with no external halo: bit-identical to unchunked decode.
             if pre_ticks == 0 and full_ticks == total_core and total_core <= core_ticks:
+                if check_cancel is not None:
+                    check_cancel()
                 dec = audio_vae.decode(core_orig)
                 yield audio_halo._normalize_decoded_chunk(dec, total_core * hop)
                 return
@@ -670,6 +676,8 @@ def iter_audio_halo_chunks(
             c0 = core_start
 
             while c0 < core_end:
+                if check_cancel is not None:
+                    check_cancel()
                 c1 = min(core_end, c0 + core_ticks)
                 is_first = c0 == core_start
                 is_last = c1 >= core_end
@@ -731,10 +739,13 @@ def decode_audio_halo_streaming(
     prepend_latent: torch.Tensor | None = None,
     append_latent: torch.Tensor | None = None,
     normalize: str = "raw",
+    check_cancel: Callable[[], None] | None = None,
 ) -> tuple[torch.Tensor, int]:
     """Decode an H3 40 Hz audio latent `[B, C, S, T]` via bounded-VRAM streaming overlap-discard + Hann seam guard."""
     if normalize not in audio_halo.AUDIO_NORMALIZE_MODES:
         raise ValueError(f"H3 Audio Halo: normalize must be one of {audio_halo.AUDIO_NORMALIZE_MODES}, got {normalize!r}")
+    if check_cancel is not None:
+        check_cancel()
 
     sr, chunk_iter = iter_audio_halo_chunks(
         audio_vae,
@@ -743,8 +754,14 @@ def decode_audio_halo_streaming(
         halo_ticks=halo_ticks,
         prepend_latent=prepend_latent,
         append_latent=append_latent,
+        check_cancel=check_cancel,
     )
-    chunks = list(chunk_iter)
+    try:
+        chunks = list(chunk_iter)
+    finally:
+        close = getattr(chunk_iter, "close", None)
+        if callable(close):
+            close()
     total_core = int(audio_latent.shape[-1])
     hop = audio_halo._resolve_hop(audio_vae, sr)
     if not chunks:
