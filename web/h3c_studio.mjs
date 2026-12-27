@@ -1,5 +1,5 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
+import {LibraryManager} from './h3c_library_manager.mjs?v=f2cafec37867';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -16,6 +16,7 @@ import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBad
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=8f112735497a';
 import {historyShortcut} from './h3c_history.mjs?v=941b114f3b01';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=21501d9024e6';
@@ -692,6 +693,11 @@ export class Studio {
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
     root.setAttribute('aria-label', 'H3 Studio');
+    this.focusManager = createModalFocusManager({
+      container: () => this.root,
+      inertSiblingsOf: () => this.root,
+      initialFocus: () => this.root,
+    });
     rememberDisclosures(root);
     root.addEventListener('keydown', (event) => this.key(event));
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
@@ -2219,7 +2225,11 @@ export class Studio {
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
-    this.root.focus();
+    if (opening) {
+      this.focusManager?.activate({previousFocus: this.before, initialFocus: () => this.root});
+    } else {
+      this.root.focus();
+    }
   }
 
   snapshot() {
@@ -2368,9 +2378,8 @@ export class Studio {
     this.moving = false;
     this.pendingFullPlay = false;
     this.pendingRegion = null;
-    const before = this.before;
     this.before = null;
-    if (before?.isConnected && before !== document.body) before.focus();
+    this.focusManager?.deactivate({restoreFocus: true});
   }
 
   setLibrary(page, {link = true, refreshCast = true} = {}) {
