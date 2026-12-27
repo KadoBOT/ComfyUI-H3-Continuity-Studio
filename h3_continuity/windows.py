@@ -2,7 +2,7 @@
 
 from comfy_api.latest import io
 
-from . import latents, store, timing
+from . import latents, store, timing, validation
 
 CATEGORY = "H3 Continuity"
 NEEDS_CORE = ("This ComfyUI has no MiniMax H3 context windows (Comfy-Org/ComfyUI pull request 17425); update ComfyUI "
@@ -51,6 +51,19 @@ class H3C_ContextWindows(io.ComfyNode):
                 io.Boolean.Input("split_conds_to_windows", default=False, advanced=True),
             ],
             outputs=[io.Model.Output(), io.String.Output(display_name="info")],
+        )
+
+    @classmethod
+    def validate_inputs(cls, context_length=None, context_overlap=None, fuse_method=None, **kwargs):
+        return validation.first_error(
+            validation.validate_int_range(context_length, label="context_length", min_value=22, max_value=1000,
+                                          node="H3 Context Windows"),
+            validation.validate_int_range(context_overlap, label="context_overlap", min_value=5, max_value=1000,
+                                          node="H3 Context Windows"),
+            validation.validate_choice(
+                fuse_method, ("pyramid", "relative", "flat", "overlap-linear"),
+                label="fuse_method", node="H3 Context Windows",
+            ),
         )
 
     @classmethod
@@ -124,6 +137,18 @@ class H3C_JoinChain(io.ComfyNode):
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float("nan")
         return (manifest_fp, first, last, tuple(stamps))
+
+    @classmethod
+    def validate_inputs(cls, name=None, first_segment=None, last_segment=None, **kwargs):
+        checks = [
+            validation.validate_segment_range(first_segment, last_segment, node="H3 Join Chain"),
+        ]
+        if name is not None:
+            if not isinstance(name, str):
+                checks.append("H3 Join Chain: name must be a string.")
+            else:
+                checks.append(validation.validate_callable(store.validate_name, name))
+        return validation.first_error(*checks)
 
     @classmethod
     def execute(cls, name, first_segment, last_segment):

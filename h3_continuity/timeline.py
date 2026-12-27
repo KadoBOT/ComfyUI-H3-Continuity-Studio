@@ -61,10 +61,11 @@ CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
 JOIN_BRIDGES_FEATURE = "join-bridges-1"
 STRUCTURED_PROMPTS_FEATURE = prompt_spec.FEATURE
+CLIP_LORAS_FEATURE = "clip-loras-1"
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH,
             layers.FEATURE, tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE,
-            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE)
+            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE, CLIP_LORAS_FEATURE)
 
 
 _BOX_MUTATION_GEN = 0
@@ -91,6 +92,7 @@ class Box:
     prompt_origin: str = "ai"
     loop_to_start: bool = False
     prompt_spec: dict | None = None
+    lora_overrides: list = field(default_factory=list)
 
     def __post_init__(self):
         object.__setattr__(self, "_ready", True)
@@ -165,6 +167,7 @@ class Timeline:
     trim_in: list = field(default_factory=list)
     trim_out: list = field(default_factory=list)
     source_take: list = field(default_factory=list)
+    audio_source_take: list = field(default_factory=list)
     source_box: list = field(default_factory=list)
     freeze: list = field(default_factory=list)
     patches: list = field(default_factory=list)
@@ -333,6 +336,7 @@ def parse(text):
     parsed.trim_in = [_trim_in(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.trim_out = [_trim_out(raw, n, parsed.trim_in[n - 1]) for n, raw in enumerate(boxes, 1)]
     parsed.source_take = [_optional_nonempty_str(raw, "source_take", n) for n, raw in enumerate(boxes, 1)]
+    parsed.audio_source_take = [_optional_nonempty_str(raw, "audio_source_take", n) for n, raw in enumerate(boxes, 1)]
     parsed.source_box = [_optional_nonempty_str(raw, "source_box", n) for n, raw in enumerate(boxes, 1)]
     parsed.freeze = [_freeze(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.markers = _markers(data.get("markers"))
@@ -849,12 +853,81 @@ def _box(raw, n, requires=()):
         box_prompt = prompt_spec.compile_prompt_spec(validated_spec)
     else:
         box_prompt = _text(raw.get("prompt"), f"box {n} prompt")
+    lora_overrides = _lora_overrides(raw.get("lora_overrides"), n, requires)
     return Box(box_id, frames, box_prompt, seed, bool(raw.get("cut")),
                _image_slot(raw.get("first"), f"box {n} first frame"),
                _image_slot(raw.get("last"), f"box {n} last frame"), _previews(raw.get("previews", []), n),
                _changes(raw.get("plate_changes", []), n), raw.get("memory", "off"), raw.get("memories", []),
                bool(raw.get("new_scene")), raw.get("flf_refmods") is True,
-               beat, ending_summary, story_outdated, prompt_origin, loop_to_start, validated_spec)
+               beat, ending_summary, story_outdated, prompt_origin, loop_to_start, validated_spec,
+               lora_overrides)
+
+
+_LORA_OVERRIDE_KEYS = frozenset(("name", "strength_model", "strength_clip", "enabled"))
+
+
+def normalize_lora_override(item, label="lora_override"):
+    """Validate and normalize a single LoRA override dict."""
+    if not isinstance(item, dict):
+        raise ValueError(f"{label} must be an object")
+    extra = sorted(set(item) - _LORA_OVERRIDE_KEYS)
+    if extra:
+        raise ValueError(f"{label} has unknown key(s): {', '.join(extra)}")
+    name = item.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{label}.name must be a non-empty string")
+    cleaned = name.strip()
+    if "\x00" in cleaned or cleaned.startswith(("/", "\\")) or ".." in cleaned.replace("\\", "/").split("/"):
+        raise ValueError(f"{label}.name must be a safe relative LoRA filename")
+    sm = item.get("strength_model", 1.0)
+    if isinstance(sm, bool) or not isinstance(sm, (int, float)) or not math.isfinite(sm):
+        raise ValueError(f"{label}.strength_model must be a finite number")
+    sc = item.get("strength_clip")
+    if sc is not None and (isinstance(sc, bool) or not isinstance(sc, (int, float)) or not math.isfinite(sc)):
+        raise ValueError(f"{label}.strength_clip must be a finite number")
+    enabled = item.get("enabled", True)
+    if type(enabled) is not bool:
+        raise ValueError(f"{label}.enabled must be true or false")
+    out = {"name": cleaned, "strength_model": float(sm), "enabled": enabled}
+    if sc is not None:
+        out["strength_clip"] = float(sc)
+    return out
+
+
+def active_lora_overrides(overrides):
+    """Return enabled LoRA overrides with at least one non-zero strength."""
+    active = []
+    for item in overrides or ():
+        if not isinstance(item, dict) or not item.get("enabled", True):
+            continue
+        sm = float(item.get("strength_model", 1.0))
+        sc = item.get("strength_clip")
+        sc_val = None if sc is None else float(sc)
+        if sm == 0.0 and (sc_val is None or sc_val == 0.0):
+            continue
+        entry = {"name": item["name"], "strength_model": sm, "enabled": True}
+        if sc_val is not None:
+            entry["strength_clip"] = sc_val
+        active.append(entry)
+    return active
+
+
+def _lora_overrides(raw, n, requires=()):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _error(f"box {n} lora_overrides must be a list")
+    if not raw:
+        return []
+    if CLIP_LORAS_FEATURE not in requires:
+        raise _error(f"box {n} lora_overrides requires {CLIP_LORAS_FEATURE}")
+    result = []
+    for index, item in enumerate(raw):
+        try:
+            result.append(normalize_lora_override(item, f"box {n} lora_overrides[{index}]"))
+        except ValueError as err:
+            raise _error(str(err)) from None
+    return result
 
 
 def _bridge_camera(raw, index):
@@ -2412,6 +2485,9 @@ def _layout_payload(timeline, index, context=39, *, round_audio_windows=True):
     sources = memory_sources(timeline, index)
     if sources:
         value["visual_memory"] = [[timeline.boxes[source].id, frame, label] for source, frame, label in sources]
+    active_loras = active_lora_overrides(box.lora_overrides)
+    if active_loras:
+        value["lora_overrides"] = active_loras
     return value
 
 

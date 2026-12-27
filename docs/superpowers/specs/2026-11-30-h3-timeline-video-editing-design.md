@@ -291,10 +291,13 @@ All new editing fields live in parallel lists on `Timeline` (parsed in `timeline
   - Whenever the host clip's active base take changes (`T1 → T2`, via clip re-render or `Takes` swap), any rendered AI patch whose `base_take != T2` is automatically marked **stale & auto-bypassed** (so `T1`'s pixels in a single-pass `patch@<id>.mp4` can NEVER silently hide `T2`), surfacing a one-click **"Re-render patch on new take"** CTA in the Patch Inspector and `stackEl`.
   - Promoted `kind: "take"` comp lanes and CPU `mute`/`duck` audio patches remain active across base-take switches (because they intentionally reference an explicit take or gain envelope).
 - **Coordinates:** `in_frame`, `out_frame`, `trim_in`, `trim_out` are always 24fps frame indices in the **base take's coordinate space** (`0 <= trim_in < trim_out <= rendered_frames`; `0 <= in_frame < out_frame <= rendered_frames`). `trim_in` / `trim_out` are omitted when `0` / `rendered_frames`.
-- **Non-overlapping active patches invariant:** Among all patches on a box with `bypass === false`, intervals `[in_frame, out_frame)` MUST be mutually disjoint (enforced in both `web/h3c_timeline_model.mjs` and `h3_continuity/patches.py`).
-  - Bypassed (`bypass === true`) patches may freely overlap active patches (allowing multiple competing A/B patch ideas or comped takes over the same frames).
-  - Un-bypassing a patch **automatically sets `bypass = true`** on any overlapping currently active patches (classic DAW comp-lane switching).
-  - Creating a new patch whose `[in_frame, out_frame)` overlaps an active patch offers a crisp 3-choice prompt: **Add new take to existing patch** | **Create new lane (bypass overlapping)** | **Cancel**.
+- **Non-overlapping active patches invariant (per channel):** Among all patches on a box with `bypass === false`, intervals `[in_frame, out_frame)` MUST be mutually disjoint **independently on the video channel and on the audio channel** (enforced in `web/h3c_timeline_model.mjs`, `h3_continuity/patches.py`, and `mcp_adapter/`):
+  - Visual patches (`ai_chunk`, `keyframe_chunk`, `take`) occupy the **video** channel.
+  - Patches with `kind === "audio_patch"` or normalized `audio_mode === "regenerate"` occupy the **audio** channel.
+  - Consequently, an active visual patch with `audio_mode: "keep_original"` (video-only) and an overlapping active `audio_patch` (audio-only) may remain active simultaneously, while two overlapping active video writers or two overlapping active audio writers are rejected.
+  - Bypassed (`bypass === true`) patches may freely overlap active patches on either channel (allowing multiple competing A/B patch ideas or comped takes over the same frames).
+  - Un-bypassing a patch **automatically sets `bypass = true`** only on overlapping currently active patches that share a modified channel (classic DAW comp-lane switching).
+  - Creating a new patch whose `[in_frame, out_frame)` conflicts on a shared channel with an active patch offers a crisp 3-choice prompt: **Add new take to existing patch** | **Create new lane (bypass overlapping)** | **Cancel**.
 - **`box.layers[]` (`video-layers-1`) untouched:** Existing full-clip multi-video stacks stay 100% intact. If a clip has both legacy `layers[]` and `patches[]`, `stacks.py` composites `layers/switch` first and then applies active `patches[]` on top.
 
 #### `rendered_frames` vs `visible_frames` & `tracks`-Mode `box.start` / `layout_key()` (B3)

@@ -14,6 +14,7 @@
     "H3C_Sequence",
     "H3C_Continue",
     "H3C_ContinuationModel",
+    "H3C_ClipLoraRouter",
     "H3C_ContinuityProtection",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
@@ -131,6 +132,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_library_search"
+      ]
+    },
+    "GET /h3c/loras": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_loras"
       ]
     },
     "GET /h3c/projects": {
@@ -274,6 +281,13 @@
         "h3_create_project"
       ]
     },
+    "POST /h3c/api/v1/projects/{project_id}/export": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_timeline_build_video",
+        "h3_export_stems"
+      ]
+    },
     "POST /h3c/api/v1/projects/{project_id}/jobs": {
       "status": "mcp_covered",
       "tools": [
@@ -351,6 +365,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_extract_frame"
+      ]
+    },
+    "POST /h3c/patches/mask-upload": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_upload_media"
       ]
     },
     "POST /h3c/projects/import": {
@@ -601,6 +621,11 @@
         "h3_story_bible_update"
       ]
     },
+    "POST /h3c/timeline/continuous-export/preflight": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Read-only browser pre-flight check paired with graph-queued Studio Continuous Export via H3C_Timeline (render_continuous_export)."
+    },
     "POST /h3c/timeline/flatten": {
       "status": "mcp_covered",
       "tools": [
@@ -644,6 +669,12 @@
         "h3_takes_clear"
       ]
     },
+    "POST /h3c/timeline/export/stems": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_export_stems"
+      ]
+    },
     "POST /h3c/timeline/takes/delete": {
       "status": "mcp_covered",
       "tools": [
@@ -655,6 +686,11 @@
       "tools": [
         "h3_takes_rate"
       ]
+    },
+    "POST /h3c/timeline/takes/reconcile": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Session-only browser undo/redo manifest reconciliation; MCP agents switch or clear takes via h3_takes_use, h3_takes_clear, or h3_checkpoints."
     },
     "POST /h3c/timeline/takes/use": {
       "status": "mcp_covered",
@@ -1071,6 +1107,30 @@
         "h3_view_image"
       ],
       "source": "docs/MCP.md"
+    },
+    "clip_lora_overrides": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-api"
+      ],
+      "tools": [
+        "h3_list_loras",
+        "h3_timeline_edit"
+      ],
+      "source": "docs/MCP.md"
+    },
+    "delivery_and_stems": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-video",
+        "h3-continuity-sound",
+        "h3-continuity-api"
+      ],
+      "tools": [
+        "h3_timeline_build_video",
+        "h3_export_stems"
+      ],
+      "source": "docs/TIMELINE-FULL-VIDEO.md"
     },
     "layout_playback": {
       "exposure": "browser",
