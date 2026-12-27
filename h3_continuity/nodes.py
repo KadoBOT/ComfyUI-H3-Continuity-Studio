@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
@@ -258,6 +258,7 @@ class SegmentPlan:
     audio_vae: object = None
     patch_meta: dict | None = None
     audio_continuation: str = "freeze"
+    lora_overrides: list = field(default_factory=list)
 
     def get(self, key: str, default=None):
         """Read optional runtime/patch metadata from timeline, patch_meta, or dataclass attributes."""
@@ -478,6 +479,91 @@ class H3C_ContinuationModel(io.ComfyNode):
     def execute(cls, model, segment, continuation_model=None) -> io.NodeOutput:
         continues = segment.carried_video is not None
         return io.NodeOutput(continuation_model if continues and continuation_model is not None else model)
+
+
+def _iter_router_loras(lora_stack=None, lora_overrides=None):
+    """Yield ordered (lora_name, strength_model, strength_clip) tuples from lora_stack then per-clip overrides."""
+    for item in lora_stack or ():
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        name = item[0]
+        if not isinstance(name, str) or not name.strip() or name in ("None",):
+            continue
+        sm = float(item[1])
+        sc = float(item[2]) if len(item) >= 3 and item[2] is not None else 0.0
+        if sm == 0.0 and sc == 0.0:
+            continue
+        yield (name.strip(), sm, sc)
+    for override in lora_overrides or ():
+        if not isinstance(override, dict) or not override.get("enabled", True):
+            continue
+        name = override.get("name")
+        if not isinstance(name, str) or not name.strip() or name in ("None",):
+            continue
+        sm = float(override.get("strength_model", 1.0))
+        sc_raw = override.get("strength_clip")
+        sc = 0.0 if sc_raw is None else float(sc_raw)
+        if sm == 0.0 and sc == 0.0:
+            continue
+        yield (name.strip(), sm, sc)
+
+
+def apply_clip_loras(model, clip, segment, continuation_model=None, lora_stack=None):
+    """Select base vs continuation model and apply optional lora_stack + per-clip lora_overrides in order
+    without mutating the shared upstream base model."""
+    continues = getattr(segment, "carried_video", None) is not None
+    active_model = continuation_model if continues and continuation_model is not None else model
+    active_clip = clip
+    overrides = getattr(segment, "lora_overrides", None)
+    entries = list(_iter_router_loras(lora_stack=lora_stack, lora_overrides=overrides))
+    if not entries:
+        return active_model, active_clip
+    import comfy.sd
+    import comfy.utils
+    for lora_name, strength_model, strength_clip in entries:
+        lora_path = folder_paths.get_full_path("loras", lora_name)
+        if not lora_path:
+            raise ValueError(f"H3 Clip LoRA Router: LoRA '{lora_name}' was not found in models/loras.")
+        lora_sd = comfy.utils.load_torch_file(lora_path, safe_load=True)
+        eff_clip_strength = strength_clip if active_clip is not None else 0.0
+        active_model, active_clip = comfy.sd.load_lora_for_models(
+            active_model, active_clip, lora_sd, strength_model, eff_clip_strength
+        )
+    return active_model, active_clip
+
+
+class H3C_ClipLoraRouter(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="H3C_ClipLoraRouter",
+            display_name="H3 Clip LoRA Router",
+            category=CATEGORY,
+            description="Routes fresh vs. continuing models like H3 Continuation Model and applies an optional "
+                        "LORA_STACK followed by the active clip's per-box LoRA overrides without mutating the "
+                        "shared base model.",
+            inputs=[
+                io.Model.Input("model", tooltip="The model for boxes that start fresh or cut."),
+                SegmentType.Input("segment", tooltip="From H3 Timeline or H3 Continue."),
+                io.Clip.Input("clip", optional=True,
+                              tooltip="Optional CLIP model for LoRAs that specify strength_clip."),
+                io.Model.Input("continuation_model", optional=True,
+                               tooltip="The model for continuing boxes. Unconnected: every box uses model."),
+                io.Custom("LORA_STACK").Input("lora_stack", optional=True,
+                                              tooltip="Optional base LoRA stack applied before per-clip overrides."),
+            ],
+            outputs=[
+                io.Model.Output(display_name="model"),
+                io.Clip.Output(display_name="clip"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, model, segment, clip=None, continuation_model=None, lora_stack=None) -> io.NodeOutput:
+        patched_model, patched_clip = apply_clip_loras(
+            model, clip, segment, continuation_model=continuation_model, lora_stack=lora_stack
+        )
+        return io.NodeOutput(patched_model, patched_clip)
 
 
 class H3C_SigmasTail(io.ComfyNode):

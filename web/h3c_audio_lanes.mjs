@@ -1,11 +1,11 @@
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import * as model from './h3c_timeline_model.mjs?v=46639e84ab28';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=a63bb69def20';
+import * as model from './h3c_timeline_model.mjs?v=31c8689305c0';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=a4dc61970846';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
-import {freeAudioSlot} from './h3c_voices.mjs?v=2c7e636b5608';
+import {freeAudioSlot} from './h3c_voices.mjs?v=01a1c6345714';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=987a2188fe2a';
 
 const node = (tag, cls, text) => {

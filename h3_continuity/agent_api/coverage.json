@@ -14,6 +14,7 @@
     "H3C_Sequence",
     "H3C_Continue",
     "H3C_ContinuationModel",
+    "H3C_ClipLoraRouter",
     "H3C_ContinuityProtection",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
@@ -131,6 +132,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_library_search"
+      ]
+    },
+    "GET /h3c/loras": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_loras"
       ]
     },
     "GET /h3c/projects": {
@@ -1098,6 +1105,17 @@
         "h3_import_video",
         "h3_extract_frame",
         "h3_view_image"
+      ],
+      "source": "docs/MCP.md"
+    },
+    "clip_lora_overrides": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-api"
+      ],
+      "tools": [
+        "h3_list_loras",
+        "h3_timeline_edit"
       ],
       "source": "docs/MCP.md"
     },

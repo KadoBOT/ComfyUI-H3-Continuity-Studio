@@ -1,39 +1,39 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f3365888cb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=449c9b8feb3c';
+import {TrackEditor} from './h3c_track_editor.mjs?v=718550f8a8ef';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=c2cd2b8e288e';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=222d97ad3f10';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=48282a1ccec5';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b4f3317085f7';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=63645d11884b';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=46639e84ab28';
-import * as videoLayers from './h3c_layers.mjs?v=46639e84ab28';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=56d89c7dc6e6';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=46639e84ab28';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=510220fbd291';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=6682f4f5053e';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=89cf2f6c6daa';
+import * as model from './h3c_timeline_model.mjs?v=31c8689305c0';
+import * as videoLayers from './h3c_layers.mjs?v=31c8689305c0';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=36fd139ed29c';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=31c8689305c0';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=facb2e12b3b0';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=1b957d0cd5a2';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=f33d613b68d9';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=242ff7a217fd';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0000325b07aa';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=08582a70029e';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=b2f63a74d800';
-import { CastPage } from './h3c_cast.mjs?v=cb08e418d722';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=4b03658dbdd5';
+import { CastPage } from './h3c_cast.mjs?v=9c489d7c89bc';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=905ae63521d7';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=4cb7d8f08462';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=3ebdc10a1b7a';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=1e6e25c268d0';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=57a1ad86f896';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=95a2d9b87f35';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=80517b006b91';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=3290c657149b';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=e9db5dbfb66d';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=bd4dac164f97';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=7ae618fa47dc';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=279ed084d6d8';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=082c31b91419';
-import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=d8f804e29bd0';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=237220c67581';
+import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=f3b536c9ac1a';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=987a2188fe2a';
 
 export { MAX_TAKES };
@@ -1441,6 +1441,13 @@ export class TimelineEditor {
     this.loopSection = section('Loop to start', (on) => this.setLoopToStart(on), this.loopBody);
     this.loopSection.root.classList.add('h3ct-loop-section');
     this.loopSection.titleEl.title = 'Turn the last clip’s final frame into Clip 1’s opening frame for a seamless infinite loop.';
+    this.loraChoices = null;
+    this.loraLoading = false;
+    this.loraError = '';
+    this.loraBody = el('div', 'h3ct-lora-body');
+    this.loraSection = section('Clip LoRAs', (on) => this.setClipLorasEnabled(on), this.loraBody);
+    this.loraSection.root.classList.add('h3ct-lora-section');
+    this.loraSection.titleEl.title = 'Apply per-clip LoRA overrides from models/loras via H3 Clip LoRA Router without affecting other clips.';
     this.refmodHint = el('p', 'h3ct-hint',
       'First/Last become start and end frames; mentioned images become cached RefMods; audio stays. Experimental — needs FLF2VA weights and FLF2VA-compatible LoRAs.');
     this.refmodProblemEl = el('p', 'h3ct-hint problem h3ct-refmod-problem');
@@ -1473,7 +1480,7 @@ export class TimelineEditor {
       this.loopSection.root,
       this.sceneMap.root,
     );
-    this.advancedSettingsDetails = disclosure('Advanced and experimental', this.videoSettings, this.refmodSection.root);
+    this.advancedSettingsDetails = disclosure('Advanced and experimental', this.videoSettings, this.loraSection.root, this.refmodSection.root);
     this.advancedSettingsDetails.classList.add('h3ct-settings-advanced');
     this.advancedSettingsDetails.dataset.settingsGroup = 'advanced';
     this.tabPanels.box.append(
@@ -5922,6 +5929,175 @@ export class TimelineEditor {
     return true;
   }
 
+  ensureLorasLoaded() {
+    if (this.loraChoices !== null || this.loraLoading || typeof this.host?.listLoras !== 'function') return;
+    this.loraLoading = true;
+    this.loraError = '';
+    Promise.resolve(this.host.listLoras())
+      .then((list) => {
+        this.loraChoices = Array.isArray(list) ? list.filter((item) => typeof item === 'string' && item) : [];
+        this.loraLoading = false;
+        this.renderClipLorasSection();
+      })
+      .catch((error) => {
+        this.loraLoading = false;
+        this.loraError = error?.message || 'Could not load installed LoRAs.';
+        this.renderClipLorasSection();
+      });
+  }
+
+  setClipLorasEnabled(on, index = this.selected) {
+    if (this.readOnly.length) return false;
+    const box = this.state.boxes[index];
+    if (!box) return false;
+    if (on) {
+      this.ensureLorasLoaded();
+      if (!Array.isArray(box.lora_overrides) || !box.lora_overrides.length) {
+        const firstChoice = this.loraChoices?.[0] ?? '';
+        box.lora_overrides = firstChoice ? [{ name: firstChoice, strength_model: 1.0, enabled: true }] : [];
+        this._loraOpenForBox = box.id;
+      }
+    } else {
+      if (this._loraOpenForBox === box.id) this._loraOpenForBox = null;
+      delete box.lora_overrides;
+    }
+    this.commit();
+    return true;
+  }
+
+  renderClipLorasSection(layer = null) {
+    if (!this.loraSection) return;
+    const box = this.state.boxes[this.selected];
+    const show = Boolean(box) && !layer && box.imported !== true && !box.freeze;
+    this.loraSection.hidden = !show;
+    if (!show) return;
+    const locked = this.readOnly.length > 0;
+    const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
+    const on = overrides.length > 0 || this._loraOpenForBox === box.id;
+    const activeCount = overrides.filter((item) => item?.enabled !== false && item?.name).length;
+    this.loraSection.set(on, {
+      disabled: locked,
+      state: activeCount ? `${activeCount} active` : (on ? 'None' : ''),
+      title: 'Apply per-clip LoRA overrides from models/loras.',
+    });
+    this.loraBody.replaceChildren();
+    if (!on) return;
+    this.ensureLorasLoaded();
+    if (this.loraError) {
+      this.loraBody.append(el('p', 'h3ct-hint problem', this.loraError));
+    }
+    const choices = this.loraChoices ?? [];
+    for (let i = 0; i < overrides.length; i++) {
+      const entry = overrides[i];
+      const row = el('div', 'h3ct-lora-row');
+      const toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.checked = entry.enabled !== false;
+      toggle.disabled = locked;
+      toggle.title = 'Enable or disable this LoRA override for this clip';
+      toggle.setAttribute('aria-label', `Enable LoRA ${i + 1}`);
+      toggle.addEventListener('change', () => {
+        if (this.readOnly.length) return;
+        entry.enabled = toggle.checked;
+        this.commit();
+      });
+
+      const select = el('select', 'h3ct-lora-select');
+      select.disabled = locked;
+      select.setAttribute('aria-label', `LoRA ${i + 1}`);
+      const names = [...choices];
+      if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
+      if (!names.length) {
+        const opt = el('option', null, this.loraLoading ? 'Loading LoRAs…' : 'No LoRAs found in models/loras');
+        opt.value = '';
+        select.append(opt);
+      } else {
+        for (const name of names) {
+          const opt = el('option', null, name);
+          opt.value = name;
+          select.append(opt);
+        }
+      }
+      select.value = entry.name || names[0] || '';
+      select.addEventListener('change', () => {
+        if (this.readOnly.length) return;
+        entry.name = select.value;
+        this.commit();
+      });
+
+      const smInput = el('input', 'h3ct-lora-strength');
+      smInput.type = 'number';
+      smInput.step = '0.05';
+      smInput.min = '-5';
+      smInput.max = '5';
+      smInput.value = String(entry.strength_model ?? 1.0);
+      smInput.disabled = locked;
+      smInput.title = 'Model strength';
+      smInput.setAttribute('aria-label', `Model strength ${i + 1}`);
+      smInput.addEventListener('change', () => {
+        if (this.readOnly.length) return;
+        const val = Number(smInput.value);
+        if (!Number.isFinite(val)) return;
+        entry.strength_model = val;
+        this.commit();
+      });
+
+      const scInput = el('input', 'h3ct-lora-strength');
+      scInput.type = 'number';
+      scInput.step = '0.05';
+      scInput.min = '-5';
+      scInput.max = '5';
+      scInput.placeholder = 'CLIP';
+      scInput.value = entry.strength_clip != null ? String(entry.strength_clip) : '';
+      scInput.disabled = locked;
+      scInput.title = 'Optional CLIP strength (leave blank for model-only)';
+      scInput.setAttribute('aria-label', `CLIP strength ${i + 1}`);
+      scInput.addEventListener('change', () => {
+        if (this.readOnly.length) return;
+        if (scInput.value.trim() === '') {
+          delete entry.strength_clip;
+        } else {
+          const val = Number(scInput.value);
+          if (!Number.isFinite(val)) return;
+          entry.strength_clip = val;
+        }
+        this.commit();
+      });
+
+      const removeBtn = button('Remove', `Remove LoRA ${i + 1}`, () => {
+        if (this.readOnly.length) return;
+        box.lora_overrides.splice(i, 1);
+        if (!box.lora_overrides.length) {
+          delete box.lora_overrides;
+          if (this._loraOpenForBox === box.id) this._loraOpenForBox = null;
+        }
+        this.commit();
+      });
+      removeBtn.disabled = locked;
+
+      row.append(toggle, select, smInput, scInput, removeBtn);
+      this.loraBody.append(row);
+    }
+
+    const addBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => {
+      if (this.readOnly.length) return;
+      const picked = choices.find((name) => !overrides.some((o) => o.name === name)) ?? choices[0] ?? '';
+      if (!picked) {
+        this.loraError = 'No installed LoRAs found in models/loras.';
+        this.renderClipLorasSection();
+        return;
+      }
+      if (!Array.isArray(box.lora_overrides)) box.lora_overrides = [];
+      box.lora_overrides.push({ name: picked, strength_model: 1.0, enabled: true });
+      this.commit();
+    });
+    addBtn.disabled = locked || this.loraLoading;
+    this.loraBody.append(
+      addBtn,
+      el('p', 'h3ct-hint', 'Connect H3 Clip LoRA Router in your graph to apply these per-clip LoRAs without affecting other clips.'),
+    );
+  }
+
   renderLoopSection(cache = null) {
     if (!this.loopSection) return;
     const box = this.box();
@@ -7368,6 +7544,7 @@ export class TimelineEditor {
     this.modeEl.replaceChildren(...modeNodes);
     this.modeEl.classList.toggle('problem', info.problems.length > 0);
     this.renderLoopSection(cache);
+    this.renderClipLorasSection(layer);
     if (!layer && model.isLoopClosing(this.state, this.selected, trackIndex)) {
       this.fillEndpointNote(this.lastNote, this.selected, 'last', cache);
       if (this.frameImages?.isLoopLinkedLast?.()) this.frameImages.render();
