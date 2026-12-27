@@ -18,7 +18,7 @@ import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=47070fc1095d';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=811367abb37f';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -804,11 +804,16 @@ export class Studio {
     root.addEventListener('h3c-freeze', (event) => this.insertFreezeAtPlayhead(event.detail?.frame));
     root.addEventListener('h3c-edit-chunk', (event) => this.editChunkFromRange(event.detail));
     root.addEventListener('h3c-takes-listed', () => this.refresh());
-    root.addEventListener('h3c-takes-changing', () => this.letGo());
-    root.addEventListener('h3c-takes-changed', () => {
+    root.addEventListener('h3c-takes-changing', (event) => {
+      if (this._takeChangeAffectsPlayer(event.detail)) this.letGo();
+    });
+    root.addEventListener('h3c-takes-changed', (event) => {
+      const affectsChosen = this._takeChangeAffectsChosen(event.detail);
       this.moving = false;
-      this.chosen = null;
-      if (this.view === 'chosen') this.view = 'take';
+      if (affectsChosen) {
+        this.chosen = null;
+        if (this.view === 'chosen') this.view = 'take';
+      }
       this.refresh();
     });
     this.emptyImportMismatch = null;
@@ -2364,6 +2369,7 @@ export class Studio {
     this.moving = false;
     this.pendingFullPlay = false;
     this.pendingRegion = null;
+    if (closingHost?.pendingRenderStatus) closingHost.pendingRenderStatus = null;
     const before = this.before;
     this.before = null;
     if (before?.isConnected && before !== document.body) before.focus();
@@ -2675,6 +2681,7 @@ export class Studio {
   }
 
   setView(view, {autoplay = false} = {}) {
+    if (this.host?.pendingRenderStatus) this.host.pendingRenderStatus = null;
     if (view !== 'full') {
       this.pendingFullPlay = false;
       this.pendingRegion = null;
@@ -5314,6 +5321,26 @@ export class Studio {
       this.showMessage(MOVING);
       setText(this.badge, '');
     } else {
+      const pendingRender = this.host?.pendingRenderStatus;
+      const holdingLive = Boolean(
+        pendingRender
+        && !watch.running
+        && !watch.failure
+        && !watch.stopped
+        && view !== 'full'
+        && view !== 'chosen'
+        && view !== 'candidate'
+        && this.screen.querySelector('.h3cx-live')
+        && (
+          pendingRender === true
+          || (pendingRender.bridge && (this.bridgeBox === pendingRender.bridge || box?.id === pendingRender.bridge))
+          || (!pendingRender.bridge && box && pendingRender.box === editor.selected + 1)
+        ),
+      );
+      if (holdingLive) {
+        this.syncTransport?.();
+        return;
+      }
       this.endLive();
       // While the status is being fetched again after an edit, the playing video stays as it is.
       if (editor.status == null && this.activePlayer()) {
@@ -5417,6 +5444,67 @@ export class Studio {
   }
 
   // Before a take's files move, the player lets go of its video, which Windows would otherwise keep from moving.
+  _chosenMatchesTake(takeFolder) {
+    if (!this.chosen || !takeFolder) return false;
+    if (this.chosen.take) return this.chosen.take === takeFolder;
+    const subfolder = this.chosen.video?.subfolder ?? '';
+    if (subfolder && (subfolder === takeFolder || subfolder.endsWith(`/${takeFolder}`) || takeFolder.endsWith(`/${subfolder}`))) {
+      return true;
+    }
+    const editor = this.host?.editor;
+    const list = this.chosen.patch ? this.patchInspector?.takesPanel?.list : editor?.takes?.list;
+    const section = this.chosen.patch
+      ? list?.found?.patch
+      : list?.found?.[this.chosen.bridge ? 'bridge' : 'box'];
+    const matched = (section?.takes ?? []).find((item) => item.folder === takeFolder);
+    if (!matched?.video || !this.chosen.video) return false;
+    return matched.video.filename === this.chosen.video.filename
+      && matched.video.subfolder === this.chosen.video.subfolder
+      && matched.video.type === this.chosen.video.type;
+  }
+
+  _takeChangeAffectsChosen(detail) {
+    if (!detail?.action) return true;
+    if (!this.chosen) return false;
+    const sameOwner = this.chosen.box === detail.boxId
+      && Boolean(this.chosen.bridge) === Boolean(detail.bridge)
+      && (this.chosen.patch ?? null) === (detail.patchId ?? null);
+    if (detail.action === 'delete') {
+      if (detail.scope === 'take') return detail.take ? this._chosenMatchesTake(detail.take) : true;
+      if (detail.scope === 'other') return sameOwner;
+      if (detail.scope === 'unusable') return true;
+      if (detail.scope === 'current') return false;
+      return true;
+    }
+    if (detail.action === 'use') return sameOwner;
+    if (detail.action === 'clear') return false;
+    return true;
+  }
+
+  _takeChangeAffectsPlayer(detail) {
+    if (!detail?.action) return true;
+    const active = this.activePlayer();
+    if (!active) return false;
+    const mutatesSavedOnly = detail.action === 'delete'
+      && ['take', 'other', 'unusable'].includes(detail.scope);
+    if (active.kind === 'sequence') return !mutatesSavedOnly;
+    const shownView = active.video.dataset?.view || this.view;
+    const shownBox = active.video.dataset?.box || null;
+    if (shownView === 'full') return !mutatesSavedOnly;
+    if (shownView === 'chosen') return this._takeChangeAffectsChosen(detail);
+    if (shownView === 'bridge') {
+      if (mutatesSavedOnly) return false;
+      const targetBox = shownBox || this.bridgeBox;
+      return Boolean(detail.bridge) && (!detail.boxId || detail.boxId === targetBox);
+    }
+    if (shownView === 'take') {
+      if (mutatesSavedOnly) return false;
+      return !detail.bridge && (!detail.boxId || detail.boxId === shownBox);
+    }
+    if (shownView === 'candidate') return detail.action === 'use' && Boolean(detail.bridge);
+    return true;
+  }
+
   letGo() {
     this.moving = true;
     this.setScreen();
@@ -5628,6 +5716,25 @@ export class Studio {
     const current = this.screen.firstElementChild;
     const resume = this.resumeAt;
     this.resumeAt = null;
+    const applyResume = (target, targetResume) => {
+      if (!targetResume) return;
+      const rawTime = Number.isFinite(targetResume.time) ? Math.max(0, targetResume.time) : 0;
+      const seekAndPlay = () => {
+        if (this.screen.firstElementChild !== target) return;
+        const duration = Number.isFinite(target.duration) && target.duration >= 0 ? target.duration : null;
+        target.currentTime = duration != null ? Math.min(rawTime, duration) : rawTime;
+        this.syncPlayhead(target);
+        if (targetResume.playing) {
+          target.autoplay = true;
+          target.play?.()?.catch?.(() => {});
+        }
+      };
+      if ((target.readyState ?? 0) >= 1 || target.readyState === undefined) {
+        seekAndPlay();
+      } else {
+        target.addEventListener('loadedmetadata', seekAndPlay, {once: true});
+      }
+    };
     if (current?.matches('video:not(.h3cx-live)') && current.getAttribute('src') === src) {
       if (current.dataset.view !== (shown.view ?? '') || current.dataset.box !== (shown.box ?? '')
         || (current.dataset.stacked ?? '') !== (shown.stacked ?? '')) {
@@ -5635,10 +5742,7 @@ export class Studio {
         this.syncPlayhead(current);
       }
       this.syncVideoLoop(current);
-      if (resume) {
-        current.currentTime = resume.time;
-        if (resume.playing) current.play?.()?.catch?.(() => {});
-      }
+      applyResume(current, resume);
       return;
     }
     const video = el('video');
@@ -5647,7 +5751,6 @@ export class Studio {
     video.src = src;
     Object.assign(video.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
     this.syncVideoLoop(video);
-    if (resume) [video.currentTime, video.autoplay] = [resume.time, resume.playing];
     // The playhead follows the video: on each frame while it plays, and whenever it seeks.
     const sync = () => this.syncPlayhead(video);
     for (const type of ['loadedmetadata', 'timeupdate', 'seeking', 'seeked']) video.addEventListener(type, sync);
@@ -5672,6 +5775,7 @@ export class Studio {
       requestAnimationFrame(tick);
     });
     this.setScreen(video);
+    applyResume(video, resume);
     sync();
   }
 
