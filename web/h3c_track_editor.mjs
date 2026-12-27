@@ -5,6 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=417ffedd42c8';
 import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
+import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5e7dd2d2defe';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
@@ -340,10 +341,10 @@ export class TrackEditor {
     const leftSpan=placements[leftIdx],rightSpan=placements[rightIdx];
     if(leftSpan.end!==rightSpan.start)continue;
     if(!this.editor.isClipRendered?.(leftIdx)||!this.editor.isClipRendered?.(rightIdx))continue;
+    const leftBoxId=state.boxes[leftIdx].id,rightBoxId=state.boxes[rightIdx].id;
     const seam=el('div','h3ct-seam-handle');
     seam.dataset.seamLeft=String(leftIdx);seam.dataset.seamRight=String(rightIdx);
-    seam.setAttribute('aria-label',`Seam ${leftIdx+1}-${rightIdx+1}`);
-    seam.title=`Drag side to trim Clip ${leftIdx+1} / Clip ${rightIdx+1}; Shift+Drag to slide seam`;
+    seam.title=`Drag side or use Arrow keys to trim Clip ${leftIdx+1} / Clip ${rightIdx+1}; Shift+Drag or Shift+Arrow to slide seam`;
     seam.style.left=`${100*leftSpan.end/this.span}%`;
     seam.addEventListener('pointerdown',event=>{
      if(event.button!==0)return;
@@ -356,6 +357,19 @@ export class TrackEditor {
      const targetIdx=onLeft?leftIdx:rightIdx,targetBox=state.boxes[targetIdx];
      const targetEl=[...(row.body.children??[])].find(n=>n.dataset?.boxId===targetBox?.id)??seam;
      this.trimDrag(event,targetIdx,targetEl,row.body,onLeft?'right':'left');
+    });
+    attachAccessibleSlider(seam,{
+     handleKey:`track-seam-${leftBoxId}-${rightBoxId}`,
+     label:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId),r=this.editor.state.boxes.findIndex(b=>b.id===rightBoxId);return `Seam ${(l>=0?l:leftIdx)+1}-${(r>=0?r:rightIdx)+1}`;},
+     hintKind:'seam',
+     isDisabled:()=>this.editor.readOnly.length>0,
+     getMin:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);if(l<0)return 0;const b=this.editor.state.boxes[l];return (Number.isInteger(b.trim_in)&&b.trim_in>0?b.trim_in:0)+1;},
+     getMax:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);return l>=0?model.renderedFrames(this.editor.state,l):1;},
+     getValue:()=>{const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId);if(l<0)return 0;const b=this.editor.state.boxes[l],t=model.renderedFrames(this.editor.state,l);return Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t;},
+     step:1,coarseStep:10,
+     formatValue:v=>`Seam ${formatFrameTime(v,model.FPS)}`,
+     onChange:next=>this.nudgeTrim(leftBoxId,'right',next),
+     onShiftStep:delta=>this.nudgeSlide(leftBoxId,rightBoxId,delta),
     });
     row.body.append(seam);
    }
@@ -380,7 +394,7 @@ export class TrackEditor {
    else row.body.append(iconButton('upload',`Import timed text into ${track.name}`,()=>{this.editor.audioLanes.selectedTextTrack=track.id;this.editor.audioLanes.textUpload.click();}));rows.push(row.root);
   }
   for(const track of state.tracks.filter(t=>t.type==='audio'&&!state.audio_clips?.some(c=>c.track===t.id))){const row=this.row(track);row.body.append(iconButton('upload',`Add audio to ${track.name}`,()=>{this.editor.audioLanes.pendingTrack=track.id;this.editor.audioLanes.upload.click();}));rows.push(row.root);}
-  replaceChanged(this.rows,rows,row=>row.dataset.track);
+  preserveHandleFocus(this.rows,()=>{replaceChanged(this.rows,rows,row=>row.dataset.track);});
  }
  videoDropSlot(track,tailStart,{isEmpty=false,inEmptyWrap=false,body=null}={}) {
   const slot=el('button','h3ct-video-drop-slot');
@@ -546,20 +560,93 @@ export class TrackEditor {
     return this.drag(event,idx,item,item.parentNode,false);
    });
    if(isRendered){
+    const boxId=box.id;
     const leftHandle=el('div','h3ct-handle left');leftHandle.dataset.trimEdge='left';
-    leftHandle.title='Drag to trim In (non-destructive; Shift+Drag slides shared seam)';
+    leftHandle.title='Drag or use Arrow keys to trim In (Shift+Arrow slides shared seam)';
     leftHandle.addEventListener('pointerdown',event=>this.trimDrag(event,Number(item.dataset.index),item,item.parentNode,'left'));
+    attachAccessibleSlider(leftHandle,{
+     handleKey:`track-trim-in-${boxId}`,
+     label:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return `Clip ${(i>=0?i:index)+1} trim In`;},
+     hintKind:'trim',
+     isDisabled:()=>this.editor.readOnly.length>0,
+     getMin:()=>0,
+     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return 0;const b=this.editor.state.boxes[i],t=model.renderedFrames(this.editor.state,i);return Math.max(0,(Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t)-1);},
+     getValue:()=>{const b=this.editor.state.boxes.find(x=>x.id===boxId);return Number.isInteger(b?.trim_in)&&b.trim_in>0?b.trim_in:0;},
+     step:1,coarseStep:10,
+     formatValue:v=>`In ${formatFrameTime(v,model.FPS)}`,
+     onChange:next=>this.nudgeTrim(boxId,'left',next),
+     onShiftStep:delta=>this.nudgeTrimOrSlide(boxId,'left',delta),
+    });
     const rightHandle=el('div','h3ct-handle right');rightHandle.dataset.trimEdge='right';
-    rightHandle.title='Drag to trim Out (non-destructive; Shift+Drag slides shared seam)';
+    rightHandle.title='Drag or use Arrow keys to trim Out (Shift+Arrow slides shared seam)';
     rightHandle.addEventListener('pointerdown',event=>this.trimDrag(event,Number(item.dataset.index),item,item.parentNode,'right'));
+    attachAccessibleSlider(rightHandle,{
+     handleKey:`track-trim-out-${boxId}`,
+     label:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return `Clip ${(i>=0?i:index)+1} trim Out`;},
+     hintKind:'trim',
+     isDisabled:()=>this.editor.readOnly.length>0,
+     getMin:()=>{const b=this.editor.state.boxes.find(x=>x.id===boxId);return (Number.isInteger(b?.trim_in)&&b.trim_in>0?b.trim_in:0)+1;},
+     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.renderedFrames(this.editor.state,i):1;},
+     getValue:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return 0;const b=this.editor.state.boxes[i],t=model.renderedFrames(this.editor.state,i);return Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t;},
+     step:1,coarseStep:10,
+     formatValue:v=>`Out ${formatFrameTime(v,model.FPS)}`,
+     onChange:next=>this.nudgeTrim(boxId,'right',next),
+     onShiftStep:delta=>this.nudgeTrimOrSlide(boxId,'right',delta),
+    });
     item.append(leftHandle,rightHandle);
    }else{
-    const handle=el('div','h3ct-handle');handle.title='Drag to change the length';
+    const boxId=box.id;
+    const handle=el('div','h3ct-handle');handle.title='Drag or use Arrow keys to change the length';
     handle.addEventListener('pointerdown',event=>this.drag(event,Number(item.dataset.index),item,item.parentNode,true));
+    attachAccessibleSlider(handle,{
+     handleKey:`track-resize-${boxId}`,
+     label:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return `Clip ${(i>=0?i:index)+1} duration`;},
+     hintKind:'resize',
+     isDisabled:()=>this.editor.readOnly.length>0,
+     getMin:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return 1;const b=this.editor.state.boxes[i];return b.exact?1:model.limits(model.isFresh(this.editor.state,i),this.editor.host.context(),model.maxFrames(this.editor.state)).min;},
+     getMax:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);if(i<0)return model.MAX_FRAMES;return model.limits(model.isFresh(this.editor.state,i),this.editor.host.context(),model.maxFrames(this.editor.state)).max;},
+     getValue:()=>{const i=this.editor.state.boxes.findIndex(b=>b.id===boxId);return i>=0?model.visibleFrames(this.editor.state,i):0;},
+     getStep:()=>this.editor.state.boxes.find(b=>b.id===boxId)?.exact?1:model.GRID,
+     getCoarseStep:()=>this.editor.state.boxes.find(b=>b.id===boxId)?.exact?model.FPS:model.GRID*2,
+     formatValue:v=>formatFrameTime(v,model.FPS),
+     onChange:next=>this.nudgeResize(boxId,next),
+    });
     item.append(handle);
    }
   }
   body.append(item);
+ }
+ nudgeTrim(boxId,edge,nextVal) {
+  const idx=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+  if(idx<0)return;
+  this.mutate(state=>{model.trimClip(state,idx,edge==='left'?{trim_in:nextVal}:{trim_out:nextVal});return boxId;});
+ }
+ nudgeSlide(leftBoxId,rightBoxId,delta) {
+  if(!delta)return;
+  const l=this.editor.state.boxes.findIndex(b=>b.id===leftBoxId),r=this.editor.state.boxes.findIndex(b=>b.id===rightBoxId);
+  if(l<0||r<0)return;
+  this.mutate(state=>{model.slideSeam(state,l,r,delta);return leftBoxId;});
+ }
+ nudgeTrimOrSlide(boxId,edge,delta) {
+  const idx=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+  if(idx<0)return;
+  const neighbor=edge==='right'?tracks.followingIndex(this.editor.state,idx):tracks.previousIndex(this.editor.state,idx,true);
+  if(neighbor!=null&&this.editor.isClipRendered?.(neighbor)){
+   const l=edge==='right'?idx:neighbor,r=edge==='right'?neighbor:idx;
+   const lb=this.editor.state.boxes[l],rb=this.editor.state.boxes[r];
+   if(lb&&rb&&lb.start+tracks.visibleLength(lb)===rb.start){this.nudgeSlide(lb.id,rb.id,delta);return;}
+  }
+  const b=this.editor.state.boxes[idx],t=model.renderedFrames(this.editor.state,idx);
+  const cur=edge==='left'?(Number.isInteger(b.trim_in)&&b.trim_in>0?b.trim_in:0):(Number.isInteger(b.trim_out)?Math.min(t,b.trim_out):t);
+  this.nudgeTrim(boxId,edge,cur+delta*10);
+ }
+ nudgeResize(boxId,targetFrames) {
+  const idx=this.editor.state.boxes.findIndex(b=>b.id===boxId);
+  if(idx<0)return;
+  const box=this.editor.state.boxes[idx],fresh=model.isFresh(this.editor.state,idx),context=this.editor.host.context();
+  const next=box.exact?model.fitExact(targetFrames,fresh,context,model.maxFrames(this.editor.state)):model.snapFrames(targetFrames,fresh,context,model.maxFrames(this.editor.state));
+  if(next===box.frames)return;
+  this.mutate(state=>{const b=state.boxes.find(x=>x.id===boxId);if(!b)return;b.frames=next;placeClip(state,b.id,b.track,b.start);return boxId;});
  }
  trimDrag(event,index,item,body,edge) {
   if(event.button!==0||this.editor.readOnly.length)return;
