@@ -21,7 +21,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, latents, media, store, timing
+from . import audio_halo, latents, media, store, timing, validation
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
 EXPORT_AUDIO_NORMALIZE_MODES = ("raw", "film_std5")
@@ -721,6 +721,45 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         )
 
     @classmethod
+    def validate_inputs(
+        cls,
+        name=None,
+        crf=None,
+        codec=None,
+        audio_normalize=None,
+        first_segment=None,
+        last_segment=None,
+        output_suffix=None,
+        audio_core_ticks=None,
+        audio_halo_ticks=None,
+        **kwargs,
+    ):
+        checks = [
+            validation.validate_int_range(crf, label="crf", min_value=0, max_value=51,
+                                          node="H3 Export Continuous Latent"),
+            validation.validate_choice(codec, tuple(media.CODECS), label="codec",
+                                       node="H3 Export Continuous Latent"),
+            validation.validate_choice(audio_normalize, EXPORT_AUDIO_NORMALIZE_MODES, label="audio_normalize",
+                                       node="H3 Export Continuous Latent"),
+            validation.validate_segment_range(first_segment, last_segment, node="H3 Export Continuous Latent"),
+            validation.validate_int_range(audio_core_ticks, label="audio_core_ticks", min_value=32, max_value=1024,
+                                          node="H3 Export Continuous Latent"),
+            validation.validate_int_range(audio_halo_ticks, label="audio_halo_ticks", min_value=0, max_value=128,
+                                          node="H3 Export Continuous Latent"),
+        ]
+        if name is not None:
+            if not isinstance(name, str):
+                checks.append("H3 Export Continuous Latent: name must be a string.")
+            else:
+                checks.append(validation.validate_callable(store.validate_name, name))
+        if output_suffix is not None:
+            if not isinstance(output_suffix, str):
+                checks.append("H3 Export Continuous Latent: output_suffix must be a string.")
+            else:
+                checks.append(validation.validate_callable(_sanitize_suffix, output_suffix))
+        return validation.first_error(*checks)
+
+    @classmethod
     def execute(
         cls,
         name,
@@ -955,6 +994,30 @@ class H3C_ContextAVDecode(io.ComfyNode):
                 io.Audio.Output(display_name="audio"),
                 io.String.Output(display_name="info"),
             ],
+        )
+
+    @classmethod
+    def validate_inputs(
+        cls,
+        audio_normalize=None,
+        halo_ticks=None,
+        core_ticks=None,
+        video_output=None,
+        **kwargs,
+    ):
+        return validation.first_error(
+            validation.validate_choice(
+                audio_normalize, audio_halo.AUDIO_NORMALIZE_MODES, label="audio_normalize",
+                node="H3 Context AV Decode",
+            ),
+            validation.validate_int_range(halo_ticks, label="halo_ticks", min_value=0, max_value=128,
+                                          node="H3 Context AV Decode"),
+            validation.validate_int_range(core_ticks, label="core_ticks", min_value=32, max_value=1024,
+                                          node="H3 Context AV Decode"),
+            validation.validate_choice(
+                video_output, CONTEXT_VIDEO_OUTPUT_MODES, label="video_output",
+                node="H3 Context AV Decode",
+            ),
         )
 
     @classmethod

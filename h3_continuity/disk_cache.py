@@ -36,6 +36,8 @@ import folder_paths
 from comfy_api.latest import io, ui
 from comfy_execution.graph_utils import ExecutionBlocker, is_link
 
+from . import validation
+
 CATEGORY = "H3 Continuity"
 VERSION = "h3c-disk-cache-v1"
 FOLDER = "h3c_cache"
@@ -479,6 +481,16 @@ class H3C_DiskCache(io.ComfyNode):
         if not NAMESPACE.match(namespace or ""):
             raise ValueError("H3 Disk Cache: namespace must be 1-64 letters, digits, _ or -")
         return describe_key(cls.hidden.dynprompt, cls.hidden.unique_id, namespace, values, cls.hidden.execution_list)
+
+    @classmethod
+    def validate_inputs(cls, mode=None, namespace=None, **kwargs):
+        checks = [
+            validation.validate_choice(mode, MODES, label="mode", node="H3 Disk Cache"),
+        ]
+        if namespace is not None:
+            if not isinstance(namespace, str) or not NAMESPACE.match(namespace):
+                checks.append("H3 Disk Cache: namespace must be 1-64 letters, digits, _ or -")
+        return validation.first_error(*checks)
 
     @classmethod
     def check_lazy_status(cls, result=None, keys=None, mode="use", namespace="first_pass", **kwargs):

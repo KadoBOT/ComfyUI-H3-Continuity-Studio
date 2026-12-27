@@ -15,6 +15,7 @@ from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, refer
 from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos
 from . import nodes as continuity
 from . import timeline as rules
+from . import validation
 from .story_node import StoryType
 from .still_nodes import StillRecipeType
 
@@ -2777,39 +2778,86 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, name, **kwargs):
-        try:
+        def _compute():
             folder = store.sequence_dir(continuity.sequences_root(), name)
-        except (AttributeError, ValueError):
+            parsed = rules.parse(kwargs.get("timeline") or EMPTY_TIMELINE)
+            reference_replacements.refmods(parsed)
+            refmods.resolve(parsed)
+            value = (store.manifest_fingerprint(folder), [ref.get("stamp") for ref in parsed.refmods])
+            sources = {source + 1 for index in range(len(parsed.boxes)) for source, _, _ in rules.memory_sources(parsed, index)}
+            if sources:
+                entries = {entry["index"]: entry for entry in saved_manifest(folder, parsed)["segments"]}
+                stamps = []
+                for index in sorted(sources):
+                    entry = entries.get(index)
+                    if entry and (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry)):
+                        stamps.append((index, *store.latent_stamp(folder, entry)))
+                    else:
+                        stamps.append((index, None))
+                value += (stamps,)
+            if parsed.audio_clips:
+                value += (audio_tracks.fingerprint(parsed),)
+            if parsed.pictures:
+                value += (studio_pictures.fingerprint(parsed),)
+            if parsed.reference_replacements:
+                value += (reference_replacements.fingerprint(parsed),)
+            if rules.is_loop_enabled(parsed):
+                fp_manifest = saved_manifest(folder, parsed)
+                loop_info = _resolve_loop_source(
+                    folder, os.path.basename(folder), parsed, fp_manifest,
+                    context=int(kwargs.get("context_frames", 39)),
+                )
+                value += (("loop", loop_info["source_record"] if loop_info else None),)
+            return (*value, voice_clips.fingerprint(parsed)) if parsed.voice_clips else value
+
+        if not isinstance(name, str):
             return float("nan")
-        parsed = rules.parse(kwargs.get("timeline") or EMPTY_TIMELINE)
-        reference_replacements.refmods(parsed)
-        refmods.resolve(parsed)
-        value = (store.manifest_fingerprint(folder), [ref.get("stamp") for ref in parsed.refmods])
-        sources = {source + 1 for index in range(len(parsed.boxes)) for source, _, _ in rules.memory_sources(parsed, index)}
-        if sources:
-            entries = {entry["index"]: entry for entry in saved_manifest(folder, parsed)["segments"]}
-            stamps = []
-            for index in sorted(sources):
-                entry = entries.get(index)
-                if entry and (store.has_segment_latents(folder, entry) or store.has_segment_media(folder, entry)):
-                    stamps.append((index, *store.latent_stamp(folder, entry)))
-                else:
-                    stamps.append((index, None))
-            value += (stamps,)
-        if parsed.audio_clips:
-            value += (audio_tracks.fingerprint(parsed),)
-        if parsed.pictures:
-            value += (studio_pictures.fingerprint(parsed),)
-        if parsed.reference_replacements:
-            value += (reference_replacements.fingerprint(parsed),)
-        if rules.is_loop_enabled(parsed):
-            fp_manifest = saved_manifest(folder, parsed)
-            loop_info = _resolve_loop_source(
-                folder, os.path.basename(folder), parsed, fp_manifest,
-                context=int(kwargs.get("context_frames", 39)),
-            )
-            value += (("loop", loop_info["source_record"] if loop_info else None),)
-        return (*value, voice_clips.fingerprint(parsed)) if parsed.voice_clips else value
+        return validation.safe_fingerprint(_compute)
+
+    @classmethod
+    def validate_inputs(
+        cls,
+        name=None,
+        width=None,
+        height=None,
+        context_frames=None,
+        ref_image_size=None,
+        timeline=None,
+        audio_context_frames=None,
+        **kwargs,
+    ):
+        checks = [
+            validation.validate_dimension(width, label="width", min_value=32, max_value=MAX_RESOLUTION,
+                                          multiple=32, node="H3 Timeline"),
+            validation.validate_dimension(height, label="height", min_value=32, max_value=MAX_RESOLUTION,
+                                          multiple=32, node="H3 Timeline"),
+            validation.validate_context_frames(context_frames, timing.CONTEXT_OPTIONS, node="H3 Timeline"),
+            validation.validate_choice(ref_image_size, ("match", "max"), label="ref_image_size", node="H3 Timeline"),
+            validation.validate_int_range(audio_context_frames, label="audio_context_frames", min_value=0,
+                                          node="H3 Timeline"),
+        ]
+        if name is not None:
+            if not isinstance(name, str):
+                checks.append("H3 Timeline: name must be a string.")
+            else:
+                checks.append(validation.validate_callable(store.validate_name, name))
+        if timeline is not None:
+            tl_err = validation.validate_timeline_json(timeline, rules.parse, node="H3 Timeline")
+            checks.append(tl_err)
+            if tl_err is None:
+                raw = json.loads(timeline or "{}")
+                if isinstance(raw, dict):
+                    render_seed = raw.get("render_seed")
+                    if render_seed is not None and (type(render_seed) is not int or not 0 <= render_seed <= rules.MAX_SEED):
+                        checks.append(f"H3 Timeline: render_seed must be a whole number from 0 to {rules.MAX_SEED}")
+                    unfreeze_ending = raw.get("unfreeze_ending", False)
+                    if type(unfreeze_ending) is not bool:
+                        checks.append("H3 Timeline: unfreeze_ending must be true or false")
+                    elif unfreeze_ending and raw.get("render_box") is None:
+                        checks.append("H3 Timeline: unfreeze_ending requires render_box")
+                    elif unfreeze_ending and raw.get("rebuild_continuity") is not None:
+                        checks.append("H3 Timeline: unfreeze_ending cannot be combined with rebuild_continuity")
+        return validation.first_error(*checks)
 
     @classmethod
     def check_lazy_status(cls, timeline="{}", images=None, audios=None, videos=None, video_audios=None, **kwargs):

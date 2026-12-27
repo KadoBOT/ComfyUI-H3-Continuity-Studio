@@ -9,7 +9,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from . import latents, store, timeline, timing
+from . import latents, store, timeline, timing, validation
 
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
@@ -1323,6 +1323,26 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                         'on carried prefix tokens (0 = off; try 0.04-0.10 on long chains).')],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
                                   SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
+
+    @classmethod
+    def validate_inputs(cls, strength=None, mode=None, attention_balance=None, attention_blocks=None,
+                        feature_guard=None, tail_noise_aug=None, **kwargs):
+        checks = [
+            validation.validate_float_range(strength, label='strength', min_value=0.0, max_value=1.0, node=WHO),
+            validation.validate_choice(mode, MODES, label='mode', node=WHO),
+            validation.validate_float_range(attention_balance, label='attention_balance', min_value=0.0,
+                                            max_value=1000.0, node=WHO),
+            validation.validate_float_range(feature_guard, label='feature_guard', min_value=0.0, max_value=1.0,
+                                            node=WHO),
+            validation.validate_float_range(tail_noise_aug, label='tail_noise_aug', min_value=0.0,
+                                            max_value=MAX_TAIL_NOISE_AUG, node=WHO),
+        ]
+        if attention_blocks is not None:
+            if not isinstance(attention_blocks, str):
+                checks.append(f"{WHO}: attention_blocks must be a string.")
+            else:
+                checks.append(validation.validate_callable(parse_blocks, attention_blocks))
+        return validation.first_error(*checks)
 
     @classmethod
     def execute(cls, model, latent, segment, enabled=True, strength=DEFAULT_STRENGTH, mode='full',

@@ -1,0 +1,703 @@
+"""25-node ComfyUI V3 lifecycle contract test suite.
+
+Verifies schema discovery resilience (including missing comfy_extras.nodes_minimax_h3),
+deprecation metadata, fingerprint exception safety, and preflight validate_inputs behavior
+for every node registered in H3ContinuityExtension.get_node_list().
+
+Runs both with a real ComfyUI checkout (via tests/run.mjs) and in standalone Python without
+ComfyUI/torch installed by installing lightweight in-memory stubs when external modules are absent.
+"""
+
+import asyncio
+import json
+import math
+import os
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+_INSTALLED_STUBS: list[str] = []
+_PREEXISTING_H3C: set[str] = set()
+_MODS: dict[str, types.ModuleType] = {}
+
+
+def setUpModule() -> None:
+    global _PREEXISTING_H3C
+    _PREEXISTING_H3C = {name for name in sys.modules if name == "h3_continuity" or name.startswith("h3_continuity.")}
+    _install_comfy_stubs_if_needed()
+    from h3_continuity import timeline_node as _timeline_node
+    from h3_continuity.extension import H3ContinuityExtension as _ext
+    from h3_continuity import (
+        chunk_media_nodes as _chunk_media_nodes,
+        continuous_decode as _continuous_decode,
+        disk_cache as _disk_cache,
+        minimax_image_nodes as _minimax_image_nodes,
+        nodes as _core_nodes,
+        ph3_image_nodes as _ph3_image_nodes,
+        protection as _protection,
+        scene_map as _scene_map,
+        still_nodes as _still_nodes,
+        story_node as _story_node,
+        timeline_images as _timeline_images,
+        validation as _validation,
+        windows as _windows,
+    )
+    globals().update(
+        H3ContinuityExtension=_ext,
+        chunk_media_nodes=_chunk_media_nodes,
+        continuous_decode=_continuous_decode,
+        disk_cache=_disk_cache,
+        minimax_image_nodes=_minimax_image_nodes,
+        core_nodes=_core_nodes,
+        ph3_image_nodes=_ph3_image_nodes,
+        protection=_protection,
+        scene_map=_scene_map,
+        still_nodes=_still_nodes,
+        story_node=_story_node,
+        timeline_images=_timeline_images,
+        timeline_node=_timeline_node,
+        validation=_validation,
+        windows=_windows,
+    )
+
+
+def tearDownModule() -> None:
+    if _INSTALLED_STUBS:
+        for name in list(sys.modules):
+            if (name == "h3_continuity" or name.startswith("h3_continuity.")) and name not in _PREEXISTING_H3C:
+                sys.modules.pop(name, None)
+        for name in reversed(_INSTALLED_STUBS):
+            sys.modules.pop(name, None)
+        _INSTALLED_STUBS.clear()
+
+
+def _install_comfy_stubs_if_needed() -> None:
+    """Install minimal stubs for ComfyUI/ML runtime dependencies when running in bare Python."""
+    try:
+        import comfy_api.latest  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    def _register(name: str, module: types.ModuleType) -> types.ModuleType:
+        if name not in sys.modules:
+            sys.modules[name] = module
+            _INSTALLED_STUBS.append(name)
+        return sys.modules[name]
+
+    # --- torch stub (supports protection.py import-time matrix math) ---
+    if "torch" not in sys.modules:
+        class _DummyTensor:
+            def __init__(self, data=None, dtype=None):
+                self.data = data
+                self.dtype = dtype
+                self.T = self
+
+            def __matmul__(self, other):
+                return self
+
+            def __add__(self, other):
+                return self
+
+            def __radd__(self, other):
+                return self
+
+            def __mul__(self, other):
+                return self
+
+            def __rmul__(self, other):
+                return self
+
+        torch_mod = types.ModuleType("torch")
+        torch_mod.Tensor = _DummyTensor
+        torch_mod.float32 = "float32"
+        torch_mod.uint8 = "uint8"
+        torch_mod.tensor = lambda data, dtype=None, device=None: _DummyTensor(data, dtype)
+        torch_mod.eye = lambda n, dtype=None: _DummyTensor(n, dtype)
+        torch_mod.zeros = lambda *shape, **kwargs: _DummyTensor(shape)
+        torch_mod.linalg = types.SimpleNamespace(solve=lambda a, b: _DummyTensor())
+        nn_mod = types.ModuleType("torch.nn")
+        fn_mod = types.ModuleType("torch.nn.functional")
+        nn_mod.functional = fn_mod
+        torch_mod.nn = nn_mod
+        _register("torch", torch_mod)
+        _register("torch.nn", nn_mod)
+        _register("torch.nn.functional", fn_mod)
+
+    # --- numpy, av, safetensors, jsonschema stubs ---
+    if "numpy" not in sys.modules:
+        np_mod = types.ModuleType("numpy")
+        np_mod.float32 = float
+        np_mod.ndarray = object
+        np_mod.array = lambda data, dtype=None: list(data)
+        _register("numpy", np_mod)
+
+    if "av" not in sys.modules:
+        av_mod = types.ModuleType("av")
+        av_mod.error = types.SimpleNamespace(FFmpegError=RuntimeError)
+        _register("av", av_mod)
+
+    if "safetensors" not in sys.modules:
+        st_mod = types.ModuleType("safetensors")
+        st_mod.safe_open = lambda *a, **kw: None
+        st_mod.SafetensorError = type("SafetensorError", (Exception,), {})
+        st_torch_mod = types.ModuleType("safetensors.torch")
+        st_torch_mod.save_file = lambda *a, **kw: None
+        _register("safetensors", st_mod)
+        _register("safetensors.torch", st_torch_mod)
+
+    if "jsonschema" not in sys.modules:
+        js_mod = types.ModuleType("jsonschema")
+        js_mod.validate = lambda *a, **kw: None
+        _register("jsonschema", js_mod)
+
+    if "aiohttp" not in sys.modules:
+        aio_mod = types.ModuleType("aiohttp")
+        aio_mod.web = types.SimpleNamespace(json_response=lambda *a, **kw: None)
+        _register("aiohttp", aio_mod)
+
+    if "server" not in sys.modules:
+        srv_mod = types.ModuleType("server")
+        srv_mod.PromptServer = types.SimpleNamespace(instance=None)
+        _register("server", srv_mod)
+
+    if "yaml" not in sys.modules:
+        yaml_mod = types.ModuleType("yaml")
+        yaml_mod.safe_load = lambda *a, **kw: {}
+        _register("yaml", yaml_mod)
+
+    # --- folder_paths, nodes, comfy, comfy_execution stubs ---
+    if "folder_paths" not in sys.modules:
+        fp_mod = types.ModuleType("folder_paths")
+        fp_mod._output_dir = tempfile.gettempdir()
+        fp_mod._input_dir = tempfile.gettempdir()
+        fp_mod.get_output_directory = lambda: fp_mod._output_dir
+        fp_mod.get_input_directory = lambda: fp_mod._input_dir
+        fp_mod.get_temp_directory = lambda: tempfile.gettempdir()
+        fp_mod.get_filename_list = lambda folder: []
+        fp_mod.get_annotated_filepath = lambda name: os.path.join(fp_mod.get_input_directory(), name)
+        fp_mod.is_within_directory = lambda root, path: (
+            os.path.commonpath([os.path.realpath(root), os.path.realpath(path)]) == os.path.realpath(root)
+        )
+        _register("folder_paths", fp_mod)
+
+    if "nodes" not in sys.modules:
+        nodes_mod = types.ModuleType("nodes")
+        nodes_mod.NODE_CLASS_MAPPINGS = {}
+        nodes_mod.LoadImage = types.SimpleNamespace(IS_CHANGED=lambda path: path)
+        _register("nodes", nodes_mod)
+
+    if "comfy" not in sys.modules:
+        comfy_mod = types.ModuleType("comfy")
+        comfy_mod.__path__ = []
+        mm_mod = types.ModuleType("comfy.model_management")
+        nt_mod = types.ModuleType("comfy.nested_tensor")
+        nt_mod.NestedTensor = type("NestedTensor", (), {})
+        utils_mod = types.ModuleType("comfy.utils")
+        comfy_mod.model_management = mm_mod
+        comfy_mod.nested_tensor = nt_mod
+        comfy_mod.utils = utils_mod
+        _register("comfy", comfy_mod)
+        _register("comfy.model_management", mm_mod)
+        _register("comfy.nested_tensor", nt_mod)
+        _register("comfy.utils", utils_mod)
+
+    if "comfy_extras" not in sys.modules:
+        ce_pkg = types.ModuleType("comfy_extras")
+        ce_pkg.__path__ = []
+        na_mod = types.ModuleType("comfy_extras.nodes_audio")
+        na_mod.load = lambda *a, **kw: None
+        ce_pkg.nodes_audio = na_mod
+        _register("comfy_extras", ce_pkg)
+        _register("comfy_extras.nodes_audio", na_mod)
+
+    if "comfy_execution" not in sys.modules:
+        ce_mod = types.ModuleType("comfy_execution")
+        gu_mod = types.ModuleType("comfy_execution.graph_utils")
+        gu_mod.GraphBuilder = type("GraphBuilder", (), {})
+        gu_mod.ExecutionBlocker = type("ExecutionBlocker", (), {"__init__": lambda self, v=None: None})
+        gu_mod.is_link = lambda v: isinstance(v, list) and len(v) == 2
+        ce_mod.graph_utils = gu_mod
+        _register("comfy_execution", ce_mod)
+        _register("comfy_execution.graph_utils", gu_mod)
+
+    # --- comfy_api.latest stub ---
+    class _Port:
+        def __init__(self, kind, id=None, **kwargs):
+            self.kind = kind
+            self.id = id
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
+    class _TypeFactory:
+        def __init__(self, kind):
+            self.kind = kind
+
+        def Input(self, id, **kwargs):
+            return _Port(self.kind, id=id, **kwargs)
+
+        def Output(self, id=None, **kwargs):
+            return _Port(self.kind, id=id, **kwargs)
+
+    class _Autogrow:
+        @staticmethod
+        def Input(id, **kwargs):
+            return _Port("AUTOGROW", id=id, **kwargs)
+
+        @staticmethod
+        def TemplateNames(template, **kwargs):
+            return ("TemplateNames", template, kwargs)
+
+        @staticmethod
+        def TemplatePrefix(template, **kwargs):
+            return ("TemplatePrefix", template, kwargs)
+
+    class _Schema:
+        def __init__(
+            self,
+            node_id,
+            display_name="",
+            category="",
+            description="",
+            inputs=None,
+            outputs=None,
+            hidden=None,
+            is_deprecated=False,
+            is_output_node=False,
+            is_dev_only=False,
+            enable_expand=False,
+            **kwargs,
+        ):
+            self.node_id = node_id
+            self.display_name = display_name
+            self.category = category
+            self.description = description
+            self.inputs = list(inputs or [])
+            self.outputs = list(outputs or [])
+            self.hidden = list(hidden or [])
+            self.is_deprecated = is_deprecated
+            self.is_output_node = is_output_node
+            self.is_dev_only = is_dev_only
+            self.enable_expand = enable_expand
+
+    class _NodeOutput:
+        def __init__(self, *args, **kwargs):
+            self.args = args
+            self.result = args
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
+    class _ComfyNode:
+        pass
+
+    class _ComfyExtension:
+        pass
+
+    io_ns = types.SimpleNamespace(
+        ComfyNode=_ComfyNode,
+        Schema=_Schema,
+        NodeOutput=_NodeOutput,
+        Custom=lambda name: _TypeFactory(name),
+        String=_TypeFactory("STRING"),
+        Int=_TypeFactory("INT"),
+        Float=_TypeFactory("FLOAT"),
+        Boolean=_TypeFactory("BOOLEAN"),
+        Combo=_TypeFactory("COMBO"),
+        Image=_TypeFactory("IMAGE"),
+        Audio=_TypeFactory("AUDIO"),
+        Latent=_TypeFactory("LATENT"),
+        Conditioning=_TypeFactory("CONDITIONING"),
+        Model=_TypeFactory("MODEL"),
+        Clip=_TypeFactory("CLIP"),
+        Vae=_TypeFactory("VAE"),
+        Sigmas=_TypeFactory("SIGMAS"),
+        AnyType=_TypeFactory("*"),
+        Autogrow=_Autogrow,
+        Hidden=types.SimpleNamespace(
+            extra_pnginfo="extra_pnginfo",
+            prompt="prompt",
+            unique_id="unique_id",
+            dynprompt="dynprompt",
+            execution_list="execution_list",
+        ),
+    )
+    ui_ns = types.SimpleNamespace(PreviewText=lambda text: {"text": [text]})
+
+    ca_mod = types.ModuleType("comfy_api")
+    ca_latest = types.ModuleType("comfy_api.latest")
+    ca_latest.ComfyExtension = _ComfyExtension
+    ca_latest.io = io_ns
+    ca_latest.ui = ui_ns
+    ca_input_impl = types.ModuleType("comfy_api.latest._input_impl")
+    ca_video_types = types.ModuleType("comfy_api.latest._input_impl.video_types")
+    ca_video_types.set_video_color_properties = lambda *a, **kw: None
+    ca_video_types.video_stream_color_space = lambda *a, **kw: None
+    ca_mod.latest = ca_latest
+    _register("comfy_api", ca_mod)
+    _register("comfy_api.latest", ca_latest)
+    _register("comfy_api.latest._input_impl", ca_input_impl)
+    _register("comfy_api.latest._input_impl.video_types", ca_video_types)
+
+
+EXPECTED_DEPRECATED = frozenset({"H3C_Sequence", "H3C_Continue", "H3C_Story"})
+LINKED_ONLY_OR_SHIM = frozenset({"H3C_ContinuationModel", "H3C_Story"})
+
+MINIMAX_FILES = {
+    "diffusion_models": ["minimax_h3_image_pruned_w4a8.safetensors"],
+    "text_encoders": ["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "qwen3.5_9b_w4a8_gptq.safetensors"],
+    "vae": ["minimax_h3_image_vae_fp16.safetensors"],
+}
+PH3_FILES = {
+    "diffusion_models": ["p-h3-image_int8_convrot.safetensors"],
+    "text_encoders": ["p-h3-image_text_encoder_bf16.safetensors", "p-h3-image_prompt_upsampler_bf16.safetensors"],
+    "vae": ["p-h3-image_vae_int8_convrot.safetensors"],
+}
+
+
+def _registered_nodes():
+    return asyncio.run(H3ContinuityExtension().get_node_list())
+
+
+class SharedValidationHelperTest(unittest.TestCase):
+    def test_first_error_and_safe_fingerprint(self):
+        self.assertIs(validation.first_error(None, None), True)
+        self.assertEqual(validation.first_error(None, "bad input", "later"), "bad input")
+        self.assertEqual(validation.safe_fingerprint(lambda x: x + 1, 2), 3)
+        for exc in (ValueError("bad"), OSError("missing"), TypeError("wrong")):
+            result = validation.safe_fingerprint(mock.Mock(side_effect=exc))
+            self.assertTrue(math.isnan(result))
+
+    def test_numeric_and_range_validators(self):
+        self.assertIsNone(validation.validate_int_range(None, label="n", min_value=1))
+        self.assertIsNotNone(validation.validate_int_range(True, label="n", min_value=0))
+        self.assertIsNotNone(validation.validate_float_range(float("nan"), label="x", min_value=0.0))
+        self.assertIsNotNone(validation.validate_float_range(float("inf"), label="x", min_value=0.0))
+        self.assertIsNotNone(validation.validate_float_range(False, label="x", min_value=0.0))
+        self.assertIsNone(validation.validate_dimension(1024, label="width", min_value=256, max_value=8192, multiple=32))
+        self.assertIsNotNone(validation.validate_dimension(1000, label="width", min_value=256, max_value=8192, multiple=32))
+        self.assertIsNone(validation.validate_frame_range(0, 24))
+        self.assertIsNotNone(validation.validate_frame_range(24, 24))
+        self.assertIsNone(validation.validate_segment_range(1, 0))
+        self.assertIsNone(validation.validate_segment_range(2, 5))
+        self.assertIsNotNone(validation.validate_segment_range(5, 2))
+
+
+class NodeLifecycleContractTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.node_classes = _registered_nodes()
+        cls.by_name = {node_cls.__name__: node_cls for node_cls in cls.node_classes}
+
+    def test_all_25_nodes_are_registered(self):
+        self.assertEqual(len(self.node_classes), 25)
+        self.assertEqual(len(self.by_name), 25)
+
+    def test_every_node_define_schema_succeeds_without_nodes_minimax_h3(self):
+        with mock.patch("h3_continuity.conditioning._core", side_effect=ImportError("no nodes_minimax_h3")):
+            for node_cls in self.node_classes:
+                with self.subTest(node=node_cls.__name__):
+                    schema = node_cls.define_schema()
+                    self.assertIsNotNone(schema)
+                    self.assertTrue(isinstance(schema.node_id, str) and schema.node_id)
+
+    def test_still_conditioning_schema_fallback_and_native_paths(self):
+        with mock.patch("h3_continuity.conditioning._core", side_effect=ImportError("missing")):
+            fallback_schema = still_nodes.H3C_StillConditioning.define_schema()
+        input_ids = [inp.id for inp in fallback_schema.inputs]
+        self.assertEqual(fallback_schema.node_id, "H3C_StillConditioning")
+        self.assertIn("source_pin", input_ids)
+        for expected in ("clip", "prompt", "width", "height", "length", "ref_image_size", "vae", "audio_vae"):
+            self.assertIn(expected, input_ids)
+
+        fake_native_input = mock.Mock(id="native_marker")
+        fake_core = mock.Mock()
+        fake_core.MiniMaxH3ReferenceToVideo.define_schema.return_value = mock.Mock(inputs=[fake_native_input])
+        with mock.patch("h3_continuity.conditioning._core", return_value=fake_core):
+            native_schema = still_nodes.H3C_StillConditioning.define_schema()
+        self.assertEqual([inp.id for inp in native_schema.inputs], ["native_marker", "source_pin"])
+
+    def test_deprecation_flags_match_contract(self):
+        with mock.patch("h3_continuity.conditioning._core", side_effect=ImportError("missing")):
+            for node_cls in self.node_classes:
+                schema = node_cls.define_schema()
+                is_dep = bool(getattr(schema, "is_deprecated", False))
+                with self.subTest(node=node_cls.__name__):
+                    if node_cls.__name__ in EXPECTED_DEPRECATED:
+                        self.assertTrue(is_dep, f"{node_cls.__name__} must set is_deprecated=True")
+                    else:
+                        self.assertFalse(is_dep, f"{node_cls.__name__} should not be marked deprecated")
+
+        # H3C_Story remains a no-op compatibility shim so saved workflows continue to load.
+        out = story_node.H3C_Story.execute(
+            idea="", base_url="", model="", pictures=True, scope=story_node.SCOPES[0], state="{}"
+        )
+        self.assertIsNone(out.args[0])
+
+    def test_fingerprint_inputs_never_raise_on_malformed_or_missing_inputs(self):
+        # H3C_Timeline
+        for call in (
+            dict(name=None, timeline="{"),
+            dict(name="../bad", timeline="{}"),
+            dict(name="valid_seq", timeline="{not valid json"),
+        ):
+            res = timeline_node.H3C_Timeline.fingerprint_inputs(**call)
+            self.assertTrue(math.isnan(res), f"H3C_Timeline.fingerprint_inputs({call}) should return NaN, got {res!r}")
+
+        with mock.patch("h3_continuity.timeline.is_loop_enabled", return_value=True):
+            res = timeline_node.H3C_Timeline.fingerprint_inputs(
+                name="valid_seq", timeline='{"version": 1, "boxes": []}', context_frames="bad"
+            )
+            self.assertTrue(math.isnan(res), f"Expected NaN on bad context_frames, got {res!r}")
+
+        # H3C_TimelineImage
+        for call in (
+            dict(picture=None, timeline="{}"),
+            dict(picture=1, timeline="{not valid json", box=1, frame=0, context_frames="39"),
+            dict(picture=1, timeline='{"version": 1, "boxes": [{"id": "b1", "frames": 124, "prompt": "@image1", "seed": 1}]}',
+                 box=1, frame=0, context_frames="not_an_int"),
+        ):
+            res = timeline_images.H3C_TimelineImage.fingerprint_inputs(**call)
+            self.assertTrue(math.isnan(res), f"H3C_TimelineImage.fingerprint_inputs({call}) should return NaN, got {res!r}")
+
+        with mock.patch("h3_continuity.timeline_images.source", return_value=("image1", None, {"filename": "missing.png", "type": "input"})), \
+             mock.patch("h3_continuity.reference_replacements.file_path", side_effect=ValueError("missing file")):
+            res = timeline_images.H3C_TimelineImage.fingerprint_inputs(1, "{}", 1, 0, "39")
+            self.assertTrue(math.isnan(res))
+
+        # H3C_ChunkMediaSource
+        res = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs("../bad", "../missing.mp4", 0, 24)
+        self.assertTrue(math.isnan(res))
+
+        # H3C_Sequence
+        self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs(None, -1)))
+        self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs("../bad", -1)))
+
+        # H3C_SceneMap (returns JSON string when image is missing, or NaN on unserializable input)
+        sm_res = scene_map.H3C_SceneMap.fingerprint_inputs(image="missing.png", layout="{", megapixels=1.0)
+        self.assertIsInstance(sm_res, str)
+        sm_nan = scene_map.H3C_SceneMap.fingerprint_inputs(image="", layout=object(), megapixels=1.0)
+        self.assertTrue(math.isnan(sm_nan))
+
+    def test_all_input_accepting_nodes_implement_validate_inputs_and_skip_omitted_linked_inputs(self):
+        for node_cls in self.node_classes:
+            name = node_cls.__name__
+            if name in LINKED_ONLY_OR_SHIM:
+                continue
+            with self.subTest(node=name):
+                self.assertIn("validate_inputs", node_cls.__dict__, f"{name} must implement validate_inputs")
+                self.assertIs(node_cls.validate_inputs(), True, f"{name}.validate_inputs() must accept omitted/linked inputs")
+
+    def _assert_valid(self, node_cls, **kwargs):
+        result = node_cls.validate_inputs(**kwargs)
+        self.assertIs(result, True, f"{node_cls.__name__}.validate_inputs({kwargs}) expected True, got {result!r}")
+
+    def _assert_invalid(self, node_cls, **kwargs):
+        result = node_cls.validate_inputs(**kwargs)
+        self.assertIsInstance(result, str, f"{node_cls.__name__}.validate_inputs({kwargs}) expected error str, got {result!r}")
+        self.assertTrue(result.strip(), f"{node_cls.__name__}.validate_inputs({kwargs}) returned empty error str")
+
+    def test_minimax_image_nodes_validate_inputs(self):
+        with mock.patch("folder_paths.get_filename_list", lambda folder: MINIMAX_FILES.get(folder, [])):
+            valid = dict(
+                diffusion_model=MINIMAX_FILES["diffusion_models"][0],
+                text_encoder=MINIMAX_FILES["text_encoders"][0],
+                vae=MINIMAX_FILES["vae"][0],
+                prompt="A sunlit studio.",
+                seed=42,
+                width=2048,
+                height=2048,
+                megapixels=0.0,
+                prompt_enhancer="off",
+            )
+            self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **valid)
+            self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt_enhancer": "auto"})
+            self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "width": 1000, "height": 500, "megapixels": 4.0})
+            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "diffusion_model": "missing.safetensors"})
+            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "width": 1000})
+            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": "   "})
+            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "megapixels": -1.0})
+            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt_enhancer": "missing_qwen.safetensors"})
+
+        self._assert_valid(minimax_image_nodes.H3C_MiniMaxPromptCaption, text='{"expanded_caption": "ok"}')
+        self._assert_invalid(minimax_image_nodes.H3C_MiniMaxPromptCaption, text="   ")
+
+    def test_ph3_image_nodes_validate_inputs(self):
+        with mock.patch("folder_paths.get_filename_list", lambda folder: PH3_FILES.get(folder, [])):
+            valid = dict(
+                diffusion_model=PH3_FILES["diffusion_models"][0],
+                text_encoder=PH3_FILES["text_encoders"][0],
+                vae=PH3_FILES["vae"][0],
+                prompt="A quiet street.",
+                seed=1,
+                width=3872,
+                height=2176,
+                prompt_upsampler="off",
+                studio_resolution="8 MP",
+            )
+            self._assert_valid(ph3_image_nodes.H3C_PH3ImageStill, **valid)
+            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "vae": "wrong_vae.safetensors"})
+            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "height": 1000})
+            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": ""})
+            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt_upsampler": "missing.safetensors"})
+            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "studio_resolution": "99 MP"})
+            self._assert_invalid(
+                ph3_image_nodes.H3C_PH3ImageStill,
+                **{**valid, "prompt_upsampler": PH3_FILES["text_encoders"][1], "images": {"image_1": object()}},
+            )
+
+        self._assert_valid(ph3_image_nodes.H3C_PH3StillSize, width=1024, height=576, resolution="8 MP")
+        self._assert_invalid(ph3_image_nodes.H3C_PH3StillSize, width=1000, height=576, resolution="8 MP")
+        self._assert_invalid(ph3_image_nodes.H3C_PH3StillSize, width=1024, height=576, resolution="unknown")
+
+    def test_chunk_media_source_validate_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "demo")
+            os.makedirs(seq_dir, exist_ok=True)
+            with open(os.path.join(seq_dir, "clip.mp4"), "wb") as handle:
+                handle.write(b"0")
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=tmp):
+                self._assert_valid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, fps=24, max_audio_seconds=0.0,
+                )
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=24, end_frame=24,
+                )
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="missing.mp4", start_frame=0, end_frame=24,
+                )
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="../escape.mp4", start_frame=0, end_frame=24,
+                )
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, fps=0,
+                )
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, max_audio_seconds=-1.0,
+                )
+
+    def test_timeline_and_timeline_image_validate_inputs(self):
+        valid_tl = json.dumps({"version": 1, "prompt": "", "boxes": [{"id": "b1", "frames": 124, "prompt": "Hi", "seed": 1}]})
+        self._assert_valid(
+            timeline_node.H3C_Timeline,
+            name="demo", width=1344, height=768, context_frames="39", ref_image_size="match",
+            timeline=valid_tl, audio_context_frames=0,
+        )
+        self._assert_invalid(timeline_node.H3C_Timeline, name="../bad")
+        self._assert_invalid(timeline_node.H3C_Timeline, width=1000)
+        self._assert_invalid(timeline_node.H3C_Timeline, context_frames="999")
+        self._assert_invalid(timeline_node.H3C_Timeline, ref_image_size="stretch")
+        self._assert_invalid(timeline_node.H3C_Timeline, audio_context_frames=-5)
+        self._assert_invalid(timeline_node.H3C_Timeline, timeline="{broken")
+        self._assert_invalid(timeline_node.H3C_Timeline, timeline='{"version": 1, "boxes": [], "unfreeze_ending": true}')
+
+        self._assert_valid(
+            timeline_images.H3C_TimelineImage,
+            picture=1, timeline=valid_tl, box=1, frame=0, context_frames="39",
+        )
+        self._assert_invalid(timeline_images.H3C_TimelineImage, picture=0)
+        self._assert_invalid(timeline_images.H3C_TimelineImage, box=0)
+        self._assert_invalid(timeline_images.H3C_TimelineImage, frame=-1)
+        self._assert_invalid(timeline_images.H3C_TimelineImage, context_frames="12")
+        self._assert_invalid(timeline_images.H3C_TimelineImage, timeline="{broken")
+
+    def test_remaining_nodes_validate_inputs(self):
+        # Still nodes
+        self._assert_valid(still_nodes.H3C_StillRecipe, bindings="{}")
+        self._assert_invalid(still_nodes.H3C_StillRecipe, bindings="[]")
+        self._assert_valid(
+            still_nodes.H3C_StillConditioning,
+            width=1024, height=576, length=124, ref_image_size="match", source_pin='{"body": {}}',
+        )
+        self._assert_invalid(still_nodes.H3C_StillConditioning, width=1000)
+        self._assert_invalid(still_nodes.H3C_StillConditioning, source_pin="{}")
+        self._assert_valid(still_nodes.H3C_StillImageSource, source="{}", width=512, height=512)
+        self._assert_invalid(still_nodes.H3C_StillImageSource, source="{bad")
+        self._assert_invalid(still_nodes.H3C_StillImageSource, width=0)
+
+        # Core continuity nodes
+        self._assert_valid(core_nodes.H3C_Sequence, name="seq_1", continue_from=-1)
+        self._assert_invalid(core_nodes.H3C_Sequence, name="..bad")
+        self._assert_invalid(core_nodes.H3C_Sequence, continue_from=-2)
+
+        self._assert_valid(core_nodes.H3C_Continue, context_frames="39", audio_context_frames=0, audio_continuation="freeze")
+        self._assert_invalid(core_nodes.H3C_Continue, context_frames="7")
+        self._assert_invalid(core_nodes.H3C_Continue, audio_continuation="invalid")
+
+        self._assert_valid(core_nodes.H3C_SigmasTail, tail_steps=3, strength=0.5)
+        self._assert_invalid(core_nodes.H3C_SigmasTail, tail_steps=0)
+        self._assert_invalid(core_nodes.H3C_SigmasTail, strength=5.0)
+
+        self._assert_valid(core_nodes.H3C_SaveSegment, fps=24.0, crf=16, color_space="sRGB", codec="H.264")
+        self._assert_invalid(core_nodes.H3C_SaveSegment, fps=0.0)
+        self._assert_invalid(core_nodes.H3C_SaveSegment, crf=99)
+        self._assert_invalid(core_nodes.H3C_SaveSegment, color_space="CMYK")
+        self._assert_invalid(core_nodes.H3C_SaveSegment, codec="MPEG1")
+
+        # Story dev-only nodes
+        self._assert_valid(story_node.H3C_StoryTurn, write="turn-1")
+        self._assert_invalid(story_node.H3C_StoryTurn, write="  ")
+        self._assert_valid(story_node.H3C_ReleaseLocalAI, release_id="gate-1")
+        self._assert_invalid(story_node.H3C_ReleaseLocalAI, release_id="")
+
+        # Windows / JoinChain
+        self._assert_valid(windows.H3C_ContextWindows, context_length=124, context_overlap=39, fuse_method="pyramid")
+        self._assert_invalid(windows.H3C_ContextWindows, context_length=5)
+        self._assert_invalid(windows.H3C_ContextWindows, fuse_method="bad")
+
+        self._assert_valid(windows.H3C_JoinChain, name="timeline", first_segment=1, last_segment=0)
+        self._assert_invalid(windows.H3C_JoinChain, name=".bad")
+        self._assert_invalid(windows.H3C_JoinChain, first_segment=4, last_segment=2)
+
+        # DiskCache
+        self._assert_valid(disk_cache.H3C_DiskCache, mode="use", namespace="first_pass")
+        self._assert_invalid(disk_cache.H3C_DiskCache, mode="invalid")
+        self._assert_invalid(disk_cache.H3C_DiskCache, namespace="../escape")
+
+        # ContinuityProtection
+        self._assert_valid(
+            protection.H3C_ContinuityProtection,
+            strength=0.7, mode="full", attention_balance=1.0, attention_blocks="31-33, 47",
+            feature_guard=0.55, tail_noise_aug=0.0,
+        )
+        self._assert_invalid(protection.H3C_ContinuityProtection, strength=2.0)
+        self._assert_invalid(protection.H3C_ContinuityProtection, mode="invalid")
+        self._assert_invalid(protection.H3C_ContinuityProtection, attention_blocks="not-a-block")
+        self._assert_invalid(protection.H3C_ContinuityProtection, tail_noise_aug=0.9)
+
+        # SceneMap
+        self._assert_valid(scene_map.H3C_SceneMap, image="", layout=scene_map.DEFAULT_LAYOUT, megapixels=1.0)
+        self._assert_invalid(scene_map.H3C_SceneMap, layout="{broken")
+        self._assert_invalid(scene_map.H3C_SceneMap, megapixels=32.0)
+        self._assert_invalid(scene_map.H3C_SceneMap, image="does_not_exist.png")
+
+        # Continuous decode / export
+        self._assert_valid(
+            continuous_decode.H3C_ExportContinuousLatent,
+            name="timeline", crf=16, codec="H.264", audio_normalize="raw",
+            first_segment=1, last_segment=0, output_suffix="_continuous",
+            audio_core_ticks=256, audio_halo_ticks=40,
+        )
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, name="../bad")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, crf=99)
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, output_suffix="_full")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, first_segment=3, last_segment=1)
+
+        self._assert_valid(
+            continuous_decode.H3C_ContextAVDecode,
+            audio_normalize="raw", halo_ticks=40, core_ticks=256, video_output="full_clip",
+        )
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, audio_normalize="loud")
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, halo_ticks=999)
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, video_output="half")
+
+
+if __name__ == "__main__":
+    unittest.main()
