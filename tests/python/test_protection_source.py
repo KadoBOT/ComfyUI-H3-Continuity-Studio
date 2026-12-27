@@ -211,6 +211,104 @@ class ProtectionSourceTest(unittest.TestCase):
         inf_c_ns = self.info(doc_scene_ns, 2, entries_ns)
         self.assertEqual((inf_c_ns['mode'], inf_c_ns['same_shot'], inf_c_ns['source']['timeline']['box']), ('continuation', True, 'b'))
 
+    def test_selected_memory_same_scene_return_cut_resolves_across_flashback(self):
+        # Kitchen b001 -> b002 (cont) -> b003 (same-scene cut) -> b009 (flashback, new_scene=True)
+        # -> b010 (return cut: new_scene=False, memory='selected' -> b001)
+        # -> b011 (cont of b010) -> b012 (same-scene cut, memory='scene') -> b013 (same-scene cut, memory='scene_tail')
+        boxes = [
+            dict(id='b001', frames=90, prompt='Kitchen establishing', seed=1),
+            dict(id='b002', frames=85, prompt='Kitchen continue', seed=2),
+            dict(id='b003', frames=90, prompt='Kitchen angle 2', seed=3, cut=True, memory='scene'),
+            dict(id='b009', frames=90, prompt='Hospital flashback', seed=4, cut=True, new_scene=True, memory='off'),
+            dict(id='b010', frames=90, prompt='Return to kitchen', seed=5, cut=True, new_scene=False,
+                 memory='selected', memories=[dict(box='b001', frame=0)]),
+            dict(id='b011', frames=85, prompt='Continue returned kitchen', seed=6),
+            dict(id='b012', frames=90, prompt='Returned kitchen cut', seed=7, cut=True, memory='scene'),
+            dict(id='b013', frames=90, prompt='Returned kitchen tail cut', seed=8, cut=True, memory='scene_tail'),
+        ]
+        doc = parsed(boxes)
+        entries = {i + 1: entry(i + 1, bx['id']) for i, bx in enumerate(boxes)}
+        # Flashback starts a fresh root.
+        self.assertEqual(self.info(doc, 3, entries)['status'], 'skip')
+        # Cross-flashback selected return anchors back to kitchen root b001, not flashback b009.
+        inf_ret = self.info(doc, 4, entries)
+        self.assertEqual((inf_ret['status'], inf_ret['mode'], inf_ret['same_shot'], inf_ret['source']['timeline']['box']),
+                         ('ready', 'cut_memory', False, 'b001'))
+        # Post-return continuation inherits b001 (same_shot=False across the cut).
+        inf_cont = self.info(doc, 5, entries)
+        self.assertEqual((inf_cont['status'], inf_cont['mode'], inf_cont['same_shot'], inf_cont['source']['timeline']['box']),
+                         ('ready', 'continuation', False, 'b001'))
+        # Post-return same-scene cuts stop at b010 boundary and resolve to b001 instead of scanning to b009.
+        for idx in (6, 7):
+            inf_cut = self.info(doc, idx, entries)
+            self.assertEqual((inf_cut['status'], inf_cut['mode'], inf_cut['same_shot'], inf_cut['source']['timeline']['box']),
+                             ('ready', 'cut_memory', False, 'b001'))
+
+        # Returning via an intermediate shot (b003) still traces back to clean root b001.
+        doc.boxes[4].memories = [dict(box='b003', frame=20)]
+        inf_via_mid = self.info(doc, 4, entries)
+        self.assertEqual((inf_via_mid['status'], inf_via_mid['mode'], inf_via_mid['source']['timeline']['box']),
+                         ('ready', 'cut_memory', 'b001'))
+
+    def test_selected_memory_return_cut_edge_cases_and_appearance_reset_targets(self):
+        # Target is an appearance-reset box (plate_changes): anchor directly to it instead of recursing past it.
+        boxes = [
+            dict(id='a', frames=90, prompt='Pre-change room', seed=1),
+            dict(id='b', frames=90, prompt='After plate change', seed=2, cut=True, memory='scene'),
+            dict(id='c', frames=85, prompt='Continue after change', seed=3),
+            dict(id='d', frames=90, prompt='Flashback', seed=4, cut=True, new_scene=True, memory='off'),
+            dict(id='e', frames=90, prompt='Return to plate-change box', seed=5, cut=True, new_scene=False,
+                 memory='selected', memories=[dict(box='b', frame=20)]),
+            dict(id='f', frames=90, prompt='Return to post-change continuation', seed=6, cut=True, new_scene=False,
+                 memory='selected', memories=[dict(box='c', frame=10)]),
+        ]
+        doc = parsed(boxes)
+        doc.boxes[1].plate_changes = [dict(frame=17)]
+        entries = {i + 1: entry(i + 1, bx['id']) for i, bx in enumerate(boxes)}
+        inf_e = self.info(doc, 4, entries)
+        self.assertEqual((inf_e['status'], inf_e['mode'], inf_e['source']['timeline']['box']),
+                         ('ready', 'cut_memory', 'b'))
+        inf_f = self.info(doc, 5, entries)
+        self.assertEqual((inf_f['status'], inf_f['mode'], inf_f['source']['timeline']['box']),
+                         ('ready', 'cut_memory', 'b'))
+
+        # Empty memories (or no valid earlier box) falls back to the backward track_indices scan.
+        fb_boxes = [
+            dict(id='a', frames=90, prompt='Kitchen', seed=1),
+            dict(id='b', frames=90, prompt='Flashback', seed=2, cut=True, new_scene=True, memory='off'),
+            dict(id='c', frames=90, prompt='Selected empty', seed=3, cut=True, new_scene=False,
+                 memory='selected', memories=[]),
+            dict(id='d', frames=90, prompt='Next scene cut', seed=4, cut=True, memory='scene'),
+        ]
+        doc_fb = parsed(fb_boxes)
+        entries_fb = {i + 1: entry(i + 1, bx['id']) for i, bx in enumerate(fb_boxes)}
+        inf_c = self.info(doc_fb, 2, entries_fb)
+        self.assertEqual((inf_c['status'], inf_c['mode'], inf_c['source']['timeline']['box']),
+                         ('ready', 'cut_memory', 'b'))
+        inf_d = self.info(doc_fb, 3, entries_fb)
+        self.assertEqual((inf_d['status'], inf_d['mode'], inf_d['source']['timeline']['box']),
+                         ('ready', 'cut_memory', 'b'))
+
+        # Later-box reference is ignored and falls back to the backward scan.
+        doc_fb.boxes[2].memories = [dict(box='d', frame=0)]
+        inf_c_later = self.info(doc_fb, 2, entries_fb)
+        self.assertEqual((inf_c_later['status'], inf_c_later['mode'], inf_c_later['source']['timeline']['box']),
+                         ('ready', 'cut_memory', 'b'))
+
+        # Multi-track out-of-array-order selected return resolves by timeline start time, not array order.
+        mt_boxes = [
+            dict(id='ret', track='v1', start=180, frames=90, exact=True, prompt='Return', seed=3,
+                 cut=True, new_scene=False, memory='selected', memories=[dict(box='root', frame=10)]),
+            dict(id='flash', track='v1', start=90, frames=90, exact=True, prompt='Flashback', seed=2,
+                 cut=True, new_scene=True, memory='off'),
+            dict(id='root', track='v1', start=0, frames=90, exact=True, prompt='Kitchen', seed=1),
+        ]
+        doc_mt = parsed(mt_boxes, requires=['timeline-tracks-1'], tracks=[dict(id='v1', type='video', name='One')])
+        entries_mt = {i + 1: entry(i + 1, bx['id']) for i, bx in enumerate(mt_boxes)}
+        inf_mt = self.info(doc_mt, 0, entries_mt)
+        self.assertEqual((inf_mt['status'], inf_mt['mode'], inf_mt['source']['timeline']['box']),
+                         ('ready', 'cut_memory', 'root'))
+
     def test_load_anchor_clip_uses_exit_tail_only_for_same_shot_continuations(self):
         doc = parsed([
             dict(id='a', frames=90, prompt='Kitchen', seed=1),
