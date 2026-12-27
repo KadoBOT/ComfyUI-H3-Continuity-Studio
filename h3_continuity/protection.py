@@ -99,6 +99,7 @@ class PhaseStats(NamedTuple):
     hf5_rms: torch.Tensor | None
     rgb_p95: torch.Tensor | None
     y_p15: torch.Tensor | None
+    rgb_mid: torch.Tensor | None = None
 
 
 def parse_blocks(text):
@@ -188,12 +189,35 @@ def _is_appearance_reset(box):
     return bool(box.plate_changes or (box.new_scene and not box.cut))
 
 
+def _selected_memory_target(parsed, index):
+    box = parsed.boxes[index]
+    if not box.cut or box.new_scene or box.memory != 'selected':
+        return None
+    for item in box.memories:
+        if not isinstance(item, dict):
+            continue
+        candidates = [i for i, source in enumerate(parsed.boxes) if source.id == item.get('box')]
+        if len(candidates) != 1:
+            continue
+        source = candidates[0]
+        frame = item.get('frame', 0)
+        if type(frame) is not int or frame < 0:
+            continue
+        if (source >= index if parsed.tracks is None else
+                timeline.box_start(parsed, source) * timeline.FPS + frame >= timeline.box_start(parsed, index) * timeline.FPS):
+            continue
+        return source
+    return None
+
+
 def _resolve_root(parsed, index, seen=None):
     """Find the earliest clean scene root index whose visual tone/lighting owns box `index`, or None.
 
     A `new_scene=True` cut always starts a fresh lighting/exposure root (never inheriting mean/color
-    across scene/lighting changes via `cast`, `selected`, or `scene` visual memory). An in-chain
-    `plate_changes` (or `new_scene` without `cut`) resets the root to that box for subsequent clips.
+    across scene/lighting changes via `cast`, `selected`, or `scene` visual memory). A `new_scene=False`
+    cut with `memory='selected'` follows its first valid earlier explicit memory reference across
+    intervening flashbacks or resets, while an in-chain `plate_changes` (or `new_scene` without `cut`)
+    resets the root to that box for subsequent clips.
     """
     seen = set() if seen is None else set(seen)
     if index in seen:
@@ -210,11 +234,18 @@ def _resolve_root(parsed, index, seen=None):
         return chain[0] if root is None else root
     if not box.cut or box.memory == 'off' or box.new_scene:
         return None
+    target = _selected_memory_target(parsed, index)
+    if target is not None:
+        if _is_appearance_reset(parsed.boxes[target]):
+            return target
+        root = _resolve_root(parsed, target, seen)
+        return target if root is None else root
     indices = timeline.track_indices(parsed, index)
     pos = indices.index(index)
     start_pos = max(p for p, i in enumerate(indices[:pos + 1])
                     if p == 0 or (parsed.boxes[i].cut and parsed.boxes[i].new_scene)
-                    or _is_appearance_reset(parsed.boxes[i]))
+                    or _is_appearance_reset(parsed.boxes[i])
+                    or _selected_memory_target(parsed, i) is not None)
     start = indices[start_pos]
     if start == index:
         return None
@@ -657,35 +688,116 @@ def _flat_mask_from_smooth(smooth):
 
 
 def _compute_rgb_photometric_stats(z):
-    """Project 24ch H3 video latent into [-1, +1] linear RGB subspace -> (rgb_p95[3], y_p15[1], rgb_std)."""
+    """Project 24ch H3 video latent into [-1, +1] linear RGB subspace -> (rgb_mid[3], y_p15[1], rgb_std).
+
+    `rgb_mid` is the mean linear RGB over the trimmed [p20, p80] luminance band, so highlights
+    (>p80, e.g. bright windows) and deep shadows (<p20) do not bias the midtone anchor.
+    """
     if z is None or z.ndim != 5 or int(z.shape[1]) != 24 or z.numel() == 0:
         return None, None, 0.0
     a = _H3_LATENT_RGB_FACTORS.to(device=z.device, dtype=torch.float32)
     bias = _H3_LATENT_RGB_BIAS.to(device=z.device, dtype=torch.float32)
     flat = z.float().permute(0, 2, 3, 4, 1).reshape(-1, 24)
     rgb = flat @ a + bias
-    rgb_p95 = torch.quantile(rgb, 0.95, dim=0)
     y = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
-    y_p15 = torch.quantile(y, 0.15).view(1)
+    q = torch.tensor([0.15, 0.20, 0.80], device=y.device, dtype=torch.float32)
+    qs = torch.quantile(y, q)
+    y_p15 = qs[0:1]
+    mid_mask = (y >= qs[1] - 1e-6) & (y <= qs[2] + 1e-6)
+    rgb_mid = rgb[mid_mask].mean(dim=0) if bool(mid_mask.any()) else rgb.mean(dim=0)
     rgb_std = float(rgb.std(dim=0, unbiased=False).mean().item())
-    return rgb_p95, y_p15, rgb_std
+    return rgb_mid, y_p15, rgb_std
 
 
-def _apply_rgb_photometric_anchor(x_sub, root_p95, root_y_p15, alpha, *,
+def _compute_per_token_rgb_mid(x_sub):
+    """Compute per-token trimmed [p20, p80] midtone linear RGB ([T, 3]) and global rgb_std."""
+    a = _H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
+    bias = _H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
+    t_len = int(x_sub.shape[2])
+    # [B, C, T, H, W] -> [T, B*H*W, 24]
+    tok_flat = x_sub.float().permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
+    rgb = tok_flat @ a + bias  # [T, N_tok, 3]
+    rgb_std = float(rgb.reshape(-1, 3).std(dim=0, unbiased=False).mean().item())
+    y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
+    q = torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32)
+    qs = torch.quantile(y, q, dim=-1)  # [2, T]
+    mid_mask = (y >= qs[0].unsqueeze(-1) - 1e-6) & (y <= qs[1].unsqueeze(-1) + 1e-6)  # [T, N_tok]
+    count = mid_mask.sum(dim=-1, keepdim=True)  # [T, 1]
+    rgb_mid = (rgb * mid_mask.unsqueeze(-1)).sum(dim=1) / count.clamp_min(1)
+    rgb_mid = torch.where(count > 0, rgb_mid, rgb.mean(dim=1))
+    return rgb_mid, rgb_std
+
+
+def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
                                   ramp_sub=None, shadow_alpha=PHOTO_SHADOW_ALPHA):
-    """Anchor 3D linear RGB subspace ([-1, +1]) to root p95 highlight and post-lift y_p15 shadow floor.
+    """Anchor 3D linear RGB subspace ([-1, +1]) to trimmed [p20, p80] midtone and post-lift y_p15 shadow floor.
 
     Uses the Tikhonov ridge pseudoinverse so all 21 orthogonal geometry/texture/motion channels remain
-    strictly untouched, and gates smoothly to 0 across genuine scene/lighting shifts [0.22, 0.42].
+    strictly untouched, applies a spatially uniform shift across (H, W), and gates smoothly to 0 across
+    genuine scene/lighting shifts [0.22, 0.42]. Supports both global [3]/[1] and per-token [T, 3]/[T] targets.
     """
-    if (root_p95 is None or alpha <= 1e-5 or x_sub.ndim != 5
+    if (root_mid is None or alpha <= 1e-5 or x_sub.ndim != 5
             or int(x_sub.shape[1]) != 24 or x_sub.shape[2] == 0):
         return x_sub
-    curr_p95, _, rgb_std = _compute_rgb_photometric_stats(x_sub)
-    if curr_p95 is None or rgb_std < PHOTO_MIN_RGB_STD:
+    t_len = int(x_sub.shape[2])
+    per_token = root_mid.ndim == 2 and int(root_mid.shape[0]) == t_len and int(root_mid.shape[1]) == 3
+    if per_token:
+        curr_mid, rgb_std = _compute_per_token_rgb_mid(x_sub)
+        if rgb_std < PHOTO_MIN_RGB_STD:
+            return x_sub
+        target_mid = root_mid.to(device=x_sub.device, dtype=torch.float32)  # [T, 3]
+        d_rgb = target_mid - curr_mid  # [T, 3]
+        norm_d = d_rgb.norm(dim=-1)  # [T]
+        gate = ((PHOTO_GATE_ZERO - norm_d) / max(1e-5, PHOTO_GATE_ZERO - PHOTO_GATE_FULL)).clamp(0.0, 1.0)  # [T]
+        if bool((gate <= 0.0).all()):
+            return x_sub
+        eff_alpha = float(alpha) * gate  # [T]
+        pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
+
+        out = x_sub.float()
+        active_shift = (norm_d >= 1e-4) & (eff_alpha > 1e-5)
+        if bool(active_shift.any()):
+            d_clamped = torch.where(
+                active_shift.unsqueeze(-1),
+                d_rgb.clamp(-PHOTO_MAX_RGB_STEP, PHOTO_MAX_RGB_STEP) * eff_alpha.unsqueeze(-1),
+                torch.zeros_like(d_rgb),
+            )  # [T, 3]
+            dz = (d_clamped @ pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
+            out = out + (dz * ramp_sub if ramp_sub is not None else dz)
+
+        if root_y_p15 is not None and shadow_alpha > 1e-4 and bool((gate > PHOTO_SHADOW_MIN_GATE).any()):
+            a = _H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
+            bias = _H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
+            rgb_map = torch.einsum('bcthw,cd->bdthw', out, a) + bias.view(1, 3, 1, 1, 1)
+            y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
+            post_y_p15 = torch.quantile(
+                y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1), 0.15, dim=-1
+            )  # [T]
+            r_y15 = root_y_p15.to(device=out.device, dtype=torch.float32).flatten()
+            if r_y15.numel() == 1:
+                r_y15 = r_y15.expand(t_len)
+            else:
+                r_y15 = r_y15[:t_len]
+            crush = (r_y15 - post_y_p15 - PHOTO_SHADOW_MARGIN).clamp_min(0.0)
+            active_shadow = (gate > PHOTO_SHADOW_MIN_GATE) & (crush > 0.0)
+            if bool(active_shadow.any()):
+                dy = torch.where(
+                    active_shadow,
+                    (crush * float(shadow_alpha) * gate).clamp(max=PHOTO_SHADOW_MAX_DY),
+                    torch.zeros_like(crush),
+                )  # [T]
+                denom = (PHOTO_SHADOW_Y_MID - post_y_p15).clamp_min(0.50).view(1, 1, t_len, 1, 1)
+                w_dark = ((PHOTO_SHADOW_Y_MID - y_map) / denom).clamp(0.0, 1.0)
+                dz_gray = (dy.unsqueeze(-1).expand(-1, 3) @ pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
+                delta_dark = dz_gray * w_dark
+                out = out + (delta_dark * ramp_sub if ramp_sub is not None else delta_dark)
+        return out.to(dtype=x_sub.dtype)
+
+    curr_mid, _, rgb_std = _compute_rgb_photometric_stats(x_sub)
+    if curr_mid is None or rgb_std < PHOTO_MIN_RGB_STD:
         return x_sub
-    target_p95 = root_p95.to(device=x_sub.device, dtype=torch.float32).flatten()[:3]
-    d_rgb = target_p95 - curr_p95
+    target_mid = root_mid.to(device=x_sub.device, dtype=torch.float32).flatten()[:3]
+    d_rgb = target_mid - curr_mid
     norm_d = float(d_rgb.norm().item())
     if norm_d >= PHOTO_GATE_ZERO:
         return x_sub
@@ -694,7 +806,7 @@ def _apply_rgb_photometric_anchor(x_sub, root_p95, root_y_p15, alpha, *,
     eff_alpha = float(alpha) * gate
     pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
 
-    out = x_sub
+    out = x_sub.float()
     if norm_d >= 1e-4 and eff_alpha > 1e-5:
         d_clamped = d_rgb.clamp(-PHOTO_MAX_RGB_STEP, PHOTO_MAX_RGB_STEP) * eff_alpha
         dz = (d_clamped @ pinv).view(1, 24, 1, 1, 1)
@@ -703,7 +815,7 @@ def _apply_rgb_photometric_anchor(x_sub, root_p95, root_y_p15, alpha, *,
     if root_y_p15 is not None and shadow_alpha > 1e-4 and gate > PHOTO_SHADOW_MIN_GATE:
         a = _H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
         bias = _H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
-        rgb_map = torch.einsum('bcthw,cd->bdthw', out.float(), a) + bias.view(1, 3, 1, 1, 1)
+        rgb_map = torch.einsum('bcthw,cd->bdthw', out, a) + bias.view(1, 3, 1, 1, 1)
         y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
         post_y_p15 = float(torch.quantile(y_map.flatten(), 0.15).item())
         r_y15 = float(root_y_p15.flatten()[0].item())
@@ -714,7 +826,7 @@ def _apply_rgb_photometric_anchor(x_sub, root_p95, root_y_p15, alpha, *,
             dz_gray = (torch.tensor([dy, dy, dy], device=out.device, dtype=torch.float32) @ pinv).view(1, 24, 1, 1, 1)
             delta_dark = dz_gray * w_dark
             out = out + (delta_dark * ramp_sub if ramp_sub is not None else delta_dark)
-    return out
+    return out.to(dtype=x_sub.dtype)
 
 
 def _weighted_hf_rms(high, flat_mask):
@@ -747,8 +859,8 @@ def _tensor_stats(z):
         hf5_rms = _weighted_hf_rms(high5, flat_mask)
     else:
         hf5_rms = None
-    rgb_p95, y_p15, _ = _compute_rgb_photometric_stats(z)
-    return PhaseStats(mean, std, hf3_rms, hf5_rms, rgb_p95, y_p15)
+    rgb_mid, y_p15, _ = _compute_rgb_photometric_stats(z)
+    return PhaseStats(mean, std, hf3_rms, hf5_rms, None, y_p15, rgb_mid)
 
 
 def compute_phase_stats(video, abs_offset=0):
@@ -806,12 +918,19 @@ def compute_ending_entrance_stats(ending_video, abs_offset=0):
     }
 
 
+def _phase_rgb_mid(ph):
+    """Return trimmed midtone linear RGB from PhaseStats, falling back to legacy rgb_p95 slot."""
+    if len(ph) > 6 and ph[6] is not None:
+        return ph[6]
+    return ph[4] if len(ph) > 4 else None
+
+
 def _dual_endpoint_gate(start_ph, end_ph, std_ref):
     """Smooth [0, 1] gate that disables mean/photometric interpolation when endpoint exposures diverge sharply."""
-    s_p95 = start_ph[4] if len(start_ph) > 4 else None
-    e_p95 = end_ph[4] if len(end_ph) > 4 else None
-    if s_p95 is not None and e_p95 is not None:
-        dist = float((e_p95.flatten()[:3] - s_p95.flatten()[:3]).norm().item())
+    s_rgb = _phase_rgb_mid(start_ph)
+    e_rgb = _phase_rgb_mid(end_ph)
+    if s_rgb is not None and e_rgb is not None:
+        dist = float((e_rgb.flatten()[:3] - s_rgb.flatten()[:3]).norm().item())
         if dist <= DUAL_RGB_GATE_FULL:
             return 1.0
         if dist >= DUAL_RGB_GATE_ZERO:
@@ -961,29 +1080,60 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
         phase_out = centered_out + mean_out
         if photometric and mean_w > 0.0 and int(z.shape[1]) == 24:
             if is_dual and end_ph is not None:
-                s_p95 = start_ph[4] if len(start_ph) > 4 else None
+                s_mid = _phase_rgb_mid(start_ph)
                 s_y15 = start_ph[5] if len(start_ph) > 5 else None
-                e_p95 = end_ph[4] if len(end_ph) > 4 else None
+                e_mid = _phase_rgb_mid(end_ph)
                 e_y15 = end_ph[5] if len(end_ph) > 5 else None
-                if s_p95 is not None and e_p95 is not None and endpoint_gate > 1e-4:
+                if s_mid is not None and e_mid is not None and endpoint_gate > 1e-4:
                     eff_alpha = mean_w * endpoint_gate
                     eff_shadow = PHOTO_SHADOW_ALPHA * min(1.0, mean_w) * endpoint_gate
-                    w_list = w_end.flatten().tolist()
-                    slices = []
-                    for j, w_j in enumerate(w_list):
-                        tok_p95 = s_p95 + w_j * (e_p95 - s_p95)
-                        tok_y15 = (s_y15 + w_j * (e_y15 - s_y15)) if (s_y15 is not None and e_y15 is not None) else None
-                        slices.append(_apply_rgb_photometric_anchor(
-                            phase_out[:, :, j:j + 1], tok_p95, tok_y15,
-                            alpha=eff_alpha, ramp_sub=detail_ramp[:, :, j:j + 1],
-                            shadow_alpha=eff_shadow))
-                    phase_out = torch.cat(slices, dim=2)
+                    w_flat = w_end.flatten()
+                    t_mid = s_mid.unsqueeze(0) + w_flat.unsqueeze(-1) * (e_mid - s_mid).unsqueeze(0)
+                    t_y15 = (
+                        s_y15.flatten()[0] + w_flat * (e_y15.flatten()[0] - s_y15.flatten()[0])
+                        if (s_y15 is not None and e_y15 is not None) else None
+                    )
+                    photo_ramp = torch.ones_like(idx_t) if tail_stats is not None else detail_ramp
+                    phase_out = _apply_rgb_photometric_anchor(
+                        phase_out, t_mid, t_y15,
+                        alpha=eff_alpha, ramp_sub=photo_ramp,
+                        shadow_alpha=eff_shadow)
             else:
-                target_ph = tail_stats[phase] if (tail_stats is not None and not same_shot) else ph_stats
-                t_p95 = target_ph[4] if len(target_ph) > 4 else None
-                t_y15 = target_ph[5] if len(target_ph) > 5 else None
+                root_mid = _phase_rgb_mid(ph_stats)
+                root_y15 = ph_stats[5] if len(ph_stats) > 5 else None
+                if tail_stats is not None:
+                    tail_ph = tail_stats[phase]
+                    tail_mid = _phase_rgb_mid(tail_ph)
+                    tail_y15 = tail_ph[5] if len(tail_ph) > 5 else None
+                    if same_shot and root_mid is not None and tail_mid is not None:
+                        cap = torch.tensor(PHOTO_MAX_RGB_STEP, device=z.device, dtype=torch.float32)
+                        far_mid = tail_mid + _soft_clamp_delta(root_mid - tail_mid, cap)
+                        far_y15 = (
+                            tail_y15 + _soft_clamp_delta(root_y15 - tail_y15, cap)
+                            if (root_y15 is not None and tail_y15 is not None) else root_y15
+                        )
+                        if seam_feather > 0:
+                            frac = (idx_t.flatten() / float(seam_feather)).clamp(0.0, 1.0)
+                            alpha_f = 0.5 * (1.0 - torch.cos(math.pi * frac))
+                            t_mid = tail_mid.unsqueeze(0) + alpha_f.unsqueeze(-1) * (far_mid - tail_mid).unsqueeze(0)
+                            t_y15 = (
+                                tail_y15.flatten()[0] + alpha_f * (far_y15.flatten()[0] - tail_y15.flatten()[0])
+                                if (far_y15 is not None and tail_y15 is not None) else far_y15
+                            )
+                        else:
+                            t_mid = far_mid
+                            t_y15 = far_y15
+                    else:
+                        # Post-cut continuation: anchor photometric target strictly to carried tail.
+                        t_mid = tail_mid
+                        t_y15 = tail_y15
+                    photo_ramp = end_fade
+                else:
+                    t_mid = root_mid
+                    t_y15 = root_y15
+                    photo_ramp = detail_ramp
                 phase_out = _apply_rgb_photometric_anchor(
-                    phase_out, t_p95, t_y15, alpha=mean_w, ramp_sub=detail_ramp,
+                    phase_out, t_mid, t_y15, alpha=mean_w, ramp_sub=photo_ramp,
                     shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w))
 
         out[:, :, idx] = phase_out
@@ -1454,6 +1604,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         receipt.schedule = None
         ref_cache.clear()
         noise_cache.clear()
+        dev_stats_cache.clear()
+        dev_after_cache.clear()
+        dev_tail_cache.clear()
+        dev_end_cache.clear()
+        last_restored = None
         try:
             if getattr(executor.class_obj, 'model_options', {}).get('context_handler') is not None:
                 raise ValueError(f'{WHO}: Context Windows are not supported.')
@@ -1474,12 +1629,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             receipt.schedule = schedule
             active_shapes[0] = latent_shapes
             active_seed[0] = int(seed) if seed is not None else 0
-            last_x0 = None
 
             def restored_callback(step, x0, x, total):
-                nonlocal last_x0
+                nonlocal last_restored
                 restored = _restored(x0, latent_shapes, segment, originals, core, internal=True)
-                last_x0 = _sample_digest(core.process_latent_out(restored.cpu()), latent_shapes)
+                last_restored = restored
                 if callback:
                     callback(step, restored, x, total)
 
@@ -1492,8 +1646,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 raise ValueError(f'{WHO}: attention balance never ran; another attention patch replaces native H3 '
                                  'attention on these blocks. Set attention_balance to 1 or remove that patch.')
             receipt.accepted = {_sample_digest(result, latent_shapes)}
-            if last_x0 is not None:
-                receipt.accepted.add(last_x0)
+            if last_restored is not None:
+                receipt.accepted.add(_sample_digest(core.process_latent_out(last_restored.cpu()), latent_shapes))
             receipt.descriptor = dict(descriptor, strength=strength, protection_mode=mode,
                                       anchor_offset=int(anchor_offset),
                                       sampling_steps=len(schedule) - 1,
@@ -1508,8 +1662,13 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             active_shapes[0] = None
             active_seed[0] = None
             receipt.schedule = None
+            last_restored = None
             ref_cache.clear()
             noise_cache.clear()
+            dev_stats_cache.clear()
+            dev_after_cache.clear()
+            dev_tail_cache.clear()
+            dev_end_cache.clear()
             receipt.lock.release()
 
     if clean_prefix_cpu is not None:

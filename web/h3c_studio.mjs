@@ -5,7 +5,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
-import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=7e79d74f39f5';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -13,7 +13,7 @@ import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankT
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { buildSequencePlaylist, SequencePlayer } from './h3c_sequence_player.mjs?v=15efb11bfadd';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=38affc67ea27';
 import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
@@ -849,6 +849,9 @@ export class Studio {
     this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped',
       () => this.host?.resumeBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-resume');
     this.resumeButton.hidden = true;
+    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps',
+      () => this.host?.resumeBatch?.({skipFailed: true})?.catch?.(() => {}), 'h3cx-skip-step');
+    this.skipStepButton.hidden = true;
     this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
       () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
@@ -918,7 +921,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1751,6 +1754,7 @@ export class Studio {
       && (this.livePipButton?.hidden ?? true)
       && (this.pauseButton?.hidden ?? true)
       && (this.resumeButton?.hidden ?? true)
+      && (this.skipStepButton?.hidden ?? true)
       && (this.cancelBatchButton?.hidden ?? true)
       && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
@@ -2694,6 +2698,12 @@ export class Studio {
     return buildSequencePlaylist(editor?.state ?? null, status, (file) => this.host?.viewUrl?.(file) ?? '');
   }
 
+  hasSequencePlayable() {
+    const editor = this.host?.editor;
+    const status = editor?.status && editor.status.ok !== false ? editor.status : null;
+    return hasPlayableSequence(editor?.state ?? null, status);
+  }
+
   openFullView() {
     const editor = this.host?.editor;
     if (!editor) return;
@@ -2740,12 +2750,15 @@ export class Studio {
     const batch = host.batchState?.() ?? null;
     const batchActive = isBatchActive(batch);
     const batchPaused = isBatchPaused(batch);
+    const batchPausedError = isBatchPausedOnError(batch);
     const batchWarn = isBatchNotice(batch);
     const managed = host.editor.host.projectAttached === true;
     this.showStory(host);
     this.syncSaveStatus();
     this.refreshProjectTrigger();
-    setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id)));
+    const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id));
+    setText(this.progressEl, progressCopy);
+    this.progressEl.title = progressCopy || '';
     this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn));
     const directRunning = Boolean(watch.running && !watch.turn);
     this.stopButton.hidden = managed || !(batchActive || directRunning);
@@ -2770,8 +2783,18 @@ export class Studio {
         ? 'Waiting for the current clip to finish before pausing'
         : 'Pause after the current clip finishes';
     }
-    if (this.resumeButton) this.resumeButton.hidden = managed || !batchPaused;
-    if (this.cancelBatchButton) this.cancelBatchButton.hidden = managed || !batchPaused;
+    if (this.resumeButton) {
+      this.resumeButton.hidden = managed || !batchPaused;
+      setText(this.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+      this.resumeButton.title = batchPausedError
+        ? 'Retry the failed step and continue the batch'
+        : 'Resume the paused server batch from where it stopped';
+    }
+    if (this.skipStepButton) this.skipStepButton.hidden = managed || !batchPausedError;
+    if (this.cancelBatchButton) {
+      this.cancelBatchButton.hidden = managed || !batchPaused;
+      setText(this.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+    }
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();
@@ -4989,8 +5012,10 @@ export class Studio {
     const frame = Number.isFinite(editorFrame) ? editorFrame : (media ? this.timelineFrameOf(media) : 0);
     const inlinePlaying = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.isInlinePlaying?.());
     const playing = inlinePlaying || Boolean(media && !media.paused) || (this.shuttleSpeed ?? 0) < 0;
-    const hasFullPlayable = Boolean(editor && (!editor.fullLink?.hidden || this.currentSequencePlaylist().segments.length > 0));
     const hasInlinePlayable = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.hasAnyPlayableClip?.());
+    const hasVideo = Boolean(media)
+      || hasInlinePlayable
+      || Boolean(editor && (!editor.fullLink?.hidden || this.hasSequencePlayable()));
     this.transport.update({
       frame: Number.isFinite(frame) ? frame : (editor?.playheadFrame ?? 0),
       playing,
@@ -4999,7 +5024,7 @@ export class Studio {
       rangeIn: editor?.rangeIn ?? null,
       rangeOut: editor?.rangeOut ?? null,
       loop: this.effectiveLoopPlayback(),
-      hasVideo: Boolean(media) || hasFullPlayable || hasInlinePlayable,
+      hasVideo,
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
