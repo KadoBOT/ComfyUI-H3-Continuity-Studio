@@ -261,6 +261,23 @@ class StoreEdgeAndCacheTest(unittest.TestCase):
             recs3 = list(disk_cache.records(ns))
             self.assertEqual(recs3[0]["graph"], "g2_updated")
 
+    def test_disk_cache_closest_difference_bounds_sidecar_reads(self):
+        with mock.patch.object(disk_cache, "cache_root", lambda: self.root):
+            ns = "bounded_ns"
+            for idx in range(80):
+                key = f"{idx:02x}" + "e" * 62
+                _, sidecar = disk_cache.entry_paths(ns, key)
+                os.makedirs(os.path.dirname(sidecar), exist_ok=True)
+                with open(sidecar, "w", encoding="utf-8") as f:
+                    json.dump({"version": disk_cache.VERSION, "graph": f"g{idx}",
+                               "keys": {"key0": {"digest": f"d{idx}", "parts": {}}}}, f)
+            probe = {"version": disk_cache.VERSION, "graph": "g_miss",
+                     "keys": {"key0": {"digest": "d_miss", "parts": {}}}}
+            with mock.patch.object(disk_cache, "_read_sidecar", wraps=disk_cache._read_sidecar) as read_spy:
+                disk_cache.closest_difference(ns, probe, limit=12)
+            self.assertLessEqual(read_spy.call_count, 12)
+            self.assertGreater(read_spy.call_count, 0)
+
     def test_preloaded_status_reloads_when_manifest_changes_in_gap(self):
         boxes = [_box("a", 107, cut=True)]
         parsed_init = rules.parse(json.dumps(_doc(boxes)))

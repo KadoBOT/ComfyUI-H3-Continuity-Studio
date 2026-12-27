@@ -189,7 +189,8 @@
         "fixed",
         1024,
         576,
-        "off"
+        "off",
+        "8 MP"
       ]
     },
     {
@@ -297,7 +298,7 @@
           "name": "story",
           "shape": 7,
           "type": "H3C_STORY",
-          "link": 4
+          "link": null
         },
         {
           "localized_name": "video1",
@@ -431,164 +432,10 @@
         "39",
         true,
         "match",
-        "{\"version\":1,\"boxes\":[]}"
-      ]
-    },
-    {
-      "id": 35,
-      "type": "H3C_Story",
-      "pos": [
-        -520,
-        500
-      ],
-      "size": [
-        350,
-        240
-      ],
-      "flags": {},
-      "order": 35,
-      "mode": 0,
-      "inputs": [
-        {
-          "name": "idea",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "idea"
-          }
-        },
-        {
-          "name": "base_url",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "base_url"
-          }
-        },
-        {
-          "name": "model",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "model"
-          }
-        },
-        {
-          "name": "pictures",
-          "type": "BOOLEAN",
-          "link": null,
-          "widget": {
-            "name": "pictures"
-          }
-        },
-        {
-          "name": "scope",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "scope"
-          }
-        },
-        {
-          "name": "state",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "state"
-          }
-        },
-        {
-          "name": "free_vram",
-          "type": "BOOLEAN",
-          "link": null,
-          "widget": {
-            "name": "free_vram"
-          }
-        },
-        {
-          "name": "total_seconds",
-          "type": "INT",
-          "link": null,
-          "widget": {
-            "name": "total_seconds"
-          }
-        },
-        {
-          "name": "thinking",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "thinking"
-          }
-        },
-        {
-          "name": "writing_mode",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "writing_mode"
-          }
-        },
-        {
-          "name": "vision_base_url",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "vision_base_url"
-          }
-        },
-        {
-          "name": "vision_model",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "vision_model"
-          }
-        },
-        {
-          "name": "template",
-          "type": "STRING",
-          "link": null,
-          "widget": {
-            "name": "template"
-          }
-        },
-        {
-          "name": "story_thinking",
-          "type": "COMBO",
-          "link": null,
-          "widget": {
-            "name": "story_thinking"
-          }
-        }
-      ],
-      "outputs": [
-        {
-          "name": "H3C_STORY",
-          "type": "H3C_STORY",
-          "links": [
-            4
-          ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "H3C_Story"
-      },
-      "widgets_values": [
-        "",
-        "https://api.openai.com/v1",
-        "",
-        true,
-        "empty boxes",
-        "{}",
-        true,
+        "{\"version\":1,\"boxes\":[]}",
         0,
-        "medium",
-        "fast",
         "",
-        "",
-        "",
-        "same as boxes"
+        false
       ]
     }
   ],
@@ -608,14 +455,6 @@
       24,
       6,
       "H3C_STILL_RECIPE"
-    ],
-    [
-      4,
-      35,
-      0,
-      24,
-      7,
-      "H3C_STORY"
     ]
   ],
   "groups": [],

@@ -343,5 +343,272 @@ class ProtectionSchedulerTest(unittest.TestCase):
             self.assertNotIn('TestProtectedSampler',RAN)
 
 
+class HardeningTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="h3c-disk-cache-harden-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.patch_root = mock.patch.object(disk_cache, "cache_root", lambda: self.root)
+        self.patch_root.start()
+        self.addCleanup(self.patch_root.stop)
+
+    def _record(self, key, tag="v1"):
+        return {
+            "version": disk_cache.VERSION,
+            "namespace": "ns",
+            "key": key,
+            "graph": f"g-{tag}",
+            "keys": {"key0": {"digest": f"d-{tag}", "source": "TestTimeline output 0", "parts": {}}},
+        }
+
+    def _all_files(self, namespace="ns"):
+        base = os.path.join(self.root, namespace)
+        found = []
+        if not os.path.isdir(base):
+            return found
+        for dirpath, _, filenames in os.walk(base):
+            for name in filenames:
+                found.append(os.path.join(dirpath, name))
+        return found
+
+    def test_save_uses_mkstemp_fsync_retryable_replace_and_cleans_up_on_error(self):
+        key = "a" * 64
+        mkstemp_calls = []
+        fsync_calls = []
+        replace_attempts = {}
+
+        real_mkstemp = tempfile.mkstemp
+        real_fsync = os.fsync
+        real_replace = os.replace
+
+        def spy_mkstemp(*args, **kwargs):
+            fd, path = real_mkstemp(*args, **kwargs)
+            mkstemp_calls.append(path)
+            return fd, path
+
+        def spy_fsync(fd):
+            fsync_calls.append(fd)
+            return real_fsync(fd)
+
+        def flaky_replace(src, dst):
+            count = replace_attempts.get(dst, 0) + 1
+            replace_attempts[dst] = count
+            if count == 1:
+                raise PermissionError("simulated Windows lock")
+            return real_replace(src, dst)
+
+        with mock.patch.object(disk_cache.tempfile, "mkstemp", side_effect=spy_mkstemp), \
+                mock.patch.object(disk_cache.os, "fsync", side_effect=spy_fsync), \
+                mock.patch.object(disk_cache.os, "replace", side_effect=flaky_replace), \
+                mock.patch.object(disk_cache.time, "sleep", lambda _: None):
+            disk_cache.save("ns", key, latent_for(1), self._record(key))
+
+        self.assertEqual(len(mkstemp_calls), 2)
+        self.assertEqual(len(fsync_calls), 2)
+        self.assertEqual(len(replace_attempts), 2)
+        self.assertTrue(all(n == 2 for n in replace_attempts.values()))
+        self.assertFalse(any(p.endswith(".tmp") for p in self._all_files("ns")))
+
+        # Failure during save_file must not leave orphaned .tmp files behind.
+        key2 = "b" * 64
+        with mock.patch.object(disk_cache, "save_file", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                disk_cache.save("ns", key2, latent_for(2), self._record(key2))
+        self.assertFalse(any(p.endswith(".tmp") for p in self._all_files("ns")))
+
+    def test_concurrent_saves_leave_no_tmp_files_and_valid_entries(self):
+        import threading
+
+        keys = [f"{i:064x}" for i in range(6)]
+        errors = []
+
+        def worker(idx):
+            try:
+                for round_idx in range(3):
+                    k = keys[(idx + round_idx) % len(keys)]
+                    disk_cache.save("ns", k, latent_for(idx + 1), self._record(k, f"t{idx}-{round_idx}"))
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+
+        self.assertEqual(errors, [])
+        self.assertFalse(any(p.endswith(".tmp") for p in self._all_files("ns")))
+        for k in keys:
+            self.assertTrue(disk_cache.has("ns", k))
+            loaded = disk_cache.load("ns", k)
+            self.assertIn("samples", loaded)
+
+    def test_entry_cap_evicts_lru_pair_and_stale_tmp_files(self):
+        k1, k2, k3 = "1" * 64, "2" * 64, "3" * 64
+        shard = os.path.join(self.root, "ns", "11")
+        os.makedirs(shard, exist_ok=True)
+        stale_tmp = os.path.join(shard, ".orphan_stale.tmp")
+        fresh_tmp = os.path.join(shard, ".orphan_fresh.tmp")
+        for p in (stale_tmp, fresh_tmp):
+            with open(p, "wb") as f:
+                f.write(b"partial")
+        old_time = os.path.getmtime(stale_tmp) - 7200
+        os.utime(stale_tmp, (old_time, old_time))
+
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "2",
+            disk_cache.ENV_STALE_TMP_SECONDS: "60",
+        }):
+            disk_cache.save("ns", k1, latent_for(1), self._record(k1, "1"))
+            disk_cache.save("ns", k2, latent_for(2), self._record(k2, "2"))
+            disk_cache.save("ns", k3, latent_for(3), self._record(k3, "3"))
+
+        p1, s1 = disk_cache.entry_paths("ns", k1)
+        p2, s2 = disk_cache.entry_paths("ns", k2)
+        p3, s3 = disk_cache.entry_paths("ns", k3)
+        self.assertFalse(os.path.exists(p1))
+        self.assertFalse(os.path.exists(s1))
+        self.assertTrue(os.path.isfile(p2) and os.path.isfile(s2))
+        self.assertTrue(os.path.isfile(p3) and os.path.isfile(s3))
+        self.assertFalse(os.path.exists(stale_tmp))
+        self.assertTrue(os.path.isfile(fresh_tmp))
+
+    def test_byte_cap_evicts_oldest_pairs_to_stay_within_limit(self):
+        k1, k2, k3 = "a1" + "0" * 62, "b2" + "0" * 62, "c3" + "0" * 62
+        disk_cache.save("ns", k1, latent_for(1), self._record(k1, "1"))
+        p1, s1 = disk_cache.entry_paths("ns", k1)
+        single_size = os.path.getsize(p1) + os.path.getsize(s1)
+        cap = int(single_size * 2.5)
+
+        with mock.patch.dict(os.environ, {disk_cache.ENV_MAX_BYTES: str(cap)}):
+            disk_cache.save("ns", k2, latent_for(2), self._record(k2, "2"))
+            disk_cache.save("ns", k3, latent_for(3), self._record(k3, "3"))
+
+        self.assertFalse(os.path.exists(p1))
+        self.assertFalse(os.path.exists(s1))
+        self.assertTrue(disk_cache.has("ns", k2))
+        self.assertTrue(disk_cache.has("ns", k3))
+        total_bytes = sum(os.path.getsize(p) for p in self._all_files("ns"))
+        self.assertLessEqual(total_bytes, cap)
+
+    def test_cache_hit_updates_recency_so_reused_entry_survives_eviction(self):
+        k1, k2, k3 = "01" + "a" * 62, "02" + "b" * 62, "03" + "c" * 62
+        with mock.patch.dict(os.environ, {disk_cache.ENV_MAX_ENTRIES: "2"}):
+            disk_cache.save("ns", k1, latent_for(1), self._record(k1, "1"))
+            disk_cache.save("ns", k2, latent_for(2), self._record(k2, "2"))
+            # Hit k1 so it becomes more recent than k2.
+            disk_cache.load("ns", k1)
+            disk_cache.save("ns", k3, latent_for(3), self._record(k3, "3"))
+
+        self.assertTrue(disk_cache.has("ns", k1))
+        self.assertFalse(disk_cache.has("ns", k2))
+        self.assertTrue(disk_cache.has("ns", k3))
+
+    def test_closest_difference_reads_at_most_bounded_records(self):
+        import json as _json
+
+        for i in range(40):
+            key = f"{i:02x}" + "f" * 62
+            _, sidecar = disk_cache.entry_paths("ns", key)
+            os.makedirs(os.path.dirname(sidecar), exist_ok=True)
+            with open(sidecar, "w", encoding="utf-8") as f:
+                _json.dump(self._record(key, f"rec{i}"), f)
+
+        target = self._record("ff" * 32, "miss")
+        with mock.patch.dict(os.environ, {disk_cache.ENV_MISS_SCAN_LIMIT: "10"}), \
+                mock.patch.object(disk_cache, "_read_sidecar", wraps=disk_cache._read_sidecar) as read_spy:
+            disk_cache.closest_difference("ns", target)
+        self.assertLessEqual(read_spy.call_count, 10)
+        self.assertGreater(read_spy.call_count, 0)
+
+    def test_has_validates_header_only_without_loading_tensors(self):
+        key = "d" * 64
+        disk_cache.save("ns", key, latent_for(1), self._record(key))
+        real_safe_open = disk_cache.safe_open
+        get_tensor_calls = []
+
+        class HeaderOnlyProxy:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                self._ctx = self._inner.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._inner.__exit__(*args)
+
+            def metadata(self):
+                return self._ctx.metadata()
+
+            def keys(self):
+                return self._ctx.keys()
+
+            def get_tensor(self, name):
+                get_tensor_calls.append(name)
+                return self._ctx.get_tensor(name)
+
+        with mock.patch.object(disk_cache, "safe_open", side_effect=lambda *a, **k: HeaderOnlyProxy(real_safe_open(*a, **k))):
+            self.assertTrue(disk_cache.has("ns", key))
+        self.assertEqual(get_tensor_calls, [])
+
+    def test_corrupt_and_truncated_entries_heal_in_same_execution(self):
+        with mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {**STAND_INS, "H3C_DiskCache": disk_cache.H3C_DiskCache}):
+            run(prompt())
+            self.assertIn("TestSampler", RAN)
+            expected = SEEN["TestSink"]["latent"]
+
+            st_files = [p for p in self._all_files("first_pass") if p.endswith(".safetensors")]
+            self.assertEqual(len(st_files), 1)
+            st_path = st_files[0]
+
+            # Truncate the cached .safetensors file.
+            with open(st_path, "rb") as f:
+                raw = f.read()
+            with open(st_path, "wb") as f:
+                f.write(raw[: max(1, len(raw) // 2)])
+
+            # Same execution detects corruption in check_lazy_status, deletes broken pair, runs sampler, and heals.
+            run(prompt(manifest="after truncate"))
+            self.assertIn("TestSampler", RAN)
+            healed = SEEN["TestSink"]["latent"]
+            for a, b in zip(expected["samples"].tensors, healed["samples"].tensors):
+                self.assertTrue(torch.equal(a, b))
+
+            # Next run hits the healed cache without running the sampler.
+            run(prompt(manifest="after heal"))
+            self.assertNotIn("TestSampler", RAN)
+
+            # Valid safetensors missing required h3c_disk_cache metadata also self-heals.
+            from safetensors.torch import save_file
+            save_file({"t0": torch.zeros(1)}, st_path, metadata={"other": "1"})
+            run(prompt(manifest="after bad metadata"))
+            self.assertIn("TestSampler", RAN)
+            run(prompt(manifest="after bad metadata heal"))
+            self.assertNotIn("TestSampler", RAN)
+
+    def test_execute_guards_late_load_error_removes_entry_and_raises_retry_message(self):
+        from safetensors import SafetensorError
+
+        dynprompt = DynamicPrompt({
+            "1": {"class_type": "TestTimeline", "inputs": {}},
+            "2": {"class_type": "Sampler", "inputs": {"latent": ["1", 1]}},
+            "3": {"class_type": "H3C_DiskCache", "inputs": {"result": ["2", 0], "keys.key0": ["1", 1]}},
+        })
+        with mock.patch.object(disk_cache, "node_class", lambda name: None):
+            key, record = disk_cache.describe_key(dynprompt, "3", "ns", {"key0": latent_for(1)})
+            disk_cache.save("ns", key, latent_for(1), record)
+            path, sidecar = disk_cache.entry_paths("ns", key)
+            self.assertTrue(os.path.isfile(path) and os.path.isfile(sidecar))
+
+            hidden = types.SimpleNamespace(dynprompt=dynprompt, unique_id="3", execution_list=None)
+            with mock.patch.object(disk_cache.H3C_DiskCache, "hidden", hidden, create=True), \
+                    mock.patch.object(disk_cache, "load", side_effect=SafetensorError("late decode error")):
+                with self.assertRaises(ValueError) as ctx:
+                    disk_cache.H3C_DiskCache.execute(result=None, keys={"key0": latent_for(1)}, mode="use", namespace="ns")
+            self.assertIn("queue the run again", str(ctx.exception))
+            self.assertFalse(os.path.exists(path))
+            self.assertFalse(os.path.exists(sidecar))
+
+
 if __name__ == "__main__":
     unittest.main()

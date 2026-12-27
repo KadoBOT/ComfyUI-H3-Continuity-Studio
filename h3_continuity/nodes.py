@@ -17,7 +17,8 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import audio_tracks, bridges, latents, media, run_record, store, timing
+from . import atomic_io, audio_tracks, bridges, latents, media, run_record, store, timing
+from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
 SequenceType = io.Custom("H3C_SEQUENCE")
@@ -66,9 +67,11 @@ class _SequenceRWLock:
             if self._writer == tid:
                 self._writer_depth += 1
                 return
+            if self._readers.get(tid, 0) > 0:
+                raise RuntimeError("Cannot upgrade sequence read lock to write lock on the same thread")
             self._writers_waiting += 1
             try:
-                while self._writer is not None or any(t != tid for t in self._readers):
+                while self._writer is not None or self._readers:
                     self._cond.wait()
                 self._writer = tid
                 self._writer_depth = 1
@@ -648,7 +651,7 @@ class H3C_SaveSegment(io.ComfyNode):
             try:
                 if images is not None:
                     _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                                 run_record.of(cls, segment))
+                                 run_record.of(cls, segment), check_cancel=check_interrupted)
                 if guide_frames is not None:
                     store.save_guide_frame(folder, entry, guide_frame(guide_frames, entry))
                     if entry["context_frames"] == 0 and guide_frames.shape[0] > 0:
@@ -710,7 +713,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 joined = (manifest if segment.box_order is None
                           else {**manifest, "segments": store.placed(manifest, len(segment.box_order))})
                 info += " " + rebuild_full_video(folder, sequence.name, joined, crf, spliced,
-                                                 managed_owner=sequence_owner(cls), restack=segment.restack)
+                                                 managed_owner=sequence_owner(cls), restack=segment.restack,
+                                                 check_cancel=check_interrupted)
             if notes:
                 info += " " + " ".join(notes)
         _notify(sequence.name)
@@ -752,7 +756,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry['audio_continuation'] = segment.audio_continuation
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment))
+                             run_record.of(cls, segment), check_cancel=check_interrupted)
                 from . import color
                 if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                         and images.shape[1] == height and images.shape[2] == width
@@ -807,7 +811,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry["played"] = record["played"]
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment))
+                             run_record.of(cls, segment), check_cancel=check_interrupted)
                 from . import color
                 if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                         and images.shape[1] == height and images.shape[2] == width
@@ -969,7 +973,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     entry["played"] = int(base_played)
                 if images is not None:
                     _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                                 run_record.of(cls, segment))
+                                 run_record.of(cls, segment), check_cancel=check_interrupted)
                 store.save_segment(folder, entry, save_video, save_audio, waveform)
 
             manifest.setdefault("patches", []).append(entry)
@@ -1342,7 +1346,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     stack_meta = takes.read_entry(os.path.join(folder, stack_stem + ".safetensors")) or {}
                     sample_rate = stack_meta.get("audio_sample_rate")
                     if raw_wave is not None and sample_rate:
-                        if not stack_meta.get("stack") and int(stack_meta.get("context_frames") or 0) > 0:
+                        if int(stack_meta.get("context_frames") or 0) > 0:
                             s_ctx = int(stack_meta["context_frames"])
                             vis = int(record.get("played") or store.played_frames(stack_meta))
                             p0 = timing.sample_at_frame(s_ctx, int(sample_rate))
@@ -1409,7 +1413,7 @@ class H3C_SaveSegment(io.ComfyNode):
 
                 if images is not None:
                     _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                                 run_record.of(cls, segment))
+                                 run_record.of(cls, segment), check_cancel=check_interrupted)
                 elif staged_mp4 is not None:
                     dst_file = new_stem + ".mp4"
                     dst_mp4 = os.path.join(folder, dst_file)
@@ -1481,7 +1485,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry['audio_continuation'] = segment.audio_continuation
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment))
+                             run_record.of(cls, segment), check_cancel=check_interrupted)
                 from . import color
                 if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                         and images.shape[1] == height and images.shape[2] == width
@@ -1521,7 +1525,7 @@ def guide_frame(frames, entry):
 
 
 def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space="sRGB", codec="H.264",
-                 run=None):
+                 run=None, check_cancel=None):
     """Writes the video of the entry's new frames, without the carried ones, its last frame, and (for continuing
     segments) the trailing decoded overlap frames right before `trim` for seamless full-video blending. `run`
     (a `run_record.Run`) puts the run's workflow in the video and its models and LoRAs in the entry."""
@@ -1555,8 +1559,11 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
     if waveform is not None:
         segment_audio = (waveform[:, timing.sample_at_frame(front, sample_rate):end_sample], sample_rate)
     file = entry["stem"] + ".mp4"
-    encoded = media.write_segment_video(os.path.join(folder, file), new_images, fps, crf, segment_audio,
-                                        color_space=color_space, codec=codec, metadata=run and run.metadata)
+    video_path = os.path.join(folder, file)
+    with atomic_io.atomic_write_path(video_path, prefix=f".{entry['stem']}.", suffix=".tmp.mp4") as tmp_video:
+        encoded = media.write_segment_video(tmp_video, new_images, fps, crf, segment_audio,
+                                            color_space=color_space, codec=codec, metadata=run and run.metadata,
+                                            check_cancel=check_cancel)
     if run is not None and run.generation is not None:
         entry["generation"] = run.generation
     overlap_record = None
@@ -1566,14 +1573,16 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
         if overlap_images.shape[0] > 0:
             overlap_file = entry["stem"] + store.OVERLAP_SUFFIX
             overlap_path = os.path.join(folder, overlap_file)
-            overlap_tmp = overlap_path + ".tmp.mp4"
             try:
-                media.write_segment_video(overlap_tmp, overlap_images, fps, min(int(crf), 10), None,
-                                          color_space=color_space, codec=codec)
-                os.replace(overlap_tmp, overlap_path)
+                with atomic_io.atomic_write_path(overlap_path, prefix=f".{entry['stem']}_overlap.", suffix=".tmp.mp4") as overlap_tmp:
+                    media.write_segment_video(overlap_tmp, overlap_images, fps, min(int(crf), 10), None,
+                                              color_space=color_space, codec=codec, check_cancel=check_cancel)
             except BaseException:
-                if os.path.exists(overlap_tmp):
-                    os.remove(overlap_tmp)
+                if os.path.exists(video_path):
+                    try:
+                        os.remove(video_path)
+                    except OSError:
+                        pass
                 raise
             overlap_record = {"file": overlap_file, "frames": int(overlap_images.shape[0]), "fps": fps,
                               "color_space": color_space, "codec": codec}
@@ -1870,7 +1879,7 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
-                       timeline=None):
+                       timeline=None, check_cancel=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it plays them instead of the
     segments' audio, on the Timeline's clock: only spliced bridges add time, and each plays its own audio there.
@@ -1923,6 +1932,8 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         if plan is not None:
             plan["kind"] = kind
             plan["restack"] = restack
+            if not background and check_cancel is not None:
+                plan["check_cancel"] = check_cancel
         if plan is None:
             return note
         if background:
@@ -2108,6 +2119,8 @@ def _finish_full_video(plan):
     kwargs = {"temporary": temporary, "preset": plan.get("preset", "medium"), "report": report}
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
+    if plan.get("check_cancel") is not None:
+        kwargs["check_cancel"] = plan["check_cancel"]
     written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
                                            plan["crf"], **kwargs)
     if written is None:

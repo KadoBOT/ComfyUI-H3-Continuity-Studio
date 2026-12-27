@@ -1,6 +1,7 @@
 """HTTP routes: H3 Timeline status/takes/stills, H3 Story Writer jobs & AI settings, and unified project store."""
 
 import asyncio
+import atexit
 import functools
 import hashlib
 import inspect
@@ -47,6 +48,17 @@ from .timeline_api.contracts import APIError
 _SEQUENCE_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="h3c-seq")
 _FAST_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="h3c-fast")
 _INFLIGHT_BY_LOOP = weakref.WeakKeyDictionary()
+
+
+def _shutdown_executors(*, wait=False):
+    for executor in (_SEQUENCE_EXECUTOR, _FAST_EXECUTOR):
+        try:
+            executor.shutdown(wait=wait)
+        except Exception:
+            pass
+
+
+atexit.register(_shutdown_executors, wait=False)
 
 
 def _accepts_kwarg(fn, name):
@@ -559,8 +571,33 @@ async def timeline_batch_pause(request):
 
 
 async def timeline_batch_resume(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: resume request is not valid JSON", "code": "invalid_batch"},
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: resume request requires a JSON object", "code": "invalid_batch"},
+                    status=400,
+                )
+            if "skip_failed" in parsed and not isinstance(parsed["skip_failed"], bool):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: skip_failed must be a boolean", "code": "invalid_batch"},
+                    status=400,
+                )
+            body = parsed
     try:
-        summary = await _batch_runner().resume_batch(request.match_info["id"])
+        summary = await _batch_runner().resume_batch(
+            request.match_info["id"],
+            skip_failed=bool(body.get("skip_failed", False)),
+        )
         return web.json_response({"ok": True, "batch": summary})
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
@@ -1432,17 +1469,8 @@ async def projects_list(request):
         query = getattr(request, "query", None) or {}
         seq = str(query.get("sequence", "") or "").strip()
         if seq:
-            from . import studio_db
             matched_id = await _run(_FAST_EXECUTOR, project_store.find_project_by_sequence, seq)
-            all_projects = await _run(_FAST_EXECUTOR, project_store.list_projects)
-            meta_map = await _run(_FAST_EXECUTOR, studio_db.meta_get_many, [p["id"] for p in all_projects])
-            target = seq.lower()
-            matching = [
-                p
-                for p in all_projects
-                if str(p.get("sequence") or "").strip().lower() == target
-                and (meta_map.get(p["id"]) or {}).get("trashed_at") is None
-            ]
+            matching = await _run(_FAST_EXECUTOR, project_store.list_projects_by_sequence, seq)
             return web.json_response({"projects": matching, "project_id": matched_id})
         return web.json_response({"projects": await _run(_FAST_EXECUTOR, project_store.list_projects)})
     except (ValueError, OSError) as error:
@@ -1887,8 +1915,12 @@ def register():
         async def _batches_close(app):
             await runner.close()
 
+        async def _executors_close(app):
+            _shutdown_executors(wait=False)
+
         if not getattr(instance, "_h3c_studio_batches_hooks", False):
             instance.app.on_startup.append(_batches_start)
             instance.app.on_cleanup.append(_batches_close)
+            instance.app.on_cleanup.append(_executors_close)
             instance._h3c_studio_batches_hooks = True
     return True
