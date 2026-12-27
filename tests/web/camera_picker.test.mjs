@@ -900,3 +900,238 @@ test('Review fixes: checked rig-position preserved on framing-only edit and read
   assert.equal('camera_secondary_movement' in calls[2].patch, false);
   modal.destroy();
 });
+
+test('CameraPickerModal respects prefers-reduced-motion, updates Pause previews toggle, and cleans up matchMedia listener on destroy', () => {
+  const origMatchMedia = globalThis.matchMedia;
+  const listeners = new Set();
+  let matches = true;
+  const fakeMql = {
+    get matches() { return matches; },
+    addEventListener(type, fn) { if (type === 'change') listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === 'change') listeners.delete(fn); },
+  };
+  globalThis.matchMedia = (query) => (query === '(prefers-reduced-motion: reduce)' ? fakeMql : null);
+
+  try {
+    const modal = new CameraPickerModal({onApply: () => ({ok: true})});
+    assert.equal(modal.previewsPaused, true);
+    assert.equal(listeners.size, 1);
+
+    // Framing mode hides the motion pause toggle
+    modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+    assert.equal(findAll(modal.root, (n) => n.classList?.contains('h3cam-motion-btn')).length, 0);
+
+    // Switching to Movement mode shows the toggle pressed with Play previews label
+    findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab' && /Movement/.test(n.textContent))[0].click();
+    const toggle = findAll(modal.root, (n) => n.classList?.contains('h3cam-motion-btn'))[0];
+    assert.ok(toggle, 'Expected Pause/Play previews button in movement mode');
+    assert.equal(toggle.tagName, 'BUTTON');
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    assert.match(toggle.textContent, /Play previews/);
+
+    // Clicking toggles previewsPaused off -> aria-pressed="false", Pause previews
+    toggle.click();
+    assert.equal(modal.previewsPaused, false);
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    assert.match(toggle.textContent, /Pause previews/);
+
+    // Clicking again pauses previews
+    toggle.click();
+    assert.equal(modal.previewsPaused, true);
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    assert.match(toggle.textContent, /Play previews/);
+
+    // matchMedia change event updates state & toggle
+    matches = false;
+    for (const fn of [...listeners]) fn({matches: false});
+    assert.equal(modal.previewsPaused, false);
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+
+    // destroy() removes matchMedia change listener
+    modal.destroy();
+    assert.equal(listeners.size, 0);
+  } finally {
+    globalThis.matchMedia = origMatchMedia;
+  }
+});
+
+test('CameraPickerModal freezes movement GIFs onto cached aria-hidden canvas, animates single card on hover/focus, and handles SecurityError', () => {
+  const origCreateElement = document.createElement;
+  const origMatchMedia = globalThis.matchMedia;
+  let drawCalls = [];
+  let throwSecurityError = false;
+
+  globalThis.matchMedia = () => ({matches: false});
+  document.createElement = (tag) => {
+    const node = origCreateElement(tag);
+    if (String(tag).toLowerCase() === 'canvas') {
+      node.getContext = (type) => {
+        if (type !== '2d') return null;
+        return {
+          drawImage(src, x, y, w, h) {
+            if (throwSecurityError) {
+              const err = new Error('Tainted canvas');
+              err.name = 'SecurityError';
+              throw err;
+            }
+            drawCalls.push({target: node, src, x, y, w, h});
+          },
+        };
+      };
+    }
+    return node;
+  };
+
+  try {
+    const modal = new CameraPickerModal({onApply: () => ({ok: true})});
+    modal.open({shotNumber: 1, initialMode: 'movement', currentCues: {}});
+
+    // move-arc-180 appears in both Quick Picks and All Movements
+    const arcCards = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'move-arc-180');
+    assert.ok(arcCards.length >= 2, 'Expected move-arc-180 in Quick Picks and All Movements');
+    const arcImg0 = findAll(arcCards[0], (n) => n.tagName === 'IMG')[0];
+    arcImg0.naturalWidth = 320;
+    arcImg0.naturalHeight = 213;
+    arcImg0.fire('load');
+
+    // Still frame captured once from img and painted onto both duplicate cards
+    const imgCaptures = drawCalls.filter((c) => c.src === arcImg0);
+    assert.equal(imgCaptures.length, 1);
+    const arcCanvas0 = findAll(arcCards[0], (n) => n.tagName === 'CANVAS')[0];
+    const arcCanvas1 = findAll(arcCards[1], (n) => n.tagName === 'CANVAS')[0];
+    assert.ok(arcCanvas0 && arcCanvas1);
+    assert.equal(arcCanvas0.getAttribute('aria-hidden'), 'true');
+    // Unpaused: img visible, canvas hidden
+    assert.equal(arcImg0.hidden, false);
+    assert.equal(arcCanvas0.hidden, true);
+
+    // Pause previews -> both move-arc-180 cards freeze onto canvas
+    const toggle = findAll(modal.root, (n) => n.classList?.contains('h3cam-motion-btn'))[0];
+    toggle.click();
+    assert.equal(arcImg0.hidden, true);
+    assert.equal(arcCanvas0.hidden, false);
+    const arcImg1 = findAll(arcCards[1], (n) => n.tagName === 'IMG')[0];
+    assert.equal(arcImg1.hidden, true);
+    assert.equal(arcCanvas1.hidden, false);
+
+    // Lazy-loaded GIF finishing load AFTER pause toggle freezes immediately
+    const craneCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'move-crane')[0];
+    const craneImg = findAll(craneCard, (n) => n.tagName === 'IMG')[0];
+    assert.equal(craneImg.hidden, false, 'Unloaded lazy img stays visible so browser loads it');
+    craneImg.naturalWidth = 320;
+    craneImg.naturalHeight = 213;
+    craneImg.fire('load');
+    const craneCanvas = findAll(craneCard, (n) => n.tagName === 'CANVAS')[0];
+    assert.ok(craneCanvas);
+    assert.equal(craneImg.hidden, true);
+    assert.equal(craneCanvas.hidden, false);
+
+    // Hovering arcCards[0] animates ONLY arcCards[0]; arcCards[1] and craneCard stay frozen
+    arcCards[0].fire('mouseenter');
+    assert.equal(arcImg0.hidden, false);
+    assert.equal(arcCanvas0.hidden, true);
+    assert.equal(arcImg1.hidden, true);
+    assert.equal(arcCanvas1.hidden, false);
+    assert.equal(craneImg.hidden, true);
+
+    // Focusing arcCards[0] too, then mouseleave -> stays animating because still focused
+    arcCards[0].fire('focus');
+    arcCards[0].fire('mouseleave');
+    assert.equal(arcImg0.hidden, false);
+    assert.equal(arcCanvas0.hidden, true);
+
+    // Blur -> freezes again
+    arcCards[0].fire('blur');
+    assert.equal(arcImg0.hidden, true);
+    assert.equal(arcCanvas0.hidden, false);
+
+    // Focusing craneCard animates only craneCard
+    craneCard.fire('focus');
+    assert.equal(craneImg.hidden, false);
+    assert.equal(craneCanvas.hidden, true);
+    assert.equal(arcImg0.hidden, true);
+    craneCard.fire('blur');
+    assert.equal(craneImg.hidden, true);
+    assert.equal(craneCanvas.hidden, false);
+
+    // Search re-render reuses cached frame synchronously without re-capturing img
+    const drawsBeforeSearch = drawCalls.length;
+    const search = findAll(modal.root, (n) => n.getAttribute?.('aria-label') === 'Search camera presets')[0];
+    search.value = '180° Arc';
+    search.fire('input');
+    const filteredArc = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'move-arc-180')[0];
+    const filteredImg = findAll(filteredArc, (n) => n.tagName === 'IMG')[0];
+    const filteredCanvas = findAll(filteredArc, (n) => n.tagName === 'CANVAS')[0];
+    assert.ok(filteredCanvas, 'Cached still frame must mount synchronously on re-render');
+    assert.equal(filteredImg.hidden, true);
+    assert.equal(filteredCanvas.hidden, false);
+    assert.equal(drawCalls.slice(drawsBeforeSearch).some((c) => c.src === filteredImg), false);
+
+    // SecurityError during drawImage falls back gracefully to keeping <img> visible
+    search.value = '';
+    search.fire('input');
+    throwSecurityError = true;
+    const fpvCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'move-fpv')[0];
+    const fpvImg = findAll(fpvCard, (n) => n.tagName === 'IMG')[0];
+    fpvImg.naturalWidth = 320;
+    fpvImg.naturalHeight = 213;
+    assert.doesNotThrow(() => fpvImg.fire('load'));
+    assert.equal(fpvImg.hidden, false);
+    assert.equal(findAll(fpvCard, (n) => n.tagName === 'CANVAS').length, 0);
+
+    assert.ok(modal._stillFrames.size > 0);
+    modal.destroy();
+    assert.equal(modal._stillFrames.size, 0);
+  } finally {
+    document.createElement = origCreateElement;
+    globalThis.matchMedia = origMatchMedia;
+  }
+});
+
+test('CameraPickerModal updates craft notes on keyboard focus/blur for cards and recipes without clobbering hover/focus', () => {
+  const modal = new CameraPickerModal({onApply: () => ({ok: true})});
+  modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+
+  const craftStrip = () => findAll(modal.root, (n) => n.classList?.contains('h3cam-craft'))[0];
+
+  // Focusing a framing card updates craft notes, blur restores default Tip
+  const wsCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'size-ws')[0];
+  const ecuCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'size-ecu')[0];
+  wsCard.fire('focus');
+  assert.match(craftStrip().textContent, /Wide Shot/);
+  assert.match(craftStrip().textContent, /Best for:/);
+
+  // Hovering another card then leaving it must NOT clear the focused card's craft note
+  ecuCard.fire('mouseenter');
+  assert.match(craftStrip().textContent, /Extreme Close-Up/);
+  ecuCard.fire('mouseleave');
+  assert.match(craftStrip().textContent, /Wide Shot/);
+
+  // Hovering ecuCard while wsCard is focused, then blurring wsCard must NOT clear the hovered card's craft note
+  ecuCard.fire('mouseenter');
+  wsCard.fire('blur');
+  assert.match(craftStrip().textContent, /Extreme Close-Up/);
+  ecuCard.fire('mouseleave');
+  assert.match(craftStrip().textContent, /Tip/);
+
+  // Movement mode: focus on combo recipe button and incompatible Slot 2 card
+  findAll(modal.root, (n) => n.getAttribute?.('role') === 'tab' && /Movement/.test(n.textContent))[0].click();
+  const vertigoRecipe = findAll(modal.root, (n) => n.dataset?.recipeId === 'combo-psychedelic-vertigo')[0];
+  assert.ok(vertigoRecipe);
+  vertigoRecipe.fire('focus');
+  assert.match(craftStrip().textContent, /Psychedelic Vertigo/);
+  vertigoRecipe.fire('blur');
+  assert.match(craftStrip().textContent, /Tip/);
+
+  // Stage Orbit in Slot 1, enter Slot 2, focus incompatible Side Tracking card -> shows incompatible craft note
+  findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'move-orbit-360')[0].click();
+  buttonNamed(modal.root, '+ Combine 2nd move').click();
+  const sideTrackCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset.id === 'move-side-track')[0];
+  sideTrackCard.fire('focus');
+  assert.match(craftStrip().textContent, /Side Tracking \/ Truck \(incompatible\)/);
+  assert.match(craftStrip().textContent, /Both moves slide or orbit laterally/);
+  sideTrackCard.fire('blur');
+  assert.match(craftStrip().textContent, /360° Orbit/);
+
+  modal.destroy();
+});
