@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installDom} from './fake_dom.mjs';
-import {replaceChanged, setText} from '../../web/h3c_dom.mjs';
+import {replaceChanged, setAccessibleLabel, setText} from '../../web/h3c_dom.mjs';
 
 installDom();
 
@@ -160,4 +160,73 @@ test('setting the same text keeps the text node, and new words change it in plac
   assert.equal(label.textContent, 'Saving…');
   setText(label, '');
   assert.equal(label.textContent, '');
+});
+
+test('setAccessibleLabel removes conflicting aria-label when visible text exists and sets aria-description', () => {
+  const button = document.createElement('button');
+  button.setAttribute('aria-label', 'Override label');
+  button.append('First', ' ', 'Add');
+  setAccessibleLabel(button, {description: 'First image, frame 0'});
+  assert.equal(button.getAttribute('aria-label'), null);
+  assert.equal(button.getAttribute('aria-description'), 'First image, frame 0');
+  setAccessibleLabel(button, {description: ''});
+  assert.equal(button.getAttribute('aria-description'), null);
+});
+
+test('setAccessibleLabel preserves aria-label on icon-only buttons with no visible text', () => {
+  const button = document.createElement('button');
+  const decorative = document.createElement('span');
+  decorative.setAttribute('aria-hidden', 'true');
+  decorative.textContent = '+';
+  button.append(decorative);
+  button.setAttribute('aria-label', 'Add clip');
+  setAccessibleLabel(button, {description: 'Inserts a new clip'});
+  assert.equal(button.getAttribute('aria-label'), 'Add clip');
+  assert.equal(button.getAttribute('aria-description'), 'Inserts a new clip');
+});
+
+test('setAccessibleLabel manages optional .h3c-sr-only suffix without duplicating styles or nodes', () => {
+  const button = document.createElement('button');
+  button.append('Set place…');
+  setAccessibleLabel(button, {description: 'Where this clip takes place', srSuffix: 'Clip 1'});
+  const srNodes = button.children.filter((n) => n.classList.contains('h3c-sr-only'));
+  assert.equal(srNodes.length, 1);
+  assert.equal(srNodes[0].textContent, ' Clip 1');
+  assert.equal(button.textContent, 'Set place… Clip 1');
+  assert.ok(document.getElementById('h3c-dom-sr-only-style'));
+
+  const firstSr = srNodes[0];
+  setAccessibleLabel(button, {description: 'Where this clip takes place', srSuffix: 'Clip 2'});
+  assert.equal(button.children.filter((n) => n.classList.contains('h3c-sr-only'))[0], firstSr);
+  assert.equal(firstSr.textContent, ' Clip 2');
+
+  setAccessibleLabel(button, {description: 'Where this clip takes place', srSuffix: ''});
+  assert.equal(button.children.filter((n) => n.classList.contains('h3c-sr-only')).length, 0);
+});
+
+test('replaceChanged patches aria-description in place when keyed without replacing the button', () => {
+  const parent = document.createElement('div');
+  const makeStill = (desc, status) => {
+    const btn = document.createElement('button');
+    btn.dataset.box = 'b1';
+    btn.dataset.target = 'first';
+    const caption = document.createElement('span');
+    caption.className = 'h3ct-still-caption';
+    const b = document.createElement('b');
+    b.textContent = 'First';
+    const small = document.createElement('small');
+    small.textContent = status;
+    caption.append(b, small);
+    btn.append(caption);
+    return setAccessibleLabel(btn, {description: desc});
+  };
+  const key = (node) => [node.dataset.box, node.dataset.target].join('|');
+  replaceChanged(parent, [makeStill('Clip 1, First image, movie frame 0', 'Add')], key);
+  const kept = parent.childNodes[0];
+  parent.replaced = 0;
+  replaceChanged(parent, [makeStill('Clip 1, First image, movie frame 24', 'Guide')], key);
+  assert.equal(parent.replaced, 0);
+  assert.equal(parent.childNodes[0], kept);
+  assert.equal(kept.getAttribute('aria-description'), 'Clip 1, First image, movie frame 24');
+  assert.equal(kept.textContent, 'FirstGuide');
 });
