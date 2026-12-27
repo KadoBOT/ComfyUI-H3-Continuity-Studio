@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=7d2f5d047ced';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import {decorateIcon} from './h3c_icons.mjs?v=171a50a94d33';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=bee589cd04b4';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=80ba29eff460';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
