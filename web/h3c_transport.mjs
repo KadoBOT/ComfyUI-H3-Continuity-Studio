@@ -2,7 +2,7 @@
 // Emits custom events (`h3c-range-set`, `h3c-split`, `h3c-branch`, `h3c-freeze`, `h3c-edit-chunk`, `h3c-toggle-loop`,
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
 import { setText } from './h3c_dom.mjs?v=3674cfc74770';
-import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=85a4922ff113';
+import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=064c7fd982f8';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -48,7 +48,12 @@ const CSS = `
 }
 @media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
   .h3cx-studio .h3c-transport {
-    gap: 4px 6px; padding: 4px 6px; margin-bottom: 4px;
+    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+    gap: 4px 6px; padding: 3px 6px; margin-bottom: 4px;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-group,
+  .h3cx-studio .h3c-transport .h3c-tr-extra {
+    flex-wrap: nowrap; flex: 0 0 auto;
   }
   .h3cx-studio .h3c-transport button.h3ct-button,
   .h3cx-studio .h3c-transport .h3ct-button:not([role=tab]) {
@@ -63,15 +68,6 @@ const CSS = `
   }
   .h3cx-studio .h3c-transport .h3c-tr-timecode {
     margin-left: 0; padding: 2px 6px; font-size: 11px;
-  }
-}
-@media (max-width: 1100px) and (max-height: 500px) {
-  .h3cx-studio .h3c-transport {
-    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
-  }
-  .h3cx-studio .h3c-transport .h3c-tr-group,
-  .h3cx-studio .h3c-transport .h3c-tr-extra {
-    flex-wrap: nowrap; flex: 0 0 auto;
   }
 }
 @media (pointer: coarse) {
