@@ -963,6 +963,7 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             return (True, None, list(outputs), {})
 
         runner = studio_batches.StudioBatchRunner(self.server, validator=_flaky_validator)
+        self.addAsyncCleanup(runner.close)
         body = _make_batch_body(
             sequence=seq,
             project_id=pid,
@@ -979,8 +980,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.server.prompt_queue.complete_prompt(pid0)
         self.assertTrue(await runner.tick())
 
-        final = studio_batches.get_batch(batch["id"])
-        self.assertEqual(final["state"], "failed")
+        final = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(final["state"], "paused")
+        self.assertEqual(final["pause_reason"], "step_failed")
         self.assertEqual(final["current_index"], 1)
         self.assertIn("Model missing", final["error"]["message"])
         self.assertEqual(final["error"].get("node_id"), "9")
@@ -989,6 +991,7 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final["steps"][0]["state"], "succeeded")
         self.assertEqual(final["steps"][1]["state"], "failed")
         self.assertEqual(final["steps"][2]["state"], "pending")
+        self.assertNotEqual(final["graph_json"], "{}")
         self.assertEqual(len(self.server.prompt_queue.queue), 0)
         # Saved project kept the original seed 222 because Step 1 rolled back before persisting.
         saved = project_store.load_current(pid)
@@ -1219,9 +1222,11 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(await self.runner.tick())
         after = studio_batches.get_batch(batch["id"], include_graph=True)
-        self.assertEqual(after["state"], "cancelled")
+        self.assertEqual(after["state"], "paused")
+        self.assertEqual(after["pause_reason"], "step_interrupted")
         self.assertEqual(after["error"]["code"], "removed_from_queue")
-        self.assertEqual(after["graph_json"], "{}")
+        self.assertEqual(after["steps"][0]["state"], "failed")
+        self.assertNotEqual(after["graph_json"], "{}")
 
     async def test_http_routes_end_to_end(self):
         fake_server_mod = types.ModuleType("server")
@@ -1624,6 +1629,264 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out_tl["boxes"][1]["start"], 22)
         self.assertEqual(out_tl["boxes"][2]["start"], 124)
         track_rules.validate_data(out_tl)
+
+    async def test_execution_error_pauses_retries_and_builds_draft_video_outside_lock(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 101, "seed_mode": "fixed"},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 202, "seed_mode": "randomize"},
+                {"id": "b3", "frames": 73, "cut": True, "prompt": "c3", "seed": 303, "seed_mode": "fixed"},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+            {"kind": "box", "id": "b3", "number": 3, "label": "Clip 3"},
+        ]
+        body = _make_batch_body(sequence="seq_retry", timeline_doc=tl, steps=steps)
+        body["keep_seeds"] = True
+
+        build_calls = []
+        lock_states = []
+
+        def fake_video_build(req_body):
+            lock_states.append(self.runner._lock.locked())
+            build_calls.append(copy.deepcopy(req_body))
+            return {"ok": True}
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=fake_video_build):
+            batch, _ = await self.runner.create_batch(body)
+            pid0 = batch["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid0)
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+
+            # Step 1 hits a ComfyUI execution_error -> pauses with pause_reason='step_failed' and triggers draft video build.
+            step1_batch = studio_batches.get_batch(batch["id"])
+            pid1 = step1_batch["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid1)
+            self.server.prompt_queue.complete_prompt(
+                pid1,
+                status_str="error",
+                completed=False,
+                messages=[
+                    ["execution_error", {"node_id": "9", "node_type": "KSampler", "exception_message": "CUDA OOM"}],
+                ],
+            )
+
+            self.assertTrue(await self.runner.tick())
+            if self.runner._bg_tasks:
+                await asyncio.gather(*list(self.runner._bg_tasks))
+
+            paused = studio_batches.get_batch(batch["id"], include_graph=True)
+            self.assertEqual(paused["state"], "paused")
+            self.assertEqual(paused["pause_reason"], "step_failed")
+            self.assertEqual(paused["current_index"], 1)
+            self.assertEqual(paused["completed_steps"], 1)
+            self.assertEqual(paused["steps"][0]["state"], "succeeded")
+            self.assertEqual(paused["steps"][1]["state"], "failed")
+            self.assertEqual(paused["steps"][2]["state"], "pending")
+            self.assertTrue(paused["steps"][1].get("keep_seed"))
+            self.assertIn("CUDA OOM", paused["error"]["message"])
+            self.assertNotEqual(paused["graph_json"], "{}")
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(build_calls[0]["name"], "seq_retry")
+            self.assertEqual(build_calls[0]["quality"], "draft")
+            self.assertEqual(lock_states, [False])
+
+            # Resume with default skip_failed=False resets Step 1 to pending and re-runs it preserving keep_seed.
+            resumed = await self.runner.resume_batch(batch["id"])
+            self.assertEqual(resumed["state"], "queued")
+            self.assertEqual(resumed["pause_reason"], "")
+            self.assertIsNone(resumed["error"])
+            self.assertEqual(resumed["steps"][1]["state"], "pending")
+            self.assertIsNone(resumed["steps"][1]["error"])
+
+            self.assertTrue(await self.runner.tick())
+            row1 = self.server.prompt_queue.queue[0]
+            tl1 = json.loads(row1[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl1.get("render_box"), 2)
+            self.assertEqual(tl1["boxes"][1]["seed"], 202)
+
+    async def test_skip_failed_advances_and_finishes_batch_when_last_step_skipped(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+        batch, _ = await self.runner.create_batch(_make_batch_body(sequence="seq_skip", timeline_doc=tl, steps=steps))
+        pid0 = batch["current_prompt_id"]
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(
+            pid0,
+            status_str="error",
+            completed=False,
+            messages=[["execution_error", {"exception_message": "Prompt failed"}]],
+        )
+        self.assertTrue(await self.runner.tick())
+
+        # Skip Step 0 -> marks Step 0 skipped, advances to Step 1 and queues it.
+        skipped = await self.runner.resume_batch(batch["id"], skip_failed=True)
+        self.assertEqual(skipped["state"], "queued")
+        self.assertEqual(skipped["current_index"], 1)
+        self.assertEqual(skipped["steps"][0]["state"], "skipped")
+        self.assertIsNone(skipped["error"])
+
+        self.assertTrue(await self.runner.tick())
+        row1 = self.server.prompt_queue.queue[0]
+        pid1 = row1[1]
+        tl1 = json.loads(row1[2]["1"]["inputs"]["timeline"])
+        self.assertEqual(tl1.get("render_box"), 2)
+
+        # Interrupt Step 1 without cancel_requested -> pauses with pause_reason='step_interrupted'.
+        self.server.prompt_queue.start_prompt(pid1)
+        self.server.prompt_queue.complete_prompt(
+            pid1,
+            status_str="error",
+            completed=False,
+            messages=[["execution_interrupted", {}]],
+        )
+        self.assertTrue(await self.runner.tick())
+        interrupted = studio_batches.get_batch(batch["id"])
+        self.assertEqual(interrupted["state"], "paused")
+        self.assertEqual(interrupted["pause_reason"], "step_interrupted")
+        self.assertEqual(interrupted["steps"][1]["state"], "failed")
+
+        # Skipping the final step finishes the batch as succeeded and prunes terminal payloads.
+        finished = await self.runner.resume_batch(batch["id"], skip_failed=True)
+        self.assertEqual(finished["state"], "succeeded")
+        self.assertEqual(finished["current_index"], 2)
+        self.assertEqual([s["state"] for s in finished["steps"]], ["skipped", "skipped"])
+        raw_final = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(raw_final["graph_json"], "{}")
+
+    async def test_cancel_after_completed_step_builds_draft_video_and_zero_completed_skips_build(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+        build_calls = []
+
+        def fake_video_build(req_body):
+            build_calls.append(copy.deepcopy(req_body))
+            return {"ok": True}
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=fake_video_build):
+            # Cancel with 0 completed steps -> no draft video build.
+            b_zero, _ = await self.runner.create_batch(_make_batch_body(sequence="seq_c0", timeline_doc=tl, steps=steps))
+            cancelled_zero = await self.runner.cancel_batch(b_zero["id"])
+            self.assertEqual(cancelled_zero["state"], "cancelled")
+            if self.runner._bg_tasks:
+                await asyncio.gather(*list(self.runner._bg_tasks))
+            self.assertEqual(build_calls, [])
+
+            # Complete Step 0, then cancel during Step 1 -> terminal cancelled + background draft video build.
+            b_one, _ = await self.runner.create_batch(_make_batch_body(sequence="seq_c1", timeline_doc=tl, steps=steps))
+            pid0 = b_one["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid0)
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+
+            cancelled_one = await self.runner.cancel_batch(b_one["id"])
+            self.assertEqual(cancelled_one["state"], "cancelled")
+            if self.runner._bg_tasks:
+                await asyncio.gather(*list(self.runner._bg_tasks))
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(build_calls[0]["name"], "seq_c1")
+            self.assertEqual(build_calls[0]["quality"], "draft")
+
+    async def test_http_resume_accepts_empty_body_and_skip_failed_and_rejects_invalid_body(self):
+        fake_server_mod = types.ModuleType("server")
+        fake_server_mod.PromptServer = types.SimpleNamespace(instance=self.server)
+        self.server._h3c_studio_batches = self.runner
+
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+
+        with (
+            mock.patch.dict(sys.modules, {"server": fake_server_mod}),
+            mock.patch("h3_continuity.timeline_api.routes.register"),
+            mock.patch("h3_continuity.agent_api.routes.register"),
+            mock.patch("h3_continuity.story_vram.register_prompt_hook"),
+        ):
+            self.assertTrue(routes.register())
+            app = web.Application()
+            app.add_routes(self.server.routes)
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.post(
+                    "/h3c/timeline/batches",
+                    json=_make_batch_body(sequence="seq_http_skip", timeline_doc=tl, steps=steps),
+                )
+                self.assertEqual(resp.status, 201)
+                batch = (await resp.json())["batch"]
+                batch_id = batch["id"]
+                pid0 = batch["current_prompt_id"]
+                self.server.prompt_queue.start_prompt(pid0)
+                self.server.prompt_queue.complete_prompt(
+                    pid0,
+                    status_str="error",
+                    completed=False,
+                    messages=[["execution_error", {"exception_message": "boom"}]],
+                )
+                self.assertTrue(await self.runner.tick())
+
+                # Non-boolean skip_failed -> 400.
+                bad = await client.post(f"/h3c/timeline/batches/{batch_id}/resume", json={"skip_failed": "yes"})
+                self.assertEqual(bad.status, 400)
+
+                # Empty body -> defaults to skip_failed=False (retries Step 0).
+                retry_resp = await client.post(f"/h3c/timeline/batches/{batch_id}/resume")
+                self.assertEqual(retry_resp.status, 200)
+                retry_data = await retry_resp.json()
+                self.assertEqual(retry_data["batch"]["state"], "queued")
+                self.assertEqual(retry_data["batch"]["current_index"], 0)
+                self.assertEqual(retry_data["batch"]["steps"][0]["state"], "pending")
+
+                # Re-submit and fail Step 0 again, then skip_failed=True -> advances to Step 1.
+                self.assertTrue(await self.runner.tick())
+                pid0_retry = studio_batches.get_batch(batch_id)["current_prompt_id"]
+                self.server.prompt_queue.start_prompt(pid0_retry)
+                self.server.prompt_queue.complete_prompt(
+                    pid0_retry,
+                    status_str="error",
+                    completed=False,
+                    messages=[["execution_error", {"exception_message": "boom again"}]],
+                )
+                self.assertTrue(await self.runner.tick())
+
+                skip_resp = await client.post(f"/h3c/timeline/batches/{batch_id}/resume", json={"skip_failed": True})
+                self.assertEqual(skip_resp.status, 200)
+                skip_data = await skip_resp.json()
+                self.assertEqual(skip_data["batch"]["state"], "queued")
+                self.assertEqual(skip_data["batch"]["current_index"], 1)
+                self.assertEqual(skip_data["batch"]["steps"][0]["state"], "skipped")
 
 
 if __name__ == "__main__":

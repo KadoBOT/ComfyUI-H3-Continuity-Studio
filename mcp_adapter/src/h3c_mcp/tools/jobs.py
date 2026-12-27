@@ -136,8 +136,9 @@ class JobTools(ToolGroup):
         sequence: str | None = None,
         immediate: bool = False,
         include_finished: bool = False,
+        skip_failed: bool = False,
     ) -> dict[str, Any]:
-        """List, inspect, pause (graceful after current clip or immediate=True), resume, or cancel server-side Studio batch renders without requiring a target or local receipt."""
+        """List, inspect, pause (graceful after current clip or immediate=True), resume (retrying or with skip_failed=True skipping a failed/interrupted step), or cancel server-side Studio batch renders without requiring a target or local receipt."""
         if action == 'list':
             params: dict[str, str] = {}
             if sequence:
@@ -153,7 +154,8 @@ class JobTools(ToolGroup):
         if action == 'pause':
             return self.post(base + '/pause', {'immediate': bool(immediate)})
         if action == 'resume':
-            return self.post(base + '/resume', {})
+            payload = {'skip_failed': True} if skip_failed else {}
+            return self.post(base + '/resume', payload)
         if action == 'cancel':
             return self.post(base + '/cancel', {})
         raise StudioError(f'Unsupported batch job action: {action!r}.', code='invalid_arguments')

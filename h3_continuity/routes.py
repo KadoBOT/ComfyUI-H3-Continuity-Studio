@@ -530,8 +530,33 @@ async def timeline_batch_pause(request):
 
 
 async def timeline_batch_resume(request):
+    body = {}
+    if getattr(request, "can_read_body", False):
+        raw = await request.text()
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: resume request is not valid JSON", "code": "invalid_batch"},
+                    status=400,
+                )
+            if not isinstance(parsed, dict):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: resume request requires a JSON object", "code": "invalid_batch"},
+                    status=400,
+                )
+            if "skip_failed" in parsed and not isinstance(parsed["skip_failed"], bool):
+                return web.json_response(
+                    {"ok": False, "error": "H3 Timeline: skip_failed must be a boolean", "code": "invalid_batch"},
+                    status=400,
+                )
+            body = parsed
     try:
-        summary = await _batch_runner().resume_batch(request.match_info["id"])
+        summary = await _batch_runner().resume_batch(
+            request.match_info["id"],
+            skip_failed=bool(body.get("skip_failed", False)),
+        )
         return web.json_response({"ok": True, "batch": summary})
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
