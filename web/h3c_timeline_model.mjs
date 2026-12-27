@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=31c8689305c0';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=7d2f5d047ced';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=31c8689305c0';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=7d2f5d047ced';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -264,6 +264,56 @@ export function hasRenderableClipEdits(state, index) {
   return hasTrimIn || hasTrimOut;
 }
 
+function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgradeIfEmpty = false, fallbackGuideFrame = null } = {}) {
+  const downgradeToAiChunk = () => {
+    patchCopy.kind = 'ai_chunk';
+    patchCopy.keyframe_image = null;
+    delete patchCopy.guide_frame;
+    delete patchCopy.guide_image;
+    if (Array.isArray(patchCopy.keyframe_guides)) patchCopy.keyframe_guides = [];
+  };
+  if (Array.isArray(patchCopy.keyframe_guides)) {
+    const kept = [];
+    const seen = new Set();
+    for (const entry of patchCopy.keyframe_guides) {
+      if (!record(entry) || !Number.isInteger(entry.frame)) continue;
+      if (entry.frame >= keepIn && entry.frame < keepOut) {
+        const nextFrame = entry.frame - shift;
+        if (seen.has(nextFrame)) continue;
+        seen.add(nextFrame);
+        kept.push({ ...structuredClone(entry), frame: nextFrame });
+      }
+    }
+    kept.sort((a, b) => a.frame - b.frame);
+    patchCopy.keyframe_guides = kept;
+    if (kept.length) {
+      patchCopy.guide_frame = kept[0].frame;
+      patchCopy.keyframe_image = kept[0].image ? structuredClone(kept[0].image) : null;
+    } else if (downgradeIfEmpty && patchCopy.kind === 'keyframe_chunk') {
+      downgradeToAiChunk();
+    } else {
+      delete patchCopy.guide_frame;
+      patchCopy.keyframe_image = null;
+    }
+  } else if (patchCopy.kind === 'keyframe_chunk') {
+    const effectiveGuide = patchCopy.guide_frame ?? fallbackGuideFrame ?? patchCopy.in_frame;
+    if (effectiveGuide != null && effectiveGuide >= keepIn && effectiveGuide < keepOut) {
+      patchCopy.guide_frame = effectiveGuide - shift;
+    } else if (downgradeIfEmpty) {
+      downgradeToAiChunk();
+    } else {
+      delete patchCopy.guide_frame;
+      patchCopy.keyframe_image = null;
+    }
+  } else if (patchCopy.guide_frame != null) {
+    if (patchCopy.guide_frame >= keepIn && patchCopy.guide_frame < keepOut) {
+      patchCopy.guide_frame -= shift;
+    } else {
+      delete patchCopy.guide_frame;
+    }
+  }
+}
+
 function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
   const maxLocal = Math.max(0, newFrames - (fresh ? 1 : 0));
   if (Array.isArray(box.patches)) {
@@ -274,11 +324,7 @@ function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
       const outF = Math.min(newFrames, raw.out_frame - tIn);
       if (inF >= outF) continue;
       const copy = { ...raw, in_frame: inF, out_frame: outF, snapped_start: null, snapped_end: null };
-      if (copy.guide_frame != null) {
-        const gf = copy.guide_frame - tIn;
-        if (gf >= inF && gf < outF) copy.guide_frame = gf;
-        else delete copy.guide_frame;
-      }
+      rebaseKeyframeGuides(copy, inF + tIn, outF + tIn, tIn);
       kept.push(copy);
     }
     if (kept.length) box.patches = kept;
@@ -728,20 +774,90 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
 
   let keyframeImage = null;
   let guideFrame;
+  let keyframeGuides;
   if (kind === 'audio_patch') {
     keyframeImage = null;
     guideFrame = undefined;
-  } else {
-    const rawKf = record(item.keyframe_image) ? item.keyframe_image
-      : record(item.guide_image) ? item.guide_image : null;
-    keyframeImage = rawKf ? structuredClone(rawKf) : null;
-    if (kind === 'keyframe_chunk') {
+    keyframeGuides = undefined;
+  } else if (kind === 'keyframe_chunk') {
+    if (item.keyframe_guides !== undefined && item.keyframe_guides !== null) {
+      if (!Array.isArray(item.keyframe_guides)) {
+        if (strict) throw new Error(`Patch ${id} keyframe_guides must be an array.`);
+        keyframeGuides = [];
+      } else {
+        const normalized = [];
+        const seenFrames = new Set();
+        for (let idx = 0; idx < item.keyframe_guides.length; idx += 1) {
+          const entry = item.keyframe_guides[idx];
+          if (!record(entry)) {
+            if (strict) throw new Error(`Patch ${id} keyframe_guides[${idx}] must be an object.`);
+            continue;
+          }
+          const rawF = entry.frame;
+          if (typeof rawF === 'boolean' || rawF == null || String(rawF).trim() === '' || !Number.isFinite(Number(rawF))) {
+            if (strict) throw new Error(`Patch ${id} keyframe_guides[${idx}].frame must be a whole number.`);
+            continue;
+          }
+          const numF = Number(rawF);
+          if (strict && !Number.isInteger(numF)) {
+            throw new Error(`Patch ${id} keyframe_guides[${idx}].frame must be a whole number.`);
+          }
+          let frame = Math.round(numF);
+          if (frame < inFrame || frame >= outFrame) {
+            if (strict) {
+              throw new Error(`Patch ${id} keyframe_guides[${idx}].frame (${frame}) must be within [${inFrame}, ${outFrame}).`);
+            }
+            frame = Math.max(inFrame, Math.min(outFrame - 1, frame));
+          }
+          if (seenFrames.has(frame)) {
+            if (strict) throw new Error(`Patch ${id} keyframe_guides contains duplicate frame ${frame}.`);
+            continue;
+          }
+          seenFrames.add(frame);
+          let img = null;
+          if (entry.image != null) {
+            if (record(entry.image)) img = structuredClone(entry.image);
+            else if (strict) throw new Error(`Patch ${id} keyframe_guides[${idx}].image must be an object.`);
+          }
+          let retouchPrompt = '';
+          if (entry.retouch_prompt != null) {
+            if (typeof entry.retouch_prompt === 'string') retouchPrompt = entry.retouch_prompt;
+            else if (strict) throw new Error(`Patch ${id} keyframe_guides[${idx}].retouch_prompt must be text.`);
+          }
+          normalized.push({ frame, image: img, retouch_prompt: retouchPrompt });
+        }
+        normalized.sort((a, b) => a.frame - b.frame);
+        keyframeGuides = normalized;
+      }
+      if (keyframeGuides.length > 0) {
+        guideFrame = keyframeGuides[0].frame;
+        keyframeImage = keyframeGuides[0].image ? structuredClone(keyframeGuides[0].image) : null;
+      } else {
+        guideFrame = inFrame;
+        keyframeImage = null;
+      }
+    } else {
+      const rawKf = record(item.keyframe_image) ? item.keyframe_image
+        : record(item.guide_image) ? item.guide_image : null;
+      keyframeImage = rawKf ? structuredClone(rawKf) : null;
       const rawGuide = item.guide_frame == null || typeof item.guide_frame === 'boolean' || String(item.guide_frame).trim() === ''
         ? inFrame
         : Math.round(Number(item.guide_frame));
       const validGuide = Number.isFinite(rawGuide) ? rawGuide : inFrame;
       guideFrame = Math.max(inFrame, Math.min(outFrame - 1, validGuide));
+      const retouchPrompt = typeof item.retouch_prompt === 'string' ? item.retouch_prompt : '';
+      keyframeGuides = [{
+        frame: guideFrame,
+        image: keyframeImage ? structuredClone(keyframeImage) : null,
+        retouch_prompt: retouchPrompt,
+      }];
     }
+  } else {
+    const rawKf = record(item.keyframe_image) ? item.keyframe_image
+      : record(item.guide_image) ? item.guide_image : null;
+    keyframeImage = rawKf ? structuredClone(rawKf) : null;
+    guideFrame = undefined;
+    keyframeGuides = undefined;
   }
 
   let gainDb = null;
@@ -781,6 +897,7 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
     source_take: sourceTake,
     keyframe_image: keyframeImage,
     ...(guideFrame !== undefined ? { guide_frame: guideFrame } : {}),
+    ...(keyframeGuides !== undefined ? { keyframe_guides: keyframeGuides } : {}),
     gain_db: gainDb,
     spatial_mask: spatialMask,
   };
@@ -1011,6 +1128,7 @@ export function parseState(text) {
     ...(record(data.bible) ? { bible: parseBible(data.bible) } : {}),
     ...(record(data.story) ? { story: parseStoryMeta(data.story) } : {}),
     ...(Array.isArray(data.bridges) ? { bridges: structuredClone(data.bridges).filter(record) } : {}),
+    ...(Array.isArray(data.cut_transitions) ? { cut_transitions: structuredClone(data.cut_transitions).filter(record) } : {}),
     ...(record(data.dialogue) ? { dialogue: parseDialogue(data.dialogue) } : {}),
     ...(Array.isArray(data.requires) ? { requires: data.requires.filter((item) => typeof item === 'string') } : {}),
     ...(Number.isInteger(data.max_frames) ? { max_frames: data.max_frames } : {}),
@@ -1092,6 +1210,7 @@ export function serialize(state) {
     ...(state.bible ? { bible: state.bible } : {}),
     ...(record(state.story) ? { story: parseStoryMeta(state.story) } : {}),
     ...(keptBridges(state).length ? { bridges: keptBridges(state) } : {}),
+    ...(keptCutTransitions(state).length ? { cut_transitions: keptCutTransitions(state) } : {}),
     ...(state.dialogue ? { dialogue: state.dialogue } : {}),
     ...(Number.isInteger(state.max_frames) ? { max_frames: state.max_frames } : {}),
     ...(markers.length ? { markers } : {}),
@@ -1154,10 +1273,14 @@ export const CLIP_EDITS_FEATURE = 'clip-edits-1';
 export const IMPORTED_VIDEOS_FEATURE = 'imported-videos-1';
 export const JOIN_BRIDGES_FEATURE = 'join-bridges-1';
 export const STRUCTURED_PROMPTS_FEATURE = STRUCTURED_PROMPTS_TOKEN;
+export const CUT_TRANSITIONS_FEATURE = 'cut-transitions-1';
+export const CUT_TRANSITION_TYPES = ['none', 'cross_dissolve', 'dip_to_black', 'dip_to_white', 'wipe'];
+export const WIPE_DIRECTIONS = ['left', 'right', 'up', 'down'];
+export const CUT_TRANSITION_MAX_FRAMES = 72;
 export const CLIP_LORAS_FEATURE = 'clip-loras-1';
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
-  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CLIP_LORAS_FEATURE];
+  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE];
 
 export function normalizeLoraOverrides(raw) {
   if (!Array.isArray(raw)) return [];
@@ -1215,6 +1338,7 @@ export function requiredFeatures(state) {
   if (hasClipEdits(state)) own.push(CLIP_EDITS_FEATURE);
   if (state.boxes.some(box => box.imported === true)) own.push(IMPORTED_VIDEOS_FEATURE);
   if (hasStructuredPrompts(state)) own.push(STRUCTURED_PROMPTS_FEATURE);
+  if (keptCutTransitions(state).length) own.push(CUT_TRANSITIONS_FEATURE);
   if (hasClipLoras(state)) own.push(CLIP_LORAS_FEATURE);
   return [...new Set([...(state.requires ?? []).filter((item) => !OWN_FEATURES.includes(item)), ...own])].sort();
 }
@@ -1286,7 +1410,124 @@ export function normalize(state, context) {
   }
   clearNonLastLoop(state);
   if (state.bridges) state.bridges = keptBridges(state);
+  if (state.cut_transitions) state.cut_transitions = keptCutTransitions(state);
   return state;
+}
+
+export function isCutTransitionVisualActive(tr) {
+  return Boolean(tr && tr.bypass !== true && (tr.type || 'none') !== 'none' && Number(tr.frames || 0) > 0);
+}
+
+export function isCutTransitionAudioActive(tr) {
+  return Boolean(tr && tr.bypass !== true && (Number(tr.audio_offset || 0) !== 0 || Number(tr.audio_crossfade || 0) > 0));
+}
+
+export function normalizeCutTransition(raw) {
+  const type = CUT_TRANSITION_TYPES.includes(raw?.type) ? raw.type : 'none';
+  const rawFrames = Number.isFinite(Number(raw?.frames)) ? Math.round(Number(raw.frames)) : 0;
+  const frames = type === 'none' ? 0 : Math.max(0, Math.min(CUT_TRANSITION_MAX_FRAMES, rawFrames));
+  const rawOffset = Number.isFinite(Number(raw?.audio_offset)) ? Math.round(Number(raw.audio_offset)) : 0;
+  const audio_offset = Math.max(-CUT_TRANSITION_MAX_FRAMES, Math.min(CUT_TRANSITION_MAX_FRAMES, rawOffset));
+  const rawFade = Number.isFinite(Number(raw?.audio_crossfade)) ? Math.round(Number(raw.audio_crossfade)) : 0;
+  const audio_crossfade = Math.max(0, Math.min(CUT_TRANSITION_MAX_FRAMES, rawFade));
+  const entry = {
+    before: String(raw?.before || ''),
+    type,
+    frames,
+    audio_offset,
+    audio_crossfade,
+  };
+  if (type === 'wipe') {
+    entry.direction = WIPE_DIRECTIONS.includes(raw?.direction) ? raw.direction : 'left';
+  }
+  if (raw?.bypass === true) entry.bypass = true;
+  return entry;
+}
+
+export function keptCutTransitions(state) {
+  const seen = new Set();
+  const out = [];
+  for (const item of state.cut_transitions ?? []) {
+    if (!item || typeof item !== 'object') continue;
+    const index = state.boxes.findIndex((box) => box.id === item.before);
+    const before = index < 0 ? null : tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+    if (before === null || !state.boxes[index].cut || seen.has(item.before)) continue;
+    seen.add(item.before);
+    out.push(normalizeCutTransition(item));
+  }
+  return out;
+}
+
+export function cutTransitionOf(state, index) {
+  return keptCutTransitions(state).find((item) => item.before === state.boxes[index]?.id) || null;
+}
+
+export function setCutTransition(state, index, patch = {}) {
+  const box = state.boxes[index];
+  if (!box) return null;
+  const existing = cutTransitionOf(state, index);
+  const merged = normalizeCutTransition({
+    before: box.id,
+    type: existing?.type ?? 'none',
+    frames: existing?.frames ?? 0,
+    direction: existing?.direction ?? 'left',
+    audio_offset: existing?.audio_offset ?? 0,
+    audio_crossfade: existing?.audio_crossfade ?? 0,
+    ...(existing?.bypass === true ? { bypass: true } : {}),
+    ...patch,
+    before: box.id,
+  });
+  if (patch.type && patch.type !== 'none' && patch.frames === undefined && (!existing || existing.type === 'none' || !existing.frames)) {
+    merged.frames = 12;
+  }
+  if (merged.type === 'none') {
+    merged.frames = 0;
+    delete merged.direction;
+  }
+  state.cut_transitions = [...keptCutTransitions(state).filter((item) => item.before !== box.id), merged]
+    .sort((a, b) => state.boxes.findIndex((x) => x.id === a.before) - state.boxes.findIndex((x) => x.id === b.before));
+  return merged;
+}
+
+export function removeCutTransition(state, index) {
+  const id = state.boxes[index]?.id;
+  if (!id) return;
+  state.cut_transitions = keptCutTransitions(state).filter((item) => item.before !== id);
+}
+
+export function cutTransitionProblem(state, index) {
+  const box = state.boxes[index];
+  if (!box) return '';
+  const before = tracks.enabled(state) ? tracks.previousIndex(state, index) : index > 0 ? index - 1 : null;
+  if (before === null) return 'A cut transition needs a clip right before this one on the same track.';
+  if (!box.cut) return 'Cut transitions only apply on Cut or New scene joins.';
+  const tr = cutTransitionOf(state, index);
+  const br = bridgeOf(state, index);
+  if (tr && isCutTransitionVisualActive(tr) && br && br.bypass !== true) {
+    return 'Cannot run an active visual cut transition alongside an active AI bridge. Bypass or remove one.';
+  }
+  return '';
+}
+
+export function cutTransitionBadgeLabel(tr) {
+  if (!tr) return '';
+  const parts = [];
+  if (tr.type && tr.type !== 'none' && Number(tr.frames || 0) > 0) {
+    const shortType = {
+      cross_dissolve: 'Dissolve',
+      dip_to_black: 'Dip Black',
+      dip_to_white: 'Dip White',
+      wipe: `Wipe ${tr.direction || 'left'}`,
+    }[tr.type] || tr.type;
+    parts.push(`${shortType} ${tr.frames}f`);
+  }
+  const off = Number(tr.audio_offset || 0);
+  if (off < 0) parts.push(`J ${off}f`);
+  else if (off > 0) parts.push(`L +${off}f`);
+  const fade = Number(tr.audio_crossfade || 0);
+  if (fade > 0) parts.push(`XF ${fade}f`);
+  if (!parts.length) return '';
+  return tr.bypass === true ? `${parts.join(' · ')} (bypassed)` : parts.join(' · ');
 }
 
 // The bridges timeline.py accepts: the first one into each box after box 1 that starts with Cut or New scene.
@@ -3235,16 +3476,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
       const leftCopy = structuredClone(patch);
       leftCopy.out_frame = cutFrame;
       leftCopy.fade_out = 0;
-      if (leftCopy.kind === 'keyframe_chunk') {
-        if (!(effectiveGuide >= leftCopy.in_frame && effectiveGuide < cutFrame)) {
-          leftCopy.kind = 'ai_chunk';
-          leftCopy.keyframe_image = null;
-          delete leftCopy.guide_frame;
-          delete leftCopy.guide_image;
-        }
-      } else if (leftCopy.guide_frame != null && leftCopy.guide_frame >= cutFrame) {
-        delete leftCopy.guide_frame;
-      }
+      rebaseKeyframeGuides(leftCopy, leftCopy.in_frame, cutFrame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       delete leftCopy.active_take;
       left.push(leftCopy);
 
@@ -3255,16 +3487,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
       rightCopy.in_frame = cutFrame;
       rightCopy.fade_in = 0;
       rightCopy.source_take = patch.source_take ?? lookupPatchCreated(patchCreatedById, patch.id) ?? null;
-      if (rightCopy.kind === 'keyframe_chunk') {
-        if (!(effectiveGuide >= cutFrame && effectiveGuide < rightCopy.out_frame)) {
-          rightCopy.kind = 'ai_chunk';
-          rightCopy.keyframe_image = null;
-          delete rightCopy.guide_frame;
-          delete rightCopy.guide_image;
-        }
-      } else if (rightCopy.guide_frame != null && rightCopy.guide_frame < cutFrame) {
-        delete rightCopy.guide_frame;
-      }
+      rebaseKeyframeGuides(rightCopy, cutFrame, rightCopy.out_frame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       delete rightCopy.active_take;
       right.push(rightCopy);
     }
@@ -3515,19 +3738,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       leftCopy.snapped_start = null;
       leftCopy.snapped_end = null;
       if (hasRight) leftCopy.fade_out = 0;
-      if (leftCopy.kind === 'keyframe_chunk') {
-        if (effectiveGuide >= lIn && effectiveGuide < lOut) {
-          leftCopy.guide_frame = effectiveGuide - tIn;
-        } else {
-          leftCopy.kind = 'ai_chunk';
-          leftCopy.keyframe_image = null;
-          delete leftCopy.guide_frame;
-          delete leftCopy.guide_image;
-        }
-      } else if (leftCopy.guide_frame != null) {
-        if (leftCopy.guide_frame >= lIn && leftCopy.guide_frame < lOut) leftCopy.guide_frame -= tIn;
-        else delete leftCopy.guide_frame;
-      }
+      rebaseKeyframeGuides(leftCopy, lIn, lOut, tIn, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       leftPatches.push(leftCopy);
     }
     if (hasRight) {
@@ -3543,19 +3754,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       rightCopy.out_frame = rOut - f;
       rightCopy.snapped_start = null;
       rightCopy.snapped_end = null;
-      if (rightCopy.kind === 'keyframe_chunk') {
-        if (effectiveGuide >= rIn && effectiveGuide < rOut) {
-          rightCopy.guide_frame = effectiveGuide - f;
-        } else {
-          rightCopy.kind = 'ai_chunk';
-          rightCopy.keyframe_image = null;
-          delete rightCopy.guide_frame;
-          delete rightCopy.guide_image;
-        }
-      } else if (rightCopy.guide_frame != null) {
-        if (rightCopy.guide_frame >= rIn && rightCopy.guide_frame < rOut) rightCopy.guide_frame -= f;
-        else delete rightCopy.guide_frame;
-      }
+      rebaseKeyframeGuides(rightCopy, rIn, rOut, f, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       rightPatches.push(rightCopy);
     }
   }
@@ -3849,6 +4048,41 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
   if (Object.hasOwn(rest, 'guide_image') && !Object.hasOwn(rest, 'keyframe_image')) {
     merged.keyframe_image = rest.guide_image;
     delete merged.guide_image;
+  }
+  // Keep legacy single-anchor updates (guide_frame / keyframe_image) synchronized with keyframe_guides.
+  if (merged.kind === 'keyframe_chunk' && !Object.hasOwn(rest, 'keyframe_guides')) {
+    const hasLegacyGuideUpdate = Object.hasOwn(rest, 'guide_frame')
+      || Object.hasOwn(rest, 'keyframe_image')
+      || Object.hasOwn(rest, 'guide_image');
+    const hasSpanUpdate = Object.hasOwn(rest, 'in_frame') || Object.hasOwn(rest, 'out_frame');
+    if (Array.isArray(merged.keyframe_guides)) {
+      let nextGuides = structuredClone(merged.keyframe_guides);
+      if (hasLegacyGuideUpdate) {
+        const lo = Number.isFinite(Number(merged.in_frame)) ? Math.round(Number(merged.in_frame)) : 0;
+        const hi = Number.isFinite(Number(merged.out_frame)) ? Math.max(lo, Math.round(Number(merged.out_frame)) - 1) : lo;
+        const clampedGuide = Object.hasOwn(rest, 'guide_frame')
+          ? Math.max(lo, Math.min(hi, Math.round(Number(rest.guide_frame) || lo)))
+          : (nextGuides[0]?.frame ?? lo);
+        if (!nextGuides.length) {
+          nextGuides.push({
+            frame: clampedGuide,
+            image: merged.keyframe_image ? structuredClone(merged.keyframe_image) : null,
+            retouch_prompt: '',
+          });
+        } else {
+          if (Object.hasOwn(rest, 'guide_frame')) nextGuides[0].frame = clampedGuide;
+          if (Object.hasOwn(rest, 'keyframe_image') || Object.hasOwn(rest, 'guide_image')) {
+            nextGuides[0].image = merged.keyframe_image ? structuredClone(merged.keyframe_image) : null;
+          }
+        }
+      }
+      if (hasSpanUpdate) {
+        const nextIn = Number.isFinite(Number(merged.in_frame)) ? Math.round(Number(merged.in_frame)) : 0;
+        const nextOut = Number.isFinite(Number(merged.out_frame)) ? Math.round(Number(merged.out_frame)) : nextIn + 1;
+        nextGuides = nextGuides.filter((g) => record(g) && Number.isInteger(g.frame) && g.frame >= nextIn && g.frame < nextOut);
+      }
+      merged.keyframe_guides = nextGuides;
+    }
   }
   // If switching kind without specifying audio_mode, preserve valid modes for the target kind (e.g. ai_chunk <-> keyframe_chunk).
   if (rest.kind && rest.kind !== current.kind && !Object.hasOwn(rest, 'audio_mode')) {

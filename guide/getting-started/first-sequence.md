@@ -2,14 +2,14 @@
 
 This walkthrough renders two clips and checks the join between them. Keep the clips short and the resolution modest the first time.
 
-## 1. Load the example workflow
+## 1. Load the starter workflow
 
-Load `examples/h3_story_studio.json` from the node pack through ComfyUI's workflow loader. Then, in the loader nodes, select the H3 **diffusion model**, **text encoder**, **video VAE**, **audio VAE** and optional **LoRA** that exist on *your* installation. The model names in the example come from its original environment, and nothing is downloaded for you.
+Load `examples/h3c_first_sequence_starter.json` from the node pack through ComfyUI's workflow loader. It uses only core ComfyUI MiniMax H3 nodes, **H3 Timeline**, and **H3 Save Segment**, with two short continuing clips pre-filled. Then, in the four loader nodes, select the H3 **diffusion model**, **text encoder**, **video VAE**, and **audio VAE** that exist on *your* installation. The model names in the example come from its original environment, and nothing is downloaded for you.
 
 !!! note "The red outlines"
     Until you pick models that you have installed, ComfyUI outlines the loader nodes in red. That is expected.
 
-The example also contains an optional still-image subgraph (used to generate [first and last frame guides](../build/frame-guides.md)). It may need an extra model, but you can ignore it for video-only work.
+For an advanced example that adds ComfyUI's native **Generate Text** node and a still-image subgraph (used to generate [first and last frame guides](../build/frame-guides.md)), see `examples/h3c_timeline_generate_text_editing.json`.
 
 ## 2. Understand the wiring
 
@@ -59,8 +59,11 @@ The node's own widgets control the whole sequence:
 | `width`, `height` | Output size, in multiples of 32. 1024 × 576 is a reasonable start. |
 | `context_frames` | Frames each clip carries from the one before it: **22** (0.9 s), **39** (1.6 s), **90** (3.75 s) or **141** (5.9 s). |
 | `carry_audio` | Also carry and freeze the matching audio. |
-| `ref_image_size` | Reference image sizing, as in the native H3 Reference to Video node (`match` or `max`). |
-| `audio_context_frames` | Incoming audio context in 24 fps frames; `0` follows the video context. |
+| `ref_image_size` *(Advanced)* | How connected reference images are sized for H3 (`match` fits the clip resolution; `max` preserves higher source detail). |
+| `audio_context_frames` *(Advanced)* | How many 24 fps frames of audio to carry from the previous clip; `0` matches `context_frames`. |
+| `pin_target_audio` *(Advanced)* | Locks the active audio track directly as each clip's soundtrack so H3 preserves your source audio and syncs motion to it. |
+
+Unconnected optional sockets (`images`, `audios`, `videos`, `video_audios`, `still_recipe`, `still_image`, `story`, `text_generator`) stay collapsed by default until you toggle **Show optional sockets** from the node's **Advanced** controls or right-click menu. Any optional socket already wired in a saved workflow stays visible.
 
 The status line (for example *6 clips · 30.8 s · 1 bridge, +1.9 s · All 6 boxes are rendered.*) and the **Open Studio**, **Render next**, **Render N remaining** and **Generate clip N** buttons sit underneath.
 

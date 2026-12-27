@@ -1,45 +1,49 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=83d623215b06';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=dd4319be150b';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=2a41d8376c83';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=344a6e00994b';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
 import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import {setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import {setText} from './h3c_dom.mjs?v=4bdcd46a346b';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import {
   batchProgressText,
   createBatch,
+  extractRetrySteps,
+  getBatch,
   isBatchActive,
   isBatchBlocking,
   isBatchNotice,
   isBatchPaused,
   isBatchPausedOnError,
+  isBatchRecoverable,
   listBatches,
   normalizeBatchEvent,
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=0b944f719d47';
+} from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=12b443b6d9c7';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=f9a6d96bbcea';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=b3345d335903';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=31c8689305c0';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=fac0fd2055a2';
-import { pictureRefs } from './h3c_pictures.mjs?v=905ae63521d7';
-import { voiceRefs } from './h3c_voices.mjs?v=01a1c6345714';
-import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=1b957d0cd5a2';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=facb2e12b3b0';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f3a9d94d247b';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=bd4dac164f97';
+import { studio } from './h3c_studio.mjs?v=ecd80d9786e8';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=407a328ae4af';
+import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=b23d1b5209a0';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=7d2f5d047ced';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=4d20a2b581e7';
+import { pictureRefs } from './h3c_pictures.mjs?v=73aee1255147';
+import { voiceRefs } from './h3c_voices.mjs?v=cf4eaaf4c870';
+import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=32b8b4dc64a9';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=b97d3375ea9e';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f340a5b7bc31';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=f2625f16813b';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=987a2188fe2a';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=8d3858ae0a3d';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -377,6 +381,9 @@ export class TimelineHost {
       batchState: () => this.batchState(),
       pauseBatch: (opts) => this.pauseBatch(opts),
       resumeBatch: (opts) => this.resumeBatch(opts),
+      retryFailedBatch: () => this.retryFailedBatch(),
+      continueRemainingBatch: () => this.continueRemainingBatch(),
+      dismissBatchNotice: () => this.dismissBatchNotice(),
       batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
@@ -477,6 +484,9 @@ export class TimelineHost {
       pauseBatch: () => this.pauseBatch().catch(() => {}),
       resumeBatch: (opts) => this.resumeBatch(opts).catch(() => {}),
       stopBatch: (opts) => this.stop(opts).catch(() => {}),
+      retryFailedBatch: () => this.retryFailedBatch().catch(() => {}),
+      continueRemainingBatch: () => this.continueRemainingBatch().catch(() => {}),
+      dismissBatchNotice: () => this.dismissBatchNotice(),
     });
     this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
@@ -491,7 +501,15 @@ export class TimelineHost {
     if (dom.options) dom.options.serialize = false;
     dom.computeSize = (width) => [width ?? node.size?.[0] ?? 420, face.height()];
     dom.computeLayoutSize = () => ({ minHeight: face.height(), maxHeight: face.height(), minWidth: 0 });
-    face.mountWidgets(node);
+    face.mountWidgets(node, {
+      optionalSockets: () => optionalSocketsExpanded(node),
+      onToggleOptionalSockets: (expanded) => {
+        setOptionalSocketsExpanded(node, expanded);
+        this.fit();
+        node.setDirtyCanvas?.(true, true);
+      },
+    });
+    syncOptionalSockets(node);
     for (const name of ['name', ...SETTINGS]) this.chain(findWidget(node, name), () => this.settingChanged(name));
     this.hook('onConfigure', () => {
       try {
@@ -499,6 +517,8 @@ export class TimelineHost {
         hide(this.widget);
         this.projectIdWidget = findWidget(node, 'project_id');
         if (this.projectIdWidget) hide(this.projectIdWidget);
+        syncOptionalSockets(node);
+        if (face.optionalSocketsWidget) face.optionalSocketsWidget.value = optionalSocketsExpanded(node);
         if (!this.project) this.saved.sync?.();
         Promise.resolve(this.saved?.ready).then(() => {
           if (!this.removed) return this.migrateLegacyStoryOnce();
@@ -759,6 +779,54 @@ export class TimelineHost {
       this.feedMessage = `Could not ${skipFailed ? 'skip failed step' : 'resume batch'}: ${error?.message ?? error}`;
       this.showProgress();
       this.syncServerBatch().catch(() => {});
+      throw error;
+    }
+  }
+
+  dismissBatchNotice() {
+    this._dismissBatchNotice();
+    this.feedMessage = null;
+    this._refreshBatchUi();
+  }
+
+  async retryFailedBatch() {
+    if (this.project || this.feeding()) return null;
+    const batch = this.serverBatch;
+    if (!isBatchRecoverable(batch)) return null;
+    try {
+      let full = batch;
+      if ((!Array.isArray(full.steps) || !full.steps.length) && typeof full.id === 'string' && full.id.trim()) {
+        const loaded = await getBatch(this._batchFetch(), full.id);
+        if (loaded) full = loaded;
+      }
+      const {mode, steps, remainingCount} = extractRetrySteps(full);
+      this.feedMessage = null;
+      if (mode === 'steps' && steps.length > 0) {
+        await this.editor.submitSteps(steps);
+        return this.serverBatch;
+      }
+      if (mode === 'unrendered' && remainingCount > 0) {
+        await this.editor.submit(remainingCount);
+        return this.serverBatch;
+      }
+      await this.editor.queue();
+      return this.serverBatch;
+    } catch (error) {
+      this.feedMessage = `Could not retry batch: ${error?.message ?? error}`;
+      this.showProgress();
+      throw error;
+    }
+  }
+
+  async continueRemainingBatch() {
+    if (this.project || this.feeding()) return null;
+    try {
+      this.feedMessage = null;
+      await this.editor.queue();
+      return this.serverBatch;
+    } catch (error) {
+      this.feedMessage = `Could not continue batch: ${error?.message ?? error}`;
+      this.showProgress();
       throw error;
     }
   }
@@ -2381,6 +2449,7 @@ export class TimelineHost {
       batchState: this.serverBatch,
       directRunning: Boolean(scopedWatch.running && !scopedWatch.turn),
       warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch) || watchStatus(scopedWatch).warn,
+      managed: Boolean(this.project),
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
@@ -3376,11 +3445,11 @@ export class TimelineHost {
     this.requestedBridge = null;
     this.feedMessage = null;
     this.lastEndedPromptId = null;
+    this._dismissBatchNotice();
     try {
       if (steps.length >= 2) {
         const seq = this.sequenceName();
         if (!seq) throw new Error('Give this Timeline a sequence name before running a batch.');
-        this._dismissBatchNotice();
         await this.saved.flush?.({ifDirty: true});
         const graph = await this.captureBatchGraph();
         const batch = await createBatch(this._batchFetch(), {
@@ -4130,6 +4199,25 @@ app.registerExtension({
   },
   beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData?.name !== NODE_TYPE) return;
+    const getExtraMenuOptions = nodeType.prototype.getExtraMenuOptions;
+    nodeType.prototype.getExtraMenuOptions = function (canvas, options) {
+      const result = getExtraMenuOptions?.apply(this, arguments);
+      if (Array.isArray(options)) {
+        const expanded = optionalSocketsExpanded(this);
+        options.push(null, {
+          content: expanded ? 'Hide unconnected optional sockets' : 'Show optional sockets',
+          callback: () => {
+            setOptionalSocketsExpanded(this, !expanded);
+            if (this.h3cTimeline?.face?.optionalSocketsWidget) {
+              this.h3cTimeline.face.optionalSocketsWidget.value = !expanded;
+            }
+            this.h3cTimeline?.fit?.();
+            this.setDirtyCanvas?.(true, true);
+          },
+        });
+      }
+      return result;
+    };
     const onNodeCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function (...args) {
       const result = onNodeCreated?.apply(this, args);

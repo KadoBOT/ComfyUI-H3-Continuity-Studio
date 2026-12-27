@@ -110,7 +110,7 @@ BRIDGE_SOUND = "bridge-pushes-soundtrack-1"
 
 
 def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), *, blend_seams=True, loop_trim=False,
-                           delivery_key=None):
+                           cut_transitions=(), delivery_key=None):
     """Version the ordered delivered videos and their saved audio sources, then those of the spliced `bridges`, then
     the `soundtrack_sources` of the clips the full video plays instead of their audio.
     With `blend_seams=False` (fast draft/preview), omits overlap sidecars and uses a distinct prefix."""
@@ -143,6 +143,8 @@ def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), 
             sources.append(["bridge_sound", BRIDGE_SOUND])
     if sources and loop_trim:
         sources.append(["loop_trim", True])
+    if sources and cut_transitions:
+        sources.append(["cut_transitions", list(cut_transitions)])
     if sources and delivery_key:
         sources.append(["delivery", delivery_key])
     prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
@@ -150,7 +152,7 @@ def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), 
 
 
 def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key="full_video", *, blend_seams=None,
-                       loop_trim=False, delivery_key=None):
+                       loop_trim=False, cut_transitions=(), delivery_key=None):
     """The saved video recorded under `key` ("full_video", "draft_video", or "preview_video") while its sources
     are the ones it was built from, else None."""
     if blend_seams is None:
@@ -159,7 +161,7 @@ def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key=
     if (record and os.path.basename(record["file"]) == record["file"]
             and record["sources"] == full_video_fingerprint(folder, manifest, bridges, soundtrack_sources,
                                                             blend_seams=blend_seams, loop_trim=loop_trim,
-                                                            delivery_key=delivery_key)
+                                                            cut_transitions=cut_transitions, delivery_key=delivery_key)
             and os.path.isfile(os.path.join(folder, record["file"]))):
         return record
     return None

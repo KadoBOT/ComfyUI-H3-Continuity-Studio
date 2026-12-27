@@ -1,27 +1,27 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=f3365888cb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=c4f63ab2239b';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=171a50a94d33';
+import {LibraryManager} from './h3c_library_manager.mjs?v=22cc2cb8939c';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=0b944f719d47';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=701e9c77b313';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=228c5ddf78cb';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=31c8689305c0';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=7d2f5d047ced';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e9db5dbfb66d';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=bdc8575a52c2';
-import {historyShortcut} from './h3c_history.mjs?v=987a2188fe2a';
-import {setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=1f9dd0f49aed';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=1bb1e43c0cf9';
+import {historyShortcut} from './h3c_history.mjs?v=8d3858ae0a3d';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=4bdcd46a346b';
 import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=54f599698dcd';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6e455cdee6b2';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=279ed084d6d8';
+import {StageTransport} from './h3c_transport.mjs?v=e3ffbeb9c3fd';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f5c0a777673b';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=35ad1e9fd659';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -453,7 +453,8 @@ const CSS = `
 .h3cx-track-toolbar .h3cx-slot { flex-wrap:wrap; }
 .h3cx-library-toggle { display:inline-block; }
 .h3cx-split { position:absolute; z-index:4; background:transparent; touch-action:none; }
-.h3cx-split:hover, .h3cx-split:focus-visible, .h3cx-split.h3cx-dragging { background:#729cdd88; outline:none; }
+.h3cx-split:hover, .h3cx-split:focus-visible, .h3cx-split.h3cx-dragging { background:#729cdd88; }
+.h3cx-split:focus-visible { outline:var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset:var(--h3c-focus-offset-inset); }
 .h3cx-split-v { top:0; bottom:0; width:7px; cursor:col-resize; }
 .h3cx-split-lib { left:calc(var(--h3cx-lib) - 4px); }
 .h3cx-split-insp { right:calc(var(--h3cx-insp) - 3px); }
@@ -622,6 +623,7 @@ const CSS = `
 `;
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -904,6 +906,15 @@ export class Studio {
     this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
       () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
+    this.retryBatchButton = button('Retry failed', 'Requeue this batch starting from the failed step',
+      () => this.host?.retryFailedBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-retry-batch');
+    this.retryBatchButton.hidden = true;
+    this.continueBatchButton = button('Continue remaining', 'Run a fresh batch preflight for remaining clips and layers',
+      () => this.host?.continueRemainingBatch?.()?.catch?.(() => {}), 'h3cx-continue-batch');
+    this.continueBatchButton.hidden = true;
+    this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
+      () => this.host?.dismissBatchNotice?.(), 'h3cx-dismiss-batch');
+    this.dismissBatchButton.hidden = true;
     this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
@@ -970,7 +981,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1842,6 +1853,9 @@ export class Studio {
       && (this.resumeButton?.hidden ?? true)
       && (this.skipStepButton?.hidden ?? true)
       && (this.cancelBatchButton?.hidden ?? true)
+      && (this.retryBatchButton?.hidden ?? true)
+      && (this.continueBatchButton?.hidden ?? true)
+      && (this.dismissBatchButton?.hidden ?? true)
       && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
@@ -3258,6 +3272,11 @@ export class Studio {
       this.cancelBatchButton.hidden = managed || !batchPaused;
       setText(this.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
     }
+    const hostBatchActive = Boolean(host.batchActive?.());
+    const batchRecoverable = !managed && !batchActive && !hostBatchActive && isBatchRecoverable(batch);
+    if (this.retryBatchButton) this.retryBatchButton.hidden = !batchRecoverable;
+    if (this.continueBatchButton) this.continueBatchButton.hidden = !batchRecoverable;
+    if (this.dismissBatchButton) this.dismissBatchButton.hidden = !batchRecoverable;
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();

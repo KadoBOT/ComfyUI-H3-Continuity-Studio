@@ -1,0 +1,390 @@
+"""CPU unit & mathematical invariant tests for Colab-trained MiniMax H3 continuity weights."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import unittest
+from pathlib import Path
+
+import torch
+
+from h3_continuity import learned_continuity as lc
+
+
+class LearnedContinuityTests(unittest.TestCase):
+    def test_bundled_safetensors_exist_compact_and_finite(self) -> None:
+        files = (
+            lc.WEIGHTS_DIR / lc.VAE_CALIBRATOR_FILENAME,
+            lc.WEIGHTS_DIR / lc.SEAM_LORA_FILENAME,
+            lc.WEIGHTS_DIR / lc.SEAM_ADAPTER_FILENAME,
+        )
+        total_bytes = 0
+        for fp in files:
+            self.assertTrue(fp.is_file(), f"Missing bundled learned weights: {fp}")
+            sz = fp.stat().st_size
+            self.assertGreater(sz, 1024, f"Weight file unexpectedly tiny: {fp}")
+            self.assertLess(sz, 5 * 1024 * 1024, f"Single weight file exceeds 5 MB cap: {fp} ({sz} bytes)")
+            total_bytes += sz
+        # Combined repo weight footprint stays compact (< 5 MB total)
+        self.assertLess(total_bytes, 5 * 1024 * 1024, f"Combined weight files exceed 5 MB: {total_bytes}")
+
+        projector, calibrator = lc.load_vae_roundtrip_calibrator(use_cache=False)
+        for name, param in list(projector.named_parameters()) + list(calibrator.named_parameters()):
+            self.assertTrue(bool(torch.isfinite(param).all()), f"Non-finite parameter {name}")
+
+        # Verify projector actually carries trained phase-distinct weights (Phase 0 != Phase 1)
+        p0_w = projector.rgb_factors[0]
+        p1_w = projector.rgb_factors[1]
+        self.assertGreater(float((p0_w - p1_w).abs().max().item()), 1e-4)
+        self.assertGreater(float(calibrator.out_proj.weight.abs().max().item()), 1e-5)
+
+        adapter = lc.load_seam_transition_adapter(use_cache=False)
+        for name, param in adapter.named_parameters():
+            self.assertTrue(bool(torch.isfinite(param).all()), f"Non-finite seam adapter parameter {name}")
+        self.assertGreater(float(adapter.out_proj.weight.abs().max().item()), 1e-5)
+
+        lora_sd = lc.load_seam_continuity_lora_tensors(use_cache=False)
+        self.assertEqual(len(lora_sd), len(lc.SEAM_LORA_BLOCKS) * 2 * 3)
+        non_zero_ups = 0
+        for b_idx in lc.SEAM_LORA_BLOCKS:
+            for proj in ("qkv_proj", "out_proj"):
+                prefix = f"diffusion_model.blocks.{b_idx}.attn.{proj}"
+                down = lora_sd[f"{prefix}.lora_down.weight"]
+                up = lora_sd[f"{prefix}.lora_up.weight"]
+                alpha = lora_sd[f"{prefix}.alpha"]
+                self.assertEqual(down.shape[0], lc.SEAM_LORA_RANK)
+                self.assertEqual(up.shape[1], lc.SEAM_LORA_RANK)
+                self.assertTrue(bool(torch.isfinite(down).all() and torch.isfinite(up).all()))
+                self.assertAlmostEqual(float(alpha.item()), float(lc.SEAM_LORA_RANK), places=4)
+                if float(up.float().abs().max().item()) > 1e-6:
+                    non_zero_ups += 1
+        self.assertEqual(non_zero_ups, len(lc.SEAM_LORA_BLOCKS) * 2)
+
+    def test_phase_photometric_projector_21d_nullspace_orthogonality_and_prefix_preservation(self) -> None:
+        projector, _ = lc.load_vae_roundtrip_calibrator()
+        torch.manual_seed(7)
+        anchor = torch.randn(1, 24, 12, 8, 10, dtype=torch.float32) * 0.6
+        drifted = anchor.clone()
+        # Shift generated tokens t >= 5 in the RGB subspace
+        for t in range(5, 12):
+            p = t % 5
+            pinv = projector.rgb_pinv[p]
+            dz = (torch.tensor([-0.08, -0.06, -0.05]) @ pinv).view(1, 24, 1, 1, 1)
+            drifted[:, :, t : t + 1] = drifted[:, :, t : t + 1] + dz
+
+        anchored = projector.apply_photometric_anchor(
+            drifted,
+            anchor,
+            abs_offset=0,
+            anchor_offset=0,
+            strength=0.85,
+            preserve_prefix_tokens=5,
+            preserve_suffix_tokens=2,
+        )
+        # Prefix [:5] and suffix [-2:] strictly untouched (carryErr == 0.0)
+        self.assertTrue(torch.equal(anchored[:, :, :5], drifted[:, :, :5]))
+        self.assertTrue(torch.equal(anchored[:, :, -2:], drifted[:, :, -2:]))
+
+        # Verify 21-D orthogonal nullspace invariance for every interior token
+        for t in range(5, 10):
+            p = t % 5
+            w_p = projector.rgb_factors[p].float()  # [24, 3]
+            q_basis, _ = torch.linalg.qr(w_p, mode="complete")
+            null_basis = q_basis[:, 3:]  # [24, 21] orthonormal basis of ker(W_p^T)
+            delta_t = (anchored[:, :, t] - drifted[:, :, t]).permute(0, 2, 3, 1).reshape(-1, 24)
+            null_leak = (delta_t @ null_basis).abs().max().item()
+            self.assertLess(null_leak, 1e-5, f"21-D nullspace leaked at token {t} (phase {p}): {null_leak}")
+
+        # Verify RGB distance to anchor decreased on interior tokens
+        rgb_anc = projector.project_rgb(anchor[:, :, 5:10], abs_offset=5, linear_only=True)
+        rgb_bef = projector.project_rgb(drifted[:, :, 5:10], abs_offset=5, linear_only=True)
+        rgb_aft = projector.project_rgb(anchored[:, :, 5:10], abs_offset=5, linear_only=True)
+        err_before = float((rgb_bef.mean(dim=(2, 3, 4)) - rgb_anc.mean(dim=(2, 3, 4))).norm().item())
+        err_after = float((rgb_aft.mean(dim=(2, 3, 4)) - rgb_anc.mean(dim=(2, 3, 4))).norm().item())
+        self.assertLess(err_after, err_before)
+
+    def test_roundtrip_calibrator_dtypes_prefix_invariance_and_vae_wrapper(self) -> None:
+        _, calibrator = lc.load_vae_roundtrip_calibrator()
+        torch.manual_seed(19)
+        for dt in (torch.float32, torch.float16, torch.bfloat16):
+            z = torch.randn(1, 24, 12, 8, 12, dtype=dt)
+            out_zero = calibrator(z, strength=0.0)
+            self.assertTrue(torch.equal(out_zero, z))
+
+            out = calibrator(z, abs_offset=2, strength=1.0, preserve_prefix_tokens=5, preserve_suffix_tokens=2)
+            self.assertEqual(out.dtype, dt)
+            self.assertEqual(out.shape, z.shape)
+            self.assertTrue(bool(torch.isfinite(out).all()))
+            self.assertTrue(torch.equal(out[:, :, :5], z[:, :, :5]))
+            self.assertTrue(torch.equal(out[:, :, -2:], z[:, :, -2:]))
+            self.assertGreater(float((out[:, :, 5:10].float() - z[:, :, 5:10].float()).abs().max().item()), 1e-4)
+
+        class _MockVAE:
+            sample_attr = "minimax_h3_mock"
+
+            def encode(self, pixels: torch.Tensor) -> torch.Tensor:
+                t_tok = max(2, pixels.shape[0] // 4)
+                return torch.ones(1, 24, t_tok, 6, 8, dtype=torch.float32) * 0.25
+
+            def decode(self, z: torch.Tensor) -> torch.Tensor:
+                return z.mean(dim=1, keepdim=True).repeat(1, 3, 1, 1, 1)
+
+        wrapped = lc.wrap_vae_with_calibrator(_MockVAE(), strength=1.0)
+        self.assertEqual(wrapped.sample_attr, "minimax_h3_mock")
+        raw_z = _MockVAE().encode(torch.zeros(12, 96, 128, 3))
+        cal_z = wrapped.encode(torch.zeros(12, 96, 128, 3))
+        self.assertEqual(cal_z.shape, raw_z.shape)
+        self.assertFalse(torch.allclose(cal_z, raw_z))
+
+    def test_seam_transition_adapter_carry_zero_and_save_load_roundtrip(self) -> None:
+        adapter = lc.load_seam_transition_adapter()
+        torch.manual_seed(123)
+        for dt in (torch.float32, torch.float16, torch.bfloat16):
+            z = torch.randn(1, 24, 17, 8, 10, dtype=dt)
+            # Inject an artificial seam jump at ctx_tok = 7
+            z[:, :, 7:] = z[:, :, 7:] + dt.is_floating_point * torch.tensor(0.5, dtype=dt)
+            smoothed = lc.smooth_continuation_seam(z, ctx_tok=7, ending_tokens=2, strength=1.0)
+            self.assertEqual(smoothed.dtype, dt)
+            self.assertEqual(smoothed.shape, z.shape)
+            # Strict carryErr == 0.0 on [:7] and frozen ending [-2:] AND untouched beyond window [7+6 : -2]
+            self.assertTrue(torch.equal(smoothed[:, :, :7], z[:, :, :7]))
+            self.assertTrue(torch.equal(smoothed[:, :, -2:], z[:, :, -2:]))
+            self.assertTrue(torch.equal(smoothed[:, :, 13:15], z[:, :, 13:15]))
+            self.assertGreater(float((smoothed[:, :, 7:13].float() - z[:, :, 7:13].float()).abs().max().item()), 1e-4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "adapter_rt.safetensors"
+            lc.save_seam_transition_adapter(adapter, p, metadata={"unit_test": "true"})
+            reloaded = lc.load_seam_transition_adapter(p, use_cache=False)
+            z_test = torch.randn(1, 24, 12, 6, 6)
+            self.assertTrue(torch.allclose(adapter(z_test, 5), reloaded(z_test, 5), atol=1e-6))
+
+    def test_cached_cpu_singletons_remain_immutable_across_cross_device_and_threads(self) -> None:
+        projector, calibrator = lc.load_vae_roundtrip_calibrator()
+        adapter = lc.load_seam_transition_adapter()
+
+        torch.manual_seed(314)
+        z_cpu = torch.randn(1, 24, 12, 8, 10, device="cpu")
+        anc_cpu = torch.randn(1, 24, 12, 8, 10, device="cpu")
+        z_meta = torch.empty(1, 24, 12, 8, 10, device="meta")
+
+        ref_anchor_cpu = projector.apply_photometric_anchor(z_cpu, anc_cpu, preserve_prefix_tokens=4)
+        ref_cal_cpu = calibrator(z_cpu, preserve_prefix_tokens=3)
+        ref_seam_cpu = lc.smooth_continuation_seam(z_cpu, ctx_tok=5)
+
+        class _MetaVAE:
+            def encode(self, _px: torch.Tensor) -> torch.Tensor:
+                return torch.empty(1, 24, 10, 6, 8, device="meta")
+
+        wrapped_meta = lc.wrap_vae_with_calibrator(_MetaVAE(), strength=1.0)
+
+        # Execute every module & wrapper against non-CPU ("meta") tensors, including cross-device (meta z + cpu anchor_z)
+        self.assertEqual(projector.project_rgb(z_meta).device.type, "meta")
+        self.assertEqual(projector.project_srgb01(z_meta).device.type, "meta")
+        self.assertEqual(projector.project_cielab(z_meta).device.type, "meta")
+        self.assertEqual(projector.apply_photometric_anchor(z_meta, anc_cpu, preserve_prefix_tokens=4).device.type, "meta")
+        self.assertEqual(calibrator(z_meta, preserve_prefix_tokens=3).device.type, "meta")
+        self.assertEqual(wrapped_meta.encode(torch.zeros(1)).device.type, "meta")
+        self.assertEqual(adapter(z_meta, ctx_tok=5).device.type, "meta")
+        self.assertEqual(lc.smooth_continuation_seam(z_meta, ctx_tok=5).device.type, "meta")
+
+        # Cached singletons MUST still reside 100% on CPU without in-place .to() mutation
+        for mod_name, mod in (("projector", projector), ("calibrator", calibrator), ("adapter", adapter)):
+            for t_name, tensor in list(mod.named_parameters()) + list(mod.named_buffers()):
+                self.assertEqual(
+                    tensor.device,
+                    torch.device("cpu"),
+                    f"Cached {mod_name}.{t_name} mutated off CPU onto {tensor.device}",
+                )
+
+        # Interleave concurrent meta and CPU calls across 8 threads
+        errors: list[BaseException] = []
+
+        def _worker(tid: int) -> None:
+            try:
+                for step in range(4):
+                    if (tid + step) % 2 == 0:
+                        _ = wrapped_meta.encode(torch.zeros(1))
+                        _ = lc.smooth_continuation_seam(z_meta, ctx_tok=5)
+                        _ = projector.apply_photometric_anchor(z_meta, anc_cpu, preserve_prefix_tokens=4)
+                    else:
+                        a_out = projector.apply_photometric_anchor(z_cpu, anc_cpu, preserve_prefix_tokens=4)
+                        c_out = calibrator(z_cpu, preserve_prefix_tokens=3)
+                        s_out = lc.smooth_continuation_seam(z_cpu, ctx_tok=5)
+                        assert torch.equal(a_out, ref_anchor_cpu)
+                        assert torch.equal(c_out, ref_cal_cpu)
+                        assert torch.equal(s_out, ref_seam_cpu)
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(errors, [])
+
+    def test_extract_leading_frozen_tokens_3d_4d_5d_and_unmasked_cases(self) -> None:
+        self.assertEqual(lc._extract_leading_frozen_tokens(None, 8), 0)
+        self.assertEqual(lc._extract_leading_frozen_tokens(torch.ones(1, 1, 8, 8, 8), 8), 0)
+        self.assertEqual(lc._extract_leading_frozen_tokens(torch.zeros(1, 1, 8, 8, 8), 8), 0)
+
+        m5 = torch.ones(1, 1, 8, 8, 8)
+        m5[:, :, :3] = 0.0
+        self.assertEqual(lc._extract_leading_frozen_tokens(m5, 8), 3)
+
+        # 4D mask where spatial H == temporal T (previously mis-indexed spatial rows!)
+        m4_same = torch.ones(1, 8, 8, 8)
+        m4_same[:, :3] = 0.0
+        self.assertEqual(lc._extract_leading_frozen_tokens(m4_same, 8), 3)
+
+        # 4D mask where spatial H != temporal T
+        m4_diff = torch.ones(1, 8, 4, 6)
+        m4_diff[:, :5] = 0.0
+        self.assertEqual(lc._extract_leading_frozen_tokens(m4_diff, 8), 5)
+
+        # 3D mask [T, H, W] and FLF2VA prefix+suffix frozen mask
+        m3 = torch.ones(8, 4, 6)
+        m3[:2] = 0.0
+        m3[6:] = 0.0
+        self.assertEqual(lc._extract_leading_frozen_tokens(m3, 8), 2)
+
+    def test_seam_continuity_lora_applies_to_real_minimax_h3_model_on_cpu(self) -> None:
+        lora_sd = lc.load_seam_continuity_lora_tensors()
+        self.assertIn("diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight", lora_sd)
+        self.assertEqual(tuple(lora_sd["diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight"].shape), (4, 5376))
+        self.assertEqual(tuple(lora_sd["diffusion_model.blocks.20.attn.qkv_proj.lora_up.weight"].shape), (21504, 4))
+        self.assertEqual(tuple(lora_sd["diffusion_model.blocks.20.attn.out_proj.lora_down.weight"].shape), (4, 7168))
+        self.assertEqual(tuple(lora_sd["diffusion_model.blocks.20.attn.out_proj.lora_up.weight"].shape), (5376, 4))
+
+        if not os.environ.get("COMFY_ROOT"):
+            self.skipTest("COMFY_ROOT not set")
+
+        # Run real ComfyUI MiniMaxH3Model + comfy.sd.load_lora_for_models + WrappersMP.DIFFUSION_MODEL
+        # verification in an isolated child Python process so main unittest discovery order stays untouched.
+        repo_root = str(Path(__file__).resolve().parents[2])
+        script = textwrap.dedent(
+            f"""
+            import sys, tempfile, torch
+            from pathlib import Path
+            from safetensors.torch import save_file
+            sys.path.insert(0, {repo_root!r})
+            from tests.continuity_support import enable_comfy_cpu
+            enable_comfy_cpu()
+
+            from comfy.ldm.minimax.model import MiniMaxH3Model
+            import comfy.model_patcher
+            import comfy.ops
+            from h3_continuity import learned_continuity as lc
+
+            torch.manual_seed(99)
+            dm = MiniMaxH3Model(
+                hidden_size=64,
+                num_layers=48,
+                token_refiner_num_layers=1,
+                num_attention_heads=4,
+                attention_head_dim=16,
+                ffn_hidden_size=128,
+                text_dim=64,
+                time_embed_hidden_size=64,
+                time_embed_dim=32,
+                rope_inv_freq_len=2,
+                dtype=torch.float32,
+                device=torch.device("cpu"),
+                operations=comfy.ops.manual_cast,
+            )
+            for name, param in dm.named_parameters():
+                if "norm" in name:
+                    torch.nn.init.ones_(param)
+                elif "bias" in name:
+                    torch.nn.init.zeros_(param)
+                else:
+                    torch.nn.init.normal_(param, mean=0.0, std=0.02)
+            for _, buf in dm.named_buffers():
+                if buf.is_floating_point():
+                    torch.nn.init.normal_(buf, mean=0.0, std=0.02)
+            dm.rope.inv_freq.copy_(torch.linspace(0.1, 1.0, 2))
+            dm.requires_grad_(False)
+            dm.eval()
+
+            class _TinyModelConfig:
+                unet_config = {{}}
+
+            class _TinyBase(torch.nn.Module):
+                def __init__(self, diffusion_model):
+                    super().__init__()
+                    self.diffusion_model = diffusion_model
+                    self.model_config = _TinyModelConfig()
+
+            patcher = comfy.model_patcher.ModelPatcher(
+                _TinyBase(dm), load_device=torch.device("cpu"), offload_device=torch.device("cpu")
+            )
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tiny_lora_path = Path(tmp) / "tiny_seam_lora.safetensors"
+                tiny_sd = {{}}
+                for b_idx in (20, 24, 32, 47):
+                    tiny_sd[f"diffusion_model.blocks.{{b_idx}}.attn.qkv_proj.lora_down.weight"] = torch.randn(4, 64) * 0.25
+                    tiny_sd[f"diffusion_model.blocks.{{b_idx}}.attn.qkv_proj.lora_up.weight"] = torch.randn(192, 4) * 0.25
+                    tiny_sd[f"diffusion_model.blocks.{{b_idx}}.attn.qkv_proj.alpha"] = torch.tensor(4.0)
+                    tiny_sd[f"diffusion_model.blocks.{{b_idx}}.attn.out_proj.lora_down.weight"] = torch.randn(4, 64) * 0.25
+                    tiny_sd[f"diffusion_model.blocks.{{b_idx}}.attn.out_proj.lora_up.weight"] = torch.randn(64, 4) * 0.25
+                    tiny_sd[f"diffusion_model.blocks.{{b_idx}}.attn.out_proj.alpha"] = torch.tensor(4.0)
+                save_file(tiny_sd, str(tiny_lora_path))
+
+                patched_native = lc.apply_seam_continuity_lora(patcher, strength=0.8, path=tiny_lora_path, seam_scoped=False)
+                assert patched_native is not patcher
+                assert len(patched_native.patches) > 0
+                assert len(patcher.patches) == 0
+
+                patched_scoped = lc.apply_seam_continuity_lora(
+                    patcher, strength=1.0, path=tiny_lora_path, seam_scoped=True, seam_window_tokens=4
+                )
+                video_x = torch.randn(1, 24, 7, 4, 4)
+                audio_x = torch.randn(1, 32, 2, 12)
+                t_step = torch.tensor([500.0])
+                ctx = torch.randn(1, 3, 64)
+                dmask = torch.ones(1, 1, 7, 4, 4)
+                dmask[:, :, :2] = 0.0
+
+                with torch.no_grad():
+                    scoped_t_opts = dict(patched_scoped.model_options["transformer_options"])
+
+                    # Clip 1 unmasked (denoise_mask=None or all-1s): seam_scoped=True MUST be an exact no-op!
+                    out_clean_nomask = dm([video_x.clone(), audio_x.clone()], t_step, ctx, transformer_options={{}}, denoise_mask=None)
+                    out_scoped_nomask = dm([video_x.clone(), audio_x.clone()], t_step, ctx, transformer_options=dict(scoped_t_opts), denoise_mask=None)
+                    assert torch.equal(out_scoped_nomask[0], out_clean_nomask[0]), "seam_scoped leaked onto unmasked Clip 1 (None)!"
+
+                    all_ones_mask = torch.ones(1, 1, 7, 4, 4)
+                    out_clean_ones = dm([video_x.clone(), audio_x.clone()], t_step, ctx, transformer_options={{}}, denoise_mask=all_ones_mask)
+                    out_scoped_ones = dm([video_x.clone(), audio_x.clone()], t_step, ctx, transformer_options=dict(scoped_t_opts), denoise_mask=all_ones_mask)
+                    assert torch.equal(out_scoped_ones[0], out_clean_ones[0]), "seam_scoped leaked onto all-1s Clip 1!"
+
+                    # Clip 2+ continuation (c_tok = 2): seam_scoped=True actively modifies post-seam tokens
+                    out_clean = dm([video_x.clone(), audio_x.clone()], t_step, ctx, transformer_options={{}}, denoise_mask=dmask)
+                    out_scoped = dm([video_x.clone(), audio_x.clone()], t_step, ctx, transformer_options=dict(scoped_t_opts), denoise_mask=dmask)
+                    assert float((out_scoped[0][:, :, 2:] - out_clean[0][:, :, 2:]).abs().max().item()) > 1e-4
+
+                    hooked_dm = lc.apply_seam_continuity_lora(
+                        dm, strength=1.0, path=tiny_lora_path, seam_scoped=True, seam_window_tokens=4
+                    )
+                    out_hooked = hooked_dm([video_x.clone(), audio_x.clone()], t_step, ctx, transformer_options={{}}, denoise_mask=dmask)
+                    assert torch.allclose(out_scoped[0], out_hooked[0], atol=1e-6)
+                    out_hooked_nomask = hooked_dm([video_x.clone(), audio_x.clone()], t_step, ctx, transformer_options={{}}, denoise_mask=None)
+                    assert torch.equal(out_hooked_nomask[0], out_clean_nomask[0])
+            """
+        )
+        env = dict(os.environ)
+        env["CUDA_VISIBLE_DEVICES"] = ""
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        proc = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, env=env)
+        self.assertEqual(proc.returncode, 0, f"Subprocess MiniMaxH3Model LoRA test failed:\n{proc.stderr}\n{proc.stdout}")
+
+
+if __name__ == "__main__":
+    unittest.main()

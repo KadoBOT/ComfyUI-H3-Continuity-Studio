@@ -463,7 +463,29 @@ export class StillClient extends ImageJobClient {
         if (receipt.target?.kind === 'patch_frame') {
           const patch = (box.patches ?? []).find(item => item.id === receipt.target.patch);
           const file = receipt.images?.[0]?.file;
-          if (patch && file) patch.keyframe_image = structuredClone(file);
+          if (patch && file) {
+            const targetFrame = Number.isInteger(receipt.target?.frame)
+              ? receipt.target.frame
+              : (Number.isInteger(patch.guide_frame) ? patch.guide_frame : patch.in_frame);
+            const clonedFile = structuredClone(file);
+            if (Array.isArray(patch.keyframe_guides)) {
+              const entry = patch.keyframe_guides.find(item => item && item.frame === targetFrame);
+              if (entry) {
+                entry.image = clonedFile;
+              } else if (Number.isInteger(targetFrame) && targetFrame >= patch.in_frame && targetFrame < patch.out_frame) {
+                patch.keyframe_guides.push({ frame: targetFrame, image: clonedFile, retouch_prompt: '' });
+                patch.keyframe_guides.sort((a, b) => a.frame - b.frame);
+              }
+              if (patch.keyframe_guides.length > 0) {
+                patch.guide_frame = patch.keyframe_guides[0].frame;
+                patch.keyframe_image = patch.keyframe_guides[0].image ? structuredClone(patch.keyframe_guides[0].image) : null;
+              }
+            } else {
+              patch.keyframe_guides = [{ frame: targetFrame, image: clonedFile, retouch_prompt: '' }];
+              patch.guide_frame = targetFrame;
+              patch.keyframe_image = structuredClone(file);
+            }
+          }
         } else {
           let preview=box.previews?.find(item=>sameTarget(item.target ?? (item.shot===1?{kind:'first'}:{kind:'shot',shot:item.shot}),receipt.target));
           if(!preview) (box.previews??=[]).push(preview={target:structuredClone(receipt.target),frame:receipt.provenance.frame});

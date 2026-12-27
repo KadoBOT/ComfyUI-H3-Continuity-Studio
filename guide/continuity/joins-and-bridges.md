@@ -11,6 +11,7 @@ Every clip after the first says how it meets the clip before it.
 | **New scene** | Tick **New scene**. | A cut to a new place, time or look. Visual memory keeps its history while the new prompt defines the new setting. |
 | **Transition** | Available through the [Story bible](../story/cast.md)'s **Join** selector (Continue, Transition, Cut, New scene, with an optional note). | A scene-driven transition generated *inside* H3 that grows out of the scene. It writes the same flags, so rendering is unchanged. |
 | **Bridge** | **In-Place Replace (0s)**, **FLF2VA Insert**, or **Latent Insert** in **Settings → Bridge** on a clip that cuts. | A unified Join Bridge connecting two rendered clips without re-rendering either clip: keep total duration and locked audio unchanged (**In-Place Replace (0s)**), or insert unique transition frames (**FLF2VA Insert** / **Latent Insert**). See below. |
+| **Cut transition / J-L split** | **Settings → Cut transition** on a clip that cuts. | Deterministic CPU-only visual transition (**Cross dissolve**, **Dip to black**, **Dip to white**, or directional **Wipe**, `0–72` frames) and/or independent **J/L audio split edit** (`audio_offset` `-72..72` frames, `audio_crossfade` `0..72` frames). Zero timeline duration change, zero GPU re-renders. See below. |
 | **Loop to start** | **Loop to start** switch in **Settings** (available on the **last clip** only). | Locks the last clip's closing frame to Clip 1's opening frame (rendered frame 0, or Clip 1's First guide/slot before Clip 1 renders), suppresses late continuity-protection capstone locking so the ending pose lands smoothly, and trims the duplicate wrap frame with a 35 ms cyclic audio crossfade on full-video export. See [Seamless loop](../build/frame-guides.md#seamless-loop-loop-to-start). |
 
 Story planning chooses between seamless continuation, an in-scene transition and a hard cut according to your story, rhythm and Guide. **Existing Timeline boundaries and Cut flags remain authoritative**: Story never overrides a join you set.
@@ -148,5 +149,23 @@ Zero-time in-place transitions around a cut are now powered by **In-Place Replac
 
 !!! note "Feature flag & older installs"
     Timelines using **FLF2VA Insert**, **In-Place Replace (0s)**, bridge `camera`, `seam_mode`, `audio_mode`, or `bypass` automatically declare `"join-bridges-1"` in `timeline.requires`. Pure legacy **Latent Insert** (`mode: "insert"`) Timelines omit `"join-bridges-1"` and stay backward-compatible.
+
+## Cut transitions and J/L split edits { #cut-transitions }
+
+A **Cut transition** blends two rendered clips across a hard cut purely on CPU during full-video and multi-track export—**zero GPU re-renders**, **zero duration change**, and **zero change to clip layout keys**.
+
+Select any clip after clip 1 that starts with **Cut** or **New scene** (with an abutting same-track predecessor) and open **Settings → Cut transition**:
+
+- **Visual transition (`type`, `frames`, `direction`)**:
+  - **None** (`"none"`): hard visual cut (use this when you only want a J-cut or L-cut audio split).
+  - **Cross dissolve** (`"cross_dissolve"`): linear cross-dissolve in HDR-safe float32 RGB across `frames` (`0–72`, presets `6, 12, 24, 36, 48`).
+  - **Dip to black** (`"dip_to_black"`) / **Dip to white** (`"dip_to_white"`): two-half dip through black (`0.0`) or white (`1.0`) across `frames`.
+  - **Wipe** (`"wipe"`): smooth anti-aliased directional wipe with `direction`: `"left"`, `"right"`, `"up"`, or `"down"`.
+- **J/L audio split edits (`audio_offset`, `audio_crossfade`)**:
+  - **Audio split offset (`audio_offset`, `-72..72` frames)**: negative values create a **J-cut** (the incoming clip's audio starts early before the visual cut); positive values create an **L-cut** (the outgoing clip's audio lingers past the visual cut).
+  - **Audio crossfade (`audio_crossfade`, `0..72` frames)**: raised-cosine equal-power crossfade centered on the shifted audio boundary (`0` falls back to Studio's default de-click micro-fade).
+- **Handles vs. edge frames & zero-time guarantee**: Both visual transitions and J/L audio edits consume available trim handles (`trim_out` post-roll on clip A, `trim_in` pre-roll on clip B) first, and fall back to blending surviving edge frames (never exceeding half of either clip's played duration) when no trim handle exists. Total video and audio duration and `video_clock` remain exact. When a sequence has no active visual transitions and no continuation seams, full-video assembly preserves its fast lossless packet-copy path.
+- **Conflict with AI Join Bridges**: A cut cannot run both an active (non-bypassed) AI **Join Bridge** and an active (non-bypassed) visual **Cut transition** at the same time. Bypass either one (or click **Bypass AI bridge** in the Cut transition panel) to A/B compare them without deleting any takes. Audio-only J/L split edits (`type: "none"`) remain valid on plain cuts.
+- **Feature flag**: Timelines with `cut_transitions` automatically declare `"cut-transitions-1"` in `timeline.requires`.
 
 With [Lock audio to boxes](../sound/audio.md#lock-audio-to-boxes), a time-inserting bridge (**Latent Insert** or **FLF2VA Insert**) is silent in that lane (unless the lane is set to [play through bridges](../sound/audio.md#plays-through-bridges)) and plays its own audio, while following boxes keep their assigned source windows; **In-Place Replace (0s)** adds zero time so every box-locked and sequence-locked recording stays on its exact original clock. Box locking stays off when enabling it would change how a selected soundtrack plays around an inserted bridge, and identifies the bridge to resolve; no bridge is automatically removed or converted.

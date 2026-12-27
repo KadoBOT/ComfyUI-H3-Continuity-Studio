@@ -1207,7 +1207,7 @@ def _sample_digest(value, shapes):
 def patch_model(model, prepared, segment, originals, capstone, descriptor, balance=1.0, blocks=frozenset(),
                 *, anchor_video=None, anchor_offset=0, strength=DEFAULT_STRENGTH, mode='full',
                 feature_guard=DEFAULT_FEATURE_GUARD, feature_guard_blocks=FEATURE_GUARD_BLOCKS,
-                tail_noise_aug=DEFAULT_TAIL_NOISE_AUG):
+                tail_noise_aug=DEFAULT_TAIL_NOISE_AUG, seam_adapter_strength=0.0):
     import comfy.model_base
     import comfy.patcher_extension as pe
     import comfy.utils
@@ -1232,6 +1232,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     tail_noise_aug = float(tail_noise_aug)
     if not math.isfinite(tail_noise_aug) or not 0.0 <= tail_noise_aug <= MAX_TAIL_NOISE_AUG:
         raise ValueError(f'{WHO}: tail_noise_aug must be between 0.0 and {MAX_TAIL_NOISE_AUG:g}.')
+    seam_adapter_strength = float(seam_adapter_strength)
+    if not math.isfinite(seam_adapter_strength) or not 0.0 <= seam_adapter_strength <= 1.0:
+        raise ValueError(f'{WHO}: seam_adapter_strength must be between 0.0 and 1.0.')
     match_mean = (mode == 'full')
     photometric = (mode == 'photometric')
 
@@ -1474,6 +1477,20 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             result = executor(noise, latent_image, sampler, sigmas, denoise_mask, restored_callback,
                               disable_pbar, seed, latent_shapes=latent_shapes)
             result = _restored(result, latent_shapes, segment, originals, core)
+            if seam_adapter_strength > 0.0 and originals is not None:
+                from comfy.nested_tensor import NestedTensor
+                from comfy.utils import pack_latents
+                from . import learned_continuity
+                vid_s, aud_s = _streams(result, latent_shapes)
+                end_tok = int(segment.ending_video.shape[2]) if segment.ending_video is not None else 0
+                vid_s = learned_continuity.smooth_continuation_seam(
+                    vid_s,
+                    int(originals.shape[2]),
+                    ending_tokens=end_tok,
+                    strength=seam_adapter_strength,
+                )
+                wrapped = NestedTensor((vid_s, aud_s))
+                result = wrapped if getattr(result, 'is_nested', False) else pack_latents(wrapped.tensors)[0]
             if not receipt.calls:
                 raise ValueError(f'{WHO}: the protected model was not evaluated by the sampler.')
             if balancing and not receipt.balanced:
@@ -1583,7 +1600,11 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                  io.Float.Input('tail_noise_aug', default=DEFAULT_TAIL_NOISE_AUG, min=0.0,
                                                 max=MAX_TAIL_NOISE_AUG, step=0.01, optional=True,
                                                 tooltip='Opt-in zero-VAE in-loop tapered Flow-Matching noise augmentation '
-                                                        'on carried prefix tokens (0 = off; try 0.04-0.10 on long chains).')],
+                                                        'on carried prefix tokens (0 = off; try 0.04-0.10 on long chains).'),
+                                 io.Float.Input('seam_adapter_strength', default=0.0, min=0.0, max=1.0,
+                                                step=0.05, optional=True, advanced=True,
+                                                tooltip='Opt-in bundled H3SeamTransitionAdapter post-sampling seam '
+                                                        'smoother across post-carry tokens (0 = off; carryErr == 0.0).')],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
                                   SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
 
@@ -1610,7 +1631,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
     @classmethod
     def execute(cls, model, latent, segment, enabled=True, strength=DEFAULT_STRENGTH, mode='full',
                 attention_balance=1.0, attention_blocks=LIGHTING_BLOCKS,
-                feature_guard=DEFAULT_FEATURE_GUARD, tail_noise_aug=DEFAULT_TAIL_NOISE_AUG):
+                feature_guard=DEFAULT_FEATURE_GUARD, tail_noise_aug=DEFAULT_TAIL_NOISE_AUG,
+                seam_adapter_strength=0.0):
         reason = 'Disabled.' if not enabled else passthrough_reason(segment)
         if reason:
             return io.NodeOutput(model, latent, segment, f'{WHO}: passed through. {reason}')
@@ -1628,7 +1650,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
             attention_balance, blocks,
             anchor_video=anchor_video, anchor_offset=anchor_offset,
             strength=strength, mode=mode,
-            feature_guard=feature_guard, tail_noise_aug=tail_noise_aug)
+            feature_guard=feature_guard, tail_noise_aug=tail_noise_aug,
+            seam_adapter_strength=seam_adapter_strength)
         prepared[RECEIPT_KEY] = owned.protection_receipt
         mode_note = 'cut memory' if descriptor.get('mode') == 'cut_memory' else 'continuation'
         source_label = descriptor.get('source_index')
