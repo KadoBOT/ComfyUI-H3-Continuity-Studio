@@ -1,5 +1,5 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=f3365888cb6a';
+import {LibraryManager} from './h3c_library_manager.mjs?v=59cd49e7dd18';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -7,19 +7,19 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=eb3867621850';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=d123c9b88651';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=38affc67ea27';
-import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
-import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=6bb3137091ed';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=9fd3490e0c0b';
+import {historyShortcut} from './h3c_history.mjs?v=df87a8e21d90';
+import {setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=a62ae974e2c5';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {StageTransport} from './h3c_transport.mjs?v=cc36c384c223';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=9836e72e9bdd';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=15af35f8096f';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {

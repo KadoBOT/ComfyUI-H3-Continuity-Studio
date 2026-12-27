@@ -1,11 +1,11 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=90215bc87626';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=da1ac0b9a902';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=a72a8af58d82';
-import { drawsSame, setText } from './h3c_dom.mjs?v=584a9bf55653';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=1f61067cfb6a';
+import * as model from './h3c_timeline_model.mjs?v=d123c9b88651';
+import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=b2f63a74d800';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=a9ba9a34e5e5';
+import { drawsSame, setAccessibleLabel, setText } from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=f3365888cb6a';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
@@ -1892,7 +1892,6 @@ export class CastPage {
     const trigger = el('button', 'h3cc-place-btn');
     trigger.type = 'button';
     trigger.dataset.key = 'schedule-place';
-    trigger.setAttribute('aria-label', 'Where this clip takes place');
     trigger.setAttribute('aria-haspopup', 'dialog');
     const isExpanded = Boolean(this.activePopover && this.activePopover.mode === 'place'
       && this.activePopover.triggerKey === 'schedule-place' && this.activePopover.boxId === box?.id);
@@ -1918,6 +1917,7 @@ export class CastPage {
     chev.setAttribute('aria-hidden', 'true');
     chev.append(icon('chevron'));
     trigger.append(thumb, label, chev);
+    setAccessibleLabel(trigger, { description: 'Where this clip takes place' });
     trigger.addEventListener('click', (event) => {
       event.preventDefault?.();
       event.stopPropagation?.();

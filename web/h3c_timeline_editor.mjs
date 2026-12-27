@@ -1,37 +1,37 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f3365888cb6a';
+import {TrackEditor} from './h3c_track_editor.mjs?v=a8282504e6e0';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=2727ec5a4b3b';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=a01e878d23e5';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3b659e50a27a';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3ddbf8a40330';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import * as videoLayers from './h3c_layers.mjs?v=417ffedd42c8';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=2a7f2803561a';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=417ffedd42c8';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f02019dbc8ca';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=5f14350da057';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=8494d0224ce5';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f0f1118c7aa6';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=7253042b17c9';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
-import { CastPage } from './h3c_cast.mjs?v=f7cfbe8b96ee';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b7297837b72d';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=30bf32e720c2';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=d6bb5fe3717a';
+import * as model from './h3c_timeline_model.mjs?v=d123c9b88651';
+import * as videoLayers from './h3c_layers.mjs?v=d123c9b88651';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=026fa829f067';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=d123c9b88651';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=64a85298a7b9';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=37dabae70392';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=da417ee6c7c1';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=242ff7a217fd';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=fa0b07c6b2b4';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=b2f63a74d800';
+import { CastPage } from './h3c_cast.mjs?v=3a683deb88fc';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=4ad5e357fc1b';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=4cb7d8f08462';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=e537d050c5f1';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=859d0ae28c6d';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=2e23e656dbf3';
-import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=6bb3137091ed';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=519b8bd21321';
+import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=15af35f8096f';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c10cf309ca94';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=0bac07568419';
 
 export { MAX_TAKES };
 
@@ -6288,9 +6288,9 @@ export class TimelineEditor {
       },'h3ct-target');
       pick.dataset.box=boxObj.id;
       pick.dataset.target=target.kind==='shot'?`shot:${target.shot}`:target.kind;
-      pick.setAttribute('aria-label',`${targetLabel(target)} image`);
       pick.setAttribute('aria-pressed',String(this.frameImages.target.kind===target.kind&&this.frameImages.target.shot===target.shot));
       this.fillStill(pick,boxObj,target,targetLabel(target),images,{index:this.selected,trackIndex,flfMode});
+      setAccessibleLabel(pick,{description:`${targetLabel(target)} image, frame ${frame}`});
       imageDrop(pick,file=>{
         pick.click();
         if(target.kind==='last'&&model.isLastFrameDisabled(this.state,this.selected,trackIndex)) return;
@@ -6469,6 +6469,7 @@ export class TimelineEditor {
   }
 
   fillStill(mark,box,target,label,images,ctx=null) {
+    const emptySymbol=(symbol)=>{const span=el('span','h3ct-still-empty',symbol);span.setAttribute('aria-hidden','true');return span;};
     const index=ctx?.index ?? this.state.boxes.indexOf(box),endpoint=target.kind!=='shot'&&index>=0;
     const trackIndex=ctx?.trackIndex ?? null;
     if (target.kind === 'last' && index >= 0) {
@@ -6483,7 +6484,7 @@ export class TimelineEditor {
         const url = file ? this.host.viewUrl(file) : null;
         if (url) {
           const img = el('img'); img.dataset.src = url; img.alt = ''; img.draggable = false; mark.append(img);
-        } else mark.append(el('span', 'h3ct-still-empty', '→'));
+        } else mark.append(emptySymbol('→'));
         const caption = el('span', 'h3ct-still-caption');
         caption.append(el('b', null, label), el('small', null, `→ Clip ${continuousNext + 1} First`));
         mark.append(caption);
@@ -6504,7 +6505,7 @@ export class TimelineEditor {
         const url = loopInfo?.previewUrl || (loopInfo?.file ? this.host.viewUrl(loopInfo.file) : null);
         if (url) {
           const img = el('img'); img.dataset.src = url; img.alt = ''; img.draggable = false; mark.append(img);
-        } else mark.append(el('span', 'h3ct-still-empty', '↻'));
+        } else mark.append(emptySymbol('↻'));
         const caption = el('span', 'h3ct-still-caption');
         const sub = loopInfo?.stale
           ? '⟳ Clip changed'
@@ -6534,7 +6535,7 @@ export class TimelineEditor {
     const url=reference?.preview??(file?this.host.viewUrl(file):null);
     if(url) {
       const img=el('img');img.dataset.src=url;img.alt='';img.draggable=false;mark.append(img);
-    } else mark.append(el('span','h3ct-still-empty','+'));
+    } else mark.append(emptySymbol('+'));
     const caption=el('span','h3ct-still-caption');
     caption.append(el('b',null,label),el('small',null,reference?'In use':guide?(frameMode?'In use':'Guide'):file?'Candidate':'Add'));
     mark.append(caption);mark.classList.toggle('accepted',!!(guide||reference));
@@ -6603,7 +6604,6 @@ export class TimelineEditor {
           this.inspect({kind:'clip',box:box.id});
         }, 'h3ct-still');
         mark.dataset.box=box.id;mark.dataset.target=name;mark.dataset.frame=String(movieFrame);
-        mark.setAttribute('aria-label',`Clip ${index+1}, ${label} image`);
         if(target.kind==='shot') {
           // Keep timing gaps where possible; late or coincident shots fit inside their clip.
           mark.classList.add('interior');mark.style.left=percent(positions.get(target.shot)/width);
@@ -6621,6 +6621,7 @@ export class TimelineEditor {
           && this.frameImages.target.kind===target.kind && this.frameImages.target.shot===target.shot);
         this.fillStill(mark,box,target,`${index+1} · ${targetLabel(target)}`,images,fillCtx);
         if(target.kind==='last'&&box.layers?.length) this.markClosing(mark,index);
+        setAccessibleLabel(mark,{description:`Clip ${index+1}, ${label} image, movie frame ${movieFrame}`});
         imageDrop(mark,file=>{
           mark.click();
           if(target.kind==='last'&&model.isLastFrameDisabled(this.state,index,trackIndex)) return;
@@ -6629,7 +6630,7 @@ export class TimelineEditor {
         marks.push(mark);
       }
     }
-    replaceChanged(this.stillsEl,marks,mark=>[mark.getAttribute('aria-label'),mark.dataset.box,mark.dataset.target].join('|'));
+    replaceChanged(this.stillsEl,marks,mark=>[mark.dataset.box,mark.dataset.target].join('|'));
     this.stillsEl.style.height=`${clips.some(clip=>clip.shots.length)?146:74}px`;
     this.stillsEl.hidden=!this.state.boxes.length;
   }
@@ -6639,7 +6640,10 @@ export class TimelineEditor {
     const closing = videoLayers.closingVideo(this.state.boxes[index], this.played(index));
     const video = videoLayers.videosOf(this.state, index).find((item) => item.id === closing);
     if (!video || video.main) return;
-    const small = mark.lastChild.lastChild; // fillStill ends the mark with its caption, and that with its status
+    const caption = [...mark.children].find((node) => node.classList?.contains('h3ct-still-caption'));
+    const small = mark.querySelector?.('.h3ct-still-caption small')
+      ?? [...(caption?.children ?? [])].find((node) => node.tagName === 'SMALL');
+    if (!small) return;
     setText(small, `under ${video.label}`);
     small.classList.add('under');
     mark.title += ` · ${video.label} is on screen at the end of the clip`;
