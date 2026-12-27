@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=1c9571c99879';
+import * as model from './h3c_timeline_model.mjs?v=490518cd4be7';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
 import {decorateIcon} from './h3c_icons.mjs?v=85a4922ff113';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=959a5b827047';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=9b71c00f0f35';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -76,16 +76,16 @@ const CSS = `
 .h3ctk-stars { display: inline-flex; align-items: center; gap: 0; }
 .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { appearance: none; border: 0; background: transparent; padding: 1px 1.5px; margin: 0;
   min-width: 18px; min-height: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;
-  font-size: 13px; line-height: 1; color: #5c6577; cursor: pointer; transition: color .12s ease, background-color .12s ease; }
+  font-size: 13px; line-height: 1; color: var(--h3c-icon-muted, #8892a4); cursor: pointer; transition: color .12s ease, background-color .12s ease; }
 .h3ctk-star[aria-pressed="true"], .h3cx-studio .h3ctk-stars .h3ctk-star[aria-pressed="true"] { color: #eab308; }
 .h3ctk-stars:hover .h3ctk-star, .h3cx-studio .h3ctk-stars:hover .h3ctk-star { color: #f5c542; }
-.h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star { color: #5c6577; }
+.h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star { color: var(--h3c-icon-muted, #8892a4); }
 .h3ctk-star:hover:not(:disabled), .h3cx-studio .h3ctk-stars .h3ctk-star:hover:not(:disabled) { color: #facc15; background: rgba(234,179,8,.12); }
 .h3ctk-star:focus-visible, .h3cx-studio .h3ctk-stars .h3ctk-star:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3ctk-tag, .h3cx-inspector input.h3ct-input.h3ctk-tag { width: 78px; min-width: 64px; flex: 0 0 auto; min-height: 22px; height: 22px; padding: 0 8px;
   border-radius: 999px; border: 1px solid #2e3440; background: #14171d; color: #cfd6e2; font-size: 11px; line-height: 1;
   transition: border-color .14s ease, background-color .14s ease; }
-.h3ctk-tag::placeholder { color: #6b7485; }
+.h3ctk-tag::placeholder { color: var(--h3c-text-muted, #9ca5b5); opacity: 1; }
 .h3ctk-tag:focus { border-color: #5b84c9; background: #181c24; }
 .h3ctk-imported { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
   background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; }

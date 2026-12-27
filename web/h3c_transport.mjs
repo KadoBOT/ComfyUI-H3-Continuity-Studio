@@ -36,9 +36,10 @@ const CSS = `
   background: #23334c; border: 1px solid #496fa8; color: #d6e5ff; font: 500 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
 .h3c-tr-range-badge[hidden] { display: none !important; }
-.h3c-tr-range-clear { padding: 0 4px !important; min-height: 20px !important; min-width: 20px !important; border-color: transparent !important;
-  background: transparent !important; color: #c7d9f7 !important; font-size: 13px !important; line-height: 1 !important; }
-.h3c-tr-range-clear:hover:not(:disabled) { background: #ffffff1a !important; color: #fff !important; }
+.h3cx-studio .h3c-transport .h3c-tr-range-clear, .h3c-transport .h3c-tr-range-clear { padding: 0 4px; min-height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); border-color: transparent;
+  background: transparent; color: #c7d9f7; font-size: 13px; line-height: 1; }
+.h3cx-studio .h3c-transport .h3c-tr-range-clear:hover:not(:disabled), .h3c-transport .h3c-tr-range-clear:hover:not(:disabled) { background: #ffffff1a; color: #fff; }
+.h3c-tr-range-clear:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3c-tr-edit-chunk { font-weight: 600; }
 @media (max-width: 899px) {
   .h3c-tr-group + .h3c-tr-group { padding-left: 0; border-left: 0; }
@@ -71,6 +72,11 @@ const CSS = `
   .h3cx-studio .h3c-transport .h3c-tr-group,
   .h3cx-studio .h3c-transport .h3c-tr-extra {
     flex-wrap: nowrap; flex: 0 0 auto;
+  }
+}
+@media (pointer: coarse) {
+  .h3cx-studio .h3c-transport .h3c-tr-range-clear, .h3c-transport .h3c-tr-range-clear {
+    min-width: var(--h3c-target-coarse, 44px); min-height: var(--h3c-target-coarse, 44px);
   }
 }
 `;

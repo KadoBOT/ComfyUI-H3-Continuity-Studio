@@ -41,8 +41,9 @@ const STYLE = `
 .h3csm .h3csm-modes button:not(.on):not([aria-pressed="true"]):hover:not(:disabled),.h3cx-studio .h3csm .h3csm-modes button:not(.on):not([aria-pressed="true"]):hover:not(:disabled){color:#e8ecf2;background:#ffffff0d;border-color:transparent;filter:none}
 .h3csm .h3csm-modes button.on,.h3csm .h3csm-modes button[aria-pressed="true"],.h3cx-studio .h3csm .h3csm-modes button.on,.h3cx-studio .h3csm .h3csm-modes button[aria-pressed="true"]{background:#2a3a55;border-color:#5b84c9;color:#e3edff}
 .h3csm-icon{padding:1px!important;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;background:#1c2028;border-color:#2f3644}
-.h3csm-swatch{width:22px;height:22px;min-height:22px!important;padding:0!important;border-radius:50%!important}
-.h3csm-swatch.on{outline:2px solid #ffd23f;outline-offset:1px}
+.h3csm button.h3csm-swatch{width:var(--h3c-target-min,24px);height:var(--h3c-target-min,24px);min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:0;border-radius:50%}
+.h3csm button.h3csm-swatch.on{outline:2px solid #ffd23f;outline-offset:1px}
+.h3csm button.h3csm-swatch:focus-visible{outline:2px solid #8fbcff;outline-offset:2px}
 .h3csm-stage{flex:1;min-height:200px;position:relative;background:#14161b;border:1px solid #2c313c;border-radius:6px;overflow:hidden}
 .h3csm-stage canvas{width:100%;height:100%;display:block;touch-action:none}
 .h3csm-stage canvas:focus-visible{outline:var(--h3c-focus-width) solid var(--h3c-focus-color);outline-offset:var(--h3c-focus-offset-inset)}
@@ -54,7 +55,7 @@ const STYLE = `
 .h3csm-notice{color:#e8c872;font-size:11px}
 .h3csm-notice:empty{display:none}
 .h3csm select.h3csm-image{max-width:260px}
-@media(pointer:coarse){.h3csm .h3csm-modes button,.h3cx-studio .h3csm .h3csm-modes button{min-height:36px}}
+@media(pointer:coarse){.h3csm .h3csm-modes button,.h3cx-studio .h3csm .h3csm-modes button{min-height:36px}.h3csm button.h3csm-swatch{width:var(--h3c-target-coarse,44px);height:var(--h3c-target-coarse,44px);min-width:var(--h3c-target-coarse,44px);min-height:var(--h3c-target-coarse,44px)}}
 `;
 
 export function el(tag, props = {}, ...children) {

@@ -1,0 +1,112 @@
+{
+  "manifest_version": 1,
+  "bundled_budget_bytes": 5242880,
+  "artifacts": {
+    "h3_vae_roundtrip_calibrator_v1.safetensors": {
+      "filename": "h3_vae_roundtrip_calibrator_v1.safetensors",
+      "kind": "vae_calibrator",
+      "version": "v1",
+      "storage": "bundled",
+      "recipe": "configs/training/vae_roundtrip_calibrator.yaml",
+      "base_checkpoints": {
+        "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors"
+      },
+      "size_bytes": 75304,
+      "sha256": "3ba32382a448d54b4fbc2a1de88d589d2d92f765f61eb901c211291c8e21f5ef",
+      "comfyui_loader": "learned_continuity",
+      "compatible_nodes": [
+        "H3C_ContextAVDecode"
+      ],
+      "metrics": {
+        "stage_a1_psnr_db": 30.696,
+        "stage_a1_r2": 0.9625,
+        "stage_a1_delta_e76": 5.045,
+        "stage_a2_hop20_psnr_db": 21.9551,
+        "stage_a2_hop20_ssim": 0.7696,
+        "stage_a2_hop20_delta_e76": 8.3069,
+        "stage_a2_hop20_latent_mse": 0.3325
+      }
+    },
+    "h3_seam_continuity_lora_v1.safetensors": {
+      "filename": "h3_seam_continuity_lora_v1.safetensors",
+      "kind": "dit_lora",
+      "version": "v1",
+      "storage": "bundled",
+      "recipe": "configs/training/seam_continuity_lora.yaml",
+      "base_checkpoints": {
+        "dit": "Comfy-Org/MiniMax-H3:diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors",
+        "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors"
+      },
+      "size_bytes": 2528872,
+      "sha256": "b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976",
+      "comfyui_loader": "LoraLoaderModelOnly",
+      "compatible_nodes": [
+        "H3C_ContinuationModel"
+      ],
+      "lora_spec": {
+        "rank": 4,
+        "alpha": 4.0,
+        "target_blocks": [20, 24, 28, 32, 36, 40, 44, 47],
+        "target_projections": ["qkv_proj", "out_proj"]
+      },
+      "metrics": {
+        "val_rf_velocity_mse_before": 7.27789,
+        "val_rf_velocity_mse_after": 7.04054,
+        "val_post_seam_x0_mse_before": 2.40335,
+        "val_post_seam_x0_mse_after": 2.3221,
+        "val_cross_seam_velocity_l1_before": 1.19373,
+        "val_cross_seam_velocity_l1_after": 1.17695
+      }
+    },
+    "h3_seam_transition_adapter_v1.safetensors": {
+      "filename": "h3_seam_transition_adapter_v1.safetensors",
+      "kind": "seam_adapter",
+      "version": "v1",
+      "storage": "bundled",
+      "recipe": "configs/training/seam_transition_adapter.yaml",
+      "base_checkpoints": {
+        "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors"
+      },
+      "size_bytes": 23760,
+      "sha256": "973cda21f75b10d2b5a017357a3dece8b91f76aa0f7e72b280ab199b727813f6",
+      "comfyui_loader": "learned_continuity",
+      "compatible_nodes": [
+        "H3C_ContinuityProtection"
+      ],
+      "metrics": {
+        "max_carry_err": 0.0,
+        "perturbed_seam_psnr_db_before": 30.547,
+        "perturbed_seam_psnr_db_after": 33.329,
+        "real_pairs_seam_pop_ratio_before": 2.5319,
+        "real_pairs_seam_pop_ratio_after": 1.6958,
+        "real_pairs_luma_step_u8_before": 4.6735,
+        "real_pairs_luma_step_u8_after": 2.5669
+      }
+    },
+    "h3_antiburn_universal_v1.safetensors": {
+      "filename": "h3_antiburn_universal_v1.safetensors",
+      "kind": "dit_lora",
+      "version": "v1",
+      "storage": "external",
+      "storage_note": "Exceeds the 5 MB bundled git budget; train with `python -m tools.training train --config configs/training/antiburn_universal_lora.yaml` and package into ComfyUI/models/loras/ or sync from external release storage.",
+      "recipe": "configs/training/antiburn_universal_lora.yaml",
+      "base_checkpoints": {
+        "dit": "Comfy-Org/MiniMax-H3:diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors",
+        "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors"
+      },
+      "size_bytes": null,
+      "sha256": null,
+      "comfyui_loader": "LoraLoaderModelOnly",
+      "compatible_nodes": [
+        "H3C_ContinuationModel"
+      ],
+      "lora_spec": {
+        "rank": 8,
+        "alpha": 8.0,
+        "target_blocks": [26, 29, 31, 32, 33, 36, 38, 40, 42, 44, 47],
+        "target_projections": ["qkv_proj", "out_proj"]
+      },
+      "metrics": {}
+    }
+  }
+}
