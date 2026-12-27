@@ -18,7 +18,7 @@ from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import box_checks, disk_cache, nodes, regeneration, routes, store, takes, timeline_node, timing  # noqa: E402
+from h3_continuity import box_checks, bridges, disk_cache, nodes, patches, regeneration, routes, stacks, store, takes, timeline_node, timing  # noqa: E402
 from h3_continuity import timeline as rules  # noqa: E402
 
 
@@ -296,6 +296,327 @@ class StoreEdgeAndCacheTest(unittest.TestCase):
             res_fresh_mat = timeline_node._request_status_prepared(
                 "seq", parsed, folder, known, context, materialize=True, preloaded=preloaded)
             self.assertEqual(res_fresh_mat["boxes"][0]["status"], "next")
+
+    def test_status_scans_saved_takes_at_most_once_with_pinned_takes_and_patches(self):
+        # 1) When archived takes are referenced via pinned source_take and patches, saved_takes runs at most once.
+        for t in range(12):
+            tdir = os.path.join(self.folder, "takes", f"seg_{t:04d}_20261106-10{t:02d}00")
+            os.makedirs(tdir)
+            entry = {
+                "index": (t % 4) + 1,
+                "stem": f"seg_{t:04d}",
+                "frames": 107,
+                "context_frames": 0,
+                "created": f"2026-11-06T10:00:{t:02d}",
+                "latent_width": 64,
+                "latent_height": 64,
+                "video": {"file": f"seg_{t:04d}.mp4", "frames": 107, "fps": 24},
+                "timeline": {"box": f"b{t % 4}", "seed": t + 1},
+            }
+            self._save_seg(tdir, f"seg_{t:04d}", 107, 1.0, entry)
+            with open(os.path.join(tdir, f"seg_{t:04d}.mp4"), "wb") as handle:
+                handle.write(b"fake-mp4")
+
+        archived_boxes = []
+        for i in range(4):
+            box = _box(f"b{i}", 107, cut=True, seed=i + 1)
+            box["source_take"] = f"2026-11-06T10:00:{i:02d}"
+            box["patches"] = [{
+                "id": f"p{i}",
+                "kind": "take",
+                "in_frame": 0,
+                "out_frame": 48,
+                "source_take": f"2026-11-06T10:00:{4 + i:02d}",
+            }]
+            archived_boxes.append(box)
+        store.write_manifest(self.folder, {"version": 1, "name": "seq", "segments": [], "takes": []})
+
+        calls = 0
+        real_saved_takes = takes.saved_takes
+
+        def spy(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_saved_takes(*args, **kwargs)
+
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None), \
+                mock.patch.object(takes, "saved_takes", spy):
+            res = timeline_node.request_status(
+                {"name": "seq", "timeline": json.dumps(_doc(archived_boxes)), "settings": KNOWN},
+                materialize=False,
+            )
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(calls, 1, "request_status must scan takes/ at most once even with multiple pinned takes & patches")
+        self.assertEqual(len(res["boxes"]), 4)
+        for box_status in res["boxes"]:
+            self.assertEqual(box_status["patches"][0]["status"], "done")
+
+        # 2) When all active/pinned takes live in the manifest, saved_takes must be called ZERO times.
+        manifest_segs = []
+        manifest_patches = []
+        for i in range(4):
+            seg_entry = {
+                "index": i + 1,
+                "stem": f"seg_{i + 1:04d}",
+                "frames": 107,
+                "context_frames": 0,
+                "created": f"2026-11-06T11:00:{i:02d}",
+                "latent_width": 64,
+                "latent_height": 64,
+                "video": {"file": f"seg_{i + 1:04d}.mp4", "frames": 107, "fps": 24},
+                "timeline": {"box": f"b{i}", "seed": i + 1},
+            }
+            self._save_seg(self.folder, seg_entry["stem"], 107, 1.0, seg_entry)
+            with open(os.path.join(self.folder, seg_entry["video"]["file"]), "wb") as handle:
+                handle.write(b"fake-mp4")
+            manifest_segs.append(seg_entry)
+
+            patch_entry = {
+                "patch": f"p{i}",
+                "stem": f"patch_p{i}",
+                "frames": 56,
+                "context_frames": 0,
+                "created": f"2026-11-06T11:01:{i:02d}",
+                "base_take": seg_entry["created"],
+                "latent_width": 64,
+                "latent_height": 64,
+                "video": {"file": f"patch_p{i}.mp4", "frames": 56, "fps": 24},
+            }
+            self._save_seg(self.folder, patch_entry["stem"], 56, 1.0, patch_entry)
+            with open(os.path.join(self.folder, patch_entry["video"]["file"]), "wb") as handle:
+                handle.write(b"fake-mp4")
+            manifest_patches.append(patch_entry)
+
+        active_boxes = []
+        for i in range(4):
+            box = _box(f"b{i}", 107, cut=True, seed=i + 1)
+            box["source_take"] = f"2026-11-06T11:00:{i:02d}"
+            box["patches"] = [{
+                "id": f"p{i}",
+                "kind": "take",
+                "in_frame": 0,
+                "out_frame": 48,
+                "source_take": f"2026-11-06T11:01:{i:02d}",
+            }]
+            active_boxes.append(box)
+        store.write_manifest(
+            self.folder,
+            {"version": 1, "name": "seq", "segments": manifest_segs, "patches": manifest_patches, "takes": []},
+        )
+
+        calls = 0
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None), \
+                mock.patch.object(takes, "saved_takes", spy):
+            res_active = timeline_node.request_status(
+                {"name": "seq", "timeline": json.dumps(_doc(active_boxes)), "settings": KNOWN},
+                materialize=False,
+            )
+        self.assertTrue(res_active["ok"], res_active)
+        self.assertEqual(calls, 0, "request_status must not call saved_takes when all referenced takes live in manifest")
+
+    def test_follow_scans_saved_takes_once_and_preserves_order(self):
+        boxes = [_box("a", 107, cut=True, seed=10), _box("b", 107, cut=True, seed=20)]
+        doc = {
+            "version": 1,
+            "prompt": "",
+            "boxes": boxes,
+            "bridges": [{"before": "b", "frames": 29, "prompt": "Bridge prompt.", "seed": 30}],
+        }
+        parsed = rules.parse(json.dumps(doc))
+        old_doc = {
+            "version": 1,
+            "prompt": "",
+            "boxes": [_box("a", 107, cut=True, seed=1), _box("b", 107, cut=True, seed=2)],
+            "bridges": [{"before": "b", "frames": 29, "prompt": "Bridge prompt.", "seed": 30}],
+        }
+        parsed_old = rules.parse(json.dumps(old_doc))
+        settings_a = rules.box_settings(True, "t2va", 64, 64, 39, True, "match")
+        settings_b = rules.box_settings(True, "t2va", 64, 64, 39, True, "match")
+
+        # Active segments have outdated seeds (1 and 2); matching takes (seeds 10 and 20) live under takes/.
+        cur_a = {
+            "index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0,
+            "created": "2026-11-06T09:00:00", "latent_width": 64, "latent_height": 64,
+            "video": {"file": "seg_0001.mp4", "frames": 107, "fps": 24},
+            "timeline": {"box": "a", "prompt": rules.assemble_prompt(parsed_old, 0), "seed": 1,
+                         "layout": rules.layout_key(parsed_old, 0, 39), "settings": settings_a},
+        }
+        cur_b = {
+            "index": 2, "stem": "seg_0002", "frames": 107, "context_frames": 0,
+            "created": "2026-11-06T09:01:00", "latent_width": 64, "latent_height": 64,
+            "video": {"file": "seg_0002.mp4", "frames": 107, "fps": 24},
+            "timeline": {"box": "b", "prompt": rules.assemble_prompt(parsed_old, 1), "seed": 2,
+                         "layout": rules.layout_key(parsed_old, 1, 39), "settings": settings_b},
+        }
+        self._save_seg(self.folder, "seg_0001", 107, 1.0, cur_a)
+        self._save_seg(self.folder, "seg_0002", 107, 1.0, cur_b)
+        for fname in ("seg_0001.mp4", "seg_0002.mp4"):
+            with open(os.path.join(self.folder, fname), "wb") as handle:
+                handle.write(b"fake-mp4")
+
+        take_a_dir = os.path.join(self.folder, "takes", "seg_0001_20261106-100000")
+        take_b_dir = os.path.join(self.folder, "takes", "seg_0002_20261106-100100")
+        take_br_dir = os.path.join(self.folder, "takes", "bridge@b_20261106-100200")
+        extra_dir = os.path.join(self.folder, "takes", "seg_0001_20261106-080000")
+        for d in (take_a_dir, take_b_dir, take_br_dir, extra_dir):
+            os.makedirs(d)
+
+        saved_a = {
+            "index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0,
+            "created": "2026-11-06T10:00:00", "latent_width": 64, "latent_height": 64,
+            "video": {"file": "seg_0001.mp4", "frames": 107, "fps": 24},
+            "timeline": {"box": "a", "prompt": rules.assemble_prompt(parsed, 0), "seed": 10,
+                         "layout": rules.layout_key(parsed, 0, 39), "settings": settings_a},
+        }
+        saved_b = {
+            "index": 2, "stem": "seg_0002", "frames": 107, "context_frames": 0,
+            "created": "2026-11-06T10:01:00", "latent_width": 64, "latent_height": 64,
+            "video": {"file": "seg_0002.mp4", "frames": 107, "fps": 24},
+            "timeline": {"box": "b", "prompt": rules.assemble_prompt(parsed, 1), "seed": 20,
+                         "layout": rules.layout_key(parsed, 1, 39), "settings": settings_b},
+        }
+        bridge_known = bridges.settings(64, 64, 39, True, audio_context_frames=0)
+        bridge_key = bridges.key(parsed, parsed.bridges[0], bridge_known)
+        saved_br = {
+            "box": "b", "stem": bridges.stem("b"), "frames": 29 + 2 * 39, "context_frames": 39,
+            "created": "2026-11-06T10:02:00", "latent_width": 64, "latent_height": 64,
+            "video": {"file": f"{bridges.stem('b')}.mp4", "frames": 29 + 2 * 39, "fps": 24},
+            "bridge_key": bridge_key,
+            "timeline": {"bridge": "b", "seed": 30},
+        }
+        extra_a = {
+            "index": 1, "stem": "seg_0001", "frames": 107, "context_frames": 0,
+            "created": "2026-11-06T08:00:00", "latent_width": 64, "latent_height": 64,
+            "video": {"file": "seg_0001.mp4", "frames": 107, "fps": 24},
+            "timeline": {"box": "a", "prompt": rules.assemble_prompt(parsed, 0), "seed": 999,
+                         "layout": rules.layout_key(parsed, 0, 39), "settings": settings_a},
+        }
+        self._save_seg(take_a_dir, "seg_0001", 107, 2.0, saved_a)
+        self._save_seg(take_b_dir, "seg_0002", 107, 2.0, saved_b)
+        self._save_seg(take_br_dir, bridges.stem("b"), 29 + 2 * 39, 2.0, saved_br)
+        self._save_seg(extra_dir, "seg_0001", 107, 3.0, extra_a)
+        for dest, fname in (
+            (take_a_dir, "seg_0001.mp4"),
+            (take_b_dir, "seg_0002.mp4"),
+            (take_br_dir, f"{bridges.stem('b')}.mp4"),
+            (extra_dir, "seg_0001.mp4"),
+        ):
+            with open(os.path.join(dest, fname), "wb") as handle:
+                handle.write(b"fake-mp4")
+        store.write_manifest(self.folder, {"version": 1, "name": "seq", "segments": [cur_a, cur_b], "takes": []})
+
+        body = {"name": "seq", "timeline": json.dumps(doc), "settings": KNOWN}
+        calls = 0
+        real_saved_takes = takes.saved_takes
+
+        def spy(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_saved_takes(*args, **kwargs)
+
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None), \
+                mock.patch.object(takes, "saved_takes", spy), \
+                mock.patch.object(bridges, "reason", lambda *a, **k: ""):
+            seq = takes._Sequence(body)
+            followed = takes._follow_sequence(seq)
+
+        self.assertEqual(calls, 1, "_follow_sequence must scan takes/ only once across multiple box and bridge put-backs")
+        self.assertEqual(
+            followed,
+            [
+                {"box": "a", "created": "2026-11-06T10:00:00"},
+                {"box": "b", "created": "2026-11-06T10:01:00"},
+                {"bridge": "b", "created": "2026-11-06T10:02:00"},
+            ],
+        )
+        # Incremental sequence.saved order and contents must match a fresh saved_takes scan identically.
+        fresh = real_saved_takes(self.folder)
+        self.assertEqual(seq.saved, fresh)
+
+        # Also verify public takes.follow() entry point scans takes/ once when switching back to seeds 1 and 2.
+        calls = 0
+        back_doc = {
+            "version": 1,
+            "prompt": "",
+            "boxes": [_box("a", 107, cut=True, seed=1), _box("b", 107, cut=True, seed=2)],
+            "bridges": [{"before": "b", "frames": 29, "prompt": "Bridge prompt.", "seed": 30}],
+        }
+        back_body = {"name": "seq", "timeline": json.dumps(back_doc), "settings": KNOWN}
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None), \
+                mock.patch.object(takes, "saved_takes", spy), \
+                mock.patch.object(bridges, "reason", lambda *a, **k: ""):
+            followed_back = takes.follow(back_body)
+        self.assertEqual(calls, 1, "takes.follow must scan takes/ once across multiple put-backs")
+        self.assertEqual(
+            followed_back,
+            [
+                {"box": "a", "created": "2026-11-06T09:00:00"},
+                {"box": "b", "created": "2026-11-06T09:01:00"},
+            ],
+        )
+
+        # Fallback: if incremental folder scan raises OSError, reload resets _saved to None for a full rescan.
+        fresh_after = real_saved_takes(self.folder)
+        with mock.patch.object(takes, "_scan_take_folder", side_effect=OSError("disk error")):
+            seq.reload(removed_folder="takes/nonexistent", added_folders=["takes/missing"])
+        self.assertIsNone(seq._saved)
+        self.assertIsNone(seq._by_target)
+        self.assertEqual(seq.saved, fresh_after)
+
+    def test_take_index_tie_breaking_matches_linear_scan(self):
+        dup_created = "2026-11-06T10:00:00"
+        folders = [
+            "seg_0001_20261106-100000",
+            "seg_0001_20261106-100000-2",
+            "seg_0001_20261106-100000-3",
+        ]
+        for idx, name in enumerate(folders):
+            tdir = os.path.join(self.folder, "takes", name)
+            os.makedirs(tdir)
+            entry = {
+                "index": 1,
+                "stem": "seg_0001",
+                "frames": 22,
+                "context_frames": 0,
+                "created": dup_created,
+                "timeline": {"box": "a", "seed": idx + 1},
+            }
+            self._save_seg(tdir, "seg_0001", 22, float(idx), entry)
+
+        manifest = {"version": 1, "name": "seq", "segments": [], "takes": []}
+        linear = stacks._find_take_by_created(self.folder, manifest, dup_created)
+        self.assertIsNotNone(linear)
+        self.assertTrue(linear[0].endswith("seg_0001_20261106-100000-3"))
+
+        calls = 0
+        real_saved_takes = takes.saved_takes
+
+        def spy(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_saved_takes(*args, **kwargs)
+
+        with mock.patch.object(takes, "saved_takes", spy):
+            idx = stacks.TakeIndex(self.folder)
+            indexed1 = stacks._find_take_by_created(self.folder, manifest, dup_created, take_index=idx)
+            indexed2 = stacks._find_take_by_created(self.folder, manifest, dup_created, take_index=idx)
+            missing = stacks._find_take_by_created(self.folder, manifest, "2026-11-06T99:99:99", take_index=idx)
+        self.assertEqual(calls, 1)
+        self.assertEqual(indexed1, linear)
+        self.assertEqual(indexed2, linear)
+        self.assertIsNone(missing)
+
+        box = _box("a", 107, cut=True)
+        box["source_take"] = dup_created
+        parsed = rules.parse(json.dumps(_doc([box])))
+        linear_base = patches._find_base_entry(parsed, 0, self.folder, manifest)
+        indexed_base = patches._find_base_entry(parsed, 0, self.folder, manifest, take_index=idx)
+        self.assertEqual(indexed_base, linear_base)
+        self.assertEqual(indexed_base["timeline"]["seed"], 3)
 
 
 class SequenceRWLockTest(unittest.TestCase):
