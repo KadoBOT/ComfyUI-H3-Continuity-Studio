@@ -11,6 +11,7 @@ import torch
 from comfy_api.latest import io, ui
 
 from .. import audio_tracks, bridges, latents, media, run_record, store, timing
+from ..interrupt import check_interrupted
 from ..sequence_auth import authorize_sequence, sequence_owner
 from .locks import (
     UNSAVED,
@@ -169,7 +170,7 @@ def save_patch(cls, folder, manifest, segment, latent, images, audio, fps, crf=1
                 entry["played"] = int(base_played)
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment))
+                             run_record.of(cls, segment), check_cancel=check_interrupted)
             store.save_segment(folder, entry, save_video, save_audio, waveform)
 
         manifest.setdefault("patches", []).append(entry)
@@ -542,7 +543,7 @@ def save_flatten(cls, segment, video, audio_latent, frames, fps, crf, images, wa
                 stack_meta = takes.read_entry(os.path.join(folder, stack_stem + ".safetensors")) or {}
                 sample_rate = stack_meta.get("audio_sample_rate")
                 if raw_wave is not None and sample_rate:
-                    if not stack_meta.get("stack") and int(stack_meta.get("context_frames") or 0) > 0:
+                    if int(stack_meta.get("context_frames") or 0) > 0:
                         s_ctx = int(stack_meta["context_frames"])
                         vis = int(record.get("played") or store.played_frames(stack_meta))
                         p0 = timing.sample_at_frame(s_ctx, int(sample_rate))
@@ -609,7 +610,7 @@ def save_flatten(cls, segment, video, audio_latent, frames, fps, crf, images, wa
 
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment))
+                             run_record.of(cls, segment), check_cancel=check_interrupted)
             elif staged_mp4 is not None:
                 dst_file = new_stem + ".mp4"
                 dst_mp4 = os.path.join(folder, dst_file)
@@ -681,7 +682,7 @@ def save_replacement(cls, segment, video, audio_latent, frames, fps, crf, images
             entry['audio_continuation'] = segment.audio_continuation
         if images is not None:
             _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                         run_record.of(cls, segment))
+                         run_record.of(cls, segment), check_cancel=check_interrupted)
             from .. import color
             if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                     and images.shape[1] == height and images.shape[2] == width

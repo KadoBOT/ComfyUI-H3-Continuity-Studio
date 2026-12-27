@@ -33,13 +33,11 @@ jobs:
       - run: uv run --project mcp_adapter python -m unittest discover -s mcp_adapter/tests -t mcp_adapter -v
 
   host-guardrails:
-    name: MCP route & node coverage guardrails
+    name: MCP route, node coverage & workflow guardrails
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m unittest discover -s tests -t . -p test_mcp_coverage_guardrail.py -v
-      - run: python -m unittest discover -s tests -t . -p test_import_graph_guardrail.py -v
-      - run: python -m unittest discover -s tests -t . -p test_node_contracts_and_helpers.py -v
+      - run: python -m unittest tests.test_mcp_coverage_guardrail tests.test_workflow_schema_guardrail tests.python.test_reference_workflow tests.test_import_graph_guardrail tests.test_node_contracts_and_helpers -v

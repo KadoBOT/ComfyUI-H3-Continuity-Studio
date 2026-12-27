@@ -34,7 +34,7 @@ def guide_frame(frames, entry):
 
 
 def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space="sRGB", codec="H.264",
-                 run=None):
+                 run=None, check_cancel=None):
     """Writes the video of the entry's new frames, without the carried ones, its last frame, and (for continuing
     segments) the trailing decoded overlap frames right before `trim` for seamless full-video blending. `run`
     (a `run_record.Run`) puts the run's workflow in the video and its models and LoRAs in the entry."""
@@ -68,8 +68,20 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
     if waveform is not None:
         segment_audio = (waveform[:, timing.sample_at_frame(front, sample_rate):end_sample], sample_rate)
     file = entry["stem"] + ".mp4"
-    encoded = media.write_segment_video(os.path.join(folder, file), new_images, fps, crf, segment_audio,
-                                        color_space=color_space, codec=codec, metadata=run and run.metadata)
+    video_path = os.path.join(folder, file)
+    video_tmp = video_path + ".tmp.mp4"
+    try:
+        encoded = media.write_segment_video(video_tmp, new_images, fps, crf, segment_audio,
+                                            color_space=color_space, codec=codec, metadata=run and run.metadata,
+                                            check_cancel=check_cancel)
+        os.replace(video_tmp, video_path)
+    except BaseException:
+        if os.path.exists(video_tmp):
+            try:
+                os.remove(video_tmp)
+            except OSError:
+                pass
+        raise
     if run is not None and run.generation is not None:
         entry["generation"] = run.generation
     overlap_record = None
@@ -82,11 +94,19 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
             overlap_tmp = overlap_path + ".tmp.mp4"
             try:
                 media.write_segment_video(overlap_tmp, overlap_images, fps, min(int(crf), 10), None,
-                                          color_space=color_space, codec=codec)
+                                          color_space=color_space, codec=codec, check_cancel=check_cancel)
                 os.replace(overlap_tmp, overlap_path)
             except BaseException:
                 if os.path.exists(overlap_tmp):
-                    os.remove(overlap_tmp)
+                    try:
+                        os.remove(overlap_tmp)
+                    except OSError:
+                        pass
+                if os.path.exists(video_path):
+                    try:
+                        os.remove(video_path)
+                    except OSError:
+                        pass
                 raise
             overlap_record = {"file": overlap_file, "frames": int(overlap_images.shape[0]), "fps": fps,
                               "color_space": color_space, "codec": codec}
@@ -383,7 +403,7 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
-                       timeline=None):
+                       timeline=None, check_cancel=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it plays them instead of the
     segments' audio, on the Timeline's clock: only spliced bridges add time, and each plays its own audio there.
@@ -436,6 +456,8 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         if plan is not None:
             plan["kind"] = kind
             plan["restack"] = restack
+            if not background and check_cancel is not None:
+                plan["check_cancel"] = check_cancel
         if plan is None:
             return note
         if background:
@@ -599,6 +621,8 @@ def _finish_full_video(plan):
     kwargs = {"temporary": temporary, "preset": plan.get("preset", "medium"), "report": report}
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
+    if plan.get("check_cancel") is not None:
+        kwargs["check_cancel"] = plan["check_cancel"]
     written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
                                            plan["crf"], **kwargs)
     if written is None:

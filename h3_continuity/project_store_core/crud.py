@@ -367,23 +367,61 @@ def list_projects() -> list[dict]:
         ]
 
 
+def list_projects_by_sequence(sequence: str) -> list[dict]:
+    """List non-trashed saved projects matching `sequence` case-insensitively, newest-first."""
+    if not isinstance(sequence, str) or not sequence.strip():
+        return []
+    target_lower = sequence.strip().lower()
+    with LOCK, studio_db.connect() as db:
+        rows = db.execute(
+            """
+            SELECT p.id, p.title, p.sequence, p.updated, p.revision, p.box_count,
+                   (SELECT COUNT(*) FROM project_checkpoints c WHERE c.project_id = p.id) AS checkpoints
+            FROM projects p
+            LEFT JOIN library_meta m ON m.project_key = p.id
+            WHERE LOWER(TRIM(p.sequence)) = ?
+              AND p.revision > 0
+              AND m.trashed_at IS NULL
+            ORDER BY p.updated DESC, p.id ASC
+            """,
+            (target_lower,),
+        ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "title": row["title"] or "Untitled project",
+                "sequence": row["sequence"] or "",
+                "updated": float(row["updated"]),
+                "revision": int(row["revision"]),
+                "boxes": int(row["box_count"]),
+                "checkpoints": int(row["checkpoints"]),
+            }
+            for row in rows
+        ]
+
+
 def find_project_by_sequence(sequence: str) -> str | None:
     """Return an existing non-trashed project_id owning `sequence`, or None."""
     if not isinstance(sequence, str) or not sequence.strip():
         return None
     try:
-        target = os.path.normcase(store.validate_name(sequence))
+        validated = store.validate_name(sequence)
     except ValueError:
         return None
+    target = os.path.normcase(validated)
+    target_lower = validated.strip().lower()
     with LOCK, studio_db.connect() as db:
         rows = db.execute(
             """
             SELECT p.id, p.sequence, COALESCE(m.archived, 0) AS archived, p.updated
             FROM projects p
             LEFT JOIN library_meta m ON m.project_key = p.id
-            WHERE p.revision > 0 AND m.trashed_at IS NULL
+            WHERE LOWER(TRIM(p.sequence)) = ?
+              AND p.revision > 0
+              AND m.trashed_at IS NULL
             ORDER BY COALESCE(m.archived, 0) ASC, p.updated DESC, p.id ASC
-            """
+            """,
+            (target_lower,),
         ).fetchall()
         for row in rows:
             seq = row["sequence"]

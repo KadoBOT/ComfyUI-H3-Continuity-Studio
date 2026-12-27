@@ -3,7 +3,8 @@
 import os
 import re
 
-from .timeline_core import primitives as rules, studio_pictures
+from . import studio_pictures
+from .timeline_core import primitives as rules
 
 
 def kind(name):

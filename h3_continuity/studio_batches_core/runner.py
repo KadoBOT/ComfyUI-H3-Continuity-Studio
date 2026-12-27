@@ -2,6 +2,8 @@
 
 from .runner_exec import (
     _handle_interrupted as _runner_handle_interrupted,
+    _run_draft_video_build as _runner_run_draft_video_build,
+    _schedule_draft_video_build as _runner_schedule_draft_video_build,
     _submit_current_step as _runner_submit_current_step,
     _tick_running as _runner_tick_running,
 )
@@ -54,6 +56,7 @@ class StudioBatchRunner:
         self._task: asyncio.Task | None = None
         self._closing = False
         self._missing_strikes: dict[str, int] = {}
+        self._bg_tasks: set[asyncio.Task] = set()
 
     def _emit_updated(self, summary: dict[str, Any], *, step_completed: bool = False) -> None:
         send = getattr(self.instance, "send_sync", None)
@@ -269,6 +272,11 @@ class StudioBatchRunner:
                 await task
             except asyncio.CancelledError:
                 pass
+        bg_tasks = [bg for bg in list(self._bg_tasks) if not bg.done()]
+        for bg in bg_tasks:
+            bg.cancel()
+        if bg_tasks:
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
 
     async def recover_on_startup(self) -> list[dict[str, Any]]:
         """Pause all unfinished running/queued batches on boot without submitting any prompts."""
@@ -514,7 +522,7 @@ class StudioBatchRunner:
             self._wake.set()
             return summary
 
-    async def resume_batch(self, batch_id: str) -> dict[str, Any]:
+    async def resume_batch(self, batch_id: str, *, skip_failed: bool = False) -> dict[str, Any]:
         async with self._lock:
             batch = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
             if batch is None:
@@ -537,9 +545,53 @@ class StudioBatchRunner:
                 ):
                     base_timeline = copy.deepcopy(latest["timeline"])
 
+            steps = copy.deepcopy(batch["steps"])
+            idx = int(batch["current_index"])
+            total = int(batch["total_steps"])
+
+            if skip_failed:
+                step_failed = (
+                    0 <= idx < len(steps)
+                    and (
+                        steps[idx].get("state") == "failed"
+                        or batch.get("pause_reason") in ("step_failed", "step_interrupted")
+                    )
+                )
+                if not step_failed:
+                    raise BatchError(
+                        "step_not_failed",
+                        f"Batch {batch_id!r} has no failed or interrupted step to skip.",
+                        status=409,
+                    )
+                steps[idx]["state"] = "skipped"
+                steps[idx]["prompt_id"] = None
+                idx += 1
+                if idx >= total or idx >= len(steps):
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "succeeded",
+                            "current_index": idx,
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "",
+                            "error": None,
+                            "steps": steps,
+                        },
+                        prune_terminal=True,
+                    )
+                    self._missing_strikes.pop(batch_id, None)
+                    self._emit_updated(summary, step_completed=False)
+                    self._wake.set()
+                    return summary
+            elif 0 <= idx < len(steps) and steps[idx].get("state") in ("failed", "cancelled"):
+                steps[idx]["state"] = "pending"
+                steps[idx]["prompt_id"] = None
+                steps[idx]["error"] = None
+
             if batch["mode"] == "steps":
-                idx = int(batch["current_index"])
-                steps = batch["steps"]
                 if 0 <= idx < len(steps):
                     try:
                         prepare_batch_step(
@@ -560,10 +612,13 @@ class StudioBatchRunner:
                 batch_id,
                 {
                     "state": "queued",
+                    "current_index": idx,
                     "pause_requested": False,
                     "cancel_requested": False,
                     "pause_reason": "",
                     "current_prompt_id": None,
+                    "error": None,
+                    "steps": steps,
                     "base_timeline_json": _encode_json(base_timeline),
                 },
             )
@@ -574,11 +629,11 @@ class StudioBatchRunner:
 
     async def cancel_batch(self, batch_id: str) -> dict[str, Any]:
         async with self._lock:
-            batch = await asyncio.to_thread(get_batch, batch_id, include_graph=False)
+            batch = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
             if batch is None:
                 raise BatchError("batch_not_found", f"Batch {batch_id!r} not found.", status=404)
             if batch["state"] in TERMINAL_STATES:
-                return batch
+                return await asyncio.to_thread(get_batch, batch_id, include_graph=False) or batch
 
             prompt_id = batch.get("current_prompt_id")
             if batch["state"] == "running" and prompt_id:
@@ -615,6 +670,7 @@ class StudioBatchRunner:
             )
             self._missing_strikes.pop(batch_id, None)
             self._emit_updated(summary, step_completed=False)
+            self._schedule_draft_video_build(batch)
             self._wake.set()
             return summary
 
@@ -649,6 +705,7 @@ class StudioBatchRunner:
                     prune_terminal=True,
                 )
                 self._emit_updated(summary, step_completed=False)
+                self._schedule_draft_video_build(nxt)
                 return True
             if nxt["pause_requested"]:
                 summary = await asyncio.to_thread(
@@ -665,6 +722,12 @@ class StudioBatchRunner:
                 return True
 
             return await self._submit_current_step(nxt)
+
+    def _schedule_draft_video_build(self, *args, **kwargs):
+        return _runner_schedule_draft_video_build(self, *args, **kwargs)
+
+    def _run_draft_video_build(self, *args, **kwargs):
+        return _runner_run_draft_video_build(self, *args, **kwargs)
 
     def _tick_running(self, *args, **kwargs):
         return _runner_tick_running(self, *args, **kwargs)

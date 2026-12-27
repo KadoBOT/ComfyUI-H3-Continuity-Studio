@@ -11,6 +11,7 @@ import torch
 from comfy_api.latest import io, ui
 
 from .. import audio_tracks, bridges, latents, media, run_record, store, timing
+from ..interrupt import check_interrupted
 from ..node_contracts import CATEGORY, SegmentType
 from ..sequence_auth import authorize_sequence, sequence_owner
 from .save_patch_helpers import (
@@ -192,7 +193,7 @@ class H3C_SaveSegment(io.ComfyNode):
             try:
                 if images is not None:
                     _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                                 run_record.of(cls, segment))
+                                 run_record.of(cls, segment), check_cancel=check_interrupted)
                 if guide_frames is not None:
                     store.save_guide_frame(folder, entry, guide_frame(guide_frames, entry))
                     if entry["context_frames"] == 0 and guide_frames.shape[0] > 0:
@@ -254,7 +255,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 joined = (manifest if segment.box_order is None
                           else {**manifest, "segments": store.placed(manifest, len(segment.box_order))})
                 info += " " + rebuild_full_video(folder, sequence.name, joined, crf, spliced,
-                                                 managed_owner=sequence_owner(cls), restack=segment.restack)
+                                                 managed_owner=sequence_owner(cls), restack=segment.restack,
+                                                 check_cancel=check_interrupted)
             if notes:
                 info += " " + " ".join(notes)
         _notify(sequence.name)
@@ -296,7 +298,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry['audio_continuation'] = segment.audio_continuation
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment))
+                             run_record.of(cls, segment), check_cancel=check_interrupted)
                 from .. import color
                 if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                         and images.shape[1] == height and images.shape[2] == width
@@ -350,7 +352,7 @@ class H3C_SaveSegment(io.ComfyNode):
                 entry["played"] = record["played"]
             if images is not None:
                 _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                             run_record.of(cls, segment))
+                             run_record.of(cls, segment), check_cancel=check_interrupted)
                 from .. import color
                 if (abs(float(fps) - 24.0) <= 1e-3 and images.shape[0] >= entry["frames"]
                         and images.shape[1] == height and images.shape[2] == width

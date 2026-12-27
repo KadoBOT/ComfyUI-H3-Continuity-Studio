@@ -49,6 +49,7 @@ from .project_store_core.crud import (  # noqa: F401
     _validate_save_current_payload,
     find_project_by_sequence,
     list_projects,
+    list_projects_by_sequence,
     load_current,
     load_current_meta,
     load_workflow_snapshot,

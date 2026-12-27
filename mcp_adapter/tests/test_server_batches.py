@@ -177,7 +177,15 @@ class ServerBatchesTest(unittest.TestCase):
 
         res_resume = self.tools.h3_batch_jobs(action='resume', batch_id='b-1')
         self.assertEqual(res_resume['batch']['state'], 'queued')
-        self.assertEqual(len(self._requests('POST', '/h3c/timeline/batches/b-1/resume')), 1)
+        resume_reqs = self._requests('POST', '/h3c/timeline/batches/b-1/resume')
+        self.assertEqual(len(resume_reqs), 1)
+        self.assertEqual(json.loads(resume_reqs[-1]['body']), {})
+
+        res_skip = self.tools.h3_batch_jobs(action='resume', batch_id='b-1', skip_failed=True)
+        self.assertEqual(res_skip['batch']['state'], 'queued')
+        resume_reqs = self._requests('POST', '/h3c/timeline/batches/b-1/resume')
+        self.assertEqual(len(resume_reqs), 2)
+        self.assertEqual(json.loads(resume_reqs[-1]['body']), {'skip_failed': True})
 
         res_cancel = self.tools.h3_batch_jobs(action='cancel', batch_id='b-1')
         self.assertEqual(res_cancel['batch']['state'], 'cancelled')

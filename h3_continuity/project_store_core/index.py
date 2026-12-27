@@ -136,13 +136,13 @@ def _upsert_meta_and_fts_in_tx(
 
     fts_title = f"{custom_title} {title}".strip() if custom_title and custom_title != title else title
     fts_body = _extract_fts_body(timeline, story_settings)
-    db.execute("DELETE FROM projects_fts WHERE project_key = ?", (project_id,))
-    db.execute(
-        """
-        INSERT INTO projects_fts (project_key, title, sequence, folder, body)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (project_id, fts_title or "", sequence or "", resolved_folder, fts_body or ""),
+    studio_db.fts_upsert_in_tx(
+        db,
+        project_id,
+        title=fts_title or "",
+        sequence=sequence or "",
+        folder=resolved_folder,
+        body=fts_body or "",
     )
     return {
         "project_key": project_id,
@@ -233,13 +233,13 @@ def sync_all_fts() -> None:
             title = row["title"] or ""
             fts_title = f"{custom_title} {title}".strip() if custom_title and custom_title != title else title
             fts_body = _extract_fts_body(tl, ss)
-            db.execute("DELETE FROM projects_fts WHERE project_key = ?", (row["id"],))
-            db.execute(
-                """
-                INSERT INTO projects_fts (project_key, title, sequence, folder, body)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (row["id"], fts_title, row["sequence"] or "", row["folder"] or "", fts_body),
+            studio_db.fts_upsert_in_tx(
+                db,
+                row["id"],
+                title=fts_title,
+                sequence=row["sequence"] or "",
+                folder=row["folder"] or "",
+                body=fts_body,
             )
 
 

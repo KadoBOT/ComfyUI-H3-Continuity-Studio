@@ -83,7 +83,7 @@ def authorize_sequence(name, owner, operation):
         ):
             return job
     elif lease["kind"] == "mutation" and owner.get("operation_id") == lease["id"]:
-        with records.transaction() as db:
+        with records.read_transaction() as db:
             row = db.execute("SELECT data,state FROM mutations WHERE id=?", (lease["id"],)).fetchone()
         if row and row["state"] == "pending":
             mutation = json.loads(row["data"])

@@ -46,6 +46,7 @@ from .frame_grid import (
 from .planning import (
     memory_sources,
 )
+from .slots import box_slots
 from .bridges_parse import (
     _bridges,
 )
