@@ -13,10 +13,12 @@
         "ps_lora": {
           "class_type": "LoraLoaderModelOnly",
           "inputs": {
-            "model": [
-              "1409",
-              0
-            ],
+            "model": {
+              "$link": {
+                "role": "guider",
+                "input": "model"
+              }
+            },
             "lora_name": "h3_antiburn_universal_v1.safetensors",
             "strength_model": 0.3
           }
@@ -24,12 +26,18 @@
         "ps_cm": {
           "class_type": "H3C_ContinuationModel",
           "inputs": {
-            "model": [
-              "1409",
-              0
-            ],
+            "model": {
+              "$link": {
+                "role": "guider",
+                "input": "model"
+              }
+            },
             "segment": [
-              "1672",
+              {
+                "$select": {
+                  "class_type": "H3C_Timeline"
+                }
+              },
               3
             ],
             "continuation_model": [
@@ -38,7 +46,7 @@
             ]
           }
         },
-        "115": {
+        "$select:role=guider": {
           "inputs": {
             "model": [
               "ps_cm",
