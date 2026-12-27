@@ -24,8 +24,9 @@ Story's `thinking`. For each box it gets:
 - the join and its note and, unless the box starts a new scene, the box before's last frame and how it ended.
 
 It reports only differences a viewer would notice: a character, prop or place that doesn't match its pictures or its
-wording, or a join that doesn't match the box before. Camera moves, framing, motion, blur and artefacts aren't
-reported.
+wording, a broken join or same-scene exposure jump (including framing scale breaks across a continuation), or
+unrequested screen FX and overlays (such as vignette, heavy film grain, crackle, borders, or lens flares). Minor motion
+blur during fast movement isn't reported.
 
 ## Reading the result
 
@@ -42,7 +43,7 @@ section can play the old render and put it back (see [Takes](TIMELINE-TAKES.md))
 
 **Drift** compares the box's colour with its scene's first box, the nearest box at or before it that cuts to a new
 scene, or box 1. The colour is the mean in CIELAB of the frames the check looks at. A shift of 8 or more on the a\*b\*
-colour plane names its larger direction: warmer or cooler, redder or greener. A change of 10 or more in L\* reads as a
+colour plane names its larger direction: warmer or cooler, redder or greener. A change of 4.5 or more in L\* reads as a
 percentage of the first box's lightness. Together they read like "Drift: warmer and 12% darker than box 1." Below
 both steps there is no drift line, and the scene's first box has none.
 

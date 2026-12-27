@@ -899,6 +899,10 @@ def read_request(body):
     return parsed, folder, known, None if context in (None, "") else int(context)
 
 
+def _layer_entries(manifest):
+    return {entry["layer"]: entry for entry in (manifest or {}).get("layers", []) if entry.get("layer")}
+
+
 def saved_manifest(folder, parsed, persist=False):
     """The sequence's manifest with every saved segment numbered by its box's place in `parsed` (store.align), so a
     box that moved keeps its take. With `persist`, a changed numbering is written back."""
@@ -955,17 +959,21 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
         reason = str(error).removeprefix("H3 Timeline: ")
         return "length", reason[:1].upper() + reason[1:] + ("" if reason.endswith(".") else ".")
     saved = record.get("memories", [])
+    layer_manifest = manifest if manifest is not None else (store.load_manifest(folder) if parsed.layers else None)
+    layer_entries = _layer_entries(layer_manifest)
     try:
-        memories = visual_memory.records(parsed, index, folder, entries, is_done, known.get("width"), known.get("height"))
+        memories = visual_memory.records(
+            parsed, index, folder, entries, is_done, known.get("width"), known.get("height"), layer_entries
+        )
     except ValueError as error:
         reason = str(error).removeprefix("H3 Timeline: ")
         return "memory", reason[:1].upper() + reason[1:] + "."
     if not store.has_segment_latents(files or folder, entry):
         return "files", "Its saved latents are missing."
     if ([[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-          item.get("new_scene", False)] for item in saved]
+          item.get("new_scene", False), item.get("layer")] for item in saved]
             != [[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-                 item.get("new_scene", False)] for item in memories]):
+                 item.get("new_scene", False), item.get("layer")] for item in memories]):
         return "sources", "Its visual memory sources changed."
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."
@@ -2988,6 +2996,7 @@ class H3C_Timeline(io.ComfyNode):
         plans = {}
         checked = {}
         by_index = {entry["index"]: entry for entry in manifest["segments"]}
+        layer_entries = _layer_entries(manifest)
         voices = {}
 
         def media(target, index):
@@ -3016,7 +3025,7 @@ class H3C_Timeline(io.ComfyNode):
                 return checked[index]
             try:
                 box = plan(index)
-                memories = visual_memory.records(parsed, index, folder, by_index, is_done, width, height)
+                memories = visual_memory.records(parsed, index, folder, by_index, is_done, width, height, layer_entries)
             except ValueError:
                 checked[index] = False
                 return False
@@ -3215,7 +3224,7 @@ class H3C_Timeline(io.ComfyNode):
                 manifest, context, carried_audio=effective_carry_audio,
             )
         sequence = continuity.SequenceRef(name, folder, next_index + 1, previous, video, audio)
-        memories = visual_memory.records(parsed, next_index, folder, by_index, is_done, width, height)
+        memories = visual_memory.records(parsed, next_index, folder, by_index, is_done, width, height, layer_entries)
         memory_args = {}
         if video is not None:
             use_guide, guide_note = resolve_continuation_guide(
@@ -3235,9 +3244,11 @@ class H3C_Timeline(io.ComfyNode):
                         "video; falling back to finished _last.png, which may mismatch carried latents."
                     )
         if memories:
-            memory_args["memories"] = visual_memory.load(folder, by_index, memories, vae=vae, width=width, height=height)
+            memory_args["memories"] = visual_memory.load(
+                folder, by_index, memories, layer_entries, vae=vae, width=width, height=height
+            )
             memory_args["memory_frames"] = [item.get("frames") for item in memories]
-            memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories)
+            memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories, layer_entries)
             box.prompt = visual_memory.box_prompt(parsed, next_index, context, box, memories)
             sources = list(dict.fromkeys(str(item["index"]) for item in memories))
             views = "video references (preceding clip tail included)" if any(item.get("whole") for item in memories) else "earlier 5-frame views"
@@ -4144,7 +4155,7 @@ class H3C_Timeline(io.ComfyNode):
         plan = layers.plan(parsed, index, item, context, carry_audio, width, height, ref_image_size, images, audios,
                            audio_context_frames=audio_context_frames)
         hashes = MediaHashes(images, audios)
-        layer_entries = {entry["layer"]: entry for entry in manifest.get("layers", [])}
+        layer_entries = _layer_entries(manifest)
         memories = visual_memory.records(view, index, folder, by_index, is_done, width, height, layer_entries)
         memory_args = {}
         if memories:
