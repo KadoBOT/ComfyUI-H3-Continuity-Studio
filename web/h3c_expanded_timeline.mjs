@@ -1,23 +1,23 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
+import * as model from './h3c_timeline_model.mjs?v=04f900371037';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=908be6eadeba';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=8943d58c0a19';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=04f900371037';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=c537e18b952b';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=cfea900f0374';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=cd10ecd4d326';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=2c1861f4bf72';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=bf080de79fff';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=a4b6a45db7fd';
-import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=951cbbcf03d7';
+import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=908be6eadeba';
+import { icon } from './h3c_icons.mjs?v=f3365888cb6a';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=04f900371037';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=99cdd3613405';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=47cff42f4676';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=b671b61719a4';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=1c1f0d134d6d';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -33,8 +33,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=470ff14ed0f6';
-import { placeClip } from './h3c_track_editor.mjs?v=f2959a72af7f';
+} from './h3c_timeline_interactions.mjs?v=ecada1d02306';
+import { placeClip } from './h3c_track_editor.mjs?v=12c6a1ffe0f9';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
