@@ -25,6 +25,31 @@ from .index import (
     _upsert_meta_and_fts_in_tx,
 )
 
+def _validate_save_current_payload(
+    project_id,
+    *,
+    title,
+    sequence,
+    timeline,
+    story_settings=None,
+    expected_revision=None,
+    folder: str | None = None,
+) -> tuple[str, str, str | None, dict | None, str | None]:
+    """Validate and normalize save_current inputs without touching SQLite or disk."""
+    pid = _validate_id(project_id, "project_id")
+    seq = _validate_sequence(sequence)
+    provided_title = _normalize_title(title) if title is not None else None
+    provided_tl = _normalize_timeline(timeline) if timeline is not None else None
+    if isinstance(provided_tl, dict):
+        prompt_spec.sync_timeline_prompts(provided_tl)
+    if story_settings is not None and not isinstance(story_settings, dict):
+        raise ValueError("story_settings must be a JSON object.")
+    if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+        raise ValueError("expected_revision must be a non-negative integer.")
+    norm_folder = studio_db._validate_mandatory_folder(folder) if folder is not None else None
+    return pid, seq, provided_title, provided_tl, norm_folder
+
+
 def save_current(
     project_id,
     *,
@@ -38,17 +63,15 @@ def save_current(
     _notify: bool = True,
 ) -> dict:
     """Atomically upsert a project in studio.sqlite3; returns {id, revision, updated, disk_sig, conflict?}."""
-    pid = _validate_id(project_id, "project_id")
-    seq = _validate_sequence(sequence)
-    provided_title = _normalize_title(title) if title is not None else None
-    provided_tl = _normalize_timeline(timeline) if timeline is not None else None
-    if isinstance(provided_tl, dict):
-        prompt_spec.sync_timeline_prompts(provided_tl)
-    if story_settings is not None and not isinstance(story_settings, dict):
-        raise ValueError("story_settings must be a JSON object.")
-    if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
-        raise ValueError("expected_revision must be a non-negative integer.")
-    norm_folder = studio_db._validate_mandatory_folder(folder) if folder is not None else None
+    pid, seq, provided_title, provided_tl, norm_folder = _validate_save_current_payload(
+        project_id,
+        title=title,
+        sequence=sequence,
+        timeline=timeline,
+        story_settings=story_settings,
+        expected_revision=expected_revision,
+        folder=folder,
+    )
     clean_client_id = str(client_id or "")
 
     with LOCK:

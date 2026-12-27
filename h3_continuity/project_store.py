@@ -46,6 +46,7 @@ from .project_store_core.index import (  # noqa: F401
     sync_project_index,
 )
 from .project_store_core.crud import (  # noqa: F401
+    _validate_save_current_payload,
     find_project_by_sequence,
     list_projects,
     load_current,

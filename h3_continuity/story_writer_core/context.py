@@ -51,13 +51,18 @@ def _story_meta(timeline_dict: dict) -> dict:
     if not isinstance(raw, dict):
         raw = {}
     idea_images = raw.get("idea_images")
+    sanitized_idea_images = (
+        [rules.sanitize_idea_image(item) for item in idea_images if isinstance(item, dict)]
+        if isinstance(idea_images, list)
+        else []
+    )
     return {
         "title": str(raw.get("title") or ""),
         "premise": str(raw.get("premise") or ""),
         "rules": str(raw.get("rules") or ""),
         "format": str(raw.get("format") or ""),
         "template": str(raw.get("template") or ""),
-        "idea_images": copy.deepcopy(idea_images) if isinstance(idea_images, list) else [],
+        "idea_images": sanitized_idea_images,
         "continuity_notes": str(raw.get("continuity_notes") or ""),
         "total_seconds": _clamp_story_int(raw.get("total_seconds"), 0, MAX_TOTAL_SECONDS, 0),
         "pacing": _normalize_choice(raw.get("pacing"), VALID_PACINGS, "auto"),

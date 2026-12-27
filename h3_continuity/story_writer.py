@@ -151,6 +151,7 @@ from .story_writer_core.prompt_blocks import (  # noqa: F401
     _format_rendered_clip_summary,
     _format_story_direction_block,
     _format_timed_text_block,
+    _has_idea_image_source,
     _is_blank_starter_box,
     _merge_new_cast,
     _parse_outline_reply,

@@ -26,6 +26,7 @@ from .. import voice_clips
 from .helpers import (
     MediaHashes,
     _is_imported_entry,
+    _layer_entries,
     attach_soundtrack,
     box_media,
     layers_taken,
@@ -145,6 +146,7 @@ def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, c
     plans = {}
     checked = {}
     by_index = {entry["index"]: entry for entry in manifest["segments"]}
+    layer_entries = _layer_entries(manifest)
     voices = {}
 
     def media(target, index):
@@ -173,7 +175,7 @@ def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, c
             return checked[index]
         try:
             box = plan(index)
-            memories = visual_memory.records(parsed, index, folder, by_index, is_done, width, height)
+            memories = visual_memory.records(parsed, index, folder, by_index, is_done, width, height, layer_entries)
         except ValueError:
             checked[index] = False
             return False
@@ -372,7 +374,7 @@ def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, c
             manifest, context, carried_audio=effective_carry_audio,
         )
     sequence = continuity.SequenceRef(name, folder, next_index + 1, previous, video, audio)
-    memories = visual_memory.records(parsed, next_index, folder, by_index, is_done, width, height)
+    memories = visual_memory.records(parsed, next_index, folder, by_index, is_done, width, height, layer_entries)
     memory_args = {}
     if video is not None:
         use_guide, guide_note = resolve_continuation_guide(
@@ -392,9 +394,11 @@ def execute(cls, clip=None, vae=None, name="h3_story", width=1024, height=576, c
                     "video; falling back to finished _last.png, which may mismatch carried latents."
                 )
     if memories:
-        memory_args["memories"] = visual_memory.load(folder, by_index, memories, vae=vae, width=width, height=height)
+        memory_args["memories"] = visual_memory.load(
+            folder, by_index, memories, layer_entries, vae=vae, width=width, height=height
+        )
         memory_args["memory_frames"] = [item.get("frames") for item in memories]
-        memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories)
+        memory_args["memory_pixels"] = visual_memory.load_pixels(folder, by_index, memories, layer_entries)
         box.prompt = visual_memory.box_prompt(parsed, next_index, context, box, memories)
         sources = list(dict.fromkeys(str(item["index"]) for item in memories))
         views = "video references (preceding clip tail included)" if any(item.get("whole") for item in memories) else "earlier 5-frame views"

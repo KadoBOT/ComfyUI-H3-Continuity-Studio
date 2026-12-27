@@ -20,6 +20,7 @@ from .helpers import (
     FULL_VIDEO_CRF,
     MediaHashes,
     _is_imported_entry,
+    _layer_entries,
     _missing_media_error,
     attach_soundtrack,
     layers_taken,
@@ -44,7 +45,7 @@ def layer(cls, state, parsed, name, folder, manifest, by_index, is_done, known, 
     plan = layers.plan(parsed, index, item, context, carry_audio, width, height, ref_image_size, images, audios,
                        audio_context_frames=audio_context_frames)
     hashes = MediaHashes(images, audios)
-    layer_entries = {entry["layer"]: entry for entry in manifest.get("layers", [])}
+    layer_entries = _layer_entries(manifest)
     memories = visual_memory.records(view, index, folder, by_index, is_done, width, height, layer_entries)
     memory_args = {}
     if memories:

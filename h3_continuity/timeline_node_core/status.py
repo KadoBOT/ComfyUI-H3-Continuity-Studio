@@ -26,6 +26,7 @@ from .helpers import (
     _check_cancelled,
     _clock,
     _is_imported_entry,
+    _layer_entries,
     _manifest_needs_master,
     _missing_media_error,
     _view,
@@ -40,7 +41,7 @@ from .media_frames import (
 
 def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None,
             *, stale_cache=None, cancelled=None, _lock_held=False, materialize_video=None, include_cached_videos=True,
-            background_video=True, pin_target_audio=False):
+            background_video=True, pin_target_audio=False, precomputed_stacks=None):
     """`known` holds the node settings a bridge compares, None where they are unknown."""
     from contextlib import nullcontext
     do_video = materialize if materialize_video is None else materialize_video
@@ -90,8 +91,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
         if parsed.layers or has_edits:
             restack = stacks.restacker(parsed, count, partial=True)
-            view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
-                                              make=materialize)
+            if precomputed_stacks is not None:
+                view, waiting = precomputed_stacks
+            else:
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
+                                                  make=materialize)
         complete = bool(count) and len(done | kept) == count and not missing and next_index is None
         track_mode = parsed.tracks is not None
         loop_trim = rules.is_loop_trim_active(parsed)
@@ -665,17 +669,21 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
         reason = str(error).removeprefix("H3 Timeline: ")
         return "length", reason[:1].upper() + reason[1:] + ("" if reason.endswith(".") else ".")
     saved = record.get("memories", [])
+    layer_manifest = manifest if manifest is not None else (store.load_manifest(folder) if parsed.layers else None)
+    layer_entries = _layer_entries(layer_manifest)
     try:
-        memories = visual_memory.records(parsed, index, folder, entries, is_done, known.get("width"), known.get("height"))
+        memories = visual_memory.records(
+            parsed, index, folder, entries, is_done, known.get("width"), known.get("height"), layer_entries
+        )
     except ValueError as error:
         reason = str(error).removeprefix("H3 Timeline: ")
         return "memory", reason[:1].upper() + reason[1:] + "."
     if not store.has_segment_latents(files or folder, entry):
         return "files", "Its saved latents are missing."
     if ([[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-          item.get("new_scene", False)] for item in saved]
+          item.get("new_scene", False), item.get("layer")] for item in saved]
             != [[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-                 item.get("new_scene", False)] for item in memories]):
+                 item.get("new_scene", False), item.get("layer")] for item in memories]):
         return "sources", "Its visual memory sources changed."
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."

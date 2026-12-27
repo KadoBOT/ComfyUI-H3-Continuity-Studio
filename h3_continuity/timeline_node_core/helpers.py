@@ -75,6 +75,10 @@ def _is_imported_entry(entry):
     return isinstance(entry, dict) and bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
 
 
+def _layer_entries(manifest):
+    return {entry["layer"]: entry for entry in (manifest or {}).get("layers", []) if entry.get("layer")}
+
+
 def _missing_media_error(parsed, missing):
     labels = []
     for i in sorted(missing):

@@ -281,9 +281,29 @@ def _format_available_pictures_block(timeline_dict: dict, backend_ctx=None) -> s
     return "\n".join(lines)
 
 
+def _has_idea_image_source(item: dict) -> bool:
+    file_dict = item.get("file")
+    if isinstance(file_dict, dict) and isinstance(file_dict.get("filename"), str) and file_dict["filename"].strip():
+        return True
+    filename = item.get("filename")
+    if isinstance(filename, str) and filename.strip():
+        return True
+    if rules.is_valid_data_image_url(item.get("url")):
+        return True
+    if isinstance(item.get("pin"), dict) and isinstance(item.get("body"), dict):
+        return True
+    return False
+
+
 def _collect_prompt_images(timeline_dict: dict, backend_ctx=None, *, extra_images=()) -> list[dict]:
     story = _story_meta(timeline_dict)
-    images = [img for img in story["idea_images"] if isinstance(img, dict)]
+    images = []
+    for img in story["idea_images"]:
+        if not isinstance(img, dict):
+            continue
+        cleaned = rules.sanitize_idea_image(img)
+        if _has_idea_image_source(cleaned):
+            images.append(cleaned)
     ctx_settings = _ctx_get(backend_ctx, "settings")
     allow_pictures = True
     if isinstance(ctx_settings, dict) and ctx_settings.get("pictures") is False:

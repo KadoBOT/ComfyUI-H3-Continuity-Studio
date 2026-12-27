@@ -93,7 +93,8 @@ class _Sequence:
         self.entries = {entry["index"]: entry for entry in self.manifest["segments"]}
         self.stale_cache = {}
         self.is_done, self.reasons = timeline_node.status_test(
-            self.parsed, self.folder, self.entries, self.known, self.context, stale_cache=self.stale_cache)
+            self.parsed, self.folder, self.entries, self.known, self.context,
+            stale_cache=self.stale_cache, manifest=self.manifest)
         self._saved = None
         self._by_target = None
         self._neighbor_windows = {}
@@ -223,7 +224,8 @@ def box_fit(sequence, index, take):
         return f"it was rendered as box {entry['index']}"
     variant = _parsed_for_native_box_take(sequence.parsed, index, seed, entry)
     problem = timeline_node.box_problem(variant, index, entry, sequence.folder, sequence.entries, sequence.known,
-                                        sequence.context, sequence.is_done, files=directory)
+                                        sequence.context, sequence.is_done, files=directory,
+                                        manifest=sequence.manifest)
     if problem:
         kind, sentence = problem
         return WHY.get(kind) or sentence[:1].lower() + sentence[1:].removesuffix(".")

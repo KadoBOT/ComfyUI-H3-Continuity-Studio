@@ -294,5 +294,257 @@ class LayerBookkeepingTest(unittest.TestCase):
         self.assertNotEqual(self.fingerprint(manifest)[0], before)
 
 
+class MainVisualMemoryLayerTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="h3c-layer-mem-")
+        self.folder = os.path.join(self.root, "seq")
+        os.makedirs(self.folder)
+        self.manifest = dict(version=1, name="seq", segments=[], takes=[])
+        store.write_manifest(self.folder, self.manifest)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def _timeline(self, *, c_memory="scene", c_memories=None, cuts=None, extra_boxes=None, **extra):
+        switch = {
+            "cuts": cuts if cuts is not None else [{"at": 30, "to": "b2"}, {"at": 60, "to": "b3"}],
+            "fade": 6,
+            "sound": "screen",
+        }
+        stacked = box("b", 90, "The lamp.", cut=True, exact=True, layers=[video("b2"), video("b3")], switch=switch)
+        c_box = box("c", 73, "After.", cut=True, memory=c_memory)
+        if c_memories is not None:
+            c_box["memories"] = c_memories
+        boxes = [box("a", 107), stacked, c_box, *(extra_boxes or [])]
+        return document(boxes, requires=["video-layers-1"], **extra)
+
+    def _save_box(self, index, box_id, frames, *, fill=0.0, timeline_extra=None, write_video=False):
+        stem = store.stem(index)
+        entry = dict(
+            index=index,
+            stem=stem,
+            frames=frames,
+            context_frames=0,
+            latent_width=64,
+            latent_height=64,
+            created=f"2026-11-13T10:0{index}:00",
+            timeline={"box": box_id, **(timeline_extra or {})},
+        )
+        if write_video:
+            entry["video"] = {"file": stem + ".mp4", "frames": frames, "fps": 24}
+        store.save_segment(
+            self.folder,
+            entry,
+            torch.full((1, 24, timing.tokens_for_frames(frames), 4, 4), fill),
+            torch.zeros(1, 32, 2, timing.ticks_for_frames(frames)),
+            None,
+        )
+        if write_video:
+            with open(os.path.join(self.folder, entry["video"]["file"]), "wb") as handle:
+                handle.write(b"video")
+        self.manifest["segments"] = [item for item in self.manifest["segments"] if item["index"] != index] + [entry]
+        self.manifest["segments"].sort(key=lambda item: item["index"])
+        store.write_manifest(self.folder, self.manifest)
+        return entry
+
+    def _save_layer(self, layer_id, *, clip_id="b", fill=1.0, with_pixels=False):
+        stem = layers.stem(layer_id)
+        entry = dict(
+            layer=layer_id,
+            box=clip_id,
+            stem=stem,
+            frames=90,
+            context_frames=0,
+            latent_width=64,
+            latent_height=64,
+            created=f"2026-11-13T11:00:0{0 if layer_id == 'b2' else 1}",
+            timeline={"layer": layer_id, "box": clip_id, "layout": "old"},
+        )
+        store.save_segment(
+            self.folder,
+            entry,
+            torch.full((1, 24, timing.tokens_for_frames(90), 4, 4), fill),
+            torch.zeros(1, 32, 2, timing.ticks_for_frames(90)),
+            None,
+        )
+        if with_pixels:
+            store.save_memory_frames(self.folder, entry, torch.full((90, 64, 64, 3), 0.75))
+        self.manifest["layers"] = [item for item in self.manifest.get("layers", []) if item["layer"] != layer_id] + [entry]
+        store.write_manifest(self.folder, self.manifest)
+        return entry
+
+    def _rendered_c_entry(self, timeline_doc, *, seed=1, write_video=False):
+        from h3_continuity import timeline as rules, visual_memory
+        parsed = rules.parse(json.dumps(timeline_doc))
+        entries = {entry["index"]: entry for entry in self.manifest["segments"]}
+        layer_entries = {entry["layer"]: entry for entry in self.manifest.get("layers", [])}
+        memories = visual_memory.records(parsed, 2, self.folder, entries, lambda i, e: True, 64, 64, layer_entries)
+        plan = rules.plan_box(parsed, 2, 39, True, 64, 64, "match", {}, {}, audio_context_frames=0)
+        tl_meta = {
+            "box": "c",
+            "layout": rules.layout_key(parsed, 2, 39),
+            "mode": plan.slots.mode,
+            "settings": {**plan.settings, "pin_target_audio": False},
+            "media": {},
+            "references": {},
+            "seed": seed,
+            "memories": memories,
+        }
+        return self._save_box(3, "c", 73, fill=4.0, timeline_extra=tl_meta, write_video=write_video)
+
+    def _run_timeline(self, timeline_doc):
+        from h3_continuity import conditioning, nodes, timeline_node
+        sequence = nodes.SequenceRef("seq", self.folder, 1, None, None, None)
+        segment = nodes.SegmentPlan(sequence, 0, 0, 73, (4, 4), None, None)
+        captured = {}
+
+        def fake_encode(*args, **kwargs):
+            captured.update(kwargs)
+            return [], {}
+
+        with mock.patch.object(nodes, "sequences_root", return_value=self.root), \
+                mock.patch("h3_continuity.timeline_api.service.authorize_sequence", return_value=None), \
+                mock.patch.object(conditioning, "encode", side_effect=fake_encode), \
+                mock.patch.object(nodes, "prepare_segment", return_value=({}, [], None, segment, 0)), \
+                mock.patch.object(timeline_node, "_status", return_value={}):
+            timeline_node.H3C_Timeline.execute(
+                clip=object(), vae=object(), name="seq", width=64, height=64, timeline=json.dumps(timeline_doc)
+            )
+        return segment, captured
+
+    def test_main_execute_reads_secondary_layer_memory_and_pixels(self):
+        self._save_box(1, "a", 107, fill=1.0)
+        self._save_box(2, "b", 90, fill=0.0)
+        self._save_layer("b2", fill=2.0)
+        self._save_layer("b3", fill=3.0, with_pixels=True)
+
+        segment, captured = self._run_timeline(self._timeline(c_memory="scene"))
+        self.assertEqual(segment.timeline["box"], "c")
+        self.assertEqual(segment.timeline["memories"][0]["layer"], "b3")
+        self.assertTrue(torch.allclose(captured["memories"][0], torch.full_like(captured["memories"][0], 3.0)))
+        self.assertIsNotNone(captured["memory_pixels"][0])
+
+    def test_main_execute_selected_memory_on_secondary_layer(self):
+        self._save_box(1, "a", 107, fill=1.0)
+        self._save_box(2, "b", 90, fill=0.0)
+        self._save_layer("b2", fill=2.0, with_pixels=True)
+        self._save_layer("b3", fill=3.0)
+
+        tl = self._timeline(c_memory="selected", c_memories=[{"box": "b", "frame": 34, "label": "the alternate angle"}])
+        segment, captured = self._run_timeline(tl)
+        self.assertEqual(segment.timeline["box"], "c")
+        self.assertEqual([item.get("layer") for item in segment.timeline["memories"]], ["b3", "b2"])
+        self.assertTrue(torch.allclose(captured["memories"][0], torch.full_like(captured["memories"][0], 3.0)))
+        self.assertTrue(torch.allclose(captured["memories"][1], torch.full_like(captured["memories"][1], 2.0)))
+        self.assertIsNotNone(captured["memory_pixels"][1])
+
+    def test_main_execute_requires_unrendered_secondary_layer(self):
+        self._save_box(1, "a", 107)
+        self._save_box(2, "b", 90)
+        self._save_layer("b2")
+        with self.assertRaisesRegex(ValueError, r"needs rendering first"):
+            self._run_timeline(self._timeline(c_memory="scene", render_box=3))
+
+    def test_execute_is_done_recognizes_box_with_secondary_layer_memory(self):
+        self._save_box(1, "a", 107)
+        self._save_box(2, "b", 90)
+        self._save_layer("b2")
+        self._save_layer("b3")
+        tl = self._timeline(c_memory="scene", extra_boxes=[box("d", 73, "Closing.", cut=True, memory="off")])
+        self._rendered_c_entry(tl)
+
+        segment, _ = self._run_timeline(tl)
+        self.assertEqual(segment.timeline["box"], "d")
+
+    def test_box_problem_with_and_without_manifest_and_layer_switch(self):
+        from h3_continuity import timeline as rules, timeline_node
+        self._save_box(1, "a", 107)
+        self._save_box(2, "b", 90)
+        self._save_layer("b2")
+        self._save_layer("b3")
+        tl = self._timeline(c_memory="scene")
+        c_entry = self._rendered_c_entry(tl)
+        parsed = rules.parse(json.dumps(tl))
+        entries = {entry["index"]: entry for entry in self.manifest["segments"]}
+
+        self.assertIsNone(
+            timeline_node.box_problem(parsed, 2, c_entry, self.folder, entries, KNOWN, 39, lambda i, e: True,
+                                      manifest=self.manifest)
+        )
+        self.assertIsNone(
+            timeline_node.box_problem(parsed, 2, c_entry, self.folder, entries, KNOWN, 39, lambda i, e: True)
+        )
+
+        # Switching the closing on-screen layer from b3 to b2 must report "sources".
+        switched = rules.parse(json.dumps(
+            self._timeline(c_memory="scene", cuts=[{"at": 30, "to": "b3"}, {"at": 60, "to": "b2"}])
+        ))
+        self.assertEqual(
+            timeline_node.box_problem(switched, 2, c_entry, self.folder, entries, KNOWN, 39, lambda i, e: True,
+                                      manifest=self.manifest),
+            ("sources", "Its visual memory sources changed."),
+        )
+
+        # Unrendered secondary layer still reports "memory".
+        manifest_missing = {**self.manifest, "layers": [item for item in self.manifest["layers"] if item["layer"] != "b3"]}
+        problem = timeline_node.box_problem(parsed, 2, c_entry, self.folder, entries, KNOWN, 39, lambda i, e: True,
+                                            manifest=manifest_missing)
+        self.assertIsNotNone(problem)
+        self.assertEqual(problem[0], "memory")
+        self.assertIn("needs rendering first", problem[1])
+
+    def test_takes_box_fit_with_secondary_layer_memory(self):
+        import datetime
+        from h3_continuity import nodes, takes
+        self._save_box(1, "a", 107)
+        self._save_box(2, "b", 90)
+        self._save_layer("b2")
+        self._save_layer("b3")
+        tl = self._timeline(c_memory="scene")
+        c_entry = self._rendered_c_entry(tl, seed=1, write_video=True)
+        relative = store.move_take(self.folder, c_entry["stem"], datetime.datetime(2026, 11, 13, 12))
+        self.manifest["takes"].append({"index": 3, "archived": "2026-11-13T12:00:00", "folder": relative})
+        self.manifest["segments"] = [item for item in self.manifest["segments"] if item["index"] != 3]
+        store.write_manifest(self.folder, self.manifest)
+
+        with mock.patch.object(nodes, "sequences_root", return_value=self.root):
+            sequence = takes._Sequence({"name": "seq", "timeline": json.dumps(tl), "settings": KNOWN})
+            [take] = sequence.takes_of("box", "c")
+            self.assertEqual(takes.box_fit(sequence, 2, take), "")
+            self.assertEqual(sequence.why(take), "")
+
+            switched_tl = self._timeline(c_memory="scene", cuts=[{"at": 30, "to": "b3"}, {"at": 60, "to": "b2"}])
+            switched_seq = takes._Sequence({"name": "seq", "timeline": json.dumps(switched_tl), "settings": KNOWN})
+            [switched_take] = switched_seq.takes_of("box", "c")
+            self.assertEqual(takes.box_fit(switched_seq, 2, switched_take), "the box changed after this take")
+
+    def test_visual_memory_load_and_load_pixels_with_secondary_layer(self):
+        from h3_continuity import timeline as rules, visual_memory
+        self._save_box(1, "a", 107)
+        self._save_box(2, "b", 90, fill=0.0)
+        self._save_layer("b2", fill=2.0)
+        b3_entry = self._save_layer("b3", fill=3.0, with_pixels=True)
+        parsed = rules.parse(json.dumps(self._timeline(c_memory="scene")))
+        entries = {entry["index"]: entry for entry in self.manifest["segments"]}
+        layer_entries = {"b3": b3_entry}
+        records = visual_memory.records(parsed, 2, self.folder, entries, lambda i, e: True, 64, 64, layer_entries)
+        layer_records = [item for item in records if item.get("layer") == "b3"]
+        self.assertEqual(len(layer_records), 1)
+
+        with self.assertRaisesRegex(ValueError, r"video layer 'b3' is missing"):
+            visual_memory.load(self.folder, entries, layer_records, layer_entries=None)
+        with self.assertRaisesRegex(ValueError, r"video layer 'b3' is missing"):
+            visual_memory.load(self.folder, entries, layer_records, layer_entries={})
+
+        windows = visual_memory.load(self.folder, entries, layer_records, layer_entries)
+        self.assertEqual(len(windows), 1)
+        self.assertTrue(torch.allclose(windows[0], torch.full_like(windows[0], 3.0)))
+
+        pixels = visual_memory.load_pixels(self.folder, entries, layer_records, layer_entries)
+        self.assertEqual(len(pixels), 1)
+        self.assertIsNotNone(pixels[0])
+        self.assertEqual(visual_memory.load_pixels(self.folder, entries, layer_records, None), [None])
+
+
 if __name__ == "__main__":
     unittest.main()
