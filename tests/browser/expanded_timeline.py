@@ -1754,6 +1754,17 @@ def run_chrome_sidebar_minimize_and_text_lane_regressions(browser, screenshot_di
     page.locator('.h3cx-inspector-close').click()
     page.evaluate(settle_fn)
     assert not page.locator('.h3cx-inspector').is_visible()
+    # Verify bottom-left toast clears right-docked Live PiP at 768x1024 (<=1320px media query)
+    pip_toast_gap = page.evaluate("""() => {
+      studio.setLivePipPinned(true);
+      studio.showSyncNotice('Updated externally — synced with plenty of status detail.');
+      const toast = document.querySelector('.h3cx-toasts .h3cx-sync-notice').getBoundingClientRect();
+      const pip = document.querySelector('.h3cx-live-pip').getBoundingClientRect();
+      studio.hideSyncNotice();
+      studio.setLivePipPinned(false);
+      return { toastLeft: Math.round(toast.left), toastRight: Math.round(toast.right), pipLeft: Math.round(pip.left) };
+    }""")
+    assert pip_toast_gap['toastRight'] <= pip_toast_gap['pipLeft'], f'768px toast overlapped Live PiP: {pip_toast_gap}'
     page.close()
 
     # 3. Mobile portrait (390x844): Retracted Track Mode timeline scrolled horizontally ->

@@ -51,6 +51,8 @@ function setupStudioDom() {
   };
   proto.querySelector ??= function querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; };
   proto.scrollIntoView ??= () => {};
+  proto.setSelectionRange ??= () => {};
+  proto.setRangeText ??= function setRangeText(text) { this.value = (this.value ?? '') + text; };
   const origClick = proto.click;
   proto.click = function click() {
     if (!this.disabled) this.dispatchEvent({type: 'click', bubbles: true, button: 0, target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}});
@@ -66,6 +68,7 @@ function setupStudioDom() {
   document.createElement = (tag) => patchStyle(origCreate(tag));
   document.addEventListener ??= () => {};
   document.removeEventListener ??= () => {};
+  document.execCommand ??= () => false;
   globalThis.window = globalThis;
   globalThis.addEventListener ??= () => {};
   globalThis.removeEventListener ??= () => {};
@@ -554,6 +557,150 @@ test('Option A top bar merges workspace tabs into header, moves transient notice
     // New error reappears
     studio._syncExportToast({building: false, exportError: 'Disk full', message: 'Disk full'});
     assert.equal(studio.exportStatus.hidden, false);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+test('Final review fix #1: sticky activity restores dismiss button after a live render finishes', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  studio.showActivity({text: 'AI story failed', error: true});
+  assert.equal(studio.activityDismissBtn.hidden, false);
+  studio.stopButton.hidden = false;
+  studio._syncActivityVisibility();
+  assert.equal(studio.activityDismissBtn.hidden, true, 'live render hides dismiss button');
+  studio.stopButton.hidden = true;
+  studio._syncActivityVisibility();
+  assert.equal(studio.activityDismissBtn.hidden, false, 'completing live render restores dismiss button on sticky toast');
+  studio.hideActivity();
+});
+
+test('Final review fix #2: <=1320px shifts .h3cx-toasts bottom-left clear of right-docked .h3cx-live-pip', () => {
+  setupStudioDom();
+  new Studio();
+  const studioCss = document.getElementById('h3cx-style')?.textContent ?? '';
+  assert.match(
+    studioCss,
+    /@media\s*\(max-width:\s*1320px\)\s*\{[\s\S]*?\.h3cx-toasts\s*\{[^}]*left:\s*12px[^}]*transform:\s*none[^}]*calc\(100vw\s*-\s*39\dpx\)/i,
+    'toasts align bottom-left clear of Live PiP at <=1320px',
+  );
+  const narrowIdx = studioCss.indexOf('max-width:1320px');
+  const mobileToastIdx = studioCss.indexOf('.h3cx-toasts { bottom:64px');
+  assert.ok(narrowIdx > 0 && mobileToastIdx > narrowIdx, '@media(max-width:1320px) precedes MOBILE_QUERY toast override');
+});
+
+test('Final review fix #3: explicit Inspector actions (insertReference, selectStoryBox, insertBridgeAtSeam) reopen closed Inspector', async () => {
+  setupStudioDom();
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  let raw = JSON.stringify({
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 39, exact: true, prompt: 'First', seed: 1, cut: true},
+      {id: 'b2', frames: 39, exact: true, prompt: 'Second', seed: 2, cut: true},
+    ],
+  });
+  const editor = new TimelineEditor({
+    read: () => raw,
+    write: (v) => { raw = v; },
+    context: () => 39,
+    undoStep: () => {},
+    markChanged: () => {},
+    changed: () => {},
+    viewUrl: () => '',
+    references: () => [],
+    connected: () => ({images: [], audios: [], videos: [], refmods: []}),
+    sequenceName: () => 'demo',
+    isReadOnly: () => false,
+  });
+  editor.load();
+  editor.trackEl.addEventListener('h3c-inspect', (e) => studio.inspect(e.detail));
+  studio.host = {editor};
+
+  studio.setInspectorVisible(false);
+  assert.equal(studio.inspectorVisible, false);
+  studio.insertReference('<Subject 1>');
+  assert.equal(studio.inspectorVisible, true, 'insertReference reopens closed Inspector');
+
+  studio.setInspectorVisible(false);
+  assert.equal(studio.inspectorVisible, false);
+  studio.selectStoryBox('b1');
+  assert.equal(studio.inspectorVisible, true, 'selectStoryBox reopens closed Inspector');
+
+  studio.setInspectorVisible(false);
+  assert.equal(studio.inspectorVisible, false);
+  assert.equal(editor.insertBridgeAtSeam(1, 'flf2va'), true);
+  assert.equal(studio.inspectorVisible, true, 'insertBridgeAtSeam reopens closed Inspector');
+  editor.flushTyping?.();
+});
+
+test('Final review fix #4: toast hover and focus hold coordinate both states and ignore internal focus moves', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  const scheduled = [];
+  const cleared = new Set();
+  let nextId = 1;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    scheduled.push({id, fn, ms});
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { cleared.add(id); };
+  try {
+    // Sync notice: pointerenter + focusin -> pointerleave keeps timer paused while focused
+    studio.showSyncNotice('Synced 1');
+    const syncFirst = scheduled.at(-1);
+    studio.syncNoticeBanner.dispatchEvent({type: 'pointerenter'});
+    assert.equal(cleared.has(syncFirst.id), true);
+    studio.syncNoticeBanner.dispatchEvent({type: 'focusin'});
+    const countBeforeLeave = scheduled.length;
+    studio.syncNoticeBanner.dispatchEvent({type: 'pointerleave'});
+    assert.equal(scheduled.length, countBeforeLeave, 'pointerleave must NOT restart sync timer while focus is inside toast');
+
+    // Internal focusout (relatedTarget inside syncNoticeBanner) must NOT restart timer
+    studio.syncNoticeBanner.dispatchEvent({type: 'focusout', relatedTarget: studio.syncNoticeDismissBtn});
+    assert.equal(scheduled.length, countBeforeLeave, 'internal focus move must NOT restart sync timer');
+
+    // Calling showSyncNotice while still focused must NOT schedule prematurely
+    studio.showSyncNotice('Synced 2');
+    assert.equal(scheduled.length, countBeforeLeave, 'showSyncNotice while focused stays paused');
+
+    // External focusout when pointer is not hovering resumes timer
+    studio.syncNoticeBanner.dispatchEvent({type: 'focusout', relatedTarget: null});
+    assert.equal(scheduled.length, countBeforeLeave + 1, 'external focusout resumes sync timer once unheld');
+
+    // Hiding while hovered clears hover hold so next showSyncNotice schedules normally
+    studio.syncNoticeBanner.dispatchEvent({type: 'pointerenter'});
+    studio.hideSyncNotice();
+    const beforeNextSync = scheduled.length;
+    studio.showSyncNotice('Synced 3');
+    assert.equal(scheduled.length, beforeNextSync + 1, 'hideSyncNotice resets stale hover flag for next toast');
+    studio.hideSyncNotice();
+
+    // Activity toast: focusin + pointerenter -> external focusout keeps paused while hovered -> pointerleave resumes
+    studio.showActivity({text: 'Saved.'});
+    const actFirst = scheduled.at(-1);
+    studio.activity.dispatchEvent({type: 'pointerenter'});
+    assert.equal(cleared.has(actFirst.id), true);
+    studio.activity.dispatchEvent({type: 'focusin'});
+    const actBeforeFocusOut = scheduled.length;
+    studio.activity.dispatchEvent({type: 'focusout', relatedTarget: null});
+    assert.equal(scheduled.length, actBeforeFocusOut, 'focusout must NOT restart activity timer while pointer still hovers');
+    studio.showActivity({text: 'Saved again.'});
+    assert.equal(scheduled.length, actBeforeFocusOut, 'showActivity while hovered stays paused');
+    studio.activity.dispatchEvent({type: 'pointerleave'});
+    assert.equal(scheduled.length, actBeforeFocusOut + 1, 'pointerleave resumes activity timer once both hover and focus clear');
+    studio.hideActivity();
   } finally {
     globalThis.setTimeout = origSetTimeout;
     globalThis.clearTimeout = origClearTimeout;

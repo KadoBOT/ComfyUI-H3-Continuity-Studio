@@ -3374,7 +3374,7 @@ export class TimelineEditor {
     this.host.undoStep?.();
     this.setTab('box');
     this.bridgeDetails.open = true;
-    this.inspect({ kind: 'clip', box: box.id });
+    this.inspect({ kind: 'clip', box: box.id, reveal: true });
     return true;
   }
 

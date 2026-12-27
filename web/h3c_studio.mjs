@@ -472,6 +472,9 @@ const CSS = `
 .h3cx-history-list .h3cx-future { opacity:.65; }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
+@media(max-width:1320px) {
+ .h3cx-toasts { left:12px; right:auto; transform:none; max-width:min(460px, calc(100vw - 396px)); align-items:flex-start; }
+}
 @media(max-width:1240px) { .h3cx-bar .h3cx-slot { display:none; } }
 @media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
 @media(max-width:899px) {
@@ -949,10 +952,25 @@ export class Studio {
     }, 'h3cx-sync-notice-dismiss');
     this.syncNoticeDismissBtn.setAttribute('aria-label', 'Dismiss update notice');
     this.syncNoticeBanner.append(this.syncNoticeText, this.syncNoticeDismissBtn);
-    this.syncNoticeBanner.addEventListener('pointerenter', () => this._pauseSyncNoticeTimer());
-    this.syncNoticeBanner.addEventListener('focusin', () => this._pauseSyncNoticeTimer());
-    this.syncNoticeBanner.addEventListener('pointerleave', () => this._resumeSyncNoticeTimer());
-    this.syncNoticeBanner.addEventListener('focusout', () => this._resumeSyncNoticeTimer());
+    this._syncNoticeHover = false;
+    this._syncNoticeFocus = false;
+    this.syncNoticeBanner.addEventListener('pointerenter', () => {
+      this._syncNoticeHover = true;
+      this._pauseSyncNoticeTimer();
+    });
+    this.syncNoticeBanner.addEventListener('focusin', () => {
+      this._syncNoticeFocus = true;
+      this._pauseSyncNoticeTimer();
+    });
+    this.syncNoticeBanner.addEventListener('pointerleave', () => {
+      this._syncNoticeHover = false;
+      this._resumeSyncNoticeTimer();
+    });
+    this.syncNoticeBanner.addEventListener('focusout', (event) => {
+      if (event?.relatedTarget && this.syncNoticeBanner.contains?.(event.relatedTarget)) return;
+      this._syncNoticeFocus = false;
+      this._resumeSyncNoticeTimer();
+    });
 
     const activity = el('div', 'h3cx-activity');
     this.writerCancel = el('span', 'h3cx-slot');
@@ -971,10 +989,25 @@ export class Studio {
     this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
     this.activityDismissBtn.hidden = true;
     activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn, this.activityDismissBtn);
-    activity.addEventListener('pointerenter', () => this._pauseActivityTimer());
-    activity.addEventListener('focusin', () => this._pauseActivityTimer());
-    activity.addEventListener('pointerleave', () => this._resumeActivityTimer());
-    activity.addEventListener('focusout', () => this._resumeActivityTimer());
+    this._activityHover = false;
+    this._activityFocus = false;
+    activity.addEventListener('pointerenter', () => {
+      this._activityHover = true;
+      this._pauseActivityTimer();
+    });
+    activity.addEventListener('focusin', () => {
+      this._activityFocus = true;
+      this._pauseActivityTimer();
+    });
+    activity.addEventListener('pointerleave', () => {
+      this._activityHover = false;
+      this._resumeActivityTimer();
+    });
+    activity.addEventListener('focusout', (event) => {
+      if (event?.relatedTarget && activity.contains?.(event.relatedTarget)) return;
+      this._activityFocus = false;
+      this._resumeActivityTimer();
+    });
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1781,6 +1814,12 @@ export class Studio {
     if (this.conflictBanner) this.conflictBanner.hidden = true;
   }
 
+  _isSyncNoticeHeld() {
+    return Boolean(this._syncNoticeHover || this._syncNoticeFocus
+      || this.syncNoticeBanner?.matches?.(':hover')
+      || (document.activeElement && this.syncNoticeBanner?.contains?.(document.activeElement)));
+  }
+
   _pauseSyncNoticeTimer() {
     if (this._syncNoticeTimer) {
       clearTimeout(this._syncNoticeTimer);
@@ -1789,7 +1828,7 @@ export class Studio {
   }
 
   _resumeSyncNoticeTimer() {
-    if (this.syncNoticeBanner?.hidden || !(this._syncNoticeAutoMs > 0)) return;
+    if (this.syncNoticeBanner?.hidden || !(this._syncNoticeAutoMs > 0) || this._isSyncNoticeHeld()) return;
     this._pauseSyncNoticeTimer();
     const timer = setTimeout(() => {
       this._syncNoticeTimer = null;
@@ -1830,9 +1869,17 @@ export class Studio {
   hideSyncNotice() {
     this._pauseSyncNoticeTimer();
     this._syncNoticeAutoMs = 0;
+    this._syncNoticeHover = false;
+    this._syncNoticeFocus = false;
     this._syncNoticeOnDismiss = null;
     if (this.syncNoticeText) setText(this.syncNoticeText, '');
     if (this.syncNoticeBanner) this.syncNoticeBanner.hidden = true;
+  }
+
+  _isActivityHeld() {
+    return Boolean(this._activityHover || this._activityFocus
+      || this.activity?.matches?.(':hover')
+      || (document.activeElement && this.activity?.contains?.(document.activeElement)));
   }
 
   _pauseActivityTimer() {
@@ -1843,7 +1890,7 @@ export class Studio {
   }
 
   _resumeActivityTimer() {
-    if (!this._activityOverride || !(this._activityAutoMs > 0)) return;
+    if (!this._activityOverride || !(this._activityAutoMs > 0) || this._isActivityHeld()) return;
     this._pauseActivityTimer();
     const timer = setTimeout(() => {
       this._activityAutoTimer = null;
@@ -1875,6 +1922,8 @@ export class Studio {
   hideActivity() {
     this._pauseActivityTimer();
     this._activityAutoMs = 0;
+    this._activityHover = false;
+    this._activityFocus = false;
     this._stillBatchActivity = false;
     this._activityOverride = null;
     if (this.writerMessage) setText(this.writerMessage, '');
@@ -1911,7 +1960,11 @@ export class Studio {
       || !(this.skipStepButton?.hidden ?? true)
       || !(this.cancelBatchButton?.hidden ?? true)
       || !(this.activityStopBtn?.hidden ?? true);
-    if (this.activityDismissBtn && hasLiveJob) this.activityDismissBtn.hidden = true;
+    if (this.activityDismissBtn) {
+      this.activityDismissBtn.hidden = hasLiveJob
+        || !this._activityOverride?.text
+        || typeof this._activityOverride?.onStop === 'function';
+    }
     const empty = !this.progressEl?.textContent
       && !this.writerMessage?.textContent
       && !hasLiveJob
@@ -2840,7 +2893,7 @@ export class Studio {
   insertReference(text) {
     const editor = this.host?.editor;
     if (this.inspectorTarget?.kind === 'patch' && this.patchInspector?.insertReference?.(text)) return;
-    this.inspect({kind: 'clip', box: editor?.box()?.id ?? null});
+    this.inspect({kind: 'clip', box: editor?.box()?.id ?? null, reveal: true});
     if (editor?.focusClipPrompt()) editor.insert(text);
   }
 
@@ -4599,7 +4652,7 @@ export class Studio {
     const index = editor?.state.boxes.findIndex(box => box.id === id) ?? -1;
     if (index < 0) return;
     editor.select(index);
-    this.inspect({kind: 'clip', box: id});
+    this.inspect({kind: 'clip', box: id, reveal: true});
   }
 
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
