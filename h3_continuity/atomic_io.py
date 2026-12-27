@@ -70,7 +70,7 @@ def atomic_write_path(dst, *, prefix=None, suffix=None, fsync=True, replace_fn=N
         _remove_quiet(tmp_path)
 
 
-def atomic_write_json(dst, data, *, indent=2, ensure_ascii=True, prefix=None, suffix=".tmp"):
+def atomic_write_json(dst, data, *, indent=2, ensure_ascii=True, prefix=None, suffix=".tmp", mode=None):
     """Write JSON `data` to a unique temporary file in `dst`'s directory, fsync it, and atomically replace `dst`."""
     dst_abs = os.path.abspath(os.fspath(dst))
     parent = os.path.dirname(dst_abs)
@@ -79,12 +79,19 @@ def atomic_write_json(dst, data, *, indent=2, ensure_ascii=True, prefix=None, su
         prefix = f".{os.path.basename(dst_abs)}."
     fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=prefix, suffix=suffix)
     try:
+        if mode is not None and os.name == "posix":
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, mode)
+            else:
+                os.chmod(tmp_path, mode)
         handle = os.fdopen(fd, "w", encoding="utf-8")
         fd = None
         with handle:
             json.dump(data, handle, indent=indent, ensure_ascii=ensure_ascii)
             handle.flush()
             os.fsync(handle.fileno())
+        if mode is not None and os.name == "posix":
+            os.chmod(tmp_path, mode)
         replace_with_retry(tmp_path, dst_abs)
         tmp_path = None
     finally:

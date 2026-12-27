@@ -75,13 +75,18 @@ def _ensure_optional_stubs():
     try:
         import folder_paths  # noqa: F401
     except ImportError:
-        fp_stub = types.ModuleType("folder_paths")
-        fp_stub.get_output_directory = lambda: tempfile.gettempdir()
-        fp_stub.get_temp_directory = lambda: tempfile.gettempdir()
-        fp_stub.get_input_directory = lambda: tempfile.gettempdir()
-        fp_stub.get_user_directory = lambda: tempfile.gettempdir()
-        fp_stub.get_directory_by_type = lambda kind: tempfile.gettempdir()
-        _add("folder_paths", fp_stub)
+        folder_paths = types.ModuleType("folder_paths")
+        _add("folder_paths", folder_paths)
+    for _attr, _default in (
+        ("get_output_directory", lambda: tempfile.gettempdir()),
+        ("get_temp_directory", lambda: tempfile.gettempdir()),
+        ("get_input_directory", lambda: tempfile.gettempdir()),
+        ("get_user_directory", lambda: tempfile.gettempdir()),
+        ("get_system_user_directory", lambda name="system": os.path.join(tempfile.gettempdir(), name)),
+        ("get_directory_by_type", lambda kind: tempfile.gettempdir()),
+    ):
+        if not hasattr(folder_paths, _attr):
+            setattr(folder_paths, _attr, _default)
 
     try:
         from comfy_api.latest import io as _comfy_io  # noqa: F401

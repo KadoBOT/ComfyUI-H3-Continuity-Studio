@@ -64,7 +64,22 @@ def save(base_url, key):
     else:
         keys.pop(host, None)
     path = _path()
-    atomic_io.atomic_write_json(path, keys, indent=None, prefix=".story_keys_", suffix=".tmp")
+    dir_path = os.path.dirname(path)
+    os.makedirs(dir_path, mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(dir_path, 0o700)
+    atomic_io.atomic_write_json(
+        path,
+        keys,
+        indent=None,
+        prefix=".story_keys_",
+        suffix=".tmp",
+        mode=0o600,
+    )
+    try:
+        os.unlink(path + ".tmp")
+    except OSError:
+        pass
     return sorted(keys)
 
 
