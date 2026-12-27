@@ -1,8 +1,9 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
+import {icon,iconButton} from './h3c_icons.mjs?v=f3365888cb6a';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=b2f63a74d800';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
+import {setAccessibleLabel} from './h3c_dom.mjs?v=45c3bf7a8aa6';
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];
 const AUTO_APPROVE_KEY = 'h3c_ref_auto_approve';
 
@@ -561,11 +562,11 @@ export class ReferencePreparationPanel {
     const statusLabel=row=>row.existing_images?.length&&row.status==='missing'?'Ready':({approved:'Approved',missing:row.candidates?.length?'Needs approval':'Missing',outdated:latestCurrentCandidate(row)?'Needs approval':'Out of date',candidates:'Needs approval'}[row.status]??row.status);
     for(const row of filtered){
       const rowWrap=element('div','h3cr-item-row');rowWrap.dataset.asset=row.key;rowWrap.dataset.selected=String(row.key===this.selectedKey);
-      const button=action('',()=>this.choose(row.key));button.className='h3cr-item';button.setAttribute('aria-label',`Edit ${row.name} reference`);button.setAttribute('aria-pressed',String(row.key===this.selectedKey));
+      const button=action('',()=>this.choose(row.key));button.className='h3cr-item';button.setAttribute('aria-pressed',String(row.key===this.selectedKey));
       const approved=row.candidates?.find(c=>c.id===row.approved?.candidate_id),currentCandidate=latestCurrentCandidate(row);
       const picture=(row.status==='approved'?(approved??row.existing_images?.[0]):null)??currentCandidate??approved??row.existing_images?.[0]??row.candidates?.at(-1);
       if(picture){const image=element('img');image.src=this.host.viewUrl(picture.file);image.alt='';button.append(image);}else{const placeholder=element('span','h3cr-thumb');placeholder.append(icon('stills'));button.append(placeholder);}
-      const text=element('span','h3cr-item-meta');text.append(element('span','h3cr-item-name',row.name),element('span','h3cr-item-status',statusLabel(row)));button.append(text);rowWrap.append(button);
+      const text=element('span','h3cr-item-meta');text.append(element('span','h3cr-item-name',row.name),element('span','h3cr-item-status',statusLabel(row)));button.append(text);setAccessibleLabel(button,{description:'Edit reference'});rowWrap.append(button);
       if(row.status!=='approved'&&row.status!=='orphan'&&currentCandidate) {
         const quickApprove=action('',()=>this.run(()=>this.host.approveReference({asset_key:row.key,candidate_id:currentCandidate.id,expected_revision:row.approved?.revision??0})));
         quickApprove.classList.add('h3cr-row-approve');quickApprove.dataset.action='inline-approve';

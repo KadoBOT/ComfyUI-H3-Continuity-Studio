@@ -1,12 +1,13 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {MentionLayer} from './h3c_mentions.mjs?v=c1b1033af0fc';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=3ce3c21c6da0';
-import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=d393ac5d3cdc';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=cd10ecd4d326';
+import {MentionLayer} from './h3c_mentions.mjs?v=7f4bfb815810';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=2c1861f4bf72';
+import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=f3365888cb6a';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=a005d55dc039';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=bf080de79fff';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+import {setAccessibleLabel} from './h3c_dom.mjs?v=45c3bf7a8aa6';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,action)=>{const node=el('button','h3ct-button',text);node.type='button';node.addEventListener('click',action);return node;};
 const SECTION_ICONS={subject_definitions:'cast',summary:'story',retention_analysis:'refs',shots:'shots',integrated_multimodal_description:'shots',
@@ -765,7 +766,7 @@ export class PromptFormPanel {
         pill.textContent=value;
       }
       pill.title=tip;
-      pill.setAttribute('aria-label',prefix?`${prefix}: ${value} — ${tip}`:tip);
+      setAccessibleLabel(pill,{description:tip});
       pill.addEventListener('click',()=>this.openCameraPicker(section,shot,mode));
       pills.append(pill);
     };

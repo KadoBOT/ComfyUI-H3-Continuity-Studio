@@ -1,15 +1,15 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=f29fb9f1768f';
+import * as model from './h3c_timeline_model.mjs?v=04f900371037';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=6474abffd192';
+import {drawsSame, setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import {decorateIcon} from './h3c_icons.mjs?v=f3365888cb6a';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=b671b61719a4';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
-  delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
+  reconcile: '/h3c/timeline/takes/reconcile', delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
 const STYLE_ID = 'h3ctk-style';
 const CSS = `
 .h3ctk-root { display: flex; flex-direction: column; gap: 7px; padding: 8px; min-width: 0;
@@ -204,6 +204,30 @@ export function followNote(state, followed) {
   });
   if (!parts.length) return '';
   return `Put back ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}.`;
+}
+
+// Clear notice naming any permanently deleted take(s) that could not be restored on undo/redo.
+export function reconcileMissingNote(state, missing) {
+  const items = Array.isArray(missing) ? missing : [];
+  if (!items.length) return '';
+  const boxes = state?.boxes ?? [];
+  const describe = (item) => {
+    const kind = item?.kind ?? (String(item?.key ?? '').startsWith('bridge:') ? 'bridge'
+      : String(item?.key ?? '').startsWith('patch:') ? 'patch' : 'box');
+    const id = item?.id ?? String(item?.key ?? '').replace(/^(bridge|patch|layer):/, '');
+    const created = typeof item?.created === 'string' && item.created ? item.created : '';
+    const stamp = created ? `${when(created)} (${created})` : 'unknown take';
+    if (kind === 'bridge') {
+      const idx = boxes.findIndex((box) => box.id === id);
+      return `${idx >= 0 ? `bridge before clip ${idx + 1}` : `bridge ${id}`} take ${stamp}`;
+    }
+    if (kind === 'patch') return `patch ${id} take ${stamp}`;
+    const idx = boxes.findIndex((box) => box.id === id);
+    return `${idx >= 0 ? `clip ${idx + 1}` : `clip ${id}`} take ${stamp}`;
+  };
+  const labels = items.map(describe);
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}`;
+  return `Restored timeline, but deleted ${list} ${labels.length === 1 ? 'is' : 'are'} no longer on disk.`;
 }
 
 // The host's side of the takes requests. post(url, body) answers the parsed JSON. A status sent while a Use or a
@@ -694,6 +718,7 @@ export class TakesPanel {
           + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
+        take: take.folder ?? null, created: take.created ?? null,
         video: take.video, label, autoplay: true}}));
   }
 
@@ -787,6 +812,8 @@ export class TakesPanel {
       : {box: boxId, bridge: section.bridge, take: take.folder, created: take.created, timeline: stringifyJSON(timeline)};
     await this.change(section, 'use', requestBody, (found) => {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
+      const activeKey = section.patch ? `patch:${patchId}` : section.bridge ? `bridge:${boxId}` : boxId;
+      editor.host.setActiveTake?.(activeKey, take.created ?? found.created ?? null);
       const live = target(editor.state);
       if (live) {
         if (take.seed !== undefined) live.seed = take.seed;
@@ -855,9 +882,15 @@ export class TakesPanel {
     if (this.editor.readOnly?.length || this.waiting(section)) return;
     const boxId = this.list.box;
     section.confirm = null;
+    this.editor.host.undoStep?.();
     await this.change(section, 'clear', {box: boxId}, async (found) => {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
-      this._clearClipSourceState(boxId);
+      this.editor.host.setActiveTake?.(boxId, null);
+      const clearedFields = this._clearClipSourceState(boxId);
+      if (!clearedFields) {
+        this.editor.host.recordTakeHistory?.();
+        this.editor.host.undoStep?.();
+      }
       await this.editor.host.refresh?.();
       const number = this.editor.state.boxes.findIndex((box) => box.id === boxId) + 1;
       const msg = found.archived
@@ -912,6 +945,7 @@ export class TakesPanel {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
       if (body.scope === 'current') {
         if (found.count > 0) {
+          this.editor.host.setActiveTake?.(boxId, null);
           this._clearClipSourceState(boxId);
           await this.editor.host.refresh?.();
           return this.setNote(section, boxId, `Deleted current take (${size(found.bytes)}).`, false, patchId);
@@ -938,11 +972,20 @@ export class TakesPanel {
   async change(section, action, body, done) {
     if (section.patch) this.showPatch();
     else this.show();
-    section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
+    const detail = {
+      action,
+      scope: body?.scope ?? null,
+      boxId: body?.box ?? this.list?.box ?? null,
+      bridge: Boolean(body?.bridge ?? section.bridge),
+      patchId: body?.patch ?? (section.patch ? this.list?.patch ?? null : null),
+      take: body?.take ?? null,
+      created: body?.created ?? null,
+    };
+    section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true, detail}));
     try {
       await done(await this.editor.host.takes(action, body));
     } finally {
-      section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true}));
+      section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true, detail}));
     }
   }
 }
