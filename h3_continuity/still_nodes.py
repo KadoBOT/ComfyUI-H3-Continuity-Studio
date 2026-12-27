@@ -1,5 +1,6 @@
 """A recipe describes an image branch without evaluating it."""
 import json
+import os
 
 from comfy_api.latest import io
 
@@ -106,16 +107,92 @@ def _fallback_still_conditioning_inputs():
     ]
 
 
-class H3C_StillConditioning(io.ComfyNode):
+class _SafeMiniMaxH3ReferenceToVideo:
     @classmethod
     def define_schema(cls):
         try:
-            native_inputs = list(conditioning._core().MiniMaxH3ReferenceToVideo.define_schema().inputs)
+            return conditioning._core().MiniMaxH3ReferenceToVideo.define_schema()
         except (ImportError, AttributeError):
-            native_inputs = _fallback_still_conditioning_inputs()
+            return io.Schema(
+                node_id='MiniMaxH3ReferenceToVideo',
+                inputs=_fallback_still_conditioning_inputs(),
+            )
+
+
+class _StillConditioningCore:
+    MiniMaxH3ReferenceToVideo = _SafeMiniMaxH3ReferenceToVideo
+
+
+class H3C_StillConditioning(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        native = _StillConditioningCore.MiniMaxH3ReferenceToVideo.define_schema()
         return io.Schema(node_id='H3C_StillConditioning', display_name='H3 Still Conditioning', category='H3 Continuity',
-                         inputs=[*native_inputs, io.String.Input('source_pin', multiline=True)],
+                         inputs=[*native.inputs, io.String.Input('source_pin', multiline=True)],
                          outputs=[io.Conditioning.Output()])
+
+    @classmethod
+    def fingerprint_inputs(cls, source_pin=None, **kwargs):
+        if not isinstance(source_pin, str):
+            return float('nan')
+        try:
+            envelope = json.loads(source_pin)
+            if not isinstance(envelope, dict) or not isinstance(envelope.get('body'), dict):
+                return float('nan')
+            body = envelope['body']
+            pin = envelope.get('pin')
+            guide_source = envelope.get('guide_source')
+            parsed = rules.parse(body['timeline'])
+            reference_replacements.refmods(parsed)
+            refmods.resolve(parsed)
+            current_mods = {ref['slot']: ref for ref in parsed.refmods}
+            index = next(i for i, box in enumerate(parsed.boxes) if box.id == body['box'])
+            frame = stills._target_frame(
+                parsed, index, body['target'], int((body.get('settings') or {}).get('context_frames') or 39)
+            )
+            plates = rules.effective_plates(parsed, index, frame)
+            ref_stamps = []
+            for owner in envelope.get('references', []):
+                slot = owner['slot']
+                if 'refmod' in owner:
+                    ref = current_mods.get(slot)
+                    if ref is None or ref.get('stamp') is None:
+                        return float('nan')
+                    ref_stamps.append(('refmod', slot, ref['stamp']))
+                elif 'file' in owner:
+                    file = reference_replacements.file_for(parsed, slot)
+                    if slot in plates and slot not in parsed.reference_replacements:
+                        file = plates[slot]['image']
+                    if file is None or file != owner['file']:
+                        return float('nan')
+                    found = reference_replacements.file_path(file, slot)
+                    st = os.stat(found)
+                    ref_stamps.append(('file', slot, found, st.st_mtime_ns, st.st_size))
+            source_stamp = None
+            if pin is not None:
+                resolved = stills.resolve_pin(body, pin)
+                directory, entry = resolved['folder'], resolved['entry']
+                if resolved['conditioning'] == 'pixels':
+                    path, is_last_png = stills._pixel_source_path(directory, entry, pin)
+                    st = os.stat(path)
+                    if is_last_png:
+                        try:
+                            video_stamp = tuple(stills._stamp(directory, entry, True))
+                        except ValueError:
+                            video_stamp = None
+                        source_stamp = ('pin_pixels', path, st.st_mtime_ns, st.st_size, video_stamp)
+                    else:
+                        source_stamp = ('pin_pixels', path, st.st_mtime_ns, st.st_size)
+                else:
+                    latent_st = tuple(stills._stamp(directory, entry, False))
+                    source_stamp = ('pin_latent', directory, entry.get('stem'), latent_st)
+            elif guide_source is not None:
+                path = stills.file_path(guide_source['file'])
+                st = os.stat(path)
+                source_stamp = ('guide', path, st.st_mtime_ns, st.st_size)
+        except (AttributeError, KeyError, OSError, StopIteration, TypeError, ValueError):
+            return float('nan')
+        return (tuple(ref_stamps), source_stamp)
 
     @classmethod
     def validate_inputs(cls, clip=None, prompt=None, width=None, height=None, length=None, source_pin=None,
@@ -214,6 +291,24 @@ class H3C_StillImageSource(io.ComfyNode):
                          inputs=[io.String.Input('source',multiline=True,default='{}'),
                                  io.Int.Input('width',optional=True,force_input=True,min=1),
                                  io.Int.Input('height',optional=True,force_input=True,min=1)],outputs=[io.Image.Output()])
+
+    @classmethod
+    def fingerprint_inputs(cls, source=None, **kwargs):
+        if not isinstance(source, str):
+            return float('nan')
+        try:
+            payload = json.loads(source)
+            if not isinstance(payload, dict):
+                return float('nan')
+            if 'pin' in payload:
+                resolved = stills.resolve_pin(payload['body'], payload['pin'])
+                path, _ = stills._pixel_source_path(resolved['folder'], resolved['entry'], payload['pin'])
+            else:
+                path = reference_replacements.file_path(payload['file'], 'image')
+            st = os.stat(path)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            return float('nan')
+        return (path, st.st_mtime_ns, st.st_size)
 
     @classmethod
     def validate_inputs(cls, source=None, width=None, height=None, **kwargs):
