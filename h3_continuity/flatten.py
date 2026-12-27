@@ -99,13 +99,10 @@ def _build_flattened_waveform(
         return None, None
     sr = int(stack_sr)
     stack_wave = stack_wave.float().cpu()
-    if stack_entry.get("stack"):
-        played_wave = stack_wave
-    else:
-        s_ctx = int(stack_entry.get("context_frames") or 0)
-        p0 = timing.sample_at_frame(s_ctx, sr)
-        p1 = timing.sample_at_frame(s_ctx + out_played, sr)
-        played_wave = stack_wave[:, p0:p1]
+    s_ctx = int(stack_entry.get("context_frames") or 0)
+    p0 = timing.sample_at_frame(s_ctx, sr)
+    p1 = timing.sample_at_frame(s_ctx + out_played, sr)
+    played_wave = stack_wave[:, p0:p1]
     want_played = timing.sample_at_frame(out_played, sr)
     if played_wave.shape[1] < want_played:
         played_wave = torch.nn.functional.pad(played_wave, (0, want_played - played_wave.shape[1]))
@@ -281,15 +278,40 @@ def flatten_instant_cpu(
 
         now, created = nodes.unique_created(folder, live_manifest)
 
-        # Stage the copied .mp4 and extract its last frame BEFORE archiving box.id/patches, so when
-        # ensure_clip_stack returns base_entry (e.g., bypassed/unedited clip) archive_box never moves src_mp4 first.
+        # Stage the copied .mp4, base _overlap.mp4 sidecar (when incoming video is intact), and edge frames
+        # BEFORE archiving box.id/patches, so archive_box never moves source files out from under us.
+        frame0_visual_replaced = any(
+            p.get("kind") in ("ai_chunk", "keyframe_chunk", "take")
+            and int(p.get("in_frame") or 0) == 0
+            and int(p.get("out_frame") or 0) > 0
+            for p, _, _ in active
+        )
+        incoming_video_intact = out_ctx > 0 and not frame0_visual_replaced
+        frame0_audio_replaced = any(
+            stacks.normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only")
+            and int(p.get("in_frame") or 0) == 0
+            and int(p.get("out_frame") or 0) > 0
+            for p, _, _ in active
+        )
+        incoming_audio_intact = out_ctx > 0 and bool(base_entry.get("carried_audio")) and not frame0_audio_replaced
+
         src_mp4 = os.path.join(stack_dir, stack_entry["video"]["file"])
         if not os.path.isfile(src_mp4):
             raise ValueError(f"H3 Timeline: clip {index + 1}'s video {stack_entry['video']['file']!r} is missing")
         fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
         os.close(fd)
+        staged_overlap = None
+        src_overlap = None
+        base_overlap_meta = None
+        if incoming_video_intact and store.has_overlap_video(base_dir, base_entry):
+            src_overlap = store.overlap_video_path(base_dir, base_entry)
+            ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
+            os.close(ofd)
+            base_overlap_meta = (base_entry.get("video") or {}).get("overlap")
         try:
             shutil.copy2(src_mp4, staged_mp4)
+            if staged_overlap is not None and src_overlap is not None:
+                shutil.copy2(src_overlap, staged_overlap)
             video_frames = int(stack_entry["video"].get("frames") or out_played)
             last_idx = max(0, video_frames - 1)
             edge_frames = media.read_frames(staged_mp4, [0, last_idx])
@@ -316,6 +338,21 @@ def flatten_instant_cpu(
             dst_mp4 = os.path.join(folder, dst_file)
             os.replace(staged_mp4, dst_mp4)
             staged_mp4 = None
+            dst_overlap_record = None
+            if staged_overlap is not None:
+                dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
+                dst_overlap_path = os.path.join(folder, dst_overlap_file)
+                os.replace(staged_overlap, dst_overlap_path)
+                staged_overlap = None
+                if isinstance(base_overlap_meta, dict):
+                    dst_overlap_record = {**base_overlap_meta, "file": dst_overlap_file}
+                else:
+                    dst_overlap_record = {
+                        "file": dst_overlap_file,
+                        "fps": stack_entry["video"].get("fps") or FPS,
+                        "color_space": stack_entry["video"].get("color_space") or "sRGB",
+                        "codec": stack_entry["video"].get("codec") or "H.264",
+                    }
 
             width, height = latents.pixel_size(out_video)
             base_tl = {k: v for k, v in (base_entry.get("timeline") or {}).items() if k not in nodes.UNSAVED}
@@ -377,8 +414,12 @@ def flatten_instant_cpu(
                     "flattened": True,
                 },
             }
+            if dst_overlap_record is not None:
+                entry["video"]["overlap"] = dst_overlap_record
             if out_ctx > 0 and base_entry.get("carried_from"):
                 entry["carried_from"] = base_entry["carried_from"]
+            if incoming_audio_intact and base_entry.get("audio_pin") is not None:
+                entry["audio_pin"] = copy.deepcopy(base_entry["audio_pin"])
             if out_frames > out_ctx + out_played:
                 entry["played"] = out_played
 
@@ -396,6 +437,8 @@ def flatten_instant_cpu(
         finally:
             if staged_mp4 and os.path.exists(staged_mp4):
                 os.remove(staged_mp4)
+            if staged_overlap and os.path.exists(staged_overlap):
+                os.remove(staged_overlap)
 
     # Clear non-destructive edits and update length/exact on the parsed timeline object so callers observe the flattened state.
     _apply_flattened_box_state(timeline, index, out_played)

@@ -389,15 +389,23 @@ class M2AudioAndStacksTests(unittest.TestCase):
         ):
             view_ai, _ = stacks.substitute(self.folder, tl_ai_and_duck, manifest_ai, 1, 16)
         self.assertEqual(spy_ai.call_count, 1)
-        w_ai = store.load_waveform(self.folder, view_ai["segments"][0])
+        stack_ai = view_ai["segments"][0]
+        self.assertEqual(stack_ai["context_frames"], ctx_f)
+        self.assertEqual(stack_ai["frames"], ctx_f + n_frames)
+        self.assertEqual(stack_ai["played"], n_frames)
+        w_ai = store.load_waveform(self.folder, stack_ai)
+        ctx_s = timing.sample_at_frame(ctx_f, RATE)
+        # Carried audio prefix is preserved at [0 : ctx_s].
+        self.assertTrue(torch.allclose(w_ai[:, :ctx_s], torch.full((2, ctx_s), 0.1)))
+        w_played = w_ai[:, ctx_s:]
         a0, a1 = timing.sample_at_frame(6, RATE), timing.sample_at_frame(20, RATE)
         d0, d1 = timing.sample_at_frame(28, RATE), timing.sample_at_frame(42, RATE)
         # Outside both spans: untouched base played level 0.5 (not context level 0.1!).
-        self.assertTrue(torch.allclose(w_ai[:, :a0], torch.full((2, a0), 0.5)))
+        self.assertTrue(torch.allclose(w_played[:, :a0], torch.full((2, a0), 0.5)))
         # Middle of ai_audio_only span: patch played level -0.6 (not patch context level -0.9!).
-        self.assertAlmostEqual(float(w_ai[0, (a0 + a1) // 2]), -0.6, places=4)
+        self.assertAlmostEqual(float(w_played[0, (a0 + a1) // 2]), -0.6, places=4)
         # Middle of duck span: base level 0.5 ducked by -12 dB.
-        self.assertAlmostEqual(float(w_ai[0, (d0 + d1) // 2]), 0.5 * (10 ** (-12.0 / 20.0)), places=5)
+        self.assertAlmostEqual(float(w_played[0, (d0 + d1) // 2]), 0.5 * (10 ** (-12.0 / 20.0)), places=5)
 
         # 3. Switching base take T1 -> T2 skips stale ai_audio_only (base_take="T1") while keeping CPU duck active.
         t2 = _write_seg(self.folder, "seg_0001", coded(n_frames, 1, SIZE), wave_t2, created=t2_id, index=1, box_id="a")
