@@ -472,6 +472,7 @@ class H3C_DiskCache(io.ComfyNode):
             ],
             outputs=[io.Latent.Output(display_name="result"), io.String.Output(display_name="info")],
             hidden=[io.Hidden.dynprompt, io.Hidden.unique_id, io.Hidden.execution_list],
+            not_idempotent=True,
         )
 
     @classmethod

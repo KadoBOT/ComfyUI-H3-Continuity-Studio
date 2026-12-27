@@ -721,6 +721,51 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(
+        cls,
+        name=None,
+        first_segment=1,
+        last_segment=0,
+        output_suffix="_continuous",
+        **kwargs,
+    ):
+        if (
+            name is None
+            or first_segment is None
+            or last_segment is None
+            or output_suffix is None
+            or isinstance(first_segment, bool)
+            or isinstance(last_segment, bool)
+        ):
+            return float("nan")
+        try:
+            folder = store.sequence_dir(sequences_root(), name)
+            seq_name = os.path.basename(folder)
+            safe_suffix = _sanitize_suffix(output_suffix)
+            manifest_fp = store.manifest_fingerprint(folder)
+            if manifest_fp == "none":
+                return float("nan")
+            manifest = store.load_manifest(folder)
+            by_index = {int(e["index"]): e for e in manifest.get("segments", []) if "index" in e}
+            if not by_index:
+                return float("nan")
+            first = int(first_segment)
+            last = int(last_segment) or max(by_index)
+            if first < 1 or last < first:
+                return float("nan")
+            stamps = []
+            for idx in range(first, last + 1):
+                entry = by_index.get(idx)
+                if entry is None:
+                    return float("nan")
+                stamps.append((idx, *store.latent_stamp(folder, entry)))
+            dst_path = os.path.join(folder, f"{seq_name}{safe_suffix}.mp4")
+            target_exists = os.path.isfile(dst_path)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            return float("nan")
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix, target_exists)
+
+    @classmethod
     def execute(
         cls,
         name,
