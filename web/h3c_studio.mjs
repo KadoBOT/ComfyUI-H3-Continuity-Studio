@@ -1,5 +1,5 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=b83a29808810';
+import {LibraryManager} from './h3c_library_manager.mjs?v=ba698ea9b9d4';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -7,19 +7,19 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=28e843f77caa';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=ba191a4faa4e';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=38affc67ea27';
-import {historyShortcut} from './h3c_history.mjs?v=941b114f3b01';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=951692208407';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=dd4a169f5684';
+import {historyShortcut} from './h3c_history.mjs?v=5ea41e50b5e0';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=858b5519ed72';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {StageTransport} from './h3c_transport.mjs?v=5a8d517bfa4f';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=eb881221db2a';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5359055682e3';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -461,7 +461,7 @@ const CSS = `
 .h3cx-studio .h3ct-button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .h3cx-inspector .h3ct-panel { min-width:0; }
 .h3cx-inspector input, .h3cx-inspector select, .h3cx-inspector textarea { max-width:100%; }
-.h3cx-project-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.h3cx-project-actions { display:flex; flex-wrap:nowrap; flex-shrink:0; gap:3px; }
 .h3cx-history { width:min(520px,calc(100vw - 24px)); max-height:80dvh; overflow:auto; padding:16px;
   background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:6px; font:14px/1.45 system-ui,sans-serif; }
 .h3cx-history::backdrop { background:#0009; }
@@ -476,15 +476,15 @@ const CSS = `
 @media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
 @media(max-width:899px) {
  .h3cx-main, .h3cx-references-hidden .h3cx-main, .h3cx-inspector-hidden .h3cx-main, .h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
- .h3cx-split { display:none; }
+ .h3cx-split-v { display:none; }
  .h3cx-inspector { display:none; }
  .h3cx-inspector-open .h3cx-inspector { display:flex; position:absolute; inset:0 0 0 auto; width:min(346px,100%); z-index:3; box-shadow:-8px 0 24px #0008; }
  .h3cx-library { display:none; }
  .h3cx-library-open .h3cx-library { display:block; position:absolute; inset:0 auto 0 0; width:256px; z-index:2; box-shadow:8px 0 24px #0008; }
  .h3cx-bar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
  .h3cx-bar .h3cx-slot { display:none; }
+ .h3cx-bar .h3cx-library-nav .h3ci-caption { display:none; }
 }
-@media(max-width:760px) { .h3cx-bar .h3cx-library-nav .h3ci-caption { display:none; } }
 @media ${MOBILE_QUERY} {
  .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
  .h3cx-bar { min-height:48px; flex-wrap:nowrap; padding:4px 10px; }
@@ -509,7 +509,7 @@ const CSS = `
  .h3cx-studio a.h3ci-button { min-width:44px; min-height:44px; }
  .h3cx-focus-head { padding:8px 12px; }
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
- .h3cx-studio .h3cx-track, .h3cx-track { display:none; }
+ .h3cx-studio .h3cx-track, .h3cx-track, .h3cx-split-h { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:6px 8px; overflow-y:auto; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }

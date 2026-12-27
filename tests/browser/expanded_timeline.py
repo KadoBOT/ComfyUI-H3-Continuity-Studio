@@ -407,9 +407,10 @@ def run_viewport(browser, width, height, screenshot_dir=None):
         trackVis: visFrac(track, lane),
       };
     }""")
-    assert classic_check['inspToggleVis'] is False, f'{width}x{height} desktop leaked inspector-toggle: {classic_check}'
+    assert classic_check['inspToggleVis'] is True, f'{width}x{height} desktop inspector-toggle must be visible: {classic_check}'
     assert classic_check['mobileEditVis'] is False, f'{width}x{height} desktop leaked mobile Edit clip: {classic_check}'
     assert classic_check['rulerVis'] > 0.5 and classic_check['trackVis'] > 0.5, f'{width}x{height} Classic clips hidden below fold: {classic_check}'
+    assert page.locator('button.h3cx-minimize-track').is_visible(), f'{width}x{height} retracted minimize-track must be visible'
     expand_btn = page.locator('button.h3cx-expand-track')
     assert expand_btn.get_attribute('aria-label') == 'Expand timeline'
     assert 'compact' not in expand_btn.inner_text().lower()
@@ -419,6 +420,8 @@ def run_viewport(browser, width, height, screenshot_dir=None):
     expand_btn.click()
     settle()
     assert page.evaluate('studio.layout.expanded') is True
+    assert not page.locator('button.h3cx-minimize-track').is_visible(), 'minimize-track must stay hidden in Expanded mode'
+    assert not page.locator('.h3cx-inspector-toggle').is_visible(), 'inspector-toggle must stay hidden in Expanded mode'
     assert not page.locator('.h3cx-main').is_visible(), 'Left/right sidebars and viewer must be hidden beneath full-screen expanded view'
     assert not page.locator('.h3cx-library').is_visible()
     assert not page.locator('.h3cx-inspector').is_visible()
@@ -1043,11 +1046,11 @@ def run_viewer_bridges_and_p1_regressions(browser):
     settle = lambda: page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
     settle()
 
-    # 1. Viewer routing (P0): direct Expanded nav Viewer, Expanded -> Story -> #h3cx-tab-viewer, and Escape at rest.
+    # 1. Viewer routing (P0): direct top-bar Viewer tab from Expanded, Expanded -> Story -> #h3cx-tab-viewer, and Escape at rest.
     page.locator('button.h3cx-expand-track').click()
     settle()
-    assert page.locator('.h3cx-expanded-nav button[data-expanded-nav="viewer"]').is_visible()
-    page.locator('.h3cx-expanded-nav button[data-expanded-nav="viewer"]').click()
+    assert page.locator('.h3cx-bar #h3cx-tab-viewer').is_visible()
+    page.locator('.h3cx-bar #h3cx-tab-viewer').click()
     settle()
     assert page.evaluate('studio.layout.expanded') is False
     assert page.locator('.h3cx-player').is_visible()
@@ -1055,7 +1058,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
 
     page.locator('button.h3cx-expand-track').click()
     settle()
-    page.locator('.h3cx-expanded-nav button[data-expanded-nav="story"]').click()
+    page.locator('.h3cx-bar #h3cx-tab-story').click()
     settle()
     page.locator('#h3cx-tab-viewer').click()
     settle()
@@ -1449,7 +1452,7 @@ def run_features_1_4_regressions(browser, screenshot_dir=None):
     assert page.locator('.h3cx-live-pip img').count() == 1
 
     # Persists across Expanded -> Story -> Cast -> References
-    page.locator('.h3cx-expanded-nav button[data-expanded-nav="story"]').click()
+    page.locator('.h3cx-bar #h3cx-tab-story').click()
     settle()
     assert page.locator('.h3cx-live-pip').is_visible()
     page.locator('#h3cx-tab-cast').click()
@@ -1623,6 +1626,193 @@ def run_features_1_4_regressions(browser, screenshot_dir=None):
     page.close()
 
 
+def run_chrome_sidebar_minimize_and_text_lane_regressions(browser, screenshot_dir=None):
+    settle_fn = '() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))'
+
+    # 1. Desktop (1440x900): Unified top bar height, Inspector close/toggle, Retracted timeline minimize/restore,
+    #    bottom toast non-occlusion, and 2 non-overlapping text lanes in Expanded Timeline.
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, device_scale_factor=1)
+    page.set_default_timeout(10000)
+    errs, console_errs = [], []
+    page.on('pageerror', lambda e: errs.append(str(e)))
+    page.on('console', lambda m: console_errs.append(m.text) if m.type == 'error' else None)
+    attach_routes(page)
+    page.goto('https://h3c.test/fixture')
+    page.wait_for_function('window.ready === true')
+    page.evaluate('() => window.mountStudio()')
+    page.evaluate(settle_fn)
+
+    # Top bar single-row check + workspace tabs mounted inside header.h3cx-bar
+    bar_metrics = page.evaluate("""() => {
+      const bar = document.querySelector('header.h3cx-bar');
+      const nav = document.querySelector('header.h3cx-bar nav.h3cx-library-nav');
+      const stage = document.querySelector('.h3cx-stage');
+      return {
+        barH: bar ? Math.round(bar.getBoundingClientRect().height) : 0,
+        navInBar: Boolean(nav),
+        stageTop: stage ? Math.round(stage.getBoundingClientRect().top) : 0,
+      };
+    }""")
+    assert bar_metrics['navInBar'] and bar_metrics['barH'] <= 52, f'Unified top bar check failed: {bar_metrics}'
+    if screenshot_dir:
+        page.screenshot(path=str(Path(screenshot_dir) / '03_desktop_unified_chrome.png'))
+
+    # Bottom floating sync toast does not push stage or overlap inspector close button
+    stage_top_before = bar_metrics['stageTop']
+    page.evaluate('() => studio.showSyncNotice("Updated externally (5 clips) — synced.", { autoHideMs: 0 })')
+    page.evaluate(settle_fn)
+    toast_check = page.evaluate("""() => {
+      const stage = document.querySelector('.h3cx-stage').getBoundingClientRect();
+      const toast = document.querySelector('.h3cx-sync-notice').getBoundingClientRect();
+      const inspClose = document.querySelector('.h3cx-inspector-close').getBoundingClientRect();
+      const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      return {
+        stageTop: Math.round(stage.top),
+        toastVis: toast.width > 0 && toast.height > 0,
+        overlapsInspClose: overlaps(toast, inspClose),
+      };
+    }""")
+    assert toast_check['toastVis'] and toast_check['stageTop'] == stage_top_before and not toast_check['overlapsInspClose'], toast_check
+    page.locator('.h3cx-sync-notice-dismiss').click()
+    page.evaluate(settle_fn)
+
+    # Close Inspector via explicit X button & minimize retracted timeline -> full-height/width Viewer
+    page.locator('.h3cx-inspector-close').click()
+    page.evaluate(settle_fn)
+    assert not page.locator('.h3cx-inspector').is_visible()
+    page.locator('.h3cx-minimize-track').click()
+    page.evaluate(settle_fn)
+    assert not page.locator('footer.h3cx-track').is_visible()
+    assert not page.locator('.h3cx-split-h').is_visible()
+    if screenshot_dir:
+        page.screenshot(path=str(Path(screenshot_dir) / '04_desktop_minimized_timeline_and_inspector.png'))
+    # Restore timeline & inspector via top-bar toggles
+    page.locator('.h3cx-timeline-toggle').click()
+    page.locator('.h3cx-inspector-toggle').click()
+    page.evaluate(settle_fn)
+    assert page.locator('footer.h3cx-track').is_visible()
+    assert page.locator('.h3cx-inspector').is_visible()
+
+    # Expanded Timeline with 2 simultaneous text lanes (EN + PT): distinct non-overlapping vertical rows!
+    page.evaluate("""() => {
+      const st = editor.state;
+      st.tracks = [
+        { id: 'v1', type: 'video', name: 'Video 1' },
+        { id: 't1', type: 'text', name: 'English' },
+        { id: 't2', type: 'text', name: 'Português' },
+      ];
+      let cursor = 0;
+      for (const b of st.boxes) { b.track = 'v1'; b.start = cursor; cursor += b.frames; }
+      st.text_lanes = [
+        { track: 't1', attachment: { start: 0, source_start: 0, cues: [
+          { start: 0.4, end: 2.8, text: 'It was almost eleven at night when I got off the bus' },
+          { start: 3.2, end: 5.8, text: 'The street was completely empty under a streetlight' },
+        ] } },
+        { track: 't2', attachment: { start: 0, source_start: 0, cues: [
+          { start: 0.4, end: 2.8, text: 'Eram quase onze da noite quando desci do ônibus' },
+          { start: 3.2, end: 5.8, text: 'A rua estava completamente deserta sob o poste' },
+        ] } },
+      ];
+      editor.commit();
+    }""")
+    page.locator('button.h3cx-expand-track').click()
+    page.evaluate(settle_fn)
+    text_lanes_check = page.evaluate("""() => {
+      const lanes = [...document.querySelectorAll('.h3cet-text-track .h3cet-text-lane')];
+      const cues = lanes.map(l => [...l.querySelectorAll('.h3cet-text-cue')].map(c => c.getBoundingClientRect()));
+      const rails = [...document.querySelectorAll('.h3cet-text-rail .h3cet-text-rail-item')].map(r => r.textContent.trim());
+      return {
+        laneCount: lanes.length,
+        rails,
+        l0Bottom: cues[0]?.[0]?.bottom ?? 0,
+        l1Top: cues[1]?.[0]?.top ?? 0,
+      };
+    }""")
+    assert text_lanes_check['laneCount'] == 2 and text_lanes_check['rails'] == ['English', 'Português'], text_lanes_check
+    assert text_lanes_check['l0Bottom'] <= text_lanes_check['l1Top'] + 0.5, f'Text lanes overlapped vertically: {text_lanes_check}'
+    if screenshot_dir:
+        page.screenshot(path=str(Path(screenshot_dir) / '05_expanded_two_text_lanes.png'))
+    assert not errs and not console_errs, f'desktop chrome/text errors: {errs} {console_errs}'
+    page.close()
+
+    # 2. Tablet (768x1024): Single-row top bar, Inspector starts closed, opens via top-bar toggle, and closes via explicit X button
+    page = browser.new_page(viewport={'width': 768, 'height': 1024}, device_scale_factor=1)
+    attach_routes(page)
+    page.goto('https://h3c.test/fixture')
+    page.wait_for_function('window.ready === true')
+    page.evaluate('() => window.mountStudio()')
+    page.evaluate(settle_fn)
+    tab_bar_h = page.evaluate('() => Math.round(document.querySelector("header.h3cx-bar").getBoundingClientRect().height)')
+    assert tab_bar_h <= 52, f'768px tablet top bar wrapped onto multiple rows: {tab_bar_h}px'
+    assert not page.locator('.h3cx-inspector').is_visible(), 'Tablet should start with Inspector closed'
+    page.locator('.h3cx-inspector-toggle').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cx-inspector').is_visible()
+    assert page.locator('.h3cx-inspector-close').is_visible()
+    if screenshot_dir:
+        page.screenshot(path=str(Path(screenshot_dir) / '06_tablet_inspector_close.png'))
+    page.locator('.h3cx-inspector-close').click()
+    page.evaluate(settle_fn)
+    assert not page.locator('.h3cx-inspector').is_visible()
+    page.close()
+
+    # 3. Mobile portrait (390x844): Retracted Track Mode timeline scrolled horizontally ->
+    #    sticky ruler/stills/track headers stay at left edge above playhead, single-row toolbar & transport!
+    page = browser.new_page(viewport={'width': 390, 'height': 844}, device_scale_factor=1, has_touch=True)
+    attach_routes(page)
+    page.goto('https://h3c.test/fixture')
+    page.wait_for_function('window.ready === true')
+    page.evaluate("""() => {
+      window.mountStudio();
+      const st = editor.state;
+      st.tracks = [
+        { id: 'v1', type: 'video', name: 'Video 1' },
+        { id: 't1', type: 'text', name: 'Text 1' },
+        { id: 'a1', type: 'audio', name: 'Audio 1' },
+      ];
+      let cursor = 0;
+      for (const b of st.boxes) { b.track = 'v1'; b.start = cursor; cursor += b.frames; }
+      editor.commit();
+      studio.setMobilePage('timeline');
+    }""")
+    page.evaluate(settle_fn)
+    page.evaluate("""() => {
+      const lane = document.querySelector('.h3cx-track .h3ct-lane');
+      if (lane) lane.scrollLeft = 90;
+    }""")
+    page.evaluate(settle_fn)
+    mob = page.evaluate("""() => {
+      const lane = document.querySelector('.h3cx-track .h3ct-lane');
+      const lr = lane.getBoundingClientRect();
+      const rh = document.querySelector('.h3ct-ruler-head').getBoundingClientRect();
+      const sh = document.querySelector('.h3ct-stills-head').getBoundingClientRect();
+      const th = document.querySelector('.h3ct-track-head').getBoundingClientRect();
+      const tb = document.querySelector('.h3cx-track-toolbar').getBoundingClientRect();
+      const tr = document.querySelector('.h3c-transport').getBoundingClientRect();
+      const hint = document.querySelector('.h3cx-track > .h3ct-hint');
+      return {
+        scrollLeft: lane.scrollLeft,
+        rhPinDelta: Math.abs(rh.left - lr.left),
+        shPinDelta: Math.abs(sh.left - lr.left),
+        thPinDelta: Math.abs(th.left - lr.left),
+        rhW: Math.round(rh.width),
+        shW: Math.round(sh.width),
+        thW: Math.round(th.width),
+        toolbarH: Math.round(tb.height),
+        transportH: Math.round(tr.height),
+        hintHidden: !hint || getComputedStyle(hint).display === 'none',
+      };
+    }""")
+    assert mob['scrollLeft'] > 0, mob
+    assert mob['rhPinDelta'] <= 2 and mob['shPinDelta'] <= 2 and mob['thPinDelta'] <= 2, f'Sticky headers did not pin at left edge: {mob}'
+    assert mob['rhW'] == mob['shW'] == mob['thW'], f'Left gutter widths misaligned: {mob}'
+    assert mob['toolbarH'] <= 48 and mob['transportH'] <= 48, f'Mobile timeline bars wrapped onto multiple rows: {mob}'
+    assert mob['hintHidden'], f'Non-problem hint should stay hidden on mobile: {mob}'
+    if screenshot_dir:
+        page.screenshot(path=str(Path(screenshot_dir) / '07_mobile_timeline_scrolled_sticky.png'))
+    page.close()
+
+
 def main():
     screenshot_dir = os.environ.get('H3C_SCREENSHOT_DIR')
     if screenshot_dir:
@@ -1647,6 +1837,8 @@ def main():
             print('pass viewer+bridges+p1')
             run_features_1_4_regressions(browser, screenshot_dir=screenshot_dir)
             print('pass features1-4')
+            run_chrome_sidebar_minimize_and_text_lane_regressions(browser, screenshot_dir=screenshot_dir)
+            print('pass chrome+sidebar+minimize+text+mobile')
         finally:
             browser.close()
     print('pass')
