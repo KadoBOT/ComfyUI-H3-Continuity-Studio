@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=5071bd938599';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=31c8689305c0';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=5071bd938599';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=31c8689305c0';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -390,7 +390,7 @@ export function setFrames(state, index, frames, context) {
 
 // The problem when box `index` drops generated frames and the next box continues it, or box `index` continues
 // a box that does; the same sentence on both boxes, as timeline.box_length raises it.
-export function dropConflict(state, index, context) {
+export function dropConflictBlocker(state, index, context) {
   for (const source of [tracks.previousIndex(state,index),index]) {
     const after=source===null?null:tracks.followingIndex(state,source);
     if (source===null || after===null || isFresh(state,after)) continue;
@@ -399,26 +399,60 @@ export function dropConflict(state, index, context) {
     const fresh = isFresh(state, source);
     const { min, max } = limits(fresh, context, maxFrames(state));
     const above = generatedFrames(state.boxes[source].frames, fresh);
-    const lengths = [above - GRID, above].filter((length) => min <= length && length <= max).join(' or ');
-    return `Box ${source + 1} drops ${dropped} generated frames, so box ${source + 2} can't continue it: `
+    const validLengths = [above - GRID, above].filter((length) => min <= length && length <= max);
+    const lengths = validLengths.join(' or ');
+    const message = `Box ${source + 1} drops ${dropped} generated frames, so box ${source + 2} can't continue it: `
       + `make box ${source + 2} a cut, or give box ${source + 1} a length on the grid (${lengths} frames), `
       + 'which moves every later box.';
+    const cutAction = { id: 'set_cut', label: 'Switch to cut', params: { index: after, cut: true } };
+    const actions = [cutAction];
+    if (validLengths.length && !isImported(state, source)) {
+      const targetFrames = validLengths.includes(above) ? above : validLengths[validLengths.length - 1];
+      actions.push({ id: 'snap_to_grid', label: 'Snap to grid', params: { index: source, frames: targetFrames } });
+    }
+    return { code: 'drop_conflict', message, action: cutAction, actions };
   }
-  return '';
+  return null;
+}
+
+export function dropConflict(state, index, context) {
+  return dropConflictBlocker(state, index, context)?.message ?? '';
 }
 
 // The problem when box `index` continues a box that plays fewer frames than it carries, as timeline.carry_conflict words it.
-export function carryConflict(state, index, context) {
+export function carryConflictBlocker(state, index, context) {
   const previous=tracks.previousIndex(state,index);
-  if (tracks.enabled(state) && !state.boxes[index].cut && previous===null) return 'Continue requires an adjacent preceding clip on this track; choose Cut or New scene.';
-  if (isFresh(state,index) || previous===null) return '';
+  if (tracks.enabled(state) && !state.boxes[index].cut && previous===null) {
+    const message = 'Continue requires an adjacent preceding clip on this track; choose Cut or New scene.';
+    const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+    return { code: 'carry_conflict', message, action, actions: [action] };
+  }
+  if (isFresh(state,index) || previous===null) return null;
   const box=state.boxes[previous];
   const hasLeftTrim = Number.isInteger(box.trim_in) && box.trim_in > 0;
-  if (!isFresh(state,previous) && !box.freeze && !hasLeftTrim) return '';
+  if (!isFresh(state,previous) && !box.freeze && !hasLeftTrim) return null;
   const played = visibleFrames(state, previous);
-  if (!(played < context)) return '';
-  return `Box ${index + 1} continues box ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
+  if (!(played < context)) return null;
+  const message = `Box ${index + 1} continues box ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
     + `make box ${index + 1} a cut, or give box ${previous + 1} at least ${context} frames, which moves every later box.`;
+  const cutAction = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+  const actions = [cutAction];
+  if (!isImported(state, previous)) {
+    const prevFresh = isFresh(state, previous);
+    const { min, max } = limits(prevFresh, context, maxFrames(state));
+    const desired = Math.max(context, min);
+    const targetFrames = box.exact
+      ? Math.min(max, desired)
+      : Math.min(max, generatedFrames(desired, prevFresh));
+    if (targetFrames >= context) {
+      actions.push({ id: 'set_frames', label: `Extend to ${targetFrames}f`, params: { index: previous, frames: targetFrames } });
+    }
+  }
+  return { code: 'carry_conflict', message, action: cutAction, actions };
+}
+
+export function carryConflict(state, index, context) {
+  return carryConflictBlocker(state, index, context)?.message ?? '';
 }
 
 export function newSeed() {
@@ -2851,6 +2885,7 @@ export function describeBox(state, index, connected, context, renderIndex = null
     : nextContinuous !== null
       ? (box.flf_refmods && acceptedGuideFrames(state, nextContinuous, context, ti).includes(0))
       : acceptedFrames.includes(box.frames - (fresh ? 1 : 0));
+  const blockers = [];
   if (loopRequested) {
     const disallowed = loopDisallowedReason(state, index);
     if (disallowed) problems.push(disallowed);
@@ -2859,7 +2894,10 @@ export function describeBox(state, index, connected, context, renderIndex = null
       if (played < 2) problems.push('Loop to start on a single clip requires at least 2 frames.');
       const hasFirstGuide = acceptedGuideFrames(state, index, context, ti).includes(0);
       if (!first && !hasFirstGuide) {
-        problems.push('Loop to start on a single clip requires a First frame (choose a First frame in Settings or accept a First guide in Shots).');
+        const message = 'Loop to start on a single clip requires a First frame (choose a First frame in Settings or accept a First guide in Shots).';
+        const action = { id: 'choose_first_frame', label: 'Choose First frame', params: { index } };
+        problems.push(message);
+        blockers.push({ code: 'loop_missing_first_frame', message, action, actions: [action] });
       }
     }
   }
@@ -2916,10 +2954,16 @@ export function describeBox(state, index, connected, context, renderIndex = null
     const { max } = limits(fresh, context, maxFrames(state));
     if (box.frames > max) problems.push(`Longer than the ${max} frames allowed.`);
   }
-  const conflict = dropConflict(state, index, context);
-  if (conflict) problems.push(conflict);
-  const carry = carryConflict(state, index, context);
-  if (carry) problems.push(carry);
+  const conflictBlocker = dropConflictBlocker(state, index, context);
+  if (conflictBlocker) {
+    problems.push(conflictBlocker.message);
+    blockers.push(conflictBlocker);
+  }
+  const carryBlocker = carryConflictBlocker(state, index, context);
+  if (carryBlocker) {
+    problems.push(carryBlocker.message);
+    blockers.push(carryBlocker);
+  }
   if (tracks.enabled(state)) {
     const overlaps = renderIndex
       ? (renderIndex.trackOverlaps ??= tracks.findOverlaps(state, (_, i) => visibleFrames(state, i)))
@@ -2929,13 +2973,20 @@ export function describeBox(state, index, connected, context, renderIndex = null
       const otherNum = (o.leftId === box.id ? o.rightIndex : o.leftIndex) + 1;
       const unit = o.overlap === 1 ? 'frame' : 'frames';
       const msg = `Overlaps Clip ${otherNum} on ${o.trackName} by ${o.overlap} ${unit}. Use Fix overlaps to separate them.`;
-      if (!problems.includes(msg)) problems.push(msg);
+      if (!problems.includes(msg)) {
+        problems.push(msg);
+        const action = { id: 'fix_overlaps', label: 'Fix overlaps', params: { trackId: o.trackId, leftIndex: o.leftIndex, rightIndex: o.rightIndex } };
+        blockers.push({ code: 'track_overlap', message: msg, action, actions: [action] });
+      }
     }
   }
   if (!switchFits(state, index)) problems.push(SWAPS_DONT_FIT);
   if (index > 0 && state.boxes[index - 1].layers?.length && !fresh) {
-    problems.push(`Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `
-      + `clip ${index + 1} must start with a Cut.`);
+    const msg = `Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `
+      + `clip ${index + 1} must start with a Cut.`;
+    problems.push(msg);
+    const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+    blockers.push({ code: 'layer_continue_conflict', message: msg, action, actions: [action] });
   }
   const allowedContext = renderIndex
     ? (renderIndex.allowedContext ??= [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n'))
@@ -2950,7 +3001,7 @@ export function describeBox(state, index, connected, context, renderIndex = null
       if (!warnings.includes(item.message)) warnings.push(item.message);
     }
   }
-  return { mode, tags, guides, problems, warnings, fresh };
+  return { mode, tags, guides, problems, blockers, warnings, fresh };
 }
 
 // Whether a clip runs as FLF2VA once `flf_refmods` is on. Its First/Last frames and accepted endpoint guides become the
