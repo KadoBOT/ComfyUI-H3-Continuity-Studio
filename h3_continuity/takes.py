@@ -1077,16 +1077,18 @@ def reconcile(body):
 
             active_items = _active_manifest_items(manifest)
             active_by_key = {key: (kind, target_id, entry) for kind, key, target_id, entry in active_items}
-            active_by_created = {
-                entry["created"]: (kind, key, target_id, entry)
+            active_by_target_created = {
+                (kind, target_id, entry["created"]): (kind, key, target_id, entry)
                 for kind, key, target_id, entry in active_items
                 if isinstance(entry.get("created"), str) and entry["created"]
             }
-            archived_by_created = {}
+            archived_by_target_created = {}
             for take in archived_list:
                 entry = take.get("entry")
                 if isinstance(entry, dict) and isinstance(entry.get("created"), str) and entry["created"]:
-                    archived_by_created.setdefault(entry["created"], take)
+                    take_kind, take_target_id = _target(entry)
+                    if take_kind is not None and take_target_id is not None:
+                        archived_by_target_created.setdefault((take_kind, take_target_id, entry["created"]), take)
 
             # Phase 1: Pre-validate every requested take BEFORE moving any file on disk.
             box_index_by_id = {box.id: idx + 1 for idx, box in enumerate(parsed.boxes)}
@@ -1113,8 +1115,9 @@ def reconcile(body):
                     kept_entries[key] = (kind, target_id, copy.deepcopy(entry))
                     continue
 
-                if created_id in active_by_created:
-                    _, _, _, entry = active_by_created[created_id]
+                target_created_key = (kind, target_id, created_id)
+                if target_created_key in active_by_target_created:
+                    _, _, _, entry = active_by_target_created[target_created_key]
                     if not folder_exists or not _entry_files_present(folder, entry):
                         missing.append({"key": key, "kind": kind, "id": target_id, "created": created_id})
                         continue
@@ -1122,7 +1125,7 @@ def reconcile(body):
                     kept_entries[key] = (kind, target_id, copy.deepcopy(entry))
                     continue
 
-                take = archived_by_created.get(created_id)
+                take = archived_by_target_created.get(target_created_key)
                 if take is None:
                     missing.append({"key": key, "kind": kind, "id": target_id, "created": created_id})
                     continue
@@ -1135,16 +1138,21 @@ def reconcile(body):
                 to_restore.append((key, kind, target_id, take))
 
             # Build the set of active entries that remain untouched vs displaced, and verify zero stem collisions.
-            kept_created = {entry["created"] for _, _, entry in kept_entries.values() if entry.get("created")}
+            kept_target_created = {
+                (kind, target_id, entry["created"])
+                for kind, target_id, entry in kept_entries.values()
+                if entry.get("created")
+            }
             untouched_entries = {}
             displaced = []
             for kind, key, target_id, entry in active_items:
+                entry_id = (kind, target_id, entry.get("created"))
                 if key not in touched_keys:
-                    if entry.get("created") in kept_created:
+                    if entry_id in kept_target_created:
                         # Moved to a touched key; do not keep twice.
                         continue
                     untouched_entries[key] = (kind, target_id, entry)
-                elif entry.get("created") not in kept_created:
+                elif entry_id not in kept_target_created:
                     displaced.append((kind, key, target_id, entry))
 
             required_stems = {}
@@ -1171,19 +1179,20 @@ def reconcile(body):
             cur_vacated = list(manifest.get("vacated") or [])
             next_vacated = list(cur_vacated)
             vacated_boxes = []
-            for key, kind, target_id, _entry in to_vacate:
-                if kind == "box":
-                    vacated_boxes.append(target_id)
-                    if target_id not in next_vacated:
-                        next_vacated.append(target_id)
-            for key, (kind, target_id, _entry) in kept_entries.items():
-                if kind == "box" and target_id in next_vacated:
-                    next_vacated = [item for item in next_vacated if item != target_id]
-            for key, kind, target_id, _take in to_restore:
-                if kind == "box" and target_id in next_vacated:
-                    next_vacated = [item for item in next_vacated if item != target_id]
+            if folder_exists:
+                for key, kind, target_id, _entry in to_vacate:
+                    if kind == "box":
+                        vacated_boxes.append(target_id)
+                        if target_id not in next_vacated:
+                            next_vacated.append(target_id)
+                for key, (kind, target_id, _entry) in kept_entries.items():
+                    if kind == "box" and target_id in next_vacated:
+                        next_vacated = [item for item in next_vacated if item != target_id]
+                for key, kind, target_id, _take in to_restore:
+                    if kind == "box" and target_id in next_vacated:
+                        next_vacated = [item for item in next_vacated if item != target_id]
 
-            changed = bool(to_restore or displaced or next_vacated != cur_vacated)
+            changed = bool(folder_exists and (to_restore or displaced or next_vacated != cur_vacated))
             restored_report = []
 
             # Phase 2: Perform swaps/archives with full rollback tracking.

@@ -169,6 +169,90 @@ class TakeReconcileTest(unittest.TestCase):
         self.assertEqual(store.load_manifest(self.folder), manifest_before)
         self.assertEqual(len(takes.saved_takes(self.folder)), 1)
 
+    def test_reconcile_does_not_collide_takes_with_same_created_timestamp(self):
+        # Give both clips takes created within the exact same second.
+        same_ts = "2026-12-05T12:00:00"
+        manifest = store.empty_manifest(self.seq)
+        entry_a = self._make_entry(0, "a", 42, same_ts, stem="seg_0001")
+        entry_b = self._make_entry(1, "b", 99, same_ts, stem="seg_0002")
+        self._write_entry(entry_a, payload=b"clip-a-same-sec")
+        self._write_entry(entry_b, payload=b"clip-b-same-sec")
+        manifest["segments"] = [entry_a, entry_b]
+        store.write_manifest(self.folder, manifest)
+
+        # 1) Keeping clip a while leaving clip b untouched must not drop clip b.
+        keep_a = takes.reconcile(self._body(active_takes={"a": same_ts}))
+        self.assertTrue(keep_a["ok"], keep_a)
+        self.assertFalse(keep_a["reconciled"])
+        self.assertEqual(keep_a["active_takes"]["a"], same_ts)
+        self.assertEqual(keep_a["active_takes"]["b"], same_ts)
+
+        # 2) Keeping clip a while vacating clip b must still displace/archive clip b.
+        vacate_b = takes.reconcile(self._body(active_takes={"a": same_ts, "b": None}))
+        self.assertTrue(vacate_b["ok"], vacate_b)
+        self.assertTrue(vacate_b["reconciled"])
+        self.assertEqual(vacate_b["active_takes"]["a"], same_ts)
+        self.assertIsNone(vacate_b["active_takes"]["b"])
+        self.assertEqual(len(takes.saved_takes(self.folder)), 1)
+
+        # 3) Archive clip a too so both clips have archived takes with identical `created`.
+        self.assertTrue(takes.clear(self._body(box="a"))["ok"])
+        self.assertEqual(len(takes.saved_takes(self.folder)), 2)
+
+        # Restoring clip a must restore clip a's payload, not clip b's.
+        restore_a = takes.reconcile(self._body(active_takes={"a": same_ts}))
+        self.assertTrue(restore_a["ok"], restore_a)
+        self.assertTrue(restore_a["reconciled"])
+        self.assertEqual(restore_a["active_takes"]["a"], same_ts)
+        self.assertIsNone(restore_a["active_takes"]["b"])
+        with open(os.path.join(self.folder, "seg_0001.mp4"), "rb") as handle:
+            self.assertEqual(handle.read(), b"clip-a-same-sec")
+
+        # 4) Permanently delete clip a's take while clip b still has an archived take with `same_ts`.
+        deleted_a = takes.delete(self._body(scope="current", box="a", apply=True))
+        self.assertTrue(deleted_a["ok"], deleted_a)
+        steal_archived = takes.reconcile(self._body(active_takes={"a": same_ts}))
+        self.assertTrue(steal_archived["ok"], steal_archived)
+        self.assertFalse(steal_archived["reconciled"])
+        self.assertEqual(len(steal_archived["missing"]), 1)
+        self.assertEqual(steal_archived["missing"][0]["id"], "a")
+        self.assertIsNone(steal_archived["active_takes"]["a"])
+
+        # 5) Restore clip b so clip b is active with `same_ts`, then ask for clip a with `same_ts`.
+        # Clip a must NOT steal clip b's active take.
+        restore_b = takes.reconcile(self._body(active_takes={"b": same_ts}))
+        self.assertTrue(restore_b["ok"], restore_b)
+        self.assertEqual(restore_b["active_takes"]["b"], same_ts)
+        steal_active = takes.reconcile(self._body(active_takes={"a": same_ts}))
+        self.assertTrue(steal_active["ok"], steal_active)
+        self.assertFalse(steal_active["reconciled"])
+        self.assertEqual(len(steal_active["missing"]), 1)
+        self.assertEqual(steal_active["missing"][0]["id"], "a")
+        self.assertIsNone(steal_active["active_takes"]["a"])
+        self.assertEqual(steal_active["active_takes"]["b"], same_ts)
+
+    def test_reconcile_vacating_nonexistent_folder_is_noop(self):
+        missing_seq = "seq_never_created"
+        missing_folder = os.path.join(self.root, missing_seq)
+        self.assertFalse(os.path.exists(missing_folder))
+
+        res = takes.reconcile(self._body(name=missing_seq, active_takes={"a": None}))
+        self.assertTrue(res["ok"], res)
+        self.assertFalse(res["reconciled"])
+        self.assertEqual(res["vacated"], [])
+        self.assertEqual(res["missing"], [])
+        self.assertIsNone(res["active_takes"]["a"])
+        self.assertFalse(os.path.exists(missing_folder))
+
+        # Requesting both a missing take and a vacate on a non-existent folder still does not create it.
+        res2 = takes.reconcile(self._body(name=missing_seq, active_takes={"a": self.t_a1, "b": None}))
+        self.assertTrue(res2["ok"], res2)
+        self.assertFalse(res2["reconciled"])
+        self.assertEqual(res2["vacated"], [])
+        self.assertEqual(len(res2["missing"]), 1)
+        self.assertEqual(res2["missing"][0]["id"], "a")
+        self.assertFalse(os.path.exists(missing_folder))
+
     def test_route_constant_and_handler_exist(self):
         self.assertEqual(routes.RECONCILE_TAKES_ROUTE, "/h3c/timeline/takes/reconcile")
         self.assertTrue(callable(routes.timeline_reconcile_takes))
