@@ -1,11 +1,11 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=d293901c5503';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=2fd315637280';
 import {hasCheckIssue} from './h3c_check.mjs?v=99f02583c6b8';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import * as model from './h3c_timeline_model.mjs?v=d3797f482f1f';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=d3797f482f1f';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
+import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=908be6eadeba';
 import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=966606626c73';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=649a05e2c08f';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -37,8 +37,12 @@ export function snapPlacement(state,{id,track,start,end,tolerance=4,bypass=false
 }
 export function placeClip(state,id,track,start) {
  const trial=structuredClone(state),box=trial.boxes.find(b=>b.id===id);
- if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});tracks.validate(trial,(_,i)=>model.visibleFrames(trial,i));
+ if(!box)throw Error('This clip no longer exists.');Object.assign(box,{track,start:Math.max(0,Math.round(start))});
+ const summary=tracks.reconcileOverlapSwitches(trial,{duration:(_,i)=>model.visibleFrames(trial,i)});
+ tracks.validate(trial,(_,i)=>model.visibleFrames(trial,i));
  Object.assign(state.boxes.find(b=>b.id===id),{track:box.track,start:box.start});
+ if(Array.isArray(state.overlap_switches))state.overlap_switches=trial.overlap_switches;
+ if(summary.changed)tracks.recordReconcileSummary(state,summary);
 }
 // Each kept bridge as the clip it leaves and the clip it leads into, to notice an edit that pulls them apart.
 function bridgeEnds(state){return model.keptBridges(state).map(b=>{const index=state.boxes.findIndex(x=>x.id===b.before);return {after:b.before,before:state.boxes[tracks.previousIndex(state,index)]?.id};});}
@@ -158,9 +162,9 @@ export class TrackEditor {
   if(this.editor.promptDraftsReady?.()===false)return false;
   if(this.editor.readOnly.length)return false;
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
-  try{const selected=operation(state);tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
+  try{const selected=operation(state);tracks.reconcileOverlapSwitches(state,{duration:(_,i)=>model.visibleFrames(state,i)});tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
-   if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent='';return true;}
+   if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');const notice=tracks.formatSwitchReconcileNotice(tracks.consumeReconcileSummary(state));this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent=notice;return true;}
   catch(error){this.message.textContent=error.message;return false;}
  }
  addLane(type) {

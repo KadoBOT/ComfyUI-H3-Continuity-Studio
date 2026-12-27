@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=d3797f482f1f';
+import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=966606626c73';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=649a05e2c08f';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -694,6 +694,7 @@ export class TakesPanel {
           + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
+        take: take.folder ?? null, created: take.created ?? null,
         video: take.video, label, autoplay: true}}));
   }
 
@@ -938,11 +939,20 @@ export class TakesPanel {
   async change(section, action, body, done) {
     if (section.patch) this.showPatch();
     else this.show();
-    section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
+    const detail = {
+      action,
+      scope: body?.scope ?? null,
+      boxId: body?.box ?? this.list?.box ?? null,
+      bridge: Boolean(body?.bridge ?? section.bridge),
+      patchId: body?.patch ?? (section.patch ? this.list?.patch ?? null : null),
+      take: body?.take ?? null,
+      created: body?.created ?? null,
+    };
+    section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true, detail}));
     try {
       await done(await this.editor.host.takes(action, body));
     } finally {
-      section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true}));
+      section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true, detail}));
     }
   }
 }

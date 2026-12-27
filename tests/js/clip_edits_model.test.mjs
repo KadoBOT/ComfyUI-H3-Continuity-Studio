@@ -1100,3 +1100,231 @@ test('loop_to_start invariant across splitClipAt, branchFromFrame, insertFreezeF
   assert.equal(promoted.boxes[2].loop_to_start, undefined);
   assert.equal(promoted.boxes[3].loop_to_start, true, 'trailing clip inherits loop_to_start');
 });
+
+test('promotePatchToClip records audio_source_take for keep_original / preserve_source / default and omits it for regenerate', () => {
+  // 1. Default visual patch (ai_chunk without explicit audio_mode) defaults to keep_original -> sets audio_source_take
+  const sDefault = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  const pDefault = model.addPatch(sDefault, 0, { kind: 'ai_chunk', in_frame: 39, out_frame: 85, prompt: 'Visual fix.' });
+  model.promotePatchToClip(sDefault, 0, pDefault, 'BASE_T1', 'PATCH_T1');
+  assert.equal(sDefault.boxes[1].source_take, 'PATCH_T1');
+  assert.equal(sDefault.boxes[1].audio_source_take, 'BASE_T1');
+  assert.equal(sDefault.boxes[0].audio_source_take, undefined);
+  assert.equal(sDefault.boxes[2].audio_source_take, undefined);
+
+  // Round-trip serialization and requiredFeatures preserve audio_source_take
+  assert.ok(model.requiredFeatures(sDefault).includes('clip-edits-1'));
+  const roundTripped = model.parseState(model.serialize(sDefault));
+  assert.equal(roundTripped.boxes[1].audio_source_take, 'BASE_T1');
+
+  // 2. Explicit keep_original on full-cover promotion
+  const sFull = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 90, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{ id: 'p_full', kind: 'keyframe_chunk', in_frame: 0, out_frame: 90, audio_mode: 'keep_original', guide_frame: 10 }],
+    },
+  ]));
+  model.promotePatchToClip(sFull, 0, 'p_full', 'BASE_FULL', 'PATCH_FULL');
+  assert.equal(sFull.boxes.length, 1);
+  assert.equal(sFull.boxes[0].source_take, 'PATCH_FULL');
+  assert.equal(sFull.boxes[0].audio_source_take, 'BASE_FULL');
+
+  // 3. Legacy preserve_source maps to keep_original
+  const sLegacy = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 124, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{ id: 'p_leg', kind: 'ai_chunk', in_frame: 20, out_frame: 60, audio_mode: 'preserve_source', source_take: 'PATCH_LEG' }],
+    },
+  ]));
+  model.promotePatchToClip(sLegacy, 0, 'p_leg', 'BASE_LEG', 'PATCH_LEG');
+  assert.equal(sLegacy.boxes[1].source_take, 'PATCH_LEG');
+  assert.equal(sLegacy.boxes[1].audio_source_take, 'BASE_LEG');
+
+  // 4. Regenerate audio_mode does NOT set audio_source_take (and clears any prior audio_source_take on full cover)
+  const sRegen = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 124, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{ id: 'p_reg', kind: 'ai_chunk', in_frame: 20, out_frame: 60, audio_mode: 'regenerate', source_take: 'PATCH_REG' }],
+    },
+  ]));
+  model.promotePatchToClip(sRegen, 0, 'p_reg', 'BASE_REG', 'PATCH_REG');
+  assert.equal(sRegen.boxes[1].source_take, 'PATCH_REG');
+  assert.equal(sRegen.boxes[1].audio_source_take, undefined);
+
+  const sRegenFull = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 90, cut: true, prompt: 'Base.', seed: 1,
+      source_take: 'PRIOR_PATCH', audio_source_take: 'ORIG_AUDIO',
+      patches: [{ id: 'p_reg_full', kind: 'ai_chunk', in_frame: 0, out_frame: 90, audio_mode: 'regenerate', source_take: 'NEW_PATCH' }],
+    },
+  ]));
+  model.promotePatchToClip(sRegenFull, 0, 'p_reg_full', 'PRIOR_PATCH', 'NEW_PATCH');
+  assert.equal(sRegenFull.boxes[0].source_take, 'NEW_PATCH');
+  assert.equal(sRegenFull.boxes[0].audio_source_take, undefined);
+
+  // 5. Carrying audio_source_take across splitClipAt, branchFromFrame, nested promotePatchToClip, and clearing on commitClipEditsForRender
+  const sCarry = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 124, exact: true, cut: true, prompt: 'Promoted.', seed: 1,
+      source_take: 'PATCH_T1', audio_source_take: 'ORIG_AUDIO_T0',
+      patches: [{ id: 'p_nested', kind: 'ai_chunk', in_frame: 30, out_frame: 70, audio_mode: 'keep_original', source_take: 'PATCH_T2' }],
+    },
+  ]));
+  model.promotePatchToClip(sCarry, 0, 'p_nested', 'PATCH_T1', 'PATCH_T2');
+  assert.equal(sCarry.boxes[0].audio_source_take, 'ORIG_AUDIO_T0');
+  assert.equal(sCarry.boxes[1].source_take, 'PATCH_T2');
+  assert.equal(sCarry.boxes[1].audio_source_take, 'ORIG_AUDIO_T0');
+  assert.equal(sCarry.boxes[2].source_take, 'PATCH_T1');
+  assert.equal(sCarry.boxes[2].audio_source_take, 'ORIG_AUDIO_T0');
+
+  // splitClipAt carries audio_source_take to right half
+  model.splitClipAt(sCarry, 1, 50, 'PATCH_T2');
+  assert.equal(sCarry.boxes[1].audio_source_take, 'ORIG_AUDIO_T0');
+  assert.equal(sCarry.boxes[2].audio_source_take, 'ORIG_AUDIO_T0');
+
+  // branchFromFrame with archiveTail carries audio_source_take to archived tail
+  const sBranch = model.parseState(makeDoc([
+    { id: 'a', frames: 124, exact: true, cut: true, prompt: 'Promoted.', seed: 1, source_take: 'PATCH_T1', audio_source_take: 'ORIG_AUDIO_T0' },
+  ]));
+  model.branchFromFrame(sBranch, 0, 60, 39, { archiveTail: true, activeTakeCreated: 'PATCH_T1' });
+  assert.equal(sBranch.boxes[0].audio_source_take, 'ORIG_AUDIO_T0');
+  assert.equal(sBranch.boxes[2].audio_source_take, 'ORIG_AUDIO_T0');
+
+  // hasClipEdits / requiredFeatures detects standalone audio_source_take, and commitClipEditsForRender clears it
+  const sOnlyAudio = model.parseState(makeDoc([
+    { id: 'a', frames: 90, cut: true, prompt: 'Audio override.', seed: 1, audio_source_take: 'ORIG_AUDIO_T0' },
+  ]));
+  assert.equal(model.hasClipEdits(sOnlyAudio), true);
+  assert.ok(model.requiredFeatures(sOnlyAudio).includes('clip-edits-1'));
+  assert.equal(model.hasRenderableClipEdits(sOnlyAudio, 0), true);
+  assert.equal(model.commitClipEditsForRender(sOnlyAudio, 0, 39), true);
+  assert.equal(sOnlyAudio.boxes[0].audio_source_take, undefined);
+  assert.equal(model.hasClipEdits(sOnlyAudio), false);
+});
+
+test('splitClipAt downgrades unguided keyframe_chunk half to ai_chunk without keyframe_image or guide_frame on pinned and unrendered clips', () => {
+  const kfImg = { filename: 'guide.png', subfolder: 'h3_previews', type: 'output' };
+
+  // 1. Pinned split with guide_frame < cutFrame -> left stays keyframe_chunk, right downgrades to ai_chunk
+  const pinnedLeft = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 124, exact: true, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{
+        id: 'pkf', kind: 'keyframe_chunk', in_frame: 20, out_frame: 80,
+        guide_frame: 35, keyframe_image: kfImg, source_take: 'PKF_T1',
+      }],
+    },
+  ]));
+  model.splitClipAt(pinnedLeft, 0, 50, 'BASE_T1', { pkf: 'PKF_T1' });
+  const pl = pinnedLeft.boxes[0].patches[0];
+  const pr = pinnedLeft.boxes[1].patches[0];
+  assert.equal(pl.kind, 'keyframe_chunk');
+  assert.equal(pl.guide_frame, 35);
+  assert.deepEqual(pl.keyframe_image, kfImg);
+  assert.equal(pr.kind, 'ai_chunk');
+  assert.equal(pr.keyframe_image, null);
+  assert.equal('guide_frame' in pr, false);
+  assert.equal('guide_image' in pr, false);
+  // Round-trip through serialize/parseState must NOT re-pin guide_frame or restore keyframe_image
+  const rtPinnedLeft = model.parseState(model.serialize(pinnedLeft));
+  assert.equal(rtPinnedLeft.boxes[1].patches[0].kind, 'ai_chunk');
+  assert.equal(rtPinnedLeft.boxes[1].patches[0].keyframe_image, null);
+  assert.equal(rtPinnedLeft.boxes[1].patches[0].guide_frame, undefined);
+
+  // 2. Pinned split with guide_frame >= cutFrame -> left downgrades to ai_chunk, right stays keyframe_chunk
+  const pinnedRight = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 124, exact: true, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{
+        id: 'pkf', kind: 'keyframe_chunk', in_frame: 20, out_frame: 80,
+        guide_frame: 65, keyframe_image: kfImg, source_take: 'PKF_T1',
+      }],
+    },
+  ]));
+  model.splitClipAt(pinnedRight, 0, 50, 'BASE_T1', { pkf: 'PKF_T1' });
+  const pl2 = pinnedRight.boxes[0].patches[0];
+  const pr2 = pinnedRight.boxes[1].patches[0];
+  assert.equal(pl2.kind, 'ai_chunk');
+  assert.equal(pl2.keyframe_image, null);
+  assert.equal('guide_frame' in pl2, false);
+  assert.equal('guide_image' in pl2, false);
+  assert.equal(pr2.kind, 'keyframe_chunk');
+  assert.equal(pr2.guide_frame, 65);
+  assert.deepEqual(pr2.keyframe_image, kfImg);
+
+  // 3. Pinned split when guide_frame was omitted on raw keyframe_chunk -> effective guide is in_frame (left keeps it, right downgrades)
+  const pinnedOmitted = model.parseState(makeDoc([
+    { id: 'a', frames: 124, exact: true, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  pinnedOmitted.boxes[0].patches = [{
+    id: 'pkf', kind: 'keyframe_chunk', in_frame: 20, out_frame: 80,
+    keyframe_image: kfImg, guide_image: kfImg, source_take: 'PKF_T1',
+  }];
+  model.splitClipAt(pinnedOmitted, 0, 50, 'BASE_T1', { pkf: 'PKF_T1' });
+  assert.equal(pinnedOmitted.boxes[0].patches[0].kind, 'keyframe_chunk');
+  assert.deepEqual(pinnedOmitted.boxes[0].patches[0].keyframe_image, kfImg);
+  assert.equal(pinnedOmitted.boxes[1].patches[0].kind, 'ai_chunk');
+  assert.equal(pinnedOmitted.boxes[1].patches[0].keyframe_image, null);
+  assert.equal('guide_frame' in pinnedOmitted.boxes[1].patches[0], false);
+  assert.equal('guide_image' in pinnedOmitted.boxes[1].patches[0], false);
+
+  // 4. Unrendered split with guide_frame < cutFrame -> left keeps rebased guide_frame, right downgrades
+  const unrendLeft = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 100, exact: true, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{
+        id: 'pkf', kind: 'keyframe_chunk', in_frame: 20, out_frame: 80,
+        guide_frame: 35, keyframe_image: kfImg,
+      }],
+    },
+  ]));
+  model.splitClipAt(unrendLeft, 0, 50);
+  const ul = unrendLeft.boxes[0].patches[0];
+  const ur = unrendLeft.boxes[1].patches[0];
+  assert.equal(ul.kind, 'keyframe_chunk');
+  assert.equal(ul.guide_frame, 35);
+  assert.deepEqual(ul.keyframe_image, kfImg);
+  assert.equal(ur.kind, 'ai_chunk');
+  assert.equal(ur.keyframe_image, null);
+  assert.equal('guide_frame' in ur, false);
+  assert.equal('guide_image' in ur, false);
+
+  // 5. Unrendered split with guide_frame >= cutFrame -> left downgrades, right keeps rebased guide_frame (65 - 50 = 15)
+  const unrendRight = model.parseState(makeDoc([
+    {
+      id: 'a', frames: 100, exact: true, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{
+        id: 'pkf', kind: 'keyframe_chunk', in_frame: 20, out_frame: 80,
+        guide_frame: 65, keyframe_image: kfImg,
+      }],
+    },
+  ]));
+  model.splitClipAt(unrendRight, 0, 50);
+  const ul2 = unrendRight.boxes[0].patches[0];
+  const ur2 = unrendRight.boxes[1].patches[0];
+  assert.equal(ul2.kind, 'ai_chunk');
+  assert.equal(ul2.keyframe_image, null);
+  assert.equal('guide_frame' in ul2, false);
+  assert.equal('guide_image' in ul2, false);
+  assert.equal(ur2.kind, 'keyframe_chunk');
+  assert.equal(ur2.guide_frame, 15);
+  assert.deepEqual(ur2.keyframe_image, kfImg);
+
+  // 6. Unrendered split when guide_frame was omitted -> effective guide is in_frame (left keeps guide_frame=20, right downgrades)
+  const unrendOmitted = model.parseState(makeDoc([
+    { id: 'a', frames: 100, exact: true, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  unrendOmitted.boxes[0].patches = [{
+    id: 'pkf', kind: 'keyframe_chunk', in_frame: 20, out_frame: 80,
+    keyframe_image: kfImg, guide_image: kfImg,
+  }];
+  model.splitClipAt(unrendOmitted, 0, 50);
+  assert.equal(unrendOmitted.boxes[0].patches[0].kind, 'keyframe_chunk');
+  assert.equal(unrendOmitted.boxes[0].patches[0].guide_frame, 20);
+  assert.deepEqual(unrendOmitted.boxes[0].patches[0].keyframe_image, kfImg);
+  assert.equal(unrendOmitted.boxes[1].patches[0].kind, 'ai_chunk');
+  assert.equal(unrendOmitted.boxes[1].patches[0].keyframe_image, null);
+  assert.equal('guide_frame' in unrendOmitted.boxes[1].patches[0], false);
+  assert.equal('guide_image' in unrendOmitted.boxes[1].patches[0], false);
+});

@@ -37,6 +37,8 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
         timeline.trim_out[index] = None
     if index < len(getattr(timeline, "source_take", [])):
         timeline.source_take[index] = None
+    if index < len(getattr(timeline, "audio_source_take", [])):
+        timeline.audio_source_take[index] = None
     if index < len(getattr(timeline, "source_box", [])):
         timeline.source_box[index] = None
     if index < len(getattr(timeline, "freeze", [])):
