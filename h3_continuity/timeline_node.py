@@ -829,6 +829,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     item["dialogue_problem"] = problem
         if all_seam_warns:
             status["seam_warnings"] = all_seam_warns
+        from . import takes as takes_mod
+        status["active_takes"] = takes_mod.active_takes_map(manifest, parsed)
         return status
 
 

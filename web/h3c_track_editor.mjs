@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=908be6eadeba';
 import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=908be6eadeba';
 import {icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {replaceChanged} from './h3c_dom.mjs?v=584a9bf55653';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=649a05e2c08f';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=99cdd3613405';
 import {resolveSnap,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=470ff14ed0f6';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.

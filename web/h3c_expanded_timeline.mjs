@@ -16,8 +16,8 @@ import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=1f61067cfb6a';
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=908be6eadeba';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=649a05e2c08f';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=941b114f3b01';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=99cdd3613405';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=47cff42f4676';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -34,7 +34,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=470ff14ed0f6';
-import { placeClip } from './h3c_track_editor.mjs?v=de76071aca99';
+import { placeClip } from './h3c_track_editor.mjs?v=f2959a72af7f';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
