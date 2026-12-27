@@ -38,7 +38,7 @@ class ReceiptStore:
                 os.unlink(temporary)
 
     @contextmanager
-    def claim(self, key, request_hash):
+    def locked(self, key):
         with self._path(key, '.lock').open('a+b') as lock:
             lock.seek(0)
             if os.fstat(lock.fileno()).st_size == 0:
@@ -55,13 +55,17 @@ class ReceiptStore:
             except OSError as error:
                 raise StudioError('Request receipt is busy in another process.', code='receipt_busy') from error
             try:
-                value = self.load(key)
-                if value is not None and value.get('request_sha256') != request_hash:
-                    raise StudioError('Request key already belongs to different content.', code='idempotency_conflict')
-                yield value
+                yield self.load(key)
             finally:
                 lock.seek(0)
                 if os.name == 'nt':
                     msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
                 else:
                     fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+    @contextmanager
+    def claim(self, key, request_hash):
+        with self.locked(key) as value:
+            if value is not None and value.get('request_sha256') != request_hash:
+                raise StudioError('Request key already belongs to different content.', code='idempotency_conflict')
+            yield value
