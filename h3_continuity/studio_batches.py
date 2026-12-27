@@ -891,8 +891,14 @@ def prepare_batch_step(
         changed = False
         set_fields: dict[str, Any] = {}
         delete_fields: list[str] = []
+        box_starts: dict[str, int] = {}
 
         if _has_renderable_clip_edits(state, idx):
+            before_starts = {
+                item["id"]: item["start"]
+                for item in boxes
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and _is_int(item.get("start"))
+            }
             _commit_clip_edits_for_render(state, idx, context_frames)
             changed = True
             set_fields["frames"] = box["frames"]
@@ -914,6 +920,18 @@ def prepare_batch_step(
                 and box["switch"].get("cuts") != before_box["switch"].get("cuts")
             ):
                 set_fields["switch_cuts"] = copy.deepcopy(box["switch"]["cuts"])
+            for item in boxes:
+                if not isinstance(item, dict):
+                    continue
+                item_id = item.get("id")
+                item_start = item.get("start")
+                if (
+                    isinstance(item_id, str)
+                    and _is_int(item_start)
+                    and item_id in before_starts
+                    and item_start != before_starts[item_id]
+                ):
+                    box_starts[item_id] = item_start
 
         if (not keep_seed and box.get("seed_mode") == "randomize") or box.get("seed") is None:
             box["seed"] = _roll_distinct_seed(box.get("seed"), seed_fn)
@@ -926,11 +944,17 @@ def prepare_batch_step(
         if effective_defer:
             request["defer_full_video"] = True
 
-        mutation = (
-            {"kind": "box", "box_id": box["id"], "set": set_fields, "delete": delete_fields}
-            if changed
-            else None
-        )
+        if changed:
+            mutation: dict[str, Any] | None = {
+                "kind": "box",
+                "box_id": box["id"],
+                "set": set_fields,
+                "delete": delete_fields,
+            }
+            if box_starts:
+                mutation["box_starts"] = box_starts
+        else:
+            mutation = None
         return {
             "timeline": state,
             "request": request,
@@ -1027,10 +1051,12 @@ def merge_step_mutation_to_project(project_id: str, sequence: str, mutation: dic
         return False
     set_fields = mutation.get("set") or {}
     delete_fields = mutation.get("delete") or ()
-    if not set_fields and not delete_fields:
+    kind = mutation.get("kind")
+    raw_box_starts = mutation.get("box_starts") if kind == "box" else None
+    box_starts = raw_box_starts if isinstance(raw_box_starts, dict) else {}
+    if not set_fields and not delete_fields and not box_starts:
         return False
 
-    kind = mutation.get("kind")
     box_id = mutation.get("box_id")
     layer_id = mutation.get("layer_id")
 
@@ -1084,6 +1110,23 @@ def merge_step_mutation_to_project(project_id: str, sequence: str, mutation: dic
                 target[key] = copy.deepcopy(value)
         for key in delete_fields:
             target.pop(key, None)
+
+        if kind == "box" and box_starts:
+            boxes_by_id = {
+                b["id"]: b
+                for b in boxes
+                if isinstance(b, dict) and isinstance(b.get("id"), str)
+            }
+            for shifted_id, shifted_start in box_starts.items():
+                if not _is_int(shifted_start) or shifted_start < 0:
+                    continue
+                shifted_box = boxes_by_id.get(shifted_id)
+                if shifted_box is None:
+                    continue
+                current_start = shifted_box.get("start")
+                if _is_int(current_start) and current_start >= shifted_start:
+                    continue
+                shifted_box["start"] = shifted_start
 
         res = project_store.save_current(
             project_id,

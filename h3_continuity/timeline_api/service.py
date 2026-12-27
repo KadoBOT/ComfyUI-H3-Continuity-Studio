@@ -6,37 +6,16 @@ import logging
 import os
 import re
 import secrets
-import threading
 import uuid
-from collections import OrderedDict
 
 from .. import prompt_spec, timeline as rules, timing
 from .contracts import APIError, digest, schemas, validate
-from .assets import contained, file_hash
+from .assets import cached_file_hash, contained
 
 _records_provider = None
 LOGGER = logging.getLogger(__name__)
 
-_FILE_HASH_CACHE = OrderedDict()
-_FILE_HASH_LOCK = threading.Lock()
-_FILE_HASH_MAX = 4096
-
-
-def _cached_file_hash(path):
-    st = os.stat(path)
-    key = (os.path.normcase(os.path.abspath(os.fspath(path))), st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
-    with _FILE_HASH_LOCK:
-        cached = _FILE_HASH_CACHE.get(key)
-        if cached is not None:
-            _FILE_HASH_CACHE.move_to_end(key)
-            return cached
-    value = file_hash(path)
-    with _FILE_HASH_LOCK:
-        _FILE_HASH_CACHE[key] = value
-        _FILE_HASH_CACHE.move_to_end(key)
-        if len(_FILE_HASH_CACHE) > _FILE_HASH_MAX:
-            _FILE_HASH_CACHE.popitem(last=False)
-    return value
+_cached_file_hash = cached_file_hash
 
 
 def _native_body(project, box=None):
