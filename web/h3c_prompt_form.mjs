@@ -1,10 +1,10 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {MentionLayer} from './h3c_mentions.mjs?v=2727ec5a4b3b';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=c9c59e310f88';
+import {MentionLayer} from './h3c_mentions.mjs?v=e52db879333c';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=021706453503';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=48d91e7e3475';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=35840c6abb95';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=191d7899d135';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -193,10 +193,25 @@ export class PromptFormPanel {
     else if(w.path?.includes('.continuity.')){tab='detail_continuity';}
     else if(w.path==='overall_soundscape'||w.path?.endsWith('.scene_sound')){tab='overall_soundscape';}
     else if(w.path==='non_diegetic_music'){tab='non_diegetic_music';}
-    if(tab.startsWith('detail_')&&!this.advanced)tab='shots';
+    const video=this.editor.video?.();
+    if(!video)return;
     this.section=tab;
-    this.render();
-    if(focusKey)this.controls.get(focusKey)?.focus?.({preventScroll:true});
+    if(tab.startsWith('detail_')&&!this.advanced) {
+      if(this.editor.readOnly?.length) {
+        this.advancedPins.set(video.id,true);
+        this.render();
+      } else {
+        this.toggleAdvanced(true);
+        if(this.section!==tab){this.section=tab;this.render();}
+      }
+    } else {
+      this.render();
+    }
+    const target=focusKey?this.controls.get(focusKey):null;
+    if(target) {
+      target.scrollIntoView?.({block:'center'});
+      target.focus?.();
+    }
   }
   // As the Studio's Story Advanced: on while the clip has advanced details or after the user turns it on; off removes
   // them from the prompt, kept until it comes back on. A read-only Timeline only shows or hides them.
