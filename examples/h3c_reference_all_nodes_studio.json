@@ -2776,6 +2776,14 @@
       ],
       "properties": {
         "Node name for S&R": "H3C_ContinuationModel"
+      },
+      "widgets_values": [
+        0.0,
+        false
+      ],
+      "widgets_values_named": {
+        "seam_lora_strength": 0.0,
+        "seam_lora_scoped": false
       }
     },
     {
@@ -3026,6 +3034,7 @@
         1.0,
         "31-33, 36-44, 47",
         0.55,
+        0.0,
         0.0
       ],
       "widgets_values_named": {
@@ -3035,7 +3044,8 @@
         "attention_balance": 1.0,
         "attention_blocks": "31-33, 36-44, 47",
         "feature_guard": 0.55,
-        "tail_noise_aug": 0.0
+        "tail_noise_aug": 0.0,
+        "seam_adapter_strength": 0.0
       }
     },
     {
@@ -3691,13 +3701,15 @@
         "raw",
         40,
         256,
-        "full_clip"
+        "full_clip",
+        0.0
       ],
       "widgets_values_named": {
         "audio_normalize": "raw",
         "halo_ticks": 40,
         "core_ticks": 256,
-        "video_output": "full_clip"
+        "video_output": "full_clip",
+        "vae_calibrator_strength": 0.0
       }
     },
     {
