@@ -4,7 +4,7 @@ import os
 
 from comfy_api.latest import io
 
-from . import conditioning, frame_refmods, refmods, reference_replacements, stills, timeline as rules
+from . import conditioning, frame_refmods, refmods, reference_replacements, stills, timeline as rules, validation
 
 StillRecipeType = io.Custom("H3C_STILL_RECIPE")
 
@@ -23,6 +23,12 @@ class H3C_StillRecipe(io.ComfyNode):
     @classmethod
     def check_lazy_status(cls, **kwargs):
         return []
+
+    @classmethod
+    def validate_inputs(cls, image=None, bindings=None, **kwargs):
+        return validation.first_error(
+            validation.validate_json_object(bindings, label="bindings", node="Still Recipe"),
+        )
 
     @classmethod
     def execute(cls, image, bindings) -> io.NodeOutput:
@@ -65,10 +71,62 @@ class _ReferenceOrder:
         return self.clip.encode_from_tokens_scheduled(tokens)
 
 
+def _fallback_still_conditioning_inputs():
+    """Static fallback schema when comfy_extras.nodes_minimax_h3 is unavailable during discovery."""
+    return [
+        io.Clip.Input('clip'),
+        io.String.Input('prompt', multiline=True, default=''),
+        io.Int.Input('width', default=1024, min=32, max=16384, step=32),
+        io.Int.Input('height', default=576, min=32, max=16384, step=32),
+        io.Int.Input('length', default=124, min=5, max=1000, step=17),
+        io.Combo.Input('ref_image_size', options=['match', 'max'], default='match', optional=True),
+        io.Vae.Input('vae', optional=True),
+        io.Vae.Input('audio_vae', optional=True),
+        io.Autogrow.Input(
+            'ref_images',
+            optional=True,
+            template=io.Autogrow.TemplatePrefix(io.Image.Input('ref_image'), prefix='ref_image_', min=0, max=8),
+        ),
+        io.Autogrow.Input(
+            'ref_videos',
+            optional=True,
+            template=io.Autogrow.TemplatePrefix(io.Image.Input('ref_video'), prefix='ref_video_', min=0, max=3),
+        ),
+        io.Autogrow.Input(
+            'ref_video_audios',
+            optional=True,
+            template=io.Autogrow.TemplatePrefix(
+                io.Audio.Input('ref_video_audio'), prefix='ref_video_audio_', min=0, max=3
+            ),
+        ),
+        io.Autogrow.Input(
+            'ref_audios',
+            optional=True,
+            template=io.Autogrow.TemplatePrefix(io.Audio.Input('ref_audio'), prefix='ref_audio_', min=0, max=3),
+        ),
+    ]
+
+
+class _SafeMiniMaxH3ReferenceToVideo:
+    @classmethod
+    def define_schema(cls):
+        try:
+            return conditioning._core().MiniMaxH3ReferenceToVideo.define_schema()
+        except (ImportError, AttributeError):
+            return io.Schema(
+                node_id='MiniMaxH3ReferenceToVideo',
+                inputs=_fallback_still_conditioning_inputs(),
+            )
+
+
+class _StillConditioningCore:
+    MiniMaxH3ReferenceToVideo = _SafeMiniMaxH3ReferenceToVideo
+
+
 class H3C_StillConditioning(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        native = conditioning._core().MiniMaxH3ReferenceToVideo.define_schema()
+        native = _StillConditioningCore.MiniMaxH3ReferenceToVideo.define_schema()
         return io.Schema(node_id='H3C_StillConditioning', display_name='H3 Still Conditioning', category='H3 Continuity',
                          inputs=[*native.inputs, io.String.Input('source_pin', multiline=True)],
                          outputs=[io.Conditioning.Output()])
@@ -135,6 +193,21 @@ class H3C_StillConditioning(io.ComfyNode):
         except (AttributeError, KeyError, OSError, StopIteration, TypeError, ValueError):
             return float('nan')
         return (tuple(ref_stamps), source_stamp)
+
+    @classmethod
+    def validate_inputs(cls, clip=None, prompt=None, width=None, height=None, length=None, source_pin=None,
+                        ref_image_size=None, **kwargs):
+        return validation.first_error(
+            validation.validate_dimension(width, label='width', min_value=32, max_value=16384, multiple=32,
+                                          node='H3 Still Conditioning'),
+            validation.validate_dimension(height, label='height', min_value=32, max_value=16384, multiple=32,
+                                          node='H3 Still Conditioning'),
+            validation.validate_int_range(length, label='length', min_value=5, node='H3 Still Conditioning'),
+            validation.validate_choice(ref_image_size, ('match', 'max'), label='ref_image_size',
+                                       node='H3 Still Conditioning'),
+            validation.validate_json_object(source_pin, label='source_pin', required_keys=('body',),
+                                            node='H3 Still Conditioning'),
+        )
 
     @classmethod
     def execute(cls, clip, prompt, width, height, length, source_pin, ref_image_size='match', vae=None,
@@ -236,6 +309,14 @@ class H3C_StillImageSource(io.ComfyNode):
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float('nan')
         return (path, st.st_mtime_ns, st.st_size)
+
+    @classmethod
+    def validate_inputs(cls, source=None, width=None, height=None, **kwargs):
+        return validation.first_error(
+            validation.validate_json_object(source, label='source', node='Still Image Source'),
+            validation.validate_int_range(width, label='width', min_value=1, node='Still Image Source'),
+            validation.validate_int_range(height, label='height', min_value=1, node='Still Image Source'),
+        )
 
     @classmethod
     def execute(cls,source,width=None,height=None):
