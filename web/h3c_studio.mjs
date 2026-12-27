@@ -510,6 +510,7 @@ const CSS = `
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio summary { padding:8px 10px; }
  .h3cx-studio .h3ct-still { min-height:0; padding:0; }
+ .h3cx-studio .h3ct-lane .h3ci-button.h3ct-lane-action { min-height:32px; min-width:32px; padding:4px !important; }
  .h3cx-studio .h3cx-track-toolbar { gap:4px 6px; margin-bottom:4px; }
  .h3cx-studio .h3cx-track-toolbar button.h3ct-button,
  .h3cx-studio .h3cx-track-toolbar .h3ct-button { min-height:34px; padding:4px 8px; font-size:12px; }

@@ -1379,6 +1379,7 @@ test('Ruler Markers (M, click seek, drag, snap target), Multi-Select + Grouped M
 
   // Marker drag updates marker.frame and M renames / deletes cleanly
   editor.rulerEl._rect = { left: 0, top: 0, width: 300, height: 16 };
+  editor.rulerBody._rect = { left: 0, top: 0, width: 300, height: 16 };
   const pin = findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-marker'))[0];
   pin.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 22, clientX: 72, preventDefault() {}, stopPropagation() {} });
   pin.dispatchEvent({ type: 'pointermove', pointerId: 22, clientX: 110 });

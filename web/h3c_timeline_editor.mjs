@@ -298,7 +298,11 @@ const CSS = `
 .h3ct-moment-at { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .h3ct-video-settings > [hidden] { display: none; }
 .h3ct-switch .h3ct-field { flex-wrap: wrap; }
-.h3ct-stills { position: relative; height: 74px; }
+.h3ct-stills { position: relative; display: flex; height: 74px; }
+.h3ct-stills-head { position: sticky; left: 0; z-index: 7; flex: 0 0 var(--h3ct-track-head, 68px); width: var(--h3ct-track-head, 68px); display: flex; align-items: center; padding: 0 8px; background: #20242d; border-right: 1px solid #2c313c; color: #9ea7b5; overflow: hidden; }
+.h3ct-stills-head[hidden] { display: none !important; }
+.h3ct-stills-head svg { width: 15px; height: 15px; flex: 0 0 15px; }
+.h3ct-stills-body { position: relative; flex: 1 1 auto; min-width: 0; height: 100%; overflow: hidden; }
 .h3ct-still { position: absolute; padding: 0; text-align: left; overflow: hidden; white-space: normal; }
 .h3ct-still img, .h3ct-still-empty { width: 100%; height: 42px; object-fit: contain; display: block; background: #181c25; }
 .h3ct-still .h3ct-still-empty { display: grid; place-items: center; font-size: 20px; color: #aab1bd; }
@@ -328,7 +332,10 @@ const CSS = `
 .h3ct-advanced .h3ct-row { margin-top: 6px; }
 .h3ct-advanced .h3ct-field { min-width: 0; max-width: 100%; }
 .h3ct-advanced .h3ct-select { min-width: 0; flex: 1; }
-.h3ct-ruler { position: relative; height: 24px; overflow: hidden; background: #171a21; border-bottom: 1px solid #2c313c; cursor: col-resize; touch-action: none; user-select: none; }
+.h3ct-ruler { position: relative; display: flex; height: 24px; overflow: visible; background: #171a21; border-bottom: 1px solid #2c313c; cursor: col-resize; touch-action: none; user-select: none; }
+.h3ct-ruler-head { position: sticky; left: 0; z-index: 7; flex: 0 0 var(--h3ct-track-head, 68px); width: var(--h3ct-track-head, 68px); display: flex; align-items: center; padding: 0 8px; background: #1c2029; border-right: 1px solid #2c313c; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; color: #8c95a6; white-space: nowrap; overflow: hidden; cursor: default; }
+.h3ct-ruler-head[hidden] { display: none !important; }
+.h3ct-ruler-body { position: relative; flex: 1 1 auto; min-width: 0; height: 100%; overflow: hidden; }
 .h3ct-playhead-overlay { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% * var(--h3ct-zoom, 1)); overflow: hidden; pointer-events: none; z-index: 5; }
 .h3ct-playhead-overlay[hidden] { display: none; }
 .h3ct-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff6b6b; box-shadow: 0 0 4px rgba(255,107,107,.35);
@@ -918,6 +925,10 @@ export class TimelineEditor {
     const lane = this.laneEl = el('div', 'h3ct-lane');
     this.rulerEl = el('div', 'h3ct-ruler');
     this.rulerEl.title = 'Click or drag to move the playhead: the video so far, or the full video, plays from there';
+    this.rulerHead = el('div', 'h3ct-ruler-head', '24 fps');
+    this.rulerHead.hidden = true;
+    this.rulerBody = el('div', 'h3ct-ruler-body');
+    this.rulerEl.append(this.rulerHead, this.rulerBody);
     this.rulerEl.addEventListener('pointerdown', (event) => this.scrubStart(event));
     this.trackEl = el('div', 'h3ct-track');
     // Unified playhead overlay attached to laneEl, spanning ruler, track/trackEditor, stack, and audio lanes.
@@ -959,6 +970,12 @@ export class TimelineEditor {
       this.importVideoFiles(videoFiles);
     });
     this.stillsEl = el('div', 'h3ct-stills');
+    this.stillsHead = el('div', 'h3ct-stills-head');
+    this.stillsHead.title = 'Stills & shots';
+    this.stillsHead.append(icon('stills'), el('span', 'h3ci-sr', 'Stills'));
+    this.stillsHead.hidden = true;
+    this.stillsBody = el('div', 'h3ct-stills-body');
+    this.stillsEl.append(this.stillsHead, this.stillsBody);
     // The selected clip's videos, one row each, when it has several.
     this.stackEl = el('div', 'h3ct-stack');
     this.stackEl.hidden = true;
@@ -4130,7 +4147,8 @@ export class TimelineEditor {
       if (e.pointerId !== id || this.readOnly.length) return;
       if (!dragged && Math.abs(e.clientX - startX) < 3) return;
       dragged = true;
-      const rect = ruler.getBoundingClientRect();
+      const bodyRect = this.rulerBody?.getBoundingClientRect?.();
+      const rect = bodyRect && bodyRect.width > 0 ? bodyRect : ruler.getBoundingClientRect();
       pendingFrame = Math.max(0, Math.round((e.clientX - rect.left) / (rect.width || 1) * span));
       markerEl.style.left = percent(pendingFrame / span);
       markerEl.dataset.frame = String(pendingFrame);
@@ -4202,13 +4220,15 @@ export class TimelineEditor {
   // Moves the playhead to the pointer: the Studio seeks its video there (`h3c-seek`, a Timeline frame).
   scrubStart(event) {
     if (event.button !== 0) return;
+    if (event.target?.closest?.('.h3ct-ruler-head')) return;
     event.preventDefault();
     event.stopPropagation();
     const ruler = this.rulerEl;
     const source = event.currentTarget && event.currentTarget !== ruler ? event.currentTarget : null;
     this.playheadHandleEl?.classList?.add('scrubbing');
     const seek = (e) => {
-      const rect = ruler.getBoundingClientRect();
+      const bodyRect = this.rulerBody?.getBoundingClientRect?.();
+      const rect = bodyRect && bodyRect.width > 0 ? bodyRect : ruler.getBoundingClientRect();
       const span = this.span ?? this.defaultSpan();
       const frame = Math.max(0, Math.min(span, Math.round((e.clientX - rect.left) / (rect.width || 1) * span)));
       this.setPlayhead(frame);
@@ -5776,7 +5796,8 @@ export class TimelineEditor {
       });
       items.push(pin);
     }
-    replaceChanged(this.rulerEl, items, (node) => (node.dataset?.markerId ? `marker:${node.dataset.markerId}` : node.className));
+    if (this.rulerHead) this.rulerHead.hidden = !tracks.enabled(this.state);
+    replaceChanged(this.rulerBody ?? this.rulerEl, items, (node) => (node.dataset?.markerId ? `marker:${node.dataset.markerId}` : node.className));
   }
 
   renderPanel() {
@@ -6555,7 +6576,7 @@ export class TimelineEditor {
   }
 
   stillsWidth() {
-    return this.stillsEl.clientWidth||this.trackEl.clientWidth||800;
+    return this.stillsBody?.clientWidth||this.stillsEl.clientWidth||this.trackEl.clientWidth||800;
   }
 
   renderStills(span = this.span ?? this.defaultSpan(), width = this.stillsWidth(), cache = null) {
@@ -6642,7 +6663,8 @@ export class TimelineEditor {
         marks.push(mark);
       }
     }
-    replaceChanged(this.stillsEl,marks,mark=>[mark.getAttribute('aria-label'),mark.dataset.box,mark.dataset.target].join('|'));
+    if (this.stillsHead) this.stillsHead.hidden = !tracks.enabled(this.state);
+    replaceChanged(this.stillsBody ?? this.stillsEl,marks,mark=>[mark.getAttribute('aria-label'),mark.dataset.box,mark.dataset.target].join('|'));
     this.stillsEl.style.height=`${clips.some(clip=>clip.shots.length)?146:74}px`;
     this.stillsEl.hidden=!this.state.boxes.length;
   }
