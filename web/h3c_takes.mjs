@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=31c8689305c0';
+import * as model from './h3c_timeline_model.mjs?v=0c586a9a9e08';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {drawsSame, setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
-import {decorateIcon} from './h3c_icons.mjs?v=f3365888cb6a';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=279ed084d6d8';
+import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=4bdcd46a346b';
+import {decorateIcon} from './h3c_icons.mjs?v=171a50a94d33';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=2d5417e8b6bb';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -86,7 +86,7 @@ const CSS = `
   border-radius: 999px; border: 1px solid #2e3440; background: #14171d; color: #cfd6e2; font-size: 11px; line-height: 1;
   transition: border-color .14s ease, background-color .14s ease; }
 .h3ctk-tag::placeholder { color: #6b7485; }
-.h3ctk-tag:focus { border-color: #5b84c9; background: #181c24; outline: none; }
+.h3ctk-tag:focus { border-color: #5b84c9; background: #181c24; }
 .h3ctk-imported { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
   background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; }
 @media (pointer: coarse) {
@@ -127,6 +127,7 @@ function withIcon(node, name, label, options) {
 }
 
 function injectStyle() {
+  ensureFocusStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;

@@ -713,7 +713,23 @@ def _rebase_after_length_change(box: dict[str, Any], t_in: int, new_frames: int,
             if in_f >= out_f:
                 continue
             copied = {**raw, "in_frame": in_f, "out_frame": out_f, "snapped_start": None, "snapped_end": None}
-            if copied.get("guide_frame") is not None:
+            if isinstance(copied.get("keyframe_guides"), list):
+                kept_guides = []
+                for entry in copied["keyframe_guides"]:
+                    if not isinstance(entry, dict) or not _is_int(entry.get("frame")):
+                        continue
+                    gf = entry["frame"] - t_in
+                    if in_f <= gf < out_f:
+                        kept_guides.append({**entry, "frame": gf})
+                kept_guides.sort(key=lambda g: g["frame"])
+                copied["keyframe_guides"] = kept_guides
+                if kept_guides:
+                    copied["guide_frame"] = kept_guides[0]["frame"]
+                    copied["keyframe_image"] = copy.deepcopy(kept_guides[0].get("image"))
+                else:
+                    copied.pop("guide_frame", None)
+                    copied["keyframe_image"] = None
+            elif copied.get("guide_frame") is not None:
                 gf = copied["guide_frame"] - t_in
                 if in_f <= gf < out_f:
                     copied["guide_frame"] = gf

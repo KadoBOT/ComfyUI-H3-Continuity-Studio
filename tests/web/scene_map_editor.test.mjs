@@ -98,7 +98,7 @@ test('canvas exposes ARIA semantics, live region, summary, and focus-visible rin
   const styleNode = document.getElementById('h3csm-style');
   assert.ok(styleNode);
   assert.equal(styleNode.textContent.includes('.h3csm-stage canvas{width:100%;height:100%;display:block;outline:none'), false);
-  assert.ok(styleNode.textContent.includes('.h3csm-stage canvas:focus-visible{outline:2px solid #8fbcff;outline-offset:-2px}'));
+  assert.ok(styleNode.textContent.includes('.h3csm-stage canvas:focus-visible{outline:var(--h3c-focus-width) solid var(--h3c-focus-color);outline-offset:var(--h3c-focus-offset-inset)}'));
 
   assert.equal(made.canvas.getAttribute('role'), 'application');
   assert.equal(made.canvas.getAttribute('aria-roledescription'), 'interactive scene map');
