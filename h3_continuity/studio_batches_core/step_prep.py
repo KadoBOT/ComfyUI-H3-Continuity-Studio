@@ -1,6 +1,6 @@
 """Batch step timeline preparation, clip edit commits, and project merge."""
 
-from typing import Any
+from typing import Any, Callable
 import copy
 import math
 from .. import project_store

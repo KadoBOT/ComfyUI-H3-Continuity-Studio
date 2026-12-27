@@ -72,7 +72,40 @@ def has_clip_edits(timeline, index: int) -> bool:
     return any(not p.get("bypass", False) for p in _box_patches(timeline, index))
 
 
-def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | None) -> tuple[str, dict] | None:
+class TakeIndex:
+    """Lazy request-scoped index of archived takes in `folder`, mapping `created` -> `(take_dir, entry)`.
+
+    Scans `takes_index.saved_takes(folder)` at most once on the first archived-take lookup and preserves
+    exact `saved_takes` tie-breaking order (newest folder first)."""
+
+    def __init__(self, folder: str | None, *, cancelled=None):
+        self.folder = folder
+        self._cancelled = cancelled
+        self._by_created: dict | None = None
+
+    def find(self, created_id: str | None) -> tuple[str, dict] | None:
+        if not created_id or not self.folder:
+            return None
+        if self._by_created is None:
+            by_created: dict = {}
+            kwargs = {"cancelled": self._cancelled} if self._cancelled is not None else {}
+            for item in takes_index.saved_takes(self.folder, **kwargs):
+                entry = item.get("entry") if isinstance(item, dict) else None
+                if not isinstance(entry, dict):
+                    continue
+                created = entry.get("created")
+                if created and isinstance(created, (str, int, float)) and created not in by_created:
+                    by_created[created] = (os.path.join(self.folder, item["folder"]), entry)
+            self._by_created = by_created
+        return self._by_created.get(created_id)
+
+
+def _find_take_by_created(
+    folder: str,
+    manifest: dict | None,
+    created_id: str | None,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Locate an immutable take by its `created` timestamp across active manifest sections first, then `takes/`."""
     if not created_id:
         return None
@@ -82,6 +115,8 @@ def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | 
                 if isinstance(entry, dict) and entry.get("created") == created_id:
                     return folder, entry
     if folder:
+        if take_index is not None and take_index.folder == folder:
+            return take_index.find(created_id)
         for item in takes_index.saved_takes(folder):
             entry = item.get("entry") if isinstance(item, dict) else None
             if isinstance(entry, dict) and entry.get("created") == created_id:
@@ -89,14 +124,20 @@ def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | 
     return None
 
 
-def _resolve_base_entry(folder: str, timeline, manifest: dict | None, index: int) -> tuple[str, dict] | None:
+def _resolve_base_entry(
+    folder: str,
+    timeline,
+    manifest: dict | None,
+    index: int,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Resolve `(entry_dir, entry)` for clip `index`'s base footage (native segment, `source_take`, or `freeze`)."""
     freeze = _box_freeze(timeline, index)
     if freeze is not None:
-        return _find_take_by_created(folder, manifest, freeze.get("source_take"))
+        return _find_take_by_created(folder, manifest, freeze.get("source_take"), take_index=take_index)
     source_take = _box_source_take(timeline, index)
     if source_take is not None:
-        return _find_take_by_created(folder, manifest, source_take)
+        return _find_take_by_created(folder, manifest, source_take, take_index=take_index)
     clip_id = timeline.boxes[index].id
     segments = (manifest or {}).get("segments") or []
     found = next((e for e in segments if isinstance(e, dict) and store.box_of(e) == clip_id), None)
@@ -109,11 +150,16 @@ def _resolve_base_entry(folder: str, timeline, manifest: dict | None, index: int
     return (folder, fallback) if fallback is not None else None
 
 
-def _resolve_patch_entry(folder: str, manifest: dict | None, patch: dict) -> tuple[str, dict] | None:
+def _resolve_patch_entry(
+    folder: str,
+    manifest: dict | None,
+    patch: dict,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Resolve `(entry_dir, entry)` for a patch via pinned `source_take` or active `manifest['patches']`."""
     pinned = patch.get("source_take")
     if pinned:
-        return _find_take_by_created(folder, manifest, pinned)
+        return _find_take_by_created(folder, manifest, pinned, take_index=take_index)
     patch_id = patch.get("id")
     for entry in (manifest or {}).get("patches") or []:
         if isinstance(entry, dict) and entry.get("patch") == patch_id:
@@ -141,6 +187,7 @@ def _active_patches(
     manifest: dict | None,
     index: int,
     main_entry: dict | None,
+    take_index: TakeIndex | None = None,
 ) -> list[tuple[dict, str | None, dict | None]]:
     """Return sorted active, non-stale `(patch, patch_dir, patch_entry)` tuples for clip `index`."""
     active_base_created = (main_entry or {}).get("created")
@@ -153,7 +200,7 @@ def _active_patches(
         if kind == "audio_patch" and audio_mode in ("mute", "duck"):
             result.append((patch, None, None))
             continue
-        found = _resolve_patch_entry(folder, manifest, patch)
+        found = _resolve_patch_entry(folder, manifest, patch, take_index=take_index)
         if found is None:
             continue
         patch_dir, patch_entry = found

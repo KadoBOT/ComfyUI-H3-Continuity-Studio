@@ -10,7 +10,7 @@ import tempfile
 import torch
 from comfy_api.latest import io, ui
 
-from .. import audio_tracks, bridges, latents, media, run_record, store, timing
+from .. import audio_tracks, bridges, latents, media, run_record, store, timing, validation
 from ..interrupt import check_interrupted
 from ..node_contracts import CATEGORY, SegmentType
 from ..sequence_auth import authorize_sequence, sequence_owner
@@ -75,6 +75,16 @@ class H3C_SaveSegment(io.ComfyNode):
                                        "change to the finishing steps does not change the next box's first pass."),
             ],
             outputs=[io.String.Output(display_name="info")],
+        )
+
+    @classmethod
+    def validate_inputs(cls, fps=None, crf=None, color_space=None, codec=None, **kwargs):
+        return validation.first_error(
+            validation.validate_float_range(fps, label="fps", min_value=1.0, max_value=240.0, node="H3 Save Segment"),
+            validation.validate_int_range(crf, label="crf", min_value=0, max_value=51, node="H3 Save Segment"),
+            validation.validate_choice(color_space, ("sRGB", "HDR", "HDR PQ"), label="color_space",
+                                       node="H3 Save Segment"),
+            validation.validate_choice(codec, tuple(media.CODECS), label="codec", node="H3 Save Segment"),
         )
 
     @classmethod

@@ -105,7 +105,7 @@ def _resize_stretch_to_canvas(image, width, height):
     return _resize_to_canvas(image, width, height, crop="disabled")
 
 
-def _resolve_loop_source(folder, name, parsed, manifest, *, context=39):
+def _resolve_loop_source(folder, name, parsed, manifest, *, context=39, take_index=None):
     """Metadata-only (zero PyAV decode) descriptor of the timeline's Loop-to-start source and readiness."""
     first_idx = rules.first_clip_index(parsed)
     last_idx = rules.last_clip_index(parsed)
@@ -132,7 +132,7 @@ def _resolve_loop_source(folder, name, parsed, manifest, *, context=39):
 
     # Priority 1 (multi-clip only): active rendered/imported/pinned/frozen Clip 1 visible Frame 0.
     if not is_single:
-        resolved = stacks._resolve_base_entry(folder, parsed, manifest, first_idx)
+        resolved = stacks._resolve_base_entry(folder, parsed, manifest, first_idx, take_index=take_index)
         if resolved is not None:
             cand_dir, cand_entry = resolved
             vid = cand_entry.get("video") if isinstance(cand_entry, dict) else None
@@ -140,7 +140,9 @@ def _resolve_loop_source(folder, name, parsed, manifest, *, context=39):
                 base_dir, base_entry = cand_dir, cand_entry
                 trim_in = stacks._box_trim(parsed, first_idx)[0]
                 freeze = stacks._box_freeze(parsed, first_idx)
-                active_patches = stacks._active_patches(folder, parsed, manifest, first_idx, base_entry)
+                active_patches = stacks._active_patches(
+                    folder, parsed, manifest, first_idx, base_entry, take_index=take_index
+                )
                 patches_at_start = [
                     (p, p_dir, p_entry)
                     for (p, p_dir, p_entry) in active_patches
@@ -349,14 +351,14 @@ def _default_tail_digest(base_entry, context, *, has_layers=False):
     })
 
 
-def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context, *, carried_audio=True):
+def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context, *, carried_audio=True, take_index=None):
     """Fingerprint of clip `prev_index`'s effective closing `context` frames (trim_out, freeze, layers, active patches)."""
     has_pinned = (
         stacks._box_source_take(parsed, prev_index) is not None
         or stacks._box_freeze(parsed, prev_index) is not None
     )
     base_pair = (
-        stacks._resolve_base_entry(folder, parsed, manifest, prev_index)
+        stacks._resolve_base_entry(folder, parsed, manifest, prev_index, take_index=take_index)
         if (has_pinned or prev_entry is None)
         else (folder, prev_entry)
     )
@@ -366,7 +368,7 @@ def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context
     trim_in, trim_end, _ = stacks._box_trim(parsed, prev_index)
     freeze = stacks._box_freeze(parsed, prev_index)
     tail_start = max(trim_in, trim_end - int(context))
-    active = stacks._active_patches(folder, parsed, manifest, prev_index, base_entry)
+    active = stacks._active_patches(folder, parsed, manifest, prev_index, base_entry, take_index=take_index)
     tail_patches = []
     for p, _pdir, p_entry in active:
         if p["out_frame"] <= tail_start or p["in_frame"] >= trim_end:

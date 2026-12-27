@@ -58,9 +58,11 @@ class _SequenceRWLock:
             if self._writer == tid:
                 self._writer_depth += 1
                 return
+            if self._readers.get(tid, 0) > 0:
+                raise RuntimeError("Cannot upgrade sequence read lock to write lock on the same thread")
             self._writers_waiting += 1
             try:
-                while self._writer is not None or any(t != tid for t in self._readers):
+                while self._writer is not None or self._readers:
                     self._cond.wait()
                 self._writer = tid
                 self._writer_depth = 1

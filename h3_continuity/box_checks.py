@@ -7,6 +7,8 @@ import os
 import threading
 from collections import OrderedDict
 
+from . import atomic_io
+
 FILE = "checks.json"
 VERSION = 1
 
@@ -54,9 +56,8 @@ def save(folder, box_id, record):
     boxes = load(folder)
     boxes[box_id] = record
     path = os.path.join(folder, FILE)
-    with open(path + ".tmp", "w", encoding="utf-8") as handle:
-        json.dump({"version": VERSION, "boxes": boxes}, handle, ensure_ascii=False, indent=1)
-    os.replace(path + ".tmp", path)
+    atomic_io.atomic_write_json(path, {"version": VERSION, "boxes": boxes}, indent=1, ensure_ascii=False,
+                                prefix=".box_checks_", suffix=".tmp")
 
 
 def record(entry, model, problems, drift, error=None, holds=None, seams=None):

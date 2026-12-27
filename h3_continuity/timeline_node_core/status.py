@@ -41,7 +41,7 @@ from .media_frames import (
 
 def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=False, known=None, managed_owner=None,
             *, stale_cache=None, cancelled=None, _lock_held=False, materialize_video=None, include_cached_videos=True,
-            background_video=True, pin_target_audio=False, precomputed_stacks=None):
+            background_video=True, pin_target_audio=False, precomputed_stacks=None, take_index=None):
     """`known` holds the node settings a bridge compares, None where they are unknown."""
     from contextlib import nullcontext
     do_video = materialize if materialize_video is None else materialize_video
@@ -49,6 +49,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         continuity.sequence_lock(folder) if (materialize or do_video) else continuity.sequence_read_lock(folder))
     with lock_ctx:
         _check_cancelled(cancelled)
+        if take_index is None:
+            take_index = stacks.TakeIndex(folder, cancelled=cancelled)
         segments = manifest["segments"]
         count = len(parsed.boxes)
         placed = store.placed(manifest, count)
@@ -65,7 +67,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if i in done or i in kept:
                 continue
             if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
-                resolved = stacks._resolve_base_entry(folder, parsed, manifest, i)
+                resolved = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
                 if (resolved is not None and resolved[1].get("video")
                         and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
                     done.add(i)
@@ -95,7 +97,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 view, waiting = precomputed_stacks
             else:
                 view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
-                                                  make=materialize)
+                                                  make=materialize, take_index=take_index)
         complete = bool(count) and len(done | kept) == count and not missing and next_index is None
         track_mode = parsed.tracks is not None
         loop_trim = rules.is_loop_trim_active(parsed)
@@ -427,7 +429,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 or stacks._box_freeze(parsed, prev_idx) is not None
             )
             prev_entry = None if has_pinned else placed.get(prev_idx + 1)
-            prev_pair = (folder, prev_entry) if prev_entry is not None else stacks._resolve_base_entry(folder, parsed, manifest, prev_idx)
+            prev_pair = (
+                (folder, prev_entry)
+                if prev_entry is not None
+                else stacks._resolve_base_entry(folder, parsed, manifest, prev_idx, take_index=take_index)
+            )
             if prev_pair is None:
                 continue
             prev_base = prev_pair[1]
@@ -436,7 +442,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 continue
             carried_audio_flag = bool(entry.get("carried_audio", True))
             current_tail = _tail_carry_digest(
-                folder, parsed, prev_idx, prev_entry, manifest, carried_c, carried_audio=carried_audio_flag
+                folder, parsed, prev_idx, prev_entry, manifest, carried_c,
+                carried_audio=carried_audio_flag, take_index=take_index,
             )
             recorded_tail = (entry.get("timeline") or {}).get("carried_tail")
             prev_has_layers = bool(parsed.boxes[prev_idx].id in parsed.layers and parsed.layers[parsed.boxes[prev_idx].id])
@@ -459,7 +466,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 })
         last_idx = rules.last_clip_index(parsed)
         loop_info = _resolve_loop_source(
-            folder, name, parsed, manifest, context=context if context is not None else 39
+            folder, name, parsed, manifest, context=context if context is not None else 39, take_index=take_index
         ) if count else None
         if loop_info is not None:
             loop_box_idx = loop_info["box_index"]
@@ -533,7 +540,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     item["source_name"] = src_name
                 vid_entry = entry
                 if vid_entry is None and stacks._box_source_take(parsed, index) is not None:
-                    res_imp = stacks._resolve_base_entry(folder, parsed, manifest, index)
+                    res_imp = stacks._resolve_base_entry(folder, parsed, manifest, index, take_index=take_index)
                     vid_entry = res_imp[1] if res_imp is not None else None
                 imp_vid = (vid_entry or {}).get("video") if isinstance(vid_entry, dict) else None
                 if isinstance(imp_vid, dict) and imp_vid.get("width") and imp_vid.get("height"):
@@ -554,14 +561,16 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             box_patches = parsed.patches[index] if index < len(getattr(parsed, "patches", ())) else []
             has_box_layers = bool(box.id in parsed.layers and parsed.layers[box.id])
             if box_patches:
-                base_res = stacks._resolve_base_entry(folder, parsed, manifest, index)
+                base_res = stacks._resolve_base_entry(folder, parsed, manifest, index, take_index=take_index)
                 active_base = base_res[1].get("created") if base_res is not None else stacks._box_source_take(parsed, index)
                 patch_items = []
                 for patch in box_patches:
                     p_kind = patch.get("kind")
                     p_audio_mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
                     is_cpu_audio = p_kind == "audio_patch" and p_audio_mode in ("mute", "duck")
-                    resolved_patch = None if is_cpu_audio else stacks._resolve_patch_entry(folder, manifest, patch)
+                    resolved_patch = (
+                        None if is_cpu_audio else stacks._resolve_patch_entry(folder, manifest, patch, take_index=take_index)
+                    )
                     p_entry = resolved_patch[1] if resolved_patch is not None else None
                     is_stale = patches.is_stale_ai_patch(patch, p_entry, active_base)
                     if is_stale:
@@ -597,7 +606,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     patch_items.append(p_item)
                 item["patches"] = patch_items
             if box_patches or has_box_layers or stacks.has_clip_edits(parsed, index):
-                elig = patches.check_flatten_eligibility(parsed, index, folder, manifest)
+                elig = patches.check_flatten_eligibility(parsed, index, folder, manifest, take_index=take_index)
                 item["flatten"] = {
                     "mode": elig.mode,
                     "reason": elig.reason,

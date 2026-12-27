@@ -122,6 +122,29 @@ def read_entry(path, *, _stat=None):
     return result
 
 
+def _take_sort_key(take):
+    return (str((take["entry"] or {}).get("created") or ""), take["folder"])
+
+
+def _scan_take_folder(folder, relative):
+    """Scan one `takes/<name>` folder and return {"folder", "entry", "bytes"}; raises OSError if unreadable."""
+    subdir_path = os.path.join(folder, relative)
+    total_bytes = 0
+    latents = []
+    with os.scandir(subdir_path) as items:
+        for item in items:
+            try:
+                if item.is_file(follow_symlinks=True):
+                    st = item.stat(follow_symlinks=True)
+                    total_bytes += st.st_size
+                    if item.name.endswith(".safetensors"):
+                        latents.append((item.path, st))
+            except OSError:
+                continue
+    entry = read_entry(latents[0][0], _stat=latents[0][1]) if len(latents) == 1 else None
+    return {"folder": relative, "entry": entry, "bytes": total_bytes}
+
+
 def saved_takes(folder, *, cancelled=None):
     """The folders under takes/, newest first: {"folder": "takes/<name>", "entry": its saved entry or None,
     "bytes": the size of its files}. Takes saved in the same second come in reverse order of their folders' names,
@@ -137,21 +160,8 @@ def saved_takes(folder, *, cancelled=None):
     subdirs.sort(key=lambda e: e.name)
     for subdir in subdirs:
         _check_cancelled(cancelled)
-        total_bytes = 0
-        latents = []
         try:
-            with os.scandir(subdir.path) as items:
-                for item in items:
-                    try:
-                        if item.is_file(follow_symlinks=True):
-                            st = item.stat(follow_symlinks=True)
-                            total_bytes += st.st_size
-                            if item.name.endswith(".safetensors"):
-                                latents.append((item.path, st))
-                    except OSError:
-                        continue
+            found.append(_scan_take_folder(folder, f"takes/{subdir.name}"))
         except OSError:
             continue
-        entry = read_entry(latents[0][0], _stat=latents[0][1]) if len(latents) == 1 else None
-        found.append({"folder": f"takes/{subdir.name}", "entry": entry, "bytes": total_bytes})
-    return sorted(found, key=lambda take: (str((take["entry"] or {}).get("created") or ""), take["folder"]), reverse=True)
+    return sorted(found, key=_take_sort_key, reverse=True)

@@ -8,6 +8,11 @@ from collections import namedtuple
 Run = namedtuple("Run", "metadata generation")
 
 MODEL_INPUTS = ("unet_name", "ckpt_name")
+_MODEL_INPUT_FOLDERS = {
+    "unet_name": ("diffusion_models", "unet"),
+    "ckpt_name": ("checkpoints",),
+}
+_CLIP_INPUT = re.compile(r"clip_name(?:_?\d+)?")
 # lora_name on the core loaders; lora_name_2 or lora_2 on the loaders that stack several.
 _LORA_INPUT = re.compile(r"lora(?:_name)?(_?\d+)?")
 _STRENGTH_INPUTS = ("strength_model", "strength", "model_weight", "lora_wt")
@@ -16,6 +21,14 @@ _LORA_NAME_KEYS = ("lora", "lora_name", "name")
 _LORA_SWITCH_KEYS = ("active", "on", "enabled")
 _NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
 _INLINE_LORA = re.compile(rf"<lora:([^:<>]+):\s*({_NUMBER})\s*(?::\s*{_NUMBER}\s*)?>", re.IGNORECASE)
+
+
+def _weight_fingerprint(filename, folders):
+    try:
+        from . import weight_fingerprint
+    except ImportError:
+        return None
+    return weight_fingerprint.weight_fingerprint(filename, folders)
 
 
 def of(node, segment=None):
@@ -45,23 +58,61 @@ def _metadata_disabled():
     return bool(getattr(args, "disable_metadata", False))
 
 
+def _record_fingerprint(fingerprints, filename, folders):
+    if filename in fingerprints:
+        return
+    fp = _weight_fingerprint(filename, folders)
+    if fp is not None:
+        fingerprints[filename] = fp
+
+
 def generation(prompt, node_id=None, continues=False):
-    """{"models": [name], "loras": [{"name", "strength"?}]}: what the nodes that node `node_id` of `prompt` reads from
-    loaded, from the farthest loader to the nearest. A LoRA switched off or at strength 0 is left out, and so is the
-    model H3 Continuation Model did not pass on: `continues` says whether this run continued the clip before. Without
-    `node_id` every node of the prompt counts."""
-    models, loras = [], []
+    """{"models": [name], "loras": [{"name", "strength"?}], ...}: what the nodes that node `node_id` of `prompt` reads
+    from loaded, from the farthest loader to the nearest. A LoRA switched off or at strength 0 is left out, and so is
+    the model H3 Continuation Model did not pass on: `continues` says whether this run continued the clip before.
+    Without `node_id` every node of the prompt counts. Optional keys `vaes`, `clips`, `weight_dtypes`, and
+    `fingerprints` are included only when present or resolved."""
+    models, loras, vaes, clips, weight_dtypes = [], [], [], [], []
+    fingerprints = {}
     for node in reversed(_upstream(prompt, node_id, continues)):
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             continue
         for name in MODEL_INPUTS:
-            if isinstance(inputs.get(name), str) and inputs[name] not in models:
-                models.append(inputs[name])
+            val = inputs.get(name)
+            if isinstance(val, str):
+                if val not in models:
+                    models.append(val)
+                _record_fingerprint(fingerprints, val, _MODEL_INPUT_FOLDERS[name])
+        vae_name = inputs.get("vae_name")
+        if isinstance(vae_name, str) and vae_name not in ("", "None"):
+            if vae_name not in vaes:
+                vaes.append(vae_name)
+            _record_fingerprint(fingerprints, vae_name, ("vae",))
+        for key in sorted(inputs):
+            if _CLIP_INPUT.fullmatch(key):
+                clip_name = inputs[key]
+                if isinstance(clip_name, str) and clip_name not in ("", "None"):
+                    if clip_name not in clips:
+                        clips.append(clip_name)
+                    _record_fingerprint(fingerprints, clip_name, ("text_encoders", "clip"))
+        weight_dtype = inputs.get("weight_dtype")
+        if isinstance(weight_dtype, str) and weight_dtype not in ("", "None") and weight_dtype not in weight_dtypes:
+            weight_dtypes.append(weight_dtype)
         for lora in _loras(inputs, node.get("class_type")):
             if lora not in loras:
                 loras.append(lora)
-    return {"models": models, "loras": loras}
+            _record_fingerprint(fingerprints, lora["name"], ("loras",))
+    result = {"models": models, "loras": loras}
+    if vaes:
+        result["vaes"] = vaes
+    if clips:
+        result["clips"] = clips
+    if weight_dtypes:
+        result["weight_dtypes"] = weight_dtypes
+    if fingerprints:
+        result["fingerprints"] = fingerprints
+    return result
 
 
 def _is_link(value):
