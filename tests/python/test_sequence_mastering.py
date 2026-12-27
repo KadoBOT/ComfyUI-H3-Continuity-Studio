@@ -695,6 +695,61 @@ class SceneAwareColorMatchingTest(unittest.TestCase):
             self.assertEqual(stream.codec_context.name, "hevc")
             self.assertEqual(stream.codec_context.pix_fmt, "yuv420p10le")
 
+    def test_bt709_yuv420p_seam_roundtrip_has_zero_luma_truncation_drift(self):
+        from h3_continuity import color
+
+        # Warm low-key clip where libswscale's fast RGB24 decode previously truncated ~-1.2 luma levels per roundtrip.
+        warm = np.zeros((10, 66, 98, 3), dtype=np.float32)
+        warm[..., 0] = 90.0 / 255.0
+        warm[..., 1] = 45.0 / 255.0
+        warm[..., 2] = 20.0 / 255.0
+        seg_a = os.path.join(self.folder, "warm_a.mp4")
+        seg_b = os.path.join(self.folder, "warm_b.mp4")
+        ov_path = os.path.join(self.folder, "warm_ov.mp4")
+        out_path = os.path.join(self.folder, "warm_joined.mp4")
+        media.write_segment_video(seg_a, torch.from_numpy(warm), 24, 14, color_space="sRGB", codec="H.264")
+        media.write_segment_video(seg_b, torch.from_numpy(warm), 24, 14, color_space="sRGB", codec="H.264")
+        media.write_segment_video(ov_path, torch.from_numpy(warm[:4]), 24, 14, color_space="sRGB", codec="H.264")
+
+        with av.open(seg_a) as container:
+            stream = container.streams.video[0]
+            frame0 = next(container.decode(stream))
+            y0 = np.asarray(frame0.planes[0], dtype=np.uint8).reshape(
+                frame0.height, frame0.planes[0].line_size
+            )[:, :frame0.width].astype(np.float64)
+            rgb = media._frame_to_rgb(frame0, "sRGB", "sRGB", frame0.width, frame0.height, color)
+            re_frame = media._rgb_to_frame(rgb, stream, "sRGB", False)
+            y1 = np.asarray(re_frame.planes[0], dtype=np.uint8).reshape(
+                re_frame.height, re_frame.planes[0].line_size
+            )[:, :re_frame.width].astype(np.float64)
+        self.assertLess(abs(float((y1 - y0).mean())), 0.05)
+        self.assertLess(float(np.abs(y1 - y0).mean()), 0.1)
+
+        report = {}
+        written, _ = media.build_full_video(
+            out_path,
+            [seg_a, seg_b],
+            None,
+            14,
+            seams=[None, {"overlap": ov_path}],
+            report=report,
+        )
+        self.assertEqual(written, out_path)
+        self.assertEqual(report["blended_seams"], 1)
+        y_means = []
+        with av.open(out_path) as container:
+            for frame in container.decode(video=0):
+                y_plane = np.asarray(frame.planes[0], dtype=np.uint8).reshape(
+                    frame.height, frame.planes[0].line_size
+                )[:, :frame.width]
+                y_means.append(float(y_plane.mean()))
+        # Tail blended frames (7..9) must match pass-through body frames (0..6) and incoming Clip B frames (10..19).
+        body_y = float(np.mean(y_means[:7]))
+        tail_y = float(np.mean(y_means[7:10]))
+        head_b_y = float(np.mean(y_means[10:13]))
+        self.assertLess(abs(tail_y - body_y), 0.25)
+        self.assertLess(abs(head_b_y - tail_y), 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()
