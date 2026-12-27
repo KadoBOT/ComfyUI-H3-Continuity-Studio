@@ -1,5 +1,11 @@
 {
   "scene": "examples/prefixstream_scenes/s1_talking_chain.json",
+  "weights": {
+    "h3_antiburn_universal_v1.safetensors": {
+      "recipe": "configs/training/antiburn_universal_lora.yaml",
+      "manifest": "h3_continuity/weights/manifest.json"
+    }
+  },
   "arms": {
     "base": {},
     "antiburn03": {
