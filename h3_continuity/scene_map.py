@@ -559,8 +559,9 @@ def _preview(picture):
     name = f'h3c_scene_map_{digest}.png'
     path = os.path.join(folder_paths.get_temp_directory(), name)
     if not os.path.isfile(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        small.save(path)
+        from . import atomic_io
+        with atomic_io.atomic_write_path(path, prefix=f'.{name}.', suffix='.tmp.png') as tmp_path:
+            small.save(tmp_path, format='PNG')
     return {'filename': name, 'subfolder': '', 'type': 'temp', 'width': picture.width, 'height': picture.height}
 
 

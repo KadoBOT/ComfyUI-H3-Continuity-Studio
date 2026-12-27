@@ -17,7 +17,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import audio_tracks, bridges, latents, media, run_record, store, timing, validation
+from . import atomic_io, audio_tracks, bridges, latents, media, run_record, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -67,9 +67,11 @@ class _SequenceRWLock:
             if self._writer == tid:
                 self._writer_depth += 1
                 return
+            if self._readers.get(tid, 0) > 0:
+                raise RuntimeError("Cannot upgrade sequence read lock to write lock on the same thread")
             self._writers_waiting += 1
             try:
-                while self._writer is not None or any(t != tid for t in self._readers):
+                while self._writer is not None or self._readers:
                     self._cond.wait()
                 self._writer = tid
                 self._writer_depth = 1
@@ -1385,7 +1387,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     stack_meta = takes.read_entry(os.path.join(folder, stack_stem + ".safetensors")) or {}
                     sample_rate = stack_meta.get("audio_sample_rate")
                     if raw_wave is not None and sample_rate:
-                        if not stack_meta.get("stack") and int(stack_meta.get("context_frames") or 0) > 0:
+                        if int(stack_meta.get("context_frames") or 0) > 0:
                             s_ctx = int(stack_meta["context_frames"])
                             vis = int(record.get("played") or store.played_frames(stack_meta))
                             p0 = timing.sample_at_frame(s_ctx, int(sample_rate))
@@ -1599,19 +1601,10 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
         segment_audio = (waveform[:, timing.sample_at_frame(front, sample_rate):end_sample], sample_rate)
     file = entry["stem"] + ".mp4"
     video_path = os.path.join(folder, file)
-    video_tmp = video_path + ".tmp.mp4"
-    try:
-        encoded = media.write_segment_video(video_tmp, new_images, fps, crf, segment_audio,
+    with atomic_io.atomic_write_path(video_path, prefix=f".{entry['stem']}.", suffix=".tmp.mp4") as tmp_video:
+        encoded = media.write_segment_video(tmp_video, new_images, fps, crf, segment_audio,
                                             color_space=color_space, codec=codec, metadata=run and run.metadata,
                                             check_cancel=check_cancel)
-        os.replace(video_tmp, video_path)
-    except BaseException:
-        if os.path.exists(video_tmp):
-            try:
-                os.remove(video_tmp)
-            except OSError:
-                pass
-        raise
     if run is not None and run.generation is not None:
         entry["generation"] = run.generation
     overlap_record = None
@@ -1621,17 +1614,11 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
         if overlap_images.shape[0] > 0:
             overlap_file = entry["stem"] + store.OVERLAP_SUFFIX
             overlap_path = os.path.join(folder, overlap_file)
-            overlap_tmp = overlap_path + ".tmp.mp4"
             try:
-                media.write_segment_video(overlap_tmp, overlap_images, fps, min(int(crf), 10), None,
-                                          color_space=color_space, codec=codec, check_cancel=check_cancel)
-                os.replace(overlap_tmp, overlap_path)
+                with atomic_io.atomic_write_path(overlap_path, prefix=f".{entry['stem']}_overlap.", suffix=".tmp.mp4") as overlap_tmp:
+                    media.write_segment_video(overlap_tmp, overlap_images, fps, min(int(crf), 10), None,
+                                              color_space=color_space, codec=codec, check_cancel=check_cancel)
             except BaseException:
-                if os.path.exists(overlap_tmp):
-                    try:
-                        os.remove(overlap_tmp)
-                    except OSError:
-                        pass
                 if os.path.exists(video_path):
                     try:
                         os.remove(video_path)
