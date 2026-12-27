@@ -381,6 +381,7 @@ def flatten_instant_cpu(
                 carry_audio,
                 eff_known.get("ref_image_size"),
                 audio_context_frames=eff_known.get("audio_context_frames", 0),
+                trigger_words=eff_known.get("trigger_words", ""),
             )
             entry = {
                 "index": index + 1,

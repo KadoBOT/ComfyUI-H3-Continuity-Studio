@@ -197,7 +197,8 @@ class _Sequence:
         self._cancelled = cancelled
         self.name = os.path.basename(self.folder)
         self.bridge_known = bridges.settings(self.known.get("width"), self.known.get("height"), self.context,
-                                             self.known.get("carry_audio"), audio_context_frames=self.known.get('audio_context_frames', 0))
+                                             self.known.get("carry_audio"), audio_context_frames=self.known.get('audio_context_frames', 0),
+                                             trigger_words=self.known.get("trigger_words"))
         self.pin_target_audio = bool((self.known or {}).get("pin_target_audio"))
         self._box_indices = {item.id: number for number, item in enumerate(self.parsed.boxes)}
         self._bridges_by_before = {item["before"]: item for item in self.parsed.bridges}

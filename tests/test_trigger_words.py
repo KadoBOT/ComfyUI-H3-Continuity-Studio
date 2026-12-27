@@ -9,6 +9,8 @@ import tempfile
 import types
 import unittest
 
+from unittest import mock
+
 import torch
 from safetensors.torch import save_file
 
@@ -61,6 +63,12 @@ def setUpModule() -> None:
         aio_mod.web = types.SimpleNamespace(json_response=lambda *a, **kw: None)
         _register("aiohttp", aio_mod)
 
+    if _missing("jsonschema"):
+        js_mod = types.ModuleType("jsonschema")
+        js_mod.validate = lambda *a, **kw: None
+        js_mod.Draft202012Validator = type("Draft202012Validator", (), {"__init__": lambda self, *a, **kw: None})
+        _register("jsonschema", js_mod)
+
     fp = types.ModuleType("folder_paths")
     fp.get_input_directory = lambda: tempfile.gettempdir()
     fp.get_output_directory = lambda: tempfile.gettempdir()
@@ -96,7 +104,7 @@ def setUpModule() -> None:
     io_mod = types.SimpleNamespace(
         ComfyNode=object,
         Schema=lambda **kwargs: types.SimpleNamespace(**kwargs),
-        NodeOutput=lambda *args, **kwargs: args,
+        NodeOutput=lambda *args, **kwargs: types.SimpleNamespace(args=args, ui=kwargs.get("ui")),
         String=_StubType("STRING"),
         Int=_StubType("INT"),
         Float=_StubType("FLOAT"),
@@ -161,9 +169,17 @@ def setUpModule() -> None:
     comfy_extras.__path__ = []
     na_mod = types.ModuleType("comfy_extras.nodes_audio")
     na_mod.load = lambda *a, **kw: None
+    nv_mod = types.ModuleType("comfy_extras.nodes_video")
+    nv_mod.LoadVideo = type("LoadVideo", (), {})
+    nv_mod.GetVideoComponents = type("GetVideoComponents", (), {})
+    nm_mod = types.ModuleType("comfy_extras.nodes_minimax_h3")
     comfy_extras.nodes_audio = na_mod
+    comfy_extras.nodes_video = nv_mod
+    comfy_extras.nodes_minimax_h3 = nm_mod
     _register("comfy_extras", comfy_extras)
     _register("comfy_extras.nodes_audio", na_mod)
+    _register("comfy_extras.nodes_video", nv_mod)
+    _register("comfy_extras.nodes_minimax_h3", nm_mod)
 
     ce_mod = types.ModuleType("comfy_execution")
     ce_mod.__path__ = []
@@ -683,6 +699,427 @@ class TriggerWordsPlanningAndStalenessTest(unittest.TestCase):
                 self.assertEqual(bridges.reason(folder, tagged_entry, wanted_poll, before_entry, after_entry), "", f"mode={mode}")
                 self.assertNotEqual(bridges.reason(folder, tagged_entry, wanted_empty, before_entry, after_entry), "", f"mode={mode}")
                 self.assertNotEqual(bridges.reason(folder, tagged_entry, wanted_other, before_entry, after_entry), "", f"mode={mode}")
+
+
+class H3CTimelineTriggerWordsWiringTest(unittest.TestCase):
+    def _dummy_segment(self, name: str, folder: str, index: int, frames: int):
+        from h3_continuity import nodes as continuity
+        seq = continuity.SequenceRef(name, folder, index, None, None, None)
+        return continuity.SegmentPlan(
+            sequence=seq,
+            context_frames=0,
+            carried_ticks=0,
+            frames=frames,
+            latent_size=(34, 60),
+            carried_video=None,
+            carried_audio=None,
+            description="",
+            preserve_following=True,
+        )
+
+    def _dummy_latent(self, frames: int = 124):
+        from h3_continuity import timing
+        tokens = timing.tokens_for_frames(frames)
+        ticks = timing.ticks_for_frames(frames)
+        v = torch.zeros((1, 24, tokens, 34, 60), dtype=torch.float32)
+        a = torch.zeros((1, 32, 2, ticks), dtype=torch.float32)
+        return v, a
+
+    def test_h3c_timeline_schema_declares_optional_force_input_trigger_words(self):
+        from h3_continuity import timeline_node
+        schema = timeline_node.H3C_Timeline.define_schema()
+        self.assertTrue(schema.inputs)
+        port = schema.inputs[-1]
+        self.assertEqual(port.id, "trigger_words")
+        self.assertEqual(getattr(port, "io_type", None), "STRING")
+        self.assertTrue(getattr(port, "optional", False))
+        self.assertTrue(getattr(port, "force_input", False))
+        self.assertEqual(getattr(port, "default", None), "")
+
+    def test_h3c_timeline_execute_box_injects_trigger_words_and_records_settings(self):
+        from h3_continuity import conditioning, nodes as continuity, timeline_node
+        from h3_continuity.timeline_api import service as tl_service
+
+        style_doc = {
+            "version": 1,
+            "boxes": [{
+                "id": "b1",
+                "frames": 124,
+                "seed": 7,
+                "prompt": (
+                    "integrated_multimodal_description:\n"
+                    "Warm hand-painted animation.\n"
+                    "[Shot 1] Wide shot of a harbor.\n\n"
+                    "overall_soundscape:\nWaves.\n\n"
+                    "non_diegetic_music:\nNone."
+                ),
+            }],
+        }
+        no_style_doc = {
+            "version": 1,
+            "boxes": [{
+                "id": "b1",
+                "frames": 124,
+                "seed": 7,
+                "prompt": (
+                    "integrated_multimodal_description:\n"
+                    "[Shot 1] Wide shot of a harbor.\n\n"
+                    "overall_soundscape:\nWaves.\n\n"
+                    "non_diegetic_music:\nNone."
+                ),
+            }],
+        }
+
+        with tempfile.TemporaryDirectory() as seq_root:
+            encoded_prompts: list[str] = []
+
+            def fake_encode(box, *args, **kwargs):
+                encoded_prompts.append(box.prompt)
+                return ([["emb", {}]], {"samples": None})
+
+            def fake_prepare(sequence, latent, context, carry_audio, positive, negative, **kwargs):
+                seg = self._dummy_segment(sequence.name, sequence.folder, sequence.index, 124)
+                return latent, positive, negative, seg, {}
+
+            with (
+                mock.patch.object(continuity, "sequences_root", return_value=seq_root),
+                mock.patch.object(tl_service, "authorize_sequence", return_value=None),
+                mock.patch.object(conditioning, "encode", side_effect=fake_encode),
+                mock.patch.object(continuity, "prepare_segment", side_effect=fake_prepare),
+            ):
+                # 1. With style line before [Shot 1]
+                out = timeline_node.H3C_Timeline.execute(
+                    clip=object(), vae=object(), name="seq_style", width=960, height=544,
+                    context_frames="39", carry_audio=True, ref_image_size="match",
+                    timeline=json.dumps(style_doc), trigger_words="watercolor_fx,, ink_outline",
+                )
+                segment = out.args[3]
+                final_prompt = out.args[5]
+                expected_style = (
+                    "integrated_multimodal_description:\n"
+                    "watercolor_fx, ink_outline, Warm hand-painted animation.\n"
+                    "[Shot 1] Wide shot of a harbor.\n\n"
+                    "overall_soundscape:\nWaves.\n\n"
+                    "non_diegetic_music:\nNone."
+                )
+                self.assertEqual(final_prompt, expected_style)
+                self.assertEqual(segment.description, expected_style)
+                self.assertEqual(encoded_prompts[-1], expected_style)
+                self.assertEqual(segment.timeline["settings"]["trigger_words"], "watercolor_fx, ink_outline")
+
+                # 2. Without separate style line before [Shot 1]
+                out2 = timeline_node.H3C_Timeline.execute(
+                    clip=object(), vae=object(), name="seq_nostyle", width=960, height=544,
+                    context_frames="39", carry_audio=True, ref_image_size="match",
+                    timeline=json.dumps(no_style_doc), trigger_words="watercolor_fx, ink_outline",
+                )
+                expected_no_style = (
+                    "integrated_multimodal_description:\n"
+                    "[Shot 1] watercolor_fx, ink_outline, Wide shot of a harbor.\n\n"
+                    "overall_soundscape:\nWaves.\n\n"
+                    "non_diegetic_music:\nNone."
+                )
+                self.assertEqual(out2.args[5], expected_no_style)
+                self.assertEqual(out2.args[3].description, expected_no_style)
+                self.assertEqual(encoded_prompts[-1], expected_no_style)
+                self.assertEqual(out2.args[3].timeline["settings"]["trigger_words"], "watercolor_fx, ink_outline")
+
+                # 3. Empty trigger_words leaves prompt untouched and omits "trigger_words" key
+                out3 = timeline_node.H3C_Timeline.execute(
+                    clip=object(), vae=object(), name="seq_empty", width=960, height=544,
+                    context_frames="39", carry_audio=True, ref_image_size="match",
+                    timeline=json.dumps(no_style_doc), trigger_words="",
+                )
+                self.assertEqual(out3.args[5], no_style_doc["boxes"][0]["prompt"])
+                self.assertNotIn("trigger_words", out3.args[3].timeline["settings"])
+
+    def test_h3c_timeline_visual_patch_injects_and_audio_patch_skips_trigger_words(self):
+        from h3_continuity import conditioning, latents, shot_preview, store, timeline_node
+
+        with tempfile.TemporaryDirectory() as folder:
+            v, a = self._dummy_latent(124)
+            base_entry = {
+                "index": 1,
+                "stem": "seg_001",
+                "frames": 124,
+                "context_frames": 0,
+                "created": "2026-12-27T00:00:00",
+                "video": {"file": "seg_001.mp4"},
+                "timeline": {"box": "b1", "settings": {"width": 960, "height": 544}},
+            }
+            with open(os.path.join(folder, "seg_001.mp4"), "wb") as handle:
+                handle.write(b"dummy-mp4")
+            save_file({"video": v, "audio": a}, os.path.join(folder, "seg_001.safetensors"))
+
+            manifest = {"segments": [base_entry], "bridges": [], "layers": [], "patches": []}
+            doc = {
+                "version": 1,
+                "boxes": [{
+                    "id": "b1",
+                    "frames": 124,
+                    "seed": 7,
+                    "prompt": "Base shot.",
+                    "patches": [
+                        {
+                            "id": "p_vis",
+                            "kind": "ai_chunk",
+                            "in_frame": 20,
+                            "out_frame": 50,
+                            "prompt": "Swap the lantern to glowing blue glass.",
+                            "seed": 19,
+                            "exit_mode": "keep_ending",
+                            "ref_mode": "no_video_ref",
+                        },
+                        {
+                            "id": "p_kf",
+                            "kind": "keyframe_chunk",
+                            "in_frame": 60,
+                            "out_frame": 100,
+                            "guide_frame": 80,
+                            "keyframe_image": {"filename": "guide.png", "type": "input", "subfolder": ""},
+                            "prompt": "Turn the lantern toward the doorway.",
+                            "seed": 23,
+                            "exit_mode": "keep_ending",
+                            "ref_mode": "no_video_ref",
+                        },
+                        {
+                            "id": "p_aud",
+                            "kind": "audio_patch",
+                            "in_frame": 102,
+                            "out_frame": 122,
+                            "audio_mode": "ai_audio_only",
+                            "prompt": "Soft distant thunder and rain on roof.",
+                            "seed": 29,
+                        },
+                    ],
+                }],
+            }
+            parsed = rules.parse(json.dumps(doc))
+            by_index = {1: base_entry}
+            known = bridges.settings(960, 544, 39, True, trigger_words="watercolor_fx")
+            captured_chunk_prompts: list[str] = []
+            captured_audio_prompts: list[str] = []
+
+            def fake_encode_chunk(prompt, *args, **kwargs):
+                captured_chunk_prompts.append(prompt)
+                return ([["emb", {}]], {"samples": (v.clone(), a.clone())})
+
+            fake_core = types.SimpleNamespace(
+                MiniMaxH3AddGuide=types.SimpleNamespace(
+                    execute=lambda positive, latent, frame_idx, **kwargs: types.SimpleNamespace(args=(positive,))
+                ),
+                MiniMaxH3ImageToVideo=types.SimpleNamespace(
+                    execute=lambda clip, vae, prompt, w, h, f: (
+                        captured_audio_prompts.append(prompt)
+                        or types.SimpleNamespace(args=([["emb", {}]], {"samples": (v.clone(), a.clone())}))
+                    )
+                ),
+            )
+
+            with (
+                mock.patch.object(conditioning, "encode_chunk", side_effect=fake_encode_chunk),
+                mock.patch.object(conditioning, "_core", return_value=fake_core),
+                mock.patch.object(latents, "split_h3_latent", side_effect=lambda lat, *a, **kw: lat["samples"]),
+                mock.patch.object(latents, "build_continuation", side_effect=lambda lat, pv, pa, pf, ca, **kw: (lat, pv, pa, 0)),
+                mock.patch.object(latents, "build_ending", side_effect=lambda lat, sv, sa, sf, ca, **kw: (lat, sv, sa)),
+                mock.patch.object(latents, "drop_guides_before", side_effect=lambda cond, *a, **kw: (cond, 0)),
+                mock.patch.object(latents, "build_audio_patch", side_effect=lambda rv, ra, *a, **kw: {"samples": (rv, ra)}),
+                mock.patch.object(shot_preview, "load_patch_guide_image", return_value=torch.zeros((1, 64, 64, 3))),
+                mock.patch.object(timeline_node, "_status", return_value={}),
+            ):
+                # 1. Visual ai_chunk patch injects trigger_words
+                vis_out = timeline_node.H3C_Timeline.patch(
+                    parsed, "p_vis",
+                    name="demo", folder=folder, manifest=manifest, by_index=by_index,
+                    is_done=lambda i, e: True, known=known, ref_image_size="match", complete=True,
+                    media=lambda t, i: ({}, {}), clip=object(), vae=object(), audio_vae=None,
+                    negative=[], trigger_words="watercolor_fx",
+                )
+                self.assertEqual(vis_out.args[5], "watercolor_fx, Swap the lantern to glowing blue glass.")
+                self.assertEqual(captured_chunk_prompts[-1], "watercolor_fx, Swap the lantern to glowing blue glass.")
+                self.assertEqual(vis_out.args[3].timeline["trigger_words"], "watercolor_fx")
+
+                # 2. Keyframe visual patch injects trigger_words
+                kf_out = timeline_node.H3C_Timeline.patch(
+                    parsed, "p_kf",
+                    name="demo", folder=folder, manifest=manifest, by_index=by_index,
+                    is_done=lambda i, e: True, known=known, ref_image_size="match", complete=True,
+                    media=lambda t, i: ({}, {}), clip=object(), vae=object(), audio_vae=None,
+                    negative=[], trigger_words="watercolor_fx",
+                )
+                self.assertEqual(kf_out.args[5], "watercolor_fx, Turn the lantern toward the doorway.")
+                self.assertEqual(captured_chunk_prompts[-1], "watercolor_fx, Turn the lantern toward the doorway.")
+                self.assertEqual(kf_out.args[3].timeline["trigger_words"], "watercolor_fx")
+
+                # 3. Audio-only patch skips trigger_words completely
+                aud_out = timeline_node.H3C_Timeline.patch(
+                    parsed, "p_aud",
+                    name="demo", folder=folder, manifest=manifest, by_index=by_index,
+                    is_done=lambda i, e: True, known=known, ref_image_size="match", complete=True,
+                    media=lambda t, i: ({}, {}), clip=object(), vae=object(), audio_vae=None,
+                    negative=[], trigger_words="watercolor_fx",
+                )
+                self.assertEqual(aud_out.args[5], "Soft distant thunder and rain on roof.")
+                self.assertEqual(captured_audio_prompts[-1], "Soft distant thunder and rain on roof.")
+                self.assertNotIn("trigger_words", aud_out.args[3].timeline)
+
+    def test_h3c_timeline_layer_bridge_replace_inject_trigger_words(self):
+        from h3_continuity import conditioning, latents, nodes as continuity, timeline_node
+
+        with tempfile.TemporaryDirectory() as folder:
+            v, a = self._dummy_latent(124)
+            seg_a = {"index": 1, "stem": "seg_a", "frames": 124, "context_frames": 0, "video": {"file": "seg_a.mp4"}, "timeline": {"box": "a"}}
+            seg_b = {"index": 2, "stem": "seg_b", "frames": 124, "context_frames": 0, "video": {"file": "seg_b.mp4"}, "timeline": {"box": "b"}}
+            for seg in (seg_a, seg_b):
+                with open(os.path.join(folder, seg["video"]["file"]), "wb") as handle:
+                    handle.write(b"dummy-mp4")
+                save_file({"video": v, "audio": a}, os.path.join(folder, seg["stem"] + ".safetensors"))
+            manifest = {"segments": [seg_a, seg_b], "bridges": [], "layers": []}
+            by_index = {1: seg_a, 2: seg_b}
+
+            encoded_prompts: list[str] = []
+
+            def fake_encode(plan, *args, **kwargs):
+                encoded_prompts.append(plan.prompt)
+                return ([["emb", {}]], {"samples": (v.clone(), a.clone())})
+
+            def fake_prepare(sequence, latent, context, carry_audio, positive, negative, **kwargs):
+                seg = self._dummy_segment(sequence.name, sequence.folder, sequence.index, 124)
+                return latent, positive, negative, seg, {}
+
+            # 1. Layer render
+            layer_doc = {
+                "version": 1,
+                "requires": ["video-layers-1"],
+                "boxes": [{
+                    "id": "a",
+                    "frames": 124,
+                    "seed": 1,
+                    "prompt": "integrated_multimodal_description:\n[Shot 1] Main view.",
+                    "layers": [{
+                        "id": "la",
+                        "seed": 11,
+                        "prompt": "integrated_multimodal_description:\n[Shot 1] Alternate camera angle.",
+                    }],
+                    "switch": {"fade": 0, "cuts": [{"at": 60, "to": "la"}]},
+                }],
+            }
+            layer_tl = rules.parse(json.dumps(layer_doc))
+            layer_state = layers.State(layer_tl.layers["a"][0], 0, "next")
+            box_known = dict(width=960, height=544, context_frames=39, carry_audio=True,
+                             ref_image_size="match", audio_context_frames=0, trigger_words="watercolor_fx")
+            bridge_known = bridges.settings(960, 544, 39, True, trigger_words="watercolor_fx")
+
+            # 2. Insert bridge render
+            br_doc = {
+                "version": 1,
+                "boxes": [
+                    {"id": "a", "frames": 124, "seed": 1, "prompt": "p"},
+                    {"id": "b", "frames": 124, "seed": 2, "cut": True, "prompt": "q"},
+                ],
+                "bridges": [{"before": "b", "frames": 29, "seed": 3, "prompt": "Glide down the hallway."}],
+            }
+            br_tl = rules.parse(json.dumps(br_doc))
+            br_state = bridges.State(br_tl.bridges[0], 1, "next")
+
+            # 3. Replacement candidate render
+            rep_doc = {
+                "version": 1,
+                "boxes": [
+                    {"id": "a", "frames": 124, "seed": 1, "prompt": "p"},
+                    {"id": "b", "frames": 124, "seed": 2, "cut": True, "prompt": "q"},
+                ],
+                "bridges": [{"before": "b", "mode": "replace", "left": 14, "right": 15, "seed": 6, "prompt": "Turn smoothly."}],
+            }
+            rep_tl = rules.parse(json.dumps(rep_doc))
+            rep_bridge = rep_tl.replacements[0]
+            rep_shape = replacement.geometry(rep_tl, rep_bridge, 39)
+            rep_state = replacement_candidates.State(rep_bridge, 1, "next", "", rep_shape, "reg", "rec")
+
+            with (
+                mock.patch.object(conditioning, "encode", side_effect=fake_encode),
+                mock.patch.object(continuity, "prepare_segment", side_effect=fake_prepare),
+                mock.patch.object(latents, "build_ending", side_effect=lambda lat, sv, sa, sf, ca, *a, **kw: (lat, sv, sa)),
+                mock.patch.object(timeline_node, "_resolve_bridge_edge", return_value=(v, a, False)),
+                mock.patch.object(replacement_candidates, "prepare", side_effect=lambda st, lat, pos, neg, seq, *a, **kw: (
+                    lat, pos, neg, self._dummy_segment(seq[0], seq[1], seq[2], st.geometry.generated)
+                )),
+                mock.patch.object(timeline_node, "_status", return_value={}),
+            ):
+                layer_out = timeline_node.H3C_Timeline.layer(
+                    layer_state, layer_tl, "demo", folder, manifest, by_index, lambda i, e: True,
+                    box_known, bridge_known, True, lambda t, i: ({}, {}), object(), object(), None, [],
+                    trigger_words="watercolor_fx",
+                )
+                self.assertEqual(layer_out.args[5], "integrated_multimodal_description:\n[Shot 1] watercolor_fx, Alternate camera angle.")
+                self.assertEqual(encoded_prompts[-1], layer_out.args[5])
+                self.assertEqual(layer_out.args[3].timeline["settings"]["trigger_words"], "watercolor_fx")
+
+                br_out = timeline_node.H3C_Timeline.bridge(
+                    br_state, br_tl, "demo", folder, manifest, by_index, lambda i, e: True,
+                    bridge_known, True, object(), object(), None, "match", [],
+                    trigger_words="watercolor_fx",
+                )
+                self.assertEqual(br_out.args[5], "watercolor_fx, Glide down the hallway.")
+                self.assertEqual(encoded_prompts[-1], br_out.args[5])
+                self.assertEqual(br_out.args[3].timeline["settings"]["trigger_words"], "watercolor_fx")
+
+                rep_out = timeline_node.H3C_Timeline.replace(
+                    rep_state, rep_tl, "demo", folder, manifest, by_index, lambda i, e: True,
+                    bridge_known, object(), object(), None, "match", [],
+                    trigger_words="watercolor_fx",
+                )
+                self.assertIn("\n\nwatercolor_fx, Turn smoothly.", rep_out.args[5])
+                self.assertEqual(encoded_prompts[-1], rep_out.args[5])
+                self.assertEqual(rep_out.args[3].timeline["settings"]["trigger_words"], "watercolor_fx")
+
+    def test_status_poll_with_unknown_trigger_words_keeps_rendered_clips_done(self):
+        from h3_continuity import timeline_node
+
+        doc = {
+            "version": 1,
+            "boxes": [{"id": "b1", "frames": 124, "seed": 7, "prompt": "[Shot 1] Wide shot."}],
+        }
+        parsed = rules.parse(json.dumps(doc))
+        layout = rules.layout_key(parsed, 0, 39)
+        saved_settings = rules.box_settings(True, "t2va", 960, 544, 39, True, 720, trigger_words="watercolor_fx")
+
+        with tempfile.TemporaryDirectory() as folder:
+            _touch_segment_files(folder, "seg_1", "seg_1.mp4")
+            entry = {
+                "index": 1,
+                "stem": "seg_1",
+                "frames": 124,
+                "context_frames": 0,
+                "video": {"file": "seg_1.mp4"},
+                "timeline": {"box": "b1", "layout": layout, "settings": saved_settings, "memories": []},
+            }
+            entries = {1: entry}
+            manifest = {"segments": [entry], "bridges": [], "layers": []}
+
+            # Browser status poll omits "trigger_words" (wired force_input socket is unknown at poll time)
+            known_poll = {"width": 960, "height": 544, "carry_audio": True, "ref_image_size": 720}
+            self.assertIsNone(
+                timeline_node.box_problem(parsed, 0, entry, folder, entries, known_poll, 39, lambda i, e: True, manifest=manifest)
+            )
+
+            # Known empty string (e.g. trigger_words disconnected at execute time) marks it stale
+            known_empty = {**known_poll, "trigger_words": ""}
+            prob_empty = timeline_node.box_problem(parsed, 0, entry, folder, entries, known_empty, 39, lambda i, e: True, manifest=manifest)
+            self.assertIsNotNone(prob_empty)
+            self.assertEqual(prob_empty[0], "settings")
+
+            # Known different trigger_words marks it stale
+            known_other = {**known_poll, "trigger_words": "oil_paint"}
+            prob_other = timeline_node.box_problem(parsed, 0, entry, folder, entries, known_other, 39, lambda i, e: True, manifest=manifest)
+            self.assertIsNotNone(prob_other)
+            self.assertEqual(prob_other[0], "settings")
+
+            # Known matching trigger_words keeps it done
+            known_same = {**known_poll, "trigger_words": "WATERCOLOR_FX"}
+            self.assertIsNone(
+                timeline_node.box_problem(parsed, 0, entry, folder, entries, known_same, 39, lambda i, e: True, manifest=manifest)
+            )
 
 
 if __name__ == "__main__":
