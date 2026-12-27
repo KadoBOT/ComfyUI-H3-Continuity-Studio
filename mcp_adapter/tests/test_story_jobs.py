@@ -256,3 +256,42 @@ class StoryJobsTest(unittest.TestCase):
         self.route('POST', '/h3c/prompt/block-assist', {'ok': True, 'fields': {'lighting': 'Soft dusk'}})
         block = self.tools.h3_prompt_assist('block', 'enhance', style='elaborate', block_key='shot', scope='shot', shot_number=1)
         self.assertEqual(block['fields']['lighting'], 'Soft dusk')
+
+    def test_story_status_gates_receipt_writes_on_state_changes(self):
+        self.route('POST', '/h3c/story/outline', {'ok': True, 'job': 'writer-dirty', 'kind': 'outline'})
+        result = self.tools.h3_story_run('outline', self.target, self.rev, 'story-dirty-gate', total_seconds=10)
+        handle = JobHandle.model_validate(result['job'])
+
+        store = self.tools.jobs.store
+        writes = 0
+        orig_write = store.write
+
+        def counted_write(key, value):
+            nonlocal writes
+            writes += 1
+            return orig_write(key, value)
+
+        store.write = counted_write
+        try:
+            # accepted -> running writes once.
+            self.route('GET', '/h3c/story/job?id=writer-dirty', {'id': 'writer-dirty', 'state': 'running'})
+            self.assertEqual(self.tools.jobs.status(handle)['state'], 'running')
+            self.assertEqual(writes, 1)
+
+            # Unchanged running polls trigger zero writes.
+            self.assertEqual(self.tools.jobs.status(handle)['state'], 'running')
+            self.assertEqual(self.tools.jobs.status(handle)['state'], 'running')
+            self.assertEqual(writes, 1)
+
+            # Transition to done writes once.
+            self.route('GET', '/h3c/story/job?id=writer-dirty', {'id': 'writer-dirty', 'state': 'done', 'result': {'ok': True}})
+            done = self.tools.jobs.status(handle)
+            self.assertEqual(done['state'], 'done')
+            self.assertTrue(done['result_available'])
+            self.assertEqual(writes, 2)
+
+            # Subsequent terminal polls trigger zero writes.
+            self.assertEqual(self.tools.jobs.status(handle)['state'], 'done')
+            self.assertEqual(writes, 2)
+        finally:
+            store.write = orig_write
