@@ -595,6 +595,11 @@
         "h3_story_bible_update"
       ]
     },
+    "POST /h3c/timeline/continuous-export/preflight": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Read-only browser pre-flight check paired with graph-queued Studio Continuous Export via H3C_Timeline (render_continuous_export)."
+    },
     "POST /h3c/timeline/flatten": {
       "status": "mcp_covered",
       "tools": [

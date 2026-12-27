@@ -2777,6 +2777,14 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, name, **kwargs):
+        raw_tl = kwargs.get("timeline")
+        if isinstance(raw_tl, str) and "render_continuous_export" in raw_tl:
+            try:
+                loaded_tl = json.loads(raw_tl or "{}")
+                if isinstance(loaded_tl, dict) and loaded_tl.get("render_continuous_export"):
+                    return float("nan")
+            except ValueError:
+                pass
         try:
             folder = store.sequence_dir(continuity.sequences_root(), name)
         except (AttributeError, ValueError):
@@ -2821,7 +2829,7 @@ class H3C_Timeline(io.ComfyNode):
                     raw = loaded_raw
         except ValueError:
             pass
-        if raw is not None and raw.get("render_flatten") is not None:
+        if raw is not None and (raw.get("render_flatten") is not None or raw.get("render_continuous_export")):
             return []
         parsed = rules.parse(timeline)
         disabled = parsed.disabled_refs
@@ -2888,6 +2896,7 @@ class H3C_Timeline(io.ComfyNode):
         if not isinstance(raw_timeline, dict):
             raw_timeline = {}
         render_flatten = raw_timeline.get("render_flatten")
+        render_continuous_export = raw_timeline.get("render_continuous_export")
         render_patch = raw_timeline.get("render_patch")
         render_seed = raw_timeline.get("render_seed")
         if render_seed is not None and (type(render_seed) is not int or not 0 <= render_seed <= rules.MAX_SEED):
@@ -2901,6 +2910,43 @@ class H3C_Timeline(io.ComfyNode):
             raise ValueError("H3 Timeline: unfreeze_ending requires render_box")
         if unfreeze_ending and receipt is not None:
             raise ValueError("H3 Timeline: unfreeze_ending cannot be combined with rebuild_continuity")
+        if render_continuous_export:
+            if vae is None:
+                raise ValueError("H3 Timeline: Continuous Export requires an H3 VAE")
+            from . import continuous_decode
+            opts = render_continuous_export if isinstance(render_continuous_export, dict) else {}
+            folder = store.sequence_dir(continuity.sequences_root(), name)
+            seq_name = os.path.basename(folder)
+            video_path, info = continuous_decode.export_continuous_latent(
+                folder,
+                seq_name,
+                vae,
+                audio_vae=audio_vae,
+                crf=int(opts.get("crf", 16)),
+                codec=str(opts.get("codec", "H.264")),
+                audio_normalize=str(opts.get("audio_normalize", "raw")),
+                first_segment=int(opts.get("first_segment", 1)),
+                last_segment=int(opts.get("last_segment", 0)),
+                output_suffix=str(opts.get("output_suffix", "_continuous")),
+                loop_trim=bool(opts.get("loop_trim", rules.is_loop_trim_active(parsed))),
+            )
+            filename = os.path.basename(video_path)
+            try:
+                import folder_paths
+                subfolder = os.path.relpath(os.path.dirname(video_path), folder_paths.get_output_directory()).replace("\\", "/")
+            except Exception:
+                subfolder = f"h3_sequences/{seq_name}"
+            if subfolder == ".":
+                subfolder = ""
+            blocked = ExecutionBlocker(None)
+            payload = {
+                "ok": True,
+                "name": seq_name,
+                "video_path": video_path,
+                "info": info,
+                "file": {"filename": filename, "subfolder": subfolder, "type": "output"},
+            }
+            return io.NodeOutput(blocked, blocked, blocked, blocked, blocked, blocked, info, ui={"h3c_continuous_export": [payload]})
         if render_flatten is not None:
             if vae is None:
                 raise ValueError("H3 Timeline: GPU flatten requires an H3 VAE")

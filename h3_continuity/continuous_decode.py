@@ -37,6 +37,7 @@ class SceneRun:
     entries: list[dict]
     leading_skip_frames: int
     played_frames: int
+    split_reason: str | None = None
 
 
 def _sanitize_suffix(suffix: str) -> str:
@@ -75,12 +76,12 @@ def partition_scenes(entries: list[dict], *, folder: str | None = None) -> list[
                 "Use Studio's standard full-video export or select a native segment range via first_segment/last_segment."
             )
 
-    groups: list[list[dict]] = []
+    groups: list[tuple[list[dict], str | None]] = []
     for entry in entries:
         if not groups:
-            groups.append([entry])
+            groups.append(([entry], None))
             continue
-        prev = groups[-1][-1]
+        prev = groups[-1][0][-1]
         ctx = int(entry.get("context_frames") or 0)
         prev_ctx = int(prev.get("context_frames") or 0)
         prev_played = store.played_frames(prev)
@@ -97,23 +98,32 @@ def partition_scenes(entries: list[dict], *, folder: str | None = None) -> list[
             and (entry.get("latent_width"), entry.get("latent_height"))
             != (prev.get("latent_width"), prev.get("latent_height"))
         )
+        trim_break = prev_played != prev_full_new
 
-        if ctx <= 0 or lineage_break or res_break:
-            groups.append([entry])
+        if ctx <= 0 or lineage_break or res_break or trim_break:
+            split_reason = (
+                f"Note: segment {prev.get('index')} dropped generated frames "
+                f"({prev_played} played of {prev_full_new} new), so continuing segment {entry.get('index')} "
+                "started a new scene run with zero-latency audio de-click."
+                if (ctx > 0 and not lineage_break and not res_break and trim_break)
+                else None
+            )
+            groups.append(([entry], split_reason))
         else:
-            if prev_played != prev_full_new:
-                raise ValueError(
-                    f"H3 Export Continuous Latent: segment {prev.get('index')} dropped generated frames "
-                    f"({prev_played} played of {prev_full_new} new), so continuing segment {entry.get('index')} "
-                    "cannot stitch continuously."
-                )
-            groups[-1].append(entry)
+            groups[-1][0].append(entry)
 
     runs: list[SceneRun] = []
-    for group in groups:
+    for group, split_reason in groups:
         leading_skip = int(group[0].get("context_frames") or 0)
         total_played = sum(store.played_frames(e) for e in group)
-        runs.append(SceneRun(entries=group, leading_skip_frames=leading_skip, played_frames=total_played))
+        runs.append(
+            SceneRun(
+                entries=group,
+                leading_skip_frames=leading_skip,
+                played_frames=total_played,
+                split_reason=split_reason,
+            )
+        )
     return runs
 
 
@@ -388,7 +398,13 @@ def _mux_audio_chunked(container, stream, waveform: torch.Tensor, sample_rate: i
     container.mux(stream.encode(None))
 
 
-def _assemble_fallback_audio(folder: str, entries: list[dict], *, loop_trim: bool) -> tuple[torch.Tensor, int] | None:
+def _assemble_fallback_audio(
+    folder: str,
+    entries: list[dict],
+    *,
+    loop_trim: bool,
+    scene_start_indices: set[int] | None = None,
+) -> tuple[torch.Tensor, int] | None:
     """Reuse saved segment waveforms via `media.assemble_entry_audio` when `audio_vae` is not connected."""
     items = []
     for idx, entry in enumerate(entries):
@@ -396,13 +412,38 @@ def _assemble_fallback_audio(folder: str, entries: list[dict], *, loop_trim: boo
         wave = store.load_waveform(folder, entry) if sr else None
         played = store.played_frames(entry)
         count = played - 1 if (loop_trim and idx == len(entries) - 1 and played > 1) else played
-        break_seam = idx == 0 or int(entry.get("context_frames") or 0) <= 0
+        break_seam = (
+            idx == 0
+            or int(entry.get("context_frames") or 0) <= 0
+            or (scene_start_indices is not None and entry.get("index") in scene_start_indices)
+        )
         items.append((entry, 0, count, played, wave, sr, break_seam))
     return media.assemble_entry_audio(items, loop_wrap=loop_trim)
 
 
-def _collect_transparency_notes(manifest: dict, entries: list[dict]) -> list[str]:
+_NON_LATENT_CONSTRUCT_KEYS = (
+    ("bridges", "bridges"),
+    ("replacements", "replacements"),
+    ("layers", "layers"),
+    ("patches", "patches"),
+    ("reference_audio", "reference_audio"),
+)
+
+
+def _non_latent_constructs(manifest: dict) -> list[str]:
+    return [label for key, label in _NON_LATENT_CONSTRUCT_KEYS if manifest.get(key)]
+
+
+def _collect_transparency_notes(
+    manifest: dict,
+    entries: list[dict],
+    scenes: list[SceneRun] | None = None,
+) -> list[str]:
     notes: list[str] = []
+    if scenes:
+        for scene in scenes:
+            if scene.split_reason:
+                notes.append(scene.split_reason)
     post_processed = []
     for entry in entries:
         v = entry.get("video")
@@ -422,23 +463,113 @@ def _collect_transparency_notes(manifest: dict, entries: list[dict]) -> list[str
             f"(bypassing post-processing on segment(s) {', '.join(post_processed)}). "
             "Use Studio's standard full-video export to preserve upscaling, interpolation, or HDR."
         )
-    non_latent_constructs = [
-        label
-        for key, label in (
-            ("bridges", "bridges"),
-            ("replacements", "replacements"),
-            ("layers", "layers"),
-            ("patches", "patches"),
-            ("reference_audio", "reference_audio"),
-        )
-        if manifest.get(key)
-    ]
+    non_latent_constructs = _non_latent_constructs(manifest)
     if non_latent_constructs:
         notes.append(
             f"Note: exported raw saved segment latents directly (ignoring {', '.join(non_latent_constructs)}; "
             "flatten clips first or use Studio's standard export to include pixel layers/bridges/patches/tracks)."
         )
     return notes
+
+
+def preflight_continuous_export(
+    folder: str,
+    name: str,
+    *,
+    first_segment: int = 1,
+    last_segment: int = 0,
+    output_suffix: str = "_continuous",
+) -> dict:
+    """Read-only pre-flight validation for Studio Continuous Export without loading VAEs or writing files."""
+    safe_suffix = _sanitize_suffix(output_suffix)
+    with sequence_read_lock(folder):
+        manifest = copy.deepcopy(store.load_manifest(folder))
+
+    by_index = {int(e["index"]): e for e in manifest.get("segments", []) if "index" in e}
+    if not by_index:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": f"Sequence '{name}' has no saved segments.",
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    first = int(first_segment)
+    last = int(last_segment) or max(by_index)
+    if first < 1 or last < first:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": f"Invalid segment range {first}..{last}.",
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    missing = [idx for idx in range(first, last + 1) if idx not in by_index]
+    if missing:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": f"Missing segment(s) {', '.join(map(str, missing))} in range {first}..{last}.",
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    entries = [by_index[idx] for idx in range(first, last + 1)]
+    try:
+        scenes = partition_scenes(entries, folder=folder)
+    except ValueError as err:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": str(err),
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    warnings = _non_latent_constructs(manifest)
+    notes = _collect_transparency_notes(manifest, entries, scenes=scenes)
+    total_frames = sum(scene.played_frames for scene in scenes)
+    scene_list = [
+        {
+            "first": int(scene.entries[0]["index"]),
+            "last": int(scene.entries[-1]["index"]),
+            "segments": [int(e["index"]) for e in scene.entries],
+            "played_frames": int(scene.played_frames),
+            "leading_skip_frames": int(scene.leading_skip_frames),
+            **({"split_reason": scene.split_reason} if scene.split_reason else {}),
+        }
+        for scene in scenes
+    ]
+    return {
+        "ok": True,
+        "eligible": True,
+        "name": name,
+        "output_suffix": safe_suffix,
+        "output_filename": f"{name}{safe_suffix}.mp4",
+        "first_segment": first,
+        "last_segment": last,
+        "segment_count": len(entries),
+        "total_frames": int(total_frames),
+        "seconds": round(timing.seconds(total_frames), 2),
+        "scenes": scene_list,
+        "warnings": warnings,
+        "notes": notes,
+        "has_warnings": bool(warnings),
+    }
 
 
 def export_continuous_latent(
@@ -482,7 +613,8 @@ def export_continuous_latent(
         )
     entries = [by_index[idx] for idx in range(first, last + 1)]
     scenes = partition_scenes(entries, folder=folder)
-    notes = _collect_transparency_notes(manifest, entries)
+    notes = _collect_transparency_notes(manifest, entries, scenes=scenes)
+    scene_start_indices = {int(s.entries[0]["index"]) for s in scenes if s.entries}
 
     # Determine output resolution from first scene's latent geometry (even-padded for yuv420p)
     first_video, first_audio = store.load_segment_latents(folder, scenes[0].entries[0])
@@ -494,7 +626,12 @@ def export_continuous_latent(
 
     fallback_audio = None
     if audio_vae is None:
-        fallback_audio = _assemble_fallback_audio(folder, entries, loop_trim=bool(loop_trim))
+        fallback_audio = _assemble_fallback_audio(
+            folder,
+            entries,
+            loop_trim=bool(loop_trim),
+            scene_start_indices=scene_start_indices,
+        )
         if fallback_audio is not None:
             if audio_normalize == "film_std5":
                 notes.append(

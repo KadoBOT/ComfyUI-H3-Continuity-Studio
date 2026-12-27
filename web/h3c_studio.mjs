@@ -930,6 +930,10 @@ export class Studio {
     this.exportMasterButton = button('Export master',
       'Blend continuation seams and write the final full MP4 for download', () => this.requestExportMaster());
     this.exportMasterButton.hidden = true;
+    this.continuousExportButton = button('Continuous Export',
+      'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE',
+      () => this.requestContinuousExport());
+    this.continuousExportButton.hidden = true;
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
     this.bridgeViewButton = button('Bridge', 'Play the join bridge before the selected clip', () => {
@@ -941,6 +945,17 @@ export class Studio {
     this.bridgeViewButton.hidden = true;
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
+    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', 'Open continuous latent master in a new tab');
+    this.continuousExportOpen.target = '_blank';
+    this.continuousExportOpen.rel = 'noopener';
+    decorateIcon(this.continuousExportOpen, 'promote', 'Open continuous MP4');
+    this.continuousExportOpen.title = 'Open continuous latent master in a new tab';
+    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', 'Download continuous latent master');
+    decorateIcon(this.continuousExportDownload, 'download', 'Download continuous MP4');
+    this.continuousExportDownload.title = 'Download continuous latent master';
+    this.continuousExportLinks = el('span', 'h3cx-links h3cx-continuous-links');
+    this.continuousExportLinks.append(this.continuousExportOpen, this.continuousExportDownload);
+    this.continuousExportLinks.hidden = true;
     this.takeOpen = link('h3cx-take-open', 'Open in new tab', 'Open this take in a new tab');
     this.takeOpen.target = '_blank';
     this.takeOpen.rel = 'noopener';
@@ -958,7 +973,7 @@ export class Studio {
     this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(viewTrack, this.bridgeViewButton, this.exportMasterButton, this.switchButton, this.fullLinks, this.takeLinks, this.pinMenu);
+    views.append(viewTrack, this.bridgeViewButton, this.exportMasterButton, this.continuousExportButton, this.switchButton, this.fullLinks, this.continuousExportLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -966,6 +981,9 @@ export class Studio {
     this.exportMessage = el('span');
     this.exportStatus.append(this.exportProgress, this.exportMessage);
     this.exportStatus.hidden = true;
+    this.continuousExportNote = el('div', 'h3cx-notice');
+    this.continuousExportNote.setAttribute('role', 'status');
+    this.continuousExportNote.hidden = true;
     const stage = this.stage = el('div', 'h3cx-stage');
     this.screen = el('div', 'h3cx-screen');
     this.badge = el('span', 'h3cx-badge');
@@ -1014,7 +1032,7 @@ export class Studio {
     starterActions.append(starterStoryBtn, starterCastBtn);
     this.starterCta.append(starterText, starterActions);
     this.player = player;
-    player.append(views, this.exportStatus, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.exportStatus, this.continuousExportNote, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -2727,6 +2745,52 @@ export class Studio {
       this.host.buildVideo?.('master');
     } else if (exportState?.can_build) {
       this.host.buildVideo?.('draft');
+    }
+  }
+
+  async requestContinuousExport() {
+    const editor = this.host?.editor;
+    if (!editor || editor.host?.projectAttached === true) return null;
+    if (this._continuousExportChecking || this.host?.continuousExportState?.busy) return null;
+    this._continuousExportChecking = true;
+    this._continuousExportNotice = 'Checking sequence for Continuous Export…';
+    this.refresh();
+    try {
+      const preflight = await this.host.preflightContinuousExport?.();
+      if (!preflight?.ok) {
+        this._continuousExportNotice = preflight?.error || 'Continuous Export pre-flight check failed.';
+        return preflight ?? null;
+      }
+      if (!preflight.eligible) {
+        this._continuousExportNotice = preflight.reason || 'This sequence is not eligible for Continuous Export.';
+        return preflight;
+      }
+      if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
+        const skipped = preflight.warnings.join(', ');
+        const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
+          + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
+          + 'Continue with Continuous Export anyway?';
+        const proceed = typeof this.confirmAction === 'function'
+          ? await this.confirmAction(msg, preflight)
+          : (typeof globalThis.confirm === 'function' ? globalThis.confirm(msg) : true);
+        if (!proceed) {
+          this._continuousExportNotice = `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`;
+          return { ...preflight, cancelled: true };
+        }
+      }
+      this._continuousExportNotice = 'Queued Continuous Export via ComfyUI VAE…';
+      this.refresh();
+      const queued = await this.host.queueContinuousExport?.();
+      if (queued?.ok === false) {
+        this._continuousExportNotice = queued.error || 'Could not queue Continuous Export.';
+      }
+      return queued ?? { ok: true, preflight };
+    } catch (error) {
+      this._continuousExportNotice = error?.message ?? String(error);
+      return { ok: false, error: this._continuousExportNotice };
+    } finally {
+      this._continuousExportChecking = false;
+      this.refresh();
     }
   }
 
@@ -5219,9 +5283,12 @@ export class Studio {
       : previewPending ? 'video so far'
       : buildingMaster ? 'master full video'
       : exportState?.building_quality === 'draft' ? 'fast preview' : 'full video';
+    const contState = this.host?.continuousExportState ?? null;
+    const contBusy = Boolean(this._continuousExportChecking || contState?.busy);
     setText(this.exportMessage, building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
+      : contBusy ? 'Exporting continuous latent master via ComfyUI VAE…'
       : exportError);
-    this.exportProgress.hidden = !building;
+    this.exportProgress.hidden = !(building || contBusy);
     this.exportStatus.hidden = !this.exportMessage.textContent;
     const view = this.view ?? 'take';
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
@@ -5263,6 +5330,41 @@ export class Studio {
       this.exportMasterButton.title = isFullExport
         ? 'Blend continuation seams and write the final full MP4 for download'
         : 'Assemble a downloadable MP4 of the video rendered so far';
+    }
+    if (this.continuousExportButton) {
+      const hasRenderedSegments = playlist.renderedBoxes > 0
+        || Boolean(exportState?.can_build || exportState?.ready || exportState?.master_ready);
+      const showContinuous = !attached && hasRenderedSegments;
+      this.continuousExportButton.hidden = !showContinuous;
+      this.continuousExportButton.disabled = !showContinuous || contBusy;
+      this.continuousExportButton.setAttribute('aria-busy', String(contBusy));
+      setText(this.continuousExportButton, contBusy ? 'Exporting continuous…' : 'Continuous Export');
+      this.continuousExportButton.title = 'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE';
+    }
+    if (this.continuousExportLinks) {
+      const contFile = contState?.result?.file ?? null;
+      const contUrl = contFile ? (this.host.viewUrl?.(contFile) ?? '') : '';
+      if (this.continuousExportOpen) {
+        if (contUrl) this.continuousExportOpen.href = contUrl;
+        else this.continuousExportOpen.removeAttribute('href');
+      }
+      if (this.continuousExportDownload) {
+        if (contUrl) {
+          this.continuousExportDownload.href = contUrl;
+          this.continuousExportDownload.download = contFile.filename || 'continuous.mp4';
+        } else {
+          this.continuousExportDownload.removeAttribute('href');
+          this.continuousExportDownload.removeAttribute('download');
+        }
+      }
+      this.continuousExportLinks.hidden = !contUrl;
+    }
+    if (this.continuousExportNote) {
+      const contNote = contState?.error
+        || contState?.result?.info
+        || (contBusy ? '' : (this._continuousExportNotice || ''));
+      setText(this.continuousExportNote, contNote);
+      this.continuousExportNote.hidden = !contNote;
     }
     this.takeButton.disabled = !box;
     const boxBridgeEntry = box ? editor.bridgeStatusOf?.(box.id) : null;

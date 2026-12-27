@@ -149,6 +149,7 @@ UNSAVED = (
     "render_patch",
     "render_seed",
     "render_flatten",
+    "render_continuous_export",
     "flatten",
     "skip_video_decode",
     "use_raw_audio_vae",

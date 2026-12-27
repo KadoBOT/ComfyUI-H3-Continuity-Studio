@@ -2,7 +2,7 @@
   "id": "22e45c9e-ffc5-447d-bf30-97167204210f",
   "revision": 0,
   "last_node_id": 36,
-  "last_link_id": 78,
+  "last_link_id": 79,
   "nodes": [
     {
       "id": 1,
@@ -714,7 +714,8 @@
           "name": "segment",
           "type": "H3C_SEGMENT",
           "links": [
-            70
+            70,
+            79
           ]
         },
         {
@@ -1085,7 +1086,6 @@
           "type": "LATENT",
           "links": [
             66,
-            68,
             71
           ]
         },
@@ -1102,14 +1102,14 @@
     },
     {
       "id": 31,
-      "type": "VAEDecode",
+      "type": "H3C_ContextAVDecode",
       "pos": [
         2860,
         700
       ],
       "size": [
-        140,
-        46
+        320,
+        220
       ],
       "flags": {},
       "order": 10,
@@ -1126,62 +1126,100 @@
           "name": "vae",
           "type": "VAE",
           "link": 67
+        },
+        {
+          "localized_name": "audio_vae",
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 69,
+          "shape": 7
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 79,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_normalize",
+          "name": "audio_normalize",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio_normalize"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "halo_ticks",
+          "name": "halo_ticks",
+          "type": "INT",
+          "widget": {
+            "name": "halo_ticks"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "core_ticks",
+          "name": "core_ticks",
+          "type": "INT",
+          "widget": {
+            "name": "core_ticks"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "video_output",
+          "name": "video_output",
+          "type": "COMBO",
+          "widget": {
+            "name": "video_output"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
         {
-          "localized_name": "IMAGE",
-          "name": "IMAGE",
+          "localized_name": "images",
+          "name": "images",
           "type": "IMAGE",
           "links": [
             72
           ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "VAEDecode"
-      }
-    },
-    {
-      "id": 32,
-      "type": "VAEDecodeAudio",
-      "pos": [
-        3310,
-        700
-      ],
-      "size": [
-        164.2388671875,
-        46
-      ],
-      "flags": {},
-      "order": 11,
-      "mode": 0,
-      "inputs": [
-        {
-          "localized_name": "samples",
-          "name": "samples",
-          "type": "LATENT",
-          "link": 68
         },
         {
-          "localized_name": "vae",
-          "name": "vae",
-          "type": "VAE",
-          "link": 69
-        }
-      ],
-      "outputs": [
-        {
-          "localized_name": "AUDIO",
-          "name": "AUDIO",
+          "localized_name": "audio",
+          "name": "audio",
           "type": "AUDIO",
           "links": [
             73
           ]
+        },
+        {
+          "localized_name": "info",
+          "name": "info",
+          "type": "STRING",
+          "links": []
         }
       ],
       "properties": {
-        "Node name for S&R": "VAEDecodeAudio"
+        "Node name for S&R": "H3C_ContextAVDecode"
+      },
+      "widgets_values": [
+        "raw",
+        40,
+        256,
+        "full_clip"
+      ],
+      "widgets_values_named": {
+        "audio_normalize": "raw",
+        "halo_ticks": 40,
+        "core_ticks": 256,
+        "video_output": "full_clip"
       }
     },
     {
@@ -1731,19 +1769,11 @@
       "VAE"
     ],
     [
-      68,
-      30,
-      0,
-      32,
-      0,
-      "LATENT"
-    ],
-    [
       69,
       5,
       0,
-      32,
-      1,
+      31,
+      2,
       "VAE"
     ],
     [
@@ -1772,8 +1802,8 @@
     ],
     [
       73,
-      32,
-      0,
+      31,
+      1,
       33,
       3,
       "AUDIO"
@@ -1816,6 +1846,14 @@
       2,
       33,
       0,
+      "H3C_SEGMENT"
+    ],
+    [
+      79,
+      24,
+      3,
+      31,
+      3,
       "H3C_SEGMENT"
     ]
   ],

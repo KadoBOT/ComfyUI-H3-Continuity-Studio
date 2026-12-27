@@ -261,13 +261,22 @@ class ContinuousLatentExportTest(unittest.TestCase):
         self.assertEqual(mid[0].leading_skip_frames, 22)
         self.assertEqual(mid[0].played_frames, 51)
 
-        # Mid-scene dropped trailing frames before a continuing clip -> ValueError
-        bad_drop = [
+        # Mid-scene dropped trailing frames before a continuing clip -> starts a new SceneRun with split_reason
+        trimmed_drop = [
             {"index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0, "played": 60, "latent_width": 64, "latent_height": 48},
             {"index": 2, "stem": "seg_0002", "frames": 73, "context_frames": 22, "latent_width": 64, "latent_height": 48},
         ]
-        with self.assertRaises(ValueError):
-            continuous_decode.partition_scenes(bad_drop)
+        split_scenes = continuous_decode.partition_scenes(trimmed_drop)
+        self.assertEqual(len(split_scenes), 2)
+        self.assertEqual([e["index"] for e in split_scenes[0].entries], [1])
+        self.assertEqual(split_scenes[0].leading_skip_frames, 0)
+        self.assertEqual(split_scenes[0].played_frames, 60)
+        self.assertIsNone(split_scenes[0].split_reason)
+        self.assertEqual([e["index"] for e in split_scenes[1].entries], [2])
+        self.assertEqual(split_scenes[1].leading_skip_frames, 22)
+        self.assertEqual(split_scenes[1].played_frames, 51)
+        self.assertIsNotNone(split_scenes[1].split_reason)
+        self.assertIn("60 played of 73 new", split_scenes[1].split_reason)
 
         # Imported latent-less clip -> ValueError
         bad_imp = [{"index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0, "has_latents": False}]
@@ -525,6 +534,191 @@ class ContinuousLatentExportTest(unittest.TestCase):
             with av.open(out_path) as c:
                 self.assertEqual(sum(1 for _ in c.decode(video=0)), 90 + 3 * 68 - 1)
                 self.assertEqual(len(c.streams.audio), 1)
+
+    def test_export_continuous_latent_trimmed_predecessor_writes_valid_mp4_and_note(self):
+        from h3_continuity import continuous_decode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "trimmed_seq")
+            os.makedirs(folder, exist_ok=True)
+            gen = torch.Generator().manual_seed(77)
+            t1 = timing.tokens_for_frames(73)
+            v1 = torch.randn((1, 24, t1, 3, 4), generator=gen)
+            a1 = torch.full((1, 32, 2, timing.ticks_for_frames(73)), 0.2)
+            v2 = torch.randn((1, 24, t1, 3, 4), generator=gen)
+            v2[:, :, : timing.tokens_for_frames(22)] = v1[:, :, -timing.tokens_for_frames(22) :]
+            a2 = torch.full((1, 32, 2, timing.ticks_for_frames(73)), 0.2)
+            entries = [
+                {
+                    "index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0, "played": 60,
+                    "latent_width": 64, "latent_height": 48, "audio_sample_rate": 32000,
+                    "created": "2026-12-21T10:00:01",
+                },
+                {
+                    "index": 2, "stem": "seg_0002", "frames": 73, "context_frames": 22,
+                    "carried_from": "2026-12-21T10:00:01", "carried_audio": True,
+                    "latent_width": 64, "latent_height": 48, "audio_sample_rate": 32000,
+                    "created": "2026-12-21T10:00:02",
+                },
+            ]
+            store.save_segment(folder, entries[0], v1, a1, None)
+            store.save_segment(folder, entries[1], v2, a2, None)
+            store.write_manifest(folder, {"segments": entries})
+            with open(os.path.join(folder, "manifest.json"), "r", encoding="utf-8") as f:
+                manifest_before = f.read()
+
+            out_path, info = continuous_decode.export_continuous_latent(
+                folder, "trimmed_seq", _MockTemporalVAE(), audio_vae=_StubAudioVAE()
+            )
+            self.assertEqual(os.path.basename(out_path), "trimmed_seq_continuous.mp4")
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertIn("2 scenes (1, 2)", info)
+            self.assertIn("60 played of 73 new", info)
+            self.assertIn("zero-latency audio de-click", info)
+            with av.open(out_path) as c:
+                self.assertEqual(sum(1 for _ in c.decode(video=0)), 60 + 51)
+                self.assertEqual(len(c.streams.audio), 1)
+            with open(os.path.join(folder, "manifest.json"), "r", encoding="utf-8") as f:
+                manifest_after = f.read()
+            self.assertEqual(manifest_before, manifest_after)
+
+    def test_preflight_continuous_export_warnings_match_transparency_notes(self):
+        from h3_continuity import continuous_decode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "warn_seq")
+            os.makedirs(folder, exist_ok=True)
+            t1 = timing.tokens_for_frames(73)
+            v1 = torch.randn((1, 24, t1, 3, 4))
+            a1 = torch.zeros((1, 32, 2, timing.ticks_for_frames(73)))
+            entries = [
+                {
+                    "index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0, "played": 60,
+                    "latent_width": 64, "latent_height": 48, "created": "2026-12-21T10:00:01",
+                },
+                {
+                    "index": 2, "stem": "seg_0002", "frames": 73, "context_frames": 22,
+                    "carried_from": "2026-12-21T10:00:01", "latent_width": 64, "latent_height": 48,
+                    "created": "2026-12-21T10:00:02",
+                },
+            ]
+            store.save_segment(folder, entries[0], v1, a1, None)
+            store.save_segment(folder, entries[1], v1, a1, None)
+            manifest = {
+                "segments": entries,
+                "bridges": [{"before": "b"}],
+                "replacements": {"image1": {"source": "image2"}},
+                "layers": {"a": [{"id": "l1"}]},
+                "patches": {"a": [{"id": "p1"}]},
+                "reference_audio": {"audio1": {"file": "ref.wav"}},
+            }
+            store.write_manifest(folder, manifest)
+
+            preflight = continuous_decode.preflight_continuous_export(folder, "warn_seq")
+            self.assertTrue(preflight["ok"])
+            self.assertTrue(preflight["eligible"])
+            self.assertTrue(preflight["has_warnings"])
+            self.assertEqual(
+                preflight["warnings"],
+                ["bridges", "replacements", "layers", "patches", "reference_audio"],
+            )
+            self.assertEqual(len(preflight["scenes"]), 2)
+            self.assertEqual(preflight["total_frames"], 60 + 51)
+            self.assertIn("split_reason", preflight["scenes"][1])
+            expected_notes = continuous_decode._collect_transparency_notes(
+                manifest, entries, scenes=continuous_decode.partition_scenes(entries, folder=folder)
+            )
+            self.assertEqual(preflight["notes"], expected_notes)
+
+            # Empty sequence -> eligible=False
+            empty_dir = os.path.join(tmp, "empty_seq")
+            os.makedirs(empty_dir, exist_ok=True)
+            store.write_manifest(empty_dir, {"segments": []})
+            empty_pf = continuous_decode.preflight_continuous_export(empty_dir, "empty_seq")
+            self.assertTrue(empty_pf["ok"])
+            self.assertFalse(empty_pf["eligible"])
+
+    def test_timeline_render_continuous_export_mode(self):
+        from unittest import mock
+        import folder_paths
+        from comfy_execution.graph_utils import ExecutionBlocker
+        from h3_continuity import nodes, timeline_node
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_root = os.path.join(tmp, "h3_sequences")
+            folder = os.path.join(seq_root, "tl_cont")
+            os.makedirs(folder, exist_ok=True)
+            t1 = timing.tokens_for_frames(73)
+            v1 = torch.randn((1, 24, t1, 3, 4))
+            a1 = torch.full((1, 32, 2, timing.ticks_for_frames(73)), 0.2)
+            entry = {
+                "index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0,
+                "latent_width": 64, "latent_height": 48, "audio_sample_rate": 32000,
+                "created": "2026-12-21T10:00:01",
+            }
+            store.save_segment(folder, entry, v1, a1, None)
+            store.write_manifest(folder, {"segments": [entry]})
+            with open(os.path.join(folder, "manifest.json"), "r", encoding="utf-8") as f:
+                manifest_before = f.read()
+
+            tl_json = json.dumps({"version": 1, "boxes": [{"id": "a", "frames": 73, "prompt": "test"}], "render_continuous_export": True})
+            self.assertEqual(timeline_node.H3C_Timeline.check_lazy_status(timeline=tl_json), [])
+            self.assertTrue(math.isnan(timeline_node.H3C_Timeline.fingerprint_inputs(name="tl_cont", timeline=tl_json)))
+
+            with mock.patch.object(nodes, "sequences_root", return_value=seq_root), \
+                 mock.patch.object(folder_paths, "get_output_directory", return_value=tmp):
+                out = timeline_node.H3C_Timeline.execute(
+                    clip=None,
+                    vae=_MockTemporalVAE(),
+                    audio_vae=_StubAudioVAE(),
+                    name="tl_cont",
+                    timeline=tl_json,
+                )
+
+            result = out.result
+            for idx in range(6):
+                self.assertIsInstance(result[idx], ExecutionBlocker)
+            self.assertIn("Continuous latent master:", result[6])
+            payload = out.ui["h3c_continuous_export"][0]
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["file"]["filename"], "tl_cont_continuous.mp4")
+            self.assertEqual(payload["file"]["type"], "output")
+            self.assertTrue(os.path.isfile(payload["video_path"]))
+            with open(os.path.join(folder, "manifest.json"), "r", encoding="utf-8") as f:
+                manifest_after = f.read()
+            self.assertEqual(manifest_before, manifest_after)
+
+    def test_bundled_h3_video_examples_wire_context_av_decode(self):
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        workflows = [
+            "examples/h3_story_studio.json",
+            "examples/h3_story_studio_qwen_references.json",
+            "examples/h3_timeline_fizgig_still.json",
+            "examples/h3_timeline_flf2va_cached_refmods.json",
+            "examples/h3c_timeline_generate_text_editing.json",
+            "examples/h3c_reference_all_nodes_studio.json",
+        ]
+        for rel in workflows:
+            path = os.path.join(repo_root, rel)
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            nodes_list = data["nodes"]
+            links_by_id = {l[0]: l for l in data["links"]}
+            active_ctx = [n for n in nodes_list if n.get("type") == "H3C_ContextAVDecode" and n.get("mode", 0) == 0]
+            self.assertEqual(len(active_ctx), 1, f"{rel} should have 1 active H3C_ContextAVDecode")
+            ctx_node = active_ctx[0]
+            inputs_by_name = {i["name"]: i for i in ctx_node["inputs"]}
+            for req_in in ("samples", "vae", "audio_vae", "segment"):
+                lid = inputs_by_name[req_in].get("link")
+                self.assertIsNotNone(lid, f"{rel}: {req_in} must be wired on H3C_ContextAVDecode")
+                self.assertIn(lid, links_by_id, f"{rel}: link {lid} missing from links table")
+            self.assertEqual(ctx_node["widgets_values_named"]["audio_normalize"], "raw", rel)
+            self.assertEqual(ctx_node["widgets_values_named"]["video_output"], "full_clip", rel)
+            active_stock = [
+                n for n in nodes_list
+                if n.get("type") in ("SeparateAVLatent", "VAEDecode", "VAEDecodeAudio") and n.get("mode", 0) == 0
+            ]
+            self.assertEqual(active_stock, [], f"{rel} should have no active stock AV decode nodes")
 
 
 if __name__ == "__main__":
