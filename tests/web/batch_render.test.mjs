@@ -1851,6 +1851,18 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
     host.feedMessage = null;
     mock.fetchImpl = baseFetch;
 
+    // 9b) WebSocket reconnecting/reconnected updates watch connection state and resynchronizes server batch on reconnect.
+    mock.fetchCalls.length = 0;
+    mock.emit('reconnecting', null);
+    assert.equal(host.watch().connection, 'reconnecting');
+    mock.emit('reconnected', null);
+    await flushMicrotasks();
+    assert.equal(host.watch().connection, 'connected');
+    assert.ok(
+      mock.fetchCalls.some((c) => c.url.startsWith('/h3c/timeline/batches?')),
+      'reconnected event must trigger syncServerBatch()',
+    );
+
     // 10) Regression (Final Review): captureBatchGraph() leaves linked context_frames null (no node ID parse, no stale widget fallback) and preserves literal 0.
     const origGraphToPrompt = mock.graphToPrompt;
     const ctxWidget = node.widgets.find((w) => w.name === 'context_frames');

@@ -10,7 +10,7 @@ import { generateProjectId, bindProjectState, switchTimelineProject, createTimel
 import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, idleWatch, progressText, statusRetryDelay, watchEvent, watchForPrompt } from './h3c_render_watch.mjs?v=3b4392918e3f';
+import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import {
   batchProgressText,
   createBatch,
@@ -24,10 +24,10 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=442f607a9ef9';
+} from './h3c_batch_client.mjs?v=0b944f719d47';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=87b94d3cb036';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=6c1fe34d21f8';
+import { studio } from './h3c_studio.mjs?v=01ef6b2e9ab0';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5030da078730';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=8725234a9adc';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=04f900371037';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=01d2eb23f44e';
@@ -800,6 +800,11 @@ export class TimelineHost {
 
   titleOf(id) {
     return (app.rootGraph ?? app.graph)?.getNodeById?.(id)?.title ?? '';
+  }
+
+  nodeTypeOf(id) {
+    const node = (app.rootGraph ?? app.graph)?.getNodeById?.(id);
+    return node?.type ?? node?.comfyClass ?? '';
   }
 
   existingProjectId() {
@@ -2317,13 +2322,21 @@ export class TimelineHost {
       const boxes = this.editor?.state?.boxes ?? [];
       const idx = boxes.findIndex((b) => b.id === bridgeId);
       const num = idx >= 0 ? idx + 1 : null;
+      const stage = scopedWatch.nodeId ? stageLabel(this.titleOf(scopedWatch.nodeId), this.nodeTypeOf(scopedWatch.nodeId)) : '';
       const step = scopedWatch.total > 0 ? ` · step ${scopedWatch.step} of ${scopedWatch.total}` : '';
+      const now = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+      const elapsedMs = Number.isFinite(scopedWatch.startedAt) ? (now - scopedWatch.startedAt) : 0;
+      const elapsed = elapsedMs >= 1000 ? ` · ${formatDuration(elapsedMs)}` : '';
+      const etaMs = estimateRemainingMs(scopedWatch);
+      const eta = etaMs != null && etaMs >= 500 ? ` · ~${formatDuration(etaMs)} left` : '';
       const waiting = Math.max(0, (scopedWatch.remaining ?? 0) - 1);
       const heldText = held > 0 ? ` · ${held} more to queue` : '';
       const noteText = note ? ` · ${note}` : '';
-      return `Rendering bridge${num ? ` before clip ${num}` : ''}${step}${waiting ? ` · ${waiting} more queued` : ''}${heldText}${noteText}`;
+      return `Rendering bridge${num ? ` before clip ${num}` : ''}${stage ? ` · ${stage}` : ''}${step}${elapsed}${eta}${waiting ? ` · ${waiting} more queued` : ''}${heldText}${noteText}`;
     }
-    return progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id), {held, note});
+    return progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id), {held, note}, {
+      nodeTypeOf: (id) => this.nodeTypeOf(id),
+    });
   }
 
   // What Render shows beside the buttons: server batch status or prompt-scoped ComfyUI progress.
@@ -2332,9 +2345,12 @@ export class TimelineHost {
     const note = this.feedMessage;
     if (scopedWatch.turn) {
       return progressText(scopedWatch, this.runningBox(), (id) => this.titleOf(id),
-        {held: this.feed?.held ?? 0, note});
+        {held: this.feed?.held ?? 0, note}, {nodeTypeOf: (id) => this.nodeTypeOf(id)});
     }
-    const batchText = batchProgressText(this.serverBatch, scopedWatch);
+    const batchText = batchProgressText(this.serverBatch, scopedWatch, {
+      titleOf: (id) => this.titleOf(id),
+      nodeTypeOf: (id) => this.nodeTypeOf(id),
+    });
     if (batchText) {
       if (isBatchPaused(this.serverBatch) && (scopedWatch.running || scopedWatch.failure || scopedWatch.stopped)) {
         const directText = this._directProgressText(scopedWatch, {held: this.feed?.held ?? 0, note});
@@ -2363,7 +2379,7 @@ export class TimelineHost {
       canRenderAll: !editor.renderButton.disabled,
       batchState: this.serverBatch,
       directRunning: Boolean(scopedWatch.running && !scopedWatch.turn),
-      warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch),
+      warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch) || watchStatus(scopedWatch).warn,
     });
     const shown = studio();
     if (shown.host === this) shown.refresh();
@@ -3964,6 +3980,11 @@ app.registerExtension({
             for (const host of mounted) {
               if (!host.removed && !host.project) host.syncServerBatch().catch(() => {});
             }
+          }
+        }
+        if (type === 'reconnected') {
+          for (const host of mounted) {
+            if (!host.removed && !host.project) host.syncServerBatch().catch(() => {});
           }
         }
         const stream = STREAM_EVENTS.has(type);

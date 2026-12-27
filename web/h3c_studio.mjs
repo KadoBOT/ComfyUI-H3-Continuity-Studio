@@ -4,8 +4,8 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=442f607a9ef9';
+import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=0b944f719d47';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=eb3867621850';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -65,9 +65,8 @@ function bridgeLiveBadge(watch, boxes, bridgeId) {
   const idx = Array.isArray(boxes) ? boxes.findIndex((b) => b.id === bridgeId) : -1;
   const num = idx >= 0 ? idx + 1 : null;
   const step = preview.total > 0 ? ` · step ${preview.step} of ${preview.total}` : '';
-  const left = preview.total - preview.step;
-  const time = preview.msPerStep && preview.total > 0 && left > 0
-    ? ` · about ${Math.round((preview.msPerStep * left) / 1000)} s left` : '';
+  const etaMs = estimateRemainingMs(watch, preview);
+  const time = etaMs != null && etaMs >= 500 ? ` · about ${formatDuration(etaMs)} left` : '';
   return `Live · bridge${num ? ` before clip ${num}` : ''}${step}${time}`;
 }
 // The Timeline frame where box `index` starts (Track Mode and visibleFrames aware).
@@ -414,8 +413,22 @@ const CSS = `
 .h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:4px 10px; border-bottom:1px solid #2c313c; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
-.h3cx-progress { white-space:normal; }
+.h3cx-progress { white-space:normal; font-variant-numeric:tabular-nums; }
 .h3cx-progress-warn { color: #f0b86c; font-weight: 500; }
+.h3cx-progress-bar { position:relative; width:96px; min-width:64px; flex:0 1 96px; height:6px; border-radius:999px; background:#262c38; overflow:hidden; }
+.h3cx-progress-bar-fill { height:100%; width:0%; background:#5283d6; border-radius:999px; transition:width .16s linear; }
+.h3cx-progress-bar.is-warn .h3cx-progress-bar-fill { background:#e5a94c; }
+.h3cx-progress-bar.is-indeterminate .h3cx-progress-bar-fill { position:absolute; top:0; left:0; width:38%; transition:none; animation:h3cx-progress-slide 1.4s ease-in-out infinite; }
+@keyframes h3cx-progress-slide {
+  0%, 100% { transform:translateX(0%); }
+  50% { transform:translateX(163%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .h3cx-progress-bar.is-indeterminate .h3cx-progress-bar-fill { animation:none; left:31%; width:38%; transform:none; }
+}
+.h3cx-conn-pill { display:inline-flex; align-items:center; gap:5px; padding:1px 8px; border-radius:999px; font-size:11px; font-weight:600; line-height:1.4; white-space:nowrap; flex:0 0 auto; font-variant-numeric:tabular-nums; }
+.h3cx-conn-pill.is-reconnecting { background:#472326; border:1px solid #b84a4f; color:#ffd4d2; }
+.h3cx-conn-pill.is-stalled { background:#3b2d15; border:1px solid #b58632; color:#f5cf82; }
 .h3cx-title { margin:0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
 .h3cx-library { min-width:0; min-height:0; overflow:auto; padding:12px; border-right:1px solid #2c313c; background:#1a1c22; }
 .h3cx-library-nav { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
@@ -490,6 +503,8 @@ const CSS = `
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-activity { min-height:0; max-height:20dvh; overflow:auto; padding:4px 12px; gap:4px; font-size:12px; }
  .h3cx-activity.h3cx-empty { display:none; }
+ .h3cx-progress-bar { width:72px; min-width:48px; flex:0 1 72px; height:5px; }
+ .h3cx-conn-pill { padding:1px 6px; font-size:11px; }
  .h3cx-main { display:flex; overflow:hidden; overflow:clip; }
  .h3cx-main > .h3cx-center, .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { display:none; }
  .h3cx-studio[data-mobile-page="viewer"] .h3cx-center, .h3cx-studio[data-mobile-page="focus"] .h3cx-center { display:flex; width:100%; }
@@ -858,8 +873,18 @@ export class Studio {
     });
     this.summarySlot = el('span', 'h3cx-slot');
     this.savedSlot = el('span', 'h3cx-slot');
+    this.connectionPill = el('span', 'h3cx-conn-pill');
+    this.connectionPill.setAttribute('role', 'status');
+    this.connectionPill.setAttribute('aria-live', 'polite');
+    this.connectionPill.hidden = true;
     this.progressEl = el('span', 'h3cx-progress');
     this.progressEl.setAttribute('aria-live', 'polite');
+    this.progressBar = el('div', 'h3cx-progress-bar');
+    this.progressBar.setAttribute('role', 'progressbar');
+    this.progressBar.setAttribute('aria-label', 'Render progress');
+    this.progressBar.hidden = true;
+    this.progressBarFill = el('div', 'h3cx-progress-bar-fill');
+    this.progressBar.append(this.progressBarFill);
     this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
       () => this._stopActiveRender(), 'h3cx-stop');
     this.livePipButton = button('PiP', 'Pin a floating live render preview across all Studio screens',
@@ -944,7 +969,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1807,6 +1832,8 @@ export class Studio {
   _syncActivityVisibility() {
     if (!this.activity) return;
     const empty = !this.progressEl?.textContent
+      && (this.connectionPill?.hidden ?? true)
+      && (this.progressBar?.hidden ?? true)
       && !this.writerMessage?.textContent
       && (this.stopButton?.hidden ?? true)
       && (this.livePipButton?.hidden ?? true)
@@ -1818,6 +1845,30 @@ export class Studio {
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
+  }
+
+  _clearProgressTick() {
+    if (this._progressTickTimer != null) {
+      clearInterval(this._progressTickTimer);
+      this._progressTickTimer = null;
+    }
+  }
+
+  _syncProgressTick(active) {
+    if (!active || !this.progressBar || this.root?.hidden) {
+      this._clearProgressTick();
+      return;
+    }
+    if (this._progressTickTimer != null) return;
+    const timer = setInterval(() => {
+      if (this.root?.hidden || !this.host) {
+        this._clearProgressTick();
+        return;
+      }
+      this.refresh();
+    }, 1000);
+    if (typeof timer?.unref === 'function') timer.unref();
+    this._progressTickTimer = timer;
   }
 
   syncSaveStatus(status) {
@@ -2416,6 +2467,7 @@ export class Studio {
     this.hideConflictBanner();
     this.hideSyncNotice();
     this.hideActivity();
+    this._clearProgressTick?.();
     this._resetLivePip?.();
     this.trimmingPointer = null;
     this.focusedField = null;
@@ -3131,11 +3183,46 @@ export class Studio {
     this.showStory(host);
     this.syncSaveStatus();
     this.refreshProjectTrigger();
-    const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id));
+    const status = watchStatus(watch);
+    const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id), null, {
+      nodeTypeOf: (id) => host.nodeTypeOf?.(id) ?? '',
+    });
     setText(this.progressEl, progressCopy);
     this.progressEl.title = progressCopy || '';
-    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn));
+    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn));
+    if (this.connectionPill) {
+      this.connectionPill.hidden = !status.warn;
+      setText(this.connectionPill, status.label);
+      this.connectionPill.title = status.title;
+      this.connectionPill.classList.toggle('is-reconnecting', status.state === 'reconnecting');
+      this.connectionPill.classList.toggle('is-stalled', status.state === 'stalled');
+    }
     const directRunning = Boolean(watch.running && !watch.turn);
+    if (this.progressBar) {
+      const showBar = Boolean(directRunning || batchActive);
+      this.progressBar.hidden = !showBar;
+      if (showBar) {
+        const determinate = Boolean(directRunning && watch.total > 0);
+        this.progressBar.classList.toggle('is-indeterminate', !determinate);
+        this.progressBar.classList.toggle('is-warn', status.warn);
+        if (determinate) {
+          const pct = Math.max(0, Math.min(100, Math.round((watch.step / watch.total) * 100)));
+          if (this.progressBarFill) this.progressBarFill.style.width = `${pct}%`;
+          this.progressBar.setAttribute('aria-valuemin', '0');
+          this.progressBar.setAttribute('aria-valuemax', '100');
+          this.progressBar.setAttribute('aria-valuenow', String(pct));
+        } else {
+          if (this.progressBarFill) this.progressBarFill.style.width = '';
+          this.progressBar.removeAttribute('aria-valuenow');
+          this.progressBar.removeAttribute('aria-valuemin');
+          this.progressBar.removeAttribute('aria-valuemax');
+        }
+      } else {
+        this.progressBar.classList.remove('is-indeterminate', 'is-warn');
+        if (this.progressBarFill) this.progressBarFill.style.width = '0%';
+      }
+    }
+    this._syncProgressTick?.(Boolean(directRunning || batchActive || status.state === 'reconnecting'));
     this.stopButton.hidden = managed || !(batchActive || directRunning);
     this.stopButton.title = (batchPaused && directRunning)
       ? 'Stop the active single-clip render without cancelling the paused batch'
