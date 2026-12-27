@@ -323,6 +323,30 @@ async def timeline_status(request):
 _BOX_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
 
 
+def _cleanup_import_upload_temp(tmp_path):
+    if not tmp_path:
+        return
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+
+
+def _open_import_upload_temp(stage_dir):
+    os.makedirs(stage_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=stage_dir, prefix=".import_upload_", suffix=".tmp")
+    try:
+        out_f = os.fdopen(fd, "wb")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        _cleanup_import_upload_temp(tmp_path)
+        raise
+    return out_f, tmp_path
+
+
 async def timeline_import_video(request):
     """Stream a multipart video upload to disk and ingest it CPU-only as an imported Timeline clip."""
     tmp_path = None
@@ -362,22 +386,28 @@ async def timeline_import_video(request):
                 if not filename and getattr(field, "filename", None):
                     filename = os.path.basename(str(field.filename).strip())
                 stage_dir = continuity.sequences_root()
-                os.makedirs(stage_dir, exist_ok=True)
-                fd, tmp_path = tempfile.mkstemp(dir=stage_dir, prefix=".import_upload_", suffix=".tmp")
+                out_f, tmp_path = await _run(_SEQUENCE_EXECUTOR, _open_import_upload_temp, stage_dir)
+                pending_write = None
                 try:
-                    with os.fdopen(fd, "wb") as out_f:
-                        while True:
-                            chunk = await field.read_chunk(1024 * 1024)
-                            if not chunk:
-                                break
-                            total_bytes += len(chunk)
-                            if total_bytes > max_bytes:
-                                raise ValueError(
-                                    f"H3 Timeline: imported video exceeds maximum size of {max_bytes // (1024 * 1024)} MB."
-                                )
-                            out_f.write(chunk)
-                except BaseException:
-                    raise
+                    while True:
+                        chunk = await field.read_chunk(1024 * 1024)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            raise ValueError(
+                                f"H3 Timeline: imported video exceeds maximum size of {max_bytes // (1024 * 1024)} MB."
+                            )
+                        pending_write = _run(_SEQUENCE_EXECUTOR, out_f.write, chunk)
+                        await asyncio.shield(pending_write)
+                        pending_write = None
+                finally:
+                    if pending_write is not None and not pending_write.done():
+                        try:
+                            await asyncio.shield(pending_write)
+                        except BaseException:
+                            pass
+                    await _run(_SEQUENCE_EXECUTOR, out_f.close)
             else:
                 # Drain any unknown fields cleanly without buffering unbounded data in RAM.
                 while True:
@@ -405,6 +435,7 @@ async def timeline_import_video(request):
         )
         entry = result["entry"]
         thumb_file = f"{entry['stem']}_last.png"
+        has_thumb = await _run(_FAST_EXECUTOR, os.path.isfile, os.path.join(folder, thumb_file))
         result["thumb"] = (
             {
                 "filename": thumb_file,
@@ -412,18 +443,15 @@ async def timeline_import_video(request):
                 "type": "output",
                 "v": entry.get("created", ""),
             }
-            if os.path.isfile(os.path.join(folder, thumb_file))
+            if has_thumb
             else None
         )
         return web.json_response(result)
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
     finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+        if tmp_path:
+            await _run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path)
 
 
 async def timeline_video_build(request):
