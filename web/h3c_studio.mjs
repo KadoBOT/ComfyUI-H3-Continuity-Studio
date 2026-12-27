@@ -1,5 +1,5 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
+import {LibraryManager} from './h3c_library_manager.mjs?v=f2cafec37867';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -9,17 +9,18 @@ import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } fro
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=908be6eadeba';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=38affc67ea27';
-import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=14654e68f6a1';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=630bfa2b66ed';
+import {historyShortcut} from './h3c_history.mjs?v=941b114f3b01';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=a62ae974e2c5';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2e364a41dec6';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=649a05e2c08f';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -301,6 +302,16 @@ const CSS = `
 .h3cx-studio .h3cx-bridge-view { min-height: 28px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
 .h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:#729cdd; }
+.h3cx-export-dialog { background:#181b22; color:#e6eaf2; border:1px solid #303848; border-radius:10px; padding:18px 20px; max-width:560px; width:min(560px, 92vw); box-shadow:0 16px 48px rgba(0,0,0,.55); }
+.h3cx-export-dialog::backdrop { background:rgba(8,10,14,.68); }
+.h3cx-export-dialog h3 { margin:0 0 10px; font-size:15px; }
+.h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px 12px; margin:8px 0 12px; }
+.h3cx-export-field { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#b9c3d4; }
+.h3cx-export-field select, .h3cx-export-field input { background:#11141a; color:#e6eaf2; border:1px solid #31394a; border-radius:6px; padding:6px 8px; font-size:12px; }
+.h3cx-export-section { border-top:1px solid #272e3c; padding-top:10px; margin-top:10px; }
+.h3cx-export-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+.h3cx-export-results { display:flex; flex-direction:column; gap:6px; margin-top:10px; font-size:12px; }
+.h3cx-export-results a { color:#8cb7ff; text-decoration:underline; }
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: 4px; padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
 .h3cx-links.h3cx-pin-menu .h3ct-button { min-height: 22px; padding: 1px 8px; font-size: 12px; }
@@ -692,6 +703,11 @@ export class Studio {
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
     root.setAttribute('aria-label', 'H3 Studio');
+    this.focusManager = createModalFocusManager({
+      container: () => this.root,
+      inertSiblingsOf: () => this.root,
+      initialFocus: () => this.root,
+    });
     rememberDisclosures(root);
     root.addEventListener('keydown', (event) => this.key(event));
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
@@ -804,11 +820,16 @@ export class Studio {
     root.addEventListener('h3c-freeze', (event) => this.insertFreezeAtPlayhead(event.detail?.frame));
     root.addEventListener('h3c-edit-chunk', (event) => this.editChunkFromRange(event.detail));
     root.addEventListener('h3c-takes-listed', () => this.refresh());
-    root.addEventListener('h3c-takes-changing', () => this.letGo());
-    root.addEventListener('h3c-takes-changed', () => {
+    root.addEventListener('h3c-takes-changing', (event) => {
+      if (this._takeChangeAffectsPlayer(event.detail)) this.letGo();
+    });
+    root.addEventListener('h3c-takes-changed', (event) => {
+      const affectsChosen = this._takeChangeAffectsChosen(event.detail);
       this.moving = false;
-      this.chosen = null;
-      if (this.view === 'chosen') this.view = 'take';
+      if (affectsChosen) {
+        this.chosen = null;
+        if (this.view === 'chosen') this.view = 'take';
+      }
       this.refresh();
     });
     this.emptyImportMismatch = null;
@@ -937,6 +958,10 @@ export class Studio {
       'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE',
       () => this.requestContinuousExport());
     this.continuousExportButton.hidden = true;
+    this.exportDialogButton = button('Export…',
+      'Delivery presets (MP4, ProRes, DNxHR, FFV1) and lossless audio stems (WAV, FLAC)',
+      () => this.openExportDialog(), 'h3cx-export-dialog-btn');
+    this.exportDialogButton.hidden = true;
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
     this.bridgeViewButton = button('Bridge', 'Play the join bridge before the selected clip', () => {
@@ -976,7 +1001,7 @@ export class Studio {
     this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(viewTrack, this.bridgeViewButton, this.exportMasterButton, this.continuousExportButton, this.switchButton, this.fullLinks, this.continuousExportLinks, this.takeLinks, this.pinMenu);
+    views.append(viewTrack, this.bridgeViewButton, this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.switchButton, this.fullLinks, this.continuousExportLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -2237,7 +2262,11 @@ export class Studio {
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
-    this.root.focus();
+    if (opening) {
+      this.focusManager?.activate({previousFocus: this.before, initialFocus: () => this.root});
+    } else {
+      this.root.focus();
+    }
   }
 
   snapshot() {
@@ -2386,9 +2415,9 @@ export class Studio {
     this.moving = false;
     this.pendingFullPlay = false;
     this.pendingRegion = null;
-    const before = this.before;
+    if (closingHost?.pendingRenderStatus) closingHost.pendingRenderStatus = null;
     this.before = null;
-    if (before?.isConnected && before !== document.body) before.focus();
+    this.focusManager?.deactivate({restoreFocus: true});
   }
 
   setLibrary(page, {link = true, refreshCast = true} = {}) {
@@ -2697,6 +2726,7 @@ export class Studio {
   }
 
   setView(view, {autoplay = false} = {}) {
+    if (this.host?.pendingRenderStatus) this.host.pendingRenderStatus = null;
     if (view !== 'full') {
       this.pendingFullPlay = false;
       this.pendingRegion = null;
@@ -2802,6 +2832,275 @@ export class Studio {
       this._continuousExportChecking = false;
       this.refresh();
     }
+  }
+
+  closeExportDialog() {
+    if (!this.exportDialog) return;
+    const dlg = this.exportDialog;
+    this.exportDialog = null;
+    try { dlg.close?.(); } catch {}
+    dlg.remove?.();
+  }
+
+  openExportDialog() {
+    const host = this.host;
+    const editor = host?.editor;
+    if (!editor || editor.host?.projectAttached === true) return null;
+    this.closeExportDialog();
+
+    const caps = editor.status?.delivery_capabilities ?? null;
+    const defaultProfiles = {
+      h264_mp4: {id: 'h264_mp4', label: 'H.264 MP4', container: 'mp4', video_codec: 'H.264', audio_format: 'aac', default_crf: 16, available: true},
+      hevc_mp4: {id: 'hevc_mp4', label: 'HEVC MP4', container: 'mp4', video_codec: 'HEVC', audio_format: 'aac', default_crf: 18, available: true},
+      prores_422_mov: {id: 'prores_422_mov', label: 'ProRes 422 MOV', container: 'mov', video_codec: 'ProRes 422', audio_format: 'pcm_s24le', default_crf: null, available: true},
+      prores_422_hq_mov: {id: 'prores_422_hq_mov', label: 'ProRes 422 HQ MOV', container: 'mov', video_codec: 'ProRes 422 HQ', audio_format: 'pcm_s24le', default_crf: null, available: true},
+      dnxhr_mov: {id: 'dnxhr_mov', label: 'DNxHR MOV', container: 'mov', video_codec: 'DNxHR', audio_format: 'pcm_s24le', default_crf: null, available: true},
+      ffv1_mkv: {id: 'ffv1_mkv', label: 'FFV1 MKV', container: 'mkv', video_codec: 'FFV1', audio_format: 'flac', default_crf: null, available: true},
+    };
+    const defaultCodecs = {
+      'H.264': {id: 'H.264', label: 'H.264', supports_crf: true, available: true},
+      'HEVC': {id: 'HEVC', label: 'HEVC', supports_crf: true, available: true},
+      'ProRes 422': {id: 'ProRes 422', label: 'ProRes 422', supports_crf: false, available: true},
+      'ProRes 422 HQ': {id: 'ProRes 422 HQ', label: 'ProRes 422 HQ', supports_crf: false, available: true},
+      'DNxHR': {id: 'DNxHR', label: 'DNxHR', supports_crf: false, available: true},
+      'FFV1': {id: 'FFV1', label: 'FFV1', supports_crf: false, available: true},
+    };
+    const normalizeById = raw => {
+      const map = {};
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (item && typeof item === 'object' && item.id) map[item.id] = item;
+        }
+      } else if (raw && typeof raw === 'object') {
+        for (const [key, item] of Object.entries(raw)) {
+          if (item && typeof item === 'object') map[item.id || key] = item;
+        }
+      }
+      return map;
+    };
+    const parsedProfiles = normalizeById(caps?.profiles);
+    const profiles = Object.keys(parsedProfiles).length ? parsedProfiles : defaultProfiles;
+    const parsedCodecs = normalizeById(caps?.video_codecs);
+    const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
+    const resolveCodecKey = raw => {
+      if (!raw) return null;
+      if (Object.prototype.hasOwnProperty.call(codecs, raw)) return raw;
+      const needle = String(raw).toLowerCase().replace(/[^a-z0-9]/g, '');
+      return Object.keys(codecs).find(k => k.toLowerCase().replace(/[^a-z0-9]/g, '') === needle) ?? null;
+    };
+
+    const dialog = el('dialog', 'h3cx-export-dialog');
+    dialog.setAttribute('aria-label', 'Export delivery and audio stems');
+    dialog.append(el('h3', null, 'Export Delivery & Audio Stems'));
+
+    const makeField = (labelText, control) => {
+      const wrap = el('label', 'h3cx-export-field');
+      wrap.append(el('span', null, labelText), control);
+      return wrap;
+    };
+    const addOptions = (select, items) => {
+      for (const [val, text, disabled = false] of items) {
+        const opt = el('option', null, text);
+        opt.value = val;
+        if (disabled) opt.disabled = true;
+        select.append(opt);
+      }
+    };
+
+    const profileSelect = el('select');
+    profileSelect.setAttribute('data-export-field', 'profile');
+    addOptions(profileSelect, Object.entries(profiles).map(([key, p]) => [
+      key,
+      p.available === false ? `${p.label || key} (unavailable)` : (p.label || key),
+      p.available === false,
+    ]));
+
+    const containerSelect = el('select');
+    containerSelect.setAttribute('data-export-field', 'container');
+    addOptions(containerSelect, [['mp4', 'MP4 (.mp4)'], ['mov', 'QuickTime (.mov)'], ['mkv', 'Matroska (.mkv)']]);
+
+    const codecSelect = el('select');
+    codecSelect.setAttribute('data-export-field', 'video_codec');
+    addOptions(codecSelect, Object.entries(codecs).map(([key, c]) => [
+      key,
+      c.available === false ? `${c.label || key} (unavailable)` : (c.label || key),
+      c.available === false,
+    ]));
+
+    const crfInput = Object.assign(el('input'), {type: 'number', min: '0', max: '51', step: '1', value: '16'});
+    crfInput.setAttribute('data-export-field', 'crf');
+
+    const audioFormatSelect = el('select');
+    audioFormatSelect.setAttribute('data-export-field', 'audio_format');
+    addOptions(audioFormatSelect, [
+      ['aac', 'AAC'],
+      ['pcm_s24le', '24-bit PCM (WAV/MOV)'],
+      ['pcm_s16le', '16-bit PCM'],
+      ['flac', 'FLAC (Lossless)'],
+    ]);
+
+    const routingSelect = el('select');
+    routingSelect.setAttribute('data-export-field', 'audio_routing');
+    addOptions(routingSelect, [
+      ['replace', 'Replace (soundtrack replaces clip audio)'],
+      ['mix', 'Mix (blend clip audio + soundtrack)'],
+      ['generated_only', 'Generated clip audio only'],
+    ]);
+
+    const genGainInput = Object.assign(el('input'), {type: 'number', min: '-48', max: '24', step: '0.5', value: '0'});
+    genGainInput.setAttribute('data-export-field', 'generated_gain_db');
+
+    const stGainInput = Object.assign(el('input'), {type: 'number', min: '-48', max: '24', step: '0.5', value: '0'});
+    stGainInput.setAttribute('data-export-field', 'soundtrack_gain_db');
+
+    const stemsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    stemsCheckbox.setAttribute('data-export-field', 'export_stems');
+
+    const stemFormatSelect = el('select');
+    stemFormatSelect.setAttribute('data-export-field', 'stem_format');
+    addOptions(stemFormatSelect, [['wav', '24-bit WAV (.wav)'], ['flac', 'FLAC (.flac)']]);
+
+    const syncCrfState = () => {
+      const key = resolveCodecKey(codecSelect.value);
+      const c = key ? codecs[key] : null;
+      crfInput.disabled = c ? !c.supports_crf : false;
+    };
+    const applyProfile = (key) => {
+      const p = profiles[key];
+      if (!p) return;
+      if (p.container) containerSelect.value = p.container;
+      if (p.video_codec) codecSelect.value = resolveCodecKey(p.video_codec) ?? p.video_codec;
+      if (p.audio_format) audioFormatSelect.value = p.audio_format;
+      const crf = p.default_crf ?? p.crf;
+      if (crf != null) crfInput.value = String(crf);
+      syncCrfState();
+    };
+    profileSelect.addEventListener('change', () => applyProfile(profileSelect.value));
+    codecSelect.addEventListener('change', syncCrfState);
+    const initialProfileKey = profileSelect.value || Object.keys(profiles)[0] || 'h264_mp4';
+    if (!profileSelect.value) profileSelect.value = initialProfileKey;
+    applyProfile(initialProfileKey);
+
+    const videoGrid = el('div', 'h3cx-export-grid');
+    videoGrid.append(
+      makeField('Delivery preset', profileSelect),
+      makeField('Container', containerSelect),
+      makeField('Video codec', codecSelect),
+      makeField('CRF (lower = higher quality)', crfInput),
+      makeField('Audio format', audioFormatSelect),
+    );
+
+    const audioSection = el('div', 'h3cx-export-section');
+    audioSection.append(el('h3', null, 'Audio Routing & Lossless Stems'));
+    const audioGrid = el('div', 'h3cx-export-grid');
+    const stemsRow = el('label', 'h3cx-autosave-row');
+    stemsRow.append(stemsCheckbox, el('span', null, 'Also export lossless audio stems'));
+    audioGrid.append(
+      makeField('Audio routing', routingSelect),
+      makeField('Stem format', stemFormatSelect),
+      makeField('Generated gain (dB)', genGainInput),
+      makeField('Soundtrack gain (dB)', stGainInput),
+    );
+    audioSection.append(audioGrid, stemsRow);
+
+    const statusLine = el('p', 'h3cx-note');
+    statusLine.setAttribute('role', 'status');
+    const resultsBox = el('div', 'h3cx-export-results');
+
+    const renderLink = (label, fileObj, fallbackName) => {
+      const href = host.viewUrl ? host.viewUrl(fileObj) : null;
+      if (!href) return null;
+      const a = link('h3cx-export-link', label, `Download ${fallbackName || label}`);
+      a.href = href;
+      a.download = fileObj?.filename || fallbackName || '';
+      return a;
+    };
+
+    const collectOptions = () => {
+      const opts = {
+        profile: profileSelect.value,
+        container: containerSelect.value,
+        video_codec: codecSelect.value,
+        audio_format: audioFormatSelect.value,
+        audio_routing: routingSelect.value,
+        generated_gain_db: Number(genGainInput.value) || 0,
+        soundtrack_gain_db: Number(stGainInput.value) || 0,
+        export_stems: Boolean(stemsCheckbox.checked),
+        stem_format: stemFormatSelect.value,
+      };
+      if (!crfInput.disabled && crfInput.value !== '') {
+        opts.crf = Number(crfInput.value);
+      }
+      return opts;
+    };
+
+    const exportVideoBtn = button('Export video', 'Build and download the selected delivery format', async () => {
+      const opts = collectOptions();
+      setText(statusLine, 'Starting delivery export…');
+      resultsBox.textContent = '';
+      const res = await host.buildVideo?.('master', opts);
+      if (!res || res.ok === false) {
+        setText(statusLine, res?.error || 'Delivery export failed.');
+        return;
+      }
+      const dv = res.delivery_video;
+      if (dv?.building) {
+        setText(statusLine, 'Encoding delivery video in background…');
+      } else if (dv?.file) {
+        setText(statusLine, 'Delivery export ready.');
+        const a = renderLink(`Download ${dv.file.filename}`, dv.file, dv.file.filename);
+        if (a) resultsBox.append(a);
+        for (const s of dv.stems || []) {
+          if (s.view) {
+            const sa = renderLink(`Stem (${s.role}): ${s.file}`, s.view, s.file);
+            if (sa) resultsBox.append(sa);
+          }
+        }
+      } else if (res.full_video) {
+        setText(statusLine, 'Master MP4 export ready.');
+        const a = renderLink(`Download ${res.full_video.filename}`, res.full_video, res.full_video.filename);
+        if (a) resultsBox.append(a);
+      } else {
+        setText(statusLine, 'Export started in background.');
+      }
+    }, 'h3ct-primary');
+
+    const exportStemsBtn = button('Export stems only', 'Export standalone 24-bit WAV or FLAC audio stems', async () => {
+      setText(statusLine, 'Exporting lossless audio stems…');
+      resultsBox.textContent = '';
+      const res = await host.exportStems?.({
+        stem_format: stemFormatSelect.value,
+        audio_routing: routingSelect.value,
+        generated_gain_db: Number(genGainInput.value) || 0,
+        soundtrack_gain_db: Number(stGainInput.value) || 0,
+      });
+      if (!res || res.ok === false) {
+        setText(statusLine, res?.error || 'Audio stem export failed.');
+        return;
+      }
+      const stems = res.stems || [];
+      setText(statusLine, stems.length ? `Exported ${stems.length} audio stem${stems.length === 1 ? '' : 's'}.` : 'No audio stems available.');
+      for (const s of stems) {
+        if (s.view) {
+          const a = renderLink(`Stem (${s.role}): ${s.file}`, s.view, s.file);
+          if (a) resultsBox.append(a);
+        }
+      }
+    });
+
+    const actions = el('div', 'h3cx-export-actions');
+    const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
+    actions.append(exportVideoBtn, exportStemsBtn, closeBtn);
+
+    dialog.append(videoGrid, audioSection, actions, statusLine, resultsBox);
+    dialog.addEventListener?.('close', () => {
+      if (this.exportDialog === dialog) this.exportDialog = null;
+      dialog.remove?.();
+    });
+    this.exportDialog = dialog;
+    this.root?.append?.(dialog);
+    dialog.showModal?.();
+    return dialog;
   }
 
   refresh() {
@@ -5391,6 +5690,11 @@ export class Studio {
       setText(this.continuousExportNote, contNote);
       this.continuousExportNote.hidden = !contNote;
     }
+    if (this.exportDialogButton) {
+      const showDialogBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
+      this.exportDialogButton.hidden = !showDialogBtn;
+      this.exportDialogButton.disabled = !showDialogBtn;
+    }
     this.takeButton.disabled = !box;
     const boxBridgeEntry = box ? editor.bridgeStatusOf?.(box.id) : null;
     const hasBoxBridgeVideo = Boolean(boxBridgeEntry?.video?.file || boxBridgeEntry?.video?.filename);
@@ -5441,6 +5745,26 @@ export class Studio {
       this.showMessage(MOVING);
       setText(this.badge, '');
     } else {
+      const pendingRender = this.host?.pendingRenderStatus;
+      const holdingLive = Boolean(
+        pendingRender
+        && !watch.running
+        && !watch.failure
+        && !watch.stopped
+        && view !== 'full'
+        && view !== 'chosen'
+        && view !== 'candidate'
+        && this.screen.querySelector('.h3cx-live')
+        && (
+          pendingRender === true
+          || (pendingRender.bridge && (this.bridgeBox === pendingRender.bridge || box?.id === pendingRender.bridge))
+          || (!pendingRender.bridge && box && pendingRender.box === editor.selected + 1)
+        ),
+      );
+      if (holdingLive) {
+        this.syncTransport?.();
+        return;
+      }
       this.endLive();
       // While the status is being fetched again after an edit, the playing video stays as it is.
       if (editor.status == null && this.activePlayer()) {
@@ -5544,6 +5868,67 @@ export class Studio {
   }
 
   // Before a take's files move, the player lets go of its video, which Windows would otherwise keep from moving.
+  _chosenMatchesTake(takeFolder) {
+    if (!this.chosen || !takeFolder) return false;
+    if (this.chosen.take) return this.chosen.take === takeFolder;
+    const subfolder = this.chosen.video?.subfolder ?? '';
+    if (subfolder && (subfolder === takeFolder || subfolder.endsWith(`/${takeFolder}`) || takeFolder.endsWith(`/${subfolder}`))) {
+      return true;
+    }
+    const editor = this.host?.editor;
+    const list = this.chosen.patch ? this.patchInspector?.takesPanel?.list : editor?.takes?.list;
+    const section = this.chosen.patch
+      ? list?.found?.patch
+      : list?.found?.[this.chosen.bridge ? 'bridge' : 'box'];
+    const matched = (section?.takes ?? []).find((item) => item.folder === takeFolder);
+    if (!matched?.video || !this.chosen.video) return false;
+    return matched.video.filename === this.chosen.video.filename
+      && matched.video.subfolder === this.chosen.video.subfolder
+      && matched.video.type === this.chosen.video.type;
+  }
+
+  _takeChangeAffectsChosen(detail) {
+    if (!detail?.action) return true;
+    if (!this.chosen) return false;
+    const sameOwner = this.chosen.box === detail.boxId
+      && Boolean(this.chosen.bridge) === Boolean(detail.bridge)
+      && (this.chosen.patch ?? null) === (detail.patchId ?? null);
+    if (detail.action === 'delete') {
+      if (detail.scope === 'take') return detail.take ? this._chosenMatchesTake(detail.take) : true;
+      if (detail.scope === 'other') return sameOwner;
+      if (detail.scope === 'unusable') return true;
+      if (detail.scope === 'current') return false;
+      return true;
+    }
+    if (detail.action === 'use') return sameOwner;
+    if (detail.action === 'clear') return false;
+    return true;
+  }
+
+  _takeChangeAffectsPlayer(detail) {
+    if (!detail?.action) return true;
+    const active = this.activePlayer();
+    if (!active) return false;
+    const mutatesSavedOnly = detail.action === 'delete'
+      && ['take', 'other', 'unusable'].includes(detail.scope);
+    if (active.kind === 'sequence') return !mutatesSavedOnly;
+    const shownView = active.video.dataset?.view || this.view;
+    const shownBox = active.video.dataset?.box || null;
+    if (shownView === 'full') return !mutatesSavedOnly;
+    if (shownView === 'chosen') return this._takeChangeAffectsChosen(detail);
+    if (shownView === 'bridge') {
+      if (mutatesSavedOnly) return false;
+      const targetBox = shownBox || this.bridgeBox;
+      return Boolean(detail.bridge) && (!detail.boxId || detail.boxId === targetBox);
+    }
+    if (shownView === 'take') {
+      if (mutatesSavedOnly) return false;
+      return !detail.bridge && (!detail.boxId || detail.boxId === shownBox);
+    }
+    if (shownView === 'candidate') return detail.action === 'use' && Boolean(detail.bridge);
+    return true;
+  }
+
   letGo() {
     this.moving = true;
     this.setScreen();
@@ -5755,6 +6140,25 @@ export class Studio {
     const current = this.screen.firstElementChild;
     const resume = this.resumeAt;
     this.resumeAt = null;
+    const applyResume = (target, targetResume) => {
+      if (!targetResume) return;
+      const rawTime = Number.isFinite(targetResume.time) ? Math.max(0, targetResume.time) : 0;
+      const seekAndPlay = () => {
+        if (this.screen.firstElementChild !== target) return;
+        const duration = Number.isFinite(target.duration) && target.duration >= 0 ? target.duration : null;
+        target.currentTime = duration != null ? Math.min(rawTime, duration) : rawTime;
+        this.syncPlayhead(target);
+        if (targetResume.playing) {
+          target.autoplay = true;
+          target.play?.()?.catch?.(() => {});
+        }
+      };
+      if ((target.readyState ?? 0) >= 1 || target.readyState === undefined) {
+        seekAndPlay();
+      } else {
+        target.addEventListener('loadedmetadata', seekAndPlay, {once: true});
+      }
+    };
     if (current?.matches('video:not(.h3cx-live)') && current.getAttribute('src') === src) {
       if (current.dataset.view !== (shown.view ?? '') || current.dataset.box !== (shown.box ?? '')
         || (current.dataset.stacked ?? '') !== (shown.stacked ?? '')) {
@@ -5762,10 +6166,7 @@ export class Studio {
         this.syncPlayhead(current);
       }
       this.syncVideoLoop(current);
-      if (resume) {
-        current.currentTime = resume.time;
-        if (resume.playing) current.play?.()?.catch?.(() => {});
-      }
+      applyResume(current, resume);
       return;
     }
     const video = el('video');
@@ -5774,7 +6175,6 @@ export class Studio {
     video.src = src;
     Object.assign(video.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
     this.syncVideoLoop(video);
-    if (resume) [video.currentTime, video.autoplay] = [resume.time, resume.playing];
     // The playhead follows the video: on each frame while it plays, and whenever it seeks.
     const sync = () => this.syncPlayhead(video);
     for (const type of ['loadedmetadata', 'timeupdate', 'seeking', 'seeked']) video.addEventListener(type, sync);
@@ -5799,6 +6199,7 @@ export class Studio {
       requestAnimationFrame(tick);
     });
     this.setScreen(video);
+    applyResume(video, resume);
     sync();
   }
 

@@ -5740,6 +5740,26 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "localized_name": "container",
+          "name": "container",
+          "type": "COMBO",
+          "widget": {
+            "name": "container"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_format",
+          "name": "audio_format",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio_format"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -5769,7 +5789,9 @@
         "_continuous",
         256,
         40,
-        false
+        false,
+        "auto",
+        "auto"
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -5781,7 +5803,9 @@
         "output_suffix": "_continuous",
         "audio_core_ticks": 256,
         "audio_halo_ticks": 40,
-        "loop_trim": false
+        "loop_trim": false,
+        "container": "auto",
+        "audio_format": "auto"
       }
     },
     {
