@@ -115,6 +115,18 @@ class HostTools(ToolGroup):
         return self.client.json('/h3c/refmods')
 
     @studio_tool(
+        'h3_list_loras',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('GET /h3c/loras',),
+    )
+    def h3_list_loras(self) -> dict[str, Any]:
+        """List installed LoRA files available under models/loras on the Studio host."""
+        return self.client.json('/h3c/loras')
+
+    @studio_tool(
         'h3_inspect_audio',
         read_only=True,
         destructive=False,

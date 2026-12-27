@@ -61,6 +61,7 @@ class TimelineOperation(BaseModel):
         'set_prompt_spec',
         'patch_prompt_spec',
         'detach_prompt_spec',
+        'set_box_loras',
     ]
     # Common targeting fields
     box_id: str | None = None
@@ -129,6 +130,8 @@ class TimelineOperation(BaseModel):
     prompt_spec: dict[str, Any] | None = None
     prompt_spec_patch: dict[str, Any] | None = None
     carry_ms: StrictInt | None = None
+    # per-clip LoRA overrides
+    lora_overrides: list[dict[str, Any]] | None = None
 
 
 _AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
@@ -1002,9 +1005,16 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                     payload.pop('prompt_spec', None)
                 elif 'prompt_spec' in payload:
                     payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
+                clearing_loras = 'lora_overrides' in payload and not payload['lora_overrides']
+                if clearing_loras:
+                    payload.pop('lora_overrides', None)
+                elif 'lora_overrides' in payload:
+                    payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 existing.update(payload)
                 if detaching_spec:
                     existing.pop('prompt_spec', None)
+                if clearing_loras:
+                    existing.pop('lora_overrides', None)
                 if requested_loop is False:
                     existing.pop('loop_to_start', None)
                 elif requested_loop is True:
@@ -1016,6 +1026,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                         payload.pop('prompt_spec', None)
                     else:
                         payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
+                if 'lora_overrides' in payload:
+                    if not payload['lora_overrides']:
+                        payload.pop('lora_overrides', None)
+                    else:
+                        payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 if requested_loop is True:
                     payload['loop_to_start'] = True
                 insert_idx = item.index if item.index is not None else item.box_index
@@ -1029,6 +1044,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 _validate_loop_target(tl, target_idx)
             _cleanup_loop_flags(tl)
             _sync_structured_prompts_requires(tl)
+            _sync_clip_loras_requires(tl)
             applied.append(f'upsert_box:{box_id}')
 
         elif op == 'delete_box':
@@ -1719,12 +1735,82 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _sync_structured_prompts_requires(tl)
             applied.append(f'detach_prompt_spec:{label}')
 
+        elif op == 'set_box_loras':
+            if not item.box_id:
+                raise StudioError('set_box_loras requires box_id.', code='invalid_arguments', status=400)
+            if item.lora_overrides is None:
+                raise StudioError('set_box_loras requires lora_overrides (pass [] to clear).', code='invalid_arguments', status=400)
+            _, box = _find_box(tl, item.box_id)
+            validated = _validate_lora_overrides(item.lora_overrides, f'box:{item.box_id}')
+            if validated:
+                box['lora_overrides'] = validated
+            else:
+                box.pop('lora_overrides', None)
+            _sync_clip_loras_requires(tl)
+            applied.append(f"set_box_loras:{item.box_id}")
+
     if patch_touched_box_ids:
         for box in tl.get('boxes') or []:
             if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
                 _validate_box_patch_channels(box)
 
     return applied
+
+
+_LORA_OVERRIDE_KEYS = frozenset({'name', 'strength_model', 'strength_clip', 'enabled'})
+
+
+def _validate_lora_overrides(raw: Any, label: str) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        raise StudioError(f'{label} lora_overrides must be a list.', code='invalid_arguments', status=400)
+    result: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise StudioError(f'{label} lora_overrides[{idx}] must be an object.', code='invalid_arguments', status=400)
+        extra = sorted(set(entry) - _LORA_OVERRIDE_KEYS)
+        if extra:
+            raise StudioError(
+                f"{label} lora_overrides[{idx}] has unknown key(s): {', '.join(extra)}.",
+                code='invalid_arguments', status=400,
+            )
+        name = entry.get('name')
+        if not isinstance(name, str) or not name.strip():
+            raise StudioError(f'{label} lora_overrides[{idx}].name must be a non-empty string.', code='invalid_arguments', status=400)
+        cleaned = name.strip()
+        if '\x00' in cleaned or cleaned.startswith(('/', '\\')) or '..' in cleaned.replace('\\', '/').split('/'):
+            raise StudioError(f'{label} lora_overrides[{idx}].name must be a safe relative LoRA filename.', code='invalid_arguments', status=400)
+        sm = entry.get('strength_model', 1.0)
+        if isinstance(sm, bool) or not isinstance(sm, (int, float)) or not math.isfinite(sm):
+            raise StudioError(f'{label} lora_overrides[{idx}].strength_model must be a finite number.', code='invalid_arguments', status=400)
+        sc = entry.get('strength_clip')
+        if sc is not None and (isinstance(sc, bool) or not isinstance(sc, (int, float)) or not math.isfinite(sc)):
+            raise StudioError(f'{label} lora_overrides[{idx}].strength_clip must be a finite number.', code='invalid_arguments', status=400)
+        enabled = entry.get('enabled', True)
+        if type(enabled) is not bool:
+            raise StudioError(f'{label} lora_overrides[{idx}].enabled must be a boolean.', code='invalid_arguments', status=400)
+        normalized: dict[str, Any] = {'name': cleaned, 'strength_model': float(sm), 'enabled': enabled}
+        if sc is not None:
+            normalized['strength_clip'] = float(sc)
+        result.append(normalized)
+    return result
+
+
+def _sync_clip_loras_requires(tl: dict[str, Any]) -> None:
+    has_any = any(
+        isinstance(b, dict) and isinstance(b.get('lora_overrides'), list) and len(b['lora_overrides']) > 0
+        for b in tl.get('boxes', [])
+    )
+    reqs = [r for r in tl.get('requires', []) if isinstance(r, str)]
+    if has_any:
+        if 'clip-loras-1' not in reqs:
+            reqs.append('clip-loras-1')
+        tl['requires'] = sorted(set(reqs))
+    else:
+        reqs = [r for r in reqs if r != 'clip-loras-1']
+        if reqs:
+            tl['requires'] = reqs
+        else:
+            tl.pop('requires', None)
 
 
 class TimelineTools(ToolGroup):

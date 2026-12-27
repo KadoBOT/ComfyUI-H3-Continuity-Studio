@@ -636,6 +636,56 @@ class M2KeyframeChunkTests(unittest.TestCase):
         self.assertEqual([item["type"] for item in clip.calls[0]["ref_items"]], ["image", "video"])
         self.assertEqual(len(fake_core.guide_calls), 1)
 
+    def test_multi_anchor_keyframe_guides_injected_in_ascending_order_and_recorded(self):
+        img1 = {"filename": "guide_1.png", "subfolder": "h3_previews", "type": "output"}
+        img2 = {"filename": "guide_2.png", "subfolder": "pictures", "type": "input"}
+        _write_solid_png(os.path.join(self.output_dir, "h3_previews", "guide_1.png"), rgb=(255, 0, 0))
+        _write_solid_png(os.path.join(self.input_dir, "pictures", "guide_2.png"), rgb=(0, 255, 0))
+
+        t1 = "2026-11-30T05:00:01"
+        base_entry = _write_segment(self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t1, index=1, box_id="a")
+        store.write_manifest(self.folder, {"version": 1, "name": "seq_kf", "segments": [base_entry], "takes": []})
+
+        p_multi = {
+            "id": "p_multi",
+            "kind": "keyframe_chunk",
+            "in_frame": 20,
+            "out_frame": 80,
+            "prompt": "Smooth motion between both retouched poses.",
+            "keyframe_guides": [
+                {"frame": 65, "image": img2, "retouch_prompt": "Pose 2"},
+                {"frame": 45, "image": None, "retouch_prompt": "No image yet"},
+                {"frame": 30, "image": img1, "retouch_prompt": "Pose 1"},
+            ],
+            "bypass": False,
+        }
+        doc = document(
+            [box("a", 124, "Base clip.", cut=True, patches=[p_multi])],
+            requires=[patches.FEATURE],
+        )
+        doc["render_patch"] = "p_multi"
+        fake_core = FakeCoreNodes()
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            out = timeline_node.H3C_Timeline.execute(
+                clip=RecordingClip(),
+                vae=FakeVideoVAE(),
+                name="seq_kf",
+                width=SIZE,
+                height=SIZE,
+                context_frames=39,
+                carry_audio=True,
+                timeline=json.dumps(doc),
+            )
+        _, _, _, seg, _, _, info = out.args
+        self.assertEqual([c["frame_idx"] for c in fake_core.guide_calls], [30, 65])
+        self.assertGreater(float(fake_core.guide_calls[0]["image"][..., 0].mean()), 0.95)
+        self.assertGreater(float(fake_core.guide_calls[1]["image"][..., 1].mean()), 0.95)
+        self.assertEqual(seg.timeline["guide_frame"], 30)
+        self.assertEqual(seg.timeline["guide_frames"], [30, 65])
+        self.assertEqual(seg.patch_meta["guide_frames"], [30, 65])
+        self.assertIn("30 (index 30)", info)
+        self.assertIn("65 (index 65)", info)
+
 
 if __name__ == "__main__":
     unittest.main()
