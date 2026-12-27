@@ -1183,6 +1183,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         receipt.schedule = None
         ref_cache.clear()
         noise_cache.clear()
+        dev_stats_cache.clear()
+        dev_tail_cache.clear()
+        last_restored = None
         try:
             if getattr(executor.class_obj, 'model_options', {}).get('context_handler') is not None:
                 raise ValueError(f'{WHO}: Context Windows are not supported.')
@@ -1203,12 +1206,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             receipt.schedule = schedule
             active_shapes[0] = latent_shapes
             active_seed[0] = int(seed) if seed is not None else 0
-            last_x0 = None
 
             def restored_callback(step, x0, x, total):
-                nonlocal last_x0
+                nonlocal last_restored
                 restored = _restored(x0, latent_shapes, segment, originals, core, internal=True)
-                last_x0 = _sample_digest(core.process_latent_out(restored.cpu()), latent_shapes)
+                last_restored = restored
                 if callback:
                     callback(step, restored, x, total)
 
@@ -1221,8 +1223,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 raise ValueError(f'{WHO}: attention balance never ran; another attention patch replaces native H3 '
                                  'attention on these blocks. Set attention_balance to 1 or remove that patch.')
             receipt.accepted = {_sample_digest(result, latent_shapes)}
-            if last_x0 is not None:
-                receipt.accepted.add(last_x0)
+            if last_restored is not None:
+                receipt.accepted.add(_sample_digest(core.process_latent_out(last_restored.cpu()), latent_shapes))
             receipt.descriptor = dict(descriptor, strength=strength, protection_mode=mode,
                                       anchor_offset=int(anchor_offset),
                                       sampling_steps=len(schedule) - 1,
@@ -1237,8 +1239,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             active_shapes[0] = None
             active_seed[0] = None
             receipt.schedule = None
+            last_restored = None
             ref_cache.clear()
             noise_cache.clear()
+            dev_stats_cache.clear()
+            dev_tail_cache.clear()
             receipt.lock.release()
 
     if clean_prefix_cpu is not None:
