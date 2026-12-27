@@ -26,7 +26,8 @@ import {
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
 import { studio } from './h3c_studio.mjs?v=e8a7abdddcfe';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a07d0d204ebf';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=d2e3b7a16c84';
+import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=bca45e04da27';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=417ffedd42c8';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=12ce49fad0c4';
@@ -481,7 +482,15 @@ export class TimelineHost {
     if (dom.options) dom.options.serialize = false;
     dom.computeSize = (width) => [width ?? node.size?.[0] ?? 420, face.height()];
     dom.computeLayoutSize = () => ({ minHeight: face.height(), maxHeight: face.height(), minWidth: 0 });
-    face.mountWidgets(node);
+    face.mountWidgets(node, {
+      optionalSockets: () => optionalSocketsExpanded(node),
+      onToggleOptionalSockets: (expanded) => {
+        setOptionalSocketsExpanded(node, expanded);
+        this.fit();
+        node.setDirtyCanvas?.(true, true);
+      },
+    });
+    syncOptionalSockets(node);
     for (const name of ['name', ...SETTINGS]) this.chain(findWidget(node, name), () => this.settingChanged(name));
     this.hook('onConfigure', () => {
       try {
@@ -489,6 +498,8 @@ export class TimelineHost {
         hide(this.widget);
         this.projectIdWidget = findWidget(node, 'project_id');
         if (this.projectIdWidget) hide(this.projectIdWidget);
+        syncOptionalSockets(node);
+        if (face.optionalSocketsWidget) face.optionalSocketsWidget.value = optionalSocketsExpanded(node);
         if (!this.project) this.saved.sync?.();
         Promise.resolve(this.saved?.ready).then(() => {
           if (!this.removed) return this.migrateLegacyStoryOnce();
@@ -3800,6 +3811,25 @@ app.registerExtension({
   },
   beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData?.name !== NODE_TYPE) return;
+    const getExtraMenuOptions = nodeType.prototype.getExtraMenuOptions;
+    nodeType.prototype.getExtraMenuOptions = function (canvas, options) {
+      const result = getExtraMenuOptions?.apply(this, arguments);
+      if (Array.isArray(options)) {
+        const expanded = optionalSocketsExpanded(this);
+        options.push(null, {
+          content: expanded ? 'Hide unconnected optional sockets' : 'Show optional sockets',
+          callback: () => {
+            setOptionalSocketsExpanded(this, !expanded);
+            if (this.h3cTimeline?.face?.optionalSocketsWidget) {
+              this.h3cTimeline.face.optionalSocketsWidget.value = !expanded;
+            }
+            this.h3cTimeline?.fit?.();
+            this.setDirtyCanvas?.(true, true);
+          },
+        });
+      }
+      return result;
+    };
     const onNodeCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function (...args) {
       const result = onNodeCreated?.apply(this, args);

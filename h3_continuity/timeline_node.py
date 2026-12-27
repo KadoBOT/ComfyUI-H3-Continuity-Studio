@@ -2704,64 +2704,81 @@ class H3C_Timeline(io.ComfyNode):
                         "anchor its beginning and ending. Takes the place of H3 Sequence, the H3 Image to Video or "
                         "Reference to Video node and H3 Continue; connect segment to H3 Save Segment.",
             inputs=[
-                io.Clip.Input("clip", optional=True),
-                io.Vae.Input("vae", optional=True),
+                io.Clip.Input("clip", optional=True,
+                              tooltip="MiniMax H3 text encoder used to encode each clip's prompt."),
+                io.Vae.Input("vae", optional=True,
+                             tooltip="MiniMax H3 video VAE used for clip continuity and frame guides."),
                 io.Vae.Input("audio_vae", optional=True,
-                             tooltip="Audio VAE for @audio references; without it they only label the prompt."),
-                io.String.Input("name", default="timeline", tooltip="Folder under output/h3_sequences."),
-                io.Int.Input("width", default=1344, min=32, max=MAX_RESOLUTION, step=32),
-                io.Int.Input("height", default=768, min=32, max=MAX_RESOLUTION, step=32),
+                             tooltip="MiniMax H3 audio VAE for carried clip audio and @audio references. "
+                                     "Without it, @audio mentions only guide the prompt."),
+                io.Conditioning.Input("negative", optional=True,
+                                      tooltip="Optional negative conditioning shared across clips."),
+                io.String.Input("name", default="timeline",
+                                tooltip="Sequence folder name under output/h3_sequences. Use a unique name per project."),
+                io.Int.Input("width", default=1344, min=32, max=MAX_RESOLUTION, step=32,
+                             tooltip="Output video width in pixels (multiple of 32)."),
+                io.Int.Input("height", default=768, min=32, max=MAX_RESOLUTION, step=32,
+                             tooltip="Output video height in pixels (multiple of 32)."),
                 io.Combo.Input("context_frames", options=list(timing.CONTEXT_OPTIONS), default="39",
-                               tooltip="Frames each box carries from the box before it: 22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, "
-                                       "141 = 5.9 s."),
-                io.Boolean.Input("carry_audio", default=True, tooltip="Also carry and freeze the matching audio."),
-                io.Combo.Input("ref_image_size", options=["match", "max"], default="match",
-                               tooltip="Reference image sizing, as in MiniMax H3 Reference to Video."),
+                               tooltip="Video frames each continuing clip carries from the previous clip to keep motion "
+                                       "and lighting continuous (22 = 0.9 s, 39 = 1.6 s, 90 = 3.75 s, 141 = 5.9 s)."),
+                io.Boolean.Input("carry_audio", default=True,
+                                 tooltip="Carry the matching tail of the previous clip's soundtrack into the next "
+                                         "continuing clip so voices and ambience stay continuous across the join."),
+                io.Combo.Input("ref_image_size", options=["match", "max"], default="match", advanced=True,
+                               tooltip="How connected reference images are sized for H3: 'match' fits them to the clip "
+                                       "resolution, 'max' preserves higher source detail."),
                 io.String.Input("timeline", default=EMPTY_TIMELINE, multiline=True,
-                                tooltip="The boxes as JSON, written by the timeline editor."),
+                                tooltip="Timeline clip sequence data managed automatically by the Studio editor."),
                 io.Autogrow.Input("images", optional=True, template=io.Autogrow.TemplateNames(
-                    io.Image.Input("image", lazy=True), names=IMAGE_SLOTS, min=0)),
+                    io.Image.Input("image", lazy=True,
+                                   tooltip="Optional reference image for @image mentions in clip prompts."),
+                    names=IMAGE_SLOTS, min=0)),
                 io.Autogrow.Input("audios", optional=True, template=io.Autogrow.TemplateNames(
-                    io.Audio.Input("audio", lazy=True), names=AUDIO_SLOTS, min=0)),
-                io.Conditioning.Input("negative", optional=True),
-                StillRecipeType.Input("still_recipe", optional=True, raw_link=True, lazy=True,
-                                      tooltip="Native still generator recipe; video rendering never evaluates it."),
-                io.Image.Input("still_image", optional=True, raw_link=True, lazy=True,
-                               tooltip="The IMAGE output of your own image workflow, wrapped in a subgraph whose inputs are "
-                                       "named prompt and seed (optionally width, height, negative, and one "
-                                       "IMAGE input per reference picture). The Studio generates stills through it; "
-                                       "video rendering never evaluates it."),
-                StoryType.Input("story", optional=True, lazy=True,
-                                tooltip="From H3 Story, which writes this Timeline's prompts. Renders never wait "
-                                        "for it."),
+                    io.Audio.Input("audio", lazy=True,
+                                   tooltip="Optional reference audio for @audio mentions or locked soundtrack timing."),
+                    names=AUDIO_SLOTS, min=0)),
                 io.Autogrow.Input("videos", optional=True, template=io.Autogrow.TemplateNames(
-                    io.Image.Input("video", lazy=True, tooltip="Reference video frame batch at 24 fps."),
+                    io.Image.Input("video", lazy=True,
+                                   tooltip="Optional reference video frames at 24 fps for @video mentions."),
                     names=rules.VIDEO_SLOTS, min=0)),
                 io.Autogrow.Input("video_audios", optional=True, template=io.Autogrow.TemplateNames(
-                    io.Audio.Input("video_audio", lazy=True, tooltip="Optional soundtrack of the same-numbered video. "
-                                   "Mention @video_audio1 to select video1's soundtrack; ordinary @audio inputs are standalone."),
+                    io.Audio.Input("video_audio", lazy=True,
+                                   tooltip="Optional soundtrack paired with the matching @video input. "
+                                           "Mention @video_audio1 to use video1's soundtrack; @audio inputs are standalone."),
                     names=rules.VIDEO_AUDIO_SLOTS, min=0)),
-                io.Int.Input('audio_context_frames', optional=True, default=0, min=0,
-                             tooltip='Incoming audio context in 24 fps frames; 0 follows video. Bounded to video context. Following-neighbour ending pins stay full length.'),
+                StillRecipeType.Input("still_recipe", optional=True, raw_link=True, lazy=True,
+                                      tooltip="Optional H3 Still Recipe used inside Studio to generate frame guides and "
+                                              "cast stills. Video rendering never runs it."),
+                io.Image.Input("still_image", optional=True, raw_link=True, lazy=True,
+                               tooltip="Optional IMAGE output from a custom still-image workflow (with prompt and seed "
+                                       "inputs) so Studio can generate stills through it. Video rendering never runs it."),
+                StoryType.Input("story", optional=True, lazy=True,
+                                tooltip="Optional legacy H3 Story node for AI prompt writing. Video rendering never waits for it."),
+                io.Int.Input('audio_context_frames', optional=True, default=0, min=0, advanced=True,
+                             tooltip='How many 24 fps frames of audio to carry from the previous clip. '
+                                     'Set to 0 to match context_frames (capped at the video context length).'),
                 io.String.Input("project_id", default="", optional=True, advanced=True,
-                                tooltip="Unified Studio project identifier under user/__system/h3c_projects."),
+                                tooltip="Saved Studio project ID linking this node to its project folder under "
+                                        "user/__system/h3c_projects."),
                 io.String.Input(
                     "text_generator",
                     optional=True,
                     force_input=True,
                     raw_link=True,
                     lazy=True,
-                    tooltip="Optional Generate Text (TextGenerateV2) or LLM node for Studio Story writing. "
-                            "Video rendering never evaluates it. Note: MiniMax H3's CLIP is truncated at layer 50; "
-                            "wire a generative CLIP such as Qwen3-VL or Gemma into Generate Text.",
+                    tooltip="Optional ComfyUI Generate Text or LLM node for Studio Story writing and AI prompt assist. "
+                            "Video rendering never runs it. Wire a generative text model (such as Qwen or Gemma) into "
+                            "Generate Text rather than MiniMax H3's video CLIP.",
                 ),
                 io.Boolean.Input(
                     "pin_target_audio",
                     default=False,
                     optional=True,
-                    tooltip="Pin the active audio lane (e.g. Stereo-Stem Packer on audio1) directly into the target "
-                            "audio latent with noise_mask = 0.0 (for Stereo-Stem AudioLock / audio-reactive LoRAs) "
-                            "instead of sending it as ref_audios.",
+                    advanced=True,
+                    tooltip="Lock the active audio track directly as each clip's soundtrack so H3 preserves your source "
+                            "audio intact and synchronizes video motion to it, instead of using the audio only as a "
+                            "loose style reference.",
                 ),
             ],
             outputs=[
