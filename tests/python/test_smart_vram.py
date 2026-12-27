@@ -105,7 +105,7 @@ class _FakeSession:
         self.headers = headers or {}
         self.calls = []
 
-    def request(self, method, url, json=None):
+    def request(self, method, url, json=None, headers=None, allow_redirects=True):
         self.calls.append((method, url, json))
         for suffix, response in self._routes.items():
             if url.endswith(suffix):

@@ -15,6 +15,7 @@ _FPS = 24
 _STILL_TERMINAL = frozenset({'complete', 'failed', 'cancelled'})
 _STILL_SCOPES = frozenset({'missing', 'unaccepted', 'all', 'selected'})
 _STILL_KINDS = frozenset({'first', 'last', 'shot'})
+_ACTIVE_NATIVE_PROMPT_STATES = frozenset({'accepted', 'queued', 'running'})
 
 STORY_ROUTES = {
     'outline': '/h3c/story/outline',
@@ -766,8 +767,11 @@ class NativeJobs:
         provenance = dict(request_id=identity, graph_sha256=digest(graph), target=target.wire())
         body = dict(prompt_id=identity, prompt=graph, client_id='h3c-mcp', partial_execution_targets=outputs,
                     extra_data=dict(extra_pnginfo={'workflow': ui}, h3c_agent=provenance, **(metadata or {})))
-        record = dict(request_sha256=request_hash, state='submitting', kind=kind, id=identity, target=target.wire(),
-                      request_key=key, body=body, provenance=provenance)
+        record = dict(
+            request_sha256=request_hash, state='submitting', kind=kind, id=identity, target=target.wire(),
+            request_key=key, body=body, provenance=provenance,
+            settled_prompt_sha256=digest(settled(graph)),
+        )
         if result_receipt is not None:
             record['result_receipt'] = result_receipt
         self.store.write(key, record)
@@ -782,7 +786,7 @@ class NativeJobs:
         return self._result(record)
 
     def _result(self, record, *, include_history=False):
-        data = {key: value for key, value in record.items() if key not in ('body', 'history')}
+        data = {key: value for key, value in record.items() if key not in ('body', 'history', 'settled_prompt_sha256')}
         history = record.get('history')
         if history is not None:
             status_obj = history.get('status', {}) if isinstance(history, dict) else {}
@@ -803,9 +807,39 @@ class NativeJobs:
         )
 
     def _owned(self, row, record):
-        return (isinstance(row, list) and len(row) >= 4 and row[1] == record['id']
-                and digest(settled(row[2])) == digest(settled(record['body']['prompt']))
-                and isinstance(row[3], dict) and row[3].get('h3c_agent') == record['provenance'])
+        if not (isinstance(row, list) and len(row) >= 4 and row[1] == record['id']
+                and isinstance(row[3], dict) and row[3].get('h3c_agent') == record['provenance']):
+            return False
+        expected = record.get('settled_prompt_sha256')
+        if not isinstance(expected, str):
+            expected = digest(settled(record['body']['prompt']))
+        return digest(settled(row[2])) == expected
+
+    def _update_record(self, key, record, **updates):
+        changed = False
+        for field, value in updates.items():
+            if field not in record or record[field] != value:
+                record[field] = value
+                changed = True
+        if changed:
+            self.store.write(key, record)
+        return changed
+
+    def _queue_state(self, queue, record):
+        for name, state in (('queue_running', 'running'), ('queue_pending', 'queued')):
+            if any(self._owned(row, record) for row in queue.get(name, [])):
+                return state
+        return None
+
+    def _history_updates(self, entry, record):
+        if not (entry and self._owned(entry.get('prompt'), record)):
+            return None
+        status = entry.get('status', {})
+        if status.get('completed') and status.get('status_str') == 'success':
+            return dict(state='succeeded', execution_completed=True, history=entry)
+        if status.get('status_str') == 'error':
+            return dict(state='failed', history=entry)
+        return dict(state='needs_reconciliation')
 
     def status(self, handle, *, include_history=False):
         if handle.kind == 'batch':
@@ -821,38 +855,41 @@ class NativeJobs:
             )
         if not handle.request_key:
             raise StudioError('Native status requires its retained request key.', code='receipt_required')
-        old = self.store.load(handle.request_key)
-        if old is None or old['id'] != handle.id or old['kind'] != handle.kind or old['target'] != (handle.target.wire() if handle.target else None):
-            raise StudioError('Job handle does not match its local receipt.', code='receipt_conflict')
-        with self.store.claim(handle.request_key, old['request_sha256']) as record:
+        expected_target = handle.target.wire() if handle.target else None
+        with self.store.locked(handle.request_key) as record:
+            if record is None or record['id'] != handle.id or record['kind'] != handle.kind or record['target'] != expected_target:
+                raise StudioError('Job handle does not match its local receipt.', code='receipt_conflict')
             if record['kind'] == 'story':
                 return self._story_status(record)
             if record['kind'] in ('still', 'reference'):
                 if record.get('result') is None or record['state'] not in ('complete', 'failed', 'cancelled'):
                     path = '/h3c/reference-assets/result' if record['kind'] == 'reference' else '/h3c/stills/result'
                     result = self._post(path, record['result_receipt'])
-                    record.update(state=result['state'], result=result)
-                    self.store.write(handle.request_key, record)
+                    self._update_record(handle.request_key, record, state=result['state'], result=result)
                 return self._result(record, include_history=include_history)
             if record['state'] in ('succeeded', 'failed'):
                 return self._result(record, include_history=include_history)
-            history = self.client.json('/history/' + quote(handle.id, safe=''))
-            entry = history.get(handle.id)
-            if entry and self._owned(entry.get('prompt'), record):
-                status = entry.get('status', {})
-                if status.get('completed') and status.get('status_str') == 'success':
-                    record.update(state='succeeded', execution_completed=True, history=entry)
-                elif status.get('status_str') == 'error':
-                    record.update(state='failed', history=entry)
+            if record['state'] in _ACTIVE_NATIVE_PROMPT_STATES:
+                queue = self.client.json('/queue')
+                queue_state = self._queue_state(queue, record)
+                if queue_state is not None:
+                    self._update_record(handle.request_key, record, state=queue_state)
+                    return self._result(record, include_history=include_history)
+                history = self.client.json('/history/' + quote(handle.id, safe=''))
+                updates = self._history_updates(history.get(handle.id), record)
+                if updates is not None:
+                    self._update_record(handle.request_key, record, **updates)
                 else:
-                    record['state'] = 'needs_reconciliation'
+                    self._update_record(handle.request_key, record, state='needs_reconciliation')
+                return self._result(record, include_history=include_history)
+            history = self.client.json('/history/' + quote(handle.id, safe=''))
+            updates = self._history_updates(history.get(handle.id), record)
+            if updates is not None:
+                self._update_record(handle.request_key, record, **updates)
             else:
                 queue = self.client.json('/queue')
-                record['state'] = 'needs_reconciliation'
-                for name, state in (('queue_pending', 'queued'), ('queue_running', 'running')):
-                    if any(self._owned(row, record) for row in queue.get(name, [])):
-                        record['state'] = state
-            self.store.write(handle.request_key, record)
+                queue_state = self._queue_state(queue, record)
+                self._update_record(handle.request_key, record, state=queue_state or 'needs_reconciliation')
             return self._result(record, include_history=include_history)
 
     def cancel(self, handle):
@@ -1202,17 +1239,19 @@ class NativeJobs:
             return self._result(record)
 
     def _story_status(self, record):
+        updates = {}
         if not record.get('remote_id'):
             result = self.client.json('/h3c/story/job?' + urlencode({'request_id': record['id']}))
             if result.get('request_id') == record['id'] and result.get('id'):
-                record['remote_id'] = result['id']
-                record['state'] = result['state']
+                updates['remote_id'] = result['id']
+                updates['state'] = result['state']
                 if result['state'] not in ('running', 'unknown'):
-                    record['result'] = result
+                    updates['result'] = result
         elif record.get('result') is None:
             result = self.client.json('/h3c/story/job?' + urlencode({'id': record['remote_id']}))
-            record['state'] = result['state']
+            updates['state'] = result['state']
             if result['state'] not in ('running', 'unknown'):
-                record['result'] = result
-        self.store.write(record['request_key'], record)
+                updates['result'] = result
+        if updates:
+            self._update_record(record['request_key'], record, **updates)
         return self._result(record)
