@@ -184,12 +184,35 @@ def _is_appearance_reset(box):
     return bool(box.plate_changes or (box.new_scene and not box.cut))
 
 
+def _selected_memory_target(parsed, index):
+    box = parsed.boxes[index]
+    if not box.cut or box.new_scene or box.memory != 'selected':
+        return None
+    for item in box.memories:
+        if not isinstance(item, dict):
+            continue
+        candidates = [i for i, source in enumerate(parsed.boxes) if source.id == item.get('box')]
+        if len(candidates) != 1:
+            continue
+        source = candidates[0]
+        frame = item.get('frame', 0)
+        if type(frame) is not int or frame < 0:
+            continue
+        if (source >= index if parsed.tracks is None else
+                timeline.box_start(parsed, source) * timeline.FPS + frame >= timeline.box_start(parsed, index) * timeline.FPS):
+            continue
+        return source
+    return None
+
+
 def _resolve_root(parsed, index, seen=None):
     """Find the earliest clean scene root index whose visual tone/lighting owns box `index`, or None.
 
     A `new_scene=True` cut always starts a fresh lighting/exposure root (never inheriting mean/color
-    across scene/lighting changes via `cast`, `selected`, or `scene` visual memory). An in-chain
-    `plate_changes` (or `new_scene` without `cut`) resets the root to that box for subsequent clips.
+    across scene/lighting changes via `cast`, `selected`, or `scene` visual memory). A `new_scene=False`
+    cut with `memory='selected'` follows its first valid earlier explicit memory reference across
+    intervening flashbacks or resets, while an in-chain `plate_changes` (or `new_scene` without `cut`)
+    resets the root to that box for subsequent clips.
     """
     seen = set() if seen is None else set(seen)
     if index in seen:
@@ -206,11 +229,18 @@ def _resolve_root(parsed, index, seen=None):
         return chain[0] if root is None else root
     if not box.cut or box.memory == 'off' or box.new_scene:
         return None
+    target = _selected_memory_target(parsed, index)
+    if target is not None:
+        if _is_appearance_reset(parsed.boxes[target]):
+            return target
+        root = _resolve_root(parsed, target, seen)
+        return target if root is None else root
     indices = timeline.track_indices(parsed, index)
     pos = indices.index(index)
     start_pos = max(p for p, i in enumerate(indices[:pos + 1])
                     if p == 0 or (parsed.boxes[i].cut and parsed.boxes[i].new_scene)
-                    or _is_appearance_reset(parsed.boxes[i]))
+                    or _is_appearance_reset(parsed.boxes[i])
+                    or _selected_memory_target(parsed, i) is not None)
     start = indices[start_pos]
     if start == index:
         return None
@@ -1183,6 +1213,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         receipt.schedule = None
         ref_cache.clear()
         noise_cache.clear()
+        dev_stats_cache.clear()
+        dev_tail_cache.clear()
+        last_restored = None
         try:
             if getattr(executor.class_obj, 'model_options', {}).get('context_handler') is not None:
                 raise ValueError(f'{WHO}: Context Windows are not supported.')
@@ -1203,12 +1236,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             receipt.schedule = schedule
             active_shapes[0] = latent_shapes
             active_seed[0] = int(seed) if seed is not None else 0
-            last_x0 = None
 
             def restored_callback(step, x0, x, total):
-                nonlocal last_x0
+                nonlocal last_restored
                 restored = _restored(x0, latent_shapes, segment, originals, core, internal=True)
-                last_x0 = _sample_digest(core.process_latent_out(restored.cpu()), latent_shapes)
+                last_restored = restored
                 if callback:
                     callback(step, restored, x, total)
 
@@ -1221,8 +1253,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 raise ValueError(f'{WHO}: attention balance never ran; another attention patch replaces native H3 '
                                  'attention on these blocks. Set attention_balance to 1 or remove that patch.')
             receipt.accepted = {_sample_digest(result, latent_shapes)}
-            if last_x0 is not None:
-                receipt.accepted.add(last_x0)
+            if last_restored is not None:
+                receipt.accepted.add(_sample_digest(core.process_latent_out(last_restored.cpu()), latent_shapes))
             receipt.descriptor = dict(descriptor, strength=strength, protection_mode=mode,
                                       anchor_offset=int(anchor_offset),
                                       sampling_steps=len(schedule) - 1,
@@ -1237,8 +1269,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             active_shapes[0] = None
             active_seed[0] = None
             receipt.schedule = None
+            last_restored = None
             ref_cache.clear()
             noise_cache.clear()
+            dev_stats_cache.clear()
+            dev_tail_cache.clear()
             receipt.lock.release()
 
     if clean_prefix_cpu is not None:

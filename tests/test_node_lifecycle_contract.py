@@ -27,23 +27,27 @@ def setUpModule() -> None:
     global _PREEXISTING_H3C
     _PREEXISTING_H3C = {name for name in sys.modules if name == "h3_continuity" or name.startswith("h3_continuity.")}
     _install_comfy_stubs_if_needed()
-    from h3_continuity import timeline_node as _timeline_node
-    from h3_continuity.extension import H3ContinuityExtension as _ext
-    from h3_continuity import (
-        chunk_media_nodes as _chunk_media_nodes,
-        continuous_decode as _continuous_decode,
-        disk_cache as _disk_cache,
-        minimax_image_nodes as _minimax_image_nodes,
-        nodes as _core_nodes,
-        ph3_image_nodes as _ph3_image_nodes,
-        protection as _protection,
-        scene_map as _scene_map,
-        still_nodes as _still_nodes,
-        story_node as _story_node,
-        timeline_images as _timeline_images,
-        validation as _validation,
-        windows as _windows,
-    )
+    try:
+        from h3_continuity import timeline_node as _timeline_node
+        from h3_continuity.extension import H3ContinuityExtension as _ext
+        from h3_continuity import (
+            chunk_media_nodes as _chunk_media_nodes,
+            continuous_decode as _continuous_decode,
+            disk_cache as _disk_cache,
+            minimax_image_nodes as _minimax_image_nodes,
+            nodes as _core_nodes,
+            ph3_image_nodes as _ph3_image_nodes,
+            protection as _protection,
+            scene_map as _scene_map,
+            still_nodes as _still_nodes,
+            story_node as _story_node,
+            timeline_images as _timeline_images,
+            validation as _validation,
+            windows as _windows,
+        )
+    except Exception:
+        tearDownModule()
+        raise
     globals().update(
         H3ContinuityExtension=_ext,
         chunk_media_nodes=_chunk_media_nodes,
@@ -155,6 +159,7 @@ def _install_comfy_stubs_if_needed() -> None:
 
     if "aiohttp" not in sys.modules:
         aio_mod = types.ModuleType("aiohttp")
+        aio_mod.ClientError = type("ClientError", (Exception,), {})
         aio_mod.web = types.SimpleNamespace(json_response=lambda *a, **kw: None)
         _register("aiohttp", aio_mod)
 
