@@ -450,3 +450,112 @@ test('Retracted timeline minimize hides track and splitter completely, persists 
   assert.match(css, /\.h3cx-studio\.h3cx-timeline-hidden\s+>\s+\.h3cx-track/);
   assert.match(css, /@media[^{]*max-width:600px[^{]*\{[\s\S]*?\.h3cx-minimize-track/);
 });
+
+test('Option A top bar merges workspace tabs into header, moves transient notices into bottom floating toasts with error/dismiss rules, and keeps mobile timeline bars single-row', async () => {
+  setupStudioDom();
+  const {StageTransport} = await import('../../web/h3c_transport.mjs');
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  // 1. Workspace nav lives inside header.h3cx-bar (not studio.center) and duplicate expandedNav is gone
+  assert.equal(studio.workspaceNav?.parentNode, studio.bar, 'nav.h3cx-library-nav mounts directly inside header.h3cx-bar');
+  assert.equal(studio.center.contains(studio.workspaceNav), false);
+  assert.equal(studio.expandedNav, undefined, 'Duplicate .h3cx-expanded-nav is removed');
+  assert.equal(findAll(studio.root, (n) => n.classList?.contains('h3cx-expanded-nav')).length, 0);
+
+  // 2. Transient notices live in .h3cx-toasts while blocking conflictBanner & notice stay inline in studio.root
+  assert.ok(studio.toasts, 'Studio builds .h3cx-toasts overlay stack');
+  assert.equal(studio.toasts.parentNode, studio.root);
+  assert.equal(studio.syncNoticeBanner.parentNode, studio.toasts);
+  assert.equal(studio.sizeMatchBanner.parentNode, studio.toasts);
+  assert.equal(studio.activity.parentNode, studio.toasts);
+  assert.equal(studio.exportStatus.parentNode, studio.toasts);
+  assert.equal(studio.conflictBanner.parentNode, studio.root, 'conflictBanner remains inline');
+  assert.equal(studio.notice.parentNode, studio.root, 'notice (readOnly/seamBanner) remains inline');
+
+  // 3. Toast anchor CSS positions bottom-center desktop, bottom-42px expanded, bottom-64px mobile, bottom-left landscape, and single-row mobile toolbar/transport
+  const studioCss = document.getElementById('h3cx-style')?.textContent ?? '';
+  assert.match(studioCss, /\.h3cx-toasts\s*\{[^}]*position:\s*absolute[^}]*bottom:\s*14px[^}]*left:\s*50%/i);
+  assert.match(studioCss, /\.h3cx-studio\.h3cx-timeline-expanded\s*>\s*\.h3cx-toasts\s*\{[^}]*bottom:\s*42px/i);
+  assert.match(studioCss, /@media[^{]*max-width:600px[^{]*\{[\s\S]*?\.h3cx-toasts\s*\{[^}]*bottom:\s*64px/i);
+  assert.match(studioCss, /@media[^{]*max-width:600px[^{]*\{[\s\S]*?\.h3cx-studio \.h3cx-track-toolbar\s*\{[^}]*flex-wrap:\s*nowrap[^}]*overflow-x:\s*auto/i);
+  assert.match(studioCss, /@media[^{]*max-width:600px[^{]*\{[\s\S]*?\.h3cx-studio \.h3cx-track\s*>\s*\.h3ct-hint:not\(\.problem\)\s*\{\s*display:\s*none/i);
+  new StageTransport();
+  const transportCss = document.getElementById('h3c-transport-style')?.textContent ?? '';
+  assert.match(transportCss, /@media\s*\(max-width:\s*600px\)[\s\S]*?\.h3cx-studio \.h3c-transport\s*\{[^}]*flex-wrap:\s*nowrap[^}]*overflow-x:\s*auto/i);
+
+  // 4. Sync notice auto-dismisses after timer and cancels old timers on rapid re-trigger
+  const scheduled = [];
+  const cleared = new Set();
+  let nextId = 1;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms) => {
+    const id = nextId++;
+    scheduled.push({id, fn, ms});
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { cleared.add(id); };
+  try {
+    let dismissedCount = 0;
+    studio.showSyncNotice('First sync', {onDismiss: () => { dismissedCount += 1; }});
+    assert.equal(studio.syncNoticeBanner.hidden, false);
+    const firstTimer = scheduled.at(-1);
+    assert.equal(firstTimer.ms, 6000);
+
+    // Second sync cancels first timer
+    studio.showSyncNotice('Second sync', {onDismiss: () => { dismissedCount += 10; }});
+    assert.equal(cleared.has(firstTimer.id), true, 'Second showSyncNotice cancels prior timer');
+    const secondTimer = scheduled.at(-1);
+    secondTimer.fn();
+    assert.equal(studio.syncNoticeBanner.hidden, true);
+    assert.equal(dismissedCount, 10);
+
+    // 5. Activity toast: plain completion auto-dismisses after 5000ms + shows dismiss button; actionable & error stay sticky with dismiss button; active job hides dismiss button
+    studio.showActivity({text: 'Working…', onStop: () => {}});
+    assert.equal(studio.activityDismissBtn.hidden, true, 'Active job hides dismiss button');
+    assert.equal(studio.activity.classList.contains('is-error'), false);
+
+    const beforePlain = scheduled.length;
+    studio.showActivity({text: 'Clip 1 updated.'});
+    assert.equal(studio.activityDismissBtn.hidden, false, 'Completion toast exposes dismiss button');
+    assert.equal(scheduled.length, beforePlain + 1, 'Plain completion schedules auto-dismiss');
+    assert.equal(scheduled.at(-1).ms, 5000);
+    scheduled.at(-1).fn();
+    assert.equal(studio.activity.classList.contains('h3cx-empty'), true);
+
+    const beforeAction = scheduled.length;
+    studio.showActivity({text: 'Skipped 1 clip.', actionLabel: 'Include protected', onAction: () => {}});
+    assert.equal(studio.activityDismissBtn.hidden, false);
+    assert.equal(scheduled.length, beforeAction, 'Actionable completion must NOT auto-dismiss');
+    studio.activityDismissBtn.click();
+    assert.equal(studio.activity.classList.contains('h3cx-empty'), true);
+
+    const beforeErr = scheduled.length;
+    studio.showActivity({text: 'Model returned invalid JSON', error: true});
+    assert.equal(studio.activityDismissBtn.hidden, false);
+    assert.equal(studio.activity.classList.contains('is-error'), true);
+    assert.equal(scheduled.length, beforeErr, 'Error activity must NOT auto-dismiss');
+    studio.activityDismissBtn.click();
+    assert.equal(studio.activity.classList.contains('h3cx-empty'), true);
+    assert.equal(studio.activity.classList.contains('is-error'), false);
+
+    // 6. Export error toast exposes dismiss button, hides when dismissed, and reappears for a new error
+    assert.ok(studio.exportDismissBtn, 'exportStatus includes dismiss button for sticky export errors');
+    studio._syncExportToast({building: false, exportError: 'FFmpeg failed', message: 'FFmpeg failed'});
+    assert.equal(studio.exportStatus.hidden, false);
+    assert.equal(studio.exportStatus.classList.contains('is-error'), true);
+    assert.equal(studio.exportDismissBtn.hidden, false);
+    studio.exportDismissBtn.click();
+    assert.equal(studio.exportStatus.hidden, true);
+    // Same error stays dismissed on next refresh
+    studio._syncExportToast({building: false, exportError: 'FFmpeg failed', message: 'FFmpeg failed'});
+    assert.equal(studio.exportStatus.hidden, true);
+    // New error reappears
+    studio._syncExportToast({building: false, exportError: 'Disk full', message: 'Disk full'});
+    assert.equal(studio.exportStatus.hidden, false);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});

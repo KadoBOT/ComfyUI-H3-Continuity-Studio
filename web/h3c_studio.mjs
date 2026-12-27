@@ -126,9 +126,11 @@ const CSS = `
 .h3cx-studio .h3ct-panel-tabs{flex-wrap:nowrap;overflow-x:auto;gap:0;border-bottom:1px solid #434b58;margin-bottom:10px}
 .h3cx-studio .h3ct-panel-tabs [role=tab]{white-space:nowrap;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;font-size:12px;min-height:38px;padding:6px!important}
 .h3cx-studio .h3ct-panel-tabs [aria-selected=true]{border-bottom-color:#9dbef1;color:#d6e5ff;background:#293342}
-.h3cx-library-nav{gap:0!important;margin:0!important;padding:0 10px;background:#1d2027;border-bottom:1px solid #343a46;flex-wrap:nowrap!important;overflow-x:auto}
-.h3cx-library-nav [role=tab]{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;white-space:nowrap;padding:8px 10px!important;min-height:40px}
-.h3cx-library-nav [aria-selected=true]{background:#283342;border-bottom-color:#9dbef1;color:#d6e5ff}
+.h3cx-library-nav{display:inline-flex;align-items:center;gap:2px!important;margin:0!important;padding:2px;background:#12151c;border:1px solid #2c313c;border-radius:6px;flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none;flex:0 1 auto;min-width:0}
+.h3cx-library-nav [role=tab]{border:0;border-radius:4px;background:transparent;color:var(--h3b-muted);white-space:nowrap;padding:3px 9px!important;min-height:26px;font-size:12px;font-weight:500}
+.h3cx-library-nav [role=tab]:hover{color:#e8ecf2;background:#ffffff0d;filter:none}
+.h3cx-library-nav [aria-selected=true]{background:var(--h3b-pressed);color:#e3edff}
+.h3cx-library-nav [role=tab]:focus-visible{outline:2px solid #8fbcff;outline-offset:-2px}
 .h3cx-inspector .h3ct-panel{border:0;background:transparent;padding:0}
 .h3cx-inspector .h3ct-tabpanel>details,.h3cx-inspector .h3ct-audio-settings{border:0;border-top:1px solid #343a46;border-radius:0;padding:8px 0;margin:0}
 .h3cx-inspector summary{font-size:13px;font-weight:500;padding:4px 0;cursor:pointer}.h3cx-inspector details[open]>summary{margin-bottom:6px}
@@ -136,8 +138,8 @@ const CSS = `
 .h3cx-inspector textarea{font-size:13px;line-height:1.5}.h3ct-overlap-toggle,.h3ct-overlap-sources{display:flex;align-items:center;gap:8px;margin:12px 0}
 .h3ct-overlap-row,.h3ct-overlap-row .h3ct-track-body{min-height:34px}.h3ct-overlap-mark{position:absolute;top:2px;min-height:28px;z-index:2;white-space:nowrap}
 .h3cx-project-actions{gap:3px}.h3cx-track-toolbar{gap:8px}.h3cx-studio ::selection{background:#45648d;color:#fff}.h3cx-studio input,.h3cx-studio textarea{caret-color:#c5dcff}
-@media(pointer:coarse){.h3cx-library-nav [role=tab],.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
-.h3cx-center>.h3cx-library-nav,.h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
+@media(pointer:coarse){.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
+.h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
 .h3cx-activity.h3cx-empty{display:none}
 .h3cx-studio{--h3b-bg:#252a33;--h3b-line:#3a414d;--h3b-hover:#2e343f;--h3b-hover-line:#4b5363;--h3b-text:#dfe3ea;--h3b-muted:#aab1bd;--h3b-accent:#3d6bb8;--h3b-accent-line:#5283d6;--h3b-pressed:#2a3a55;--h3b-pressed-line:#5b84c9}
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:3px 10px;
@@ -400,11 +402,19 @@ const CSS = `
 .h3cx-track > .h3ct-lane > .h3ct-stack { order: 4; }
 .h3cx-track > .h3ct-lane > .h3ct-stills { order: 5; border-top: 1px solid #262b36; }
 .h3cx-track > .h3ct-lane > .h3ct-audio { order: 6; }
-.h3cx-bar { flex: 0 0 auto; min-height: 50px; flex-wrap: wrap; }
+.h3cx-bar { flex: 0 0 auto; min-height: 44px; flex-wrap: nowrap; gap: 6px; padding: 4px 10px; }
 .h3cx-bar > * { min-width:0; max-width:100%; }
-.h3cx-bar .h3cx-slot { flex-wrap:wrap; }
+.h3cx-bar .h3cx-slot { flex-wrap:nowrap; white-space:nowrap; }
 .h3cx-name { white-space: nowrap; overflow: hidden; }
-.h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:4px 10px; border-bottom:1px solid #2c313c; }
+.h3cx-toasts { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); z-index:46; display:flex; flex-direction:column-reverse; align-items:center; gap:6px; max-width:min(520px, calc(100vw - 400px)); pointer-events:none; }
+.h3cx-studio.h3cx-timeline-expanded > .h3cx-toasts { bottom:42px; }
+.h3cx-toasts > * { pointer-events:auto; max-width:100%; border-radius:8px; box-shadow:0 10px 28px rgba(0,0,0,.48); }
+.h3cx-activity { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-height:32px; padding:6px 10px; background:rgba(22,26,34,.96); border:1px solid #353e4f; font-size:12px; color:#dfe6f2; }
+.h3cx-activity.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
+.h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; padding:6px 10px; background:rgba(22,26,34,.96); border:1px solid #353e4f; font-size:12px; color:#dfe6f2; overflow-wrap:anywhere; }
+.h3cx-export-status.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
+.h3cx-toast-dismiss { margin-left:auto; min-height:22px !important; min-width:22px !important; padding:0 6px !important; background:transparent !important; border-color:transparent !important; color:inherit !important; opacity:.82; }
+.h3cx-toast-dismiss:hover:not(:disabled) { background:#ffffff18 !important; opacity:1; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
 .h3cx-progress { white-space:normal; }
@@ -462,6 +472,7 @@ const CSS = `
 .h3cx-history-list .h3cx-future { opacity:.65; }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
+@media(max-width:1240px) { .h3cx-bar .h3cx-slot { display:none; } }
 @media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
 @media(max-width:899px) {
  .h3cx-main, .h3cx-references-hidden .h3cx-main, .h3cx-inspector-hidden .h3cx-main, .h3cx-references-hidden.h3cx-inspector-hidden .h3cx-main { grid-template-columns:minmax(0,1fr); }
@@ -470,17 +481,20 @@ const CSS = `
  .h3cx-inspector-open .h3cx-inspector { display:flex; position:absolute; inset:0 0 0 auto; width:min(346px,100%); z-index:3; box-shadow:-8px 0 24px #0008; }
  .h3cx-library { display:none; }
  .h3cx-library-open .h3cx-library { display:block; position:absolute; inset:0 auto 0 0; width:256px; z-index:2; box-shadow:8px 0 24px #0008; }
- .h3cx-bar { flex-wrap:wrap; }
+ .h3cx-bar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
  .h3cx-bar .h3cx-slot { display:none; }
 }
+@media(max-width:760px) { .h3cx-bar .h3cx-library-nav .h3ci-caption { display:none; } }
 @media ${MOBILE_QUERY} {
  .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
- .h3cx-bar { min-height:56px; flex-wrap:nowrap; padding:6px 12px; }
+ .h3cx-bar { min-height:48px; flex-wrap:nowrap; padding:4px 10px; }
+ .h3cx-bar .h3cx-library-nav { display:none; }
  .h3cx-bar .h3cx-pane-toggles, .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-timeline-toggle, .h3cx-bar .h3cx-inspector-toggle,
  .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
- .h3cx-activity { min-height:0; max-height:20dvh; overflow:auto; padding:4px 12px; gap:4px; font-size:12px; }
+ .h3cx-toasts { bottom:64px; left:8px; right:8px; transform:none; max-width:none; align-items:stretch; }
+ .h3cx-activity { min-height:0; max-height:22dvh; overflow:auto; padding:6px 10px; gap:6px; font-size:12px; }
  .h3cx-activity.h3cx-empty { display:none; }
  .h3cx-main { display:flex; overflow:hidden; overflow:clip; }
  .h3cx-main > .h3cx-center, .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { display:none; }
@@ -488,7 +502,6 @@ const CSS = `
  .h3cx-studio[data-mobile-page="references"] .h3cx-library { display:block; }
  .h3cx-studio[data-mobile-page="clip"] .h3cx-inspector { display:flex; }
  .h3cx-main > .h3cx-library, .h3cx-main > .h3cx-inspector { position:static; width:100%; flex:1; box-shadow:none; border:0; }
- .h3cx-center > .h3cx-library-nav { display:none; }
  .h3cx-player { padding:8px 12px; }
  .h3cx-stage { flex:1 0 120px; }
  .h3cx-switch { gap:6px; }
@@ -498,8 +511,9 @@ const CSS = `
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
  .h3cx-studio .h3cx-track, .h3cx-track { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
- .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:8px; overflow-y:auto; }
+ .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:6px 8px; overflow-y:auto; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }
+ .h3cx-studio .h3cx-track > .h3ct-hint:not(.problem) { display:none; }
  .h3cx-track .h3ct-lane { overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-lane > .h3ct-stills, .h3cx-track .h3ct-lane > .h3ct-ruler,
  .h3cx-track .h3ct-lane > .h3ct-track, .h3cx-track .h3ct-lane > .h3ct-track-editor,
@@ -515,7 +529,9 @@ const CSS = `
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio summary { padding:8px 10px; }
  .h3cx-studio .h3ct-still { min-height:0; padding:0; }
  .h3cx-studio .h3ct-lane .h3ci-button.h3ct-lane-action { min-height:32px; min-width:32px; padding:4px !important; }
- .h3cx-studio .h3cx-track-toolbar { gap:4px 6px; margin-bottom:4px; }
+ .h3cx-studio .h3cx-track-toolbar { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; gap:4px; margin-bottom:4px; padding-bottom:2px; }
+ .h3cx-studio .h3cx-track-toolbar > * { flex-shrink:0; }
+ .h3cx-studio .h3cx-track-toolbar .h3cx-slot { flex-wrap:nowrap; }
  .h3cx-studio .h3cx-track-toolbar button.h3ct-button,
  .h3cx-studio .h3cx-track-toolbar .h3ct-button { min-height:34px; padding:4px 8px; font-size:12px; }
  .h3cx-studio .h3cx-track-toolbar .h3ci-button:has(>.h3ci-sr) { min-width:34px; min-height:34px; padding:4px !important; }
@@ -523,6 +539,7 @@ const CSS = `
  .h3cx-studio .h3ct-track-footer .h3ct-button,
  .h3cx-studio .h3ct-track-footer .h3ci-button { min-height:34px; min-width:34px; padding:4px 8px; }
  .h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:inline-flex; }
+ .h3cx-studio .h3cx-toasts .h3ct-button { min-height:30px; padding:3px 8px; font-size:12px; }
  .h3cx-live-pip { width:min(340px, calc(100vw - 24px)); right:12px; bottom:66px; }
  .h3cx-studio .h3cx-live-pip .h3ct-button { min-height:30px; padding:3px 8px; font-size:11px; }
  .h3cx-studio .h3cx-live-pip .h3cx-live-pip-close { min-width:30px; padding:3px 6px; }
@@ -562,9 +579,10 @@ const CSS = `
  .h3cx-studio .h3ct-marker::after { content:""; position:absolute; inset:-16px; }
 }
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
-  padding:6px 12px; font-size:12px; border-bottom:1px solid #2c313c; }
-.h3cx-conflict-banner { background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
-.h3cx-sync-notice { background:#1d2b3c; color:#d6e5ff; border-bottom-color:#35527a; }
+  padding:6px 12px; font-size:12px; border:1px solid #2c313c; }
+.h3cx-conflict-banner { border-width:0 0 1px 0; background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
+.h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
+.h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-height:22px !important; padding:0 6px !important; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
@@ -573,12 +591,11 @@ const CSS = `
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
 @media (max-width:1100px) and (max-height:500px) {
- .h3cx-bar { min-height:44px; padding:4px 10px; }
+ .h3cx-bar { min-height:42px; padding:4px 10px; }
  .h3cx-mobile-nav { padding:4px 4px calc(4px + env(safe-area-inset-bottom)); }
+ .h3cx-toasts { bottom:54px; left:8px; right:auto; transform:none; max-width:min(380px, calc(100vw - 368px)); align-items:flex-start; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { padding:4px 8px; }
  .h3cx-track .h3ct-track { height:56px; }
- .h3cx-studio .h3cx-track-toolbar { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; }
- .h3cx-studio .h3cx-track-toolbar > * { flex-shrink:0; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { min-height:170px; }
 }
 .h3cx-studio.h3cx-timeline-hidden > .h3cx-track,
@@ -597,11 +614,7 @@ const CSS = `
 .h3cx-studio.h3cx-timeline-expanded .h3cx-story-quick { display:none; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track { flex:1 1 auto; min-height:0; max-height:none; width:100%; border-top:0; display:flex; flex-direction:column; overflow:hidden; padding:6px 10px 0; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track > :not(.h3cet-root) { flex-shrink:0; }
-.h3cx-expanded-nav { display:none; align-items:center; gap:2px; padding:2px; border-radius:6px; background:#12151c; border:1px solid #2c313c; }
-.h3cx-studio.h3cx-timeline-expanded .h3cx-expanded-nav { display:inline-flex; }
-.h3cx-studio .h3cx-expanded-nav .h3ct-button { min-height:24px; padding:2px 8px !important; border:0; background:transparent; color:var(--h3b-muted); font-size:12px; }
-.h3cx-studio .h3cx-expanded-nav .h3ct-button:hover:not(:disabled) { color:#eef3fb; background:#ffffff10; }
-@media ${MOBILE_QUERY} { .h3cx-expand-track, .h3cx-minimize-track, .h3cx-expanded-nav { display:none !important; } }
+@media ${MOBILE_QUERY} { .h3cx-expand-track, .h3cx-minimize-track { display:none !important; } }
 `;
 
 function ensureStyle() {
@@ -677,6 +690,12 @@ export class Studio {
     this.mobilePage = 'viewer';
     this._conflictCallbacks = null;
     this._syncNoticeOnDismiss = null;
+    this._syncNoticeTimer = null;
+    this._syncNoticeAutoMs = 0;
+    this._activityAutoTimer = null;
+    this._activityAutoMs = 0;
+    this._dismissedExportError = '';
+    this._lastExportError = '';
     this._activityOverride = null;
     this._stillBatchActivity = false;
     this._userToggledBackend = null;
@@ -850,6 +869,7 @@ export class Studio {
     this.progressEl.setAttribute('aria-live', 'polite');
     this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
       () => this._stopActiveRender(), 'h3cx-stop');
+    this.stopButton.hidden = true;
     this.livePipButton = button('PiP', 'Pin a floating live render preview across all Studio screens',
       () => this.setLivePipPinned(!this._livePipPinned), 'h3cx-live-pip-trigger');
     this.livePipButton.hidden = true;
@@ -886,6 +906,9 @@ export class Studio {
     this.inspectorToggle = button('Inspector', 'Show or hide Inspector sidebar', () => this.setInspectorVisible(!this.inspectorVisible), 'h3cx-inspector-toggle');
     this.inspectorToggle.setAttribute('aria-controls', 'h3cx-inspector');
     const bar = el('header', 'h3cx-bar');
+    this.workspaceNav = el('nav', 'h3cx-library-nav');
+    this.workspaceNav.setAttribute('role', 'tablist');
+    this.workspaceNav.setAttribute('aria-label', 'Workspace views');
     this.projectActions = el('div', 'h3cx-project-actions');
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
@@ -894,7 +917,7 @@ export class Studio {
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
-    bar.append(close, this.nameEl, this.summarySlot, this.savedSlot,
+    bar.append(close, this.nameEl, this.workspaceNav, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
     this.bar = bar;
     this.buildHistory();
@@ -926,6 +949,10 @@ export class Studio {
     }, 'h3cx-sync-notice-dismiss');
     this.syncNoticeDismissBtn.setAttribute('aria-label', 'Dismiss update notice');
     this.syncNoticeBanner.append(this.syncNoticeText, this.syncNoticeDismissBtn);
+    this.syncNoticeBanner.addEventListener('pointerenter', () => this._pauseSyncNoticeTimer());
+    this.syncNoticeBanner.addEventListener('focusin', () => this._pauseSyncNoticeTimer());
+    this.syncNoticeBanner.addEventListener('pointerleave', () => this._resumeSyncNoticeTimer());
+    this.syncNoticeBanner.addEventListener('focusout', () => this._resumeSyncNoticeTimer());
 
     const activity = el('div', 'h3cx-activity');
     this.writerCancel = el('span', 'h3cx-slot');
@@ -938,7 +965,16 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    this.activityDismissBtn = button('×', 'Dismiss status notice', () => {
+      this.hideActivity();
+    }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
+    this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
+    this.activityDismissBtn.hidden = true;
+    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn, this.activityDismissBtn);
+    activity.addEventListener('pointerenter', () => this._pauseActivityTimer());
+    activity.addEventListener('focusin', () => this._pauseActivityTimer());
+    activity.addEventListener('pointerleave', () => this._resumeActivityTimer());
+    activity.addEventListener('focusout', () => this._resumeActivityTimer());
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -984,7 +1020,13 @@ export class Studio {
     this.exportProgress = el('progress');
     this.exportProgress.setAttribute('aria-label', 'Assembling video');
     this.exportMessage = el('span');
-    this.exportStatus.append(this.exportProgress, this.exportMessage);
+    this.exportDismissBtn = button('×', 'Dismiss export error', () => {
+      this._dismissedExportError = this._lastExportError || this.exportMessage.textContent || '';
+      this.exportStatus.hidden = true;
+    }, 'h3cx-toast-dismiss h3cx-export-dismiss');
+    this.exportDismissBtn.setAttribute('aria-label', 'Dismiss export error');
+    this.exportDismissBtn.hidden = true;
+    this.exportStatus.append(this.exportProgress, this.exportMessage, this.exportDismissBtn);
     this.exportStatus.hidden = true;
     const stage = this.stage = el('div', 'h3cx-stage');
     this.screen = el('div', 'h3cx-screen');
@@ -1034,13 +1076,12 @@ export class Studio {
     starterActions.append(starterStoryBtn, starterCastBtn);
     this.starterCta.append(starterText, starterActions);
     this.player = player;
-    player.append(views, this.exportStatus, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
     this.library.setAttribute('aria-label', 'References');
-    const nav = el('nav', 'h3cx-library-nav');
-    nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', 'Workspace views');
+    const nav = this.workspaceNav;
     this.pageButtons = {};
     this.pages = {};
     for (const name of ['box', 'patch', 'audio', 'text', 'overlap', 'timeline', 'pictures', 'refmods', ...FOCUS]) {
@@ -1178,7 +1219,7 @@ export class Studio {
       section('Graph settings', notes, back));
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
-    center.append(nav, player, this.focus);
+    center.append(player, this.focus);
     const main = el('div', 'h3cx-main');
     main.append(this.library, center, this.inspector);
     this.mobileMore = el('section', 'h3cx-mobile-more');
@@ -1231,18 +1272,6 @@ export class Studio {
       button('', '', () => this.openFocus('story'), 'h3cx-story-quick'),
       'wand', 'Open AI Story',
     );
-    const expandedNav = this.expandedNav = el('span', 'h3cx-expanded-nav');
-    expandedNav.setAttribute('aria-label', 'Workspace pages');
-    const viewerNavBtn = button('Viewer', 'Open Viewer', () => this.backToViewer());
-    decorateIcon(viewerNavBtn, 'viewer', 'Viewer', {text: true});
-    viewerNavBtn.dataset.expandedNav = 'viewer';
-    expandedNav.append(viewerNavBtn);
-    for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References']]) {
-      const navBtn = button(label, `Open ${label}`, () => this.openFocus(page));
-      decorateIcon(navBtn, iconName, label, {text: true});
-      navBtn.dataset.expandedNav = page;
-      expandedNav.append(navBtn);
-    }
     const toolbarActions = el('span', 'h3cx-slot');
     toolbarActions.append(this.storyQuickButton, this.actionsSlot);
     this.mobileEditClipBtn = button('Edit clip', 'Open the Clip inspector for the selected clip',
@@ -1253,12 +1282,15 @@ export class Studio {
     decorateIcon(this.expandTrackBtn, 'maximize', 'Expand timeline');
     this.expandTrackBtn.dataset.icon = 'maximize';
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), expandedNav, toolbarActions, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
-    this.track.append(this.sizeMatchBanner, toolbar, this.transport.root);
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
+    this.track.append(toolbar, this.transport.root);
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
-    root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav, this.livePip);
+    this.toasts = el('div', 'h3cx-toasts');
+    this.toasts.setAttribute('aria-label', 'Studio notifications');
+    this.toasts.append(this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
+    root.append(bar, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.applyLayout();
     // Ctrl + scroll over the lane zooms about the pointer; plain scroll still pans.
     // Coalesce burst wheel events per animation frame to prevent layout thrashing on fast trackpad/wheel zooms.
@@ -1749,7 +1781,27 @@ export class Studio {
     if (this.conflictBanner) this.conflictBanner.hidden = true;
   }
 
-  showSyncNotice(detail, {onDismiss = null} = {}) {
+  _pauseSyncNoticeTimer() {
+    if (this._syncNoticeTimer) {
+      clearTimeout(this._syncNoticeTimer);
+      this._syncNoticeTimer = null;
+    }
+  }
+
+  _resumeSyncNoticeTimer() {
+    if (this.syncNoticeBanner?.hidden || !(this._syncNoticeAutoMs > 0)) return;
+    this._pauseSyncNoticeTimer();
+    const timer = setTimeout(() => {
+      this._syncNoticeTimer = null;
+      const cb = this._syncNoticeOnDismiss;
+      this.hideSyncNotice();
+      cb?.();
+    }, this._syncNoticeAutoMs);
+    timer?.unref?.();
+    this._syncNoticeTimer = timer;
+  }
+
+  showSyncNotice(detail, {onDismiss = null, autoHideMs = 6000} = {}) {
     let text = '';
     if (typeof detail === 'string') {
       text = detail.trim();
@@ -1767,34 +1819,69 @@ export class Studio {
       this.hideSyncNotice();
       return;
     }
+    this._pauseSyncNoticeTimer();
     setText(this.syncNoticeText, text);
     this._syncNoticeOnDismiss = onDismiss;
+    this._syncNoticeAutoMs = Number.isFinite(autoHideMs) && autoHideMs > 0 ? autoHideMs : 0;
     this.syncNoticeBanner.hidden = false;
+    this._resumeSyncNoticeTimer();
   }
 
   hideSyncNotice() {
+    this._pauseSyncNoticeTimer();
+    this._syncNoticeAutoMs = 0;
     this._syncNoticeOnDismiss = null;
     if (this.syncNoticeText) setText(this.syncNoticeText, '');
     if (this.syncNoticeBanner) this.syncNoticeBanner.hidden = true;
   }
 
-  showActivity({text = '', onStop = null, actionLabel = '', onAction = null} = {}) {
+  _pauseActivityTimer() {
+    if (this._activityAutoTimer) {
+      clearTimeout(this._activityAutoTimer);
+      this._activityAutoTimer = null;
+    }
+  }
+
+  _resumeActivityTimer() {
+    if (!this._activityOverride || !(this._activityAutoMs > 0)) return;
+    this._pauseActivityTimer();
+    const timer = setTimeout(() => {
+      this._activityAutoTimer = null;
+      this.hideActivity();
+    }, this._activityAutoMs);
+    timer?.unref?.();
+    this._activityAutoTimer = timer;
+  }
+
+  showActivity({text = '', onStop = null, actionLabel = '', onAction = null, error = false, autoHideMs = 5000} = {}) {
+    this._pauseActivityTimer();
     this._stillBatchActivity = false;
-    this._activityOverride = {text, onStop, actionLabel, onAction};
-    setText(this.writerMessage, text);
-    this.activityStopBtn.hidden = typeof onStop !== 'function';
+    const isError = Boolean(error);
+    const hasStop = typeof onStop === 'function';
     const hasAction = Boolean(actionLabel) && typeof onAction === 'function';
+    this._activityOverride = {text, onStop, actionLabel, onAction, error: isError};
+    setText(this.writerMessage, text);
+    this.activityStopBtn.hidden = !hasStop;
     setText(this.activityActionBtn, actionLabel);
     this.activityActionBtn.hidden = !hasAction;
+    if (this.activityDismissBtn) this.activityDismissBtn.hidden = !text || hasStop;
+    this.activity?.classList?.toggle?.('is-error', isError);
+    this._activityAutoMs = (!hasStop && !hasAction && !isError && text && Number.isFinite(autoHideMs) && autoHideMs > 0)
+      ? autoHideMs : 0;
     this._syncActivityVisibility();
+    this._resumeActivityTimer();
   }
 
   hideActivity() {
+    this._pauseActivityTimer();
+    this._activityAutoMs = 0;
     this._stillBatchActivity = false;
     this._activityOverride = null;
     if (this.writerMessage) setText(this.writerMessage, '');
     if (this.activityStopBtn) this.activityStopBtn.hidden = true;
     if (this.activityActionBtn) this.activityActionBtn.hidden = true;
+    if (this.activityDismissBtn) this.activityDismissBtn.hidden = true;
+    this.activity?.classList?.remove?.('is-error');
     this._syncActivityVisibility?.();
   }
 
@@ -1818,15 +1905,17 @@ export class Studio {
 
   _syncActivityVisibility() {
     if (!this.activity) return;
+    const hasLiveJob = !(this.stopButton?.hidden ?? true)
+      || !(this.pauseButton?.hidden ?? true)
+      || !(this.resumeButton?.hidden ?? true)
+      || !(this.skipStepButton?.hidden ?? true)
+      || !(this.cancelBatchButton?.hidden ?? true)
+      || !(this.activityStopBtn?.hidden ?? true);
+    if (this.activityDismissBtn && hasLiveJob) this.activityDismissBtn.hidden = true;
     const empty = !this.progressEl?.textContent
       && !this.writerMessage?.textContent
-      && (this.stopButton?.hidden ?? true)
+      && !hasLiveJob
       && (this.livePipButton?.hidden ?? true)
-      && (this.pauseButton?.hidden ?? true)
-      && (this.resumeButton?.hidden ?? true)
-      && (this.skipStepButton?.hidden ?? true)
-      && (this.cancelBatchButton?.hidden ?? true)
-      && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
@@ -2090,7 +2179,7 @@ export class Studio {
       this.refreshNativeStory({checkpoints: false});
       this.refresh();
     } catch (err) {
-      this.showActivity({text: err?.message ?? String(err)});
+      this.showActivity({text: err?.message ?? String(err), error: true});
     }
   }
 
@@ -2781,6 +2870,25 @@ export class Studio {
     return hasPlayableSequence(editor?.state ?? null, status);
   }
 
+  _syncExportToast({building = false, exportError = '', message = ''} = {}) {
+    const err = building ? '' : String(exportError || '');
+    if (building) {
+      this._dismissedExportError = '';
+      this._lastExportError = '';
+    } else if (err && err !== this._lastExportError) {
+      this._dismissedExportError = '';
+      this._lastExportError = err;
+    } else if (!err) {
+      this._lastExportError = '';
+    }
+    const suppressed = Boolean(!building && err && err === this._dismissedExportError);
+    setText(this.exportMessage, suppressed ? '' : message);
+    this.exportProgress.hidden = !building;
+    if (this.exportDismissBtn) this.exportDismissBtn.hidden = building || !err || suppressed;
+    this.exportStatus.classList.toggle('is-error', Boolean(!building && err && !suppressed));
+    this.exportStatus.hidden = !this.exportMessage.textContent;
+  }
+
   openFullView() {
     const editor = this.host?.editor;
     if (!editor) return;
@@ -2872,6 +2980,7 @@ export class Studio {
       this.cancelBatchButton.hidden = managed || !batchPaused;
       setText(this.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
     }
+    this.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || this._activityOverride?.error));
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();
@@ -3425,6 +3534,10 @@ export class Studio {
       this._wheelZoomRaf = 0;
       this._wheelZoomFactor = 1;
     }
+    this._pauseSyncNoticeTimer?.();
+    this._pauseActivityTimer?.();
+    this._dismissedExportError = '';
+    this._lastExportError = '';
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this._resetLivePip?.();
@@ -5324,10 +5437,9 @@ export class Studio {
       : previewPending ? 'video so far'
       : buildingMaster ? 'master full video'
       : exportState?.building_quality === 'draft' ? 'fast preview' : 'full video';
-    setText(this.exportMessage, building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
-      : exportError);
-    this.exportProgress.hidden = !building;
-    this.exportStatus.hidden = !this.exportMessage.textContent;
+    const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
+      : exportError;
+    this._syncExportToast({building, exportError, message: exportMsg});
     const view = this.view ?? 'take';
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
     this.takeButton.setAttribute('aria-pressed', String(view === 'take'));

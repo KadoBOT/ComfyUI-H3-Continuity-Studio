@@ -47,7 +47,12 @@ const CSS = `
 }
 @media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
   .h3cx-studio .h3c-transport {
-    gap: 4px 6px; padding: 4px 6px; margin-bottom: 4px;
+    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+    gap: 4px 6px; padding: 3px 6px; margin-bottom: 4px;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-group,
+  .h3cx-studio .h3c-transport .h3c-tr-extra {
+    flex-wrap: nowrap; flex: 0 0 auto;
   }
   .h3cx-studio .h3c-transport button.h3ct-button,
   .h3cx-studio .h3c-transport .h3ct-button:not([role=tab]) {
@@ -62,15 +67,6 @@ const CSS = `
   }
   .h3cx-studio .h3c-transport .h3c-tr-timecode {
     margin-left: 0; padding: 2px 6px; font-size: 11px;
-  }
-}
-@media (max-width: 1100px) and (max-height: 500px) {
-  .h3cx-studio .h3c-transport {
-    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
-  }
-  .h3cx-studio .h3c-transport .h3c-tr-group,
-  .h3cx-studio .h3c-transport .h3c-tr-extra {
-    flex-wrap: nowrap; flex: 0 0 auto;
   }
 }
 `;
