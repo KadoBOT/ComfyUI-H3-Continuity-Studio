@@ -12,6 +12,9 @@ from ..transport import StudioError
 from .registry import ToolGroup, studio_tool
 
 _ACTIVE_STATES = frozenset({'accepted', 'queued', 'running', 'submitting'})
+_POLL_INITIAL_INTERVAL = 0.5
+_POLL_MAX_INTERVAL = 5.0
+_POLL_BACKOFF_FACTOR = 2.0
 
 
 def _require_batch_id(batch_id: str | None, action: str) -> str:
@@ -66,6 +69,7 @@ class JobTools(ToolGroup):
             return result
 
         deadline = started + float(wait_seconds)
+        interval = _POLL_INITIAL_INTERVAL
         while result.get('state') in _ACTIVE_STATES:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -76,7 +80,8 @@ class JobTools(ToolGroup):
                     await ctx.report_progress(elapsed, float(wait_seconds), f"Job {job.id}: {result.get('state')}")
                 except Exception:
                     pass
-            await anyio.sleep(min(0.5, remaining))
+            await anyio.sleep(min(interval, remaining))
+            interval = min(_POLL_MAX_INTERVAL, interval * _POLL_BACKOFF_FACTOR)
             result = await anyio.to_thread.run_sync(lambda: self._poll_once(job, include_history=include_history))
         return result
 
