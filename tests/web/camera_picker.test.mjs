@@ -1079,7 +1079,9 @@ test('CameraPickerModal freezes movement GIFs onto cached aria-hidden canvas, an
     assert.equal(fpvImg.hidden, false);
     assert.equal(findAll(fpvCard, (n) => n.tagName === 'CANVAS').length, 0);
 
+    assert.ok(modal._stillFrames.size > 0);
     modal.destroy();
+    assert.equal(modal._stillFrames.size, 0);
   } finally {
     document.createElement = origCreateElement;
     globalThis.matchMedia = origMatchMedia;

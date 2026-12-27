@@ -665,6 +665,7 @@ export class CameraPickerModal {
     this._motionBtn = null;
     this._slotsEl = null;
     this._modeTabs.clear();
+    this._stillFrames.clear();
     this._cardEntries = [];
     this._recipeBtns = [];
   }

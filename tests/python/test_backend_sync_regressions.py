@@ -418,17 +418,14 @@ class BackendSyncRegressionsTest(unittest.TestCase):
     def test_agent_list_projects_skips_malformed_project_api_error(self):
         project_store.save_current("good_proj", title="Good", sequence="seq_good", timeline={"version": 1, "prompt": "", "boxes": []})
         project_store.save_current("bad_proj", title="Bad", sequence="seq_bad", timeline={"version": 1, "prompt": "", "boxes": []})
+        project_store.save_workflow_snapshot("bad_proj", {"nodes": "not-a-list", "links": []}, None)
 
-        def fake_read(target):
-            if target["project_id"] == "bad_proj":
-                raise APIError("invalid_snapshot", "Malformed workflow_snapshot.json", status=422)
-            return {"revision": 1, "execution_ready": True}
-
-        with mock.patch.object(agent_projects, "read", side_effect=fake_read):
+        with self.assertLogs(level="WARNING") as logs:
             result = agent_projects.list_projects()
 
         ids = [row["target"]["project_id"] for row in result["projects"]]
         self.assertEqual(ids, ["good_proj"])
+        self.assertTrue(any("bad_proj" in msg for msg in logs.output))
 
     def test_project_updated_ws_payload_includes_title_on_save_and_restore(self):
         import sys

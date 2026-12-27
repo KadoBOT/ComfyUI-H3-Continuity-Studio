@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -307,6 +308,216 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertEqual(Path(folder, "seg_0002.mp4").read_bytes(), b"new-t2b")
         archived_created = {t["entry"]["created"] for t in takes.saved_takes(folder) if t["entry"]}
         self.assertEqual(archived_created, {"2026-11-29T09:10:01", "2026-11-29T09:10:02"})
+        self.assertFalse(any(cp["name"] == "Before restore" for cp in project_store.list_checkpoints("proj-mid")))
+
+    def test_checkpoint_restore_rejects_invalid_prompt_spec_in_phase_1(self):
+        folder = self._seq_folder("seq_bad_ps")
+        t1 = _seg_entry(1, "a", "2026-11-29T09:20:01", seed=1)
+        t2 = _seg_entry(2, "b", "2026-11-29T09:20:02", seed=2)
+        _write_take_files(folder, t1, b"orig-t1")
+        _write_take_files(folder, t2, b"orig-t2")
+        manifest = {"version": 1, "name": "seq_bad_ps", "segments": [t1, t2], "takes": []}
+        store.write_manifest(folder, manifest)
+
+        tl_valid = document([box("a", 22, prompt="A1", seed=1), box("b", 22, prompt="B1", seed=2)])
+        project_store.save_current("proj-bad-ps", title="Prompt Spec Guard", sequence="seq_bad_ps", timeline=tl_valid)
+
+        # Save a checkpoint whose box has an invalid prompt_spec (save_checkpoint does not run sync_timeline_prompts).
+        tl_bad_box = copy.deepcopy(tl_valid)
+        tl_bad_box["boxes"][1]["prompt_spec"] = {"invalid_field": "boom"}
+        c_bad = project_store.save_checkpoint("proj-bad-ps", "Bad Prompt Spec", timeline=tl_bad_box, sequence="seq_bad_ps")
+
+        # Advance active take seg_0002 to t3 so Phase 2 would have to swap files if Phase 1 did not reject first.
+        now = datetime.datetime(2026, 11, 29, 9, 25, 0)
+        rel_t2 = store.move_take(folder, "seg_0002", now)
+        t3 = _seg_entry(2, "b", "2026-11-29T09:25:00", seed=3)
+        _write_take_files(folder, t3, b"active-t3")
+        manifest["segments"] = [t1, t3]
+        manifest["takes"] = [{"index": 2, "archived": now.isoformat(timespec="seconds"), "folder": rel_t2}]
+        store.write_manifest(folder, manifest)
+
+        tl_now = document([box("a", 22, prompt="A1", seed=1), box("b", 22, prompt="B3", seed=3)])
+        project_store.save_current("proj-bad-ps", title="Prompt Spec Guard", sequence="seq_bad_ps", timeline=tl_now)
+
+        manifest_before = Path(folder, store.MANIFEST).read_text(encoding="utf-8")
+        current_before = project_store.load_current("proj-bad-ps")
+        checkpoints_before = project_store.list_checkpoints("proj-bad-ps")
+
+        with mock.patch.object(store, "put_back_take", wraps=store.put_back_take) as put_back_spy:
+            with self.assertRaises(ValueError):
+                project_store.restore_checkpoint("proj-bad-ps", c_bad["id"])
+            put_back_spy.assert_not_called()
+
+        # Active takes, archived takes, manifest.json, studio.sqlite3, and checkpoint list are completely unchanged.
+        self.assertEqual(Path(folder, "seg_0001.mp4").read_bytes(), b"orig-t1")
+        self.assertEqual(Path(folder, "seg_0002.mp4").read_bytes(), b"active-t3")
+        archived_created = {t["entry"]["created"] for t in takes.saved_takes(folder) if t["entry"]}
+        self.assertEqual(archived_created, {"2026-11-29T09:20:02"})
+        self.assertEqual(Path(folder, store.MANIFEST).read_text(encoding="utf-8"), manifest_before)
+        self.assertEqual(project_store.load_current("proj-bad-ps"), current_before)
+        checkpoints_after = project_store.list_checkpoints("proj-bad-ps")
+        self.assertEqual(checkpoints_after, checkpoints_before)
+        self.assertFalse(any(cp["name"] == "Before restore" for cp in checkpoints_after))
+
+    def test_checkpoint_restore_rolls_back_phase_3_save_current_errors(self):
+        for exc_cls, exc_msg in (
+            (ValueError, "simulated phase 3 validation error"),
+            (sqlite3.OperationalError, "database is locked"),
+        ):
+            with self.subTest(error=exc_cls.__name__):
+                seq = f"seq_p3_{exc_cls.__name__.lower()}"
+                pid = f"proj-p3-{exc_cls.__name__.lower()}"
+                folder = self._seq_folder(seq)
+                t1 = _seg_entry(1, "a", "2026-11-29T09:30:01", seed=1)
+                t2 = _seg_entry(2, "b", "2026-11-29T09:30:02", seed=2)
+                _write_take_files(folder, t1, b"orig-t1")
+                _write_take_files(folder, t2, b"orig-t2")
+                manifest = {"version": 1, "name": seq, "segments": [t1, t2], "takes": []}
+                store.write_manifest(folder, manifest)
+
+                tl1 = document([box("a", 22, prompt="A1", seed=1), box("b", 22, prompt="B1", seed=2)])
+                project_store.save_current(pid, title="Phase 3 Film", sequence=seq, timeline=tl1)
+                c1 = project_store.save_checkpoint(pid, "Cut 1", timeline=tl1, sequence=seq)
+
+                # Replace both takes with new active takes t1b and t2b.
+                now = datetime.datetime(2026, 11, 29, 9, 35, 0)
+                rel_t1 = store.move_take(folder, "seg_0001", now)
+                rel_t2 = store.move_take(folder, "seg_0002", now)
+                t1b = _seg_entry(1, "a", "2026-11-29T09:35:01", seed=11)
+                t2b = _seg_entry(2, "b", "2026-11-29T09:35:02", seed=12)
+                _write_take_files(folder, t1b, b"new-t1b")
+                _write_take_files(folder, t2b, b"new-t2b")
+                manifest["segments"] = [t1b, t2b]
+                manifest["takes"] = [
+                    {"index": 1, "archived": now.isoformat(timespec="seconds"), "folder": rel_t1},
+                    {"index": 2, "archived": now.isoformat(timespec="seconds"), "folder": rel_t2},
+                ]
+                store.write_manifest(folder, manifest)
+
+                tl2 = document([box("a", 22, prompt="A2", seed=11), box("b", 22, prompt="B2", seed=12)])
+                project_store.save_current(pid, title="Phase 3 Film", sequence=seq, timeline=tl2)
+
+                manifest_before = store.load_manifest(folder)
+                takes_dirs_before = sorted(os.listdir(os.path.join(folder, "takes")))
+                current_before = project_store.load_current(pid)
+                checkpoints_before = project_store.list_checkpoints(pid)
+
+                with mock.patch.object(project_store, "save_current", side_effect=exc_cls(exc_msg)):
+                    with self.assertRaisesRegex(exc_cls, exc_msg):
+                        project_store.restore_checkpoint(pid, c1["id"])
+
+                # Active takes, archived takes, manifest.json, archive folders, DB, and checkpoints all rolled back.
+                self.assertEqual(Path(folder, "seg_0001.mp4").read_bytes(), b"new-t1b")
+                self.assertEqual(Path(folder, "seg_0002.mp4").read_bytes(), b"new-t2b")
+                archived_created = {t["entry"]["created"] for t in takes.saved_takes(folder) if t["entry"]}
+                self.assertEqual(archived_created, {"2026-11-29T09:30:01", "2026-11-29T09:30:02"})
+                self.assertEqual(store.load_manifest(folder), manifest_before)
+                self.assertEqual(sorted(os.listdir(os.path.join(folder, "takes"))), takes_dirs_before)
+                self.assertEqual(project_store.load_current(pid), current_before)
+                checkpoints_after = project_store.list_checkpoints(pid)
+                self.assertEqual(checkpoints_after, checkpoints_before)
+                self.assertFalse(any(cp["name"] == "Before restore" for cp in checkpoints_after))
+
+    def test_checkpoint_restore_rolls_back_on_write_manifest_failure(self):
+        folder = self._seq_folder("seq_wm_fail")
+        t1 = _seg_entry(1, "a", "2026-11-29T09:40:01", seed=1)
+        t2 = _seg_entry(2, "b", "2026-11-29T09:40:02", seed=2)
+        _write_take_files(folder, t1, b"orig-t1")
+        _write_take_files(folder, t2, b"orig-t2")
+        manifest = {"version": 1, "name": "seq_wm_fail", "segments": [t1, t2], "takes": []}
+        store.write_manifest(folder, manifest)
+
+        tl1 = document([box("a", 22, prompt="A1", seed=1), box("b", 22, prompt="B1", seed=2)])
+        project_store.save_current("proj-wm-fail", title="Manifest Fail", sequence="seq_wm_fail", timeline=tl1)
+        c1 = project_store.save_checkpoint("proj-wm-fail", "Cut 1", timeline=tl1, sequence="seq_wm_fail")
+
+        now = datetime.datetime(2026, 11, 29, 9, 45, 0)
+        rel_t2 = store.move_take(folder, "seg_0002", now)
+        t3 = _seg_entry(2, "b", "2026-11-29T09:45:00", seed=3)
+        _write_take_files(folder, t3, b"active-t3")
+        manifest["segments"] = [t1, t3]
+        manifest["takes"] = [{"index": 2, "archived": now.isoformat(timespec="seconds"), "folder": rel_t2}]
+        store.write_manifest(folder, manifest)
+
+        tl2 = document([box("a", 22, prompt="A1", seed=1), box("b", 22, prompt="B3", seed=3)])
+        project_store.save_current("proj-wm-fail", title="Manifest Fail", sequence="seq_wm_fail", timeline=tl2)
+
+        manifest_before = store.load_manifest(folder)
+        takes_dirs_before = sorted(os.listdir(os.path.join(folder, "takes")))
+        checkpoints_before = project_store.list_checkpoints("proj-wm-fail")
+
+        with mock.patch.object(store, "write_manifest", side_effect=OSError("disk full")), \
+                mock.patch.object(project_store, "save_current") as save_spy:
+            with self.assertRaisesRegex(OSError, "disk full"):
+                project_store.restore_checkpoint("proj-wm-fail", c1["id"])
+            save_spy.assert_not_called()
+
+        self.assertEqual(Path(folder, "seg_0001.mp4").read_bytes(), b"orig-t1")
+        self.assertEqual(Path(folder, "seg_0002.mp4").read_bytes(), b"active-t3")
+        archived_created = {t["entry"]["created"] for t in takes.saved_takes(folder) if t["entry"]}
+        self.assertEqual(archived_created, {"2026-11-29T09:40:02"})
+        self.assertEqual(store.load_manifest(folder), manifest_before)
+        self.assertEqual(sorted(os.listdir(os.path.join(folder, "takes"))), takes_dirs_before)
+        self.assertEqual(project_store.list_checkpoints("proj-wm-fail"), checkpoints_before)
+
+    def test_checkpoint_restore_does_not_release_held_files_before_db_commit(self):
+        folder = self._seq_folder("seq_held")
+        t1 = _seg_entry(1, "a", "2026-11-29T09:50:01", seed=1)
+        t2 = _seg_entry(2, "b", "2026-11-29T09:50:02", seed=2)
+        _write_take_files(folder, t1, b"orig-t1")
+        _write_take_files(folder, t2, b"orig-t2")
+        manifest = {"version": 1, "name": "seq_held", "segments": [t1, t2], "takes": []}
+        store.write_manifest(folder, manifest)
+
+        tl1 = document([box("a", 22, prompt="A1", seed=1), box("b", 22, prompt="B1", seed=2)])
+        project_store.save_current("proj-held", title="Held Guard", sequence="seq_held", timeline=tl1)
+        c1 = project_store.save_checkpoint("proj-held", "Cut 1", timeline=tl1, sequence="seq_held")
+
+        now = datetime.datetime(2026, 11, 29, 9, 55, 0)
+        rel_t2 = store.move_take(folder, "seg_0002", now)
+        t3 = _seg_entry(2, "b", "2026-11-29T09:55:00", seed=3)
+        _write_take_files(folder, t3, b"active-t3")
+        manifest["segments"] = [t1, t3]
+        manifest["takes"] = [{"index": 2, "archived": now.isoformat(timespec="seconds"), "folder": rel_t2}]
+        store.write_manifest(folder, manifest)
+
+        tl2 = document([box("a", 22, prompt="A1", seed=1), box("b", 22, prompt="B3", seed=3)])
+        project_store.save_current("proj-held", title="Held Guard", sequence="seq_held", timeline=tl2)
+
+        # Seed a held file that would be deleted if write_manifest released held files before save_current committed.
+        held_file = Path(folder, "orphan_held.mp4")
+        held_file.write_bytes(b"held-bytes")
+        store._hold(folder, files=["orphan_held.mp4"])
+
+        with mock.patch.object(project_store, "save_current", side_effect=sqlite3.OperationalError("locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                project_store.restore_checkpoint("proj-held", c1["id"])
+
+        # Held file must still exist on disk because Phase 3 DB commit failed.
+        self.assertTrue(held_file.exists())
+
+        # Once restore succeeds, held files are released after the DB commit.
+        project_store.restore_checkpoint("proj-held", c1["id"])
+        self.assertFalse(held_file.exists())
+
+    def test_checkpoint_restore_preserves_primary_error_when_cleanup_fails(self):
+        folder = self._seq_folder("seq_cleanup_err")
+        t1 = _seg_entry(1, "a", "2026-11-29T09:58:01", seed=1)
+        _write_take_files(folder, t1, b"orig-t1")
+        manifest = {"version": 1, "name": "seq_cleanup_err", "segments": [t1], "takes": []}
+        store.write_manifest(folder, manifest)
+
+        tl1 = document([box("a", 22, prompt="A1", seed=1)])
+        project_store.save_current("proj-cleanup-err", title="Cleanup Guard", sequence="seq_cleanup_err", timeline=tl1)
+        c1 = project_store.save_checkpoint("proj-cleanup-err", "Cut 1", timeline=tl1, sequence="seq_cleanup_err")
+
+        with mock.patch.object(project_store, "save_current", side_effect=sqlite3.OperationalError("primary lock error")), \
+                mock.patch.object(project_store, "delete_checkpoint", side_effect=RuntimeError("secondary cleanup boom")), \
+                self.assertLogs(project_store.logger, level="ERROR") as logs:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "primary lock error"):
+                project_store.restore_checkpoint("proj-cleanup-err", c1["id"])
+
+        self.assertTrue(any("Failed to remove safety checkpoint" in msg for msg in logs.output))
 
     def test_take_prune_skips_checkpoint_referenced_takes(self):
         folder = self._seq_folder("seq_prune")
@@ -1846,6 +2057,44 @@ class ProjectStoreTest(unittest.TestCase):
         )
         self.assertTrue(conflict.get("conflict"))
         self.assertEqual(conflict["revision"], 1)
+
+    def test_list_projects_by_sequence_and_normcase_semantics(self):
+        from h3_continuity import library_service
+
+        class FakeRequest:
+            def __init__(self, query=None):
+                self.query = query or {}
+
+        self.assertEqual(project_store.list_projects_by_sequence(""), [])
+        self.assertEqual(project_store.list_projects_by_sequence("   "), [])
+
+        project_store.save_current("p-lower", title="Lower", sequence="seq_case", timeline=document([box("a", 22)]))
+        project_store.save_current("p-upper", title="Upper", sequence="Seq_Case", timeline=document([box("a", 22)]))
+        project_store.save_current("p-other", title="Other", sequence="seq_other", timeline=document([box("a", 22)]))
+        project_store.save_current("p-trashed", title="Trashed", sequence="SEQ_CASE", timeline=document([box("a", 22)]))
+        library_service.trash_project("p-trashed")
+
+        # list_projects_by_sequence matches case-insensitively, excludes trash, and matches list_projects() shape.
+        by_seq = project_store.list_projects_by_sequence("  sEq_CaSe ")
+        self.assertEqual({p["id"] for p in by_seq}, {"p-lower", "p-upper"})
+        all_by_id = {p["id"]: p for p in project_store.list_projects()}
+        for item in by_seq:
+            self.assertEqual(item, all_by_id[item["id"]])
+
+        # find_project_by_sequence preserves os.path.normcase semantics.
+        if os.path.normcase("Seq_Case") != os.path.normcase("seq_case"):
+            self.assertEqual(project_store.find_project_by_sequence("seq_case"), "p-lower")
+            self.assertEqual(project_store.find_project_by_sequence("Seq_Case"), "p-upper")
+            self.assertIsNone(project_store.find_project_by_sequence("SEQ_CASE"))
+        else:
+            self.assertIn(project_store.find_project_by_sequence("SEQ_CASE"), {"p-lower", "p-upper"})
+
+        # GET /h3c/projects?sequence= keeps case-insensitive project listing alongside normcase project_id.
+        resp = asyncio.run(routes.projects_list(FakeRequest(query={"sequence": "SEQ_CASE"})))
+        self.assertEqual(resp.status, 200)
+        payload = json.loads(resp.text)
+        self.assertEqual({p["id"] for p in payload["projects"]}, {"p-lower", "p-upper"})
+        self.assertEqual(payload["project_id"], project_store.find_project_by_sequence("SEQ_CASE"))
 
 
 if __name__ == "__main__":
