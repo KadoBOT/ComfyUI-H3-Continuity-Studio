@@ -139,9 +139,240 @@ class ScenarioFilesTest(unittest.TestCase):
         for path in specs:
             spec = json.loads(path.read_text(encoding="utf-8"))
             scene = smoke.load_scene(spec, here)
-            for name, arm in spec["arms"].items():
+            for name, arm in smoke.expand_arms(spec).items():
                 with self.subTest(spec=path.name, arm=name):
                     timeline.parse(json.dumps(smoke.arm_scene(scene, arm)["timeline"]))
+
+    def test_canonical_graph_exists_and_is_compatible_with_render_scene(self):
+        import render_scene
+        self.assertEqual(smoke.DEFAULT_GRAPH, render_scene.DEFAULT_GRAPH)
+        self.assertTrue(smoke.DEFAULT_GRAPH.is_file(), f"Missing canonical graph at {smoke.DEFAULT_GRAPH}")
+        graph = json.loads(smoke.DEFAULT_GRAPH.read_text(encoding="utf-8"))
+        smoke.validate_graph(graph)
+        prompt = render_scene.prompt_for(graph, SCENE, "proj-test", box=None, overrides={})
+        tl_id = smoke.resolve_selector(prompt, {"class_type": "H3C_Timeline"})
+        self.assertEqual(prompt[tl_id]["inputs"]["name"], "proj-test")
+        self.assertEqual(prompt[tl_id]["inputs"]["context_frames"], "39")
+
+    def test_all_12_smoke_specs_apply_cleanly_to_canonical_graph(self):
+        here = Path(__file__).resolve().parents[1]
+        specs = sorted((here / "examples" / "prefixstream_scenes" / "smoke").glob("*.json"))
+        self.assertEqual(len(specs), 12)
+        canonical = json.loads(smoke.DEFAULT_GRAPH.read_text(encoding="utf-8"))
+        for path in specs:
+            spec = json.loads(path.read_text(encoding="utf-8"))
+            arms = smoke.expand_arms(spec)
+            self.assertTrue(arms, f"{path.name} has no arms")
+            for name, arm in arms.items():
+                with self.subTest(spec=path.name, arm=name):
+                    patched = smoke.arm_graph(canonical, arm)
+                    smoke.validate_graph(patched)
+
+    def test_migrated_smoke_specs_wire_expected_nodes(self):
+        here = Path(__file__).resolve().parents[1]
+        smoke_dir = here / "examples" / "prefixstream_scenes" / "smoke"
+        canonical = json.loads(smoke.DEFAULT_GRAPH.read_text(encoding="utf-8"))
+
+        ab = json.loads((smoke_dir / "s1_antiburn03.json").read_text(encoding="utf-8"))
+        patched_ab = smoke.arm_graph(canonical, ab["arms"]["antiburn03"])
+        self.assertEqual(patched_ab["ps_lora"]["inputs"]["model"], ["sigma_shift", 0])
+        self.assertEqual(patched_ab["ps_cm"]["inputs"]["segment"], ["timeline", 3])
+        self.assertEqual(patched_ab["guider"]["inputs"]["model"], ["ps_cm", 0])
+
+        nt = json.loads((smoke_dir / "s1_noise_tail.json").read_text(encoding="utf-8"))
+        patched_nt = smoke.arm_graph(canonical, nt["arms"]["noise_tail05"])
+        self.assertEqual(patched_nt["ps_tail"]["inputs"]["sigmas"], ["scheduler", 0])
+        self.assertEqual(patched_nt["ps_tail"]["inputs"]["segment"], ["timeline", 3])
+        self.assertEqual(patched_nt["sampler"]["inputs"]["sigmas"], ["ps_tail", 0])
+
+        p2b = json.loads((smoke_dir / "s1_phase2b.json").read_text(encoding="utf-8"))
+        patched_p2b = smoke.arm_graph(canonical, p2b["arms"]["refine1"])
+        self.assertEqual(patched_p2b["ps_refine"]["inputs"]["latent_image"], ["sampler", 0])
+        self.assertEqual(patched_p2b["ps_refine"]["inputs"]["guider"], ["guider", 0])
+        self.assertEqual(patched_p2b["video_decode"]["inputs"]["samples"], ["ps_refine", 0])
+        self.assertEqual(patched_p2b["audio_decode"]["inputs"]["samples"], ["ps_refine", 0])
+        self.assertEqual(patched_p2b["save_segment"]["inputs"]["latent"], ["ps_refine", 0])
+
+        s5 = json.loads((smoke_dir / "s5_baseline.json").read_text(encoding="utf-8"))
+        patched_s5 = smoke.arm_graph(canonical, s5["arms"]["sliced"])
+        self.assertEqual(patched_s5["timeline"]["inputs"]["videos.video1"], ["ps_parts", 0])
+
+
+class SemanticPatcherTest(unittest.TestCase):
+    def setUp(self):
+        self.canonical = json.loads(smoke.DEFAULT_GRAPH.read_text(encoding="utf-8"))
+
+    def test_selectors_match_by_class_type_role_title_and_input_links(self):
+        self.assertEqual(smoke.resolve_selector(self.canonical, {"class_type": "H3C_Timeline"}), "timeline")
+        self.assertEqual(smoke.resolve_selector(self.canonical, {"role": "guider"}), "guider")
+        self.assertEqual(smoke.resolve_selector(self.canonical, {"role": "guider_model"}), "sigma_shift")
+        self.assertEqual(smoke.resolve_selector(self.canonical, {"role": "video_vae"}), "video_vae")
+        self.assertEqual(smoke.resolve_selector(self.canonical, {"class_type": "VAELoader", "title": "Audio VAE"}), "audio_vae")
+        self.assertEqual(
+            smoke.resolve_selector(self.canonical, {"input_of": {"role": "sampler"}, "input": "sigmas"}),
+            "scheduler",
+        )
+        self.assertEqual(
+            smoke.resolve_selector(self.canonical, {"class_type": "VAEDecode", "consumes": {"role": "sampler"}}),
+            "video_decode",
+        )
+        self.assertEqual(
+            smoke.resolve_selector(self.canonical, {"input_link": {"of": {"role": "guider"}, "input": "model"}}),
+            "sigma_shift",
+        )
+
+    def test_selector_zero_match_and_ambiguous_match_fail_fast(self):
+        with self.assertRaises(smoke.GraphPatchError) as ctx_zero:
+            smoke.resolve_selector(self.canonical, {"class_type": "NonExistentNode"})
+        self.assertIn("matched 0 nodes", str(ctx_zero.exception))
+
+        with self.assertRaises(smoke.GraphPatchError) as ctx_ambig:
+            smoke.resolve_selector(self.canonical, {"class_type": "VAELoader"})
+        self.assertIn("ambiguous", str(ctx_ambig.exception))
+        self.assertIn("video_vae", str(ctx_ambig.exception))
+        self.assertIn("audio_vae", str(ctx_ambig.exception))
+
+    def test_dangling_link_fails_validation(self):
+        with self.assertRaises(smoke.GraphPatchError) as ctx:
+            smoke.arm_graph(self.canonical, {"graph": {"$select:role=scheduler": None}})
+        self.assertIn("Dangling link", str(ctx.exception))
+
+    def test_legacy_numeric_node_id_patch_works_with_deprecation_warning(self):
+        with self.assertWarns(DeprecationWarning):
+            patched = smoke.arm_graph(GRAPH, {"graph": {"1": {"inputs": {"width": 512}}}})
+        self.assertEqual(patched["1"]["inputs"]["width"], 512)
+
+
+class MatrixSweepTest(unittest.TestCase):
+    def setUp(self):
+        self.canonical = json.loads(smoke.DEFAULT_GRAPH.read_text(encoding="utf-8"))
+
+    def test_declarative_checkpoint_and_lora_strength_sweep_expansion(self):
+        spec = {
+            "scene": SCENE,
+            "matrix": {
+                "include_base": True,
+                "checkpoints": ["minimax-h3/model_a.safetensors", "minimax-h3/model_b.safetensors"],
+                "loras": ["h3_antiburn_v1.safetensors"],
+                "lora_strengths": [0.3, 0.6],
+                "continuation_only": True,
+            },
+        }
+        arms = smoke.expand_arms(spec)
+        self.assertEqual(
+            list(arms.keys()),
+            [
+                "base",
+                "model_a_h3_antiburn_v1_s0p3",
+                "model_a_h3_antiburn_v1_s0p6",
+                "model_b_h3_antiburn_v1_s0p3",
+                "model_b_h3_antiburn_v1_s0p6",
+            ],
+        )
+        patched = smoke.arm_graph(self.canonical, arms["model_b_h3_antiburn_v1_s0p6"])
+        self.assertEqual(patched["unet_loader"]["inputs"]["unet_name"], "minimax-h3/model_b.safetensors")
+        self.assertEqual(patched["ps_sweep_lora"]["inputs"]["lora_name"], "h3_antiburn_v1.safetensors")
+        self.assertEqual(patched["ps_sweep_lora"]["inputs"]["strength_model"], 0.6)
+        self.assertEqual(patched["ps_sweep_cm"]["class_type"], "H3C_ContinuationModel")
+        self.assertEqual(patched["guider"]["inputs"]["model"], ["ps_sweep_cm", 0])
+
+    def test_existing_lora_strength_only_sweep_patches_existing_lora_node(self):
+        spec = {"scene": SCENE, "matrix": {"lora_strengths": [0.5, 1.0]}}
+        arms = smoke.expand_arms(spec)
+        self.assertEqual(list(arms.keys()), ["s0p5", "s1"])
+        patched = smoke.arm_graph(self.canonical, arms["s0p5"])
+        self.assertEqual(patched["turbo_lora"]["inputs"]["strength_model"], 0.5)
+        self.assertNotIn("ps_sweep_lora", patched)
+
+    def test_smoke_run_executes_matrix_expanded_arms(self):
+        out = Path(tempfile.mkdtemp())
+        seen = []
+
+        def render(server, graph, scene, project, cap):
+            seen.append((project, graph["unet_loader"]["inputs"]["unet_name"]))
+            yield {"seconds": 0.5, "status": "success", "info": [], "timeline": []}
+
+        spec = {"scene": SCENE, "matrix": {"checkpoints": ["ckpt_a.safetensors", "ckpt_b.safetensors"]}}
+        smoke.run(spec, self.canonical, "sw", out, out, server="http://x", cap=30,
+                  render=render, probe=lambda p: {}, compose=lambda *a: None, build_master=lambda *a: None)
+        self.assertEqual(seen, [("ps-sw-ckpt_a", "ckpt_a.safetensors"), ("ps-sw-ckpt_b", "ckpt_b.safetensors")])
+
+
+class BuildMasterHttpTest(unittest.TestCase):
+    def test_smoke_imports_urllib_request_directly(self):
+        import ast
+        source = (Path(__file__).resolve().parents[1] / "tools" / "smoke.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        imported = [
+            alias.name
+            for node in tree.body
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        ]
+        self.assertIn("urllib.request", imported)
+
+    def test_build_master_polls_status_until_ready_with_mocked_urlopen(self):
+        from unittest import mock
+
+        responses = [
+            {"ok": True, "full_video_building": True, "video_export": {"building": True, "quality": "master"}},
+            {"ok": True, "full_video_building": False, "video_export": {"building": False, "master_ready": True},
+             "full_video": {"filename": "proj_full.mp4", "subfolder": "h3_sequences/proj", "type": "output"}},
+        ]
+        calls = []
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self._payload = json.dumps(payload).encode("utf-8")
+
+            def read(self):
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(req, timeout=30):
+            calls.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+            return _FakeResp(responses.pop(0))
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), mock.patch("time.sleep"):
+            view = smoke.build_master("http://127.0.0.1:8188/", "proj", SCENE, timeout=10)
+
+        self.assertEqual(view, {"filename": "proj_full.mp4", "subfolder": "h3_sequences/proj", "type": "output"})
+        self.assertEqual([url for url, _ in calls], [
+            "http://127.0.0.1:8188/h3c/timeline/video/build",
+            "http://127.0.0.1:8188/h3c/timeline/status",
+        ])
+        self.assertEqual(calls[0][1]["quality"], "master")
+
+
+class RenderScenePortableDefaultsTest(unittest.TestCase):
+    def test_no_hardcoded_developer_windows_path(self):
+        source = (Path(__file__).resolve().parents[1] / "tools" / "render_scene.py").read_text(encoding="utf-8")
+        self.assertNotIn("D:/development", source)
+        self.assertNotIn("rambrogi", source)
+
+    def test_sequences_resolution_uses_comfy_root_and_requires_only_for_copy_from(self):
+        import render_scene
+        self.assertIsNone(render_scene.default_sequences_root({}))
+        self.assertEqual(
+            render_scene.default_sequences_root({"COMFY_ROOT": "/srv/comfy"}),
+            str(Path("/srv/comfy") / "output" / "h3_sequences"),
+        )
+        self.assertIsNone(render_scene.resolve_sequences_root(None, None, env={}))
+        self.assertEqual(
+            render_scene.resolve_sequences_root(None, "src_proj", env={"COMFY_ROOT": "/srv/comfy"}),
+            str(Path("/srv/comfy") / "output" / "h3_sequences"),
+        )
+        self.assertEqual(
+            render_scene.resolve_sequences_root("/custom/seq", "src_proj", env={}),
+            "/custom/seq",
+        )
+        with self.assertRaises(ValueError):
+            render_scene.resolve_sequences_root(None, "src_proj", env={})
 
 
 if __name__ == "__main__":
