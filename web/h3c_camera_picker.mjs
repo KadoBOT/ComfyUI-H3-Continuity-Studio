@@ -1,5 +1,5 @@
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import {icon} from './h3c_icons.mjs?v=171a50a94d33';
+import {icon} from './h3c_icons.mjs?v=941c0446c981';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';

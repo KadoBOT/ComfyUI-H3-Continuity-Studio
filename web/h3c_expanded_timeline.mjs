@@ -1,25 +1,25 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=7d2f5d047ced';
+import * as model from './h3c_timeline_model.mjs?v=e16dced96cea';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=7d2f5d047ced';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=cb767a1d10aa';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=e16dced96cea';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=3b64ae0b1079';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=2bd6ff639820';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=80ba29eff460';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=af8b9ad28323';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=f9cff40a9ee8';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=87e940657d72';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=99fe3e08e8b2';
 import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=4bdcd46a346b';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=171a50a94d33';
+import { icon } from './h3c_icons.mjs?v=941c0446c981';
 import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=7d2f5d047ced';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=e16dced96cea';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=35ad1e9fd659';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=8d3858ae0a3d';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=a9c886e1bc29';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=bde4c2e38a03';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -35,8 +35,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=58616310d4a2';
-import { placeClip } from './h3c_track_editor.mjs?v=474f45ce99cf';
+} from './h3c_timeline_interactions.mjs?v=165923808d31';
+import { placeClip } from './h3c_track_editor.mjs?v=6528087c2089';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -1026,8 +1026,7 @@ function readLaneFieldText(box, video, summary, field, shotIdx = 0) {
   return String(video?.prompt ?? '');
 }
 
-function collectTextCues(state) {
-  const out = [];
+export function collectTextLanes(state) {
   const audioBySlot = new Map((state?.audio_clips ?? []).filter(isRecord).map((c) => [c.slot, c]));
   const offsetOf = (holder) => {
     if (!isRecord(holder)) return 0;
@@ -1038,31 +1037,66 @@ function collectTextCues(state) {
     const srcStart = Number(clock?.source_start);
     return (Number.isFinite(baseStart) ? baseStart : 0) - (Number.isFinite(srcStart) ? srcStart : 0);
   };
-  const pushCue = (cue, trackName = '', shift = 0, track = null) => {
-    const rawStart = Number(cue?.start);
-    const rawEnd = Number(cue?.end);
-    const text = String(cue?.text ?? '').trim();
-    if (!text || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) return;
-    const start = rawStart + shift;
-    const end = rawEnd + shift;
-    if (end <= 0) return;
-    out.push({ start: Math.max(0, start), end, text, trackName, track });
+  const collectCueList = (list, trackName, shift, track) => {
+    const cues = [];
+    for (const cue of list) {
+      const rawStart = Number(cue?.start);
+      const rawEnd = Number(cue?.end);
+      const text = String(cue?.text ?? '').trim();
+      if (!text || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) continue;
+      const start = rawStart + shift;
+      const end = rawEnd + shift;
+      if (end <= 0) continue;
+      cues.push({ start: Math.max(0, start), end, text, trackName, track });
+    }
+    return cues;
   };
-  if (Array.isArray(state?.timed_text?.cues)) {
-    const shift = offsetOf(state.timed_text);
-    for (const c of state.timed_text.cues) pushCue(c, 'Text', shift, null);
-  } else if (Array.isArray(state?.timed_text)) {
-    for (const c of state.timed_text) pushCue(c, 'Text', 0, null);
-  }
-  if (Array.isArray(state?.text_lanes)) {
-    for (const lane of state.text_lanes) {
-      const att = isRecord(lane?.attachment) ? lane.attachment : lane;
-      const list = Array.isArray(lane?.cues) ? lane.cues : (Array.isArray(att?.cues) ? att.cues : []);
+
+  const lanes = [];
+  if (Array.isArray(state?.text_lanes) && state.text_lanes.length) {
+    const textTracks = Array.isArray(state?.tracks)
+      ? state.tracks.filter((t) => isRecord(t) && t.type === 'text')
+      : [];
+    const trackOrder = new Map(textTracks.map((t, i) => [t.id, i]));
+    const trackById = new Map(textTracks.map((t) => [t.id, t]));
+    const indexed = state.text_lanes
+      .map((lane, idx) => ({ lane, idx }))
+      .filter(({ lane }) => isRecord(lane));
+    indexed.sort((a, b) => {
+      const oa = a.lane.track && trackOrder.has(a.lane.track) ? trackOrder.get(a.lane.track) : (1e6 + a.idx);
+      const ob = b.lane.track && trackOrder.has(b.lane.track) ? trackOrder.get(b.lane.track) : (1e6 + b.idx);
+      return oa - ob || a.idx - b.idx;
+    });
+    for (const { lane, idx } of indexed) {
+      const att = isRecord(lane.attachment) ? lane.attachment : lane;
+      const list = Array.isArray(lane.cues) ? lane.cues : (Array.isArray(att?.cues) ? att.cues : []);
+      const trackId = lane.track ?? null;
+      const trackMeta = trackId ? trackById.get(trackId) : null;
+      const name = String(trackMeta?.name || lane.name || lane.title || (indexed.length > 1 ? `Text ${lanes.length + 1}` : 'Text')).trim();
       const shift = offsetOf(att);
-      for (const c of list) pushCue(c, lane?.name || 'Text', shift, lane?.track ?? null);
+      const cues = collectCueList(list, name, shift, trackId);
+      if (cues.length) {
+        lanes.push({ key: trackId ? `track:${trackId}` : `lane:${lane.id ?? idx}`, trackId, name, cues });
+      }
     }
   }
-  return out;
+
+  // Only include legacy state.timed_text when no populated text_lanes exist (avoid duplicate rendering after Track Mode migration).
+  if (!lanes.length) {
+    if (Array.isArray(state?.timed_text?.cues)) {
+      const shift = offsetOf(state.timed_text);
+      const cues = collectCueList(state.timed_text.cues, 'Text', shift, null);
+      if (cues.length) lanes.push({ key: 'legacy:timed_text', trackId: null, name: 'Text', cues });
+    } else if (Array.isArray(state?.timed_text)) {
+      const cues = collectCueList(state.timed_text, 'Text', 0, null);
+      if (cues.length) lanes.push({ key: 'legacy:timed_text', trackId: null, name: 'Text', cues });
+    }
+  }
+  return lanes;
+}
+
+function collectTextCues(state) {
+  return collectTextLanes(state).flatMap((lane) => lane.cues);
 }
 
 const STYLE_ID = 'h3cet-style';
@@ -1362,9 +1396,13 @@ const CSS = `
 .h3cet-audio-meta { position: absolute; top: 3px; left: 6px; z-index: 3; display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; color: #c4e9f6; background: rgba(12,26,33,0.84); border: 1px solid rgba(79,167,196,0.38); border-radius: 4px; padding: 1px 6px; pointer-events: none; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cet-audio-slice { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.28); border-left: 2px solid #7cd0ec; border-right: 2px solid #7cd0ec; z-index: 2; pointer-events: none; }
 .h3cet-audio-slice-lbl { position: absolute; bottom: 2px; left: 4px; font-size: 9.5px; font-weight: 600; color: #e4f8ff; background: rgba(12,26,33,0.9); border-radius: 3px; padding: 0 4px; white-space: nowrap; }
-.h3cet-text-row { display: flex; min-height: 36px; background: #141421; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
-.h3cet-text-track { flex: 1; position: relative; height: 36px; margin: 0 10px; }
-.h3cet-text-cue { position: absolute; top: 5px; bottom: 5px; background: rgba(132,114,151,0.28); border: 1px solid rgba(176,148,206,0.52); border-radius: 4px; padding: 2px 6px; font-size: 10.5px; color: #f0e7fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.h3cet-text-row { display: flex; min-height: 38px; background: #141421; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
+.h3cet-text-rail.is-multi { justify-content: flex-start; padding: 4px 5px; gap: 4px; }
+.h3cet-root .h3cet-text-rail-item { display: flex; align-items: center; width: 100%; height: 30px; padding: 0 2px; border: 0; border-radius: 4px; background: transparent; color: #c7b6dc; font-family: inherit; font-size: 10px; font-weight: 600; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cet-root .h3cet-text-rail-item:hover { background: rgba(176,148,206,0.14); color: #f0e7fc; }
+.h3cet-text-track { flex: 1; display: flex; flex-direction: column; gap: 4px; padding: 4px 10px; position: relative; min-width: 0; }
+.h3cet-text-lane { position: relative; height: 30px; width: 100%; border-radius: 4px; background: rgba(255,255,255,0.015); }
+.h3cet-text-cue { position: absolute; top: 2px; bottom: 2px; background: rgba(132,114,151,0.28); border: 1px solid rgba(176,148,206,0.52); border-radius: 4px; padding: 2px 6px; font-size: 10.5px; line-height: 20px; color: #f0e7fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .h3cet-text-cue:hover { border-color: #d6baf8; }
 /* Addable Empty Timeline Lanes + Sticky Add-Lane Footer (matching regular Timeline) */
 .h3cet-empty-lanes { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 120px; background: #0f131a; --h3cet-grid-step: 96px; }
@@ -1968,10 +2006,11 @@ export class ExpandedTimeline {
     // 8. Opt-in Timed Text / Captions Lane (0px when empty!)
     this.textRow = el('div', 'h3cet-text-row');
     this.textRow.hidden = true;
-    const textRail = el('div', 'h3cet-rail');
+    const textRail = this.textRail = el('div', 'h3cet-rail h3cet-text-rail');
     textRail.append(el('span', 'h3cet-rail-name', 'Text'));
     this.textTrack = el('div', 'h3cet-text-track');
     this.textRow.append(textRail, this.textTrack);
+    this._textLanes = [];
 
     // 9. Persistent Addable Empty Timeline Lanes (fills remaining vertical viewport — 0 childList mutations on click & zoom!)
     this.emptyLanesEl = this._buildEmptyLanes();
@@ -6039,31 +6078,68 @@ export class ExpandedTimeline {
   }
 
   _renderTextLane(state, spans, layout) {
-    const cues = collectTextCues(state);
-    this._textCues = cues;
-    if (!cues.length) {
+    const lanes = collectTextLanes(state);
+    this._textCues = lanes.flatMap((l) => l.cues);
+    if (!lanes.length) {
       this.textRow.hidden = true;
+      this._textLanes = [];
       if (this.textTrack.childNodes.length) this.textTrack.replaceChildren();
       return;
     }
     this.textRow.hidden = false;
-    const nodes = cues.map((cue, idx) => {
-      const x0 = this._secToTrackX(cue.start) - TRACK_PAD_X;
-      const x1 = this._secToTrackX(cue.end, { end: true }) - TRACK_PAD_X;
-      const pill = el('div', 'h3cet-text-cue', cue.text);
-      pill.dataset.cueIdx = String(idx);
-      pill.style.left = `${Math.max(0, x0)}px`;
-      pill.style.width = `${Math.max(24, x1 - x0)}px`;
-      pill.title = `${cue.text} (${cue.start.toFixed(1)}–${cue.end.toFixed(1)} s)`;
-      pill.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (cue.track && this.editor?.audioLanes) this.editor.audioLanes.selectedTextTrack = cue.track;
-        this.editor?.inspect?.(cue.track ? { kind: 'text', track: cue.track } : { kind: 'text' });
-        this._minimizeTo({ page: 'text' });
+    const inspectLane = (trackId) => {
+      if (trackId && this.editor?.audioLanes) this.editor.audioLanes.selectedTextTrack = trackId;
+      this.editor?.inspect?.(trackId ? { kind: 'text', track: trackId } : { kind: 'text' });
+      this._minimizeTo({ page: 'text' });
+    };
+    const multi = lanes.length > 1;
+    this.textRail.classList.toggle('is-multi', multi);
+    if (multi) {
+      const railNodes = lanes.map((lane) => {
+        const item = el('button', 'h3cet-text-rail-item', lane.name);
+        item.type = 'button';
+        item.dataset.textRailKey = lane.key;
+        if (lane.trackId) item.dataset.textTrack = lane.trackId;
+        item.title = `${lane.name} (${lane.cues.length} cues) — click to edit`;
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          inspectLane(lane.trackId);
+        });
+        return item;
       });
-      return pill;
+      replaceChanged(this.textRail, railNodes, (n) => n.dataset?.textRailKey ?? '');
+    } else {
+      const solo = lanes[0];
+      const nameNode = el('span', 'h3cet-rail-name', solo.name || 'Text');
+      nameNode.dataset.textRailKey = `solo:${solo.key}`;
+      const subNode = el('span', 'h3cet-rail-sub', `${solo.cues.length}`);
+      subNode.dataset.textRailKey = `solo-sub:${solo.key}`;
+      replaceChanged(this.textRail, [nameNode, subNode], (n) => n.dataset?.textRailKey ?? '');
+    }
+
+    this._textLanes = lanes;
+    const laneEls = lanes.map((lane) => {
+      const laneEl = el('div', 'h3cet-text-lane');
+      laneEl.dataset.textLaneKey = lane.key;
+      if (lane.trackId) laneEl.dataset.textTrack = lane.trackId;
+      for (let idx = 0; idx < lane.cues.length; idx += 1) {
+        const cue = lane.cues[idx];
+        const x0 = this._secToTrackX(cue.start) - TRACK_PAD_X;
+        const x1 = this._secToTrackX(cue.end, { end: true }) - TRACK_PAD_X;
+        const pill = el('div', 'h3cet-text-cue', cue.text);
+        pill.dataset.cueIdx = `${lane.key}:${idx}`;
+        pill.style.left = `${Math.max(0, x0)}px`;
+        pill.style.width = `${Math.max(24, x1 - x0)}px`;
+        pill.title = `${cue.text} (${cue.start.toFixed(1)}–${cue.end.toFixed(1)} s)`;
+        pill.addEventListener('click', (e) => {
+          e.stopPropagation();
+          inspectLane(cue.track ?? lane.trackId);
+        });
+        laneEl.append(pill);
+      }
+      return laneEl;
     });
-    replaceChanged(this.textTrack, nodes, (n) => n.dataset?.cueIdx ?? '');
+    replaceChanged(this.textTrack, laneEls, (n) => n.dataset?.textLaneKey ?? '');
   }
 
   _repositionAudioAndText(state, spans, layout) {
@@ -6084,14 +6160,18 @@ export class ExpandedTimeline {
         }
       }
     }
-    if (!this.textRow.hidden && this._textCues?.length) {
-      [...this.textTrack.childNodes].forEach((node, i) => {
-        const cue = this._textCues[i];
-        if (!cue) return;
-        const x0 = this._secToTrackX(cue.start) - TRACK_PAD_X;
-        const x1 = this._secToTrackX(cue.end, { end: true }) - TRACK_PAD_X;
-        node.style.left = `${Math.max(0, x0)}px`;
-        node.style.width = `${Math.max(24, x1 - x0)}px`;
+    if (!this.textRow.hidden && this._textLanes?.length) {
+      [...this.textTrack.childNodes].forEach((laneNode, li) => {
+        const lane = this._textLanes[li];
+        if (!lane) return;
+        [...laneNode.childNodes].forEach((pill, ci) => {
+          const cue = lane.cues[ci];
+          if (!cue) return;
+          const x0 = this._secToTrackX(cue.start) - TRACK_PAD_X;
+          const x1 = this._secToTrackX(cue.end, { end: true }) - TRACK_PAD_X;
+          pill.style.left = `${Math.max(0, x0)}px`;
+          pill.style.width = `${Math.max(24, x1 - x0)}px`;
+        });
       });
     }
   }

@@ -382,7 +382,7 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   editor.setTab('prompt');
   tabActivated = 0;
   openCalls.length = 0;
-  const stillMarks = editor.stillsEl.children;
+  const stillMarks = editor.stillsBody ? editor.stillsBody.children : editor.stillsEl.children;
   assert.ok(stillMarks.length > 0);
   stillMarks[0].click();
   assert.equal(editor.activeTab, 'still');
