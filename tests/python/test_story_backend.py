@@ -5,6 +5,7 @@ import copy
 import inspect
 import json
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -971,6 +972,29 @@ class StoryBackendTest(unittest.TestCase):
         self.assertEqual(prepared_ok[0], {"label": "Keyframe 0", "url": valid_data_url})
         self.assertEqual(prepared_ok[1]["label"], "Prev last frame")
         self.assertTrue(prepared_ok[1]["url"].startswith("data:image/jpeg;base64,"))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file permission check")
+    def test_story_key_route_enforces_owner_only_permissions(self):
+        old_umask = os.umask(0o022)
+        try:
+            key_resp = asyncio.run(
+                routes.story_key(
+                    _FakeRequest({"base_url": "https://example.invalid", "key": "h3c-audit-marker-key"})
+                )
+            )
+        finally:
+            os.umask(old_umask)
+
+        key_data = json.loads(key_resp.text)
+        self.assertTrue(key_data["ok"])
+        self.assertIn("example.invalid", key_data["hosts"])
+
+        key_dir = self.system_dir / story_keys.FOLDER
+        key_file = key_dir / "keys.json"
+        dir_mode = stat.S_IMODE(os.stat(key_dir).st_mode)
+        file_mode = stat.S_IMODE(os.stat(key_file).st_mode)
+        self.assertEqual(dir_mode & 0o077, 0, f"permissive dir mode: {oct(dir_mode)}")
+        self.assertEqual(file_mode & 0o077, 0, f"permissive file mode: {oct(file_mode)}")
 
 
 if __name__ == "__main__":
