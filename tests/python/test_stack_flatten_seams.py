@@ -526,6 +526,86 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         # Subsequent stacks.current hits the rebuilt cache.
         self.assertIsNotNone(stacks.current(self.folder, tl, 1, seg2, manifest=manifest))
 
+    def test_frame0_audio_replacement_and_mute_clear_incoming_audio_metadata(self):
+        # 1. Frame-0 ai_audio_only patch replaces incoming audio while keeping video intact:
+        #    video.overlap and context_frames stay preserved, but carried_audio/carried_from/audio_pin are omitted.
+        tl, manifest, _, seg2 = self._two_clip_continuing_setup()
+        ctx_f = 22
+        played_f = 34
+        p_wave = torch.cat([
+            torch.full((2, timing.sample_at_frame(ctx_f, RATE)), -0.3, dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(played_f, RATE)), -0.7, dtype=torch.float32),
+        ], dim=1)
+        v_lat, a_lat = _make_latents(ctx_f + played_f)
+        p_ai_entry = {
+            "patch": "p_ai0",
+            "box": "b",
+            "stem": "patch@p_ai0",
+            "frames": ctx_f + played_f,
+            "context_frames": ctx_f,
+            "base_take": seg2["created"],
+            "video": None,
+            "audio_sample_rate": RATE,
+            "created": "2026-12-01T10:07:00",
+            "timeline": {"patch": "p_ai0", "box": "b", "base_take": seg2["created"]},
+        }
+        store.save_segment(self.folder, p_ai_entry, v_lat, a_lat, p_wave)
+        manifest["patches"] = [p_ai_entry]
+        tl_ai0 = rules.parse(json.dumps(document(
+            [
+                box("a", 56, "First.", cut=True, exact=True),
+                box("b", played_f, "Second.", cut=False, exact=True, patches=[
+                    {"id": "p_ai0", "kind": "audio_patch", "in_frame": 0, "out_frame": 12, "audio_mode": "ai_audio_only"},
+                ]),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        view_ai0, _ = stacks.substitute(self.folder, tl_ai0, manifest, 2, 16)
+        st_ai0 = view_ai0["segments"][1]
+        self.assertEqual(st_ai0["context_frames"], ctx_f)
+        self.assertTrue(store.has_overlap_video(self.folder, st_ai0))
+        self.assertNotIn("carried_audio", st_ai0)
+        self.assertNotIn("carried_from", st_ai0)
+        self.assertNotIn("audio_pin", st_ai0)
+
+        # 2. Frame-0 mute patch also clears carried_audio/carried_from/audio_pin while keeping video.overlap.
+        tl_mute0 = rules.parse(json.dumps(document(
+            [
+                box("a", 56, "First.", cut=True, exact=True),
+                box("b", played_f, "Second.", cut=False, exact=True, patches=[
+                    {"id": "p_mute0", "kind": "audio_patch", "in_frame": 0, "out_frame": 12, "audio_mode": "mute"},
+                ]),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        view_mute0, _ = stacks.substitute(self.folder, tl_mute0, manifest, 2, 16)
+        st_mute0 = view_mute0["segments"][1]
+        self.assertEqual(st_mute0["context_frames"], ctx_f)
+        self.assertTrue(store.has_overlap_video(self.folder, st_mute0))
+        self.assertNotIn("carried_audio", st_mute0)
+        self.assertNotIn("carried_from", st_mute0)
+        self.assertNotIn("audio_pin", st_mute0)
+
+        # 3. Direct parity check for _incoming_audio_intact across regenerate / ai_audio_only / mute / non-frame-0.
+        regen_f0 = [({"id": "p_r0", "kind": "ai_chunk", "in_frame": 0, "out_frame": 12, "audio_mode": "regenerate"}, None, None)]
+        regen_f4 = [({"id": "p_r4", "kind": "ai_chunk", "in_frame": 4, "out_frame": 12, "audio_mode": "regenerate"}, None, None)]
+        self.assertFalse(stacks._incoming_audio_intact("b", True, None, regen_f0))
+        self.assertTrue(stacks._incoming_audio_intact("b", True, None, regen_f4))
+
+    def test_stack_overlap_meta_normalizes_posix_separators(self):
+        _, _, _, seg2 = self._two_clip_continuing_setup()
+        take_dir = os.path.join(self.folder, "takes", "2026-12-01")
+        os.makedirs(take_dir, exist_ok=True)
+        shutil.copy2(
+            os.path.join(self.folder, "seg_0002_overlap.mp4"),
+            os.path.join(take_dir, "seg_0002_overlap.mp4"),
+        )
+        with mock.patch("os.path.relpath", return_value=r"takes\2026-12-01\seg_0002_overlap.mp4"):
+            meta = stacks._stack_overlap_meta(self.folder, take_dir, seg2)
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta["file"], "takes/2026-12-01/seg_0002_overlap.mp4")
+        self.assertNotIn("\\", meta["file"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -892,11 +892,18 @@ def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_pa
     return True
 
 
-def _incoming_audio_intact(clip_id, incoming_video_intact, switch):
+def _incoming_audio_intact(clip_id, incoming_video_intact, switch, active_patches=()):
     """True when the stack preserves the base segment's incoming carried audio boundary."""
     if not incoming_video_intact:
         return False
     if switch is not None and switch.get("sound") not in ("screen", clip_id):
+        return False
+    if any(
+        normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only", "mute")
+        and int(p.get("in_frame") or 0) == 0
+        and int(p.get("out_frame") or 0) > 0
+        for p, _, _ in active_patches
+    ):
         return False
     return True
 
@@ -930,8 +937,8 @@ def _stack_overlap_meta(folder, base_dir, main_entry):
     src_overlap = store.overlap_video_path(base_dir, main_entry)
     base_overlap = (main_entry.get("video") or {}).get("overlap")
     if base_dir == folder and isinstance(base_overlap, dict) and base_overlap.get("file"):
-        return dict(base_overlap)
-    rel_file = os.path.relpath(src_overlap, folder)
+        return {**base_overlap, "file": base_overlap["file"].replace("\\", "/")}
+    rel_file = os.path.relpath(src_overlap, folder).replace("\\", "/")
     if isinstance(base_overlap, dict):
         return {**base_overlap, "file": rel_file}
     main_video = main_entry.get("video") or {}
@@ -1049,7 +1056,7 @@ def build(
     incoming_video_intact = _incoming_video_intact(
         main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch
     )
-    incoming_audio_intact = _incoming_audio_intact(clip_id, incoming_video_intact, switch)
+    incoming_audio_intact = _incoming_audio_intact(clip_id, incoming_video_intact, switch, active_patches)
     out_ctx = int(main_entry.get("context_frames") or 0) if incoming_video_intact else 0
     tail_intact = _tail_intact(
         main_entry, clip_id, played, trim_end, freeze, fast, visual_patches, active_patches, switch
