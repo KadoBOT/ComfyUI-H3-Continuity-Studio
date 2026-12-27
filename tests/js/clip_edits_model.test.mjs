@@ -409,6 +409,70 @@ test('patch CRUD enforces non-overlapping active invariant and togglePatchBypass
   assert.deepEqual(model.requiredFeatures(state), []);
 });
 
+test('separate video and audio channel non-overlap across addPatch, updatePatch, and togglePatchBypass', () => {
+  // Channel classification across kinds & audio_modes
+  assert.deepEqual(model.patchChannels({ kind: 'ai_chunk' }), { video: true, audio: false });
+  assert.deepEqual(model.patchChannels({ kind: 'ai_chunk', audio_mode: 'preserve_source' }), { video: true, audio: false });
+  assert.deepEqual(model.patchChannels({ kind: 'ai_chunk', audio_mode: 'regenerate' }), { video: true, audio: true });
+  assert.deepEqual(model.patchChannels({ kind: 'keyframe_chunk' }), { video: true, audio: false });
+  assert.deepEqual(model.patchChannels({ kind: 'keyframe_chunk', audio_mode: 'regenerate' }), { video: true, audio: true });
+  assert.deepEqual(model.patchChannels({ kind: 'take' }), { video: true, audio: true });
+  assert.deepEqual(model.patchChannels({ kind: 'take', audio_mode: 'keep_original' }), { video: true, audio: false });
+  assert.deepEqual(model.patchChannels({ kind: 'audio_patch', audio_mode: 'mute' }), { video: false, audio: true });
+  assert.deepEqual(model.patchChannels({ kind: 'audio_patch', audio_mode: 'duck' }), { video: false, audio: true });
+  assert.deepEqual(model.patchChannels({ kind: 'audio_patch', audio_mode: 'ai_audio_only' }), { video: false, audio: true });
+
+  const state = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'Scene.', seed: 1 },
+  ]));
+
+  // Active ai_chunk (keep_original) + overlapping active audio_patch coexist
+  const v1 = model.addPatch(state, 0, { kind: 'ai_chunk', in_frame: 20, out_frame: 60, prompt: 'Visual.' });
+  const a1 = model.addPatch(state, 0, { kind: 'audio_patch', in_frame: 20, out_frame: 60, audio_mode: 'duck', gain_db: -12 });
+  assert.equal(state.boxes[0].patches.find((p) => p.id === v1).bypass, false);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === a1).bypass, false);
+
+  // Adding a second overlapping visual patch with bypassOverlapping: true bypasses ONLY v1, leaving a1 active
+  const v2 = model.addPatch(state, 0, {
+    kind: 'keyframe_chunk', in_frame: 30, out_frame: 50, prompt: 'Keyframe.', bypassOverlapping: true,
+  });
+  assert.equal(state.boxes[0].patches.find((p) => p.id === v1).bypass, true);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === v2).bypass, false);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === a1).bypass, false);
+
+  // Un-bypassing v1 auto-bypasses ONLY v2 (video channel), leaving a1 active!
+  const unbypV1 = model.togglePatchBypass(state, 0, v1);
+  assert.deepEqual(unbypV1.autoBypassed, [v2]);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === v1).bypass, false);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === v2).bypass, true);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === a1).bypass, false);
+
+  // Switching v1 to audio_mode='regenerate' throws clear audio channel conflict without bypassOverlapping
+  assert.throws(
+    () => model.updatePatch(state, 0, v1, { audio_mode: 'regenerate' }),
+    /audio channel/i,
+  );
+  // Switching a1 kind to ai_chunk throws video channel conflict without bypassOverlapping
+  assert.throws(
+    () => model.updatePatch(state, 0, a1, { kind: 'ai_chunk' }),
+    /video channel/i,
+  );
+
+  // Take with keep_original audio can coexist with audio_patch; take with default regenerate conflicts on audio
+  const t1 = model.addPatch(state, 0, {
+    kind: 'take', in_frame: 70, out_frame: 100, source_take: 'T0', audio_mode: 'keep_original',
+  });
+  const a2 = model.addPatch(state, 0, {
+    kind: 'audio_patch', in_frame: 70, out_frame: 100, audio_mode: 'mute',
+  });
+  assert.equal(state.boxes[0].patches.find((p) => p.id === t1).bypass, false);
+  assert.equal(state.boxes[0].patches.find((p) => p.id === a2).bypass, false);
+  assert.throws(
+    () => model.updatePatch(state, 0, t1, { audio_mode: 'regenerate' }),
+    /audio channel/i,
+  );
+});
+
 test('promotePatchToClip splits host clip cleanly into before/middle/after standalone clips', () => {
   const state = model.parseState(trackedDoc([
     { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Base.', seed: 1 },
