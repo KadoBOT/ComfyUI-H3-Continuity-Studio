@@ -210,7 +210,7 @@ async def complete(base_url, model, messages, key=None, pictures=True, timeout=R
     "off" sends "none" and legacy "on" sends "medium". No output token cap is sent; provider limits still apply.
     `stream` enables early repetition detection; buffered replies are checked only after receipt. The server may
     go `timeout` seconds without sending anything."""
-    host = story_keys.validate_outbound_url(base_url)
+    host = story_keys.validate_outbound_url(base_url, resolve_dns=False)
     url = base_url.strip().rstrip("/") + "/chat/completions"
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     body = {"model": model, "messages": _openai(messages, pictures)}

@@ -433,6 +433,54 @@ class TestRedirectsConnectorAndHeaders(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_async_clients_do_not_call_blocking_sync_dns_on_event_loop(self):
+        async def run():
+            async def ok_models(_request):
+                return web.json_response({"data": [{"id": "vl-1", "supports_vision": True}]})
+
+            async def ok_health(_request):
+                return web.json_response({"service": "strata"})
+
+            async def ok_status(_request):
+                return web.json_response({"loaded": False, "model": "vl-1"})
+
+            async def ok_chat(_request):
+                return web.json_response({"choices": [{"message": {"content": "hello"}, "finish_reason": "stop"}]})
+
+            routes = [
+                ("POST", "/v1/chat/completions", ok_chat),
+                ("GET", "/v1/models", ok_models),
+                ("GET", "/api/health", ok_health),
+                ("GET", "/v1/status", ok_status),
+            ]
+            async with _LoopbackServer(routes) as srv:
+                port = int(srv.base_url.rsplit(":", 1)[1])
+                base_url = f"http://async-dns.test:{port}/v1"
+
+                async def fake_async_resolve(_self, host, req_port=0, _family=socket.AF_UNSPEC):
+                    return [{
+                        "hostname": host,
+                        "host": "127.0.0.1",
+                        "port": req_port or port,
+                        "family": socket.AF_INET,
+                        "proto": socket.IPPROTO_TCP,
+                        "flags": socket.AI_NUMERICHOST,
+                    }]
+
+                with mock.patch.object(
+                    socket,
+                    "getaddrinfo",
+                    side_effect=AssertionError("blocking socket.getaddrinfo must not run in async clients"),
+                ), mock.patch.object(aiohttp.resolver.DefaultResolver, "resolve", fake_async_resolve):
+                    reply = await llm.complete(base_url, "vl-1", [{"role": "user", "content": "hi"}])
+                    self.assertEqual(reply, "hello")
+                    self.assertTrue(await image_descriptions.has_vision(base_url, "vl-1"))
+                    self.assertIn("already unloaded", await story_vram.unload(base_url, "vl-1"))
+                    resident = story_vram.ResidentLLM(base_url, "vl-1", None, f"async-dns.test:{port}", 0.0)
+                    self.assertFalse(await story_vram.is_server_loaded(resident))
+
+        asyncio.run(run())
+
 
 class TestProviderErrorSanitization(unittest.TestCase):
     def test_provider_text_does_not_reflect_non_json_bodies(self):

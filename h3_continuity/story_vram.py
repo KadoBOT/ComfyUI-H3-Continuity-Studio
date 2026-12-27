@@ -448,7 +448,7 @@ async def unload(base_url, model, key=None, timeout=UNLOAD_SECONDS):
     """Asks Strata, Unsloth Studio, LM Studio or Ollama at the root of `base_url` to unload the model Write used: `model`,
     or on Unsloth Studio the chat model it has loaded. Returns one sentence saying what happened, without the key.
     Failures are sentences too; each request may take `timeout` seconds."""
-    host = story_keys.validate_outbound_url(base_url)
+    host = story_keys.validate_outbound_url(base_url, resolve_dns=False)
     root = f"{urlsplit(base_url.strip()).scheme.lower()}://{host}"
     headers = {"Authorization": f"Bearer {key}"} if key else None
     try:
@@ -476,7 +476,7 @@ def _ollama_names_match(requested: str, running: str) -> bool:
 
 async def is_server_loaded(resident: ResidentLLM, timeout: float = STATUS_SECONDS) -> bool | None:
     """Probe Unsloth Studio, Strata, LM Studio, or Ollama (/api/ps) for whether `resident` is loaded."""
-    host = story_keys.validate_outbound_url(resident.base_url)
+    host = story_keys.validate_outbound_url(resident.base_url, resolve_dns=False)
     scheme = urlsplit(resident.base_url.strip()).scheme.lower()
     if not scheme or not host:
         return None

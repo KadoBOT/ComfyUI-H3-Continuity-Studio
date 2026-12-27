@@ -146,7 +146,7 @@ def vision_metadata(item):
 async def has_vision(url, model, key=None):
     if not url or not model:
         return False
-    story_keys.validate_outbound_url(url)
+    story_keys.validate_outbound_url(url, resolve_dns=False)
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     root = url.rstrip("/")
     endpoints = [root + "/models"]
