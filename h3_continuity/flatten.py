@@ -37,6 +37,8 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
         timeline.trim_out[index] = None
     if index < len(getattr(timeline, "source_take", [])):
         timeline.source_take[index] = None
+    if index < len(getattr(timeline, "audio_source_take", [])):
+        timeline.audio_source_take[index] = None
     if index < len(getattr(timeline, "source_box", [])):
         timeline.source_box[index] = None
     if index < len(getattr(timeline, "freeze", [])):
@@ -97,13 +99,10 @@ def _build_flattened_waveform(
         return None, None
     sr = int(stack_sr)
     stack_wave = stack_wave.float().cpu()
-    if stack_entry.get("stack"):
-        played_wave = stack_wave
-    else:
-        s_ctx = int(stack_entry.get("context_frames") or 0)
-        p0 = timing.sample_at_frame(s_ctx, sr)
-        p1 = timing.sample_at_frame(s_ctx + out_played, sr)
-        played_wave = stack_wave[:, p0:p1]
+    s_ctx = int(stack_entry.get("context_frames") or 0)
+    p0 = timing.sample_at_frame(s_ctx, sr)
+    p1 = timing.sample_at_frame(s_ctx + out_played, sr)
+    played_wave = stack_wave[:, p0:p1]
     want_played = timing.sample_at_frame(out_played, sr)
     if played_wave.shape[1] < want_played:
         played_wave = torch.nn.functional.pad(played_wave, (0, want_played - played_wave.shape[1]))
@@ -176,33 +175,64 @@ def flatten_instant_cpu(
         active = stacks._active_patches(folder, timeline, live_manifest, index, base_entry)
 
         # Compute stitched H3 video + audio latents.
-        single_full_ai = False
-        if not has_trim and len(active) == 1:
-            p0, p0_dir, p0_entry = active[0]
-            is_ai = p0.get("kind") in ("ai_chunk", "keyframe_chunk") or stacks.normalize_audio_mode(p0.get("audio_mode")) == "ai_audio_only"
-            if is_ai and p0_entry is not None and stacks._is_full_clip_patch(p0_entry, rendered):
-                single_full_ai = True
+        full_video_item = None
+        full_audio_item = None
+        if not has_trim:
+            video_items = [item for item in active if "video" in patches.patch_channels(item[0])]
+            audio_items = [item for item in active if "audio" in patches.patch_channels(item[0])]
+            if len(video_items) == 1:
+                vp, vp_dir, vp_entry = video_items[0]
+                if vp.get("kind") in ("ai_chunk", "keyframe_chunk") and vp_entry is not None and stacks._is_full_clip_patch(vp_entry, rendered):
+                    full_video_item = (vp, vp_dir, vp_entry)
+            if len(audio_items) == 1:
+                ap, ap_dir, ap_entry = audio_items[0]
+                a_mode = stacks.normalize_audio_mode(ap.get("audio_mode"))
+                a_is_ai = ap.get("kind") in ("ai_chunk", "keyframe_chunk") or a_mode == "ai_audio_only"
+                if a_is_ai and ap_entry is not None and stacks._is_full_clip_patch(ap_entry, rendered):
+                    full_audio_item = (ap, ap_dir, ap_entry)
 
-        if single_full_ai:
-            patch, patch_dir, patch_entry = active[0]
-            p_video, p_audio = store.load_segment_latents(patch_dir or folder, patch_entry)
-            if p_video.shape[2] != base_video.shape[2] or p_video.shape[3:] != base_video.shape[3:]:
+        full_video_patch_id = full_video_item[0]["id"] if full_video_item is not None else None
+        full_audio_patch_id = full_audio_item[0]["id"] if full_audio_item is not None else None
+
+        loaded_full_video = None
+        loaded_full_audio = None
+        if full_video_item is not None:
+            vp, vp_dir, vp_entry = full_video_item
+            v_lat, a_lat = store.load_segment_latents(vp_dir or folder, vp_entry)
+            if v_lat.shape[2] != base_video.shape[2] or v_lat.shape[3:] != base_video.shape[3:]:
                 raise ValueError(
-                    f"H3 Timeline: patch {patch['id']!r} latent shape {tuple(p_video.shape)} "
+                    f"H3 Timeline: patch {vp['id']!r} latent shape {tuple(v_lat.shape)} "
                     f"does not match base shape {tuple(base_video.shape)}"
                 )
-            out_video = base_video[:1].clone() if patch.get("kind") == "audio_patch" else p_video[:1].clone()
-            mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
-            if mode == "keep_original":
-                out_audio = base_audio[:1].clone()
-            else:
-                out_audio = p_audio[:1].clone()
+            loaded_full_video = v_lat[:1].clone()
+            if full_audio_patch_id == vp["id"]:
+                loaded_full_audio = a_lat[:1].clone()
+
+        if full_audio_item is not None and loaded_full_audio is None:
+            ap, ap_dir, ap_entry = full_audio_item
+            v_lat, a_lat = store.load_segment_latents(ap_dir or folder, ap_entry)
+            if v_lat.shape[2] != base_video.shape[2] or v_lat.shape[3:] != base_video.shape[3:]:
+                raise ValueError(
+                    f"H3 Timeline: patch {ap['id']!r} latent shape {tuple(v_lat.shape)} "
+                    f"does not match base shape {tuple(base_video.shape)}"
+                )
+            loaded_full_audio = a_lat[:1].clone()
+
+        all_full_clip = bool(active) and not has_trim and all(
+            ("video" not in patches.patch_channels(p) or p["id"] == full_video_patch_id)
+            and ("audio" not in patches.patch_channels(p) or p["id"] == full_audio_patch_id)
+            for p, _, _ in active
+        )
+
+        if all_full_clip:
+            out_video = loaded_full_video if loaded_full_video is not None else base_video[:1].clone()
+            out_audio = loaded_full_audio if loaded_full_audio is not None else base_audio[:1].clone()
             out_ctx = base_ctx
             out_frames = base_total_l
             out_played = rendered
         else:
-            full_video = base_video[:1].clone()
-            full_audio = base_audio[:1].clone()
+            full_video = loaded_full_video if loaded_full_video is not None else base_video[:1].clone()
+            full_audio = loaded_full_audio if loaded_full_audio is not None else base_audio[:1].clone()
             clip_start_l = (base_ctx + trim_in) if trim_in > 0 else 0
             clip_end_l = base_ctx + trim_end
             clip_end_on_grid = (
@@ -211,6 +241,11 @@ def flatten_instant_cpu(
             )
 
             for patch, patch_dir, patch_entry in active:
+                channels = patches.patch_channels(patch)
+                write_video = "video" in channels and patch["id"] != full_video_patch_id
+                write_audio = "audio" in channels and patch["id"] != full_audio_patch_id
+                if not write_video and not write_audio:
+                    continue
                 if patch_entry is None or not store.has_segment_latents(patch_dir or folder, patch_entry):
                     raise ValueError(f"H3 Timeline: patch {patch['id']!r} is missing its latent file")
                 p_video, p_audio = store.load_segment_latents(patch_dir or folder, patch_entry)
@@ -242,11 +277,11 @@ def flatten_instant_cpu(
                 tok_count = t1 - t0
                 if pt0 < 0 or pt0 + tok_count > p_video.shape[2]:
                     raise ValueError(f"H3 Timeline: patch {patch['id']!r} has too few video latent tokens")
-                if patch.get("kind") != "audio_patch":
+                if write_video:
                     full_video[:, :, t0:t1] = p_video[:1, :, pt0:pt0 + tok_count].to(
                         device=full_video.device, dtype=full_video.dtype
                     )
-                if stacks.normalize_audio_mode(patch.get("audio_mode")) in ("regenerate", "ai_audio_only"):
+                if write_audio and stacks.normalize_audio_mode(patch.get("audio_mode")) in ("regenerate", "ai_audio_only"):
                     a0 = timing.ticks_for_frames(start_l)
                     a1 = min(full_audio.shape[-1], timing.ticks_for_frames(end_l))
                     pa0 = timing.ticks_for_frames(p_start_l)
@@ -279,15 +314,40 @@ def flatten_instant_cpu(
 
         now, created = nodes.unique_created(folder, live_manifest)
 
-        # Stage the copied .mp4 and extract its last frame BEFORE archiving box.id/patches, so when
-        # ensure_clip_stack returns base_entry (e.g., bypassed/unedited clip) archive_box never moves src_mp4 first.
+        # Stage the copied .mp4, base _overlap.mp4 sidecar (when incoming video is intact), and edge frames
+        # BEFORE archiving box.id/patches, so archive_box never moves source files out from under us.
+        frame0_visual_replaced = any(
+            p.get("kind") in ("ai_chunk", "keyframe_chunk", "take")
+            and int(p.get("in_frame") or 0) == 0
+            and int(p.get("out_frame") or 0) > 0
+            for p, _, _ in active
+        )
+        incoming_video_intact = out_ctx > 0 and not frame0_visual_replaced
+        frame0_audio_replaced = any(
+            stacks.normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only")
+            and int(p.get("in_frame") or 0) == 0
+            and int(p.get("out_frame") or 0) > 0
+            for p, _, _ in active
+        )
+        incoming_audio_intact = out_ctx > 0 and bool(base_entry.get("carried_audio")) and not frame0_audio_replaced
+
         src_mp4 = os.path.join(stack_dir, stack_entry["video"]["file"])
         if not os.path.isfile(src_mp4):
             raise ValueError(f"H3 Timeline: clip {index + 1}'s video {stack_entry['video']['file']!r} is missing")
         fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
         os.close(fd)
+        staged_overlap = None
+        src_overlap = None
+        base_overlap_meta = None
+        if incoming_video_intact and store.has_overlap_video(base_dir, base_entry):
+            src_overlap = store.overlap_video_path(base_dir, base_entry)
+            ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
+            os.close(ofd)
+            base_overlap_meta = (base_entry.get("video") or {}).get("overlap")
         try:
             shutil.copy2(src_mp4, staged_mp4)
+            if staged_overlap is not None and src_overlap is not None:
+                shutil.copy2(src_overlap, staged_overlap)
             video_frames = int(stack_entry["video"].get("frames") or out_played)
             last_idx = max(0, video_frames - 1)
             edge_frames = media.read_frames(staged_mp4, [0, last_idx])
@@ -314,6 +374,21 @@ def flatten_instant_cpu(
             dst_mp4 = os.path.join(folder, dst_file)
             os.replace(staged_mp4, dst_mp4)
             staged_mp4 = None
+            dst_overlap_record = None
+            if staged_overlap is not None:
+                dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
+                dst_overlap_path = os.path.join(folder, dst_overlap_file)
+                os.replace(staged_overlap, dst_overlap_path)
+                staged_overlap = None
+                if isinstance(base_overlap_meta, dict):
+                    dst_overlap_record = {**base_overlap_meta, "file": dst_overlap_file}
+                else:
+                    dst_overlap_record = {
+                        "file": dst_overlap_file,
+                        "fps": stack_entry["video"].get("fps") or FPS,
+                        "color_space": stack_entry["video"].get("color_space") or "sRGB",
+                        "codec": stack_entry["video"].get("codec") or "H.264",
+                    }
 
             width, height = latents.pixel_size(out_video)
             base_tl = {k: v for k, v in (base_entry.get("timeline") or {}).items() if k not in nodes.UNSAVED}
@@ -375,8 +450,12 @@ def flatten_instant_cpu(
                     "flattened": True,
                 },
             }
+            if dst_overlap_record is not None:
+                entry["video"]["overlap"] = dst_overlap_record
             if out_ctx > 0 and base_entry.get("carried_from"):
                 entry["carried_from"] = base_entry["carried_from"]
+            if incoming_audio_intact and base_entry.get("audio_pin") is not None:
+                entry["audio_pin"] = copy.deepcopy(base_entry["audio_pin"])
             if out_frames > out_ctx + out_played:
                 entry["played"] = out_played
 
@@ -394,6 +473,8 @@ def flatten_instant_cpu(
         finally:
             if staged_mp4 and os.path.exists(staged_mp4):
                 os.remove(staged_mp4)
+            if staged_overlap and os.path.exists(staged_overlap):
+                os.remove(staged_overlap)
 
     # Clear non-destructive edits and update length/exact on the parsed timeline object so callers observe the flattened state.
     _apply_flattened_box_state(timeline, index, out_played)

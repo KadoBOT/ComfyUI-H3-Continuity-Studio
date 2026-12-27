@@ -2,6 +2,7 @@
 // H3 Scene Map node (h3c_scene_map.js) and the Studio's map page both build one and keep the layout themselves.
 import {LEGEND_POSITIONS, PALETTE, addMarker, hitTest, iconNames, parseLayout, serializeLayout, placeCamera} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {badge, drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=4bdcd46a346b';
 
 export const HEIGHT = 640;
 const MODES = [['move', 'Move', 'Drag markers, the camera arrow or its aim ring'], ['marker', 'Add marker', 'Click the map to add a marker'],
@@ -14,7 +15,7 @@ const STYLE = `
 .h3csm select,.h3csm input{background:#14171d;border-color:#343a46}
 .h3csm button{cursor:pointer}
 .h3csm button:not(.on):hover:not(:disabled){background:#2e343f;border-color:#4b5363}
-.h3csm button:focus-visible,.h3csm select:focus-visible,.h3csm input:focus-visible{outline:2px solid #8fbcff;outline-offset:1px}
+.h3csm button:focus-visible,.h3csm select:focus-visible,.h3csm input:focus-visible{outline:var(--h3c-focus-width) solid var(--h3c-focus-color);outline-offset:var(--h3c-focus-offset)}
 .h3csm button.on{background:#2a3a55;border-color:#5b84c9;color:#e3edff}
 .h3csm-modes{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:#14171d;border:1px solid #2e3440}
 .h3csm .h3csm-modes button,.h3cx-studio .h3csm .h3csm-modes button{min-height:24px;padding:2px 9px;border:1px solid transparent;border-radius:5px;background:transparent;color:#aab1bd;font-size:12px;font-weight:500}
@@ -24,7 +25,8 @@ const STYLE = `
 .h3csm-swatch{width:22px;height:22px;min-height:22px!important;padding:0!important;border-radius:50%!important}
 .h3csm-swatch.on{outline:2px solid #ffd23f;outline-offset:1px}
 .h3csm-stage{flex:1;min-height:200px;position:relative;background:#14161b;border:1px solid #2c313c;border-radius:6px;overflow:hidden}
-.h3csm-stage canvas{width:100%;height:100%;display:block;outline:none;touch-action:none}
+.h3csm-stage canvas{width:100%;height:100%;display:block;touch-action:none}
+.h3csm-stage canvas:focus-visible{outline:var(--h3c-focus-width) solid var(--h3c-focus-color);outline-offset:var(--h3c-focus-offset-inset)}
 .h3csm-panel{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;min-height:34px;padding:5px 8px;border-radius:6px;background:#181b22;border:1px solid #2c313c}
 .h3csm-panel label{display:inline-flex;gap:5px;align-items:center}
 .h3csm-hint{color:#9aa3b2;font-size:11px}
@@ -80,6 +82,7 @@ export class SceneMapEditor {
   // --- building -------------------------------------------------------------------------------------------------
 
   build() {
+    ensureFocusStyle();
     if (!document.getElementById('h3csm-style')) document.head.append(el('style', {id: 'h3csm-style', textContent: STYLE}));
     this.imageSelect = el('select', {className: 'h3csm-image', title: 'Map picture from the input folder'});
     this.imageSelect.addEventListener('change', () => this.chooseImage(this.imageSelect.value));

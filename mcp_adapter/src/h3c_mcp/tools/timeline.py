@@ -1,5 +1,6 @@
 """Timeline status, regeneration preflight, high-level NLE/document edit, video plan/render, build, and flatten."""
 import copy
+import math
 import re
 from typing import Any, Literal
 
@@ -60,6 +61,7 @@ class TimelineOperation(BaseModel):
         'set_prompt_spec',
         'patch_prompt_spec',
         'detach_prompt_spec',
+        'set_box_loras',
     ]
     # Common targeting fields
     box_id: str | None = None
@@ -128,6 +130,8 @@ class TimelineOperation(BaseModel):
     prompt_spec: dict[str, Any] | None = None
     prompt_spec_patch: dict[str, Any] | None = None
     carry_ms: StrictInt | None = None
+    # per-clip LoRA overrides
+    lora_overrides: list[dict[str, Any]] | None = None
 
 
 _AUDIO_MENTION_RE = re.compile(r'(?<![\w@])@(audio\d+)(?!\w)', re.IGNORECASE)
@@ -376,6 +380,51 @@ def _find_box(tl: dict[str, Any], box_id: str) -> tuple[int, dict[str, Any]]:
 def _normalize_seed_in_dict(obj: dict[str, Any]) -> None:
     if 'seed' in obj and obj['seed'] is not None:
         obj['seed'] = parse_uint64_seed(obj['seed'])
+
+
+def _validate_patch_spatial_mask(kind: str | None, mask: Any) -> None:
+    if mask is None:
+        return
+    if kind is not None and kind not in ('ai_chunk', 'keyframe_chunk'):
+        raise StudioError('spatial_mask is only supported on ai_chunk and keyframe_chunk patches.', code='invalid_arguments')
+    if not isinstance(mask, dict):
+        raise StudioError('spatial_mask must be a JSON object or null.', code='invalid_arguments')
+    file_desc = mask.get('file')
+    if not isinstance(file_desc, dict) or not isinstance(file_desc.get('filename'), str) or not file_desc['filename'].strip():
+        raise StudioError('spatial_mask.file must be a PNG file descriptor object.', code='invalid_arguments')
+    filename = file_desc['filename'].strip()
+    subfolder = str(file_desc.get('subfolder') or '')
+    file_type = file_desc.get('type')
+    if (
+        not filename.lower().endswith('.png')
+        or '/' in filename
+        or '\\' in filename
+        or '..' in filename
+        or subfolder.startswith(('/', '\\'))
+        or ':' in subfolder
+        or '\x00' in subfolder
+        or '..' in subfolder.replace('\\', '/').split('/')
+        or file_type not in ('output', 'input', 'temp')
+    ):
+        raise StudioError('spatial_mask.file must be a safe PNG inside a ComfyUI folder.', code='invalid_arguments')
+    feather = mask.get('feather_px', 0)
+    if feather is not None:
+        if isinstance(feather, bool) or not isinstance(feather, (int, float)) or not math.isfinite(float(feather)) or not 0.0 <= float(feather) <= 128.0:
+            raise StudioError('spatial_mask.feather_px must be a finite number between 0 and 128.', code='invalid_arguments')
+    invert = mask.get('invert', False)
+    if invert is not None and type(invert) is not bool:
+        raise StudioError('spatial_mask.invert must be a boolean.', code='invalid_arguments')
+    bbox = mask.get('bbox')
+    if bbox is not None:
+        if (
+            not isinstance(bbox, list)
+            or len(bbox) != 4
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in bbox)
+        ):
+            raise StudioError('spatial_mask.bbox must be a 4-element normalized [x, y, w, h] list.', code='invalid_arguments')
+        bx, by, bw, bh = (float(v) for v in bbox)
+        if not (0.0 <= bx <= 1.0 and 0.0 <= by <= 1.0 and bw > 0.0 and bh > 0.0 and bx + bw <= 1.0 + 1e-6 and by + bh <= 1.0 + 1e-6):
+            raise StudioError('spatial_mask.bbox must stay normalized within [0, 1].', code='invalid_arguments')
 
 
 def _validate_loop_target(tl: dict[str, Any], idx: int) -> None:
@@ -780,6 +829,56 @@ def _check_prompt_spec_write_conflict(existing: dict[str, Any], payload: dict[st
         )
 
 
+def _patch_channels(patch: dict[str, Any]) -> frozenset[str]:
+    """Return the set of channels ('video', 'audio') modified by a patch dict."""
+    kind = patch.get('kind') or 'ai_chunk'
+    raw_audio_mode = patch.get('audio_mode')
+    if raw_audio_mode == 'preserve_source':
+        audio_mode = 'keep_original'
+    elif raw_audio_mode is None:
+        if kind == 'take':
+            audio_mode = 'regenerate'
+        elif kind == 'audio_patch':
+            audio_mode = 'mute'
+        else:
+            audio_mode = 'keep_original'
+    else:
+        audio_mode = raw_audio_mode
+
+    channels: set[str] = set()
+    if kind != 'audio_patch':
+        channels.add('video')
+    if kind == 'audio_patch' or audio_mode == 'regenerate':
+        channels.add('audio')
+    return frozenset(channels)
+
+
+def _validate_box_patch_channels(box: dict[str, Any]) -> None:
+    """Enforce per-channel non-overlapping active patches on a box (video and audio validated independently)."""
+    raw_patches = box.get('patches')
+    if not isinstance(raw_patches, list):
+        return
+    active = [
+        p for p in raw_patches
+        if isinstance(p, dict)
+        and not p.get('bypass', False)
+        and type(p.get('in_frame')) is int
+        and type(p.get('out_frame')) is int
+        and p['out_frame'] > p['in_frame']
+    ]
+    for channel in ('video', 'audio'):
+        lane = [p for p in active if channel in _patch_channels(p)]
+        lane.sort(key=lambda p: (p['in_frame'], p['out_frame']))
+        for prev, curr in zip(lane, lane[1:]):
+            if curr['in_frame'] < prev['out_frame']:
+                raise StudioError(
+                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel.",
+                    code='invalid_arguments',
+                    status=400,
+                )
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -789,6 +888,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
         raise StudioError('Document timeline must be a JSON object.', code='invalid_document')
     tl.setdefault('boxes', [])
     applied: list[str] = []
+    patch_touched_box_ids: set[str] = set()
 
     for item in operations:
         op = item.op
@@ -905,9 +1005,16 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                     payload.pop('prompt_spec', None)
                 elif 'prompt_spec' in payload:
                     payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
+                clearing_loras = 'lora_overrides' in payload and not payload['lora_overrides']
+                if clearing_loras:
+                    payload.pop('lora_overrides', None)
+                elif 'lora_overrides' in payload:
+                    payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 existing.update(payload)
                 if detaching_spec:
                     existing.pop('prompt_spec', None)
+                if clearing_loras:
+                    existing.pop('lora_overrides', None)
                 if requested_loop is False:
                     existing.pop('loop_to_start', None)
                 elif requested_loop is True:
@@ -919,6 +1026,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                         payload.pop('prompt_spec', None)
                     else:
                         payload['prompt_spec'] = _validate_basic_prompt_spec(payload['prompt_spec'])
+                if 'lora_overrides' in payload:
+                    if not payload['lora_overrides']:
+                        payload.pop('lora_overrides', None)
+                    else:
+                        payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 if requested_loop is True:
                     payload['loop_to_start'] = True
                 insert_idx = item.index if item.index is not None else item.box_index
@@ -932,6 +1044,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 _validate_loop_target(tl, target_idx)
             _cleanup_loop_flags(tl)
             _sync_structured_prompts_requires(tl)
+            _sync_clip_loras_requires(tl)
             applied.append(f'upsert_box:{box_id}')
 
         elif op == 'delete_box':
@@ -1020,10 +1133,13 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _, box = _find_box(tl, item.box_id)
             patch = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(patch)
+            if 'spatial_mask' in patch:
+                _validate_patch_spatial_mask(patch.get('kind'), patch.get('spatial_mask'))
             patches = box.setdefault('patches', [])
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
                 raise StudioError(f"Patch id {patch['id']!r} already exists on box {item.box_id!r}.", code='invalid_arguments')
             patches.append(patch)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f"add_patch:{item.box_id}/{patch['id']}")
 
@@ -1038,7 +1154,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 raise StudioError(f'Patch {pid!r} not found on box {item.box_id!r}.', code='invalid_arguments')
             updates = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(updates)
+            if 'spatial_mask' in updates:
+                next_kind = updates.get('kind', target_patch.get('kind'))
+                _validate_patch_spatial_mask(next_kind, updates.get('spatial_mask'))
             target_patch.update(updates)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'update_patch:{item.box_id}/{pid}')
 
@@ -1615,7 +1735,82 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _sync_structured_prompts_requires(tl)
             applied.append(f'detach_prompt_spec:{label}')
 
+        elif op == 'set_box_loras':
+            if not item.box_id:
+                raise StudioError('set_box_loras requires box_id.', code='invalid_arguments', status=400)
+            if item.lora_overrides is None:
+                raise StudioError('set_box_loras requires lora_overrides (pass [] to clear).', code='invalid_arguments', status=400)
+            _, box = _find_box(tl, item.box_id)
+            validated = _validate_lora_overrides(item.lora_overrides, f'box:{item.box_id}')
+            if validated:
+                box['lora_overrides'] = validated
+            else:
+                box.pop('lora_overrides', None)
+            _sync_clip_loras_requires(tl)
+            applied.append(f"set_box_loras:{item.box_id}")
+
+    if patch_touched_box_ids:
+        for box in tl.get('boxes') or []:
+            if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
+                _validate_box_patch_channels(box)
+
     return applied
+
+
+_LORA_OVERRIDE_KEYS = frozenset({'name', 'strength_model', 'strength_clip', 'enabled'})
+
+
+def _validate_lora_overrides(raw: Any, label: str) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        raise StudioError(f'{label} lora_overrides must be a list.', code='invalid_arguments', status=400)
+    result: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise StudioError(f'{label} lora_overrides[{idx}] must be an object.', code='invalid_arguments', status=400)
+        extra = sorted(set(entry) - _LORA_OVERRIDE_KEYS)
+        if extra:
+            raise StudioError(
+                f"{label} lora_overrides[{idx}] has unknown key(s): {', '.join(extra)}.",
+                code='invalid_arguments', status=400,
+            )
+        name = entry.get('name')
+        if not isinstance(name, str) or not name.strip():
+            raise StudioError(f'{label} lora_overrides[{idx}].name must be a non-empty string.', code='invalid_arguments', status=400)
+        cleaned = name.strip()
+        if '\x00' in cleaned or cleaned.startswith(('/', '\\')) or '..' in cleaned.replace('\\', '/').split('/'):
+            raise StudioError(f'{label} lora_overrides[{idx}].name must be a safe relative LoRA filename.', code='invalid_arguments', status=400)
+        sm = entry.get('strength_model', 1.0)
+        if isinstance(sm, bool) or not isinstance(sm, (int, float)) or not math.isfinite(sm):
+            raise StudioError(f'{label} lora_overrides[{idx}].strength_model must be a finite number.', code='invalid_arguments', status=400)
+        sc = entry.get('strength_clip')
+        if sc is not None and (isinstance(sc, bool) or not isinstance(sc, (int, float)) or not math.isfinite(sc)):
+            raise StudioError(f'{label} lora_overrides[{idx}].strength_clip must be a finite number.', code='invalid_arguments', status=400)
+        enabled = entry.get('enabled', True)
+        if type(enabled) is not bool:
+            raise StudioError(f'{label} lora_overrides[{idx}].enabled must be a boolean.', code='invalid_arguments', status=400)
+        normalized: dict[str, Any] = {'name': cleaned, 'strength_model': float(sm), 'enabled': enabled}
+        if sc is not None:
+            normalized['strength_clip'] = float(sc)
+        result.append(normalized)
+    return result
+
+
+def _sync_clip_loras_requires(tl: dict[str, Any]) -> None:
+    has_any = any(
+        isinstance(b, dict) and isinstance(b.get('lora_overrides'), list) and len(b['lora_overrides']) > 0
+        for b in tl.get('boxes', [])
+    )
+    reqs = [r for r in tl.get('requires', []) if isinstance(r, str)]
+    if has_any:
+        if 'clip-loras-1' not in reqs:
+            reqs.append('clip-loras-1')
+        tl['requires'] = sorted(set(reqs))
+    else:
+        reqs = [r for r in reqs if r != 'clip-loras-1']
+        if reqs:
+            tl['requires'] = reqs
+        else:
+            tl.pop('requires', None)
 
 
 class TimelineTools(ToolGroup):
@@ -1813,17 +2008,86 @@ class TimelineTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/timeline/video/build',),
+        routes=('POST /h3c/timeline/video/build', 'POST /h3c/api/v1/projects/{project_id}/export'),
     )
     def h3_timeline_build_video(
         self,
         target: Target,
         expected_revision: dict[str, StrictInt],
         quality: Literal['draft', 'master'] = 'draft',
+        profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
+        container: Literal['mp4', 'mov', 'mkv'] | None = None,
+        video_codec: Literal['h264', 'hevc', 'prores_422', 'prores_422_hq', 'dnxhr_hq', 'dnxhr_hqx', 'ffv1'] | None = None,
+        crf: StrictInt | None = None,
+        video_bitrate: StrictInt | None = None,
+        audio_format: Literal['aac', 'pcm_s24le', 'pcm_s16le', 'flac'] | None = None,
+        audio_bitrate: StrictInt | None = None,
+        audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
+        generated_gain_db: float | None = None,
+        soundtrack_gain_db: float | None = None,
+        export_stems: bool = False,
+        stem_format: Literal['wav', 'flac'] = 'wav',
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a native timeline's draft preview or final blended master full video."""
-        _, body = self.ctx.domain(target, expected_revision, {'quality': quality})
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional audio bus routing and lossless stems."""
+        extra: dict[str, Any] = {'quality': quality}
+        for key, value in (
+            ('profile', profile),
+            ('container', container),
+            ('video_codec', video_codec),
+            ('crf', crf),
+            ('video_bitrate', video_bitrate),
+            ('audio_format', audio_format),
+            ('audio_bitrate', audio_bitrate),
+            ('audio_routing', audio_routing),
+            ('generated_gain_db', generated_gain_db),
+            ('soundtrack_gain_db', soundtrack_gain_db),
+        ):
+            if value is not None:
+                extra[key] = value
+        if export_stems:
+            extra['export_stems'] = True
+            extra['stem_format'] = stem_format
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'video', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_export_stems',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/export/stems', 'POST /h3c/api/v1/projects/{project_id}/export'),
+    )
+    def h3_export_stems(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        stem_format: Literal['wav', 'flac'] = 'wav',
+        audio_routing: Literal['replace', 'mix', 'generated_only'] = 'mix',
+        generated_gain_db: float = 0.0,
+        soundtrack_gain_db: float = 0.0,
+    ) -> dict[str, Any]:
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix)."""
+        extra: dict[str, Any] = {
+            'stem_format': stem_format,
+            'audio_routing': audio_routing,
+            'generated_gain_db': generated_gain_db,
+            'soundtrack_gain_db': soundtrack_gain_db,
+        }
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'stems', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/export/stems', body, timeout=self.client.long_timeout)
 
     @studio_tool(
         'h3_timeline_flatten',

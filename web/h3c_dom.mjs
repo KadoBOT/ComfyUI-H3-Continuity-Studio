@@ -88,3 +88,87 @@ export function drawsSame(parent, nodes) {
   const current = parent.childNodes;
   return nodes.length === current.length && nodes.every((node, index) => node === current[index] || node.isEqualNode(current[index]));
 }
+
+const FOCUS_STYLE_ID = 'h3c-focus-style';
+const FOCUS_CSS = `
+:root {
+  --h3c-focus-color: #8fbcff;
+  --h3c-focus-width: 2px;
+  --h3c-focus-offset: 1px;
+  --h3c-focus-offset-inset: -2px;
+}
+:where(.h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
+}
+@media (forced-colors: active) {
+  :root {
+    --h3c-focus-color: Highlight;
+  }
+  :where(.h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
+    outline: var(--h3c-focus-width) solid Highlight;
+    outline-offset: var(--h3c-focus-offset);
+  }
+}
+`;
+
+// Injects the shared Studio :focus-visible tokens and base stylesheet once into document.head.
+export function ensureFocusStyle() {
+  if (typeof document === 'undefined' || !document.head || document.getElementById(FOCUS_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = FOCUS_STYLE_ID;
+  style.textContent = FOCUS_CSS;
+  document.head.append(style);
+}
+
+const SR_ONLY_STYLE_ID = 'h3c-dom-sr-only-style';
+const SR_ONLY_CSS = '.h3c-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}';
+
+function ensureSrOnlyStyle() {
+  if (typeof document === 'undefined' || !document.head || document.getElementById?.(SR_ONLY_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = SR_ONLY_STYLE_ID;
+  style.textContent = SR_ONLY_CSS;
+  document.head.append(style);
+}
+
+function visibleText(node) {
+  if (!node) return '';
+  if (node.nodeType === TEXT_NODE) return node.data ?? '';
+  if (node.nodeType !== 1) return '';
+  if (node.hidden || node.getAttribute?.('aria-hidden') === 'true') return '';
+  if (node.classList?.contains('h3c-sr-only') || node.classList?.contains('h3ci-sr')) return '';
+  if (node.nodeName === 'IMG') return node.getAttribute?.('alt') ?? '';
+  let out = '';
+  for (const child of node.childNodes ?? []) out += visibleText(child);
+  return out;
+}
+
+// Keeps a control's visible text as its accessible name (WCAG 2.2 SC 2.5.3) while exposing supplementary context via
+// aria-description, with an optional visually hidden suffix (.h3c-sr-only) when name disambiguation is needed.
+export function setAccessibleLabel(element, { description = '', srSuffix = '' } = {}) {
+  if (!element) return element;
+  if (visibleText(element).trim()) element.removeAttribute('aria-label');
+  const desc = description == null ? '' : String(description).trim();
+  if (desc) {
+    if (element.getAttribute('aria-description') !== desc) element.setAttribute('aria-description', desc);
+  } else if (element.getAttribute('aria-description') != null) {
+    element.removeAttribute('aria-description');
+  }
+  const suffix = srSuffix == null ? '' : String(srSuffix).trim();
+  const existing = [...(element.children ?? [])].find((node) => node.classList?.contains('h3c-sr-only'));
+  if (suffix) {
+    ensureSrOnlyStyle();
+    const text = ` ${suffix}`;
+    if (existing) setText(existing, text);
+    else {
+      const span = document.createElement('span');
+      span.className = 'h3c-sr-only';
+      span.textContent = text;
+      element.append(span);
+    }
+  } else if (existing) {
+    existing.remove();
+  }
+  return element;
+}

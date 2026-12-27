@@ -331,16 +331,43 @@ class M2PatchesModelTests(unittest.TestCase):
         self.assertEqual((res_kf_fade.mode, res_kf_fade.needs_audio_vae), ("gpu", False))
         self.assertEqual(patches.check_flatten_eligibility(tl_kf_fade, 0, "", t2_manifest).mode, "instant")
 
-        # Keyframe_chunk + active CPU duck -> gpu, needs_audio_vae=True
+        # Keyframe_chunk + overlapping active CPU duck -> gpu, needs_audio_vae=True
         tl_kf_and_duck = rules.parse(_doc([{
             "id": "b1", "frames": 124, "prompt": "Scene.",
             "patches": [
-                {"id": "p_duck", "kind": "audio_patch", "in_frame": 10, "out_frame": 30, "audio_mode": "duck", "gain_db": -12.0},
+                {"id": "p_duck", "kind": "audio_patch", "in_frame": 39, "out_frame": 85, "audio_mode": "duck", "gain_db": -12.0},
                 {"id": "p_kf", "kind": "keyframe_chunk", "in_frame": 39, "out_frame": 85, "guide_frame": 60},
             ],
         }], requires=[rules.CLIP_EDITS_FEATURE]))
         res_combo = patches.check_flatten_eligibility(tl_kf_and_duck, 0, "", base_manifest)
         self.assertEqual((res_combo.mode, res_combo.needs_audio_vae), ("gpu", True))
+
+        # Coexisting full-clip unfaded keyframe_chunk (keep_original) + overlapping full-clip ai_audio_only -> instant!
+        tl_kf_and_ai_aud = rules.parse(_doc([{
+            "id": "b1", "frames": 124, "prompt": "Scene.",
+            "patches": [
+                {"id": "p_kf", "kind": "keyframe_chunk", "in_frame": 39, "out_frame": 85, "guide_frame": 60, "fade_in": 0, "fade_out": 0},
+                {"id": "p_aud", "kind": "audio_patch", "in_frame": 39, "out_frame": 85, "audio_mode": "ai_audio_only", "fade_in": 0, "fade_out": 0},
+            ],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        res_kf_aud = patches.check_flatten_eligibility(tl_kf_and_ai_aud, 0, "", base_manifest)
+        self.assertEqual((res_kf_aud.mode, res_kf_aud.needs_audio_vae), ("instant", False))
+
+        # Full-clip unfaded keyframe_chunk (off-grid [39, 85)) + two on-grid ai_audio_only patches -> instant!
+        multi_aud_manifest = copy.deepcopy(base_manifest)
+        multi_aud_manifest["patches"].append(
+            {"patch": "p_aud2", "stem": "patch@p_aud2", "base_take": "T1", "frames": 124, "context_frames": 0}
+        )
+        tl_kf_two_aud = rules.parse(_doc([{
+            "id": "b1", "frames": 124, "prompt": "Scene.",
+            "patches": [
+                {"id": "p_kf", "kind": "keyframe_chunk", "in_frame": 39, "out_frame": 85, "guide_frame": 60, "fade_in": 0, "fade_out": 0},
+                {"id": "p_aud", "kind": "audio_patch", "in_frame": 17, "out_frame": 34, "audio_mode": "ai_audio_only"},
+                {"id": "p_aud2", "kind": "audio_patch", "in_frame": 51, "out_frame": 68, "audio_mode": "ai_audio_only"},
+            ],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        res_two_aud = patches.check_flatten_eligibility(tl_kf_two_aud, 0, "", multi_aud_manifest)
+        self.assertEqual((res_two_aud.mode, res_two_aud.needs_audio_vae), ("instant", False))
 
         # Off-grid ai_audio_only combined with on-grid trim -> gpu, needs_audio_vae=True
         tl_aud_trim = rules.parse(_doc([{
@@ -415,6 +442,76 @@ class M2PatchesModelTests(unittest.TestCase):
         }], max_frames=498, requires=[rules.CLIP_EDITS_FEATURE]))
         elig_af = patches.check_flatten_eligibility(tl_aud_fade, 0, "", manifest_long)
         self.assertEqual((elig_af.mode, elig_af.needs_audio_vae), ("gpu", True))
+
+    def test_parse_keyframe_guides_multi_anchor_and_legacy_migration(self):
+        img_a = {"filename": "a.png", "subfolder": "h3_previews", "type": "output"}
+        img_b = {"filename": "b.png", "subfolder": "pictures", "type": "input"}
+        parsed = patches.parse_patches({
+            "frames": 124,
+            "patches": [
+                {
+                    "id": "p_multi",
+                    "kind": "keyframe_chunk",
+                    "in_frame": 20,
+                    "out_frame": 80,
+                    "keyframe_guides": [
+                        {"frame": 65, "image": img_b, "retouch_prompt": "Raise hand"},
+                        {"frame": 35, "image": img_a, "retouch_prompt": "Fix face"},
+                    ],
+                },
+                {
+                    "id": "p_legacy",
+                    "kind": "keyframe_chunk",
+                    "in_frame": 80,
+                    "out_frame": 110,
+                    "guide_frame": 92,
+                    "keyframe_image": img_a,
+                },
+            ],
+        })
+        self.assertEqual([g["frame"] for g in parsed[0]["keyframe_guides"]], [35, 65])
+        self.assertEqual(parsed[0]["keyframe_guides"][0]["retouch_prompt"], "Fix face")
+        self.assertEqual(parsed[0]["keyframe_guides"][1]["retouch_prompt"], "Raise hand")
+        self.assertEqual(parsed[0]["guide_frame"], 35)
+        self.assertEqual(parsed[0]["keyframe_image"]["filename"], "a.png")
+
+        self.assertEqual(parsed[1]["keyframe_guides"], [
+            {"frame": 92, "image": img_a, "retouch_prompt": ""},
+        ])
+
+        for bad in (
+            {
+                "id": "dup",
+                "kind": "keyframe_chunk",
+                "in_frame": 20,
+                "out_frame": 80,
+                "keyframe_guides": [{"frame": 35, "image": None}, {"frame": 35, "image": None}],
+            },
+            {
+                "id": "oob_hi",
+                "kind": "keyframe_chunk",
+                "in_frame": 20,
+                "out_frame": 80,
+                "keyframe_guides": [{"frame": 80, "image": None}],
+            },
+            {
+                "id": "oob_lo",
+                "kind": "keyframe_chunk",
+                "in_frame": 20,
+                "out_frame": 80,
+                "keyframe_guides": [{"frame": 19, "image": None}],
+            },
+            {
+                "id": "bad_img_trav",
+                "kind": "keyframe_chunk",
+                "in_frame": 20,
+                "out_frame": 80,
+                "keyframe_guides": [{"frame": 30, "image": {"filename": "../x.png", "subfolder": "h3_previews", "type": "output"}}],
+            },
+        ):
+            with self.subTest(bad=bad["id"]):
+                with self.assertRaises(ValueError):
+                    patches.parse_patches({"frames": 124, "patches": [bad]})
 
 
 if __name__ == "__main__":

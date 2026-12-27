@@ -9,7 +9,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from . import latents, store, timeline, timing
+from . import latents, store, timeline, timing, validation
 
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
@@ -731,6 +731,26 @@ def compute_carried_tail_stats(carried_video):
     }
 
 
+def compute_ending_head_stats(ending_video, abs_offset=0):
+    """Phase-0 / phase-1 stats at the immediate entry of `ending_video` ([B, C, T_end, H, W]).
+
+    Uses the first token of each phase within the leading 5-token cycle (`CARRIED_TAIL_TOKENS`)
+    aligned to absolute offset `abs_offset` (`gen_end`) so closing generated tokens meet the exact
+    entry luminance/exposure of the frozen ending.
+    """
+    z = ending_video[:1].float()
+    head = z[:, :, :CARRIED_TAIL_TOKENS]
+    t_head = head.shape[2]
+    p0 = [k for k in range(t_head) if (abs_offset + k) % 5 == 0]
+    p1 = [k for k in range(t_head) if (abs_offset + k) % 5 != 0]
+    first_stats = _tensor_stats(head[:, :, :1])
+    return {
+        0: _tensor_stats(head[:, :, p0[:1]]) if p0 else first_stats,
+        1: _tensor_stats(head[:, :, p1[:1]]) if p1 else first_stats,
+        'all': _tensor_stats(head),
+    }
+
+
 def _stats_on_device(stats, device, cache):
     key = str(device)
     if key not in cache:
@@ -758,8 +778,8 @@ def _soft_clamp_delta(delta, cap):
 
 
 def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=True,
-                     mean_strength=None, tail_stats=None, same_shot=True,
-                     seam_feather=0, seam_ramp=0, end_ramp=0,
+                     mean_strength=None, tail_stats=None, end_stats=None, same_shot=True,
+                     seam_feather=0, end_feather=0, seam_ramp=0, end_ramp=0,
                      local_mean=False, phase1_std_headroom=1.0, photometric=False):
     """Phase-aware per-channel upper-clamped std, seam-feathered mean/photometric anchor, and dual-scale HF damping."""
     orig_dtype = video.dtype
@@ -802,34 +822,62 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                 kernel_size=5, overshoot_ratio=HF5_OVERSHOOT_RATIO, knee_headroom=HF5_SOFT_KNEE_HEADROOM)
 
         idx_t = torch.tensor(idx, device=z.device, dtype=torch.float32).view(1, 1, -1, 1, 1)
-        detail_ramp = torch.ones_like(idx_t)
+        open_ramp = torch.ones_like(idx_t)
         if seam_ramp > 0:
-            detail_ramp = torch.minimum(detail_ramp, ((idx_t + 1.0) / float(seam_ramp + 1)).clamp(0.0, 1.0))
+            open_ramp = torch.minimum(open_ramp, ((idx_t + 1.0) / float(seam_ramp + 1)).clamp(0.0, 1.0))
+        dist_end = float(t - 1) - idx_t
         end_fade = torch.ones_like(idx_t)
         if end_ramp > 0:
-            dist_end = float(t - 1) - idx_t
             end_fade = ((dist_end + 1.0) / float(end_ramp + 1)).clamp(0.0, 1.0)
-            detail_ramp = torch.minimum(detail_ramp, end_fade)
+        detail_ramp = torch.minimum(open_ramp, end_fade)
 
         centered_out = centered + (detail_w * detail_ramp) * (detail_aligned - centered)
 
         if match_mean and mean_w > 0.0:
             if tail_stats is not None:
                 tail_mean = tail_stats[phase][0]
-                if same_shot:
-                    cap = anc_std * ROOT_PULL_MAX_STD
-                    far_mean = tail_mean + _soft_clamp_delta(anc_mean - tail_mean, cap)
-                    if seam_feather > 0:
-                        frac = (idx_t / float(seam_feather)).clamp(0.0, 1.0)
-                        alpha = 0.5 * (1.0 - torch.cos(math.pi * frac))
-                        target_mean = tail_mean + alpha * (far_mean - tail_mean)
+                if end_stats is not None and (not same_shot or t < seam_feather + end_feather):
+                    end_mean = end_stats[phase][0]
+                    if t <= 1:
+                        alpha_bridge = torch.full_like(idx_t, 0.5)
                     else:
-                        target_mean = far_mean
+                        frac_bridge = (idx_t / float(t - 1)).clamp(0.0, 1.0)
+                        alpha_bridge = 0.5 * (1.0 - torch.cos(math.pi * frac_bridge))
+                    target_mean = tail_mean + alpha_bridge * (end_mean - tail_mean)
+                    mean_ramp = torch.ones_like(idx_t)
                 else:
-                    # Post-cut continuation: anchor mean strictly to carried tail; root owns std/HF only.
-                    target_mean = tail_mean
-                # target_mean already matches tail_mean at idx=0 and feathers smoothly; only fade near a frozen ending.
-                mean_ramp = end_fade
+                    if same_shot:
+                        cap = anc_std * ROOT_PULL_MAX_STD
+                        far_mean = tail_mean + _soft_clamp_delta(anc_mean - tail_mean, cap)
+                        if seam_feather > 0:
+                            frac = (idx_t / float(seam_feather)).clamp(0.0, 1.0)
+                            alpha = 0.5 * (1.0 - torch.cos(math.pi * frac))
+                            target_mean = tail_mean + alpha * (far_mean - tail_mean)
+                        else:
+                            target_mean = far_mean
+                    else:
+                        # Post-cut continuation: anchor mean strictly to carried tail; root owns std/HF only.
+                        target_mean = tail_mean
+                    if end_stats is not None and end_feather > 0:
+                        end_mean = end_stats[phase][0]
+                        frac_end = (dist_end / float(end_feather)).clamp(0.0, 1.0)
+                        alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                        target_mean = end_mean + alpha_end * (target_mean - end_mean)
+                        # target_mean converges to end_mean at dist_end==0; keep mean_ramp continuous across exit.
+                        mean_ramp = torch.ones_like(idx_t)
+                    else:
+                        # target_mean already matches tail_mean at idx=0 and feathers smoothly; only fade near a frozen ending.
+                        mean_ramp = end_fade
+            elif end_stats is not None and end_feather > 0:
+                end_mean = end_stats[phase][0]
+                eff_end_feather = min(int(end_feather), max(1, t - 1))
+                if t <= 1:
+                    alpha_end = torch.full_like(idx_t, 0.5)
+                else:
+                    frac_end = (dist_end / float(eff_end_feather)).clamp(0.0, 1.0)
+                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                target_mean = end_mean + alpha_end * (anc_mean - end_mean)
+                mean_ramp = open_ramp
             else:
                 target_mean = anc_mean
                 mean_ramp = detail_ramp
@@ -841,33 +889,91 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
         if photometric and mean_w > 0.0 and int(z.shape[1]) == 24:
             root_mid = ph_stats[6] if len(ph_stats) > 6 else (ph_stats[4] if len(ph_stats) > 4 else None)
             root_y15 = ph_stats[5] if len(ph_stats) > 5 else None
+            end_mid = end_y15 = None
+            if end_stats is not None:
+                end_ph = end_stats[phase]
+                end_mid = end_ph[6] if len(end_ph) > 6 else (end_ph[4] if len(end_ph) > 4 else None)
+                end_y15 = end_ph[5] if len(end_ph) > 5 else None
             if tail_stats is not None:
                 tail_ph = tail_stats[phase]
                 tail_mid = tail_ph[6] if len(tail_ph) > 6 else (tail_ph[4] if len(tail_ph) > 4 else None)
                 tail_y15 = tail_ph[5] if len(tail_ph) > 5 else None
-                if same_shot and root_mid is not None and tail_mid is not None:
-                    cap = torch.tensor(PHOTO_MAX_RGB_STEP, device=z.device, dtype=torch.float32)
-                    far_mid = tail_mid + _soft_clamp_delta(root_mid - tail_mid, cap)
-                    far_y15 = (
-                        tail_y15 + _soft_clamp_delta(root_y15 - tail_y15, cap)
-                        if (root_y15 is not None and tail_y15 is not None) else root_y15
-                    )
-                    if seam_feather > 0:
-                        frac = (idx_t.flatten() / float(seam_feather)).clamp(0.0, 1.0)
-                        alpha_f = 0.5 * (1.0 - torch.cos(math.pi * frac))
-                        t_mid = tail_mid.unsqueeze(0) + alpha_f.unsqueeze(-1) * (far_mid - tail_mid).unsqueeze(0)
-                        t_y15 = (
-                            tail_y15.flatten()[0] + alpha_f * (far_y15.flatten()[0] - tail_y15.flatten()[0])
-                            if (far_y15 is not None and tail_y15 is not None) else far_y15
-                        )
+                if (end_mid is not None and tail_mid is not None
+                        and (not same_shot or t < seam_feather + end_feather)):
+                    if t <= 1:
+                        alpha_b = torch.full((idx_t.numel(),), 0.5, device=z.device, dtype=torch.float32)
                     else:
-                        t_mid = far_mid
-                        t_y15 = far_y15
+                        frac_b = (idx_t.flatten() / float(t - 1)).clamp(0.0, 1.0)
+                        alpha_b = 0.5 * (1.0 - torch.cos(math.pi * frac_b))
+                    tail_m = tail_mid.to(device=z.device, dtype=torch.float32).flatten()[:3]
+                    end_m = end_mid.to(device=z.device, dtype=torch.float32).flatten()[:3]
+                    t_mid = tail_m.unsqueeze(0) + alpha_b.unsqueeze(-1) * (end_m - tail_m).unsqueeze(0)
+                    if tail_y15 is not None and end_y15 is not None:
+                        t_y0 = tail_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                        e_y0 = end_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                        t_y15 = t_y0 + alpha_b * (e_y0 - t_y0)
+                    else:
+                        t_y15 = end_y15 if end_y15 is not None else tail_y15
+                    photo_ramp = torch.ones_like(idx_t)
                 else:
-                    # Post-cut continuation: anchor photometric target strictly to carried tail.
-                    t_mid = tail_mid
-                    t_y15 = tail_y15
-                photo_ramp = end_fade
+                    if same_shot and root_mid is not None and tail_mid is not None:
+                        cap = torch.tensor(PHOTO_MAX_RGB_STEP, device=z.device, dtype=torch.float32)
+                        far_mid = tail_mid + _soft_clamp_delta(root_mid - tail_mid, cap)
+                        far_y15 = (
+                            tail_y15 + _soft_clamp_delta(root_y15 - tail_y15, cap)
+                            if (root_y15 is not None and tail_y15 is not None) else root_y15
+                        )
+                        if seam_feather > 0:
+                            frac = (idx_t.flatten() / float(seam_feather)).clamp(0.0, 1.0)
+                            alpha_f = 0.5 * (1.0 - torch.cos(math.pi * frac))
+                            t_mid = tail_mid.unsqueeze(0) + alpha_f.unsqueeze(-1) * (far_mid - tail_mid).unsqueeze(0)
+                            t_y15 = (
+                                tail_y15.flatten()[0] + alpha_f * (far_y15.flatten()[0] - tail_y15.flatten()[0])
+                                if (far_y15 is not None and tail_y15 is not None) else far_y15
+                            )
+                        else:
+                            t_mid = far_mid
+                            t_y15 = far_y15
+                    else:
+                        # Post-cut continuation: anchor photometric target strictly to carried tail.
+                        t_mid = tail_mid
+                        t_y15 = tail_y15
+                    if end_mid is not None and t_mid is not None and end_feather > 0:
+                        frac_end = (dist_end.flatten() / float(end_feather)).clamp(0.0, 1.0)
+                        alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                        end_m = end_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
+                        base_m = (
+                            t_mid.to(device=z.device, dtype=torch.float32)
+                            if t_mid.ndim == 2 else
+                            t_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
+                        )
+                        t_mid = end_m + alpha_end.unsqueeze(-1) * (base_m - end_m)
+                        if t_y15 is not None and end_y15 is not None:
+                            e_y0 = end_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                            base_y = t_y15.to(device=z.device, dtype=torch.float32).flatten()
+                            t_y15 = e_y0 + alpha_end * (base_y - e_y0)
+                        elif end_y15 is not None:
+                            t_y15 = end_y15
+                        photo_ramp = torch.ones_like(idx_t)
+                    else:
+                        photo_ramp = end_fade
+            elif end_mid is not None and root_mid is not None and end_feather > 0:
+                if t <= 1:
+                    alpha_end = torch.full((idx_t.numel(),), 0.5, device=z.device, dtype=torch.float32)
+                else:
+                    eff_end_feather = min(int(end_feather), max(1, t - 1))
+                    frac_end = (dist_end.flatten() / float(eff_end_feather)).clamp(0.0, 1.0)
+                    alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
+                root_m = root_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
+                end_m = end_mid.to(device=z.device, dtype=torch.float32).flatten()[:3].unsqueeze(0)
+                t_mid = end_m + alpha_end.unsqueeze(-1) * (root_m - end_m)
+                if root_y15 is not None and end_y15 is not None:
+                    r_y0 = root_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                    e_y0 = end_y15.to(device=z.device, dtype=torch.float32).flatten()[0]
+                    t_y15 = e_y0 + alpha_end * (r_y0 - e_y0)
+                else:
+                    t_y15 = end_y15 if end_y15 is not None else root_y15
+                photo_ramp = open_ramp
             else:
                 t_mid = root_mid
                 t_y15 = root_y15
@@ -1187,9 +1293,15 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     if originals is not None:
         orig_in = core.latent_format.process_in(originals[:1].float())
         tail_stats = compute_carried_tail_stats(orig_in)
+    end_stats = None
+    if segment.ending_video is not None and segment.ending_video.shape[2] > 0:
+        end_in = core.latent_format.process_in(segment.ending_video[:1].float())
+        end_offset = int(prepared['samples'].tensors[0].shape[2]) - int(segment.ending_video.shape[2])
+        end_stats = compute_ending_head_stats(end_in, abs_offset=end_offset)
     same_shot = bool((segment.protection_source or {}).get('same_shot', True))
     dev_stats_cache = {}
     dev_tail_cache = {}
+    dev_end_cache = {}
     ref_cache = {}
     noise_cache = {}
     use_post_cfg = hasattr(m, 'set_model_sampler_post_cfg_function')
@@ -1229,11 +1341,13 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         if ctx_tok < gen_end:
             dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
             dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
+            dev_end = _stats_on_device(end_stats, video_x0.device, dev_end_cache) if end_stats is not None else None
             gen = _stabilize_video(
                 video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
                 strength=detail_w, mean_strength=mean_w, match_mean=match_mean,
-                tail_stats=dev_tail, same_shot=same_shot,
+                tail_stats=dev_tail, end_stats=dev_end, same_shot=same_shot,
                 seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
+                end_feather=SEAM_FEATHER_TOKENS if end_tok > 0 else 0,
                 seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
                 end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
@@ -1330,6 +1444,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         noise_cache.clear()
         dev_stats_cache.clear()
         dev_tail_cache.clear()
+        dev_end_cache.clear()
         last_restored = None
         try:
             if getattr(executor.class_obj, 'model_options', {}).get('context_handler') is not None:
@@ -1403,6 +1518,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             noise_cache.clear()
             dev_stats_cache.clear()
             dev_tail_cache.clear()
+            dev_end_cache.clear()
             receipt.lock.release()
 
     if clean_prefix_cpu is not None:
@@ -1491,6 +1607,26 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                         'smoother across post-carry tokens (0 = off; carryErr == 0.0).')],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
                                   SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
+
+    @classmethod
+    def validate_inputs(cls, strength=None, mode=None, attention_balance=None, attention_blocks=None,
+                        feature_guard=None, tail_noise_aug=None, **kwargs):
+        checks = [
+            validation.validate_float_range(strength, label='strength', min_value=0.0, max_value=1.0, node=WHO),
+            validation.validate_choice(mode, MODES, label='mode', node=WHO),
+            validation.validate_float_range(attention_balance, label='attention_balance', min_value=0.0,
+                                            max_value=1000.0, node=WHO),
+            validation.validate_float_range(feature_guard, label='feature_guard', min_value=0.0, max_value=1.0,
+                                            node=WHO),
+            validation.validate_float_range(tail_noise_aug, label='tail_noise_aug', min_value=0.0,
+                                            max_value=MAX_TAIL_NOISE_AUG, node=WHO),
+        ]
+        if attention_blocks is not None:
+            if not isinstance(attention_blocks, str):
+                checks.append(f"{WHO}: attention_blocks must be a string.")
+            else:
+                checks.append(validation.validate_callable(parse_blocks, attention_blocks))
+        return validation.first_error(*checks)
 
     @classmethod
     def execute(cls, model, latent, segment, enabled=True, strength=DEFAULT_STRENGTH, mode='full',

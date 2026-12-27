@@ -96,7 +96,7 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Timeline',exact=True).click()
     capture('mobile-timeline.png')
     page.evaluate('studio.openFocus("cast")')
-    page.get_by_role('button',name='Edit Mara reference',exact=True).click()
+    page.get_by_role('button',name='Mara Missing',exact=True).click()
     capture('mobile-cast-detail.png')
     page.get_by_role('button', name='Back to references', exact=True).click()
     capture('mobile-cast-list.png')

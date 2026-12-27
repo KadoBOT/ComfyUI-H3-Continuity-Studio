@@ -141,12 +141,21 @@ Switch **Audio action** to **Regenerate audio (AI)** to run H3's **Arm D** audio
 
 ## Keyframe-first surgical still fix
 
-For pinpoint visual fixes—an object detail, a face expression, a prop swap, or hand anatomy—you can fix a single frame first and let H3 animate the range through that guide frame. Mark `[In, Out]`, park the playhead on the frame to repair, and click **Fix frame** in the transport bar (or switch the patch mode control to **Fix frame**).
+For pinpoint visual fixes—an object detail, a face expression, a prop swap, hand anatomy, or multi-point pose control across a range—you can fix one or more guide frames first and let H3 animate the range through every anchored guide in a single pass. Mark `[In, Out]`, park the playhead on a frame to repair, and click **Fix frame** in the transport bar (or switch the patch mode control to **Fix frame**).
 
-1. **Step 1: Guide frame.** Confirm the **Guide frame** number (or click **Use playhead** to copy the current playhead frame clamped to `[In, Out)`), then prepare your fixed still using either path:
-    - **Fix with AI:** Type a **Still edit prompt** (if left blank, it uses the motion prompt) and click **Fix with AI**. Studio extracts the exact clip frame via pure PyAV (supporting 24/48/72 fps renders and archived `source_take` clips), pins it as `<Picture 1>`, and queues your connected pixel still generator ([MiniMax H3 Image Still](minimax-h3-image-stills.md) or [your own image workflow](own-image-workflow-stills.md)). The finished still attaches automatically.
-    - **External retouch:** Click **Download frame** to save the extracted PNG, paint or retouch it in any image editor, and click **Upload still** to attach the retouched image.
+1. **Step 1: Guide frames.** Use **+ Add anchor**, the anchor frame chips (`fN`), and **Remove anchor** to manage one or more distinct guide frames inside `[In, Out)`. For each selected anchor, confirm the **Guide frame** number (or click **Use playhead** to copy the current playhead frame clamped to `[In, Out)`), then prepare its fixed still using either path:
+    - **Fix with AI:** Type a **Still edit prompt** (persisted per anchor in timeline state across reloads and undo; if left blank, it uses the motion prompt) and click **Fix with AI**. Studio extracts the exact clip frame via pure PyAV (supporting 24/48/72 fps renders and archived `source_take` clips), pins it as `<Picture 1>`, and queues your connected pixel still generator ([MiniMax H3 Image Still](minimax-h3-image-stills.md) or [your own image workflow](own-image-workflow-stills.md)). The finished still attaches automatically to the matching anchor frame.
+    - **External retouch:** Click **Download frame** to save the extracted PNG, paint or retouch it in any image editor, and click **Upload still** to attach the retouched image to the selected anchor.
 2. **Step 2: Motion prompt and render.** Describe how the clip should move around the guide frame (or use **AI Assist**), adjust **After this patch**, **Soundtrack**, and **Edge blend** under **Settings**, and click **Render patch**. H3 renders using Arm A + `MiniMaxH3AddGuide` anchored at the guide frame's exact relative index, with single-pass decode and `H3C_ContinuityProtection`.
+
+## Feathered spatial mask compositing
+
+Both **Visual AI** (`ai_chunk`) and **Fix frame** (`keyframe_chunk`) patches include an optional **Spatial mask** card in the Patch Inspector's **Edit** tab so you can isolate a localized repair—a distorted hand, a prop cleanup, or a background fix—without letting the rest of the frame drift:
+
+1. **Draw or upload a mask:** Click **Edit mask on Stage** to open the Stage drawing overlay directly over the video frame. Use **Brush**, **Eraser**, or **Rectangle** (adjusting **Brush px** as needed) to paint white over the region to replace, or click **Upload mask** to attach an existing grayscale PNG.
+2. **Feather and invert:** Set **Feather px** (`0`–`128` px) for a smooth Gaussian edge transition and toggle **Invert** to keep the painted region instead. Click **Save mask** to store an immutable grayscale PNG in `output/h3_previews/` and attach `spatial_mask` to the patch (full Undo/Redo and eye-icon A/B bypass supported).
+3. **Native 8-bit & 10-bit YUV compositing:** Diffusion still runs with H3's proven binary temporal recipe (zero extra ControlNet checkpoints required). During compositing, Studio blends the rendered patch over the base clip in native 4:2:0 YUV (`yuv420p` for SDR, `yuv420p10le` for HDR), multiplying the feathered spatial alpha by the temporal fade weight so every pixel outside the mask stays bit-identical to the base clip.
+4. **Flattening:** Clips with an active spatial mask automatically use **GPU Flatten** (`Bake edits`) so the spatially composited frames receive a unified latent encode before downstream continuing clips carry from them.
 
 ## Comping takes, the edit tray, and Baking / Flattening
 

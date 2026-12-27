@@ -6,6 +6,7 @@ fast path when an unfaded full-clip AI patch applies, otherwise YUV 4:2:0 fade b
 resolution, or freeze-frame holds) at the main video's size, colour space, and frame rate; the sound follows the active
 audio mode. A stack is saved as `stack@<clip id>` and rebuilt only when its sources or edit metadata change."""
 
+import copy
 import datetime
 import hashlib
 import json
@@ -18,15 +19,16 @@ import av
 import numpy as np
 import torch
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 from safetensors import safe_open
 
-from . import layers, media, patches, store, timing
+from . import layers, media, patches, shot_preview, store, timing
 from . import timeline as rules
 from .timing import FPS
 
 AUDIO_MODE_ALIASES = {"preserve_source": "keep_original"}
 PATCH_AUDIO_CROSSFADE_SECONDS = 0.020
+STACK_FORMAT_VERSION = 2
 
 
 def normalize_audio_mode(mode: str | None) -> str:
@@ -51,6 +53,11 @@ def _box_freeze(timeline, index: int):
 def _box_source_take(timeline, index: int):
     st_list = getattr(timeline, "source_take", None) or []
     return st_list[index] if index < len(st_list) else None
+
+
+def _box_audio_source_take(timeline, index: int):
+    ast_list = getattr(timeline, "audio_source_take", None) or []
+    return ast_list[index] if index < len(ast_list) else None
 
 
 def _box_patches(timeline, index: int) -> list[dict]:
@@ -78,13 +85,49 @@ def has_clip_edits(timeline, index: int) -> bool:
         return True
     if _box_source_take(timeline, index) is not None:
         return True
+    if _box_audio_source_take(timeline, index) is not None:
+        return True
     trim_in, trim_end, base_frames = _box_trim(timeline, index)
     if trim_in > 0 or trim_end < base_frames:
         return True
     return any(not p.get("bypass", False) for p in _box_patches(timeline, index))
 
 
-def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | None) -> tuple[str, dict] | None:
+class TakeIndex:
+    """Lazy request-scoped index of archived takes in `folder`, mapping `created` -> `(take_dir, entry)`.
+
+    Scans `takes.saved_takes(folder)` at most once on the first archived-take lookup and preserves
+    exact `saved_takes` tie-breaking order (newest folder first)."""
+
+    def __init__(self, folder: str | None, *, cancelled=None):
+        self.folder = folder
+        self._cancelled = cancelled
+        self._by_created: dict | None = None
+
+    def find(self, created_id: str | None) -> tuple[str, dict] | None:
+        if not created_id or not self.folder:
+            return None
+        if self._by_created is None:
+            from . import takes
+            by_created: dict = {}
+            kwargs = {"cancelled": self._cancelled} if self._cancelled is not None else {}
+            for item in takes.saved_takes(self.folder, **kwargs):
+                entry = item.get("entry") if isinstance(item, dict) else None
+                if not isinstance(entry, dict):
+                    continue
+                created = entry.get("created")
+                if created and isinstance(created, (str, int, float)) and created not in by_created:
+                    by_created[created] = (os.path.join(self.folder, item["folder"]), entry)
+            self._by_created = by_created
+        return self._by_created.get(created_id)
+
+
+def _find_take_by_created(
+    folder: str,
+    manifest: dict | None,
+    created_id: str | None,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Locate an immutable take by its `created` timestamp across active manifest sections first, then `takes/`."""
     if not created_id:
         return None
@@ -94,6 +137,8 @@ def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | 
                 if isinstance(entry, dict) and entry.get("created") == created_id:
                     return folder, entry
     if folder:
+        if take_index is not None and take_index.folder == folder:
+            return take_index.find(created_id)
         from . import takes
         for item in takes.saved_takes(folder):
             entry = item.get("entry") if isinstance(item, dict) else None
@@ -102,14 +147,20 @@ def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | 
     return None
 
 
-def _resolve_base_entry(folder: str, timeline, manifest: dict | None, index: int) -> tuple[str, dict] | None:
+def _resolve_base_entry(
+    folder: str,
+    timeline,
+    manifest: dict | None,
+    index: int,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Resolve `(entry_dir, entry)` for clip `index`'s base footage (native segment, `source_take`, or `freeze`)."""
     freeze = _box_freeze(timeline, index)
     if freeze is not None:
-        return _find_take_by_created(folder, manifest, freeze.get("source_take"))
+        return _find_take_by_created(folder, manifest, freeze.get("source_take"), take_index=take_index)
     source_take = _box_source_take(timeline, index)
     if source_take is not None:
-        return _find_take_by_created(folder, manifest, source_take)
+        return _find_take_by_created(folder, manifest, source_take, take_index=take_index)
     clip_id = timeline.boxes[index].id
     segments = (manifest or {}).get("segments") or []
     found = next((e for e in segments if isinstance(e, dict) and store.box_of(e) == clip_id), None)
@@ -122,11 +173,16 @@ def _resolve_base_entry(folder: str, timeline, manifest: dict | None, index: int
     return (folder, fallback) if fallback is not None else None
 
 
-def _resolve_patch_entry(folder: str, manifest: dict | None, patch: dict) -> tuple[str, dict] | None:
+def _resolve_patch_entry(
+    folder: str,
+    manifest: dict | None,
+    patch: dict,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Resolve `(entry_dir, entry)` for a patch via pinned `source_take` or active `manifest['patches']`."""
     pinned = patch.get("source_take")
     if pinned:
-        return _find_take_by_created(folder, manifest, pinned)
+        return _find_take_by_created(folder, manifest, pinned, take_index=take_index)
     patch_id = patch.get("id")
     for entry in (manifest or {}).get("patches") or []:
         if isinstance(entry, dict) and entry.get("patch") == patch_id:
@@ -140,6 +196,7 @@ def _active_patches(
     manifest: dict | None,
     index: int,
     main_entry: dict | None,
+    take_index: TakeIndex | None = None,
 ) -> list[tuple[dict, str | None, dict | None]]:
     """Return sorted active, non-stale `(patch, patch_dir, patch_entry)` tuples for clip `index`."""
     active_base_created = (main_entry or {}).get("created")
@@ -152,7 +209,7 @@ def _active_patches(
         if kind == "audio_patch" and audio_mode in ("mute", "duck"):
             result.append((patch, None, None))
             continue
-        found = _resolve_patch_entry(folder, manifest, patch)
+        found = _resolve_patch_entry(folder, manifest, patch, take_index=take_index)
         if found is None:
             continue
         patch_dir, patch_entry = found
@@ -166,7 +223,7 @@ def _active_patches(
             if not store.has_segment_latents(patch_dir, patch_entry):
                 continue
         result.append((patch, patch_dir, patch_entry))
-    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"]))
+    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"], str(item[0].get("id") or "")))
     return result
 
 
@@ -194,7 +251,13 @@ def _patch_origin_frame(patch_entry: dict | None, *, base_context_frames: int = 
 def _is_full_clip_patch(patch_entry: dict | None, played: int) -> bool:
     if not isinstance(patch_entry, dict):
         return False
-    win = patch_entry.get("patch_window") or (patch_entry.get("timeline") or {}).get("patch_window")
+    tl = patch_entry.get("timeline") or {}
+    win = (
+        patch_entry.get("patch_window")
+        or patch_entry.get("audio_window")
+        or tl.get("patch_window")
+        or tl.get("audio_window")
+    )
     if isinstance(win, dict) and "is_full_clip" in win:
         return bool(win["is_full_clip"])
     return _patch_origin_frame(patch_entry) == 0 and store.played_frames(patch_entry) >= played
@@ -258,6 +321,74 @@ def _file_stamp(directory: str, entry: dict | None, *, require_latents: bool = T
     ]
 
 
+def _spatial_mask_stamp(spatial_mask: dict | None):
+    if not isinstance(spatial_mask, dict):
+        return None
+    file_desc = spatial_mask.get("file")
+    size = mtime_ns = None
+    if isinstance(file_desc, dict):
+        try:
+            mask_path = shot_preview.resolve_patch_mask_path(file_desc)
+            st = os.stat(mask_path)
+            size, mtime_ns = st.st_size, st.st_mtime_ns
+        except (OSError, ValueError):
+            pass
+    return [
+        file_desc,
+        size,
+        mtime_ns,
+        spatial_mask.get("feather_px", 0),
+        bool(spatial_mask.get("invert", False)),
+        spatial_mask.get("bbox"),
+    ]
+
+
+def _load_spatial_mask_yuv420(spatial_mask: dict, width: int, height: int) -> np.ndarray:
+    """Load a patch spatial_mask PNG, apply invert and Gaussian feathering, and pack into 4:2:0 [H * 3 // 2, W] float32 alpha."""
+    mask_path = shot_preview.resolve_patch_mask_path(spatial_mask["file"])
+    with Image.open(mask_path) as src:
+        mask_img = ImageOps.exif_transpose(src).convert("L")
+    if mask_img.size != (width, height):
+        mask_img = mask_img.resize((width, height), resample=Image.Resampling.BILINEAR)
+    if spatial_mask.get("invert"):
+        mask_img = ImageOps.invert(mask_img)
+    feather_px = float(spatial_mask.get("feather_px") or 0.0)
+    if feather_px > 0.0:
+        mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=feather_px))
+    alpha_y = np.asarray(mask_img, dtype=np.float32) * (1.0 / 255.0)
+    # Exact 2x2 box average for 4:2:0 chroma subsampling: zero-alpha 2x2 blocks stay strictly 0.0 in U/V.
+    alpha_uv = (
+        alpha_y[0:height:2, 0:width:2]
+        + alpha_y[0:height:2, 1:width:2]
+        + alpha_y[1:height:2, 0:width:2]
+        + alpha_y[1:height:2, 1:width:2]
+    ) * 0.25
+    packed = np.concatenate((alpha_y.reshape(-1), alpha_uv.reshape(-1), alpha_uv.reshape(-1)))
+    return packed.reshape((height * 3 // 2, width))
+
+
+def _blend_patch_yuv(
+    picture: np.ndarray,
+    incoming: np.ndarray,
+    weight: float,
+    spatial_alpha: np.ndarray | None = None,
+) -> np.ndarray:
+    """Blend `incoming` over `picture` in native packed 4:2:0 YUV using temporal `weight` and optional `spatial_alpha`."""
+    if spatial_alpha is None:
+        return (
+            incoming
+            if weight >= 1.0
+            else picture.astype(np.float32) * (1.0 - weight) + incoming.astype(np.float32) * weight
+        )
+    alpha = spatial_alpha if weight >= 1.0 else (spatial_alpha * float(weight))
+    base_f = picture.astype(np.float32)
+    inc_f = incoming.astype(np.float32)
+    blended = base_f * (1.0 - alpha) + inc_f * alpha
+    blended = np.where(alpha <= 0.0, base_f, blended)
+    blended = np.where(alpha >= 1.0, inc_f, blended)
+    return blended
+
+
 def sources(
     folder,
     timeline,
@@ -269,6 +400,7 @@ def sources(
     manifest=None,
     base_dir=None,
     active_patches=None,
+    take_index=None,
 ):
     """Fingerprint of what the stack is made of: each video/patch it plays, its files, switch, and clip edits.
     Returns None when a required video has no saved files."""
@@ -287,13 +419,14 @@ def sources(
             return None
         stamps.append([video, *stamped])
     payload = {
+        "format": STACK_FORMAT_VERSION,
         "switch": switch,
         "played": rules.played_frames(timeline, index),
         "videos": stamps,
     }
     if has_clip_edits(timeline, index) or active_patches:
         if active_patches is None:
-            active_patches = _active_patches(folder, timeline, manifest, index, main_entry)
+            active_patches = _active_patches(folder, timeline, manifest, index, main_entry, take_index=take_index)
         trim_in, trim_end, base_frames = _box_trim(timeline, index)
         patch_stamps = []
         for patch, p_dir, p_entry in active_patches:
@@ -322,6 +455,7 @@ def sources(
                     "source_take": patch.get("source_take"),
                     "base_take": (p_entry or {}).get("base_take"),
                     "file": p_stamp,
+                    "spatial_mask": _spatial_mask_stamp(patch.get("spatial_mask")),
                 }
             )
         payload["edits"] = {
@@ -329,6 +463,7 @@ def sources(
             "trim_end": trim_end,
             "base_frames": base_frames,
             "source_take": _box_source_take(timeline, index),
+            "audio_source_take": _box_audio_source_take(timeline, index),
             "freeze": _box_freeze(timeline, index),
             "patches": patch_stamps,
         }
@@ -358,6 +493,7 @@ def current(
     manifest=None,
     base_dir=None,
     active_patches=None,
+    take_index=None,
 ):
     """The saved stack of clip `index` while it is made of these sources and its files exist, or None."""
     entry = saved(folder, timeline.boxes[index].id)
@@ -371,6 +507,7 @@ def current(
         manifest=manifest,
         base_dir=base_dir,
         active_patches=active_patches,
+        take_index=take_index,
     )
     if entry is None or sig is None or entry.get("sources") != sig:
         return None
@@ -408,7 +545,7 @@ def _needs_compositing(timeline, index, has_layers, active_patches):
     return trim_in > 0 or trim_end < base_frames
 
 
-def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make):
+def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=None):
     """Return `(stack_entry, needs_build)` for clip `index`."""
     clip_id = timeline.boxes[index].id
     has_layers = clip_id in timeline.layers
@@ -428,7 +565,7 @@ def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir,
                     "cuts": [cut for cut in switch["cuts"] if cut["to"] not in missing],
                     "sound": "screen" if switch["sound"] in missing else switch["sound"],
                 }
-    active = _active_patches(folder, timeline, manifest, index, main_entry)
+    active = _active_patches(folder, timeline, manifest, index, main_entry, take_index=take_index)
     if not _needs_compositing(timeline, index, has_layers, active):
         return None, False
     stack = current(
@@ -441,6 +578,7 @@ def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir,
         manifest=manifest,
         base_dir=base_dir,
         active_patches=active,
+        take_index=take_index,
     )
     if stack is None:
         if make:
@@ -461,9 +599,11 @@ def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir,
     return stack, False
 
 
-def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make):
+def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=None):
     """Return the current/built stack entry for clip `index`, or None when no compositing applies."""
-    return _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make)[0]
+    return _compose_clip_state(
+        folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=take_index
+    )[0]
 
 
 def ensure_clip_stack(folder, timeline, manifest, index, crf=16, partial=True):
@@ -484,7 +624,7 @@ def ensure_clip_stack(folder, timeline, manifest, index, crf=16, partial=True):
     return main_entry if base_dir == folder else None
 
 
-def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True):
+def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True, take_index=None):
     """Return `(view, waiting_notes, needs_build)` for the first `count` clips without mutating `manifest`."""
     limit = min(count, len(timeline.boxes))
     any_edits = any(has_clip_edits(timeline, i) for i in range(limit))
@@ -510,7 +650,7 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
             continue
         # If the box pins an explicit source_take or freeze, resolve that take rather than the positional segment.
         if _box_source_take(timeline, index) is not None or _box_freeze(timeline, index) is not None:
-            resolved = _resolve_base_entry(folder, timeline, manifest, index)
+            resolved = _resolve_base_entry(folder, timeline, manifest, index, take_index=take_index)
             if resolved is None:
                 segments.append(entry)
                 continue
@@ -525,7 +665,7 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
             base_dir, main_entry = folder, entry
         handled.add(index)
         stack, clip_needs_build = _compose_clip_state(
-            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make
+            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=take_index
         )
         needs_build = needs_build or clip_needs_build
         segments.append(entry if stack is None else {**stack, "index": entry["index"]})
@@ -537,14 +677,14 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
             continue
         if _box_source_take(timeline, index) is None and _box_freeze(timeline, index) is None:
             continue
-        resolved = _resolve_base_entry(folder, timeline, manifest, index)
+        resolved = _resolve_base_entry(folder, timeline, manifest, index, take_index=take_index)
         if resolved is None:
             continue
         base_dir, main_entry = resolved
         if not main_entry.get("video") or not os.path.isfile(os.path.join(base_dir, main_entry["video"]["file"])):
             continue
         stack, clip_needs_build = _compose_clip_state(
-            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make
+            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=take_index
         )
         needs_build = needs_build or clip_needs_build
         if stack is not None:
@@ -569,23 +709,25 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
     return {**manifest, "segments": segments}, waiting(folder, timeline, manifest, count), needs_build
 
 
-def inspect(folder, timeline, manifest, count, partial=False):
+def inspect(folder, timeline, manifest, count, partial=False, take_index=None):
     """Read-only stack inspection for the first `count` clips.
 
     Returns `(view, waiting_notes, needs_build)` using `current()` freshness checks without ever calling `build()`.
     Never mutates `manifest` in place.
     """
-    return _substitute(folder, timeline, manifest, count, partial=partial, make=False)
+    return _substitute(folder, timeline, manifest, count, partial=partial, make=False, take_index=take_index)
 
 
-def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True):
+def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True, take_index=None):
     """(`manifest` with each stacked or edited clip among the first `count` replaced by its stack,
     the notes of `waiting`).
 
     Also synthesizes stack entries for split right-halves (`box.source_take`) and freeze holds (`box.freeze`) that
     intentionally have no duplicate native entry in `manifest['segments']`. With `make` False, only a saved stack
     that is still current is used. Never mutates `manifest` in place."""
-    view, notes, _ = _substitute(folder, timeline, manifest, count, crf=crf, partial=partial, make=make)
+    view, notes, _ = _substitute(
+        folder, timeline, manifest, count, crf=crf, partial=partial, make=make, take_index=take_index
+    )
     return view, notes
 
 
@@ -747,14 +889,34 @@ _AUDIO_MODE_HANDLERS = {
 }
 
 
-def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(0, None), entry_dirs=None):
+def _sound(
+    folder,
+    clip_id,
+    switch,
+    entries,
+    played,
+    *,
+    patch_spans=None,
+    trim=(0, None),
+    entry_dirs=None,
+    audio_base=None,
+    keep_context=False,
+):
     """`(waveform, sample_rate)` of the stack in clip-local coordinates sliced by `trim`, or None when silent/absent.
 
     Applies legacy `switch` first (when provided), then dispatches each active non-stale `patch_spans` item by
     normalized `audio_mode` (`"keep_original"`, `"regenerate"`, `"mute"`, `"duck"`, `"ai_audio_only"`, mapping
     `"preserve_source"` -> `"keep_original"`) in base clip-local coordinates BEFORE slicing `[trim_in : trim_out]`.
+    When `keep_context` is True and `trim_in == 0`, prepends the base segment's carried audio prefix (`context_frames`)
+    so `stack@<clip_id>.safetensors` retains native incoming overlap audio for seam crossfades.
     """
     entry_dirs = entry_dirs or {}
+    main_entry = entries[clip_id]
+    main_dir = entry_dirs.get(clip_id, folder)
+    base_entry = main_entry
+    base_dir = main_dir
+    base_sr = base_entry.get("audio_sample_rate")
+    base_wave = None
 
     def part(start, end, video):
         entry = entries[video]
@@ -776,10 +938,15 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
                  for k, (start, video) in enumerate(spans)]
             )
     else:
-        base_entry = entries[clip_id]
-        base_dir = entry_dirs.get(clip_id, folder)
-        base_sr = base_entry.get("audio_sample_rate")
+        if audio_base is not None:
+            base_dir, base_entry = audio_base
+            base_sr = base_entry.get("audio_sample_rate")
         base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
+        if base_wave is None and audio_base is not None:
+            base_entry = main_entry
+            base_dir = main_dir
+            base_sr = base_entry.get("audio_sample_rate")
+            base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
         if base_wave is not None and base_sr:
             base_ctx = int(base_entry.get("context_frames") or 0)
             base_origin = _patch_origin_frame(base_entry)
@@ -831,19 +998,159 @@ def _sound(folder, clip_id, switch, entries, played, *, patch_spans=None, trim=(
         if sliced.shape[1] < want:
             sliced = torch.nn.functional.pad(sliced, (0, want - sliced.shape[1]))
         sound = (sliced, sr)
+
+    if keep_context and trim_in == 0 and sound is not None:
+        main_ctx = int(main_entry.get("context_frames") or 0)
+        if main_ctx > 0 and _patch_origin_frame(main_entry) == 0:
+            wave, sr = sound
+            prefix_len = timing.sample_at_frame(main_ctx, sr)
+            use_base_prefix = switch is None or switch.get("sound") in ("screen", clip_id)
+            if use_base_prefix and base_wave is None and base_sr:
+                base_wave = store.load_waveform(base_dir, base_entry)
+            base_ctx = int(base_entry.get("context_frames") or 0)
+            if use_base_prefix and base_wave is not None and base_sr and base_ctx > 0 and _patch_origin_frame(base_entry) == 0:
+                lead = base_wave.float().cpu()
+                if int(base_sr) != sr:
+                    import comfy.audio
+                    lead = comfy.audio.resample(lead, int(base_sr), sr)
+                channels = wave.shape[0]
+                lead = lead[:channels] if lead.shape[0] >= channels else lead.repeat(channels, 1)
+                ctx_end = timing.sample_at_frame(base_ctx, sr)
+                ctx_start = max(0, ctx_end - prefix_len)
+                prefix = lead[:, ctx_start:ctx_end]
+                if prefix.shape[1] < prefix_len:
+                    prefix = torch.nn.functional.pad(prefix, (prefix_len - prefix.shape[1], 0))
+            else:
+                prefix = torch.zeros((wave.shape[0], prefix_len), dtype=torch.float32)
+            sound = (torch.cat([prefix, wave], dim=1), sr)
     return sound
+
+
+def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch):
+    """True when clip frame 0 is untouched from a continuing base segment with `context_frames > 0`."""
+    if int(main_entry.get("context_frames") or 0) <= 0:
+        return False
+    if trim_in != 0 or freeze is not None or fast is not None:
+        return False
+    if _patch_origin_frame(main_entry) != 0:
+        return False
+    if any(_patch_weight(p, 0.0) > 0.0 for p, _, _ in visual_patches):
+        return False
+    if switch is not None:
+        if any(layers.weight(switch, cut, 0.0) > 0 for cut in switch.get("cuts", [])):
+            return False
+        shift = (switch.get("align") or {}).get(clip_id)
+        if shift is not None and (shift.get("x", 0), shift.get("y", 0), shift.get("scale", 1)) != (0, 0, 1):
+            return False
+    return True
+
+
+def _incoming_audio_intact(clip_id, incoming_video_intact, switch, active_patches=()):
+    """True when the stack preserves the base segment's incoming carried audio boundary."""
+    if not incoming_video_intact:
+        return False
+    if switch is not None and switch.get("sound") not in ("screen", clip_id):
+        return False
+    if any(
+        normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only", "mute")
+        and int(p.get("in_frame") or 0) == 0
+        and int(p.get("out_frame") or 0) > 0
+        for p, _, _ in active_patches
+    ):
+        return False
+    return True
+
+
+def _tail_intact(main_entry, clip_id, played, trim_end, freeze, fast, visual_patches, active_patches, switch):
+    """True when the clip tail is untrimmed and unedited so outgoing clips keep 40 Hz tick alignment."""
+    if freeze is not None or fast is not None or trim_end != played:
+        return False
+    if _patch_origin_frame(main_entry) != 0:
+        return False
+    tail_frame = float(max(0, played - 1))
+    if any(_patch_weight(p, tail_frame) > 0.0 for p, _, _ in visual_patches):
+        return False
+    if any(
+        normalize_audio_mode(p.get("audio_mode")) != "keep_original" and int(p.get("out_frame") or 0) >= played
+        for p, _, _ in active_patches
+    ):
+        return False
+    if switch is not None:
+        if switch.get("sound") not in ("screen", clip_id):
+            return False
+        if any(layers.weight(switch, cut, tail_frame) > 0 for cut in switch.get("cuts", [])):
+            return False
+    return True
+
+
+def _stack_overlap_meta(folder, base_dir, main_entry):
+    """Return overlap video metadata for a stack entry pointing at `main_entry`'s `_overlap.mp4`, or None."""
+    if not store.has_overlap_video(base_dir, main_entry):
+        return None
+    src_overlap = store.overlap_video_path(base_dir, main_entry)
+    base_overlap = (main_entry.get("video") or {}).get("overlap")
+    if base_dir == folder and isinstance(base_overlap, dict) and base_overlap.get("file"):
+        return {**base_overlap, "file": base_overlap["file"].replace("\\", "/")}
+    rel_file = os.path.relpath(src_overlap, folder).replace("\\", "/")
+    if isinstance(base_overlap, dict):
+        return {**base_overlap, "file": rel_file}
+    main_video = main_entry.get("video") or {}
+    return {
+        "file": rel_file,
+        "fps": main_video.get("fps") or FPS,
+        "color_space": main_video.get("color_space") or "sRGB",
+        "codec": main_video.get("codec") or "H.264",
+    }
+
+
+def _apply_continuity_metadata(
+    out_entry,
+    folder,
+    base_dir,
+    main_entry,
+    visible,
+    trim_in,
+    out_ctx,
+    incoming_audio_intact,
+    tail_intact,
+):
+    """Populate incoming continuity fields, overlap sidecar metadata, and outgoing tail alignment fields."""
+    out_entry["context_frames"] = out_ctx
+    out_entry["frames"] = out_ctx + visible
+    out_entry["played"] = visible
+    if out_ctx > 0:
+        if incoming_audio_intact:
+            if main_entry.get("carried_audio"):
+                out_entry["carried_audio"] = bool(main_entry["carried_audio"])
+            if main_entry.get("carried_from"):
+                out_entry["carried_from"] = main_entry["carried_from"]
+            if main_entry.get("audio_pin") is not None:
+                out_entry["audio_pin"] = copy.deepcopy(main_entry["audio_pin"])
+        overlap_meta = _stack_overlap_meta(folder, base_dir, main_entry)
+        if overlap_meta is not None:
+            out_entry["video"]["overlap"] = overlap_meta
+    if tail_intact and main_entry.get("created") and main_entry.get("frames"):
+        out_entry["base_created"] = main_entry["created"]
+        out_entry["base_frames"] = int(main_entry["frames"])
+        base_ctx = int(main_entry.get("context_frames") or 0)
+        offset_frames = (base_ctx - out_ctx) + int(trim_in or 0)
+        if offset_frames > 0:
+            out_entry["base_offset_frames"] = offset_frames
 
 
 def _single_pass_patch(timeline, index, switch, active_patches, played):
     """Return `(patch, patch_dir, patch_entry)` when Spike Mandate #2 single-pass fast path applies, else None."""
     if switch is not None or _box_freeze(timeline, index) is not None:
         return None
-    if len(active_patches) != 1:
+    visual_patches = [item for item in active_patches if item[0].get("kind") != "audio_patch"]
+    if len(visual_patches) != 1:
         return None
-    patch, patch_dir, patch_entry = active_patches[0]
+    patch, patch_dir, patch_entry = visual_patches[0]
     if patch.get("kind") not in ("ai_chunk", "keyframe_chunk"):
         return None
     if int(patch.get("fade_in") or 0) != 0 or int(patch.get("fade_out") or 0) != 0:
+        return None
+    if patch.get("spatial_mask") is not None:
         return None
     if not _is_full_clip_patch(patch_entry, played):
         return None
@@ -886,27 +1193,6 @@ def build(
     name = stem(clip_id)
     path = os.path.join(folder, name + ".mp4")
 
-    patch_spans = [{"patch": p, "entry": pe, "dir": pd} for p, pd, pe in active_patches]
-    if freeze is not None:
-        base_sr = main_entry.get("audio_sample_rate")
-        if base_sr:
-            base_wave = store.load_waveform(base_dir, main_entry)
-            channels = min(2, base_wave.shape[0]) if base_wave is not None else 2
-            sound = (torch.zeros((channels, timing.sample_at_frame(visible, int(base_sr))), dtype=torch.float32), int(base_sr))
-        else:
-            sound = None
-    else:
-        sound = _sound(
-            folder,
-            clip_id,
-            switch,
-            entries,
-            played,
-            patch_spans=patch_spans,
-            trim=(trim_in, trim_end),
-            entry_dirs=entry_dirs,
-        )
-
     fast = _single_pass_patch(timeline, index, switch, active_patches, played)
     if fast is not None:
         _, patch_dir, patch_entry = fast
@@ -923,6 +1209,46 @@ def build(
         for p, pd, pe in active_patches
         if p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
     ]
+    incoming_video_intact = _incoming_video_intact(
+        main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch
+    )
+    incoming_audio_intact = _incoming_audio_intact(clip_id, incoming_video_intact, switch, active_patches)
+    out_ctx = int(main_entry.get("context_frames") or 0) if incoming_video_intact else 0
+    tail_intact = _tail_intact(
+        main_entry, clip_id, played, trim_end, freeze, fast, visual_patches, active_patches, switch
+    )
+
+    patch_spans = [{"patch": p, "entry": pe, "dir": pd} for p, pd, pe in active_patches]
+    if freeze is not None:
+        base_sr = main_entry.get("audio_sample_rate")
+        if base_sr:
+            base_wave = store.load_waveform(base_dir, main_entry)
+            channels = min(2, base_wave.shape[0]) if base_wave is not None else 2
+            sound = (torch.zeros((channels, timing.sample_at_frame(visible, int(base_sr))), dtype=torch.float32), int(base_sr))
+        else:
+            sound = None
+    else:
+        audio_source_take = _box_audio_source_take(timeline, index)
+        audio_override = _find_take_by_created(folder, manifest, audio_source_take) if audio_source_take else None
+        sound = _sound(
+            folder,
+            clip_id,
+            switch,
+            entries,
+            played,
+            patch_spans=patch_spans,
+            trim=(trim_in, trim_end),
+            entry_dirs=entry_dirs,
+            audio_base=audio_override,
+            keep_context=(out_ctx > 0),
+        )
+
+    if sound is not None and out_ctx > 0:
+        mp4_s0 = timing.sample_at_frame(out_ctx, sound[1])
+        mp4_sound = (sound[0][:, mp4_s0:], sound[1])
+    else:
+        mp4_sound = sound
+
     effective_main_fps = float(rate) if rate else main_fps
     main_origin = _patch_origin_frame(main_entry)
     main_packets = media.window_at_fps(0, visible, effective_main_fps)[1]
@@ -943,9 +1269,9 @@ def build(
             patch_path = os.path.join(patch_dir or folder, patch_entry["video"]["file"])
             patch_fps = patch_entry["video"].get("fps") or FPS
             max_packets = media.window_at_fps(0, visible, patch_fps)[1]
-            stream_meta = media.stream_copy_video_with_audio(patch_path, path, sound, max_frames=max_packets)
+            stream_meta = media.stream_copy_video_with_audio(patch_path, path, mp4_sound, max_frames=max_packets)
         else:
-            stream_meta = media.stream_copy_video_with_audio(main_path, path, sound, max_frames=main_packets)
+            stream_meta = media.stream_copy_video_with_audio(main_path, path, mp4_sound, max_frames=main_packets)
         video_meta = {"file": name + ".mp4", **stream_meta}
         out_entry = {
             "stack": clip_id,
@@ -969,6 +1295,17 @@ def build(
             "created": datetime.datetime.now().isoformat(timespec="seconds"),
             "timeline": {"box": clip_id},
         }
+        _apply_continuity_metadata(
+            out_entry,
+            folder,
+            base_dir,
+            main_entry,
+            visible,
+            trim_in,
+            out_ctx,
+            incoming_audio_intact,
+            tail_intact,
+        )
         store.save_segment(
             folder,
             out_entry,
@@ -1022,7 +1359,13 @@ def build(
                     local_f = max(0.0, center_time - p_origin)
                     p_picks.append(max(0, int(local_f * float(p_fps) / FPS)))
             p_iter = _frames(os.path.join(patch_dir or folder, patch_entry["video"]["file"]), p_picks, (width, height), fmt)
-            patch_streams.append((patch, p_iter))
+            spatial_mask = patch.get("spatial_mask")
+            spatial_alpha = (
+                _load_spatial_mask_yuv420(spatial_mask, width, height)
+                if spatial_mask is not None
+                else None
+            )
+            patch_streams.append((patch, p_iter, spatial_alpha))
         held_frame = None
 
     align = (switch or {}).get("align", {})
@@ -1034,7 +1377,7 @@ def build(
                 container, rate, width, height, crf, space, media.CODEC_OF_STREAM.get(codec, "H.264"),
                 threads=media._export_encoder_threads(),
             )
-            audio_stream = media._add_audio_stream(container, *sound) if sound is not None else None
+            audio_stream = media._add_audio_stream(container, *mp4_sound) if mp4_sound is not None else None
             for number in range(count):
                 if held_frame is not None:
                     picture = held_frame
@@ -1049,23 +1392,19 @@ def build(
                                 break
                             incoming = arrays[cut["to"]]
                             picture = incoming if weight >= 1 else picture.astype(np.float32) * (1 - weight) + incoming * weight
-                    for patch, p_iter in patch_streams:
+                    for patch, p_iter, spatial_alpha in patch_streams:
                         weight = _patch_weight(patch, frame_time)
                         if weight <= 0.0:
                             continue
                         incoming = next(p_iter)
-                        picture = (
-                            incoming
-                            if weight >= 1.0
-                            else picture.astype(np.float32) * (1.0 - weight) + incoming.astype(np.float32) * weight
-                        )
+                        picture = _blend_patch_yuv(picture, incoming, weight, spatial_alpha)
                 picture = np.clip(np.rint(picture), 0, (1 << bits) - 1).astype(np.uint16 if bits > 8 else np.uint8)
                 frame = av.VideoFrame.from_ndarray(picture, format=fmt)
                 set_video_color_properties(frame, space)
                 container.mux(stream.encode(frame))
             container.mux(stream.encode(None))
             if audio_stream is not None:
-                media._mux_audio(container, audio_stream, *sound)
+                media._mux_audio(container, audio_stream, *mp4_sound)
         media._replace_with_retry(temporary, path)
         temporary = None
     finally:
@@ -1102,6 +1441,17 @@ def build(
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "timeline": {"box": clip_id},
     }
+    _apply_continuity_metadata(
+        out_entry,
+        folder,
+        base_dir,
+        main_entry,
+        visible,
+        trim_in,
+        out_ctx,
+        incoming_audio_intact,
+        tail_intact,
+    )
     if trim_in > 0:
         out_entry["trim_in"] = trim_in
     store.save_segment(
