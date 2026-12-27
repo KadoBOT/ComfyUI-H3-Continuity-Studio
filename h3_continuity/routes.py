@@ -600,6 +600,21 @@ async def patch_extract_frame(request):
     return web.json_response(result, status=200 if result["ok"] else 400)
 
 
+async def patch_mask_upload(request):
+    try:
+        if request.content_type != "multipart/form-data":
+            raise ValueError("H3 Timeline: the spatial mask upload must be multipart/form-data")
+        reader = await request.multipart()
+        field = await reader.next()
+        if field is None or field.name not in ("mask", "image"):
+            raise ValueError("H3 Timeline: the spatial mask upload needs a mask field")
+        data = bytes(await field.read())
+        file = await _run(_SEQUENCE_EXECUTOR, stills.import_mask, data)
+        return web.json_response({"ok": True, "file": file})
+    except (ValueError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
 async def still_import(request):
     try:
         if request.content_type != "multipart/form-data":
@@ -1766,6 +1781,7 @@ def register():
     routes.post('/h3c/reference-assets/prepare')(reference_prepare)
     routes.post('/h3c/reference-assets/result')(reference_result)
     routes.post("/h3c/patches/extract-frame")(patch_extract_frame)
+    routes.post("/h3c/patches/mask-upload")(patch_mask_upload)
     routes.post("/h3c/stills/import")(still_import)
     routes.post("/h3c/stills/pin")(still_pin)
     routes.post("/h3c/stills/sources")(still_sources)

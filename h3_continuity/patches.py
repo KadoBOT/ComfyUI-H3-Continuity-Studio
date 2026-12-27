@@ -13,6 +13,7 @@ FEATURE = "clip-edits-1"
 GRID_BASE = 5
 MAX_FRAMES = 362
 MAX_FADE = 12
+MAX_MASK_FEATHER_PX = 128
 MAX_SEED = 2**64 - 1
 
 PATCH_KINDS = ("ai_chunk", "take", "audio_patch", "keyframe_chunk")
@@ -330,6 +331,81 @@ def _validate_keyframe_image(patch_id: str, image) -> dict:
     return copy.deepcopy(image)
 
 
+def _validate_spatial_mask(patch_id: str, raw_mask) -> dict:
+    if not isinstance(raw_mask, dict):
+        raise ValueError(f"patch {patch_id!r} spatial_mask must be an object")
+    raw_file = raw_mask.get("file")
+    if not isinstance(raw_file, dict):
+        raise ValueError(f"patch {patch_id!r} spatial_mask.file must be an object")
+    from . import timeline as rules
+
+    raw_subfolder = raw_file.get("subfolder")
+    if (
+        raw_file.get("type") == "output"
+        and isinstance(raw_subfolder, str)
+        and not raw_subfolder.startswith(("/", "\\"))
+        and raw_subfolder.strip("/\\") == "h3_previews"
+    ):
+        normalized_file = copy.deepcopy(raw_file)
+        normalized_file["subfolder"] = "h3_previews"
+        rules.preview_file(normalized_file)
+    else:
+        rules.picture_file(raw_file)
+        subfolder = raw_file.get("subfolder", "")
+        if (
+            subfolder.startswith(("/", "\\"))
+            or ":" in subfolder
+            or "\x00" in subfolder
+            or ".." in re.split(r"[\\/]", subfolder)
+        ):
+            raise ValueError(f"patch {patch_id!r} spatial_mask.file subfolder must stay inside its ComfyUI folder")
+        filename = str(raw_file.get("filename", ""))
+        if not filename.lower().endswith(".png"):
+            raise ValueError(f"patch {patch_id!r} spatial_mask.file must be a PNG image")
+        normalized_file = copy.deepcopy(raw_file)
+
+    raw_feather = raw_mask.get("feather_px", 0)
+    if raw_feather is None:
+        feather_px = 0
+    else:
+        if not _is_number(raw_feather):
+            raise ValueError(f"patch {patch_id!r} spatial_mask.feather_px must be a number from 0 to {MAX_MASK_FEATHER_PX}")
+        feather_val = float(raw_feather)
+        if not 0.0 <= feather_val <= float(MAX_MASK_FEATHER_PX):
+            raise ValueError(f"patch {patch_id!r} spatial_mask.feather_px must be between 0 and {MAX_MASK_FEATHER_PX}")
+        feather_px = int(feather_val) if feather_val.is_integer() else feather_val
+
+    raw_invert = raw_mask.get("invert", False)
+    if raw_invert is None:
+        invert = False
+    elif type(raw_invert) is not bool:
+        raise ValueError(f"patch {patch_id!r} spatial_mask.invert must be true or false")
+    else:
+        invert = raw_invert
+
+    raw_bbox = raw_mask.get("bbox")
+    if raw_bbox is None:
+        bbox = None
+    else:
+        if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+            raise ValueError(f"patch {patch_id!r} spatial_mask.bbox must be a 4-element [x, y, w, h] list")
+        if any(not _is_number(v) for v in raw_bbox):
+            raise ValueError(f"patch {patch_id!r} spatial_mask.bbox coordinates must be finite numbers")
+        bx, by, bw, bh = (float(v) for v in raw_bbox)
+        if not (0.0 <= bx <= 1.0 and 0.0 <= by <= 1.0 and bw > 0.0 and bh > 0.0 and bx + bw <= 1.0 + 1e-6 and by + bh <= 1.0 + 1e-6):
+            raise ValueError(f"patch {patch_id!r} spatial_mask.bbox must be normalized within [0, 1]")
+        bbox = [bx, by, bw, bh]
+
+    result = {
+        "file": normalized_file,
+        "feather_px": feather_px,
+        "invert": invert,
+    }
+    if bbox is not None:
+        result["bbox"] = bbox
+    return result
+
+
 def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[dict]:
     """Validate and normalize `raw_box["patches"]`.
 
@@ -507,6 +583,12 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
         else:
             gain_db = None
 
+        if kind in ("ai_chunk", "keyframe_chunk"):
+            raw_mask = item.get("spatial_mask")
+            spatial_mask = _validate_spatial_mask(patch_id, raw_mask) if raw_mask is not None else None
+        else:
+            spatial_mask = None
+
         # Intentionally omit any `active_take` key: manifest["patches"] is the sole active truth.
         parsed.append({
             "id": patch_id,
@@ -529,6 +611,7 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
             "keyframe_image": keyframe_image,
             "guide_frame": guide_frame,
             "gain_db": gain_db,
+            "spatial_mask": spatial_mask,
         })
     return parsed
 
@@ -744,6 +827,12 @@ def check_flatten_eligibility(
     if any(p.get("fade_in", 0) > 0 or p.get("fade_out", 0) > 0 for p, _, _ in active):
         return FlattenEligibility("gpu", "Non-zero patch fade requires GPU VAE flatten.", any_audio_edit)
 
+    if any(
+        p.get("kind") in ("ai_chunk", "keyframe_chunk") and p.get("spatial_mask") is not None
+        for p, _, _ in active
+    ):
+        return FlattenEligibility("gpu", "Active spatial mask requires GPU VAE flatten.", any_audio_edit)
+
     # Verify latent availability and spatial shape parity for all active resolved patches before instant eligibility.
     patch_shapes = []
     for patch, p_dir, entry in active:
@@ -850,3 +939,6 @@ def check_flatten_eligibility(
         "All active spans are on-grid and unfaded; eligible for instant CPU flatten.",
         False,
     )
+
+
+flatten_eligibility = check_flatten_eligibility

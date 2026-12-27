@@ -353,6 +353,12 @@
         "h3_extract_frame"
       ]
     },
+    "POST /h3c/patches/mask-upload": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_upload_media"
+      ]
+    },
     "POST /h3c/projects/import": {
       "status": "mcp_covered",
       "tools": [
