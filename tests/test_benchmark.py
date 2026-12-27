@@ -279,6 +279,92 @@ class PluginRegistryTest(unittest.TestCase):
             self.assertTrue(report["plugins"][missing_name].get("reason"))
         self.assertEqual(report["summary"]["segment_count"], 3)
 
+    def test_heavy_optional_plugin_models_are_cached_across_segments(self):
+        import types
+        from unittest import mock
+
+        benchmark.clear_plugin_model_cache()
+        self.addCleanup(benchmark.clear_plugin_model_cache)
+
+        lpips_inits = []
+        lpips_evals = 0
+        lpips_calls = 0
+
+        class FakeLPIPS:
+            def __init__(self, net="alex"):
+                lpips_inits.append(net)
+
+            def eval(self):
+                nonlocal lpips_evals
+                lpips_evals += 1
+                return self
+
+            def __call__(self, ta, tb):
+                nonlocal lpips_calls
+                lpips_calls += 1
+                return torch.tensor([0.125], dtype=torch.float32)
+
+        fake_lpips = types.ModuleType("lpips")
+        fake_lpips.LPIPS = FakeLPIPS
+
+        face_inits = []
+        face_prepares = []
+        face_gets = 0
+
+        class FakeFace:
+            def __init__(self, emb):
+                self.normed_embedding = np.asarray(emb, dtype=np.float32)
+
+        class FakeFaceAnalysis:
+            def __init__(self, name="buffalo_l", providers=None):
+                face_inits.append((name, tuple(providers or ())))
+
+            def prepare(self, ctx_id=-1, det_size=(320, 320)):
+                face_prepares.append((ctx_id, det_size))
+
+            def get(self, _bgr):
+                nonlocal face_gets
+                face_gets += 1
+                return [FakeFace([1.0, 0.0, 0.0])]
+
+        fake_insightface = types.ModuleType("insightface")
+        fake_insightface_app = types.ModuleType("insightface.app")
+        fake_insightface_app.FaceAnalysis = FakeFaceAnalysis
+        fake_insightface.app = fake_insightface_app
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "lpips": fake_lpips,
+                "insightface": fake_insightface,
+                "insightface.app": fake_insightface_app,
+            },
+        ):
+            report1 = benchmark.evaluate_sequence(self.seq_dir, every=8, plugins=["lpips", "face_similarity"])
+            report2 = benchmark.evaluate_sequence(self.seq_dir, every=8, plugins=["lpips", "face_similarity"])
+
+            self.assertEqual(report1["plugins"]["lpips"]["status"], "ok")
+            self.assertAlmostEqual(report1["plugins"]["lpips"]["mean_score"], 0.125, places=6)
+            self.assertEqual(report1["plugins"]["face_similarity"]["status"], "ok")
+            self.assertAlmostEqual(report1["plugins"]["face_similarity"]["mean_score"], 1.0, places=6)
+            self.assertEqual(report2["plugins"]["lpips"]["status"], "ok")
+            self.assertEqual(report2["plugins"]["face_similarity"]["status"], "ok")
+
+            # Both heavy models must be initialized only once across all 3 segments and both runs.
+            self.assertEqual(lpips_inits, ["alex"])
+            self.assertEqual(lpips_evals, 1)
+            self.assertGreaterEqual(lpips_calls, 6)
+            self.assertEqual(face_inits, [("buffalo_l", ("CPUExecutionProvider",))])
+            self.assertEqual(face_prepares, [(-1, (320, 320))])
+            self.assertGreaterEqual(face_gets, 12)
+
+            # Clearing the cache forces lazy re-initialization on the next call.
+            benchmark.clear_plugin_model_cache()
+            benchmark.evaluate_sequence(self.seq_dir, every=8, plugins=["lpips", "face_similarity"])
+            self.assertEqual(len(lpips_inits), 2)
+            self.assertEqual(len(face_inits), 2)
+            self.assertEqual(len(face_prepares), 2)
+
 
 class MeasureCLITest(unittest.TestCase):
     def setUp(self):

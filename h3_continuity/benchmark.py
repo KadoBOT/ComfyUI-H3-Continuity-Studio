@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -104,6 +105,37 @@ def linear_slope(values: list[float | None]) -> float | None:
 # ---------------------------------------------------------------------------
 
 _PLUGIN_REGISTRY: dict[str, dict[str, Any]] = {}
+_PLUGIN_MODEL_CACHE: dict[str, Any] = {}
+_PLUGIN_MODEL_LOCK = threading.Lock()
+
+
+def clear_plugin_model_cache() -> None:
+    """Release lazily cached optional plugin model instances."""
+    with _PLUGIN_MODEL_LOCK:
+        _PLUGIN_MODEL_CACHE.clear()
+
+
+def _get_lpips_model(lpips_module: Any) -> Any:
+    key = "lpips:alex"
+    with _PLUGIN_MODEL_LOCK:
+        model = _PLUGIN_MODEL_CACHE.get(key)
+        if model is None:
+            model = lpips_module.LPIPS(net="alex")
+            if hasattr(model, "eval"):
+                model.eval()
+            _PLUGIN_MODEL_CACHE[key] = model
+        return model
+
+
+def _get_face_analysis_app(face_analysis_cls: Any) -> Any:
+    key = "insightface:buffalo_l"
+    with _PLUGIN_MODEL_LOCK:
+        app = _PLUGIN_MODEL_CACHE.get(key)
+        if app is None:
+            app = face_analysis_cls(name="buffalo_l", providers=["CPUExecutionProvider"])
+            app.prepare(ctx_id=-1, det_size=(320, 320))
+            _PLUGIN_MODEL_CACHE[key] = app
+        return app
 
 
 def register_metric(
@@ -206,7 +238,7 @@ def _plugin_lpips(
             "score": None,
             "reason": "Optional dependency 'lpips' (with 'torch') is not installed.",
         }
-    loss_fn = lpips.LPIPS(net="alex")
+    loss_fn = _get_lpips_model(lpips)
     scores = []
     with torch.no_grad():
         for a, b in pairs:
@@ -235,8 +267,7 @@ def _plugin_face_similarity(
             "score": None,
             "reason": "Optional dependency 'insightface' is not installed.",
         }
-    app = FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])
-    app.prepare(ctx_id=-1, det_size=(320, 320))
+    app = _get_face_analysis_app(FaceAnalysis)
     sims = []
     for a, b in pairs:
         faces_a = app.get(a[..., ::-1])
