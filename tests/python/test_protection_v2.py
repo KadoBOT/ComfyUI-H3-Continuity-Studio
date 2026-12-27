@@ -372,9 +372,9 @@ class PhotometricSubspaceTest(unittest.TestCase):
         ortho_noise = torch.einsum('bthwk,ck->bcthw', torch.randn(1, 4, 8, 8, 21) * 0.6, u_perp)
         x = x_base + ortho_noise
 
-        root_p95 = torch.tensor([0.52, 0.52, 0.52])
+        root_mid = torch.tensor([-0.10, -0.10, -0.10])
         root_y15 = torch.tensor([-0.60])
-        out = protection._apply_rgb_photometric_anchor(x, root_p95, root_y15, alpha=0.8)
+        out = protection._apply_rgb_photometric_anchor(x, root_mid, root_y15, alpha=0.8)
 
         # RGB subspace actually shifted, while all 21 orthogonal channels changed by 0.0 (< 1e-5).
         delta = out - x
@@ -393,40 +393,160 @@ class PhotometricSubspaceTest(unittest.TestCase):
                                                match_mean=False, photometric=True)
         self.assertEqual(out_bf16.dtype, torch.bfloat16)
 
-    def test_p95_highlight_lift_post_step5_shadow_floor_and_no_double_lift(self):
-        # Root spans -0.65 (dark half) to +0.55 (bright half).
-        root_rgb = torch.zeros(1, 3, 4, 8, 8)
-        root_rgb[:, :, :, :4, :] = -0.65
-        root_rgb[:, :, :, 4:, :] = 0.55
+    def test_midtone_anchor_post_step5_shadow_floor_and_no_double_lift(self):
+        # 3-band tone distribution (16x8 = 128 px): 18.75% shadows (-0.65), 62.5% midtones (+0.05), 18.75% highlights (+0.55).
+        root_rgb = torch.full((1, 3, 4, 16, 8), 0.05)
+        root_rgb[:, :, :, :3, :] = -0.65
+        root_rgb[:, :, :, 13:, :] = 0.55
         root_lat = _latent_from_rgb_map(root_rgb)
-        root_p95, root_y15, _ = protection._compute_rgb_photometric_stats(root_lat)
+        root_mid, root_y15, _ = protection._compute_rgb_photometric_stats(root_lat)
 
         # Case A: uniform darkening by -0.06 (<= max_rgb_step=0.12) at alpha=1.0:
-        # Step 5 restores both p95 and y_p15 back to root, so Step 6 MUST NOT double-lift!
+        # Step 5 restores both rgb_mid and y_p15 back to root, so Step 6 MUST NOT double-lift!
         dark_uniform = _latent_from_rgb_map(root_rgb - 0.06)
-        out_with_y15 = protection._apply_rgb_photometric_anchor(dark_uniform, root_p95, root_y15, alpha=1.0)
-        out_no_y15 = protection._apply_rgb_photometric_anchor(dark_uniform, root_p95, None, alpha=1.0)
+        out_with_y15 = protection._apply_rgb_photometric_anchor(dark_uniform, root_mid, root_y15, alpha=1.0)
+        out_no_y15 = protection._apply_rgb_photometric_anchor(dark_uniform, root_mid, None, alpha=1.0)
         self.assertTrue(torch.allclose(out_with_y15, out_no_y15, atol=1e-5))
-        p95_after, _, _ = protection._compute_rgb_photometric_stats(out_with_y15)
-        self.assertGreater(p95_after.mean().item(), 0.52)
+        mid_after, _, _ = protection._compute_rgb_photometric_stats(out_with_y15)
+        self.assertGreater(mid_after.mean().item(), 0.03)
 
-        # Case B: true shadow crush (highlights stay at +0.55, dark half sinks to -0.90 < -0.50):
-        # Step 6 lifts dark half while leaving bright half (y >= -0.50) strictly untouched!
+        # Case B: true shadow crush (midtones/highlights stay constant, dark <p20 band sinks to -0.90 < -0.50):
+        # Step 6 lifts dark band while leaving midtone/bright pixels (y >= -0.50) strictly untouched!
         crushed_rgb = root_rgb.clone()
-        crushed_rgb[:, :, :, :4, :] = -0.90
+        crushed_rgb[:, :, :, :3, :] = -0.90
         crushed_lat = _latent_from_rgb_map(crushed_rgb)
-        out_crushed = protection._apply_rgb_photometric_anchor(crushed_lat, root_p95, root_y15, alpha=0.8)
-        self.assertTrue(torch.allclose(out_crushed[:, :, :, 4:, :], crushed_lat[:, :, :, 4:, :], atol=1e-5))
+        out_crushed = protection._apply_rgb_photometric_anchor(crushed_lat, root_mid, root_y15, alpha=0.8)
+        self.assertTrue(torch.allclose(out_crushed[:, :, :, 3:, :], crushed_lat[:, :, :, 3:, :], atol=1e-5))
         _, y15_before, _ = protection._compute_rgb_photometric_stats(crushed_lat)
         _, y15_after, _ = protection._compute_rgb_photometric_stats(out_crushed)
         self.assertGreater(y15_after.item(), y15_before.item() + 0.01)
 
-        # Case C: brighter dark-to-bright pan (shadows are brighter than root): shadow floor never pulls down.
+        # Case C: brighter shadows (dark band rises to -0.35, midtones unchanged): shadow floor never pulls down.
         bright_rgb = root_rgb.clone()
-        bright_rgb[:, :, :, :4, :] = -0.35
+        bright_rgb[:, :, :, :3, :] = -0.35
         bright_lat = _latent_from_rgb_map(bright_rgb)
-        out_bright = protection._apply_rgb_photometric_anchor(bright_lat, root_p95, root_y15, alpha=0.8)
+        out_bright = protection._apply_rgb_photometric_anchor(bright_lat, root_mid, root_y15, alpha=0.8)
         self.assertTrue(torch.allclose(out_bright, bright_lat, atol=1e-5))
+
+    def test_midtone_luminance_and_chroma_shift_corrected_with_constant_p95(self):
+        # 10% shadows (-0.70), 80% midtones (0.00), 10% highlights (+0.75) over 10x8 spatial grid.
+        root_rgb = torch.zeros(1, 3, 4, 10, 8)
+        root_rgb[:, :, :, :1, :] = -0.70
+        root_rgb[:, :, :, 9:, :] = 0.75
+        root_lat = _latent_from_rgb_map(root_rgb)
+        root_mid, root_y15, _ = protection._compute_rgb_photometric_stats(root_lat)
+
+        # Shift midtone luminance (-0.08) and chroma (warm tint: R+0.02, G-0.01, B-0.04) while p95 stays at +0.75.
+        shifted_rgb = root_rgb.clone()
+        shifted_rgb[:, 0, :, 1:9, :] = -0.06
+        shifted_rgb[:, 1, :, 1:9, :] = -0.09
+        shifted_rgb[:, 2, :, 1:9, :] = -0.12
+        shifted_lat = _latent_from_rgb_map(shifted_rgb)
+        mid_before, _, _ = protection._compute_rgb_photometric_stats(shifted_lat)
+
+        out = protection._apply_rgb_photometric_anchor(shifted_lat, root_mid, root_y15, alpha=1.0)
+        mid_after, _, _ = protection._compute_rgb_photometric_stats(out)
+        # Error against root_mid drops sharply across all 3 RGB channels (both luminance and chroma).
+        err_before = (mid_before - root_mid).abs()
+        err_after = (mid_after - root_mid).abs()
+        self.assertTrue(bool((err_after < err_before * 0.15).all()))
+        # Shift is spatially uniform across (H, W).
+        delta = out - shifted_lat
+        self.assertLess((delta - delta[:, :, :, :1, :1]).abs().max().item(), 1e-5)
+
+    def test_window_highlight_rise_leaves_midtone_shift_unchanged(self):
+        # 10% shadows (-0.65), 80% interior midtone wall (0.00), 10% bright window (+0.45 -> +0.95).
+        root_rgb = torch.zeros(1, 3, 4, 10, 8)
+        root_rgb[:, :, :, :1, :] = -0.65
+        root_rgb[:, :, :, 9:, :] = 0.45
+        root_lat = _latent_from_rgb_map(root_rgb)
+        root_mid, root_y15, _ = protection._compute_rgb_photometric_stats(root_lat)
+
+        # Raising top-10% window pixels while wall stays at root_mid -> zero shift (no wall darkening).
+        window_rgb = root_rgb.clone()
+        window_rgb[:, :, :, 9:, :] = 0.95
+        window_lat = _latent_from_rgb_map(window_rgb)
+        out_window = protection._apply_rgb_photometric_anchor(window_lat, root_mid, root_y15, alpha=1.0)
+        self.assertTrue(torch.allclose(out_window, window_lat, atol=1e-5))
+
+        # With a small midtone drift (-0.05), raising top-10% window pixels leaves the applied shift identical.
+        drift_base = root_rgb.clone()
+        drift_base[:, :, :, 1:9, :] = -0.05
+        drift_window = drift_base.clone()
+        drift_window[:, :, :, 9:, :] = 0.95
+        lat_base = _latent_from_rgb_map(drift_base)
+        lat_win = _latent_from_rgb_map(drift_window)
+        delta_base = protection._apply_rgb_photometric_anchor(lat_base, root_mid, root_y15, alpha=0.8) - lat_base
+        delta_win = protection._apply_rgb_photometric_anchor(lat_win, root_mid, root_y15, alpha=0.8) - lat_win
+        self.assertTrue(torch.allclose(delta_win, delta_base, atol=1e-5))
+
+    def test_same_shot_photometric_cosine_feathers_midtone_and_shadow_with_end_fade(self):
+        # 3-band tone distribution: 18.75% shadows, 62.5% midtones, 18.75% highlights.
+        def make_clip(t_len, shadow_v, mid_v, hi_v):
+            rgb = torch.full((1, 3, t_len, 16, 8), mid_v)
+            rgb[:, :, :, :3, :] = shadow_v
+            rgb[:, :, :, 13:, :] = hi_v
+            return _latent_from_rgb_map(rgb)
+
+        # Root is brighter in midtones (+0.10 vs 0.00) and shadows (-0.55 vs -0.75) than carried tail.
+        root_lat = make_clip(12, shadow_v=-0.55, mid_v=0.10, hi_v=0.55)
+        tail_lat = make_clip(12, shadow_v=-0.75, mid_v=0.00, hi_v=0.55)
+        root_stats = protection.compute_phase_stats(root_lat, abs_offset=0)
+        tail_stats = protection.compute_carried_tail_stats(tail_lat)
+
+        # Generated clip (14 tokens) starts at tail tone; seam_feather=8, seam_ramp=2, end_ramp=0.
+        gen = make_clip(14, shadow_v=-0.75, mid_v=0.00, hi_v=0.55)
+        out = protection._stabilize_video(
+            gen, root_stats, abs_offset=0, strength=1.0, match_mean=False, photometric=True,
+            tail_stats=tail_stats, same_shot=True, seam_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=0)
+
+        # Per-token midtone rises monotonically via cosine feather from tail_mid (0.00 at idx=0)
+        # to soft-clamped far_mid (~0.082 at idx>=8).
+        tok_mids = [protection._compute_rgb_photometric_stats(out[:, :, k:k + 1])[0].mean().item() for k in range(14)]
+        self.assertAlmostEqual(tok_mids[0], 0.0, delta=0.005)
+        self.assertGreater(tok_mids[4], tok_mids[1] + 0.015)
+        self.assertGreater(tok_mids[8], tok_mids[4] + 0.015)
+        self.assertAlmostEqual(tok_mids[8], tok_mids[12], delta=0.005)
+
+        # Verify soft-clamp bounds large root delta (root_mid=+0.45 -> far_mid capped < PHOTO_MAX_RGB_STEP).
+        far_root_lat = make_clip(12, shadow_v=-0.45, mid_v=0.45, hi_v=0.75)
+        far_root_stats = protection.compute_phase_stats(far_root_lat, abs_offset=0)
+        out_clamped = protection._stabilize_video(
+            gen, far_root_stats, abs_offset=0, strength=1.0, match_mean=False, photometric=True,
+            tail_stats=tail_stats, same_shot=True, seam_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=0)
+        far_tok_mid = protection._compute_rgb_photometric_stats(out_clamped[:, :, 10:11])[0].mean().item()
+        self.assertGreater(far_tok_mid, 0.07)
+        self.assertLess(far_tok_mid, protection.PHOTO_MAX_RGB_STEP + 0.01)
+
+        # Verify y_p15 shadow floor also cosine-feathers from tail_y15 to far_y15 (no lift at idx=0, lift at idx>=8).
+        gen_crush = make_clip(14, shadow_v=-0.85, mid_v=0.00, hi_v=0.55)
+        out_crush = protection._stabilize_video(
+            gen_crush, root_stats, abs_offset=0, strength=1.0, match_mean=False, photometric=True,
+            tail_stats=tail_stats, same_shot=True, seam_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=0)
+        y15_tok0 = protection._compute_rgb_photometric_stats(out_crush[:, :, 0:1])[1].item()
+        y15_tok10 = protection._compute_rgb_photometric_stats(out_crush[:, :, 10:11])[1].item()
+        self.assertGreater(y15_tok10, y15_tok0 + 0.03)
+
+        # Verify end_fade is used instead of 2-token detail_ramp when tail_stats is present:
+        # at idx=0, a drifted token (-0.06 vs tail 0.00) receives full pull (not damped to 1/3 by detail_ramp),
+        # while with end_ramp=2 the final token (idx=13) fades smoothly toward gen.
+        gen_drift = make_clip(14, shadow_v=-0.75, mid_v=-0.06, hi_v=0.55)
+        out_no_end = protection._stabilize_video(
+            gen_drift, root_stats, abs_offset=0, strength=1.0, match_mean=False, photometric=True,
+            tail_stats=tail_stats, same_shot=True, seam_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=0)
+        out_with_end = protection._stabilize_video(
+            gen_drift, root_stats, abs_offset=0, strength=1.0, match_mean=False, photometric=True,
+            tail_stats=tail_stats, same_shot=True, seam_feather=protection.SEAM_FEATHER_TOKENS,
+            seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=2)
+        tok0_mid = protection._compute_rgb_photometric_stats(out_no_end[:, :, 0:1])[0].mean().item()
+        self.assertAlmostEqual(tok0_mid, 0.0, delta=0.015)
+        last_no_end = protection._compute_rgb_photometric_stats(out_no_end[:, :, 13:14])[0].mean().item()
+        last_with_end = protection._compute_rgb_photometric_stats(out_with_end[:, :, 13:14])[0].mean().item()
+        self.assertLess(last_with_end, last_no_end - 0.03)
 
     def test_scene_cut_gate_and_flat_frame_bypass(self):
         base_rgb = torch.zeros(1, 3, 2, 8, 8)
@@ -507,8 +627,8 @@ class PhotometricSubspaceTest(unittest.TestCase):
         out_post_cut = protection._stabilize_video(
             gen, root_stats, abs_offset=12, strength=1.0, match_mean=False, photometric=True,
             tail_stats=tail_stats, same_shot=False)
-        p95_post_cut, _, _ = protection._compute_rgb_photometric_stats(out_post_cut)
-        self.assertLess(abs(p95_post_cut.mean().item() - 0.25), 0.04)
+        mid_post_cut, _, _ = protection._compute_rgb_photometric_stats(out_post_cut)
+        self.assertLess(abs(mid_post_cut.mean().item() - (-0.025)), 0.04)
 
         # (c) cut_memory (originals is None) completes cleanly in photometric mode.
         tokens = timing.tokens_for_frames(90)
@@ -757,7 +877,7 @@ class SymmetricEndingFeatherTest(unittest.TestCase):
                 exp_p0 = protection._tensor_stats(vid[:, :, exp_p0_idx:exp_p0_idx + 1])
                 exp_p1 = protection._tensor_stats(vid[:, :, exp_p1_idx:exp_p1_idx + 1])
                 exp_all = protection._tensor_stats(vid[:, :, :head_len])
-                for field_idx in range(6):
+                for field_idx in range(len(exp_p0)):
                     if exp_p0[field_idx] is not None:
                         self.assertTrue(torch.allclose(st[0][field_idx], exp_p0[field_idx], atol=1e-5))
                     if exp_p1[field_idx] is not None:
@@ -861,14 +981,18 @@ class SymmetricEndingFeatherTest(unittest.TestCase):
         u_full, _, _ = torch.linalg.svd(protection._H3_LATENT_RGB_FACTORS, full_matrices=True)
         u_perp = u_full[:, 3:]  # [24, 21]
 
-        # Root/prefix has highlights +0.35 and shadows -0.60.
-        # Ending is brighter within the [0.22, 0.42] photometric gate: highlights +0.50, shadows -0.35.
-        root_rgb = torch.zeros(1, 3, 10, 8, 8)
-        root_rgb[:, :, :, :4, :] = -0.60
-        root_rgb[:, :, :, 4:, :] = 0.35
-        end_rgb = torch.zeros(1, 3, 6, 8, 8)
-        end_rgb[:, :, :, :4, :] = -0.35
-        end_rgb[:, :, :, 4:, :] = 0.50
+        # 3-band tone distribution (18.75% shadows, 62.5% midtones, 18.75% highlights) so y_p15 tracks shadows
+        # and trimmed [p20, p80] rgb_mid tracks midtones independently.
+        def make_clip(t_len, shadow_v, mid_v, hi_v):
+            rgb = torch.full((1, 3, t_len, 16, 8), mid_v)
+            rgb[:, :, :, :3, :] = shadow_v
+            rgb[:, :, :, 13:, :] = hi_v
+            return rgb
+
+        # Root/prefix has shadows -0.75, midtones 0.00, highlights +0.55.
+        # Ending is brighter within the [0.22, 0.42] photometric gate: shadows -0.45, midtones +0.12, highlights +0.55.
+        root_rgb = make_clip(10, shadow_v=-0.75, mid_v=0.00, hi_v=0.55)
+        end_rgb = make_clip(6, shadow_v=-0.45, mid_v=0.12, hi_v=0.55)
 
         t = 18
         abs_offset = 12
@@ -876,11 +1000,9 @@ class SymmetricEndingFeatherTest(unittest.TestCase):
         tail_stats = protection.compute_carried_tail_stats(_latent_from_rgb_map(root_rgb))
         end_stats = protection.compute_ending_head_stats(_latent_from_rgb_map(end_rgb), abs_offset=abs_offset + t)
 
-        # Generated clip sits near root (+0.35 / -0.60) plus 21D orthogonal geometry content.
-        gen_rgb = torch.zeros(1, 3, t, 8, 8)
-        gen_rgb[:, :, :, :4, :] = -0.60
-        gen_rgb[:, :, :, 4:, :] = 0.35
-        ortho = torch.einsum('bthwk,ck->bcthw', torch.randn(1, t, 8, 8, 21) * 0.5, u_perp)
+        # Generated clip sits near root (-0.75 / 0.00 / +0.55) plus 21D orthogonal geometry content.
+        gen_rgb = make_clip(t, shadow_v=-0.75, mid_v=0.00, hi_v=0.55)
+        ortho = torch.einsum('bthwk,ck->bcthw', torch.randn(1, t, 16, 8, 21) * 0.5, u_perp)
         gen = _latent_from_rgb_map(gen_rgb) + ortho
 
         out = protection._stabilize_video(
@@ -890,21 +1012,19 @@ class SymmetricEndingFeatherTest(unittest.TestCase):
             seam_feather=protection.SEAM_FEATHER_TOKENS, end_feather=protection.SEAM_FEATHER_TOKENS,
             seam_ramp=protection.SEAM_RAMP_TOKENS, end_ramp=protection.SEAM_RAMP_TOKENS)
 
-        # Interior token stays near root (+0.35), while closing token pulls strongly toward ending (+0.50).
-        p95_mid, y15_mid, _ = protection._compute_rgb_photometric_stats(out[:, :, 6:7])
-        p95_end, y15_end, _ = protection._compute_rgb_photometric_stats(out[:, :, t - 1:t])
-        self.assertLess(abs(p95_mid.mean().item() - 0.35), 0.03)
-        self.assertGreater(p95_end.mean().item(), p95_mid.mean().item() + 0.08)
-        self.assertGreater(y15_end.item(), y15_mid.item() + 0.05)
+        # Interior token stays near root (0.00), while closing token pulls strongly toward ending (+0.12) and lifts shadows.
+        mid_int, y15_int, _ = protection._compute_rgb_photometric_stats(out[:, :, 6:7])
+        mid_end, y15_end, _ = protection._compute_rgb_photometric_stats(out[:, :, t - 1:t])
+        self.assertLess(abs(mid_int.mean().item() - 0.00), 0.02)
+        self.assertGreater(mid_end.mean().item(), mid_int.mean().item() + 0.08)
+        self.assertGreater(y15_end.item(), y15_int.item() + 0.05)
 
         # All 21 orthogonal channels remain strictly untouched (< 1e-5).
         ortho_delta = torch.einsum('bcthw,ck->bthwk', out - gen, u_perp)
         self.assertLess(ortho_delta.abs().max().item(), 1e-5)
 
         # Out-of-gate ending shift (||d_rgb|| > 0.42) is gated off to a no-op at the closing seam.
-        cut_end_rgb = torch.zeros(1, 3, 6, 8, 8)
-        cut_end_rgb[:, :, :, :4, :] = 0.20
-        cut_end_rgb[:, :, :, 4:, :] = 0.95  # delta = [0.60, 0.60, 0.60], norm ~ 1.04 >> 0.42
+        cut_end_rgb = make_clip(6, shadow_v=0.10, mid_v=0.60, hi_v=0.95)  # delta = [0.60, 0.60, 0.60], norm ~ 1.04 >> 0.42
         cut_end_stats = protection.compute_ending_head_stats(
             _latent_from_rgb_map(cut_end_rgb), abs_offset=abs_offset + t)
         out_cut = protection._stabilize_video(
@@ -964,9 +1084,9 @@ class SymmetricEndingFeatherTest(unittest.TestCase):
             if mode == 'full':
                 self.assertGreater(den_v[:, :, -8].mean().item(), den_v[:, :, 12].mean().item() + 0.5)
             else:
-                p95_open, _, _ = protection._compute_rgb_photometric_stats(den_v[:, :, 12:13])
-                p95_close, _, _ = protection._compute_rgb_photometric_stats(den_v[:, :, -8:-7])
-                self.assertGreater(p95_close.mean().item(), p95_open.mean().item() + 0.03)
+                mid_open, _, _ = protection._compute_rgb_photometric_stats(den_v[:, :, 12:13])
+                mid_close, _, _ = protection._compute_rgb_photometric_stats(den_v[:, :, -8:-7])
+                self.assertGreater(mid_close.mean().item(), mid_open.mean().item() + 0.03)
 
         # (b) ending_video is None -> output is strictly identical to calling _stabilize_video without end_stats.
         torch.manual_seed(506)
