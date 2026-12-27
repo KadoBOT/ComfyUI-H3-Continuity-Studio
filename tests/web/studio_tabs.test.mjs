@@ -227,6 +227,7 @@ test('Studio activity bar renders Pause / Resume / Cancel batch controls, restar
   });
   studio.pauseButton = Object.assign(document.createElement('button'), {hidden: true});
   studio.resumeButton = Object.assign(document.createElement('button'), {hidden: true});
+  studio.skipStepButton = Object.assign(document.createElement('button'), {hidden: true, textContent: 'Skip step'});
   studio.cancelBatchButton = Object.assign(document.createElement('button'), {hidden: true});
   studio.activity = document.createElement('div');
   studio.writerCancel = document.createElement('span');
@@ -266,6 +267,7 @@ test('Studio activity bar renders Pause / Resume / Cancel batch controls, restar
   assert.match(realStudio.stopButton.title, /other workflows/i);
   assert.ok(realStudio.pauseButton, 'Studio must construct pauseButton');
   assert.ok(realStudio.resumeButton, 'Studio must construct resumeButton');
+  assert.ok(realStudio.skipStepButton, 'Studio must construct skipStepButton');
   assert.ok(realStudio.cancelBatchButton, 'Studio must construct cancelBatchButton');
 
   let currentBatch = null;
@@ -313,6 +315,37 @@ test('Studio activity bar renders Pause / Resume / Cancel batch controls, restar
   assert.equal(studio.pauseButton.hidden, true);
   assert.equal(studio.stopButton.hidden, true);
 
+  // 2b) Paused after step_failed -> amber warn notice, Retry + Skip step + Cancel visible and wired.
+  const resumeCalls = [];
+  realStudio.host = {
+    batchState: () => currentBatch,
+    resumeBatch: async (opts) => { resumeCalls.push(opts ?? null); },
+    stop: async () => {},
+  };
+  currentBatch = {
+    id: 'b1',
+    state: 'paused',
+    pause_requested: false,
+    pause_reason: 'step_failed',
+    current_label: 'Clip 3',
+    error: {code: 'execution_error', message: 'CUDA OOM'},
+  };
+  currentProgress = 'Batch paused after failed step (Clip 3: CUDA OOM) (2/5 done). Retry, skip step, or cancel.';
+  currentWatch = idleWatch();
+  studio.refresh();
+  assert.equal(studio.progressEl.textContent, currentProgress);
+  assert.equal(studio.progressEl.classList.contains('h3cx-progress-warn'), true);
+  assert.equal(studio.resumeButton.hidden, false);
+  assert.equal(studio.resumeButton.textContent, 'Retry');
+  assert.equal(studio.skipStepButton.hidden, false);
+  assert.equal(studio.skipStepButton.textContent, 'Skip step');
+  assert.equal(studio.cancelBatchButton.hidden, false);
+  assert.equal(studio.cancelBatchButton.textContent, 'Cancel');
+  const fireClickEarly = (btn) => btn.dispatchEvent({type: 'click', target: btn, bubbles: true, preventDefault() {}, stopPropagation() {}});
+  fireClickEarly(realStudio.resumeButton);
+  fireClickEarly(realStudio.skipStepButton);
+  assert.deepEqual(resumeCalls, [null, {skipFailed: true}]);
+
   // 3) Paused batch + active direct single-clip run -> Stop (directOnly: true), Resume, and Cancel batch (directOnly: false) all visible.
   const stopCalls = [];
   realStudio.host = {
@@ -343,6 +376,7 @@ test('Studio activity bar renders Pause / Resume / Cancel batch controls, restar
   assert.equal(studio.stopButton.hidden, true);
   assert.equal(studio.pauseButton.hidden, true);
   assert.equal(studio.resumeButton.hidden, true);
+  assert.equal(studio.skipStepButton.hidden, true);
   assert.equal(studio.cancelBatchButton.hidden, true);
   assert.equal(playerWatches.at(-1)?.running, false);
   assert.equal(playerWatches.at(-1)?.preview, null);
