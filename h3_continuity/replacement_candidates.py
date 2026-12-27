@@ -211,11 +211,13 @@ def prepare(state, latent, positive, negative, sequence, before, after, vae, car
     return latent, positive, negative, segment
 
 
-def plan(timeline, state, width, height, context, carry_audio, *, audio_context_frames=0):
+def plan(timeline, state, width, height, context, carry_audio, *, audio_context_frames=0, trigger_words=""):
     """The run that renders a candidate: T2VA without references, between C' carried and E' frozen frames."""
     bridge, shape = state.bridge, state.geometry
     stand_in = rules.Box(bridge["before"], shape.frames, bridge["prompt"], bridge["seed"], True, "", "")
-    settings = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames)
+    settings = bridges.settings(width, height, context, carry_audio, audio_context_frames=audio_context_frames,
+                                trigger_words=trigger_words)
+    prompt = rules.inject_trigger_words(bridges.prompt(timeline, bridge), trigger_words)
     return rules.BoxPlan(state.index, stand_in, False, shape.frames, shape.context_frames, shape.generated,
-                         rules.Slots("t2va", [], [], "", "", {}), bridges.prompt(timeline, bridge), state.recipe,
+                         rules.Slots("t2va", [], [], "", "", {}), prompt, state.recipe,
                          settings, [])
