@@ -55,7 +55,17 @@ def load_manifest(folder):
         return json.load(f)
 
 
-def write_manifest(folder, manifest):
+def flush_held(folder, manifest):
+    """Release held files and takes not referenced by `manifest`, re-dumping manifest if any were archived."""
+    # Only files the manifest on disk no longer names are released.
+    try:
+        if release_held(folder, manifest):
+            _dump_manifest(folder, manifest)
+    except OSError:
+        pass  # what could not be released stays listed for the next write
+
+
+def write_manifest(folder, manifest, *, release_held_files: bool = True):
     vacated = manifest.get("vacated")
     if isinstance(vacated, list):
         active = {box_of(item) for item in manifest.get("segments", [])}
@@ -66,12 +76,8 @@ def write_manifest(folder, manifest):
             manifest.pop("vacated", None)
     os.makedirs(folder, exist_ok=True)
     _dump_manifest(folder, manifest)
-    # Only files the manifest on disk no longer names are released.
-    try:
-        if release_held(folder, manifest):
-            _dump_manifest(folder, manifest)
-    except OSError:
-        pass  # what could not be released stays listed for the next write
+    if release_held_files:
+        flush_held(folder, manifest)
 
 
 def _dump_manifest(folder, manifest):
