@@ -1839,7 +1839,7 @@ export class TimelineEditor {
     if (this.summaryEl) this.renderHead?.();
     if (this.trackEl) {
       this.trackEl.dispatchEvent(new CustomEvent('h3c-show-page', {bubbles: true, detail: {page: 'box'}}));
-      this.inspect({kind: 'clip', box: boxId});
+      this.inspect({kind: 'clip', box: boxId, reveal: true});
     }
   }
 
@@ -2833,7 +2833,7 @@ export class TimelineEditor {
         this.followNote = `Range crosses seam between Clip ${cls.beforeIndex + 1} and continuing Clip ${cls.afterIndex + 1}. Switch Join to Cut to add a Bridge.`;
         this.renderHint();
       }
-      this.inspect({ kind: 'clip', box: afterBox?.id ?? null });
+      this.inspect({ kind: 'clip', box: afterBox?.id ?? null, reveal: true });
       return { routed: 'bridge', beforeIndex: cls.beforeIndex, afterIndex: cls.afterIndex, seamFrame: cls.seamFrame };
     }
 

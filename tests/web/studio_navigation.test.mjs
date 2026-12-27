@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {findAll, installDom} from './fake_dom.mjs';
-import {iconButton, setIconLabel} from '../../web/h3c_icons.mjs';
+import {icon, iconButton, setIconLabel} from '../../web/h3c_icons.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
 
 function setupStudioDom() {
@@ -51,6 +51,10 @@ function setupStudioDom() {
   };
   proto.querySelector ??= function querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; };
   proto.scrollIntoView ??= () => {};
+  const origClick = proto.click;
+  proto.click = function click() {
+    if (!this.disabled) this.dispatchEvent({type: 'click', bubbles: true, button: 0, target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}});
+  };
   const patchStyle = (node) => {
     node.style.setProperty = function setProperty(k, v) { this[k] = v; };
     node.style.removeProperty = function removeProperty(k) { delete this[k]; };
@@ -323,4 +327,126 @@ test('multi-track clips render readability scrim class, compact duration/status 
   assert.match(css, /\.h3ct-track-clip\s+\.h3ct-handle::after\s*\{[^}]*opacity:\s*0/i);
   assert.match(css, /\.h3ct-track-clip:hover\s+\.h3ct-handle::after/);
   assert.match(css, /\.h3ct-track-clip\s+\.h3ct-handle\.left:hover\s*\{[^}]*border-left-color:\s*#9dbef1/i);
+});
+
+test('Inspector and References sidebars are toggleable at desktop/tablet with distinct icons, explicit close buttons, and passive clip-tap restraint', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  // Distinct panel icons exist and do not fall back to `more`
+  const morePath = icon('more').firstChild.getAttribute('d');
+  const leftPath = icon('panelLeft').firstChild.getAttribute('d');
+  const rightPath = icon('panelRight').firstChild.getAttribute('d');
+  const bottomPath = icon('panelBottom').firstChild.getAttribute('d');
+  assert.notEqual(leftPath, morePath);
+  assert.notEqual(rightPath, morePath);
+  assert.notEqual(bottomPath, morePath);
+  assert.equal(new Set([leftPath, rightPath, bottomPath]).size, 3);
+
+  // Inspector toggle uses panelRight (not settings) and lives in .h3cx-pane-toggles
+  assert.equal(studio.inspectorToggle.children[0].firstChild.getAttribute('d'), rightPath);
+  assert.ok(studio.paneToggles?.contains(studio.libraryToggle));
+  assert.ok(studio.paneToggles?.contains(studio.timelineToggle));
+  assert.ok(studio.paneToggles?.contains(studio.inspectorToggle));
+
+  // CSS enables desktop inspector toggle and supports all 4 CSS Grid visibility combinations
+  const css = document.getElementById('h3cx-style')?.textContent ?? '';
+  assert.doesNotMatch(css, /\.h3cx-inspector-toggle,\s*\.h3cx-studio \.h3cx-bar \.h3cx-inspector-toggle\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(css, /\.h3cx-inspector-hidden\s+\.h3cx-main\s*\{[^}]*grid-template-columns:\s*var\(--h3cx-lib\)\s+minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.h3cx-references-hidden\.h3cx-inspector-hidden\s+\.h3cx-main\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(css, /\.h3cx-inspector-hidden\s+\.h3cx-split-insp\s*\{[^}]*display:\s*none/);
+
+  // Explicit close buttons in both sidebar headers
+  assert.ok(studio.inspectorHead?.contains(studio.inspectorTitle));
+  assert.ok(studio.inspectorHead?.contains(studio.inspectorCloseBtn));
+  assert.ok(studio.libraryHead?.contains(studio.libraryCloseBtn));
+
+  // Desktop: toggle inspector off via close button, then references off, then restore
+  assert.equal(studio.inspectorVisible, true);
+  studio.inspectorCloseBtn.click();
+  assert.equal(studio.inspectorVisible, false);
+  assert.equal(studio.root.classList.contains('h3cx-inspector-hidden'), true);
+  assert.equal(studio.inspector.hidden, true);
+  assert.equal(studio.inspectorToggle.getAttribute('aria-expanded'), 'false');
+
+  // Passive clip inspect does NOT pop closed inspector back open
+  studio.inspect({kind: 'clip', box: 'b1'});
+  assert.equal(studio.inspectorVisible, false, 'Passive clip inspect must not reopen a closed inspector');
+
+  // Explicit reveal or non-clip inspect opens inspector
+  studio.inspect({kind: 'clip', box: 'b1', reveal: true});
+  assert.equal(studio.inspectorVisible, true);
+  studio.inspectorCloseBtn.click();
+  studio.inspect({kind: 'audio', slot: 'audio1'});
+  assert.equal(studio.inspectorVisible, true);
+
+  // References close button hides references
+  assert.equal(studio.referencesVisible, true);
+  studio.libraryCloseBtn.click();
+  assert.equal(studio.referencesVisible, false);
+  assert.equal(studio.root.classList.contains('h3cx-references-hidden'), true);
+
+  // Mobile: Inspector close button returns from clip page to viewer
+  studio.mobileMedia.matches = true;
+  studio.setMobilePage('clip');
+  studio.inspectorCloseBtn.click();
+  assert.equal(studio.mobilePage, 'viewer');
+});
+
+test('Retracted timeline minimize hides track and splitter completely, persists in layout, is mutually exclusive with expanded, and is hidden in expanded/mobile CSS', () => {
+  setupStudioDom();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  assert.ok(studio.minimizeTrackBtn, 'Retracted timeline toolbar exposes minimizeTrackBtn');
+  assert.equal(studio.minimizeTrackBtn.classList.contains('h3cx-minimize-track'), true);
+  assert.equal(studio.isTimelineMinimized(), false);
+  assert.equal(studio.track.hidden, false);
+  assert.equal(studio.splitTrack.hidden, false);
+
+  // Minimize retracted timeline -> hides track + splitter, persists layout.minimized = true
+  studio.minimizeTrackBtn.click();
+  assert.equal(studio.isTimelineMinimized(), true);
+  assert.equal(studio.root.classList.contains('h3cx-timeline-hidden'), true);
+  assert.equal(studio.track.hidden, true);
+  assert.equal(studio.splitTrack.hidden, true);
+  assert.equal(studio.timelineToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(JSON.parse(store.get('h3cx-layout')).minimized, true);
+
+  // Reloading Studio from localStorage restores minimized state
+  const reloaded = new Studio();
+  assert.equal(reloaded.isTimelineMinimized(), true);
+  assert.equal(reloaded.track.hidden, true);
+  assert.equal(reloaded.splitTrack.hidden, true);
+
+  // Top-bar timelineToggle restores retracted timeline
+  reloaded.timelineToggle.click();
+  assert.equal(reloaded.isTimelineMinimized(), false);
+  assert.equal(reloaded.track.hidden, false);
+  assert.equal(reloaded.splitTrack.hidden, false);
+  assert.equal(reloaded.timelineToggle.getAttribute('aria-expanded'), 'true');
+
+  // Mutual exclusion between minimized and expanded (and focusPage)
+  studio.setTimelineExpanded(true);
+  assert.equal(studio.isTimelineExpanded(), true);
+  assert.equal(studio.isTimelineMinimized(), false, 'Expanding clears minimized');
+  assert.equal(studio.layout.minimized, false);
+  assert.equal(studio.track.hidden, false);
+
+  studio.setTimelineMinimized(true);
+  assert.equal(studio.isTimelineMinimized(), true);
+  assert.equal(studio.isTimelineExpanded(), false, 'Minimizing clears expanded');
+  assert.equal(studio.layout.expanded, false);
+
+  // CSS hides .h3cx-minimize-track in Expanded mode and MOBILE_QUERY, and hides timelineToggle in Expanded & mobile
+  const css = document.getElementById('h3cx-style')?.textContent ?? '';
+  assert.match(css, /\.h3cx-studio\.h3cx-timeline-expanded\s+\.h3cx-minimize-track/);
+  assert.match(css, /\.h3cx-studio\.h3cx-timeline-hidden\s+>\s+\.h3cx-track/);
+  assert.match(css, /@media[^{]*max-width:600px[^{]*\{[\s\S]*?\.h3cx-minimize-track/);
 });
