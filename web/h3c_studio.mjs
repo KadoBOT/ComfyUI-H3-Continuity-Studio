@@ -5,7 +5,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
-import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=d346d84e5337';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } from './h3c_batch_client.mjs?v=0b944f719d47';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -874,6 +874,9 @@ export class Studio {
     this.resumeButton = button('Resume', 'Resume the paused server batch from where it stopped',
       () => this.host?.resumeBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-resume');
     this.resumeButton.hidden = true;
+    this.skipStepButton = button('Skip step', 'Skip the failed step and continue with the remaining steps',
+      () => this.host?.resumeBatch?.({skipFailed: true})?.catch?.(() => {}), 'h3cx-skip-step');
+    this.skipStepButton.hidden = true;
     this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
       () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
@@ -943,7 +946,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1778,6 +1781,7 @@ export class Studio {
       && (this.livePipButton?.hidden ?? true)
       && (this.pauseButton?.hidden ?? true)
       && (this.resumeButton?.hidden ?? true)
+      && (this.skipStepButton?.hidden ?? true)
       && (this.cancelBatchButton?.hidden ?? true)
       && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
@@ -2798,15 +2802,18 @@ export class Studio {
     const batch = host.batchState?.() ?? null;
     const batchActive = isBatchActive(batch);
     const batchPaused = isBatchPaused(batch);
+    const batchPausedError = isBatchPausedOnError(batch);
     const batchWarn = isBatchNotice(batch);
     const managed = host.editor.host.projectAttached === true;
     this.showStory(host);
     this.syncSaveStatus();
     this.refreshProjectTrigger();
     const status = watchStatus(watch);
-    setText(this.progressEl, host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id), null, {
+    const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id), null, {
       nodeTypeOf: (id) => host.nodeTypeOf?.(id) ?? '',
-    }));
+    });
+    setText(this.progressEl, progressCopy);
+    this.progressEl.title = progressCopy || '';
     this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn));
     if (this.connectionPill) {
       this.connectionPill.hidden = !status.warn;
@@ -2863,8 +2870,18 @@ export class Studio {
         ? 'Waiting for the current clip to finish before pausing'
         : 'Pause after the current clip finishes';
     }
-    if (this.resumeButton) this.resumeButton.hidden = managed || !batchPaused;
-    if (this.cancelBatchButton) this.cancelBatchButton.hidden = managed || !batchPaused;
+    if (this.resumeButton) {
+      this.resumeButton.hidden = managed || !batchPaused;
+      setText(this.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+      this.resumeButton.title = batchPausedError
+        ? 'Retry the failed step and continue the batch'
+        : 'Resume the paused server batch from where it stopped';
+    }
+    if (this.skipStepButton) this.skipStepButton.hidden = managed || !batchPausedError;
+    if (this.cancelBatchButton) {
+      this.cancelBatchButton.hidden = managed || !batchPaused;
+      setText(this.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+    }
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();
