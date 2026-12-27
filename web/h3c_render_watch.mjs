@@ -1,9 +1,12 @@
 // Turn ComfyUI's websocket events into render progress and live-preview frames. No DOM, so Node can test it.
 export const WATCH_EVENTS = [
-  'execution_start', 'executing', 'progress', 'status', 'execution_success', 'execution_error',
-  'execution_interrupted', 'kj_preview_override', 'b_preview',
+  'execution_start', 'executing', 'progress', 'progress_state', 'status', 'execution_success', 'execution_error',
+  'execution_interrupted', 'kj_preview_override', 'b_preview', 'b_preview_with_metadata',
+  'reconnecting', 'reconnected',
 ];
 export const STATUS_RETRY_DELAYS_MS = [3000, 6000, 12000];
+export const DEFAULT_STALL_MS = 30000;
+export const MIN_ETA_STEPS = 2;
 
 export function statusRetryDelay(attempt) {
   return Number.isInteger(attempt) && attempt >= 0 && attempt < STATUS_RETRY_DELAYS_MS.length
@@ -12,9 +15,28 @@ export function statusRetryDelay(attempt) {
 }
 
 const TURN = 'h3c_turn';
+const EWMA_ALPHA = 0.35;
 const KJ_TYPES = new Set(['image/webp', 'image/jpeg', 'video/mp4']);
 const count = (value, fallback = 0) => (Number.isFinite(value) ? value : fallback);
-const ended = (watch, change = {}) => ({ ...watch, running: false, turn: false, preview: null, ...change });
+const defaultNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
+  ? performance.now()
+  : Date.now());
+const resolveNow = (nowMs) => (Number.isFinite(nowMs) ? nowMs : defaultNow());
+const ended = (watch, change = {}) => ({
+  ...watch,
+  running: false,
+  turn: false,
+  nodeId: null,
+  preview: null,
+  startedAt: null,
+  nodeStartedAt: null,
+  lastEventAt: null,
+  lastStep: 0,
+  lastStepAt: null,
+  stepSamples: 0,
+  stepMs: null,
+  ...change,
+});
 
 // remaining is ComfyUI's queue_remaining, which counts the running run. ComfyUI sends it before execution_start,
 // so the running run is left out only when the text is made.
@@ -24,16 +46,84 @@ export function idleWatch() {
     turn: false,
     promptId: null,
     outcomePromptId: null,
+    nodeId: null,
     step: 0,
     total: 0,
     remaining: 0,
     failure: null,
     stopped: false,
     preview: null,
+    startedAt: null,
+    nodeStartedAt: null,
+    lastEventAt: null,
+    lastStep: 0,
+    lastStepAt: null,
+    stepSamples: 0,
+    stepMs: null,
+    connection: 'connected',
+    disconnectedAt: null,
   };
 }
 
-export function watchEvent(watch, type, detail) {
+function updateStepTiming(watch, nextStep, now, reset = false) {
+  if (reset || nextStep < count(watch.lastStep)) {
+    return {
+      lastStep: nextStep,
+      lastStepAt: now,
+      stepSamples: 0,
+      stepMs: null,
+    };
+  }
+  const prevStep = count(watch.lastStep);
+  const prevStepAt = watch.lastStepAt;
+  if (!Number.isFinite(prevStepAt)) {
+    return {
+      lastStep: nextStep,
+      lastStepAt: now,
+      stepSamples: count(watch.stepSamples),
+      stepMs: watch.stepMs ?? null,
+    };
+  }
+  const deltaSteps = nextStep - prevStep;
+  const dt = now - prevStepAt;
+  if (deltaSteps > 0 && dt > 0) {
+    const sampleMs = dt / deltaSteps;
+    const prevMs = watch.stepMs;
+    const stepMs = Number.isFinite(prevMs) && prevMs > 0
+      ? (EWMA_ALPHA * sampleMs) + ((1 - EWMA_ALPHA) * prevMs)
+      : sampleMs;
+    return {
+      lastStep: nextStep,
+      lastStepAt: now,
+      stepSamples: count(watch.stepSamples) + 1,
+      stepMs,
+    };
+  }
+  return {
+    lastStep: prevStep,
+    lastStepAt: prevStepAt,
+    stepSamples: count(watch.stepSamples),
+    stepMs: watch.stepMs ?? null,
+  };
+}
+
+function pickProgressStateNode(nodes, currentNodeId) {
+  if (!nodes || typeof nodes !== 'object') return null;
+  const entries = Object.entries(nodes).filter(([, entry]) => entry && typeof entry === 'object');
+  if (!entries.length) return null;
+  const running = entries.filter(([, entry]) => entry.state === 'running');
+  const pool = running.length ? running : entries;
+  const withSteps = pool.find(([, entry]) => count(entry.max) > 0);
+  if (withSteps) return withSteps;
+  if (currentNodeId != null) {
+    const matching = pool.find(([key, entry]) => String(entry.display_node_id ?? entry.node_id ?? key) === String(currentNodeId));
+    if (matching) return matching;
+  }
+  return running[0] ?? null;
+}
+
+export function watchEvent(watch, type, detail, nowMs) {
+  const now = resolveNow(nowMs);
   switch (type) {
     case 'execution_start':
       return {
@@ -42,24 +132,108 @@ export function watchEvent(watch, type, detail) {
         turn: false,
         promptId: detail?.prompt_id ?? null,
         outcomePromptId: null,
+        nodeId: null,
         step: 0,
         total: 0,
         failure: null,
         stopped: false,
         preview: null,
+        startedAt: now,
+        nodeStartedAt: now,
+        lastEventAt: now,
+        lastStep: 0,
+        lastStepAt: null,
+        stepSamples: 0,
+        stepMs: null,
       };
-    case 'executing':
+    case 'executing': {
       if (detail == null) return ended(watch, { promptId: null });
-      if (detail === TURN) return { ...watch, running: true, turn: true, step: 0, total: 0 };
-      return { ...watch, running: true, turn: false };
-    case 'progress':
+      const isObj = typeof detail === 'object';
+      const rawNode = isObj ? detail.node : detail;
+      if (rawNode == null) return ended(watch, { promptId: null });
+      const nodeId = String(rawNode);
+      const promptId = (isObj ? detail.prompt_id : null) ?? watch.promptId;
+      const startedAt = watch.startedAt ?? now;
+      if (nodeId === TURN) {
+        return {
+          ...watch,
+          running: true,
+          turn: true,
+          promptId,
+          nodeId: TURN,
+          step: 0,
+          total: 0,
+          startedAt,
+          nodeStartedAt: now,
+          lastEventAt: now,
+          lastStep: 0,
+          lastStepAt: null,
+          stepSamples: 0,
+          stepMs: null,
+        };
+      }
+      const changed = watch.nodeId !== nodeId;
+      return {
+        ...watch,
+        running: true,
+        turn: false,
+        promptId,
+        nodeId,
+        startedAt,
+        nodeStartedAt: changed ? now : (watch.nodeStartedAt ?? now),
+        lastEventAt: now,
+        ...(changed ? { step: 0, total: 0, lastStep: 0, lastStepAt: null, stepSamples: 0, stepMs: null } : {}),
+      };
+    }
+    case 'progress': {
+      const nextStep = count(detail?.value);
+      const nextTotal = count(detail?.max);
+      const nextNodeId = detail?.node != null ? String(detail.node) : watch.nodeId;
+      const nodeChanged = nextNodeId != null && watch.nodeId != null && nextNodeId !== watch.nodeId;
+      const timing = updateStepTiming(watch, nextStep, now, nodeChanged);
       return {
         ...watch,
         running: true,
         promptId: detail?.prompt_id ?? watch.promptId,
-        step: count(detail?.value),
-        total: count(detail?.max),
+        nodeId: nextNodeId,
+        step: nextStep,
+        total: nextTotal,
+        startedAt: watch.startedAt ?? now,
+        nodeStartedAt: nodeChanged ? now : (watch.nodeStartedAt ?? now),
+        lastEventAt: now,
+        ...timing,
       };
+    }
+    case 'progress_state': {
+      const picked = pickProgressStateNode(detail?.nodes, watch.nodeId);
+      const promptId = detail?.prompt_id ?? watch.promptId;
+      if (!picked) {
+        return watch.running ? { ...watch, promptId, lastEventAt: now } : watch;
+      }
+      const [key, entry] = picked;
+      const nextNodeId = String(entry.display_node_id ?? entry.node_id ?? key);
+      const nextStep = count(entry.value);
+      const nextTotal = count(entry.max);
+      const nodeChanged = watch.nodeId != null && nextNodeId !== watch.nodeId;
+      const timing = nextTotal > 0
+        ? updateStepTiming(watch, nextStep, now, nodeChanged)
+        : (nodeChanged
+          ? { lastStep: 0, lastStepAt: null, stepSamples: 0, stepMs: null }
+          : { lastStep: count(watch.lastStep), lastStepAt: watch.lastStepAt ?? null, stepSamples: count(watch.stepSamples), stepMs: watch.stepMs ?? null });
+      return {
+        ...watch,
+        running: true,
+        turn: nextNodeId === TURN,
+        promptId,
+        nodeId: nextNodeId,
+        step: nextTotal > 0 ? nextStep : (nodeChanged ? 0 : count(watch.step)),
+        total: nextTotal > 0 ? nextTotal : (nodeChanged ? 0 : count(watch.total)),
+        startedAt: watch.startedAt ?? now,
+        nodeStartedAt: nodeChanged ? now : (watch.nodeStartedAt ?? now),
+        lastEventAt: now,
+        ...timing,
+      };
+    }
     case 'status': {
       const remaining = detail?.exec_info?.queue_remaining;
       return Number.isFinite(remaining) ? { ...watch, remaining: Math.max(0, remaining) } : watch;
@@ -83,6 +257,7 @@ export function watchEvent(watch, type, detail) {
       const msPerStep = detail.avg_step_ms > 0 ? detail.avg_step_ms : null;
       return {
         ...watch,
+        lastEventAt: watch.running ? now : watch.lastEventAt,
         preview: {
           source: 'kj', mime: detail.mime, data: detail.image,
           step: count(detail.step, watch.step), total: count(detail.total, watch.total), msPerStep,
@@ -90,12 +265,48 @@ export function watchEvent(watch, type, detail) {
       };
     }
     case 'b_preview':
-      if (!(detail instanceof Blob) || watch.preview?.source === 'kj') return watch;
+      if (!(detail instanceof Blob)) return watch;
+      if (watch.preview?.source === 'kj') {
+        return watch.running ? { ...watch, lastEventAt: now } : watch;
+      }
       return {
         ...watch,
+        lastEventAt: watch.running ? now : watch.lastEventAt,
         preview: {
           source: 'core', mime: detail.type || 'image/jpeg', blob: detail, step: watch.step, total: watch.total, msPerStep: null,
         },
+      };
+    case 'b_preview_with_metadata': {
+      const blob = detail?.blob;
+      if (!(blob instanceof Blob)) return watch;
+      const metaNode = detail?.displayNodeId ?? detail?.nodeId;
+      const nextNodeId = metaNode != null ? String(metaNode) : watch.nodeId;
+      const nextPromptId = detail?.promptId ?? watch.promptId;
+      if (watch.preview?.source === 'kj') {
+        return watch.running ? { ...watch, promptId: nextPromptId, nodeId: nextNodeId, lastEventAt: now } : watch;
+      }
+      return {
+        ...watch,
+        promptId: nextPromptId,
+        nodeId: nextNodeId,
+        lastEventAt: watch.running ? now : watch.lastEventAt,
+        preview: {
+          source: 'core', mime: blob.type || 'image/jpeg', blob, step: watch.step, total: watch.total, msPerStep: null,
+        },
+      };
+    }
+    case 'reconnecting':
+      return {
+        ...watch,
+        connection: 'reconnecting',
+        disconnectedAt: watch.disconnectedAt ?? now,
+      };
+    case 'reconnected':
+      return {
+        ...watch,
+        connection: 'connected',
+        disconnectedAt: null,
+        lastEventAt: watch.running ? now : watch.lastEventAt,
       };
     default:
       return watch;
@@ -115,9 +326,11 @@ function toPromptIdSet(promptIds) {
 }
 
 // Scope a global ComfyUI watch snapshot to the prompt IDs owned by one workflow/sequence.
-// Always preserves `turn` so Story LLM queue holds remain visible across tabs.
+// Always preserves `turn` and `connection` so Story LLM queue holds and WebSocket disconnects stay visible across tabs.
 export function watchForPrompt(watch, promptIds) {
   const turn = Boolean(watch?.turn);
+  const connection = watch?.connection === 'reconnecting' ? 'reconnecting' : 'connected';
+  const disconnectedAt = connection === 'reconnecting' ? (watch?.disconnectedAt ?? null) : null;
   const ids = toPromptIdSet(promptIds);
 
   if (watch?.running && watch.promptId != null && ids.has(watch.promptId)) {
@@ -127,12 +340,22 @@ export function watchForPrompt(watch, promptIds) {
       turn,
       promptId: watch.promptId,
       outcomePromptId: null,
+      nodeId: watch.nodeId ?? null,
       step: count(watch.step),
       total: count(watch.total),
       remaining: Math.min(Math.max(0, count(watch.remaining)), ids.size),
       failure: null,
       stopped: false,
       preview: watch.preview ?? null,
+      startedAt: watch.startedAt ?? null,
+      nodeStartedAt: watch.nodeStartedAt ?? null,
+      lastEventAt: watch.lastEventAt ?? null,
+      lastStep: count(watch.lastStep),
+      lastStepAt: watch.lastStepAt ?? null,
+      stepSamples: count(watch.stepSamples),
+      stepMs: watch.stepMs ?? null,
+      connection,
+      disconnectedAt,
     };
   }
 
@@ -144,23 +367,113 @@ export function watchForPrompt(watch, promptIds) {
       failure: watch.failure ?? null,
       stopped: Boolean(watch.stopped),
       outcomePromptId: watch.outcomePromptId,
+      connection,
+      disconnectedAt,
     };
   }
 
-  return { ...idleWatch(), turn };
+  return { ...idleWatch(), turn, connection, disconnectedAt };
+}
+
+export function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return `${hours}h ${String(mins).padStart(2, '0')}m`;
+  return `${mins}m ${String(secs).padStart(2, '0')}s`;
+}
+
+export function stageLabel(title, type = '') {
+  const cleanTitle = String(title ?? '').replace(/\s+/g, ' ').trim();
+  const cleanType = String(type ?? '').replace(/\s+/g, ' ').trim();
+  const combined = `${cleanTitle} ${cleanType}`.trim();
+  if (!combined) return '';
+  if (/text.?encode|clip.?text|prompt.?encode|\bt5\b/i.test(combined)) return 'Encoding prompt';
+  if (/load|checkpoint|unet|diffusion.?model|lora|vae.?load|model.?loader/i.test(combined)) return 'Loading model';
+  if (/sampler|ksample|denoise|\bsample\b/i.test(combined)) return 'Sampling';
+  if (/vae.?decode|\bdecode\b/i.test(combined)) return 'Decoding video';
+  if (/vae.?encode|\bencode\b/i.test(combined)) return 'Encoding';
+  if (/upscale|interpolat|\brife\b|refin/i.test(combined)) return 'Refining video';
+  if (/save|export|video.?combine|vhs_videocombine|h3c?.*segment|output/i.test(combined)) return 'Saving output';
+  if (/audio|sound|\btts\b|voice|foley/i.test(combined)) return 'Processing audio';
+  const fallback = cleanTitle || cleanType;
+  return fallback.length > 28 ? `${fallback.slice(0, 27)}…` : fallback;
+}
+
+export function effectiveStepMs(watch, preview = null) {
+  const activePreview = preview ?? watch?.preview ?? null;
+  if (activePreview && Number.isFinite(activePreview.msPerStep) && activePreview.msPerStep > 0) {
+    return activePreview.msPerStep;
+  }
+  const completedSteps = count(activePreview?.step, count(watch?.step));
+  if (Number.isFinite(watch?.stepMs) && watch.stepMs > 0 && completedSteps >= MIN_ETA_STEPS) {
+    return watch.stepMs;
+  }
+  return null;
+}
+
+export function estimateRemainingMs(watch, preview = null) {
+  const activePreview = preview ?? watch?.preview ?? null;
+  const step = count(activePreview?.step, count(watch?.step));
+  const total = count(activePreview?.total, count(watch?.total));
+  const left = total - step;
+  const msPerStep = effectiveStepMs(watch, activePreview);
+  if (msPerStep && total > 0 && left > 0) {
+    return msPerStep * left;
+  }
+  return null;
+}
+
+export function watchStatus(watch, { nowMs, stallMs = DEFAULT_STALL_MS } = {}) {
+  const now = resolveNow(nowMs);
+  if (watch?.connection === 'reconnecting') {
+    return {
+      state: 'reconnecting',
+      warn: true,
+      label: 'Reconnecting…',
+      title: 'Lost WebSocket connection to ComfyUI. Waiting to reconnect…',
+    };
+  }
+  if (
+    watch?.running &&
+    !watch?.turn &&
+    Number.isFinite(watch.lastEventAt) &&
+    Number.isFinite(stallMs) &&
+    stallMs > 0 &&
+    (now - watch.lastEventAt) >= stallMs
+  ) {
+    const silentFor = formatDuration(now - watch.lastEventAt);
+    return {
+      state: 'stalled',
+      warn: true,
+      label: `No progress (${silentFor})`,
+      title: `No progress events received for ${silentFor}. The GPU may be busy loading or a node may be stalled.`,
+    };
+  }
+  return { state: 'ok', warn: false, label: '', title: '' };
 }
 
 const steps = (step, total) => (total > 0 ? ` · step ${step} of ${total}` : '');
 
 // feed: the Render that is posting runs a few at a time, as {held, note}. held counts the runs not in ComfyUI's queue
 // yet; note says why the last Render stopped early.
-export function progressText(watch, box, titleOf = () => '', feed = null) {
+export function progressText(watch, box, titleOf = () => '', feed = null, options = {}) {
+  const now = resolveNow(options?.nowMs);
+  const nodeTypeOf = typeof options?.nodeTypeOf === 'function' ? options.nodeTypeOf : () => '';
   const held = feed?.held > 0 ? ` · ${feed.held} more to queue` : '';
   if (watch.turn) return 'ComfyUI’s queue is held while the Story writes';
   if (watch.running) {
+    const stage = watch.nodeId ? stageLabel(titleOf(watch.nodeId), nodeTypeOf(watch.nodeId)) : '';
+    const elapsedMs = Number.isFinite(watch.startedAt) ? (now - watch.startedAt) : 0;
+    const elapsed = elapsedMs >= 1000 ? ` · ${formatDuration(elapsedMs)}` : '';
+    const etaMs = estimateRemainingMs(watch);
+    const eta = etaMs != null && etaMs >= 500 ? ` · ~${formatDuration(etaMs)} left` : '';
     const waiting = Math.max(0, watch.remaining - 1);
     const note = feed?.note ? ` · ${feed.note}` : '';
-    return `Rendering${box ? ` box ${box}` : ''}${steps(watch.step, watch.total)}${waiting ? ` · ${waiting} more queued` : ''}${held}${note}`;
+    return `Rendering${box ? ` box ${box}` : ''}${stage ? ` · ${stage}` : ''}${steps(watch.step, watch.total)}${elapsed}${eta}${waiting ? ` · ${waiting} more queued` : ''}${held}${note}`;
   }
   if (watch.failure) {
     const { node, type, message } = watch.failure;
@@ -174,8 +487,7 @@ export function progressText(watch, box, titleOf = () => '', feed = null) {
 export function liveBadge(watch, box) {
   const preview = watch.preview;
   if (!preview) return '';
-  const left = preview.total - preview.step;
-  const time = preview.msPerStep && preview.total > 0 && left > 0
-    ? ` · about ${Math.round((preview.msPerStep * left) / 1000)} s left` : '';
+  const etaMs = estimateRemainingMs(watch, preview);
+  const time = etaMs != null && etaMs >= 500 ? ` · about ${formatDuration(etaMs)} left` : '';
   return `Live${box ? ` · box ${box}` : ''}${steps(preview.step, preview.total)}${time}`;
 }

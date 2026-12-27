@@ -1,0 +1,372 @@
+// Shared, dependency-free WAI-ARIA widget contracts for Studio tablists, pane splitters, and menu popovers.
+// Writes attributes with minimal diffs and never inserts or removes wrapper DOM nodes on updates.
+
+let nextUid = 0;
+
+function safeIdPart(value) {
+  return String(value ?? '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'item';
+}
+
+function setAttr(el, name, value) {
+  if (!el || typeof el.setAttribute !== 'function') return;
+  const next = String(value);
+  if (el.getAttribute?.(name) !== next) el.setAttribute(name, next);
+}
+
+function removeAttr(el, name) {
+  if (!el || typeof el.removeAttribute !== 'function') return;
+  if (el.getAttribute?.(name) != null) el.removeAttribute(name);
+}
+
+function isInteractive(el) {
+  return Boolean(el) && !el.hidden && !el.disabled && el.getAttribute?.('aria-disabled') !== 'true';
+}
+
+function collectMenuItems(root) {
+  const roles = new Set(['menuitem', 'menuitemradio', 'menuitemcheckbox']);
+  const found = [];
+  const walk = (node) => {
+    if (!node) return;
+    const children = node.children ?? [];
+    for (const child of children) {
+      if (roles.has(child.getAttribute?.('role'))) found.push(child);
+      walk(child);
+    }
+  };
+  walk(root);
+  return found;
+}
+
+/**
+ * Bind WAI-ARIA tablist roles, unique ID/aria-controls/aria-labelledby links, roving tabIndex,
+ * and Arrow/Home/End keyboard navigation (skipping hidden/disabled tabs).
+ */
+export function bindTablist({
+  container,
+  tabs = [],
+  panel = null,
+  activeKey = null,
+  prefix = `h3c-tabs-${++nextUid}`,
+  label = null,
+  onSelect = null,
+  canSelect = null,
+  orientation = 'horizontal',
+} = {}) {
+  const entries = [];
+  for (const item of tabs) {
+    if (!item || !item.tab) continue;
+    entries.push({ key: item.key, tab: item.tab, panel: item.panel ?? null });
+  }
+
+  if (container) {
+    setAttr(container, 'role', 'tablist');
+    if (label) setAttr(container, 'aria-label', label);
+    if (orientation === 'vertical') setAttr(container, 'aria-orientation', 'vertical');
+  }
+
+  const sharedPanelId = panel
+    ? (panel.id || `${prefix}-panel`)
+    : null;
+  if (panel) {
+    if (!panel.id) panel.id = sharedPanelId;
+    setAttr(panel, 'role', 'tabpanel');
+  }
+
+  for (const entry of entries) {
+    const { key, tab, panel: itemPanel } = entry;
+    setAttr(tab, 'role', 'tab');
+    removeAttr(tab, 'aria-pressed');
+    if (!tab.id) tab.id = `${prefix}-tab-${safeIdPart(key)}`;
+
+    const targetPanel = itemPanel ?? panel;
+    if (targetPanel) {
+      setAttr(targetPanel, 'role', 'tabpanel');
+      if (!targetPanel.id) {
+        targetPanel.id = itemPanel ? `${prefix}-panel-${safeIdPart(key)}` : sharedPanelId;
+      }
+      setAttr(tab, 'aria-controls', targetPanel.id);
+      if (itemPanel) setAttr(itemPanel, 'aria-labelledby', tab.id);
+    }
+  }
+
+  let currentKey = activeKey;
+
+  const sync = (nextKey = currentKey) => {
+    currentKey = nextKey;
+    let hasTabStop = false;
+    let selectedEntry = null;
+
+    for (const entry of entries) {
+      const { key, tab } = entry;
+      const selected = key === currentKey;
+      removeAttr(tab, 'aria-pressed');
+      setAttr(tab, 'aria-selected', String(selected));
+      const focusable = selected && isInteractive(tab);
+      tab.tabIndex = focusable ? 0 : -1;
+      if (focusable) hasTabStop = true;
+      if (selected) selectedEntry = entry;
+    }
+
+    if (!hasTabStop) {
+      const firstVisible = entries.find(({ tab }) => isInteractive(tab));
+      if (firstVisible) firstVisible.tab.tabIndex = 0;
+    }
+
+    if (panel) {
+      const labelSource = selectedEntry ?? entries.find(({ tab }) => isInteractive(tab)) ?? entries[0];
+      if (labelSource?.tab?.id) setAttr(panel, 'aria-labelledby', labelSource.tab.id);
+    }
+  };
+
+  const prevKey = orientation === 'vertical' ? 'ArrowUp' : 'ArrowLeft';
+  const nextKey = orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight';
+  const handledKeys = new Set([prevKey, nextKey, 'Home', 'End']);
+
+  const listeners = [];
+  for (const entry of entries) {
+    const onKeyDown = (event) => {
+      if (!handledKeys.has(event.key)) return;
+      const visible = entries.filter(({ tab }) => isInteractive(tab));
+      if (!visible.length) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+
+      const currentIdx = visible.findIndex((item) => item.tab === entry.tab);
+      const baseIdx = currentIdx >= 0 ? currentIdx : Math.max(0, visible.findIndex((item) => item.key === currentKey));
+      let targetIdx = baseIdx;
+      if (event.key === 'Home') targetIdx = 0;
+      else if (event.key === 'End') targetIdx = visible.length - 1;
+      else if (event.key === nextKey) targetIdx = (baseIdx + 1) % visible.length;
+      else if (event.key === prevKey) targetIdx = (baseIdx - 1 + visible.length) % visible.length;
+
+      const target = visible[targetIdx];
+      if (!target) return;
+      if (typeof canSelect === 'function' && !canSelect(target.key, { viaKeyboard: true, event })) return;
+
+      const prevFocused = typeof document !== 'undefined' ? document.activeElement : null;
+      const result = typeof onSelect === 'function'
+        ? onSelect(target.key, { viaKeyboard: true, event, tab: target.tab })
+        : undefined;
+
+      if (result === false) return;
+      const currentFocused = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusMovedElsewhere = currentFocused && currentFocused !== prevFocused && currentFocused !== target.tab;
+      if (!focusMovedElsewhere && target.tab.isConnected !== false) {
+        sync(target.key);
+        target.tab.focus?.();
+      }
+    };
+    entry.tab.addEventListener?.('keydown', onKeyDown);
+    listeners.push([entry.tab, onKeyDown]);
+  }
+
+  const getTab = (key) => entries.find((entry) => entry.key === key)?.tab ?? null;
+
+  const focus = (key = currentKey) => {
+    const tab = getTab(key);
+    if (tab && isInteractive(tab)) {
+      tab.focus?.();
+      return true;
+    }
+    return false;
+  };
+
+  const destroy = () => {
+    for (const [tab, fn] of listeners) tab.removeEventListener?.('keydown', fn);
+    listeners.length = 0;
+  };
+
+  sync(currentKey);
+  return { sync, focus, getTab, destroy };
+}
+
+/**
+ * Bind WAI-ARIA window splitter role, orientation, label, focusability, live range values,
+ * and keyboard stepping.
+ */
+export function bindSplitter({
+  element,
+  orientation = 'vertical',
+  label = null,
+  getLimits = null,
+  getValue = null,
+  formatValueText = null,
+  step = 24,
+  growKey = null,
+  shrinkKey = null,
+  onStep = null,
+  onKeyChange = null,
+} = {}) {
+  if (!element) {
+    return { sync: () => ({ min: 0, max: 0, now: 0 }), destroy: () => {} };
+  }
+
+  setAttr(element, 'role', 'separator');
+  setAttr(element, 'aria-orientation', orientation);
+  if (label) setAttr(element, 'aria-label', label);
+  element.tabIndex = 0;
+
+  const resolvedGrow = growKey ?? (orientation === 'horizontal' ? 'ArrowUp' : 'ArrowRight');
+  const resolvedShrink = shrinkKey ?? (orientation === 'horizontal' ? 'ArrowDown' : 'ArrowLeft');
+
+  const computeRange = () => {
+    const rawLimits = getLimits?.() ?? {};
+    const safeMin = Number.isFinite(rawLimits.min) ? Math.round(rawLimits.min) : 0;
+    const safeMax = Number.isFinite(rawLimits.max) ? Math.max(safeMin, Math.round(rawLimits.max)) : safeMin;
+    const rawValue = getValue?.();
+    const numeric = Number.isFinite(rawValue) && rawValue > 0 ? rawValue : safeMin;
+    const safeNow = Math.round(Math.min(safeMax, Math.max(safeMin, numeric)));
+    return { min: safeMin, max: safeMax, now: safeNow };
+  };
+
+  const sync = () => {
+    const range = computeRange();
+    setAttr(element, 'aria-valuemin', String(range.min));
+    setAttr(element, 'aria-valuemax', String(range.max));
+    setAttr(element, 'aria-valuenow', String(range.now));
+    if (typeof formatValueText === 'function') {
+      const text = formatValueText(range.now, range);
+      if (text != null && text !== '') setAttr(element, 'aria-valuetext', String(text));
+      else removeAttr(element, 'aria-valuetext');
+    }
+    return range;
+  };
+
+  const onKeyDown = (event) => {
+    const key = event.key;
+    if (key !== resolvedGrow && key !== resolvedShrink && key !== 'Home' && key !== 'End') return;
+    if (typeof onStep !== 'function') return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+
+    const { min, max, now } = computeRange();
+    let next = now;
+    if (key === 'Home') next = min;
+    else if (key === 'End') next = max;
+    else if (key === resolvedGrow) next = Math.min(max, now + step);
+    else if (key === resolvedShrink) next = Math.max(min, now - step);
+
+    onStep(next, { event, min, max, previous: now });
+    sync();
+    onKeyChange?.(next, { event });
+  };
+
+  element.addEventListener?.('keydown', onKeyDown);
+  sync();
+
+  return {
+    sync,
+    destroy: () => {
+      element.removeEventListener?.('keydown', onKeyDown);
+    },
+  };
+}
+
+/**
+ * Bind WAI-ARIA menu popover semantics, trigger aria-haspopup/aria-expanded state,
+ * initial focus into the menu, ArrowUp/ArrowDown/Home/End/Escape/Tab handling,
+ * and focus restoration to the trigger on close.
+ */
+export function bindMenuPopover({
+  menu,
+  trigger = null,
+  items = null,
+  itemRole = 'menuitem',
+  label = null,
+  initialFocus = null,
+  onClose = null,
+} = {}) {
+  if (!menu) {
+    return { focusItem: () => false, destroy: () => {} };
+  }
+
+  setAttr(menu, 'role', 'menu');
+  if (label) setAttr(menu, 'aria-label', label);
+
+  if (trigger) {
+    setAttr(trigger, 'aria-haspopup', 'menu');
+    setAttr(trigger, 'aria-expanded', 'true');
+  }
+
+  const itemList = Array.isArray(items) ? items.filter(Boolean) : collectMenuItems(menu);
+  for (const item of itemList) {
+    if (!item.getAttribute?.('role')) setAttr(item, 'role', itemRole);
+    item.tabIndex = -1;
+  }
+
+  const enabledItems = () => itemList.filter((item) => isInteractive(item));
+
+  let activeItem = null;
+  const focusItem = (target) => {
+    const enabled = enabledItems();
+    if (!enabled.length) return false;
+    const resolved = typeof target === 'number'
+      ? enabled[((target % enabled.length) + enabled.length) % enabled.length]
+      : enabled.includes(target) ? target : enabled[0];
+    for (const item of itemList) item.tabIndex = item === resolved ? 0 : -1;
+    activeItem = resolved;
+    resolved.focus?.();
+    return true;
+  };
+
+  const enabled = enabledItems();
+  let startItem = null;
+  if (initialFocus != null) {
+    if (typeof initialFocus === 'number') startItem = enabled[initialFocus] ?? null;
+    else if (enabled.includes(initialFocus)) startItem = initialFocus;
+  }
+  if (!startItem) {
+    startItem = enabled.find((item) => item.getAttribute?.('aria-checked') === 'true') ?? enabled[0] ?? null;
+  }
+  if (startItem) focusItem(startItem);
+
+  let closed = false;
+
+  const cleanup = ({ restoreFocus = false } = {}) => {
+    if (closed) return;
+    closed = true;
+    menu.removeEventListener?.('keydown', onKeyDown);
+    if (trigger) setAttr(trigger, 'aria-expanded', 'false');
+    if (restoreFocus && trigger && trigger.isConnected !== false) {
+      trigger.focus?.();
+    }
+  };
+
+  const onKeyDown = (event) => {
+    const key = event.key;
+    if (key === 'Escape') {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (typeof onClose === 'function') onClose({ restoreFocus: true, reason: 'escape', event });
+      else cleanup({ restoreFocus: true });
+      return;
+    }
+    if (key === 'Tab') {
+      if (typeof onClose === 'function') onClose({ restoreFocus: false, reason: 'tab', event });
+      else cleanup({ restoreFocus: false });
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
+    const list = enabledItems();
+    if (!list.length) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+
+    const focused = typeof document !== 'undefined' ? document.activeElement : null;
+    let index = list.indexOf(focused);
+    if (index < 0) index = list.indexOf(activeItem);
+    if (index < 0) index = 0;
+
+    if (key === 'Home') focusItem(list[0]);
+    else if (key === 'End') focusItem(list[list.length - 1]);
+    else if (key === 'ArrowDown') focusItem(list[(index + 1) % list.length]);
+    else if (key === 'ArrowUp') focusItem(list[(index - 1 + list.length) % list.length]);
+  };
+
+  menu.addEventListener?.('keydown', onKeyDown);
+
+  return {
+    focusItem,
+    destroy: cleanup,
+  };
+}
