@@ -49,6 +49,7 @@ class DomainTest(unittest.TestCase):
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
         self.assertTrue(defs['h3_takes_delete'].annotations.destructive_hint)
+        self.assertTrue(defs['h3_export_dataset'].annotations.destructive_hint)
         self.assertTrue(defs['h3_library_search'].annotations.read_only_hint)
         self.assertTrue(defs['h3_prompt_convert'].annotations.read_only_hint)
         self.assertFalse(defs['h3_prompt_convert'].annotations.destructive_hint)

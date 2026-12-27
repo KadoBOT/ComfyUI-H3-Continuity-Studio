@@ -180,7 +180,7 @@ class ProjectTools(ToolGroup):
     @studio_tool(
         'h3_export_dataset',
         read_only=False,
-        destructive=False,
+        destructive=True,
         idempotent=False,
         open_world=False,
         routes=('POST /h3c/projects/{id}/export-dataset',),
