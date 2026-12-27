@@ -1,0 +1,239 @@
+{
+  "clip_loader": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "minimax-h3/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "_meta": {
+      "title": "Text Encoder (Qwen3-VL 32B NVFP4)"
+    }
+  },
+  "video_vae": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors"
+    },
+    "_meta": {
+      "title": "Video VAE"
+    }
+  },
+  "audio_vae": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "minimax-h3/minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "_meta": {
+      "title": "Audio VAE"
+    }
+  },
+  "unet_loader": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "minimax-h3/MiniMax_H3_FL2VA_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "MiniMax H3 FL2VA (INT8 ConvRot)"
+    }
+  },
+  "turbo_lora": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "unet_loader",
+        0
+      ],
+      "lora_name": "minimax-h3/minimax_h3_turbo_4step_ema_ckpt850_pruned_comfyui.safetensors",
+      "strength_model": 1.0
+    },
+    "_meta": {
+      "title": "Turbo 4-Step LoRA"
+    }
+  },
+  "sigma_shift": {
+    "class_type": "MiniMaxH3SigmaShift",
+    "inputs": {
+      "shift_video": 12.0,
+      "shift_audio": 3.0,
+      "model": [
+        "turbo_lora",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "MiniMax H3 Sigma Shift (12/3)"
+    }
+  },
+  "scheduler": {
+    "class_type": "BasicScheduler",
+    "inputs": {
+      "scheduler": "simple",
+      "steps": 4,
+      "denoise": 1.0,
+      "model": [
+        "sigma_shift",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "BasicScheduler (simple / 4 steps)"
+    }
+  },
+  "guider": {
+    "class_type": "BasicGuider",
+    "inputs": {
+      "model": [
+        "sigma_shift",
+        0
+      ],
+      "conditioning": [
+        "timeline",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "BasicGuider"
+    }
+  },
+  "sampler_select": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "_meta": {
+      "title": "Sampler Select (Euler)"
+    }
+  },
+  "noise": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": [
+        "timeline",
+        4
+      ]
+    },
+    "_meta": {
+      "title": "Timeline seed"
+    }
+  },
+  "sampler": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": [
+        "noise",
+        0
+      ],
+      "guider": [
+        "guider",
+        0
+      ],
+      "sampler": [
+        "sampler_select",
+        0
+      ],
+      "sigmas": [
+        "scheduler",
+        0
+      ],
+      "latent_image": [
+        "timeline",
+        2
+      ]
+    },
+    "_meta": {
+      "title": "Sampler (FL2VA + Turbo 4-Step)"
+    }
+  },
+  "video_decode": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "sampler",
+        0
+      ],
+      "vae": [
+        "video_vae",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Video Decode"
+    }
+  },
+  "audio_decode": {
+    "class_type": "VAEDecodeAudio",
+    "inputs": {
+      "samples": [
+        "sampler",
+        0
+      ],
+      "vae": [
+        "audio_vae",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Audio Decode"
+    }
+  },
+  "timeline": {
+    "class_type": "H3C_Timeline",
+    "inputs": {
+      "clip": [
+        "clip_loader",
+        0
+      ],
+      "vae": [
+        "video_vae",
+        0
+      ],
+      "audio_vae": [
+        "audio_vae",
+        0
+      ],
+      "name": "timeline",
+      "width": 768,
+      "height": 448,
+      "context_frames": "39",
+      "carry_audio": true,
+      "ref_image_size": "match",
+      "timeline": "{\"version\":1,\"prompt\":\"\",\"boxes\":[{\"id\":\"opening\",\"frames\":90,\"seed\":1001,\"prompt\":\"\"}]}"
+    },
+    "_meta": {
+      "title": "H3 Timeline"
+    }
+  },
+  "save_segment": {
+    "class_type": "H3C_SaveSegment",
+    "inputs": {
+      "segment": [
+        "timeline",
+        3
+      ],
+      "latent": [
+        "sampler",
+        0
+      ],
+      "images": [
+        "video_decode",
+        0
+      ],
+      "audio": [
+        "audio_decode",
+        0
+      ],
+      "description": [
+        "timeline",
+        5
+      ],
+      "fps": 24.0,
+      "write_full_video": true,
+      "crf": 16
+    },
+    "_meta": {
+      "title": "H3 Save Segment"
+    }
+  }
+}
