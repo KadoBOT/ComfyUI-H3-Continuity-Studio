@@ -631,18 +631,36 @@ async def timeline_flatten(request):
     return web.json_response(await _run(_SEQUENCE_EXECUTOR, flatten.request, body))
 
 
+def _parse_preflight_segment(body: dict, key: str, default: int) -> int:
+    value = body.get(key)
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    if isinstance(value, float):
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    if not isinstance(value, (int, str)):
+        raise TypeError(f"H3 Export Continuous Latent: '{key}' must be an integer.")
+    try:
+        return int(value)
+    except (ValueError, TypeError) as err:
+        raise ValueError(f"H3 Export Continuous Latent: '{key}' must be an integer.") from err
+
+
 def _continuous_export_preflight_sync(body: dict) -> dict:
     from . import continuous_decode, nodes, store
     name = body.get("name")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("H3 Export Continuous Latent: sequence 'name' is required.")
+    first_segment = _parse_preflight_segment(body, "first_segment", 1)
+    last_segment = _parse_preflight_segment(body, "last_segment", 0)
     folder = store.sequence_dir(nodes.sequences_root(), name)
     seq_name = os.path.basename(folder)
     return continuous_decode.preflight_continuous_export(
         folder,
         seq_name,
-        first_segment=int(body.get("first_segment") or 1),
-        last_segment=int(body.get("last_segment") or 0),
+        first_segment=first_segment,
+        last_segment=last_segment,
         output_suffix=str(body.get("output_suffix") or "_continuous"),
     )
 
@@ -656,7 +674,7 @@ async def timeline_continuous_export_preflight(request):
         )
     try:
         result = await _run(_SEQUENCE_EXECUTOR, _continuous_export_preflight_sync, body)
-    except ValueError as err:
+    except (ValueError, TypeError) as err:
         return web.json_response({"ok": False, "error": str(err)}, status=400)
     return web.json_response(result)
 

@@ -3727,6 +3727,8 @@ export class Studio {
     editor?.setLaneView();
     this.host = null;
     this.emptyImportMismatch = null;
+    this._continuousExportNotice = null;
+    this._continuousExportChecking = false;
     if (this.sizeMatchBanner) { this.sizeMatchBanner.hidden = true; this.sizeMatchBanner.replaceChildren(); }
     if (this.clipSizeMatchEl) { this.clipSizeMatchEl.hidden = true; this.clipSizeMatchEl.replaceChildren(); }
     if (this.patchSizeMatchEl) { this.patchSizeMatchEl.hidden = true; this.patchSizeMatchEl.replaceChildren(); }

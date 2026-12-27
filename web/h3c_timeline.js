@@ -26,9 +26,9 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=442f607a9ef9';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=66205e63c65b';
+import { studio } from './h3c_studio.mjs?v=0530dbe542b8';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=4e3bd5f59896';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=b8041a7cada8';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=f5feebf207ed';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=908be6eadeba';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=d409f99e0223';
 import { pictureRefs } from './h3c_pictures.mjs?v=3388c3faa9f3';
@@ -532,6 +532,7 @@ export class TimelineHost {
       if (continuous) {
         this.continuousExportState = {
           busy: false,
+          promptId: null,
           result: continuous,
           error: null,
         };
@@ -3482,7 +3483,7 @@ export class TimelineHost {
     if (this.batchActive()) {
       throw new Error('A server batch is running. Pause it first, or wait for it to finish.');
     }
-    this.continuousExportState = { busy: true, result: null, error: null };
+    this.continuousExportState = { busy: true, promptId: null, result: null, error: null };
     this.showProgress();
     const shown = studio();
     if (shown.host === this) shown.refresh();
@@ -3492,10 +3493,14 @@ export class TimelineHost {
       const promptId = await this.postRun(definitions, null, null, 'continuous latent export', null, null, {
         continuousExport: payload,
       });
+      if (this.continuousExportState?.busy) {
+        this.continuousExportState = { ...this.continuousExportState, promptId };
+      }
       return { ok: true, prompt_id: promptId };
     } catch (error) {
       this.continuousExportState = {
         busy: false,
+        promptId: null,
         result: null,
         error: error?.message ?? String(error),
       };
@@ -3858,6 +3863,34 @@ app.registerExtension({
                 host.pendingRenderStatus = { box: finishedBox, bridge: finishedBridge };
               } else if (type !== 'execution_success') {
                 host.pendingRenderStatus = null;
+              }
+              const contState = host.continuousExportState;
+              if (contState?.busy && endedPromptId && contState.promptId === endedPromptId) {
+                if (type === 'execution_error') {
+                  const detailMsg = String(event.detail?.exception_message ?? '').trim();
+                  host.continuousExportState = {
+                    busy: false,
+                    promptId: null,
+                    result: null,
+                    error: detailMsg ? `Continuous Export failed: ${detailMsg}` : 'Continuous Export failed.',
+                  };
+                } else if (type === 'execution_interrupted') {
+                  host.continuousExportState = {
+                    busy: false,
+                    promptId: null,
+                    result: null,
+                    error: 'Continuous Export interrupted.',
+                  };
+                } else if (type === 'execution_success') {
+                  host.continuousExportState = {
+                    busy: false,
+                    promptId: null,
+                    result: contState.result ?? null,
+                    error: contState.result ? null : 'Continuous Export finished without output.',
+                  };
+                }
+                const shown = studio();
+                if (shown.host === host) shown.refresh();
               }
               host.requested = host.requestedBridge = host.activeRendering = null;
               host.recoverImageResult(endedPromptId);

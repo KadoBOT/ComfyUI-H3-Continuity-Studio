@@ -763,7 +763,7 @@ class ContinuousLatentExportTest(unittest.TestCase):
         from unittest import mock
         import folder_paths
         from comfy_execution.graph_utils import ExecutionBlocker
-        from h3_continuity import nodes, timeline_node
+        from h3_continuity import continuous_decode, nodes, timeline_node
 
         with tempfile.TemporaryDirectory() as tmp:
             seq_root = os.path.join(tmp, "h3_sequences")
@@ -786,8 +786,14 @@ class ContinuousLatentExportTest(unittest.TestCase):
             self.assertEqual(timeline_node.H3C_Timeline.check_lazy_status(timeline=tl_json), [])
             self.assertTrue(math.isnan(timeline_node.H3C_Timeline.fingerprint_inputs(name="tl_cont", timeline=tl_json)))
 
+            from h3_continuity.interrupt import check_interrupted
             with mock.patch.object(nodes, "sequences_root", return_value=seq_root), \
-                 mock.patch.object(folder_paths, "get_output_directory", return_value=tmp):
+                 mock.patch.object(folder_paths, "get_output_directory", return_value=tmp), \
+                 mock.patch.object(
+                     continuous_decode,
+                     "export_continuous_latent",
+                     wraps=continuous_decode.export_continuous_latent,
+                 ) as spy_export:
                 out = timeline_node.H3C_Timeline.execute(
                     clip=None,
                     vae=_MockTemporalVAE(),
@@ -795,6 +801,9 @@ class ContinuousLatentExportTest(unittest.TestCase):
                     name="tl_cont",
                     timeline=tl_json,
                 )
+
+            self.assertEqual(spy_export.call_count, 1)
+            self.assertIs(spy_export.call_args.kwargs.get("check_cancel"), check_interrupted)
 
             result = out.result
             for idx in range(6):
@@ -808,6 +817,56 @@ class ContinuousLatentExportTest(unittest.TestCase):
             with open(os.path.join(folder, "manifest.json"), "r", encoding="utf-8") as f:
                 manifest_after = f.read()
             self.assertEqual(manifest_before, manifest_after)
+
+    def test_preflight_route_rejects_invalid_segment_types_with_http_400(self):
+        import asyncio
+        from unittest import mock
+        from h3_continuity import nodes, routes
+
+        class _FakeRequest:
+            def __init__(self, payload):
+                self._payload = payload
+
+            async def json(self):
+                return self._payload
+
+        invalid_payloads = [
+            {"name": "seq", "first_segment": True},
+            {"name": "seq", "first_segment": False},
+            {"name": "seq", "last_segment": True},
+            {"name": "seq", "last_segment": False},
+            {"name": "seq", "first_segment": [1]},
+            {"name": "seq", "last_segment": {"a": 1}},
+            {"name": "seq", "first_segment": 1.5},
+            {"name": "seq", "last_segment": 2.0},
+            {"name": "seq", "first_segment": "not-an-int"},
+            {"name": "seq", "last_segment": "xyz"},
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_root = os.path.join(tmp, "h3_sequences")
+            folder = os.path.join(seq_root, "seq")
+            os.makedirs(folder, exist_ok=True)
+            store.write_manifest(folder, {"segments": []})
+
+            with mock.patch.object(nodes, "sequences_root", return_value=seq_root):
+                for payload in invalid_payloads:
+                    resp = asyncio.run(routes.timeline_continuous_export_preflight(_FakeRequest(payload)))
+                    self.assertEqual(resp.status, 400, f"Expected HTTP 400 for payload {payload!r}, got {resp.status}")
+                    body = json.loads(resp.text)
+                    self.assertFalse(body["ok"])
+                    self.assertIn("must be an integer", body["error"])
+
+                # Valid integer / numeric-string / omitted payloads still return HTTP 200
+                for valid_payload in (
+                    {"name": "seq"},
+                    {"name": "seq", "first_segment": 1, "last_segment": 0},
+                    {"name": "seq", "first_segment": "1", "last_segment": "0"},
+                ):
+                    resp = asyncio.run(routes.timeline_continuous_export_preflight(_FakeRequest(valid_payload)))
+                    self.assertEqual(resp.status, 200, f"Expected HTTP 200 for payload {valid_payload!r}")
+                    body = json.loads(resp.text)
+                    self.assertTrue(body["ok"])
 
     def test_bundled_h3_video_examples_wire_context_av_decode(self):
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

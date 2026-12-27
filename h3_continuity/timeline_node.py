@@ -16,6 +16,7 @@ from . import partial_video, patches, replacement, regeneration, layers, stacks,
 from . import nodes as continuity
 from . import timeline as rules
 from . import validation
+from .interrupt import check_interrupted
 from .story_node import StoryType
 from .still_nodes import StillRecipeType
 
@@ -3123,6 +3124,7 @@ class H3C_Timeline(io.ComfyNode):
                 last_segment=int(opts.get("last_segment", 0)),
                 output_suffix=str(opts.get("output_suffix", "_continuous")),
                 loop_trim=bool(opts.get("loop_trim", rules.is_loop_trim_active(parsed))),
+                check_cancel=check_interrupted,
             )
             filename = os.path.basename(video_path)
             try:
