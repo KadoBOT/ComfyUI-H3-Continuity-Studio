@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=04f900371037';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=31c8689305c0';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=04f900371037';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=31c8689305c0';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -16,6 +16,7 @@ export const IMPORTED_MAX_FRAMES = 144000;
 export const GRID = 17;
 export const GRID_BASE = 5;
 export const MAX_PATCH_FADE = 12;
+export const MAX_MASK_FEATHER_PX = 128;
 export const DEFAULT_GENERATED = 192;
 export const MAX_REF_IMAGES = 9;
 export const MAX_REF_AUDIOS = 3;
@@ -389,7 +390,7 @@ export function setFrames(state, index, frames, context) {
 
 // The problem when box `index` drops generated frames and the next box continues it, or box `index` continues
 // a box that does; the same sentence on both boxes, as timeline.box_length raises it.
-export function dropConflict(state, index, context) {
+export function dropConflictBlocker(state, index, context) {
   for (const source of [tracks.previousIndex(state,index),index]) {
     const after=source===null?null:tracks.followingIndex(state,source);
     if (source===null || after===null || isFresh(state,after)) continue;
@@ -398,26 +399,60 @@ export function dropConflict(state, index, context) {
     const fresh = isFresh(state, source);
     const { min, max } = limits(fresh, context, maxFrames(state));
     const above = generatedFrames(state.boxes[source].frames, fresh);
-    const lengths = [above - GRID, above].filter((length) => min <= length && length <= max).join(' or ');
-    return `Box ${source + 1} drops ${dropped} generated frames, so box ${source + 2} can't continue it: `
+    const validLengths = [above - GRID, above].filter((length) => min <= length && length <= max);
+    const lengths = validLengths.join(' or ');
+    const message = `Box ${source + 1} drops ${dropped} generated frames, so box ${source + 2} can't continue it: `
       + `make box ${source + 2} a cut, or give box ${source + 1} a length on the grid (${lengths} frames), `
       + 'which moves every later box.';
+    const cutAction = { id: 'set_cut', label: 'Switch to cut', params: { index: after, cut: true } };
+    const actions = [cutAction];
+    if (validLengths.length && !isImported(state, source)) {
+      const targetFrames = validLengths.includes(above) ? above : validLengths[validLengths.length - 1];
+      actions.push({ id: 'snap_to_grid', label: 'Snap to grid', params: { index: source, frames: targetFrames } });
+    }
+    return { code: 'drop_conflict', message, action: cutAction, actions };
   }
-  return '';
+  return null;
+}
+
+export function dropConflict(state, index, context) {
+  return dropConflictBlocker(state, index, context)?.message ?? '';
 }
 
 // The problem when box `index` continues a box that plays fewer frames than it carries, as timeline.carry_conflict words it.
-export function carryConflict(state, index, context) {
+export function carryConflictBlocker(state, index, context) {
   const previous=tracks.previousIndex(state,index);
-  if (tracks.enabled(state) && !state.boxes[index].cut && previous===null) return 'Continue requires an adjacent preceding clip on this track; choose Cut or New scene.';
-  if (isFresh(state,index) || previous===null) return '';
+  if (tracks.enabled(state) && !state.boxes[index].cut && previous===null) {
+    const message = 'Continue requires an adjacent preceding clip on this track; choose Cut or New scene.';
+    const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+    return { code: 'carry_conflict', message, action, actions: [action] };
+  }
+  if (isFresh(state,index) || previous===null) return null;
   const box=state.boxes[previous];
   const hasLeftTrim = Number.isInteger(box.trim_in) && box.trim_in > 0;
-  if (!isFresh(state,previous) && !box.freeze && !hasLeftTrim) return '';
+  if (!isFresh(state,previous) && !box.freeze && !hasLeftTrim) return null;
   const played = visibleFrames(state, previous);
-  if (!(played < context)) return '';
-  return `Box ${index + 1} continues box ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
+  if (!(played < context)) return null;
+  const message = `Box ${index + 1} continues box ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
     + `make box ${index + 1} a cut, or give box ${previous + 1} at least ${context} frames, which moves every later box.`;
+  const cutAction = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+  const actions = [cutAction];
+  if (!isImported(state, previous)) {
+    const prevFresh = isFresh(state, previous);
+    const { min, max } = limits(prevFresh, context, maxFrames(state));
+    const desired = Math.max(context, min);
+    const targetFrames = box.exact
+      ? Math.min(max, desired)
+      : Math.min(max, generatedFrames(desired, prevFresh));
+    if (targetFrames >= context) {
+      actions.push({ id: 'set_frames', label: `Extend to ${targetFrames}f`, params: { index: previous, frames: targetFrames } });
+    }
+  }
+  return { code: 'carry_conflict', message, action: cutAction, actions };
+}
+
+export function carryConflict(state, index, context) {
+  return carryConflictBlocker(state, index, context)?.message ?? '';
 }
 
 export function newSeed() {
@@ -717,6 +752,11 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
     gainDb = Number.isFinite(rawGain) ? Math.max(-60, Math.min(12, rawGain)) : -12;
   }
 
+  let spatialMask = null;
+  if (isVisual && item.spatial_mask != null) {
+    spatialMask = normalizeSpatialMask(item.spatial_mask, { id, strict });
+  }
+
   const parsedSeed = item.seed != null ? (seedValue(item.seed) ?? null) : null;
   const seedMode = SEED_MODES.includes(item.seed_mode) ? item.seed_mode : null;
 
@@ -742,6 +782,79 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
     keyframe_image: keyframeImage,
     ...(guideFrame !== undefined ? { guide_frame: guideFrame } : {}),
     gain_db: gainDb,
+    spatial_mask: spatialMask,
+  };
+}
+
+function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
+  if (!record(raw)) {
+    if (strict) throw new Error(`Patch ${id} spatial_mask must be an object.`);
+    return null;
+  }
+  const rawFile = raw.file;
+  if (!record(rawFile) || typeof rawFile.filename !== 'string' || !rawFile.filename.trim()) {
+    if (strict) throw new Error(`Patch ${id} spatial_mask.file must be a PNG file descriptor.`);
+    return null;
+  }
+  const filename = rawFile.filename.trim();
+  const fileType = rawFile.type;
+  const rawSub = typeof rawFile.subfolder === 'string' ? rawFile.subfolder : '';
+  const hasBadPath = rawSub.startsWith('/') || rawSub.startsWith('\\') || rawSub.includes(':')
+    || rawSub.includes('\0') || rawSub.split(/[\\/]/).includes('..')
+    || filename.includes('/') || filename.includes('\\') || filename.includes('..')
+    || !filename.toLowerCase().endsWith('.png')
+    || !['output', 'input', 'temp'].includes(fileType);
+  if (hasBadPath) {
+    if (strict) throw new Error(`Patch ${id} spatial_mask.file must be a safe PNG inside a ComfyUI folder.`);
+    return null;
+  }
+  const normalizedSub = fileType === 'output' && rawSub.replace(/^[/\\]+|[/\\]+$/g, '') === 'h3_previews'
+    ? 'h3_previews'
+    : rawSub;
+  const file = { ...structuredClone(rawFile), filename, subfolder: normalizedSub, type: fileType };
+
+  let featherPx = 0;
+  if (raw.feather_px != null) {
+    const num = typeof raw.feather_px === 'boolean' ? NaN : Number(raw.feather_px);
+    if (!Number.isFinite(num) || num < 0 || num > MAX_MASK_FEATHER_PX) {
+      if (strict) throw new Error(`Patch ${id} spatial_mask.feather_px must be between 0 and ${MAX_MASK_FEATHER_PX}.`);
+      featherPx = Number.isFinite(num) ? Math.max(0, Math.min(MAX_MASK_FEATHER_PX, num)) : 0;
+    } else {
+      featherPx = Number.isInteger(num) ? num : num;
+    }
+  }
+
+  let invert = false;
+  if (raw.invert != null) {
+    if (strict && typeof raw.invert !== 'boolean') {
+      throw new Error(`Patch ${id} spatial_mask.invert must be true or false.`);
+    }
+    invert = Boolean(raw.invert);
+  }
+
+  let bbox;
+  if (raw.bbox != null) {
+    const validArr = Array.isArray(raw.bbox) && raw.bbox.length === 4
+      && raw.bbox.every((v) => typeof v === 'number' && Number.isFinite(v));
+    if (!validArr) {
+      if (strict) throw new Error(`Patch ${id} spatial_mask.bbox must be a 4-element [x, y, w, h] list.`);
+    } else {
+      const [bx, by, bw, bh] = raw.bbox;
+      const inRange = bx >= 0 && bx <= 1 && by >= 0 && by <= 1
+        && bw > 0 && bh > 0 && bx + bw <= 1 + 1e-6 && by + bh <= 1 + 1e-6;
+      if (!inRange) {
+        if (strict) throw new Error(`Patch ${id} spatial_mask.bbox must be normalized within [0, 1].`);
+      } else {
+        bbox = [bx, by, bw, bh];
+      }
+    }
+  }
+
+  return {
+    file,
+    feather_px: featherPx,
+    invert,
+    ...(bbox ? { bbox } : {}),
   };
 }
 
@@ -939,6 +1052,8 @@ export function parseState(text) {
       ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
       ...(record(box.scene_map) ? { scene_map: normalizeSceneMap(box.scene_map) } : {}),
+      ...(Array.isArray(box.lora_overrides) && box.lora_overrides.length
+        ? { lora_overrides: normalizeLoraOverrides(box.lora_overrides) } : {}),
       ...parseClipEdits(box),
       ...parseLayers(box),
     };}),
@@ -1011,6 +1126,8 @@ export function serialize(state) {
       ...(box.prompt_origin === 'manual' || box.prompt_origin === 'ai' ? { prompt_origin: box.prompt_origin } : {}),
       ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
       ...(box.scene_map ? { scene_map: box.scene_map } : {}),
+      ...(Array.isArray(box.lora_overrides) && box.lora_overrides.length
+        ? { lora_overrides: normalizeLoraOverrides(box.lora_overrides) } : {}),
       ...serializeClipEdits(box),
       ...(box.layers?.length ? {
         layers: box.layers.map((layer) => {
@@ -1037,9 +1154,36 @@ export const CLIP_EDITS_FEATURE = 'clip-edits-1';
 export const IMPORTED_VIDEOS_FEATURE = 'imported-videos-1';
 export const JOIN_BRIDGES_FEATURE = 'join-bridges-1';
 export const STRUCTURED_PROMPTS_FEATURE = STRUCTURED_PROMPTS_TOKEN;
+export const CLIP_LORAS_FEATURE = 'clip-loras-1';
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
-  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE];
+  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CLIP_LORAS_FEATURE];
+
+export function normalizeLoraOverrides(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!record(item)) continue;
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    if (!name) continue;
+    const sm = Number.isFinite(Number(item.strength_model)) && typeof item.strength_model !== 'boolean'
+      ? Number(item.strength_model) : 1.0;
+    const hasClip = item.strength_clip !== undefined && item.strength_clip !== null && item.strength_clip !== ''
+      && typeof item.strength_clip !== 'boolean' && Number.isFinite(Number(item.strength_clip));
+    const entry = {
+      name,
+      strength_model: sm,
+      ...(hasClip ? { strength_clip: Number(item.strength_clip) } : {}),
+      enabled: item.enabled === false ? false : true,
+    };
+    out.push(entry);
+  }
+  return out;
+}
+
+export function hasClipLoras(state) {
+  return (state?.boxes ?? []).some((box) => Array.isArray(box?.lora_overrides) && box.lora_overrides.length > 0);
+}
 
 export function hasStructuredPrompts(state) {
   return (state?.boxes ?? []).some((box) => record(box?.prompt_spec) || (box?.layers ?? []).some((layer) => record(layer?.prompt_spec)));
@@ -1071,6 +1215,7 @@ export function requiredFeatures(state) {
   if (hasClipEdits(state)) own.push(CLIP_EDITS_FEATURE);
   if (state.boxes.some(box => box.imported === true)) own.push(IMPORTED_VIDEOS_FEATURE);
   if (hasStructuredPrompts(state)) own.push(STRUCTURED_PROMPTS_FEATURE);
+  if (hasClipLoras(state)) own.push(CLIP_LORAS_FEATURE);
   return [...new Set([...(state.requires ?? []).filter((item) => !OWN_FEATURES.includes(item)), ...own])].sort();
 }
 
@@ -2740,6 +2885,7 @@ export function describeBox(state, index, connected, context, renderIndex = null
     : nextContinuous !== null
       ? (box.flf_refmods && acceptedGuideFrames(state, nextContinuous, context, ti).includes(0))
       : acceptedFrames.includes(box.frames - (fresh ? 1 : 0));
+  const blockers = [];
   if (loopRequested) {
     const disallowed = loopDisallowedReason(state, index);
     if (disallowed) problems.push(disallowed);
@@ -2748,7 +2894,10 @@ export function describeBox(state, index, connected, context, renderIndex = null
       if (played < 2) problems.push('Loop to start on a single clip requires at least 2 frames.');
       const hasFirstGuide = acceptedGuideFrames(state, index, context, ti).includes(0);
       if (!first && !hasFirstGuide) {
-        problems.push('Loop to start on a single clip requires a First frame (choose a First frame in Settings or accept a First guide in Shots).');
+        const message = 'Loop to start on a single clip requires a First frame (choose a First frame in Settings or accept a First guide in Shots).';
+        const action = { id: 'choose_first_frame', label: 'Choose First frame', params: { index } };
+        problems.push(message);
+        blockers.push({ code: 'loop_missing_first_frame', message, action, actions: [action] });
       }
     }
   }
@@ -2805,10 +2954,16 @@ export function describeBox(state, index, connected, context, renderIndex = null
     const { max } = limits(fresh, context, maxFrames(state));
     if (box.frames > max) problems.push(`Longer than the ${max} frames allowed.`);
   }
-  const conflict = dropConflict(state, index, context);
-  if (conflict) problems.push(conflict);
-  const carry = carryConflict(state, index, context);
-  if (carry) problems.push(carry);
+  const conflictBlocker = dropConflictBlocker(state, index, context);
+  if (conflictBlocker) {
+    problems.push(conflictBlocker.message);
+    blockers.push(conflictBlocker);
+  }
+  const carryBlocker = carryConflictBlocker(state, index, context);
+  if (carryBlocker) {
+    problems.push(carryBlocker.message);
+    blockers.push(carryBlocker);
+  }
   if (tracks.enabled(state)) {
     const overlaps = renderIndex
       ? (renderIndex.trackOverlaps ??= tracks.findOverlaps(state, (_, i) => visibleFrames(state, i)))
@@ -2818,13 +2973,20 @@ export function describeBox(state, index, connected, context, renderIndex = null
       const otherNum = (o.leftId === box.id ? o.rightIndex : o.leftIndex) + 1;
       const unit = o.overlap === 1 ? 'frame' : 'frames';
       const msg = `Overlaps Clip ${otherNum} on ${o.trackName} by ${o.overlap} ${unit}. Use Fix overlaps to separate them.`;
-      if (!problems.includes(msg)) problems.push(msg);
+      if (!problems.includes(msg)) {
+        problems.push(msg);
+        const action = { id: 'fix_overlaps', label: 'Fix overlaps', params: { trackId: o.trackId, leftIndex: o.leftIndex, rightIndex: o.rightIndex } };
+        blockers.push({ code: 'track_overlap', message: msg, action, actions: [action] });
+      }
     }
   }
   if (!switchFits(state, index)) problems.push(SWAPS_DONT_FIT);
   if (index > 0 && state.boxes[index - 1].layers?.length && !fresh) {
-    problems.push(`Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `
-      + `clip ${index + 1} must start with a Cut.`);
+    const msg = `Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `
+      + `clip ${index + 1} must start with a Cut.`;
+    problems.push(msg);
+    const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+    blockers.push({ code: 'layer_continue_conflict', message: msg, action, actions: [action] });
   }
   const allowedContext = renderIndex
     ? (renderIndex.allowedContext ??= [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n'))
@@ -2839,7 +3001,7 @@ export function describeBox(state, index, connected, context, renderIndex = null
       if (!warnings.includes(item.message)) warnings.push(item.message);
     }
   }
-  return { mode, tags, guides, problems, warnings, fresh };
+  return { mode, tags, guides, problems, blockers, warnings, fresh };
 }
 
 // Whether a clip runs as FLF2VA once `flf_refmods` is on. Its First/Last frames and accepted endpoint guides become the

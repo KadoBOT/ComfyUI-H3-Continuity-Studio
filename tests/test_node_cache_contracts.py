@@ -61,6 +61,7 @@ NOT_IDEMPOTENT_NODES = {
 PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_Continue",
     "H3C_ContinuationModel",
+    "H3C_ClipLoraRouter",
     "H3C_ContinuityProtection",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
@@ -349,11 +350,11 @@ def _touch_with_delta(path: str, data: bytes) -> None:
 
 
 class SchemaContractAuditTest(unittest.TestCase):
-    """Audit all 25 registered ComfyUI nodes in h3_continuity/extension.py."""
+    """Audit all 26 registered ComfyUI nodes in h3_continuity/extension.py."""
 
     def test_all_registered_nodes_have_explicit_cache_contract(self):
         registered = _discover_registered_nodes()
-        self.assertEqual(len(registered), 25, f"Expected 25 registered nodes, found {len(registered)}")
+        self.assertEqual(len(registered), 26, f"Expected 26 registered nodes, found {len(registered)}")
         inspected = _inspect_node_classes()
 
         all_classified = FINGERPRINTED_NODES | NOT_IDEMPOTENT_NODES | PURE_OR_UPSTREAM_DRIVEN_NODES
