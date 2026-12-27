@@ -28,7 +28,7 @@ import {
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
 import { studio } from './h3c_studio.mjs?v=46ef6a7af746';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=03527e998afc';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=fb4792ab09da';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=3d7ad8b03823';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8c0075dfd822';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=8cf3f97c34da';
 import { pictureRefs } from './h3c_pictures.mjs?v=048273fcf9f2';

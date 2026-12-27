@@ -127,7 +127,8 @@ class H3C_JoinChain(io.ComfyNode):
 
     @classmethod
     def execute(cls, name, first_segment, last_segment):
-        from .nodes import sequences_root
+        from .nodes import sequence_read_lock, sequences_root
         folder = store.sequence_dir(sequences_root(), name)
-        latent, info = chain_latent(folder, store.load_manifest(folder), first_segment, last_segment)
+        with sequence_read_lock(folder):
+            latent, info = chain_latent(folder, store.load_manifest(folder), first_segment, last_segment)
         return io.NodeOutput(latent, info)

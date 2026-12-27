@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from .loader import invalidate_extension
 from .registry import EXTENSION_ID_RE, ExtensionRecord, get_extensions_dir, load_manifest
 
 DEFAULT_REGISTRY_URL = "https://raw.githubusercontent.com/rambrogi/H3-Continuity-Extensions/main/registry.json"
@@ -180,6 +181,7 @@ def install_extension(
                 shutil.move(str(backup_dir), str(final_dir))
             raise
 
+        invalidate_extension(manifest_id)
         return load_manifest(final_dir)
     finally:
         shutil.rmtree(stage_root, ignore_errors=True)
@@ -196,6 +198,7 @@ def uninstall_extension(ext_id: str, *, dest_root: Path | None = None) -> bool:
     if not target.exists():
         return False
     shutil.rmtree(target)
+    invalidate_extension(ext_id)
     return True
 
 
