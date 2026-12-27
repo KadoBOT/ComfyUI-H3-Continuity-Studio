@@ -1,6 +1,9 @@
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import {icon} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+
+let nextCameraPickerId = 0;
 
 const FRAMING_BY_ID = new Map(CAMERA_CATALOG.framing.map((p) => [p.id, p]));
 const MOVEMENT_BY_ID = new Map(CAMERA_CATALOG.movements.map((m) => [m.id, m]));
@@ -1283,11 +1286,13 @@ export class CameraPickerModal {
     const toolbar = el('div', 'h3cam-toolbar');
     const modeRow = el('div', 'h3cam-mode-row');
     this._modeTabs = new Map();
+    this._modeTablist = null;
+    this._a11yPrefix ??= `h3cam-${++nextCameraPickerId}`;
+    let modesEl = null;
+    const modeEntries = [];
 
     if (this.modes.length > 1) {
-      const modes = el('div', 'h3cam-modes');
-      modes.setAttribute('role', 'tablist');
-      modes.setAttribute('aria-label', 'Camera picker mode');
+      modesEl = el('div', 'h3cam-modes');
       for (const [id, label, count, iconName, staged] of [
         ['framing', 'Framing', CAMERA_CATALOG.framing.length, 'camera', Boolean(this.stagedFramingId)],
         ['movement', 'Movement & Shots', CAMERA_CATALOG.movements.length, 'motion', Boolean(this.stagedMovementId)],
@@ -1295,15 +1300,14 @@ export class CameraPickerModal {
         if (!this.modes.includes(id)) continue;
         const tab = el('button', 'h3cam-mode-btn');
         tab.type = 'button';
-        tab.setAttribute('role', 'tab');
-        tab.setAttribute('aria-selected', String(this.mode === id));
         tab.append(icon(iconName), el('span', null, `${label} (${count})`));
         if (staged) tab.append(el('span', 'h3cam-dot'));
         tab.addEventListener('click', () => { this.mode = id; this.render(); });
         this._modeTabs.set(id, tab);
-        modes.append(tab);
+        modeEntries.push({key: id, tab});
+        modesEl.append(tab);
       }
-      modeRow.append(modes);
+      modeRow.append(modesEl);
     }
 
     const searchWrap = el('div', 'h3cam-search-wrap');
@@ -1342,6 +1346,21 @@ export class CameraPickerModal {
 
     // Body
     this._bodyEl = el('div', 'h3cam-body');
+    if (modesEl && modeEntries.length) {
+      this._modeTablist = bindTablist({
+        container: modesEl,
+        tabs: modeEntries,
+        panel: this._bodyEl,
+        activeKey: this.mode,
+        prefix: this._a11yPrefix,
+        label: 'Camera picker mode',
+        onSelect: (id, {viaKeyboard}) => {
+          this._focusModeTab = viaKeyboard ? id : null;
+          this.mode = id;
+          this.render();
+        },
+      });
+    }
 
     // Craft note strip
     const craft = el('div', 'h3cam-craft');
@@ -1359,6 +1378,11 @@ export class CameraPickerModal {
     this._renderGridAndCats();
     this._updateCraft();
     this._renderFooter();
+    if (this._focusModeTab) {
+      const focusKey = this._focusModeTab;
+      this._focusModeTab = null;
+      this._modeTablist?.focus(focusKey);
+    }
   }
 
   _renderRecipesStrip(recipes, q) {

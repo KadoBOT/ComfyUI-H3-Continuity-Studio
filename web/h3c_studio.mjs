@@ -1,5 +1,5 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=67a74c95d74d';
+import {LibraryManager} from './h3c_library_manager.mjs?v=b15f7add1360';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -14,8 +14,9 @@ import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=38affc67ea27';
-import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
+import {historyShortcut} from './h3c_history.mjs?v=5a3bbc85a2fc';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=a62ae974e2c5';
@@ -407,7 +408,7 @@ const CSS = `
 .h3cx-title { margin:0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
 .h3cx-library { min-width:0; min-height:0; overflow:auto; padding:12px; border-right:1px solid #2c313c; background:#1a1c22; }
 .h3cx-library-nav { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
-.h3cx-library-nav button[aria-pressed="true"] { background:#293e60; border-color:#729cdd; }
+.h3cx-library-nav button[aria-selected="true"] { background:#293e60; border-color:#729cdd; }
 .h3cx-library .h3ct-row, .h3cx-library .h3cr-actions { flex-wrap:wrap; }
 .h3cx-focus { display:flex; flex-direction:column; min-width:0; min-height:0; }
 .h3cx-focus-head { flex:0 0 auto; display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid #2c313c; }
@@ -679,6 +680,7 @@ export class Studio {
     window.visualViewport?.addEventListener('resize', () => this.resizeViewport());
     window.visualViewport?.addEventListener('scroll', () => this.resizeViewport());
     window.addEventListener?.('resize', () => {
+      this.syncSplitters();
       if (this._livePipPos && this.livePip && !this.livePip.hidden) {
         this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
       }
@@ -1023,33 +1025,34 @@ export class Studio {
     this.library.id = 'h3cx-references';
     this.library.setAttribute('aria-label', 'References');
     const nav = el('nav', 'h3cx-library-nav');
-    nav.setAttribute('role', 'tablist'); nav.setAttribute('aria-label', 'Workspace views');
     this.pageButtons = {};
     this.pages = {};
     for (const name of ['box', 'patch', 'audio', 'text', 'overlap', 'timeline', 'pictures', 'refmods', ...FOCUS]) {
       this.pages[name] = el('div', 'h3cx-page');
       this.pages[name].dataset.page = name;
     }
+    const workspaceTabEntries = [];
     for (const name of CENTER) {
       const label=name==='assets'?'References':name[0].toUpperCase()+name.slice(1);
-      this.pageButtons[name] = button(label, `Open ${label}`, () => name === 'viewer' ? this.backToViewer() : this.openFocus(name));
-      decorateIcon(this.pageButtons[name],{viewer:'viewer',story:'story',cast:'cast',assets:'refs'}[name],label,{text:true});
-      this.pageButtons[name].setAttribute('role', 'tab');
-      this.pageButtons[name].id = `h3cx-tab-${name}`;
-      this.pageButtons[name].setAttribute('aria-controls', `h3cx-page-${name}`);
-      if (this.pages[name]) {
-        this.pages[name].id = `h3cx-page-${name}`; this.pages[name].setAttribute('role', 'tabpanel');
-        this.pages[name].setAttribute('aria-labelledby', `h3cx-tab-${name}`);
-      }
-      this.pageButtons[name].addEventListener('keydown', event => {
-        if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-        event.preventDefault();
-        const index = CENTER.indexOf(name), next = event.key === 'Home' ? 0 : event.key === 'End' ? CENTER.length - 1
-          : (index + (event.key === 'ArrowRight' ? 1 : -1) + CENTER.length) % CENTER.length;
-        this.pageButtons[CENTER[next]].click(); this.pageButtons[CENTER[next]].focus();
-      });
-      nav.append(this.pageButtons[name]);
+      const tab = this.pageButtons[name] = button(label, `Open ${label}`, () => name === 'viewer' ? this.backToViewer() : this.openFocus(name));
+      decorateIcon(tab,{viewer:'viewer',story:'story',cast:'cast',assets:'refs'}[name],label,{text:true});
+      tab.id = `h3cx-tab-${name}`;
+      const panel = name === 'viewer' ? this.player : this.pages[name];
+      if (panel) panel.id = `h3cx-page-${name}`;
+      workspaceTabEntries.push({key: name, tab, panel});
+      nav.append(tab);
     }
+    this.workspaceTabs = bindTablist({
+      container: nav,
+      tabs: workspaceTabEntries,
+      activeKey: 'viewer',
+      prefix: 'h3cx',
+      label: 'Workspace views',
+      onSelect: (name) => {
+        if (name === 'viewer') this.backToViewer();
+        else this.openFocus(name);
+      },
+    });
     this.pages.assets.append(el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
     this.library.append(el('h2', 'h3cx-title', 'References'), this.pages.timeline);
     this.storyPage = el('div', 'h3cx-story-page');
@@ -1227,6 +1230,7 @@ export class Studio {
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
     toolbar.append(el('h2', 'h3cx-title', 'Timeline'), expandedNav, toolbarActions, this.mobileEditClipBtn, zoom, this.expandTrackBtn);
     this.track.append(this.sizeMatchBanner, toolbar, this.transport.root);
+    this._splitters = [];
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
@@ -1313,9 +1317,16 @@ export class Studio {
 
   // The smallest and largest size of a pane right now; the minimums are the sizes it had before it could be resized.
   paneLimits(name) {
-    const narrow = matchMedia('(max-width:1150px)').matches;
-    if (name === 'track') return {min: TRACK_MIN, max: Math.max(TRACK_MIN, innerHeight * .7)};
-    return {min: name === 'lib' ? (narrow ? 220 : 256) : (narrow ? 310 : 346), max: innerWidth * .4};
+    const narrow = typeof matchMedia === 'function' ? matchMedia('(max-width:1150px)').matches : false;
+    const h = typeof innerHeight === 'number' && Number.isFinite(innerHeight) ? innerHeight : 900;
+    const w = typeof innerWidth === 'number' && Number.isFinite(innerWidth) ? innerWidth : 1440;
+    if (name === 'track') return {min: TRACK_MIN, max: Math.max(TRACK_MIN, h * .7)};
+    const min = name === 'lib' ? (narrow ? 220 : 256) : (narrow ? 310 : 346);
+    return {min, max: Math.max(min, w * .4)};
+  }
+
+  syncSplitters() {
+    for (const handle of this._splitters ?? []) handle.sync();
   }
 
   applyLayout() {
@@ -1324,6 +1335,7 @@ export class Studio {
       if (this.layout[name] == null) style.removeProperty(prop);
       else style.setProperty(prop, `${this.layout[name]}px`);
     }
+    this.syncSplitters();
     this.applyTimelineExpanded();
     this.syncZoomControls();
     this.applyLaneView();
@@ -1432,26 +1444,38 @@ export class Studio {
 
   splitter(name, axis, label) {
     const node = el('div', `h3cx-split h3cx-split-${axis} h3cx-split-${name}`);
-    node.setAttribute('role', 'separator');
-    node.setAttribute('aria-orientation', axis === 'v' ? 'vertical' : 'horizontal');
-    node.setAttribute('aria-label', label);
     node.title = `${label} — drag, or use the arrow keys · double-click to reset`;
-    node.tabIndex = 0;
     // Dragging right grows References and shrinks the Inspector; dragging up grows the Timeline.
     const sign = name === 'lib' ? 1 : -1;
     const size = () => {
-      const rect = (name === 'track' ? this.track : name === 'lib' ? this.library : this.inspector).getBoundingClientRect();
-      return axis === 'v' ? rect.width : rect.height;
+      const target = name === 'track' ? this.track : name === 'lib' ? this.library : this.inspector;
+      const rect = target?.getBoundingClientRect?.();
+      const measured = rect ? (axis === 'v' ? rect.width : rect.height) : 0;
+      return Number.isFinite(measured) && measured > 0 ? measured : this.paneLimits(name).min;
     };
     const set = (value) => {
       const {min, max} = this.paneLimits(name);
       this.layout[name] = Math.round(Math.min(max, Math.max(min, value)));
       this.applyLayout();
     };
+    const handle = bindSplitter({
+      element: node,
+      orientation: axis === 'v' ? 'vertical' : 'horizontal',
+      label,
+      getLimits: () => this.paneLimits(name),
+      getValue: () => this.layout[name] ?? size(),
+      formatValueText: (value) => `${value} px`,
+      step: 24,
+      growKey: name === 'lib' ? 'ArrowRight' : name === 'insp' ? 'ArrowLeft' : 'ArrowUp',
+      shrinkKey: name === 'lib' ? 'ArrowLeft' : name === 'insp' ? 'ArrowRight' : 'ArrowDown',
+      onStep: (next) => set(next),
+      onKeyChange: () => this.saveLayout(),
+    });
+    this._splitters.push(handle);
     node.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
-      node.setPointerCapture(event.pointerId);
+      node.setPointerCapture?.(event.pointerId);
       node.classList.add('h3cx-dragging');
       const start = axis === 'v' ? event.clientX : event.clientY, base = size();
       const move = (e) => set(base + sign * ((axis === 'v' ? e.clientX : e.clientY) - start));
@@ -1469,15 +1493,6 @@ export class Studio {
     node.addEventListener('dblclick', () => {
       this.layout[name] = null;
       this.applyLayout();
-      this.saveLayout();
-    });
-    node.addEventListener('keydown', (event) => {
-      const grow = name === 'lib' ? 'ArrowRight' : name === 'insp' ? 'ArrowLeft' : 'ArrowUp';
-      const shrink = name === 'lib' ? 'ArrowLeft' : name === 'insp' ? 'ArrowRight' : 'ArrowDown';
-      if (event.key !== grow && event.key !== shrink) return;
-      event.preventDefault();
-      event.stopPropagation();
-      set(size() + (event.key === grow ? 24 : -24));
       this.saveLayout();
     });
     return node;
@@ -2431,6 +2446,7 @@ export class Studio {
       this.resizeViewport();
     }
     this.trackResized();
+    this.syncSplitters();
   }
 
   renderMobile() {
@@ -2535,11 +2551,7 @@ export class Studio {
     this.player.hidden = focused;
     this.inspector.hidden = false;
     this.pages.timeline.hidden = false;
-    for (const [name, control] of Object.entries(this.pageButtons)) {
-      const selected = name === (this.focusPage ?? 'viewer');
-      control.setAttribute('aria-pressed', String(selected)); control.setAttribute('aria-selected', String(selected));
-      control.tabIndex = selected ? 0 : -1;
-    }
+    this.workspaceTabs?.sync(this.focusPage ?? 'viewer');
     if (this.storyQuickButton) this.storyQuickButton.setAttribute('aria-pressed', String(this.focusPage === 'story'));
     for (const name of FOCUS) this.pages[name].hidden = name !== this.focusPage;
     const target = this.inspectorTarget.kind;

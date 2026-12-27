@@ -4,7 +4,7 @@ import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=417ffedd42c8';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=7aa131cf1bb7';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=90215bc87626';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=8bfc89b81714';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 
