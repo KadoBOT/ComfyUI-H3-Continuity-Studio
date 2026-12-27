@@ -142,7 +142,10 @@ def _clock(parsed, joined, bridges_played, replaced, *, loop_trim=False):
 
 def _manifest_needs_master(folder, parsed, joined, spliced, replaced, track_mode, has_draft, *, loop_trim=False):
     """Manifest-only check (never opens videos with PyAV) for whether a complete timeline needs a master export."""
+    from . import cut_transitions as ct
     if has_draft or track_mode or replaced:
+        return True
+    if any(ct.is_visual_active(tr) for tr in getattr(parsed, "cut_transitions", None) or ()):
         return True
     try:
         ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
@@ -185,7 +188,10 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError:
         return None, False, ""
-    record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video", blend_seams=False)
+    from . import cut_transitions as ct
+    ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video", blend_seams=False,
+                                      cut_transitions=ct_fp)
     state = continuity.full_video_state(folder, "preview")
     note, building = "", bool(state["building"])
     if record is None and make:
@@ -196,13 +202,15 @@ def video_so_far(name, folder, parsed, manifest, playable, spliced, replaced, so
         except (OSError, ValueError) as error:
             note = f"Video so far could not be saved: {error}"
         building = continuity.full_video_state(folder, "preview")["building"]
-        record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video", blend_seams=False)
+        record = store.current_full_video(folder, joined, [*inside, *kept], sources, key="preview_video",
+                                          blend_seams=False, cut_transitions=ct_fp)
         if building or note == continuity.BUILDING:
             note = ""
         else:
             note = note.replace("Full video", "Video so far", 1)
     elif record is None and not make:
-        fp = store.full_video_fingerprint(folder, joined, [*inside, *kept], sources, blend_seams=False)
+        fp = store.full_video_fingerprint(folder, joined, [*inside, *kept], sources, blend_seams=False,
+                                          cut_transitions=ct_fp)
         if not building and state.get("error") and state.get("fingerprint") == fp:
             note = state["error"].replace("Full video", "Video so far", 1)
     if record is None and (building or (make and note == "")):
@@ -325,13 +333,17 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         sources = audio_tracks.soundtrack_sources(soundtrack)
                     except ValueError as error:
                         export_error = export_error or str(error)
+                from . import cut_transitions as ct
+                ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
                 can_build = bool(all_have_video and sources is not None)
                 saved_master = (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                         key="full_video", blend_seams=True, loop_trim=loop_trim)
+                                                         key="full_video", blend_seams=True, loop_trim=loop_trim,
+                                                         cut_transitions=ct_fp)
                                 if can_build else None)
                 saved_draft = (None if saved_master is not None else
                                (store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                         key="draft_video", blend_seams=False, loop_trim=loop_trim)
+                                                         key="draft_video", blend_seams=False, loop_trim=loop_trim,
+                                                         cut_transitions=ct_fp)
                                 if can_build else None))
                 if do_video and saved_master is None and soundtrack is not None:
                     from .timeline_api.service import authorize_sequence
@@ -346,7 +358,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     if not continuity.full_video_state(folder, "full")["building"] and note != continuity.BUILDING:
                         export_error = note
                     saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                            key="full_video", blend_seams=True, loop_trim=loop_trim)
+                                                            key="full_video", blend_seams=True, loop_trim=loop_trim,
+                                                            cut_transitions=ct_fp)
                 master_state = continuity.full_video_state(folder, "full")
                 draft_state = continuity.full_video_state(folder, "draft")
                 master_building = bool(master_state["building"])
@@ -361,12 +374,14 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 if not export_error and can_build:
                     if not master_building and master_state.get("error"):
                         fp_m = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources,
-                                                            blend_seams=True, loop_trim=loop_trim)
+                                                            blend_seams=True, loop_trim=loop_trim,
+                                                            cut_transitions=ct_fp)
                         if master_state.get("fingerprint") == fp_m:
                             export_error = master_state["error"]
                     elif not draft_building and draft_state.get("error") and record is None:
                         fp_d = store.full_video_fingerprint(folder, joined, [*spliced, *replaced], sources,
-                                                            blend_seams=False, loop_trim=loop_trim)
+                                                            blend_seams=False, loop_trim=loop_trim,
+                                                            cut_transitions=ct_fp)
                         if draft_state.get("fingerprint") == fp_d:
                             export_error = draft_state["error"]
                 needs_master = (can_build and not master_ready
@@ -2462,10 +2477,13 @@ def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridg
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError:
         return False, precomputed_stacks
+    from . import cut_transitions as ct
+    ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
     if complete and not waiting:
         joined = {**view, "segments": store.placed(view, count)}
         needs_video = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                               loop_trim=rules.is_loop_trim_active(parsed)) is None
+                                               loop_trim=rules.is_loop_trim_active(parsed),
+                                               cut_transitions=ct_fp) is None
         return needs_video, None if needs_video else precomputed_stacks
     if parsed.video_slices and manifest.get("source"):
         return True, None
@@ -2480,7 +2498,8 @@ def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridg
     inside = [entry for entry in spliced if indices.get(entry.get("box"), so_far_count) < so_far_count]
     kept_r = [entry for entry in replaced if indices.get(entry.get("box"), so_far_count) < so_far_count]
     needs_video = store.current_full_video(folder, joined, [*inside, *kept_r], sources,
-                                           key="preview_video", blend_seams=False) is None
+                                           key="preview_video", blend_seams=False,
+                                           cut_transitions=ct_fp) is None
     return needs_video, None if needs_video else precomputed_stacks
 
 
@@ -2699,19 +2718,24 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                 joined = {**view, "segments": store.placed(view, count)}
                 sources = audio_tracks.soundtrack_sources(soundtrack)
                 loop_trim = rules.is_loop_trim_active(parsed)
+                from . import cut_transitions as ct
+                ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
                 dkey = media.delivery_fingerprint_key(delivery_spec)
                 if is_default_mp4:
                     saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                            key="full_video", blend_seams=True, loop_trim=loop_trim)
+                                                            key="full_video", blend_seams=True, loop_trim=loop_trim,
+                                                            cut_transitions=ct_fp)
                 else:
                     saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
                                                             key="delivery_video", blend_seams=(quality == "master"),
-                                                            loop_trim=loop_trim, delivery_key=dkey)
+                                                            loop_trim=loop_trim, cut_transitions=ct_fp,
+                                                            delivery_key=dkey)
                 if saved_master is None:
                     kind = "full" if quality == "master" else "draft"
                     saved_target = (None if (kind == "full" or not is_default_mp4) else
                                     store.current_full_video(folder, joined, [*spliced, *replaced], sources,
-                                                             key="draft_video", blend_seams=False, loop_trim=loop_trim))
+                                                             key="draft_video", blend_seams=False, loop_trim=loop_trim,
+                                                             cut_transitions=ct_fp))
                     if saved_target is None:
                         note = continuity.rebuild_full_video(folder, name, joined, effective_crf, spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=replaced, background=True,

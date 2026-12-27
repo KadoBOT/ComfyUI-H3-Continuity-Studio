@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color
+from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color, cut_transitions
 from .timing import FPS
 
 _LOCK = threading.RLock()
@@ -177,6 +177,9 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
         payload['loop_trim'] = True
     if active_bridges is not None:
         payload['active_bridges'] = sorted(active_bridges)
+    ct_fp = cut_transitions.fingerprint_payload(getattr(parsed, 'cut_transitions', None))
+    if ct_fp:
+        payload['cut_transitions'] = ct_fp
     dkey = media.delivery_fingerprint_key(delivery)
     if dkey is not None:
         payload['delivery'] = dkey
@@ -282,7 +285,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         from safetensors import safe_open
         with safe_open(os.path.join(folder,source['audio']),framework='pt') as stream:
             source_sound=(stream.get_tensor('waveform'),int(stream.metadata()['sample_rate']))
-    sound_items, own_sound = [], []
+    sound_items, own_sound, sound_cut_audio = [], [], []
+    tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
     prev_sound_id = None
     waveform_cache = {}
     for row in rows:
@@ -312,11 +316,25 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                           and not parsed.boxes[box_index[row['sound']]].cut
                           and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
         played = store.played_frames(entry) if entry is not None and not break_seam else None
+        ca = None
+        if (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
+                and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id]):
+            tr = tr_by_box.get(row['sound'])
+            if cut_transitions.is_audio_active(tr):
+                ca = {
+                    'offset_frames': int(tr.get('audio_offset') or 0),
+                    'crossfade_frames': int(tr.get('audio_crossfade') or 0),
+                }
         sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
+        sound_cut_audio.append(ca)
         # Under a soundtrack, an inserted bridge still plays its own audio.
         own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
         prev_sound_id = None if break_seam else row['sound']
-    generated_sound = media.assemble_entry_audio(sound_items, loop_wrap=loop_trim)
+    generated_sound = media.assemble_entry_audio(
+        sound_items,
+        loop_wrap=loop_trim,
+        cut_audio=sound_cut_audio if any(sound_cut_audio) else None,
+    )
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     soundtrack_sound = None
     coverage = []
@@ -401,6 +419,20 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             return None
         return centry if store.has_overlap_video(folder, centry) else None
 
+    def _same_track_transition(prev_row, curr_row):
+        if not prev_row or not curr_row or prev_row['bridgeId'] or curr_row['bridgeId']:
+            return None
+        if len(prev_row['sources']) != 1 or len(curr_row['sources']) != 1:
+            return None
+        psrc, csrc = prev_row['sources'][0], curr_row['sources'][0]
+        if psrc['weight'] != 1 or csrc['weight'] != 1:
+            return None
+        pidx, cidx = box_index.get(psrc['id']), box_index.get(csrc['id'])
+        if pidx is None or cidx is None or rules.previous_index(parsed, cidx) != pidx:
+            return None
+        tr = tr_by_box.get(csrc['id'])
+        return tr if cut_transitions.is_visual_active(tr) else None
+
     preset = 'veryfast' if quality == 'draft' else 'medium'
     blend_seams = (quality != 'draft')
     target_codec = codec if spec.get('is_default_mp4', True) else spec.get('video_codec', codec)
@@ -416,15 +448,31 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                      if sound is not None else None)
             decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0
+            pending_cut = None  # (cut_tr, left, right, a_tail, a_edge)
             for row_idx, (row, out_count) in enumerate(zip(rows, row_out_counts)):
                 curr_id = row['sources'][0]['id'] if (not row['bridgeId'] and len(row['sources']) == 1 and row['sources'][0]['weight'] == 1) else None
                 if curr_id != decay_box_id:
                     incoming_gain, decay_pos, decay_box_id = 1.0, 0, None
+                active_cut = pending_cut
+                pending_cut = None
                 next_row = rows[row_idx + 1] if row_idx + 1 < len(rows) else None
-                next_overlap = _continuing_pair(row, next_row) if (blend_seams and next_row is not None) else None
-                tail_keep = min(out_count, 3 * k_mult + max(0, k_mult - 1)) if next_overlap is not None else 0
+                next_out_count = row_out_counts[row_idx + 1] if row_idx + 1 < len(rows) else 0
+                next_cut_tr = _same_track_transition(row, next_row) if next_row is not None else None
+                next_cut_span = (0, 0)
+                if next_cut_tr is not None and out_count > 0 and next_out_count > 0:
+                    tr_out = max(1, round(int(next_cut_tr['frames']) * out_fps / float(FPS)))
+                    next_cut_span = cut_transitions.transition_span(tr_out, out_count, next_out_count)
+                has_next_cut = next_cut_tr is not None and (next_cut_span[0] + next_cut_span[1]) > 0
+                next_overlap = _continuing_pair(row, next_row) if (blend_seams and next_row is not None and not has_next_cut) else None
+                if has_next_cut:
+                    tail_keep = next_cut_span[0]
+                elif next_overlap is not None:
+                    tail_keep = min(out_count, 3 * k_mult + max(0, k_mult - 1))
+                else:
+                    tail_keep = 0
                 tail_start = out_count - tail_keep
                 tail_buf = []
+                last_rgb = None
                 slate_rgb = None
                 if row.get('missing'):
                     slate = Image.new('RGB', (width, height), '#252933')
@@ -449,11 +497,36 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                         rgb = np.clip(rgb, 0.0, 1.0)
                     else:
                         rgb = black_rgb
+                    if active_cut is not None:
+                        cut_tr, cut_left, cut_right, a_tail, a_edge = active_cut
+                        total_tr = cut_left + cut_right
+                        tr_type = cut_tr['type']
+                        tr_dir = cut_tr.get('direction', 'left')
+                        if pos == 0 and a_tail:
+                            b_edge = rgb
+                            for k, a_rgb in enumerate(a_tail):
+                                prog = (k + 0.5) / total_tr
+                                blended = cut_transitions.blend_frame(a_rgb, b_edge, tr_type, prog, tr_dir)
+                                container.mux(video.encode(media._rgb_to_frame(blended, video, target_space, hdr)))
+                            active_cut = (cut_tr, cut_left, cut_right, [], a_edge)
+                        if pos < cut_right and a_edge is not None:
+                            prog = (cut_left + pos + 0.5) / total_tr
+                            rgb = cut_transitions.blend_frame(a_edge, rgb, tr_type, prog, tr_dir)
+                        if pos + 1 >= cut_right:
+                            active_cut = None
                     if tail_keep > 0 and pos >= tail_start:
                         tail_buf.append(rgb.copy())
                     else:
                         container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
-                if next_overlap is not None and tail_buf:
+                    if has_next_cut and pos == out_count - 1:
+                        last_rgb = rgb.copy()
+                if active_cut is not None and active_cut[3]:
+                    for a_rgb in active_cut[3]:
+                        container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
+                if has_next_cut:
+                    a_edge = tail_buf[-1] if tail_buf else last_rgb
+                    pending_cut = (next_cut_tr, next_cut_span[0], next_cut_span[1], tail_buf, a_edge)
+                elif next_overlap is not None and tail_buf:
                     overlap_rgb = media._decode_overlap(store.overlap_video_path(folder, next_overlap),
                                                         target_space, width, height, out_rate, color)
                     blended, gain_delta, applied = media._blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
@@ -462,6 +535,9 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     if applied:
                         incoming_gain, decay_pos = gain_delta, 0
                         decay_box_id = next_row['sources'][0]['id']
+            if pending_cut is not None and pending_cut[3]:
+                for a_rgb in pending_cut[3]:
+                    container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
             container.mux(video.encode(None))
             if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         os.replace(temporary,path)

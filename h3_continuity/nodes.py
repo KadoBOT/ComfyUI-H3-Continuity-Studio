@@ -1935,8 +1935,14 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
 def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=None):
     """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams.
     Zero-time `edit` bridges with `audio_mode == 'keep_original'` expand into the untouched original audio
-    of their `before` tail and `after` head (zero Audio-VAE generational loss)."""
+    of their `before` tail and `after` head (zero Audio-VAE generational loss).
+    Active `cut_transitions` with `audio_offset` or `audio_crossfade` apply per-cut J/L offsets and
+    raised-cosine crossfades using available trim handles first."""
+    from . import cut_transitions as ct
+
     items = []
+    cut_audio = []
+    tr_by_box = ct.by_before(getattr(timeline, "cut_transitions", None)) if timeline is not None else {}
     segments = (manifest or {}).get("segments") or []
     by_box = {(e.get("timeline") or {}).get("box"): e for e in segments}
     box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
@@ -1976,18 +1982,52 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
                         sub_sr = sub_e.get("audio_sample_rate")
                         sub_wave = store.load_waveform(folder, sub_e) if sub_sr else None
                         items.append((sub_e, sub_base + lo - cursor, hi - lo, store.played_frames(sub_e), sub_wave, sub_sr, False, False))
+                        cut_audio.append(None)
                     cursor += sub_len
                 continue
         sr = e.get("audio_sample_rate")
         wave = store.load_waveform(folder, e) if sr else None
         break_seam = bool(inserted or is_edit)
+        box_id = rec.get("box") if not inserted and not is_edit and "box" not in e else None
+        tr = tr_by_box.get(box_id) if box_id else None
+        ca = None
+        if len(items) > 0 and ct.is_audio_active(tr):
+            ca = {
+                "offset_frames": int(tr.get("audio_offset") or 0),
+                "crossfade_frames": int(tr.get("audio_crossfade") or 0),
+            }
         items.append((e, first, count, store.played_frames(e), wave, sr, break_seam))
-    return media.assemble_entry_audio(items, loop_wrap=loop_wrap)
+        cut_audio.append(ca)
+    return media.assemble_entry_audio(items, loop_wrap=loop_wrap, cut_audio=cut_audio if any(cut_audio) else None)
 
 
 def _video_windows(folder, parts):
     return [(os.path.join(folder, e["video"]["file"]), *media.window_at_fps(first, count, e["video"].get("fps")))
             for e, first, count, *_ in parts]
+
+
+def _video_transitions(parts, timeline):
+    """Per-part incoming deterministic visual cut transition aligned with `parts`, or None."""
+    from . import cut_transitions as ct
+
+    if timeline is None or not getattr(timeline, "cut_transitions", None):
+        return [None] * len(parts)
+    tr_by_box = ct.by_before(timeline.cut_transitions)
+    result = [None] * len(parts)
+    for idx in range(1, len(parts)):
+        prev_entry, _, _, prev_inserted = parts[idx - 1]
+        entry, _, _, inserted = parts[idx]
+        if inserted or prev_inserted or "box" in entry or "box" in prev_entry:
+            continue
+        box_id = (entry.get("timeline") or {}).get("box")
+        tr = tr_by_box.get(box_id) if box_id else None
+        if ct.is_visual_active(tr):
+            result[idx] = {
+                "type": tr["type"],
+                "frames": int(tr["frames"]),
+                "direction": tr.get("direction", "left"),
+            }
+    return result
 
 
 def _video_seams(folder, parts):
@@ -2090,6 +2130,8 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         )
         return BUILDING if building else (f"Full video: {record['file']}" if record else note)
     with sequence_lock(folder):
+        from . import cut_transitions as ct
+        ct_fp = ct.fingerprint_payload(getattr(timeline, "cut_transitions", None)) if timeline is not None else ()
         if kind == "draft" and spec.get("is_default_mp4", True):
             try:
                 sources = audio_tracks.soundtrack_sources(soundtrack)
@@ -2097,7 +2139,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
                 sources = ()
             existing_master = store.current_full_video(folder, manifest, [*spliced, *replaced], sources,
                                                        key="full_video", blend_seams=True,
-                                                       loop_trim=effective_loop_trim)
+                                                       loop_trim=effective_loop_trim, cut_transitions=ct_fp)
             if existing_master is not None:
                 return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
@@ -2220,19 +2262,25 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
         sources = audio_tracks.soundtrack_sources(soundtrack)
     except ValueError as error:
         return None, _not_rebuilt(error)
+    from . import cut_transitions as ct
+    ct_fp = ct.fingerprint_payload(getattr(timeline, "cut_transitions", None)) if timeline is not None else ()
     fingerprint = store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
-                                               blend_seams=blend_seams, loop_trim=loop_trim, delivery_key=dkey)
+                                               blend_seams=blend_seams, loop_trim=loop_trim,
+                                               cut_transitions=ct_fp, delivery_key=dkey)
     if fingerprint is None:
         return None, "Full video not rebuilt: a segment video or audio source is missing."
     master_fingerprint = (fingerprint if blend_seams
                           else store.full_video_fingerprint(folder, manifest, [*spliced, *replaced], sources,
-                                                            blend_seams=True, loop_trim=loop_trim, delivery_key=dkey))
+                                                            blend_seams=True, loop_trim=loop_trim,
+                                                            cut_transitions=ct_fp, delivery_key=dkey))
     try:
         ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
     except ValueError as error:
         return None, _not_rebuilt(error)
     raw_seams = _video_seams(folder, ordered)
     has_active_seams = any(item is not None for item in raw_seams)
+    raw_transitions = _video_transitions(ordered, timeline)
+    has_active_transitions = any(item is not None for item in raw_transitions)
     deferred_audio = None
     gen_audio = None
     slot_audios = {}
@@ -2263,10 +2311,13 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
+            "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
             "loop_trim": bool(loop_trim), "delivery": spec,
             "windows": _video_windows(folder, ordered),
-            "seams": raw_seams if blend_seams else None, "audio": audio,
-            "_generated_audio": gen_audio, "_slot_audios": slot_audios, "_deferred_audio": deferred_audio,
+            "seams": raw_seams if blend_seams else None,
+            "transitions": raw_transitions if has_active_transitions else None,
+            "audio": audio, "_generated_audio": gen_audio, "_slot_audios": slot_audios,
+            "_deferred_audio": deferred_audio,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
 
 
@@ -2331,6 +2382,8 @@ def _finish_full_video(plan):
         )
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix(ext)}.{threading.get_ident()}.tmp{ext}")
     seams = plan.get("seams")
+    transitions = plan.get("transitions")
+    ct_fp = plan.get("cut_transitions") or ()
     report = {}
     kwargs = {
         "temporary": temporary,
@@ -2344,6 +2397,8 @@ def _finish_full_video(plan):
     }
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
+    if transitions and any(item is not None for item in transitions):
+        kwargs["transitions"] = transitions
     if plan.get("check_cancel") is not None:
         kwargs["check_cancel"] = plan["check_cancel"]
     written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
@@ -2351,7 +2406,8 @@ def _finish_full_video(plan):
     if written is None:
         return note
     promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
-                and not plan.get("has_active_seams") and plan.get("master_fingerprint") is not None)
+                and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
+                and plan.get("master_fingerprint") is not None)
     expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
     verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
     target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
@@ -2364,11 +2420,11 @@ def _finish_full_video(plan):
         joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
         if (joined != plan["segments"] or store.full_video_fingerprint(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                blend_seams=verify_blend, loop_trim=loop_trim, delivery_key=dkey) != expected_fp):
+                blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
             discarded_written = True
         elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                key="full_video", blend_seams=True, loop_trim=loop_trim) is not None:
+                key="full_video", blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp) is not None:
             discarded_written = True
             existing = latest["full_video"]["file"]
             try:
