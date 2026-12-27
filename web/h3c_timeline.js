@@ -25,7 +25,7 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=9914d14584fd';
+import { studio } from './h3c_studio.mjs?v=f3edf10033bb';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=3c5edc01987d';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=73dd77f8cc2b';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=23d9b0745d5a';
@@ -283,6 +283,7 @@ export class TimelineHost {
     this.aiHttpReady = false;
     this._aiSettingsChecked = false;
     this._aiSettingsPromise = null;
+    this._outputNodeDefinitionsPromise = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
       identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? this.node.properties?.h3c_project_id ?? ''}`,
@@ -3046,8 +3047,35 @@ export class TimelineHost {
     };
   }
 
+  loadOutputNodeDefinitions() {
+    if (!this._outputNodeDefinitionsPromise) {
+      const promise = (async () => {
+        const response = await api.fetchApi('/object_info');
+        if (!response || response.ok === false) {
+          throw new Error(`Failed to load /object_info (${response?.status ?? 'error'}).`);
+        }
+        const raw = await response.json();
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('Invalid /object_info response.');
+        }
+        return Object.fromEntries(
+          Object.entries(raw)
+            .filter(([, def]) => Boolean(def?.output_node))
+            .map(([classType]) => [classType, {output_node: true}]),
+        );
+      })().catch((error) => {
+        if (this._outputNodeDefinitionsPromise === promise) {
+          this._outputNodeDefinitionsPromise = null;
+        }
+        throw error;
+      });
+      this._outputNodeDefinitionsPromise = promise;
+    }
+    return this._outputNodeDefinitionsPromise;
+  }
+
   async captureBatchGraph() {
-    const definitions = await (await api.fetchApi('/object_info')).json();
+    const definitions = await this.loadOutputNodeDefinitions();
     const snapshot = await app.graphToPrompt();
     const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
     if (!this.project && this.projectStore.projectId) {
@@ -3129,7 +3157,7 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions=await (await api.fetchApi('/object_info')).json();
+      const definitions = await this.loadOutputNodeDefinitions();
       const post = () => this.postRun(definitions, box, bridge, one, receipt, layer, {
         patch,
         flatten: opts.flatten ?? null,
@@ -3198,7 +3226,7 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions = await (await api.fetchApi('/object_info')).json();
+      const definitions = await this.loadOutputNodeDefinitions();
       const postStep = async (stepIndex) => {
         const step = steps[stepIndex];
         if (!step) throw Object.assign(new Error(`Batch step ${stepIndex + 1} is missing.`), {status: 400});
