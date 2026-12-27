@@ -1143,7 +1143,7 @@ const CSS = `
 .h3cet-playhead-cap { position: absolute; top: 0; transform: translateX(-50%); width: 10px; height: 10px; background: #ff6b6b; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); z-index: 15; pointer-events: none; }
 .h3cet-rail { width: 68px; min-width: 68px; background: #161922; border-right: 1px solid #262b38; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; padding: 3px 5px; position: sticky; left: 0; z-index: 12; flex-shrink: 0; box-sizing: border-box; }
 .h3cet-rail-name { font-size: 10.5px; font-weight: 600; color: #9ea7b8; line-height: 1.2; }
-.h3cet-rail-sub { font-size: 9.5px; color: #717b8e; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.h3cet-rail-sub { font-size: 9.5px; color: var(--h3c-text-muted, #9ca5b5); margin-top: 2px; font-variant-numeric: tabular-nums; }
 .h3cet-ruler-row { display: flex; height: 26px; min-height: 26px; background: #151922; border-bottom: 1px solid #262b38; position: relative; z-index: 8; cursor: pointer; flex-shrink: 0; }
 .h3cet-ruler-track { flex: 1; position: relative; overflow: hidden; }
 .h3cet-tick { position: absolute; top: 0; bottom: 0; pointer-events: none; }
@@ -1255,7 +1255,7 @@ const CSS = `
 .h3cet-takes-pill { margin-left: auto; font-size: 9.5px; color: #b5bece; background: rgba(255,255,255,0.08); border-radius: 999px; padding: 0 5px; line-height: 15px; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .h3cet-clip-thumb { position: relative; height: 94px; background: #0c0f16; overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .h3cet-clip-thumb img, .h3cet-clip-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
-.h3cet-thumb-empty { font-size: 10.5px; color: #566075; text-align: center; padding: 6px; user-select: none; }
+.h3cet-thumb-empty { font-size: 10.5px; color: var(--h3c-text-subtle, #8e98ab); text-align: center; padding: 6px; user-select: none; }
 .h3cet-hover-play { position: absolute; inset: 0; background: linear-gradient(180deg, transparent 52%, rgba(10,12,18,0.78) 100%); opacity: 0; display: flex; align-items: flex-end; justify-content: flex-start; gap: var(--h3c-target-gap, 4px); padding: 5px 6px; pointer-events: none; transition: opacity 120ms; z-index: 4; }
 .h3cet-clip-card:hover .h3cet-hover-play, .h3cet-clip-card:focus-within .h3cet-hover-play, .h3cet-clip-card.is-playing .h3cet-hover-play { opacity: 1; }
 .h3cet-hover-play-btn { pointer-events: auto; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); border-radius: 50%; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(18,22,30,0.9); border: 1px solid rgba(255,255,255,0.28); color: #fff; cursor: pointer; }
@@ -1337,7 +1337,7 @@ const CSS = `
 .h3cet-p-edit-hint svg { width: 11px; height: 11px; }
 .h3cet-prompt-cell:hover .h3cet-p-edit-hint, .h3cet-prompt-cell.is-selected .h3cet-p-edit-hint { color: #9ec0f8; }
 .h3cet-p-preview { flex: 0 0 auto; padding: 2px 7px 0; font-size: 11px; line-height: 1.38; max-height: 33px; color: #ced6e6; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
-.h3cet-p-preview.is-placeholder { color: #667185; font-style: italic; }
+.h3cet-p-preview.is-placeholder { color: var(--h3c-text-subtle, #8e98ab); font-style: italic; }
 .h3cet-p-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px 7px 5px; font-size: 9.5px; color: #7f8a9f; flex-shrink: 0; overflow: hidden; }
 .h3cet-p-foot-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .h3cet-calm-mem { font-size: 9px; font-weight: 600; border-radius: 999px; padding: 0 5px; line-height: 14px; border: 1px solid #353d4f; color: #9ea7b8; white-space: nowrap; flex-shrink: 0; }
@@ -1346,7 +1346,7 @@ const CSS = `
 .h3cet-calm-mem.mem-selected { border-color: rgba(142,224,104,0.6); color: #c8f7b5; background: rgba(142,224,104,0.14); }
 .h3cet-audio-row { display: flex; min-height: 52px; background: #11161c; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
 .h3cet-audio-track { flex: 1; padding: 6px 10px; position: relative; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.h3cet-audio-empty { font-size: 11px; color: #677286; padding: 8px 4px; }
+.h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 38px; width: 100%; }
 .h3cet-audio-clip { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.14); border: 1px solid rgba(79,167,196,0.45); border-radius: 5px; overflow: hidden; cursor: grab; contain: layout style; touch-action: none; }
 .h3cet-audio-clip:hover { border-color: #7cd0ec; }
@@ -1371,7 +1371,7 @@ const CSS = `
 .h3cet-empty-lane { display: flex; height: 40px; min-height: 40px; flex-shrink: 0; border-bottom: 1px solid #1e2330; position: relative; transition: background-color 120ms ease; }
 .h3cet-empty-lane:hover { background: rgba(111,163,239,0.045); }
 .h3cet-empty-lane.is-drop-over { background: rgba(111,163,239,0.12); outline: 1.5px dashed #6fa3ef; outline-offset: -2px; }
-.h3cet-empty-rail { flex-direction: row; align-items: center; justify-content: flex-start; gap: 4px; background: #141820; color: #677286; font-size: 10px; font-weight: 600; transition: color 120ms ease, background-color 120ms ease; }
+.h3cet-empty-rail { flex-direction: row; align-items: center; justify-content: flex-start; gap: 4px; background: #141820; color: var(--h3c-text-subtle, #8e98ab); font-size: 10px; font-weight: 600; transition: color 120ms ease, background-color 120ms ease; }
 .h3cet-empty-rail svg { width: 13px; height: 13px; flex-shrink: 0; opacity: 0.72; }
 .h3cet-empty-lane:hover .h3cet-empty-rail { color: #b7c2d6; background: #191e29; }
 .h3cet-empty-lane-body { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; padding: 0 10px 0 16px; background-image: repeating-linear-gradient(to right, rgba(68,78,98,0.18) 0 1px, transparent 1px var(--h3cet-grid-step, 96px)); background-position: 10px 0; }
@@ -1380,7 +1380,7 @@ const CSS = `
 .h3cet-root .h3cet-empty-lane-btn svg { width: 12px; height: 12px; flex-shrink: 0; }
 .h3cet-root .h3cet-empty-lane-btn:hover:not(:disabled), .h3cet-empty-lane:hover .h3cet-empty-lane-btn:not(:disabled) { border-color: rgba(110,165,255,0.58); background: rgba(110,165,255,0.08); color: #dce7fa; }
 .h3cet-root .h3cet-empty-lane-btn:disabled { opacity: 0.4; cursor: default; }
-.h3cet-empty-lane-hint { margin-left: 8px; font-size: 10.5px; color: #545e73; white-space: nowrap; pointer-events: none; transition: color 120ms ease; }
+.h3cet-empty-lane-hint { margin-left: 8px; font-size: 10.5px; color: var(--h3c-text-subtle, #8e98ab); white-space: nowrap; pointer-events: none; transition: color 120ms ease; }
 .h3cet-empty-lane:hover .h3cet-empty-lane-hint { color: #8390a8; }
 .h3cet-empty-fill { flex: 1 1 auto; display: flex; min-height: 40px; }
 .h3cet-empty-rail-fill { justify-content: flex-start; padding: 0; background-color: #13171f; background-image: repeating-linear-gradient(to bottom, transparent 0 39px, rgba(35,41,56,0.72) 39px 40px); }
@@ -1393,7 +1393,7 @@ const CSS = `
 .h3cet-root .h3cet-footer-btn:disabled { opacity: 0.42; cursor: default; }
 .h3cet-footer-status { font-size: 11px; color: #8c95a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-variant-numeric: tabular-nums; }
 .h3cet-footer-status.is-warn { color: #edbd83; }
-.h3cet-footer-hints { margin-left: auto; font-size: 10.5px; color: #6e778a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+.h3cet-footer-hints { margin-left: auto; font-size: 10.5px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
 
 /* Unified Floating Composer (580px, #191d24, borderless prompt, hover-raised chips, inline More) */
 .h3cet-composer { position: absolute; z-index: 45; width: min(580px, calc(100% - 24px)); max-height: min(640px, calc(100% - 48px)); background: #191d24; border: 1px solid #444d5e; border-radius: 14px; box-shadow: 0 18px 48px -10px rgba(0,0,0,0.78); display: flex; flex-direction: column; overflow: hidden; color: #dfe3ea; }
