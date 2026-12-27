@@ -28,6 +28,8 @@ import threading
 from collections import OrderedDict
 from dataclasses import fields, is_dataclass
 
+from . import atomic_io
+
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
@@ -302,11 +304,9 @@ def save(namespace, key, value, record):
     tensors = {}
     spec = _pack(value, tensors)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    save_file(tensors, path + ".tmp", metadata={"h3c_disk_cache": json.dumps(spec)})
-    os.replace(path + ".tmp", path)
-    with open(sidecar + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=1)
-    os.replace(sidecar + ".tmp", sidecar)
+    with atomic_io.atomic_write_path(path, prefix=f".{os.path.basename(path)}.", suffix=".tmp") as tmp_path:
+        save_file(tensors, tmp_path, metadata={"h3c_disk_cache": json.dumps(spec)})
+    atomic_io.atomic_write_json(sidecar, record, indent=1, prefix=f".{os.path.basename(sidecar)}.", suffix=".tmp")
 
 
 def load(namespace, key):

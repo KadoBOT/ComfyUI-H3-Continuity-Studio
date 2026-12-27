@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 import folder_paths
 
+from . import atomic_io
+
 FOLDER = "h3c_story"
 MAX_KEY_LENGTH = 4096
 BAD_URL = "Enter a base URL that starts with http:// or https://."
@@ -62,10 +64,7 @@ def save(base_url, key):
     else:
         keys.pop(host, None)
     path = _path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(keys, f)
-    os.replace(path + ".tmp", path)
+    atomic_io.atomic_write_json(path, keys, indent=None, prefix=".story_keys_", suffix=".tmp")
     return sorted(keys)
 
 

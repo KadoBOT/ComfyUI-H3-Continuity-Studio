@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from .context import ExtensionContext
@@ -51,40 +52,36 @@ def run_hook(
     """Run a hook synchronously across the active extension stack in order."""
     _validate_hook_name(hook_name)
     current = dict(payload)
-    prev_config = ctx.config
-    try:
-        for loaded, merged_config in stack:
-            fn = loaded.hooks.get(hook_name)
-            if fn is None:
-                continue
-            ext_id = loaded.record.id
-            if inspect.iscoroutinefunction(fn):
-                raise ExtensionHookError(
-                    ext_id,
-                    hook_name,
-                    TypeError("Async hook cannot be called from sync run_hook(); use run_hook_async()"),
-                )
-            ctx.config = dict(merged_config)
-            try:
-                res = fn(current, ctx)
-            except ExtensionHookError:
-                raise
-            except Exception as exc:
-                raise ExtensionHookError(ext_id, hook_name, exc) from exc
+    for loaded, merged_config in stack:
+        fn = loaded.hooks.get(hook_name)
+        if fn is None:
+            continue
+        ext_id = loaded.record.id
+        if inspect.iscoroutinefunction(fn):
+            raise ExtensionHookError(
+                ext_id,
+                hook_name,
+                TypeError("Async hook cannot be called from sync run_hook(); use run_hook_async()"),
+            )
+        call_ctx = replace(ctx, config=dict(merged_config))
+        try:
+            res = fn(current, call_ctx)
+        except ExtensionHookError:
+            raise
+        except Exception as exc:
+            raise ExtensionHookError(ext_id, hook_name, exc) from exc
 
-            if inspect.isawaitable(res):
-                _close_if_coroutine(res)
-                raise ExtensionHookError(
-                    ext_id,
-                    hook_name,
-                    TypeError("Hook returned an awaitable in sync run_hook(); use run_hook_async()"),
-                )
-            current = _merge_hook_result(ext_id, hook_name, current, res)
-            if hook_name == "post_assemble" and current.get("handled") is True:
-                break
-        return current
-    finally:
-        ctx.config = prev_config
+        if inspect.isawaitable(res):
+            _close_if_coroutine(res)
+            raise ExtensionHookError(
+                ext_id,
+                hook_name,
+                TypeError("Hook returned an awaitable in sync run_hook(); use run_hook_async()"),
+            )
+        current = _merge_hook_result(ext_id, hook_name, current, res)
+        if hook_name == "post_assemble" and current.get("handled") is True:
+            break
+    return current
 
 
 async def run_hook_async(
@@ -96,32 +93,28 @@ async def run_hook_async(
     """Run a hook asynchronously, awaiting async def hooks and offloading sync hooks to a thread."""
     _validate_hook_name(hook_name)
     current = dict(payload)
-    prev_config = ctx.config
-    try:
-        for loaded, merged_config in stack:
-            fn = loaded.hooks.get(hook_name)
-            if fn is None:
-                continue
-            ext_id = loaded.record.id
-            ctx.config = dict(merged_config)
-            try:
-                if inspect.iscoroutinefunction(fn):
-                    res = await fn(current, ctx)
-                else:
-                    res = await asyncio.to_thread(fn, current, ctx)
-                    if inspect.isawaitable(res):
-                        res = await res
-            except ExtensionHookError:
-                raise
-            except Exception as exc:
-                raise ExtensionHookError(ext_id, hook_name, exc) from exc
+    for loaded, merged_config in stack:
+        fn = loaded.hooks.get(hook_name)
+        if fn is None:
+            continue
+        ext_id = loaded.record.id
+        call_ctx = replace(ctx, config=dict(merged_config))
+        try:
+            if inspect.iscoroutinefunction(fn):
+                res = await fn(current, call_ctx)
+            else:
+                res = await asyncio.to_thread(fn, current, call_ctx)
+                if inspect.isawaitable(res):
+                    res = await res
+        except ExtensionHookError:
+            raise
+        except Exception as exc:
+            raise ExtensionHookError(ext_id, hook_name, exc) from exc
 
-            current = _merge_hook_result(ext_id, hook_name, current, res)
-            if hook_name == "post_assemble" and current.get("handled") is True:
-                break
-        return current
-    finally:
-        ctx.config = prev_config
+        current = _merge_hook_result(ext_id, hook_name, current, res)
+        if hook_name == "post_assemble" and current.get("handled") is True:
+            break
+    return current
 
 
 def call_tool(
@@ -145,33 +138,28 @@ def call_tool(
             TypeError("Async tool cannot be called from sync call_tool(); use call_tool_async()"),
         )
 
-    prev_config = ctx.config
+    call_ctx = replace(ctx, config=dict(config) if config is not None else dict(ctx.config))
     try:
-        if config is not None:
-            ctx.config = dict(config)
-        try:
-            res = fn(dict(payload), ctx)
-        except ExtensionHookError:
-            raise
-        except Exception as exc:
-            raise ExtensionHookError(ext.record.id, label, exc) from exc
+        res = fn(dict(payload), call_ctx)
+    except ExtensionHookError:
+        raise
+    except Exception as exc:
+        raise ExtensionHookError(ext.record.id, label, exc) from exc
 
-        if inspect.isawaitable(res):
-            _close_if_coroutine(res)
-            raise ExtensionHookError(
-                ext.record.id,
-                label,
-                TypeError("Tool returned an awaitable in sync call_tool(); use call_tool_async()"),
-            )
-        if not isinstance(res, dict):
-            raise ExtensionHookError(
-                ext.record.id,
-                label,
-                TypeError(f"Tool must return a dict, got {type(res).__name__}"),
-            )
-        return res
-    finally:
-        ctx.config = prev_config
+    if inspect.isawaitable(res):
+        _close_if_coroutine(res)
+        raise ExtensionHookError(
+            ext.record.id,
+            label,
+            TypeError("Tool returned an awaitable in sync call_tool(); use call_tool_async()"),
+        )
+    if not isinstance(res, dict):
+        raise ExtensionHookError(
+            ext.record.id,
+            label,
+            TypeError(f"Tool must return a dict, got {type(res).__name__}"),
+        )
+    return res
 
 
 async def call_tool_async(
@@ -188,31 +176,26 @@ async def call_tool_async(
         raise KeyError(f"Extension {ext.record.id!r} does not export tool {tool_name!r}")
 
     label = f"tool:{tool_name}"
-    prev_config = ctx.config
+    call_ctx = replace(ctx, config=dict(config) if config is not None else dict(ctx.config))
     try:
-        if config is not None:
-            ctx.config = dict(config)
-        try:
-            if inspect.iscoroutinefunction(fn):
-                res = await fn(dict(payload), ctx)
-            else:
-                res = await asyncio.to_thread(fn, dict(payload), ctx)
-                if inspect.isawaitable(res):
-                    res = await res
-        except ExtensionHookError:
-            raise
-        except Exception as exc:
-            raise ExtensionHookError(ext.record.id, label, exc) from exc
+        if inspect.iscoroutinefunction(fn):
+            res = await fn(dict(payload), call_ctx)
+        else:
+            res = await asyncio.to_thread(fn, dict(payload), call_ctx)
+            if inspect.isawaitable(res):
+                res = await res
+    except ExtensionHookError:
+        raise
+    except Exception as exc:
+        raise ExtensionHookError(ext.record.id, label, exc) from exc
 
-        if not isinstance(res, dict):
-            raise ExtensionHookError(
-                ext.record.id,
-                label,
-                TypeError(f"Tool must return a dict, got {type(res).__name__}"),
-            )
-        return res
-    finally:
-        ctx.config = prev_config
+    if not isinstance(res, dict):
+        raise ExtensionHookError(
+            ext.record.id,
+            label,
+            TypeError(f"Tool must return a dict, got {type(res).__name__}"),
+        )
+    return res
 
 
 __all__ = [

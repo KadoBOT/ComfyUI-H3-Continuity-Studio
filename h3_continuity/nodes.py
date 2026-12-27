@@ -17,7 +17,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import audio_tracks, bridges, latents, media, run_record, store, timing
+from . import atomic_io, audio_tracks, bridges, latents, media, run_record, store, timing
 
 CATEGORY = "H3 Continuity"
 SequenceType = io.Custom("H3C_SEQUENCE")
@@ -66,9 +66,11 @@ class _SequenceRWLock:
             if self._writer == tid:
                 self._writer_depth += 1
                 return
+            if self._readers.get(tid, 0) > 0:
+                raise RuntimeError("Cannot upgrade sequence read lock to write lock on the same thread")
             self._writers_waiting += 1
             try:
-                while self._writer is not None or any(t != tid for t in self._readers):
+                while self._writer is not None or self._readers:
                     self._cond.wait()
                 self._writer = tid
                 self._writer_depth = 1
@@ -1555,8 +1557,10 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
     if waveform is not None:
         segment_audio = (waveform[:, timing.sample_at_frame(front, sample_rate):end_sample], sample_rate)
     file = entry["stem"] + ".mp4"
-    encoded = media.write_segment_video(os.path.join(folder, file), new_images, fps, crf, segment_audio,
-                                        color_space=color_space, codec=codec, metadata=run and run.metadata)
+    video_path = os.path.join(folder, file)
+    with atomic_io.atomic_write_path(video_path, prefix=f".{entry['stem']}.", suffix=".tmp.mp4") as tmp_video:
+        encoded = media.write_segment_video(tmp_video, new_images, fps, crf, segment_audio,
+                                            color_space=color_space, codec=codec, metadata=run and run.metadata)
     if run is not None and run.generation is not None:
         entry["generation"] = run.generation
     overlap_record = None
@@ -1566,15 +1570,9 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
         if overlap_images.shape[0] > 0:
             overlap_file = entry["stem"] + store.OVERLAP_SUFFIX
             overlap_path = os.path.join(folder, overlap_file)
-            overlap_tmp = overlap_path + ".tmp.mp4"
-            try:
+            with atomic_io.atomic_write_path(overlap_path, prefix=f".{entry['stem']}_overlap.", suffix=".tmp.mp4") as overlap_tmp:
                 media.write_segment_video(overlap_tmp, overlap_images, fps, min(int(crf), 10), None,
                                           color_space=color_space, codec=codec)
-                os.replace(overlap_tmp, overlap_path)
-            except BaseException:
-                if os.path.exists(overlap_tmp):
-                    os.remove(overlap_tmp)
-                raise
             overlap_record = {"file": overlap_file, "frames": int(overlap_images.shape[0]), "fps": fps,
                               "color_space": color_space, "codec": codec}
     store.save_first_frame(folder, entry, new_images[0])

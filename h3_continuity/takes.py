@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from safetensors import SafetensorError, safe_open
 
-from . import bridges, layers, replacement, store, timeline as rules, timeline_node
+from . import atomic_io, bridges, layers, replacement, store, timeline as rules, timeline_node
 from . import nodes as continuity
 from . import timeline as rules
 from .timing import tokens_for_frames
@@ -531,9 +531,8 @@ def mark(folder, created, rating, tag):
     else:
         found.pop(created, None)
     path = os.path.join(folder, MARKS)
-    with open(path + ".tmp", "w", encoding="utf-8") as handle:
-        json.dump({"version": 1, "takes": found}, handle, ensure_ascii=False, indent=1)
-    os.replace(path + ".tmp", path)
+    atomic_io.atomic_write_json(path, {"version": 1, "takes": found}, indent=1, ensure_ascii=False,
+                                prefix=".take_marks_", suffix=".tmp")
 
 
 def _marked(created, found):
