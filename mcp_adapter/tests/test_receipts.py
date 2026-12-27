@@ -33,3 +33,21 @@ class ReceiptTest(unittest.TestCase):
                 if child.poll() is None:
                     child.kill()
                     child.communicate()
+
+    def test_locked_acquires_nonblocking_lock_and_loads_once(self):
+        self.assertIsNotNone(ReceiptStore, 'Use durable OS-released receipt locks')
+        with tempfile.TemporaryDirectory() as directory:
+            store = ReceiptStore(Path(directory), 'host')
+            store.write('key', dict(request_sha256='a' * 64, state='queued'))
+            loads = 0
+            orig_load = store.load
+
+            def counted_load(key):
+                nonlocal loads
+                loads += 1
+                return orig_load(key)
+
+            store.load = counted_load
+            with store.locked('key') as record:
+                self.assertEqual(record['state'], 'queued')
+            self.assertEqual(loads, 1)

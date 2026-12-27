@@ -246,6 +246,55 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
   return {audioTracks, replacesClipAudio: audioTracks.length > 0};
 }
 
+function findBoxStatus(statusBoxes, box, index) {
+  const positional = statusBoxes[index];
+  if (positional && typeof positional === 'object' && positional.id === box.id) return positional;
+  if (box.id) {
+    for (let j = statusBoxes.length - 1; j >= 0; j--) {
+      const item = statusBoxes[j];
+      if (item && typeof item === 'object' && item.id === box.id) return item;
+    }
+  }
+  return positional && typeof positional === 'object' && !positional.id ? positional : null;
+}
+
+/**
+ * Lightweight playability check matching buildSequencePlaylist(state, status).segments.length > 0
+ * without building status maps, splicing bridges, projecting audio windows, or formatting keys.
+ */
+export function hasPlayableSequence(state, status) {
+  if (!status || status.ok === false) return false;
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  const statusBoxes = Array.isArray(status.boxes) ? status.boxes : [];
+  if (!boxes.length || !statusBoxes.length) return false;
+
+  if (!tracks.enabled(state)) {
+    for (let i = 0; i < boxes.length; i++) {
+      if (visibleFrames(state, i) > 0) {
+        return Boolean(extractBoxFile(findBoxStatus(statusBoxes, boxes[i], i)));
+      }
+    }
+    return false;
+  }
+
+  let anyFile = false;
+  for (let i = 0; i < statusBoxes.length; i++) {
+    if (extractBoxFile(statusBoxes[i])) {
+      anyFile = true;
+      break;
+    }
+  }
+  if (!anyFile) return false;
+
+  const rawSpans = tracks.visibleSpans(state, (box, index) => visibleFrames(state, index));
+  for (const span of rawSpans) {
+    if (span.end <= span.start || span.id == null) continue;
+    const idx = boxes.findIndex((b) => b.id === span.id);
+    return idx >= 0 && Boolean(extractBoxFile(findBoxStatus(statusBoxes, boxes[idx], idx)));
+  }
+  return false;
+}
+
 /**
  * Pure playlist builder mirroring timeline playback order, trims, stacks, bridges, loop trim,
  * multi-track visibleSpans (gaps & overlap switches), contiguous rendered prefix, and soundtrack windows.
