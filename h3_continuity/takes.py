@@ -552,13 +552,18 @@ def _marked(created, found):
 
 
 def _generation(entry):
-    """{"generation": what made a take}, for its row: the size and length of its video, then the models and LoRAs its
-    run loaded. Takes saved before those were recorded have only the video's; {} when there is nothing to say."""
+    """{"generation": what made a take}, for its row: the size and length of its video, then the models, LoRAs, and
+    optional weight provenance its run loaded. Takes saved before those were recorded have only the video's; {} when
+    there is nothing to say."""
     video, run = entry.get("video"), entry.get("generation")
     found = {key: video[key] for key in ("width", "height", "frames", "fps")
              if isinstance(video, dict) and video.get(key)}
     if isinstance(run, dict):
         found.update({key: run[key] for key in ("models", "loras") if isinstance(run.get(key), list)})
+        found.update({key: run[key] for key in ("vaes", "clips", "weight_dtypes")
+                      if isinstance(run.get(key), list) and run[key]})
+        if isinstance(run.get("fingerprints"), dict) and run["fingerprints"]:
+            found["fingerprints"] = run["fingerprints"]
     return {"generation": found} if found else {}
 
 
