@@ -5,7 +5,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { liveBadge, progressText } from './h3c_render_watch.mjs?v=3b4392918e3f';
-import { isBatchActive, isBatchNotice, isBatchPaused } from './h3c_batch_client.mjs?v=7e79d74f39f5';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchRecoverable } from './h3c_batch_client.mjs?v=b835680e8117';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -852,6 +852,15 @@ export class Studio {
     this.cancelBatchButton = button('Cancel batch', 'Cancel this server batch without affecting other workflows',
       () => this.host?.stop?.({directOnly: false})?.catch?.(() => {}), 'h3cx-cancel-batch');
     this.cancelBatchButton.hidden = true;
+    this.retryBatchButton = button('Retry failed', 'Requeue this batch starting from the failed step',
+      () => this.host?.retryFailedBatch?.()?.catch?.(() => {}), 'h3ct-primary h3cx-retry-batch');
+    this.retryBatchButton.hidden = true;
+    this.continueBatchButton = button('Continue remaining', 'Run a fresh batch preflight for remaining clips and layers',
+      () => this.host?.continueRemainingBatch?.()?.catch?.(() => {}), 'h3cx-continue-batch');
+    this.continueBatchButton.hidden = true;
+    this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
+      () => this.host?.dismissBatchNotice?.(), 'h3cx-dismiss-batch');
+    this.dismissBatchButton.hidden = true;
     this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
@@ -918,7 +927,7 @@ export class Studio {
       this._activityOverride?.onAction?.();
     });
     this.activityActionBtn.hidden = true;
-    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
+    activity.append(this.progressEl, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn);
     this.activity = activity;
     this.notice = el('div', 'h3cx-notice');
 
@@ -1752,6 +1761,9 @@ export class Studio {
       && (this.pauseButton?.hidden ?? true)
       && (this.resumeButton?.hidden ?? true)
       && (this.cancelBatchButton?.hidden ?? true)
+      && (this.retryBatchButton?.hidden ?? true)
+      && (this.continueBatchButton?.hidden ?? true)
+      && (this.dismissBatchButton?.hidden ?? true)
       && (this.activityStopBtn?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
@@ -2772,6 +2784,11 @@ export class Studio {
     }
     if (this.resumeButton) this.resumeButton.hidden = managed || !batchPaused;
     if (this.cancelBatchButton) this.cancelBatchButton.hidden = managed || !batchPaused;
+    const hostBatchActive = Boolean(host.batchActive?.());
+    const batchRecoverable = !managed && !batchActive && !hostBatchActive && isBatchRecoverable(batch);
+    if (this.retryBatchButton) this.retryBatchButton.hidden = !batchRecoverable;
+    if (this.continueBatchButton) this.continueBatchButton.hidden = !batchRecoverable;
+    if (this.dismissBatchButton) this.dismissBatchButton.hidden = !batchRecoverable;
     this._syncStillBatchActivity(host);
     this._syncActivityVisibility();
     this.renderNavigation();

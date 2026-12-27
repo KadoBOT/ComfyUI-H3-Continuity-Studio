@@ -5,11 +5,13 @@ import {
   batchProgressText,
   cancelBatch,
   createBatch,
+  extractRetrySteps,
   getBatch,
   isBatchActive,
   isBatchBlocking,
   isBatchNotice,
   isBatchPaused,
+  isBatchRecoverable,
   listBatches,
   normalizeBatchEvent,
   pauseBatch,
@@ -64,6 +66,15 @@ test('BATCHES_URL and batch state predicates match contract', () => {
   assert.equal(isBatchNotice({state: 'succeeded'}), false);
   assert.equal(isBatchNotice({state: 'running'}), false);
   assert.equal(isBatchNotice(null), false);
+
+  assert.equal(isBatchRecoverable({state: 'failed'}), true);
+  assert.equal(isBatchRecoverable({state: 'cancelled', error: {code: 'interrupted'}}), true);
+  assert.equal(isBatchRecoverable({state: 'cancelled', error: {code: 'removed_from_queue'}}), true);
+  assert.equal(isBatchRecoverable({state: 'cancelled', error: {code: 'cancelled'}}), false);
+  assert.equal(isBatchRecoverable({state: 'paused'}), false);
+  assert.equal(isBatchRecoverable({state: 'running'}), false);
+  assert.equal(isBatchRecoverable({state: 'succeeded'}), false);
+  assert.equal(isBatchRecoverable(null), false);
 });
 
 test('listBatches builds URL query params and returns response payload', async () => {
@@ -218,7 +229,7 @@ test('batchProgressText formats every batch state and isolates unrelated watch s
       current_label: 'Clip 7',
       error: {code: 'execution_error', message: 'Out of memory'},
     }),
-    'Batch stopped after a failed run (Clip 7: Out of memory). 133 runs left; press Render to carry on.',
+    'Batch failed (Clip 7: Out of memory) · 133 runs remaining.',
   );
 
   assert.equal(
@@ -228,7 +239,7 @@ test('batchProgressText formats every batch state and isolates unrelated watch s
       completed_steps: 6,
       error: {code: 'interrupted', message: 'Stopped: the running prompt was interrupted.'},
     }),
-    'Batch stopped: the running prompt was interrupted. 133 runs left; press Render to carry on.',
+    'Batch stopped (the running prompt was interrupted) · 133 runs remaining.',
   );
 
   assert.equal(
@@ -236,9 +247,10 @@ test('batchProgressText formats every batch state and isolates unrelated watch s
       state: 'cancelled',
       total_steps: 139,
       completed_steps: 6,
+      current_label: 'Clip 7',
       error: {code: 'removed_from_queue', message: "Stopped: the queued run was removed from ComfyUI's queue."},
     }),
-    "Batch stopped: the queued run was removed from ComfyUI's queue. 133 runs left; press Render to carry on.",
+    "Batch stopped (Clip 7: the queued run was removed from ComfyUI's queue) · 133 runs remaining.",
   );
 
   assert.equal(
@@ -471,4 +483,47 @@ test('stopScopedRuns cancels blocking server batch or deletes/interrupts only ow
     }),
     (err) => err.status === 503 && /busy/.test(err.message),
   );
+});
+
+test('extractRetrySteps slices steps from current_index, preserves step flags, and supports unrendered mode', () => {
+  const failedStepsBatch = {
+    id: 'b-fail',
+    mode: 'steps',
+    state: 'failed',
+    total_steps: 4,
+    current_index: 1,
+    completed_steps: 1,
+    steps: [
+      {index: 0, kind: 'box', id: 'b1', number: 1, label: 'Clip 1', state: 'succeeded', prompt_id: 'p1', defer_full_video: true},
+      {index: 1, kind: 'box', id: 'b2', number: 2, label: 'Clip 2', role: 'outdated', unfreeze_ending: true, keep_seed: true, state: 'failed', prompt_id: 'p2', error: {code: 'oom'}},
+      {index: 2, kind: 'layer', id: 'l1', box_id: 'b2', box_number: 2, label: 'Clip 2 · Video A', keep_seed: true, state: 'pending', prompt_id: null},
+      {index: 3, kind: 'bridge', id: 'b3', number: 3, mode: 'insert', label: 'Bridge 2→3', state: 'pending', prompt_id: null},
+    ],
+  };
+  const extracted = extractRetrySteps(failedStepsBatch);
+  assert.equal(extracted.mode, 'steps');
+  assert.equal(extracted.remainingCount, 3);
+  assert.deepEqual(extracted.steps, [
+    {kind: 'box', id: 'b2', number: 2, label: 'Clip 2', role: 'outdated', unfreeze_ending: true, keep_seed: true, defer_full_video: true},
+    {kind: 'layer', id: 'l1', box_id: 'b2', box_number: 2, label: 'Clip 2 · Video A', keep_seed: true, defer_full_video: true},
+    {kind: 'bridge', id: 'b3', number: 3, mode: 'insert', label: 'Bridge 2→3', defer_full_video: false},
+  ]);
+
+  // Single remaining step has defer_full_video: false.
+  const lastStepOnly = extractRetrySteps({...failedStepsBatch, current_index: 3, completed_steps: 3});
+  assert.equal(lastStepOnly.remainingCount, 1);
+  assert.equal(lastStepOnly.steps[0].defer_full_video, false);
+
+  // Unrendered mode returns remainingCount without explicit steps.
+  const unrendered = extractRetrySteps({
+    id: 'b-unr',
+    mode: 'unrendered',
+    state: 'failed',
+    total_steps: 8,
+    current_index: 2,
+    completed_steps: 2,
+  });
+  assert.deepEqual(unrendered, {mode: 'unrendered', steps: [], remainingCount: 6});
+
+  assert.deepEqual(extractRetrySteps(null), {mode: 'steps', steps: [], remainingCount: 0});
 });

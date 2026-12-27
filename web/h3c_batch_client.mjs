@@ -17,10 +17,56 @@ export function isBatchPaused(batch) {
   return Boolean(batch && batch.state === 'paused');
 }
 
-export function isBatchNotice(batch) {
+export function isBatchRecoverable(batch) {
   if (!batch) return false;
-  if (batch.state === 'paused' || batch.state === 'failed') return true;
+  if (batch.state === 'failed') return true;
   return batch.state === 'cancelled' && NOTICE_CANCEL_CODES.has(batch.error?.code);
+}
+
+export function isBatchNotice(batch) {
+  return isBatchPaused(batch) || isBatchRecoverable(batch);
+}
+
+export function extractRetrySteps(batch) {
+  if (!batch || typeof batch !== 'object') {
+    return {mode: 'steps', steps: [], remainingCount: 0};
+  }
+  const mode = batch.mode === 'unrendered' ? 'unrendered' : 'steps';
+  const total = nonNegInt(batch.total_steps);
+  const completed = nonNegInt(batch.completed_steps);
+  const rawSteps = Array.isArray(batch.steps) ? batch.steps : [];
+  const startIndex = Math.max(0, nonNegInt(batch.current_index));
+
+  if (mode === 'unrendered') {
+    const remainingFromSteps = rawSteps.length > 0 ? Math.max(0, rawSteps.length - startIndex) : 0;
+    const remainingCount = remainingFromSteps || Math.max(0, total - completed);
+    return {mode: 'unrendered', steps: [], remainingCount};
+  }
+
+  if (!rawSteps.length || startIndex >= rawSteps.length) {
+    return {mode: 'steps', steps: [], remainingCount: 0};
+  }
+
+  const sliced = rawSteps.slice(startIndex).filter((step) => step && typeof step === 'object');
+  const lastIdx = sliced.length - 1;
+  const steps = sliced.map((step, i) => {
+    const clean = {
+      kind: step.kind,
+      id: step.id,
+      defer_full_video: i < lastIdx,
+    };
+    if (step.number != null) clean.number = step.number;
+    if (step.box_id != null) clean.box_id = step.box_id;
+    if (step.box_number != null) clean.box_number = step.box_number;
+    if (step.label) clean.label = step.label;
+    if (step.role) clean.role = step.role;
+    if (step.reason) clean.reason = step.reason;
+    if (step.mode) clean.mode = step.mode;
+    if (step.kind === 'box' && step.unfreeze_ending) clean.unfreeze_ending = true;
+    if (step.keep_seed === true) clean.keep_seed = true;
+    return clean;
+  });
+  return {mode: 'steps', steps, remainingCount: steps.length};
 }
 
 function requireBatchId(id) {
@@ -225,12 +271,15 @@ export function batchProgressText(batch, watch = null) {
       const message = cleanLine(batch.error?.message);
       const detail = [label, message].filter(Boolean).join(': ');
       const context = detail ? ` (${detail})` : '';
-      return `Batch stopped after a failed run${context}. ${runCount(left)} left; press Render to carry on.`;
+      return `Batch failed${context} · ${runCount(left)} remaining.`;
     }
     case 'cancelled': {
       if (!NOTICE_CANCEL_CODES.has(batch.error?.code)) return null;
       const left = Math.max(0, total - completed);
-      return `Batch stopped: ${cancelReasonText(batch.error)}. ${runCount(left)} left; press Render to carry on.`;
+      const label = cleanLine(batch.current_label);
+      const reason = cancelReasonText(batch.error);
+      const detail = [label, reason].filter(Boolean).join(': ');
+      return `Batch stopped (${detail}) · ${runCount(left)} remaining.`;
     }
     case 'succeeded':
     default:
