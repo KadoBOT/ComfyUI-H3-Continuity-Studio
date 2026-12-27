@@ -1,5 +1,5 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=30cfc6219e83';
+import {LibraryManager} from './h3c_library_manager.mjs?v=0ed1e471fa8d';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -9,17 +9,18 @@ import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError } fro
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=aff479648b92';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=f29fb9f1768f';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=38affc67ea27';
-import {historyShortcut} from './h3c_history.mjs?v=1538fcf50250';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=4c90ca067806';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=8f112735497a';
+import {historyShortcut} from './h3c_history.mjs?v=941b114f3b01';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=9513507275ce';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=a49b06ac5e33';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=6474abffd192';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -693,6 +694,11 @@ export class Studio {
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
     root.setAttribute('aria-label', 'H3 Studio');
+    this.focusManager = createModalFocusManager({
+      container: () => this.root,
+      inertSiblingsOf: () => this.root,
+      initialFocus: () => this.root,
+    });
     rememberDisclosures(root);
     root.addEventListener('keydown', (event) => this.key(event));
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
@@ -2220,7 +2226,11 @@ export class Studio {
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
-    this.root.focus();
+    if (opening) {
+      this.focusManager?.activate({previousFocus: this.before, initialFocus: () => this.root});
+    } else {
+      this.root.focus();
+    }
   }
 
   snapshot() {
@@ -2369,9 +2379,8 @@ export class Studio {
     this.moving = false;
     this.pendingFullPlay = false;
     this.pendingRegion = null;
-    const before = this.before;
     this.before = null;
-    if (before?.isConnected && before !== document.body) before.focus();
+    this.focusManager?.deactivate({restoreFocus: true});
   }
 
   setLibrary(page, {link = true, refreshCast = true} = {}) {

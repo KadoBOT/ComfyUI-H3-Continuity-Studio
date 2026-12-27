@@ -86,7 +86,41 @@ def has_clip_edits(timeline, index: int) -> bool:
     return any(not p.get("bypass", False) for p in _box_patches(timeline, index))
 
 
-def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | None) -> tuple[str, dict] | None:
+class TakeIndex:
+    """Lazy request-scoped index of archived takes in `folder`, mapping `created` -> `(take_dir, entry)`.
+
+    Scans `takes.saved_takes(folder)` at most once on the first archived-take lookup and preserves
+    exact `saved_takes` tie-breaking order (newest folder first)."""
+
+    def __init__(self, folder: str | None, *, cancelled=None):
+        self.folder = folder
+        self._cancelled = cancelled
+        self._by_created: dict | None = None
+
+    def find(self, created_id: str | None) -> tuple[str, dict] | None:
+        if not created_id or not self.folder:
+            return None
+        if self._by_created is None:
+            from . import takes
+            by_created: dict = {}
+            kwargs = {"cancelled": self._cancelled} if self._cancelled is not None else {}
+            for item in takes.saved_takes(self.folder, **kwargs):
+                entry = item.get("entry") if isinstance(item, dict) else None
+                if not isinstance(entry, dict):
+                    continue
+                created = entry.get("created")
+                if created and isinstance(created, (str, int, float)) and created not in by_created:
+                    by_created[created] = (os.path.join(self.folder, item["folder"]), entry)
+            self._by_created = by_created
+        return self._by_created.get(created_id)
+
+
+def _find_take_by_created(
+    folder: str,
+    manifest: dict | None,
+    created_id: str | None,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Locate an immutable take by its `created` timestamp across active manifest sections first, then `takes/`."""
     if not created_id:
         return None
@@ -96,6 +130,8 @@ def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | 
                 if isinstance(entry, dict) and entry.get("created") == created_id:
                     return folder, entry
     if folder:
+        if take_index is not None and take_index.folder == folder:
+            return take_index.find(created_id)
         from . import takes
         for item in takes.saved_takes(folder):
             entry = item.get("entry") if isinstance(item, dict) else None
@@ -104,14 +140,20 @@ def _find_take_by_created(folder: str, manifest: dict | None, created_id: str | 
     return None
 
 
-def _resolve_base_entry(folder: str, timeline, manifest: dict | None, index: int) -> tuple[str, dict] | None:
+def _resolve_base_entry(
+    folder: str,
+    timeline,
+    manifest: dict | None,
+    index: int,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Resolve `(entry_dir, entry)` for clip `index`'s base footage (native segment, `source_take`, or `freeze`)."""
     freeze = _box_freeze(timeline, index)
     if freeze is not None:
-        return _find_take_by_created(folder, manifest, freeze.get("source_take"))
+        return _find_take_by_created(folder, manifest, freeze.get("source_take"), take_index=take_index)
     source_take = _box_source_take(timeline, index)
     if source_take is not None:
-        return _find_take_by_created(folder, manifest, source_take)
+        return _find_take_by_created(folder, manifest, source_take, take_index=take_index)
     clip_id = timeline.boxes[index].id
     segments = (manifest or {}).get("segments") or []
     found = next((e for e in segments if isinstance(e, dict) and store.box_of(e) == clip_id), None)
@@ -124,11 +166,16 @@ def _resolve_base_entry(folder: str, timeline, manifest: dict | None, index: int
     return (folder, fallback) if fallback is not None else None
 
 
-def _resolve_patch_entry(folder: str, manifest: dict | None, patch: dict) -> tuple[str, dict] | None:
+def _resolve_patch_entry(
+    folder: str,
+    manifest: dict | None,
+    patch: dict,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
     """Resolve `(entry_dir, entry)` for a patch via pinned `source_take` or active `manifest['patches']`."""
     pinned = patch.get("source_take")
     if pinned:
-        return _find_take_by_created(folder, manifest, pinned)
+        return _find_take_by_created(folder, manifest, pinned, take_index=take_index)
     patch_id = patch.get("id")
     for entry in (manifest or {}).get("patches") or []:
         if isinstance(entry, dict) and entry.get("patch") == patch_id:
@@ -142,6 +189,7 @@ def _active_patches(
     manifest: dict | None,
     index: int,
     main_entry: dict | None,
+    take_index: TakeIndex | None = None,
 ) -> list[tuple[dict, str | None, dict | None]]:
     """Return sorted active, non-stale `(patch, patch_dir, patch_entry)` tuples for clip `index`."""
     active_base_created = (main_entry or {}).get("created")
@@ -154,7 +202,7 @@ def _active_patches(
         if kind == "audio_patch" and audio_mode in ("mute", "duck"):
             result.append((patch, None, None))
             continue
-        found = _resolve_patch_entry(folder, manifest, patch)
+        found = _resolve_patch_entry(folder, manifest, patch, take_index=take_index)
         if found is None:
             continue
         patch_dir, patch_entry = found
@@ -271,6 +319,7 @@ def sources(
     manifest=None,
     base_dir=None,
     active_patches=None,
+    take_index=None,
 ):
     """Fingerprint of what the stack is made of: each video/patch it plays, its files, switch, and clip edits.
     Returns None when a required video has no saved files."""
@@ -296,7 +345,7 @@ def sources(
     }
     if has_clip_edits(timeline, index) or active_patches:
         if active_patches is None:
-            active_patches = _active_patches(folder, timeline, manifest, index, main_entry)
+            active_patches = _active_patches(folder, timeline, manifest, index, main_entry, take_index=take_index)
         trim_in, trim_end, base_frames = _box_trim(timeline, index)
         patch_stamps = []
         for patch, p_dir, p_entry in active_patches:
@@ -361,6 +410,7 @@ def current(
     manifest=None,
     base_dir=None,
     active_patches=None,
+    take_index=None,
 ):
     """The saved stack of clip `index` while it is made of these sources and its files exist, or None."""
     entry = saved(folder, timeline.boxes[index].id)
@@ -374,6 +424,7 @@ def current(
         manifest=manifest,
         base_dir=base_dir,
         active_patches=active_patches,
+        take_index=take_index,
     )
     if entry is None or sig is None or entry.get("sources") != sig:
         return None
@@ -411,7 +462,7 @@ def _needs_compositing(timeline, index, has_layers, active_patches):
     return trim_in > 0 or trim_end < base_frames
 
 
-def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make):
+def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=None):
     """Return `(stack_entry, needs_build)` for clip `index`."""
     clip_id = timeline.boxes[index].id
     has_layers = clip_id in timeline.layers
@@ -431,7 +482,7 @@ def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir,
                     "cuts": [cut for cut in switch["cuts"] if cut["to"] not in missing],
                     "sound": "screen" if switch["sound"] in missing else switch["sound"],
                 }
-    active = _active_patches(folder, timeline, manifest, index, main_entry)
+    active = _active_patches(folder, timeline, manifest, index, main_entry, take_index=take_index)
     if not _needs_compositing(timeline, index, has_layers, active):
         return None, False
     stack = current(
@@ -444,6 +495,7 @@ def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir,
         manifest=manifest,
         base_dir=base_dir,
         active_patches=active,
+        take_index=take_index,
     )
     if stack is None:
         if make:
@@ -464,9 +516,11 @@ def _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir,
     return stack, False
 
 
-def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make):
+def _compose_clip(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=None):
     """Return the current/built stack entry for clip `index`, or None when no compositing applies."""
-    return _compose_clip_state(folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make)[0]
+    return _compose_clip_state(
+        folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=take_index
+    )[0]
 
 
 def ensure_clip_stack(folder, timeline, manifest, index, crf=16, partial=True):
@@ -487,7 +541,7 @@ def ensure_clip_stack(folder, timeline, manifest, index, crf=16, partial=True):
     return main_entry if base_dir == folder else None
 
 
-def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True):
+def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True, take_index=None):
     """Return `(view, waiting_notes, needs_build)` for the first `count` clips without mutating `manifest`."""
     limit = min(count, len(timeline.boxes))
     any_edits = any(has_clip_edits(timeline, i) for i in range(limit))
@@ -513,7 +567,7 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
             continue
         # If the box pins an explicit source_take or freeze, resolve that take rather than the positional segment.
         if _box_source_take(timeline, index) is not None or _box_freeze(timeline, index) is not None:
-            resolved = _resolve_base_entry(folder, timeline, manifest, index)
+            resolved = _resolve_base_entry(folder, timeline, manifest, index, take_index=take_index)
             if resolved is None:
                 segments.append(entry)
                 continue
@@ -528,7 +582,7 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
             base_dir, main_entry = folder, entry
         handled.add(index)
         stack, clip_needs_build = _compose_clip_state(
-            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make
+            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=take_index
         )
         needs_build = needs_build or clip_needs_build
         segments.append(entry if stack is None else {**stack, "index": entry["index"]})
@@ -540,14 +594,14 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
             continue
         if _box_source_take(timeline, index) is None and _box_freeze(timeline, index) is None:
             continue
-        resolved = _resolve_base_entry(folder, timeline, manifest, index)
+        resolved = _resolve_base_entry(folder, timeline, manifest, index, take_index=take_index)
         if resolved is None:
             continue
         base_dir, main_entry = resolved
         if not main_entry.get("video") or not os.path.isfile(os.path.join(base_dir, main_entry["video"]["file"])):
             continue
         stack, clip_needs_build = _compose_clip_state(
-            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make
+            folder, timeline, manifest, index, main_entry, base_dir, crf, partial, make, take_index=take_index
         )
         needs_build = needs_build or clip_needs_build
         if stack is not None:
@@ -572,23 +626,25 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
     return {**manifest, "segments": segments}, waiting(folder, timeline, manifest, count), needs_build
 
 
-def inspect(folder, timeline, manifest, count, partial=False):
+def inspect(folder, timeline, manifest, count, partial=False, take_index=None):
     """Read-only stack inspection for the first `count` clips.
 
     Returns `(view, waiting_notes, needs_build)` using `current()` freshness checks without ever calling `build()`.
     Never mutates `manifest` in place.
     """
-    return _substitute(folder, timeline, manifest, count, partial=partial, make=False)
+    return _substitute(folder, timeline, manifest, count, partial=partial, make=False, take_index=take_index)
 
 
-def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True):
+def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True, take_index=None):
     """(`manifest` with each stacked or edited clip among the first `count` replaced by its stack,
     the notes of `waiting`).
 
     Also synthesizes stack entries for split right-halves (`box.source_take`) and freeze holds (`box.freeze`) that
     intentionally have no duplicate native entry in `manifest['segments']`. With `make` False, only a saved stack
     that is still current is used. Never mutates `manifest` in place."""
-    view, notes, _ = _substitute(folder, timeline, manifest, count, crf=crf, partial=partial, make=make)
+    view, notes, _ = _substitute(
+        folder, timeline, manifest, count, crf=crf, partial=partial, make=make, take_index=take_index
+    )
     return view, notes
 
 
