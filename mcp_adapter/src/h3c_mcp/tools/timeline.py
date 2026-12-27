@@ -57,6 +57,8 @@ class TimelineOperation(BaseModel):
         'set_story',
         'upsert_bridge',
         'remove_bridge',
+        'upsert_cut_transition',
+        'remove_cut_transition',
         'set_prompt_spec',
         'patch_prompt_spec',
         'detach_prompt_spec',
@@ -124,6 +126,13 @@ class TimelineOperation(BaseModel):
     seam_mode: Literal['auto', 'motion_blur', 'rack_focus', 'foreground_pass'] | None = None
     bridge_audio_mode: Literal['keep_original', 'regenerate'] | None = None
     bypass: bool | None = None
+    # cut transitions & J/L split edits
+    cut_transition: dict[str, Any] | None = None
+    transition_type: Literal['none', 'cross_dissolve', 'dip_to_black', 'dip_to_white', 'wipe'] | None = None
+    transition_frames: StrictInt | None = None
+    wipe_direction: Literal['left', 'right', 'up', 'down'] | None = None
+    audio_offset: StrictInt | None = None
+    audio_crossfade: StrictInt | None = None
     # structured prompt_spec
     prompt_spec: dict[str, Any] | None = None
     prompt_spec_patch: dict[str, Any] | None = None
@@ -162,6 +171,18 @@ _BRIDGE_MIN_FRAMES = 10
 _BRIDGE_MAX_FRAMES = 120
 _BRIDGE_SEAM_MODES = frozenset({'auto', 'motion_blur', 'rack_focus', 'foreground_pass'})
 _BRIDGE_AUDIO_MODES = frozenset({'keep_original', 'regenerate'})
+_CUT_TRANSITION_TYPES = frozenset({'none', 'cross_dissolve', 'dip_to_black', 'dip_to_white', 'wipe'})
+_WIPE_DIRECTIONS = frozenset({'left', 'right', 'up', 'down'})
+_CUT_TRANSITION_MIN_FRAMES = 0
+_CUT_TRANSITION_MAX_FRAMES = 72
+_CUT_AUDIO_OFFSET_MIN = -72
+_CUT_AUDIO_OFFSET_MAX = 72
+_CUT_AUDIO_CROSSFADE_MIN = 0
+_CUT_AUDIO_CROSSFADE_MAX = 72
+_CUT_TRANSITION_FIELDS = frozenset({
+    'before', 'type', 'frames', 'direction', 'audio_offset', 'audio_crossfade', 'bypass',
+})
+_CUT_TRANSITIONS_FEATURE = 'cut-transitions-1'
 _BRIDGE_FIELDS = frozenset({
     'before', 'mode', 'frames', 'left', 'right', 'seed', 'prompt',
     'camera', 'seam_mode', 'audio_mode', 'bypass',
@@ -615,6 +636,25 @@ def _sync_join_bridges_requires(tl: dict[str, Any]) -> None:
         reqs = tl.get('requires')
         if isinstance(reqs, list) and _JOIN_BRIDGES_FEATURE in reqs:
             reqs[:] = [r for r in reqs if r != _JOIN_BRIDGES_FEATURE]
+            if not reqs:
+                tl.pop('requires', None)
+
+
+def _cut_transition_visual_active(tr: dict[str, Any] | None) -> bool:
+    if not isinstance(tr, dict) or tr.get('bypass') is True:
+        return False
+    return tr.get('type', 'none') != 'none' and int(tr.get('frames') or 0) > 0
+
+
+def _sync_cut_transitions_requires(tl: dict[str, Any]) -> None:
+    transitions = tl.get('cut_transitions') or []
+    if transitions:
+        _ensure_requires(tl, _CUT_TRANSITIONS_FEATURE)
+    else:
+        tl.pop('cut_transitions', None)
+        reqs = tl.get('requires')
+        if isinstance(reqs, list) and _CUT_TRANSITIONS_FEATURE in reqs:
+            reqs[:] = [r for r in reqs if r != _CUT_TRANSITIONS_FEATURE]
             if not reqs:
                 tl.pop('requires', None)
 
@@ -1555,6 +1595,18 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 elif mode in ('flf2va', 'edit'):
                     entry['bypass'] = False
 
+            if entry.get('bypass') is not True:
+                existing_tr = next(
+                    (tr for tr in (tl.get('cut_transitions') or []) if isinstance(tr, dict) and tr.get('before') == box_id),
+                    None,
+                )
+                if _cut_transition_visual_active(existing_tr):
+                    raise StudioError(
+                        f'Active AI bridge before box {box_id!r} conflicts with an active visual cut transition on the same cut: '
+                        'bypass or remove the visual transition, or set bypass=true on the bridge.',
+                        code='invalid_arguments',
+                    )
+
             if existing_idx is not None:
                 bridges[existing_idx] = entry
             else:
@@ -1585,6 +1637,176 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             tl['bridges'] = remaining
             _sync_join_bridges_requires(tl)
             applied.append(f'remove_bridge:{target_before}')
+
+        elif op == 'upsert_cut_transition':
+            raw_tr = item.cut_transition
+            if raw_tr is not None:
+                if not isinstance(raw_tr, dict):
+                    raise StudioError('cut_transition must be an object.', code='invalid_arguments')
+                unknown = sorted(set(raw_tr) - _CUT_TRANSITION_FIELDS)
+                if unknown:
+                    raise StudioError(
+                        f'Unknown cut_transition field(s): {", ".join(unknown)}.',
+                        code='invalid_arguments',
+                    )
+            else:
+                raw_tr = {}
+
+            idx, box = _resolve_bridge_target(tl, item, raw_tr.get('before'))
+            box_id = box['id']
+            prev_idx = _previous_index(tl, idx, adjacent=True)
+            if prev_idx is None:
+                raise StudioError(
+                    f'Cut transition into box {box_id!r} needs an abutting preceding clip on the same track.',
+                    code='invalid_arguments',
+                )
+            if not _is_fresh(tl, idx):
+                raise StudioError(
+                    f'Cut transition into box {box_id!r} requires a box starting with cut=true.',
+                    code='invalid_arguments',
+                )
+
+            transitions = tl.setdefault('cut_transitions', [])
+            if not isinstance(transitions, list):
+                raise StudioError('Timeline cut_transitions must be a list.', code='invalid_arguments')
+            existing_idx = next(
+                (i for i, t in enumerate(transitions) if isinstance(t, dict) and t.get('before') == box_id),
+                None,
+            )
+            existing = transitions[existing_idx] if existing_idx is not None else None
+
+            tr_type = item.transition_type
+            if tr_type is None:
+                tr_type = raw_tr.get('type')
+            if tr_type is None:
+                tr_type = existing.get('type', 'none') if existing else 'none'
+            if tr_type not in _CUT_TRANSITION_TYPES:
+                raise StudioError(
+                    f'transition_type must be one of {", ".join(sorted(_CUT_TRANSITION_TYPES))}.',
+                    code='invalid_arguments',
+                )
+
+            frames = item.transition_frames
+            if frames is None and 'frames' in raw_tr:
+                frames = raw_tr['frames']
+            if frames is None:
+                if tr_type == 'none':
+                    frames = 0
+                elif existing and existing.get('type') != 'none' and isinstance(existing.get('frames'), int):
+                    frames = existing['frames']
+                else:
+                    frames = 12
+            if type(frames) is not int or not _CUT_TRANSITION_MIN_FRAMES <= frames <= _CUT_TRANSITION_MAX_FRAMES:
+                raise StudioError(
+                    f'transition_frames must be an integer from {_CUT_TRANSITION_MIN_FRAMES} to {_CUT_TRANSITION_MAX_FRAMES}.',
+                    code='invalid_arguments',
+                )
+            if tr_type == 'none' and frames != 0:
+                raise StudioError('transition_frames must be 0 when transition_type is "none".', code='invalid_arguments')
+
+            direction = item.wipe_direction
+            if direction is None and 'direction' in raw_tr:
+                direction = raw_tr['direction']
+            if direction is None and existing and 'direction' in existing:
+                direction = existing['direction']
+            if direction is None:
+                direction = 'left'
+            if direction not in _WIPE_DIRECTIONS:
+                raise StudioError(
+                    f'wipe_direction must be one of {", ".join(sorted(_WIPE_DIRECTIONS))}.',
+                    code='invalid_arguments',
+                )
+
+            audio_offset = item.audio_offset
+            if audio_offset is None and 'audio_offset' in raw_tr:
+                audio_offset = raw_tr['audio_offset']
+            if audio_offset is None:
+                audio_offset = existing.get('audio_offset', 0) if existing else 0
+            if type(audio_offset) is not int or not _CUT_AUDIO_OFFSET_MIN <= audio_offset <= _CUT_AUDIO_OFFSET_MAX:
+                raise StudioError(
+                    f'audio_offset must be an integer from {_CUT_AUDIO_OFFSET_MIN} to {_CUT_AUDIO_OFFSET_MAX}.',
+                    code='invalid_arguments',
+                )
+
+            audio_crossfade = item.audio_crossfade
+            if audio_crossfade is None and 'audio_crossfade' in raw_tr:
+                audio_crossfade = raw_tr['audio_crossfade']
+            if audio_crossfade is None:
+                audio_crossfade = existing.get('audio_crossfade', 0) if existing else 0
+            if type(audio_crossfade) is not int or not _CUT_AUDIO_CROSSFADE_MIN <= audio_crossfade <= _CUT_AUDIO_CROSSFADE_MAX:
+                raise StudioError(
+                    f'audio_crossfade must be an integer from {_CUT_AUDIO_CROSSFADE_MIN} to {_CUT_AUDIO_CROSSFADE_MAX}.',
+                    code='invalid_arguments',
+                )
+
+            if item.bypass is not None:
+                bypass = item.bypass
+            elif 'bypass' in raw_tr:
+                bypass = raw_tr['bypass']
+            elif existing and 'bypass' in existing:
+                bypass = existing['bypass']
+            else:
+                bypass = False
+            if not isinstance(bypass, bool):
+                raise StudioError('bypass must be a boolean.', code='invalid_arguments')
+
+            entry: dict[str, Any] = {
+                'before': box_id,
+                'type': tr_type,
+                'frames': frames,
+                'audio_offset': audio_offset,
+                'audio_crossfade': audio_crossfade,
+            }
+            if tr_type == 'wipe':
+                entry['direction'] = direction
+            if bypass is True:
+                entry['bypass'] = True
+
+            if _cut_transition_visual_active(entry):
+                active_bridge = next(
+                    (
+                        b for b in (tl.get('bridges') or [])
+                        if isinstance(b, dict) and b.get('before') == box_id and b.get('bypass') is not True
+                    ),
+                    None,
+                )
+                if active_bridge is not None:
+                    raise StudioError(
+                        f'Active visual cut transition before box {box_id!r} conflicts with an active AI bridge on the same cut: '
+                        'bypass or remove the AI bridge, or set bypass=true on the cut transition.',
+                        code='invalid_arguments',
+                    )
+
+            if existing_idx is not None:
+                transitions[existing_idx] = entry
+            else:
+                transitions.append(entry)
+            _sync_cut_transitions_requires(tl)
+            applied.append(f'upsert_cut_transition:{box_id}')
+
+        elif op == 'remove_cut_transition':
+            if item.box_id is not None:
+                if not isinstance(item.box_id, str) or not item.box_id.strip():
+                    raise StudioError('remove_cut_transition requires a non-empty box_id or box_index.', code='invalid_arguments')
+                target_before = item.box_id
+            else:
+                explicit_idx = item.box_index if item.box_index is not None else item.index
+                if explicit_idx is None:
+                    raise StudioError('remove_cut_transition requires box_id or box_index.', code='invalid_arguments')
+                boxes = tl.get('boxes') or []
+                if type(explicit_idx) is not int or not 0 <= explicit_idx < len(boxes):
+                    raise StudioError(f'Timeline box index {explicit_idx!r} out of range.', code='invalid_arguments')
+                box_obj = boxes[explicit_idx]
+                if not isinstance(box_obj, dict) or not isinstance(box_obj.get('id'), str) or not box_obj['id']:
+                    raise StudioError(f'Timeline box at index {explicit_idx} has no valid id.', code='invalid_arguments')
+                target_before = box_obj['id']
+            transitions = tl.get('cut_transitions') or []
+            remaining = [t for t in transitions if not (isinstance(t, dict) and t.get('before') == target_before)]
+            if len(remaining) == len(transitions):
+                raise StudioError(f'Cut transition before box {target_before!r} not found.', code='invalid_arguments')
+            tl['cut_transitions'] = remaining
+            _sync_cut_transitions_requires(tl)
+            applied.append(f'remove_cut_transition:{target_before}')
 
         elif op == 'set_prompt_spec':
             target_video, label = _resolve_prompt_spec_target(tl, item.box_id, item.layer_id, 'set_prompt_spec')

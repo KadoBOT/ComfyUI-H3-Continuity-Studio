@@ -1,7 +1,7 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import * as model from './h3c_timeline_model.mjs?v=4228606d880d';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=191d7899d135';
@@ -1115,3 +1115,241 @@ export class BridgePanel {
     this.playJoinButton.disabled = !joinRegion;
   }
 }
+
+export const CUT_TRANSITION_TYPE_OPTIONS = [
+  { value: 'none', label: 'None (Hard cut)' },
+  { value: 'cross_dissolve', label: 'Cross dissolve' },
+  { value: 'dip_to_black', label: 'Dip to black' },
+  { value: 'dip_to_white', label: 'Dip to white' },
+  { value: 'wipe', label: 'Wipe' },
+];
+
+export const WIPE_DIRECTION_OPTIONS = [
+  { value: 'left', label: 'Left' },
+  { value: 'right', label: 'Right' },
+  { value: 'up', label: 'Up' },
+  { value: 'down', label: 'Down' },
+];
+
+export const CUT_TRANSITION_FRAME_PRESETS = [6, 12, 24, 36];
+
+export class CutTransitionPanel {
+  // editor: the Timeline editor; manages deterministic CPU cut transitions and J/L audio split edits.
+  constructor(editor) {
+    injectStyle();
+    this.editor = editor;
+
+    this.root = el('div', 'h3cb-wrap');
+    this.panel = el('div', 'h3cb-root');
+    this.root.append(this.panel);
+
+    // Header
+    this.titleEl = el('span', 'h3cb-title', 'Cut transition (CPU, 0s)');
+    this.badgeEl = el('span', 'h3cb-badge');
+    this.badgeEl.hidden = true;
+    this.bypassButton = button('Bypass', 'Toggle transition bypass without losing settings', () => {
+      const existing = model.cutTransitionOf(editor.state, editor.selected);
+      if (!existing) return;
+      model.setCutTransition(editor.state, editor.selected, { bypass: existing.bypass !== true });
+      editor.commit();
+    }, 'h3cb-bypass');
+    this.bypassButton.setAttribute('aria-pressed', 'false');
+    this.removeButton = button('Clear', 'Remove cut transition and J/L split settings', () => {
+      model.removeCutTransition(editor.state, editor.selected);
+      editor.commit();
+    });
+    const head = el('div', 'h3cb-head');
+    head.append(this.titleEl, this.badgeEl, this.bypassButton, this.removeButton);
+
+    // Visual transition row
+    this.typeSelect = el('select', 'h3ct-select');
+    this.typeSelect.setAttribute('aria-label', 'Transition type');
+    for (const opt of CUT_TRANSITION_TYPE_OPTIONS) {
+      const o = el('option', null, opt.label);
+      o.value = opt.value;
+      this.typeSelect.append(o);
+    }
+    this.typeSelect.addEventListener('change', () => {
+      const nextType = this.typeSelect.value;
+      const existing = model.cutTransitionOf(editor.state, editor.selected);
+      const nextFrames = nextType === 'none' ? 0 : (existing?.frames > 0 ? existing.frames : 12);
+      model.setCutTransition(editor.state, editor.selected, { type: nextType, frames: nextFrames });
+      editor.commit();
+    });
+
+    this.framesInput = el('input', 'h3ct-number');
+    this.framesInput.type = 'number';
+    this.framesInput.min = '0';
+    this.framesInput.max = String(model.CUT_TRANSITION_MAX_FRAMES);
+    this.framesInput.step = '1';
+    this.framesInput.setAttribute('aria-label', 'Transition frames');
+    this.framesInput.addEventListener('change', () => {
+      const val = Math.max(0, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.framesInput.value) || 0)));
+      model.setCutTransition(editor.state, editor.selected, { frames: val });
+      editor.commit();
+    });
+
+    this.presetButtons = new Map();
+    this.presetsRow = el('div', 'h3cb-pills');
+    for (const n of CUT_TRANSITION_FRAME_PRESETS) {
+      const btn = el('button', 'h3cb-pill-btn', `${n}f`);
+      btn.type = 'button';
+      btn.title = `${n} frames (${(n / model.FPS).toFixed(2)} s at 24 fps)`;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const existing = model.cutTransitionOf(editor.state, editor.selected);
+        const trType = existing?.type && existing.type !== 'none' ? existing.type : 'cross_dissolve';
+        model.setCutTransition(editor.state, editor.selected, { type: trType, frames: n });
+        editor.commit();
+      });
+      this.presetButtons.set(n, btn);
+      this.presetsRow.append(btn);
+    }
+
+    this.directionSelect = el('select', 'h3ct-select');
+    this.directionSelect.setAttribute('aria-label', 'Wipe direction');
+    for (const opt of WIPE_DIRECTION_OPTIONS) {
+      const o = el('option', null, opt.label);
+      o.value = opt.value;
+      this.directionSelect.append(o);
+    }
+    this.directionSelect.addEventListener('change', () => {
+      model.setCutTransition(editor.state, editor.selected, { direction: this.directionSelect.value });
+      editor.commit();
+    });
+    this.directionField = field('Direction', this.directionSelect);
+
+    this.framesField = field('Frames', this.framesInput);
+    const visualRow = el('div', 'h3cb-row');
+    visualRow.append(field('Visual', this.typeSelect), this.framesField, this.presetsRow, this.directionField);
+
+    // Audio J/L split-edit row
+    this.audioOffsetInput = el('input', 'h3ct-number');
+    this.audioOffsetInput.type = 'number';
+    this.audioOffsetInput.min = String(-model.CUT_TRANSITION_MAX_FRAMES);
+    this.audioOffsetInput.max = String(model.CUT_TRANSITION_MAX_FRAMES);
+    this.audioOffsetInput.step = '1';
+    this.audioOffsetInput.setAttribute('aria-label', 'Audio offset frames');
+    this.audioOffsetInput.title = 'Negative = J-cut (incoming audio starts early), Positive = L-cut (outgoing audio trails past cut)';
+    this.audioOffsetInput.addEventListener('change', () => {
+      const val = Math.max(-model.CUT_TRANSITION_MAX_FRAMES, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.audioOffsetInput.value) || 0)));
+      model.setCutTransition(editor.state, editor.selected, { audio_offset: val });
+      editor.commit();
+    });
+
+    this.audioCrossfadeInput = el('input', 'h3ct-number');
+    this.audioCrossfadeInput.type = 'number';
+    this.audioCrossfadeInput.min = '0';
+    this.audioCrossfadeInput.max = String(model.CUT_TRANSITION_MAX_FRAMES);
+    this.audioCrossfadeInput.step = '1';
+    this.audioCrossfadeInput.setAttribute('aria-label', 'Audio crossfade frames');
+    this.audioCrossfadeInput.title = 'Raised-cosine audio crossfade duration across the audio cut (0 = 3 ms de-click)';
+    this.audioCrossfadeInput.addEventListener('change', () => {
+      const val = Math.max(0, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.audioCrossfadeInput.value) || 0)));
+      model.setCutTransition(editor.state, editor.selected, { audio_crossfade: val });
+      editor.commit();
+    });
+
+    this.splitTag = el('span', 'h3cb-badge muted');
+    this.splitTag.hidden = true;
+    const audioRow = el('div', 'h3cb-row');
+    audioRow.append(
+      field('Audio J/L (f)', this.audioOffsetInput),
+      field('Audio fade (f)', this.audioCrossfadeInput),
+      this.splitTag,
+    );
+
+    // Conflict / status line
+    this.stateEl = el('div', 'h3cb-state');
+    this.bypassBridgeBtn = button('Bypass AI bridge', 'Bypass the active AI bridge on this cut so the deterministic transition can run', () => {
+      const br = model.bridgeOf(editor.state, editor.selected);
+      if (br) {
+        br.bypass = true;
+        editor.commit();
+      }
+    });
+    this.bypassBridgeBtn.hidden = true;
+    const footRow = el('div', 'h3cb-row');
+    footRow.append(this.stateEl, this.bypassBridgeBtn);
+
+    this.panel.append(head, visualRow, audioRow, footRow);
+  }
+
+  render() {
+    const editor = this.editor;
+    const index = editor.selected;
+    const box = editor.box?.();
+    const fresh = index > 0 && Boolean(box?.cut);
+    this.root.hidden = !fresh;
+    if (!fresh) return;
+
+    const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    const tr = model.cutTransitionOf(editor.state, index);
+    const problem = model.cutTransitionProblem(editor.state, index);
+    const br = model.bridgeOf(editor.state, index);
+    const hasConflict = Boolean(tr && model.isCutTransitionVisualActive(tr) && br && br.bypass !== true);
+
+    const trType = tr?.type ?? 'none';
+    const frames = tr?.frames ?? 0;
+    const direction = tr?.direction ?? 'left';
+    const offset = tr?.audio_offset ?? 0;
+    const fade = tr?.audio_crossfade ?? 0;
+    const bypassed = tr?.bypass === true;
+
+    this.typeSelect.value = trType;
+    this.typeSelect.disabled = readOnly;
+    this.framesInput.value = String(frames);
+    this.framesInput.disabled = readOnly || trType === 'none';
+    this.framesField.hidden = trType === 'none';
+    this.presetsRow.hidden = trType === 'none';
+    for (const [n, btn] of this.presetButtons) {
+      btn.setAttribute('aria-pressed', String(frames === n));
+      btn.disabled = readOnly;
+    }
+    this.directionSelect.value = direction;
+    this.directionSelect.disabled = readOnly;
+    this.directionField.hidden = trType !== 'wipe';
+
+    this.audioOffsetInput.value = String(offset);
+    this.audioOffsetInput.disabled = readOnly;
+    this.audioCrossfadeInput.value = String(fade);
+    this.audioCrossfadeInput.disabled = readOnly;
+
+    if (offset < 0) {
+      this.splitTag.textContent = `J-cut (${offset}f)`;
+      this.splitTag.hidden = false;
+    } else if (offset > 0) {
+      this.splitTag.textContent = `L-cut (+${offset}f)`;
+      this.splitTag.hidden = false;
+    } else {
+      this.splitTag.hidden = true;
+    }
+
+    const badge = model.cutTransitionBadgeLabel(tr);
+    this.badgeEl.textContent = badge;
+    this.badgeEl.hidden = !badge;
+    this.badgeEl.className = `h3cb-badge ${bypassed ? 'muted' : ''}`.trim();
+
+    this.bypassButton.hidden = !tr;
+    this.bypassButton.disabled = readOnly || !tr;
+    this.bypassButton.setAttribute('aria-pressed', String(bypassed));
+    this.bypassButton.textContent = bypassed ? 'Bypassed' : 'Bypass';
+    this.removeButton.hidden = !tr;
+    this.removeButton.disabled = readOnly || !tr;
+
+    this.panel.classList.toggle('problem', Boolean(problem));
+    this.stateEl.classList.toggle('problem', Boolean(problem));
+    if (problem) {
+      this.stateEl.textContent = problem;
+    } else if (!tr) {
+      this.stateEl.textContent = 'Hard cut — add a CPU dissolve, dip, wipe, or J/L audio split edit (zero GPU jobs).';
+    } else if (bypassed) {
+      this.stateEl.textContent = 'Bypassed — full video plays the untouched cut while keeping settings saved.';
+    } else {
+      this.stateEl.textContent = 'Evaluated on CPU during export with zero GPU jobs and unchanged timeline duration.';
+    }
+    this.bypassBridgeBtn.hidden = !hasConflict || readOnly;
+  }
+}
+

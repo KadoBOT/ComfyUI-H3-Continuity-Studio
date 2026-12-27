@@ -1,37 +1,37 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=e7d4db648bd8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=b7291ee1c10e';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0890710eeee2';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=2727ec5a4b3b';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=b4dbf695a348';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3b659e50a27a';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=ce1e59f42352';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import * as videoLayers from './h3c_layers.mjs?v=417ffedd42c8';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=2a7f2803561a';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=417ffedd42c8';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=f02019dbc8ca';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=5f14350da057';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=8494d0224ce5';
+import * as model from './h3c_timeline_model.mjs?v=4228606d880d';
+import * as videoLayers from './h3c_layers.mjs?v=4228606d880d';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=8126677579f9';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=4228606d880d';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=283f7bcd77e5';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=dd5d83d50377';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=4daf71eb114e';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f0f1118c7aa6';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=7253042b17c9';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=d32dc73f7b7f';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
-import { CastPage } from './h3c_cast.mjs?v=f7cfbe8b96ee';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b7297837b72d';
+import { CastPage } from './h3c_cast.mjs?v=96dedb36758d';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=f3f728d3c2d1';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=30bf32e720c2';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=d6bb5fe3717a';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=b0f4472a5c58';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=cb6e06a32877';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=16f478d68add';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4a2987e91ed2';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=23a88b05c4ea';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=b5d277e41042';
 import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=f64214d02b47';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c10cf309ca94';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=4a95d4702e55';
 
 export { MAX_TAKES };
 
@@ -489,6 +489,12 @@ const CSS = `
 .h3ct-bridge-mark.problem { background: #e0605a; border: 1px solid #ffb3ad; }
 .h3ct-bridge-mark.review { background: #2c3342; border: 1px dashed #f0d79a; }
 .h3ct-bridge-mark.bypassed { opacity: .48; background: #1d212b; border: 1px dashed #9aa6b8; }
+.h3ct-cut-badge { position: absolute; top: 4px; z-index: 6; transform: translateX(-50%); padding: 1px 6px;
+  border-radius: 999px; border: 1px solid #5998d6; background: rgba(24, 42, 68, .92); color: #dcecff;
+  font-size: 10px; font-weight: 600; line-height: 1.3; white-space: nowrap; cursor: pointer; }
+.h3ct-cut-badge:hover, .h3ct-cut-badge:focus-visible { border-color: #93c4ff; background: rgba(34, 62, 102, .96); z-index: 7; }
+.h3ct-cut-badge.bypassed { opacity: .5; border-style: dashed; border-color: #8290a6; background: rgba(26, 30, 40, .86); color: #b7c2d4; }
+.h3ct-cut-badge.problem { border-color: #e0605a; background: rgba(74, 24, 26, .92); color: #ffc6c2; }
 .h3ct-replace-region { position: absolute; top: 4px; bottom: 4px; z-index: 2; pointer-events: none; border-radius: 3px;
   border: 1px dashed rgba(122,162,247,.7);
   background: repeating-linear-gradient(135deg, rgba(122,162,247,.22) 0 4px, transparent 4px 8px); }
@@ -1222,6 +1228,7 @@ export class TimelineEditor {
     this.framesField = field('Frames', this.framesInput);
     this.framesField.title = 'The frames this clip plays';
     this.bridges = new BridgePanel(this);
+    this.cutTransitions = new CutTransitionPanel(this);
     this.takes = new TakesPanel(this);
     const disclosure = (title, ...roots) => {
       const details = el('details', 'h3ct-settings-section');
@@ -1264,6 +1271,8 @@ export class TimelineEditor {
     }, field('Seed', this.seedInput, roll));
     this.bridgeDetails = section('Bridge', (on) => this.toggleBridge(on), this.bridges.root);
     this.bridgeDetails.titleEl.title = 'New frames across the cut';
+    this.cutTransitionDetails = section('Cut transition', (on) => this.toggleCutTransition(on), this.cutTransitions.root);
+    this.cutTransitionDetails.titleEl.title = 'Deterministic CPU visual transitions and J/L audio split edits';
     this.videoPickerEl = el('div', 'h3ct-video-picker');
     this.videoPickerEl.setAttribute('role', 'group');
     this.videoPickerEl.setAttribute('aria-label', 'Video to edit');
@@ -1407,7 +1416,7 @@ export class TimelineEditor {
     this.refmodSection.titleEl.title = this.refmodFramesField.title;
     this.refmodSection.root.append(this.refmodProblemEl);
     this.tabPanels.box.append(this.modeEl, this.videoSettings, this.frameSettings.root, this.uploadNote,
-      this.loopSection.root, this.refmodSection.root, this.joinSettings.root, this.lengthSettings.root, this.seedSettings.root, this.bridgeDetails.root);
+      this.loopSection.root, this.refmodSection.root, this.joinSettings.root, this.lengthSettings.root, this.seedSettings.root, this.cutTransitionDetails.root, this.bridgeDetails.root);
     this.memoryEl = el('div');
     this.memoryDetails = section('Visual memory', (on) => {
       this.video().memory = on ? (this.state.bible ? 'cast' : 'scene') : 'off';
@@ -4664,6 +4673,38 @@ export class TimelineEditor {
       });
       out.push(mark);
     }
+    for (const tr of model.keptCutTransitions(this.state)) {
+      const index = this.state.boxes.findIndex((box) => box.id === tr.before);
+      if (index < 0) continue;
+      if (trackId && this.state.boxes[index]?.track !== trackId) continue;
+      const label = model.cutTransitionBadgeLabel(tr);
+      if (!label) continue;
+      const cutFrame = tracks.enabled(this.state)
+        ? Number(this.state.boxes[index]?.start || 0)
+        : Math.round(model.boxStart(this.state, index) * model.FPS);
+      const bypassed = tr.bypass === true;
+      const prob = model.cutTransitionProblem(this.state, index);
+      const badge = el('button', 'h3ct-cut-badge', label);
+      badge.type = 'button';
+      badge.classList.toggle('bypassed', bypassed);
+      badge.classList.toggle('problem', Boolean(prob));
+      badge.dataset.cutTransitionBox = tr.before;
+      badge.dataset.bypass = bypassed ? '1' : '0';
+      badge.setAttribute('aria-label', `Cut transition before clip ${index + 1}: ${label}`);
+      badge.title = prob
+        ? `Cut transition before clip ${index + 1}: ${label}\n${prob}`
+        : `Cut transition before clip ${index + 1}: ${label} (CPU, 0s)`;
+      badge.style.left = percent(cutFrame / span);
+      badge.addEventListener('pointerdown', (event) => event.stopPropagation());
+      badge.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.selected = index;
+        this.cutTransitionDetails.open = true;
+        this.render();
+      });
+      out.push(badge);
+    }
     return out;
   }
 
@@ -5676,6 +5717,27 @@ export class TimelineEditor {
       else stateText = `${bridge.frames} frames inserted`;
     }
     this.bridgeDetails.set(!!bridge, {disabled: this.readOnly.length > 0 || !!why, title: why, state: stateText});
+    this.renderCutTransitionSwitch();
+  }
+
+  toggleCutTransition(on) {
+    if (!on) model.removeCutTransition(this.state, this.selected);
+    else model.setCutTransition(this.state, this.selected, { type: 'cross_dissolve', frames: 12 });
+    this.commit();
+  }
+
+  renderCutTransitionSwitch() {
+    if (!this.cutTransitionDetails) return;
+    const box = this.box(), index = this.selected, fresh = index > 0 && !!box?.cut;
+    this.cutTransitionDetails.hidden = !fresh;
+    if (!fresh) return;
+    const tr = model.cutTransitionOf(this.state, index);
+    const label = model.cutTransitionBadgeLabel(tr);
+    this.cutTransitionDetails.set(!!tr, {
+      disabled: this.readOnly.length > 0,
+      title: 'Deterministic CPU visual transitions and J/L audio split edits',
+      state: label || 'Hard cut',
+    });
   }
 
   renderFeedback() {
@@ -6951,7 +7013,9 @@ export class TimelineEditor {
     replaceChanged(this.effectivePromptEl, [el('summary', null, 'Effective H3 prompt and text window'), pre]);
     this.checks.render();
     this.bridges.render();
+    this.cutTransitions?.render();
     this.renderBridgeSwitch();
+    this.renderCutTransitionSwitch?.();
     this.takes.render();
     this.syncTakesEmpty();
   }

@@ -17,6 +17,7 @@ from . import layers
 from . import patches
 from . import prompt_spec
 from . import scene_maps
+from . import cut_transitions
 
 MAX_FRAMES = 362
 # A Timeline may raise its box limit to this with "max_frames"; boxes past MAX_FRAMES are sampled in context windows.
@@ -61,10 +62,11 @@ CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
 JOIN_BRIDGES_FEATURE = "join-bridges-1"
 STRUCTURED_PROMPTS_FEATURE = prompt_spec.FEATURE
+CUT_TRANSITIONS_FEATURE = cut_transitions.FEATURE
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH,
             layers.FEATURE, tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE,
-            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE)
+            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE)
 
 
 _BOX_MUTATION_GEN = 0
@@ -172,6 +174,8 @@ class Timeline:
     # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
     imported: list = field(default_factory=list)
     import_name: list = field(default_factory=list)
+    # Deterministic CPU cut transitions and J/L split edits (`cut-transitions-1`), keyed by incoming box id; excluded from Box.
+    cut_transitions: list = field(default_factory=list)
 
     def __post_init__(self):
         object.__setattr__(self, "_cache", {})
@@ -560,6 +564,14 @@ def parse(text):
     parsed.all_bridges = _bridges(data.get("bridges", []), parsed)
     parsed.bridges = [bridge for bridge in parsed.all_bridges if bridge.get("mode") != "replace"]
     parsed.replacements = [bridge for bridge in parsed.all_bridges if bridge.get("mode") == "replace"]
+    parsed.cut_transitions = cut_transitions.parse_cut_transitions(
+        data.get("cut_transitions", []),
+        parsed,
+        requires,
+        error_fn=_error,
+        previous_index_fn=previous_index,
+        is_fresh_fn=is_fresh,
+    )
     target = data.get("render_bridge")
     if target is not None:
         if not isinstance(target, str) or target not in {bridge["before"] for bridge in parsed.all_bridges}:
