@@ -5,6 +5,7 @@ import copy
 import inspect
 import json
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -915,6 +916,85 @@ class StoryBackendTest(unittest.TestCase):
         self.assertEqual([p["label"] for p in prepared], ["Wrapped", "Bare"])
         for entry in prepared:
             self.assertTrue(entry["url"].startswith("data:image/"))
+
+    def test_prepare_http_pictures_enforces_comfy_containment_and_data_urls(self):
+        outside_dir = self.root / "outside"
+        outside_dir.mkdir(parents=True, exist_ok=True)
+        canary_path = outside_dir / "canary.png"
+        Image.new("RGB", (64, 64), (17, 193, 97)).save(canary_path, format="PNG")
+
+        in_root_dir = self.output_dir / "h3_sequences" / "demo"
+        in_root_dir.mkdir(parents=True, exist_ok=True)
+        legit_output_path = in_root_dir / "seg_0001_last.png"
+        Image.new("RGB", (8, 8), (30, 80, 200)).save(legit_output_path, format="PNG")
+
+        blocked_images = [
+            {"label": "canary-abs", "path": str(canary_path)},
+            {"label": "canary-trav-path", "path": str(self.input_dir / ".." / "outside" / "canary.png")},
+            {"label": "canary-trav-sub", "file": {"filename": "canary.png", "subfolder": "../outside", "type": "input"}},
+            {"label": "canary-trav-name", "file": {"filename": "../outside/canary.png", "subfolder": "", "type": "input"}},
+            {"label": "ssrf-http", "url": "http://127.0.0.1:8080/internal.png"},
+            {"label": "ssrf-https", "url": "https://example.com/secret.png"},
+            {"label": "ssrf-file", "url": f"file://{canary_path}"},
+            {"label": "bad-svg-data", "url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="},
+        ]
+
+        symlink_path = self.input_dir / "escape_link.png"
+        try:
+            os.symlink(canary_path, symlink_path)
+        except (OSError, NotImplementedError):
+            symlink_path = None
+        if symlink_path is not None:
+            blocked_images.extend([
+                {"label": "canary-symlink-file", "file": {"filename": "escape_link.png", "subfolder": "", "type": "input"}},
+                {"label": "canary-symlink-path", "path": str(symlink_path)},
+            ])
+
+        class _Job:
+            def __init__(self):
+                self.notes = []
+
+        job = _Job()
+        with mock.patch.object(llm, "picture_url", wraps=llm.picture_url) as spy_pic:
+            prepared = asyncio.run(story_backend._prepare_http_pictures(blocked_images, job=job))
+            self.assertEqual(prepared, [])
+            spy_pic.assert_not_called()
+        self.assertEqual(len(job.notes), len(blocked_images))
+
+        # Legitimate data:image/png URL (e.g. sample_chunk_keyframes) and in-root legacy output path still work.
+        valid_data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        allowed = [
+            {"label": "Keyframe 0", "url": valid_data_url},
+            {"label": "Prev last frame", "path": str(legit_output_path)},
+        ]
+        prepared_ok = asyncio.run(story_backend._prepare_http_pictures(allowed))
+        self.assertEqual(len(prepared_ok), 2)
+        self.assertEqual(prepared_ok[0], {"label": "Keyframe 0", "url": valid_data_url})
+        self.assertEqual(prepared_ok[1]["label"], "Prev last frame")
+        self.assertTrue(prepared_ok[1]["url"].startswith("data:image/jpeg;base64,"))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file permission check")
+    def test_story_key_route_enforces_owner_only_permissions(self):
+        old_umask = os.umask(0o022)
+        try:
+            key_resp = asyncio.run(
+                routes.story_key(
+                    _FakeRequest({"base_url": "https://example.invalid", "key": "h3c-audit-marker-key"})
+                )
+            )
+        finally:
+            os.umask(old_umask)
+
+        key_data = json.loads(key_resp.text)
+        self.assertTrue(key_data["ok"])
+        self.assertIn("example.invalid", key_data["hosts"])
+
+        key_dir = self.system_dir / story_keys.FOLDER
+        key_file = key_dir / "keys.json"
+        dir_mode = stat.S_IMODE(os.stat(key_dir).st_mode)
+        file_mode = stat.S_IMODE(os.stat(key_file).st_mode)
+        self.assertEqual(dir_mode & 0o077, 0, f"permissive dir mode: {oct(dir_mode)}")
+        self.assertEqual(file_mode & 0o077, 0, f"permissive file mode: {oct(file_mode)}")
 
 
 if __name__ == "__main__":
