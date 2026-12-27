@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=167920ba7563';
+import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=56a4c61b14e8';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=23d9b0745d5a';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a477a7f95340';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=23d9b0745d5a';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a477a7f95340';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -256,13 +256,21 @@ export function hasRenderableClipEdits(state, index) {
   if (box.imported === true) return true;
   if (box.freeze) return true;
   if (typeof box.source_take === 'string' && box.source_take.trim()) return true;
+  if (typeof box.audio_source_take === 'string' && box.audio_source_take.trim()) return true;
   const rendered = renderedFrames(state, index);
   const hasTrimIn = Number.isInteger(box.trim_in) && box.trim_in > 0;
   const hasTrimOut = Number.isInteger(box.trim_out) && box.trim_out < rendered;
   return hasTrimIn || hasTrimOut;
 }
 
-function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0) {
+function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgradeIfEmpty = false, fallbackGuideFrame = null } = {}) {
+  const downgradeToAiChunk = () => {
+    patchCopy.kind = 'ai_chunk';
+    patchCopy.keyframe_image = null;
+    delete patchCopy.guide_frame;
+    delete patchCopy.guide_image;
+    if (Array.isArray(patchCopy.keyframe_guides)) patchCopy.keyframe_guides = [];
+  };
   if (Array.isArray(patchCopy.keyframe_guides)) {
     const kept = [];
     const seen = new Set();
@@ -280,6 +288,18 @@ function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0) {
     if (kept.length) {
       patchCopy.guide_frame = kept[0].frame;
       patchCopy.keyframe_image = kept[0].image ? structuredClone(kept[0].image) : null;
+    } else if (downgradeIfEmpty && patchCopy.kind === 'keyframe_chunk') {
+      downgradeToAiChunk();
+    } else {
+      delete patchCopy.guide_frame;
+      patchCopy.keyframe_image = null;
+    }
+  } else if (patchCopy.kind === 'keyframe_chunk') {
+    const effectiveGuide = patchCopy.guide_frame ?? fallbackGuideFrame ?? patchCopy.in_frame;
+    if (effectiveGuide != null && effectiveGuide >= keepIn && effectiveGuide < keepOut) {
+      patchCopy.guide_frame = effectiveGuide - shift;
+    } else if (downgradeIfEmpty) {
+      downgradeToAiChunk();
     } else {
       delete patchCopy.guide_frame;
       patchCopy.keyframe_image = null;
@@ -380,6 +400,7 @@ export function commitClipEditsForRender(state, index, context) {
   delete box.trim_in;
   delete box.trim_out;
   delete box.source_take;
+  delete box.audio_source_take;
   delete box.source_box;
   delete box.freeze;
   delete box.imported;
@@ -884,6 +905,7 @@ function parseClipEdits(box) {
     ...(Number.isInteger(box.trim_in) && box.trim_in > 0 ? { trim_in: box.trim_in } : {}),
     ...(Number.isInteger(box.trim_out) && box.trim_out > 0 ? { trim_out: box.trim_out } : {}),
     ...(typeof box.source_take === 'string' && box.source_take.trim() ? { source_take: box.source_take } : {}),
+    ...(typeof box.audio_source_take === 'string' && box.audio_source_take.trim() ? { audio_source_take: box.audio_source_take } : {}),
     ...(typeof box.source_box === 'string' && box.source_box.trim() ? { source_box: box.source_box } : {}),
     ...(freeze ? { freeze } : {}),
     ...(patches.length ? { patches } : {}),
@@ -897,6 +919,7 @@ function serializeClipEdits(box) {
     ...(Number.isInteger(box.trim_in) && box.trim_in > 0 ? { trim_in: box.trim_in } : {}),
     ...(Number.isInteger(box.trim_out) && box.trim_out > 0 ? { trim_out: box.trim_out } : {}),
     ...(typeof box.source_take === 'string' && box.source_take.trim() ? { source_take: box.source_take } : {}),
+    ...(typeof box.audio_source_take === 'string' && box.audio_source_take.trim() ? { audio_source_take: box.audio_source_take } : {}),
     ...(typeof box.source_box === 'string' && box.source_box.trim() ? { source_box: box.source_box } : {}),
     ...(freeze ? { freeze } : {}),
     ...(patches.length ? { patches } : {}),
@@ -1145,6 +1168,7 @@ export function hasClipEdits(state) {
     (Number.isInteger(box?.trim_in) && box.trim_in > 0)
     || box?.trim_out != null
     || (typeof box?.source_take === 'string' && box.source_take.trim().length > 0)
+    || (typeof box?.audio_source_take === 'string' && box.audio_source_take.trim().length > 0)
     || box?.freeze != null
     || (Array.isArray(box?.patches) && box.patches.length > 0));
 }
@@ -1228,6 +1252,9 @@ export function normalize(state, context) {
   });
   for (const trackId of grewTracks) {
     tracks.resolveOverlaps(state, { trackId, duration: (_, i) => visibleFrames(state, i) });
+  }
+  if (isTracks) {
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
   clearNonLastLoop(state);
   if (state.bridges) state.bridges = keptBridges(state);
@@ -3138,10 +3165,12 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
     } else if (patch.in_frame >= cutFrame) {
       right.push(patch);
     } else {
+      const effectiveGuide = patch.kind === 'keyframe_chunk' ? (patch.guide_frame ?? patch.in_frame) : patch.guide_frame;
+
       const leftCopy = structuredClone(patch);
       leftCopy.out_frame = cutFrame;
       leftCopy.fade_out = 0;
-      rebaseKeyframeGuides(leftCopy, leftCopy.in_frame, cutFrame, 0);
+      rebaseKeyframeGuides(leftCopy, leftCopy.in_frame, cutFrame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       delete leftCopy.active_take;
       left.push(leftCopy);
 
@@ -3152,7 +3181,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
       rightCopy.in_frame = cutFrame;
       rightCopy.fade_in = 0;
       rightCopy.source_take = patch.source_take ?? lookupPatchCreated(patchCreatedById, patch.id) ?? null;
-      rebaseKeyframeGuides(rightCopy, cutFrame, rightCopy.out_frame, 0);
+      rebaseKeyframeGuides(rightCopy, cutFrame, rightCopy.out_frame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       delete rightCopy.active_take;
       right.push(rightCopy);
     }
@@ -3235,6 +3264,9 @@ export function trimClip(state, index, { trim_in, trim_out } = {}) {
   }
 
   setTrimFields(box, nextIn, nextOut, rendered);
+  if (tracks.enabled(state)) {
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
   return {
     trim_in: nextIn,
     trim_out: nextOut,
@@ -3287,7 +3319,10 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   const nextRightIn = rightIn + actual;
   setTrimFields(left, leftIn, nextLeftOut, leftRendered);
   setTrimFields(right, nextRightIn, rightOut, rightRendered);
-  if (tracks.enabled(state)) right.start += actual;
+  if (tracks.enabled(state)) {
+    right.start += actual;
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
 
   return {
     delta: actual,
@@ -3313,6 +3348,9 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   const pinnedTake = (typeof activeTakeCreated === 'string' && activeTakeCreated.trim())
     ? activeTakeCreated
     : (typeof box.source_take === 'string' && box.source_take.trim() ? box.source_take : null);
+  const pinnedAudioTake = typeof box.audio_source_take === 'string' && box.audio_source_take.trim()
+    ? box.audio_source_take
+    : null;
 
   const wasLoopedLast = isLoopClosing(state, index);
   const rootSourceBox = box.source_box ?? box.id;
@@ -3333,6 +3371,10 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     setTrimFields(box, tIn, f, rendered);
     setTrimFields(rightBox, f, tOut, rendered);
     state.boxes.splice(index + 1, 0, rightBox);
+    if (tracks.enabled(state)) {
+      tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
     clearNonLastLoop(state);
     return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
   }
@@ -3349,6 +3391,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       ...(freshExact(rendered) ? { exact: true } : {}),
       ...(wasLoopedLast ? { loop_to_start: true } : {}),
       source_take: pinnedTake,
+      ...(pinnedAudioTake ? { audio_source_take: pinnedAudioTake } : {}),
       source_box: rootSourceBox,
       ...(rightPatches.length ? { patches: rightPatches } : {}),
     };
@@ -3358,6 +3401,10 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     if (leftPatches.length) box.patches = leftPatches;
     else delete box.patches;
     state.boxes.splice(index + 1, 0, rightBox);
+    if (tracks.enabled(state)) {
+      tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
     clearNonLastLoop(state);
     return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
   }
@@ -3376,6 +3423,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     const rOut = Math.min(tOut, raw.out_frame);
     const hasLeft = lIn < lOut;
     const hasRight = rIn < rOut;
+    const effectiveGuide = raw.kind === 'keyframe_chunk' ? (raw.guide_frame ?? raw.in_frame) : raw.guide_frame;
     if (hasLeft) {
       const leftCopy = structuredClone(raw);
       delete leftCopy.active_take;
@@ -3384,7 +3432,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       leftCopy.snapped_start = null;
       leftCopy.snapped_end = null;
       if (hasRight) leftCopy.fade_out = 0;
-      rebaseKeyframeGuides(leftCopy, lIn, lOut, tIn);
+      rebaseKeyframeGuides(leftCopy, lIn, lOut, tIn, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       leftPatches.push(leftCopy);
     }
     if (hasRight) {
@@ -3400,7 +3448,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       rightCopy.out_frame = rOut - f;
       rightCopy.snapped_start = null;
       rightCopy.snapped_end = null;
-      rebaseKeyframeGuides(rightCopy, rIn, rOut, f);
+      rebaseKeyframeGuides(rightCopy, rIn, rOut, f, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       rightPatches.push(rightCopy);
     }
   }
@@ -3424,6 +3472,10 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   delete box.trim_in;
   delete box.trim_out;
   state.boxes.splice(index + 1, 0, rightBox);
+  if (tracks.enabled(state)) {
+    tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
   clearNonLastLoop(state);
   return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
 }
@@ -3459,6 +3511,9 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
   const pinnedTake = (typeof activeTakeCreated === 'string' && activeTakeCreated.trim())
     ? activeTakeCreated
     : (typeof box.source_take === 'string' && box.source_take.trim() ? box.source_take : null);
+  const pinnedAudioTake = typeof box.audio_source_take === 'string' && box.audio_source_take.trim()
+    ? box.audio_source_take
+    : null;
 
   let tailPatches = [];
   if (archiveTail && branchFrame < tOut && box.patches?.length) {
@@ -3508,6 +3563,7 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
       cut: true,
       ...(tailExact ? { exact: true } : {}),
       ...(pinnedTake ? { source_take: pinnedTake } : {}),
+      ...(pinnedAudioTake ? { audio_source_take: pinnedAudioTake } : {}),
       source_box: box.source_box ?? box.id,
       ...(tailPatches.length ? { patches: tailPatches } : {}),
     };
@@ -3525,6 +3581,9 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
 
   if (tailBox) state.boxes.splice(index + 1, 0, branchBox, tailBox);
   else state.boxes.splice(index + 1, 0, branchBox);
+  if (tracks.enabled(state)) {
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
   clearNonLastLoop(state);
 
   return {
@@ -3582,6 +3641,9 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
       shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
     }
     state.boxes.splice(index + 1, 0, freezeBox);
+    if (tracks.enabled(state)) {
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
     clearNonLastLoop(state);
     return {
       freezeIndex: index + 1,
@@ -3600,6 +3662,9 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
       shiftTrackClips(state, box.track, freezeStart, holdFrames);
     }
     state.boxes.splice(index, 0, freezeBox);
+    if (tracks.enabled(state)) {
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
     clearNonLastLoop(state);
     return { freezeIndex: index, freezeId: freezeBox.id, split: false };
   }
@@ -3610,6 +3675,9 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
   }
   state.boxes.splice(index + 1, 0, freezeBox);
+  if (tracks.enabled(state)) {
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
   clearNonLastLoop(state);
   return { freezeIndex: index + 1, freezeId: freezeBox.id, split: false };
 }
@@ -3794,6 +3862,14 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   const baseTake = (typeof baseCreated === 'string' && baseCreated.trim())
     ? baseCreated
     : (typeof box.source_take === 'string' && box.source_take.trim() ? box.source_take : null);
+  const existingAudioTake = typeof box.audio_source_take === 'string' && box.audio_source_take.trim()
+    ? box.audio_source_take
+    : null;
+  const originalAudioTake = existingAudioTake || baseTake;
+  const isVisualPatch = patch.kind === 'ai_chunk' || patch.kind === 'keyframe_chunk';
+  const rawAudioMode = patch.audio_mode === 'preserve_source' ? 'keep_original' : patch.audio_mode;
+  const effectiveAudioMode = rawAudioMode ?? (isVisualPatch ? 'keep_original' : (patch.kind === 'take' ? 'regenerate' : 'mute'));
+  const keepOriginalAudio = effectiveAudioMode === 'keep_original' && Boolean(originalAudioTake);
 
   const others = (box.patches ?? []).filter((p) => p.id !== patchId);
   const hasBefore = sIn > tIn;
@@ -3802,6 +3878,8 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
 
   if (!hasBefore && !hasAfter) {
     box.source_take = middleTake;
+    if (keepOriginalAudio) box.audio_source_take = originalAudioTake;
+    else delete box.audio_source_take;
     if (patch.prompt) box.prompt = patch.prompt;
     delete box.prompt_spec;
     if (others.length) box.patches = others;
@@ -3826,6 +3904,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
       cut: cutFlag,
       ...(midExact ? { exact: true } : {}),
       source_take: middleTake,
+      ...(keepOriginalAudio ? { audio_source_take: originalAudioTake } : {}),
       source_box: rootSourceBox,
     };
     delete mid.prompt_spec;
@@ -3848,6 +3927,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
       ...(freshExact ? { exact: true } : {}),
       ...(wasLoopedLast ? { loop_to_start: true } : {}),
       source_take: baseTake,
+      ...(existingAudioTake ? { audio_source_take: existingAudioTake } : {}),
       source_box: rootSourceBox,
       ...(splitOut.right.length ? { patches: splitOut.right } : {}),
     };
