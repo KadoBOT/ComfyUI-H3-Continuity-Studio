@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=797b4890abbd';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b4249de6b93e';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3cf2bc804492';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=945d14711054';
 import * as videoLayers from './h3c_layers.mjs?v=945d14711054';
@@ -22,7 +22,7 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=ef31ccdcc712';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=f67d89423266';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=8e2f1f32cd3b';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=c4efbd076b14';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=c93fc5565fda';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=b8984928c165';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=4259c126cd75';
@@ -31,7 +31,7 @@ import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=b0d0f4588f2a';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=f50fb0cb44d7';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=527caf15af5e';
 
 export { MAX_TAKES };
 

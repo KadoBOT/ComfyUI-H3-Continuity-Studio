@@ -3,12 +3,12 @@
 import * as model from './h3c_timeline_model.mjs?v=945d14711054';
 import * as tracks from './h3c_tracks.mjs?v=a8f55509d32d';
 import { onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=945d14711054';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=c4efbd076b14';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=c93fc5565fda';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=b986f37da25a';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=de051fce5ef0';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=aecc1e0fd83a';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=ef31ccdcc712';
 import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=e047c60708ad';
