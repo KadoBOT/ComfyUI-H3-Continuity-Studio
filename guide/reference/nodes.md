@@ -24,6 +24,7 @@ The heart of the pack (`H3C_Timeline`). Draw and edit clips in the Studio; each 
 | `text_generator` | optional (`raw_link`, `lazy`) | Native ComfyUI **Generate Text** (`TextGenerateV2`, legacy `TextGenerate`, or any `STRING`-output LLM node) for Studio Story writing, chunk **AI Assist**, **AI Draft Bridge**, and continuity checks — zero `H3C_Story` node required. Video rendering never evaluates it. |
 | `story` | optional | Legacy input from deprecated **H3 Story** (kept so old workflows load). Renders never wait for it. |
 | `project_id` | optional (`advanced`) | Unified Studio project identifier under `user/__system/h3c_projects`. |
+| `trigger_words` | optional (`force_input`) | Comma-separated LoRA trigger words from any loader or text node (e.g. `Lora Loader (LoraManager)`, `TriggerWord Toggle`, or `PrimitiveString`). Injected onto the style line before `[Shot 1]` (or right after `[Shot 1] ` when no separate style line exists) across clips, video layers, bridges, replacements, and visual chunk patches without modifying saved Timeline JSON. |
 
 | Output | Type |
 | --- | --- |

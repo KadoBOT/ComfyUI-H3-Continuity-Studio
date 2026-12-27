@@ -1967,6 +1967,161 @@ def assemble_prompt(timeline, index, context=0):
     return result
 
 
+_DIALOGUE_TAG_RE = re.compile(r"<d>.*?</d>", re.DOTALL | re.IGNORECASE)
+_SHOT_ONE_LINE_RE = re.compile(
+    r"(?m)^[ \t]*(?:(?:detailed_description|integrated_multimodal_description):[ \t]*)?(\[Shot 1\])(?=\s|$)"
+)
+_VISUAL_SECTION_HEADER_RE = re.compile(
+    r"(?m)^[ \t]*(?:detailed_description|integrated_multimodal_description):[ \t]*"
+)
+_VISUAL_SECTION_LINE_RE = re.compile(r"(?:detailed_description|integrated_multimodal_description):[ \t]*")
+_PREAMBLE_SECTION_HEADER_RE = re.compile(r"^(?:subject_definitions|summary|retention_analysis):(?:\s|$)")
+_ALIGNMENT_LINE_PREFIXES = ("For the target video,", "How the reference pictures align")
+
+
+def split_trigger_words(value) -> list[str]:
+    """Split comma/double-comma trigger words outside parentheses, trim, and deduplicate case-insensitively."""
+    if not value or not isinstance(value, str):
+        return []
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    escaped = False
+    for ch in value:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
+            continue
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")" and depth > 0:
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(buf))
+            buf.clear()
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in parts:
+        token = re.sub(r"\s+", " ", raw.strip())
+        if not token:
+            continue
+        key = token.casefold()
+        if key not in seen:
+            seen.add(key)
+            result.append(token)
+    return result
+
+
+def normalize_trigger_words(value) -> str:
+    """Canonical comma-space-separated trigger words string (empty string when none)."""
+    return ", ".join(split_trigger_words(value))
+
+
+def _missing_triggers(line: str, triggers: list[str]) -> list[str]:
+    missing: list[str] = []
+    for trigger in triggers:
+        start_bound = r"(?<!\w)" if re.match(r"^\w", trigger) else ""
+        end_bound = r"(?!\w)" if re.search(r"\w$", trigger) else ""
+        pattern = f"{start_bound}{re.escape(trigger)}{end_bound}"
+        if not re.search(pattern, line, re.IGNORECASE):
+            missing.append(trigger)
+    return missing
+
+
+def _skip_header_blocks(prompt: str, masked: str, start: int, end: int) -> int:
+    """Advance `start` past leading blank lines, alignment paragraphs, and preamble/visual section headers."""
+    pos = start
+    while pos < end:
+        ws = re.match(r"[ \t\r\n]*", masked[pos:end])
+        pos += ws.end()
+        if pos >= end:
+            return end
+        nl = prompt.find("\n", pos, end)
+        line_end = end if nl == -1 else nl
+        line = prompt[pos:line_end].strip()
+        if line.startswith(_ALIGNMENT_LINE_PREFIXES) or _PREAMBLE_SECTION_HEADER_RE.match(line):
+            para_break = re.search(r"\r?\n[ \t]*\r?\n", masked[pos:end])
+            if para_break is None:
+                return end
+            pos += para_break.end()
+            continue
+        vis = _VISUAL_SECTION_LINE_RE.match(masked, pos, end)
+        if vis is not None:
+            pos = vis.end()
+            continue
+        break
+    return pos
+
+
+def inject_trigger_words(prompt: str, trigger_words) -> str:
+    """Inject normalized trigger words onto the style line before `[Shot 1]`, or right after `[Shot 1] ` when none exists."""
+    if not prompt:
+        return prompt
+    triggers = split_trigger_words(trigger_words)
+    if not triggers:
+        return prompt
+    masked = _DIALOGUE_TAG_RE.sub(lambda m: " " * len(m.group(0)), prompt)
+    shot_one = _SHOT_ONE_LINE_RE.search(masked)
+    if shot_one is not None:
+        shot_start = shot_one.start(1)
+        visual_headers = list(_VISUAL_SECTION_HEADER_RE.finditer(masked, 0, shot_start))
+        region_start = visual_headers[-1].end() if visual_headers else 0
+        style_start = _skip_header_blocks(prompt, masked, region_start, shot_start)
+        if style_start < shot_start:
+            nl = prompt.find("\n", style_start, shot_start)
+            line_end = shot_start if nl == -1 else nl
+            if line_end > style_start and prompt[line_end - 1] == "\r":
+                line_end -= 1
+            line_text = prompt[style_start:line_end]
+            missing = _missing_triggers(line_text, triggers)
+            if not missing:
+                return prompt
+            indent = len(line_text) - len(line_text.lstrip(" \t"))
+            insert_at = style_start + indent
+            return prompt[:insert_at] + ", ".join(missing) + ", " + prompt[insert_at:]
+        tag_end = shot_one.end(1)
+        raw_nl = prompt.find("\n", tag_end)
+        line_end = len(prompt) if raw_nl == -1 else raw_nl
+        if line_end > tag_end and prompt[line_end - 1] == "\r":
+            line_end -= 1
+        rest = prompt[tag_end:line_end]
+        missing = _missing_triggers(rest, triggers)
+        if not missing:
+            return prompt
+        prefix = ", ".join(missing)
+        trimmed_rest = rest.lstrip(" \t")
+        if trimmed_rest:
+            return prompt[:tag_end] + " " + prefix + ", " + trimmed_rest + prompt[line_end:]
+        return prompt[:tag_end] + " " + prefix + prompt[line_end:]
+
+    body_start = _skip_header_blocks(prompt, masked, 0, len(prompt))
+    if body_start >= len(prompt):
+        ws = re.match(r"[ \t\r\n]*", prompt)
+        body_start = ws.end()
+        if body_start >= len(prompt):
+            return prompt
+    raw_nl = prompt.find("\n", body_start)
+    line_end = len(prompt) if raw_nl == -1 else raw_nl
+    if line_end > body_start and prompt[line_end - 1] == "\r":
+        line_end -= 1
+    line_text = prompt[body_start:line_end]
+    missing = _missing_triggers(line_text, triggers)
+    if not missing:
+        return prompt
+    indent = len(line_text) - len(line_text.lstrip(" \t"))
+    insert_at = body_start + indent
+    return prompt[:insert_at] + ", ".join(missing) + ", " + prompt[insert_at:]
+
+
 def join_prompts(shared, prompt):
     """Shared direction sits at clip-header scope (before [Shot 1]) inside a structured prompt, governing all shots."""
     if shared and (prompt.startswith(("integrated_multimodal_description:", "subject_definitions:",
@@ -2245,7 +2400,8 @@ class BoxPlan:
     text_window: dict = field(default_factory=dict)
 
 
-def plan_box(timeline, index, context, carry_audio, width, height, ref_image_size, images, audios, *, audio_context_frames=0):
+def plan_box(timeline, index, context, carry_audio, width, height, ref_image_size, images, audios, *,
+             audio_context_frames=0, trigger_words=""):
     """What to render for box `index`, checked against the connected `images` / `audios` slot names."""
     n = index + 1
     box = timeline.boxes[index]
@@ -2330,9 +2486,10 @@ def plan_box(timeline, index, context, carry_audio, width, height, ref_image_siz
     if RAW_TAG.search(text):
         notes.append(f"Box {n} has a typed <Picture N>-style tag, sent as written; @image mentions are safer.")
     settings = box_settings(fresh, slots.mode, width, height, context, carry_audio, ref_image_size,
-                            audio_context_frames=audio_context_frames)
+                            audio_context_frames=audio_context_frames, trigger_words=trigger_words)
     window = text_window(timeline, index, context)
-    prompt = timed_prompt(timeline, index, context, rewrite(text, slots.tags), slots.mode, window)
+    prose = inject_trigger_words(rewrite(text, slots.tags), trigger_words)
+    prompt = timed_prompt(timeline, index, context, prose, slots.mode, window)
     return BoxPlan(index, box, fresh, frames, carried, frames + dropped + carried, slots, prompt,
                    layout_key(timeline, index, context), settings, notes, window)
 
@@ -2536,7 +2693,7 @@ def layout_keys(timeline, index, context=39):
 
 
 def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_size, *,
-                 audio_context_frames=0, pin_target_audio=None):
+                 audio_context_frames=0, pin_target_audio=None, trigger_words=""):
     """The node settings that change what H3 renders for a box; unknown (None) values stay None."""
     effective_carry = False if pin_target_audio else carry_audio
     result = {"width": width, "height": height, "context_frames": 0 if fresh else context,
@@ -2544,6 +2701,12 @@ def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_siz
               "ref_image_size": ref_image_size if mode == "ref2va" else None}
     if pin_target_audio is not None:
         result["pin_target_audio"] = bool(pin_target_audio)
+    if trigger_words is None:
+        result["trigger_words"] = None
+    else:
+        normalized_triggers = normalize_trigger_words(trigger_words)
+        if normalized_triggers:
+            result["trigger_words"] = normalized_triggers
     if audio_context_frames is None:
         if not fresh:
             result['audio_context_frames'] = None
@@ -2559,10 +2722,14 @@ def box_settings(fresh, mode, width, height, context, carry_audio, ref_image_siz
 def settings_match(saved, wanted):
     """Compare known render settings, including an omitted legacy follow-video audio budget."""
     if not all(key in saved and saved[key] == value for key, value in wanted.items()
-               if key not in ('audio_context_frames', 'pin_target_audio') and value is not None):
+               if key not in ('audio_context_frames', 'pin_target_audio', 'trigger_words') and value is not None):
         return False
     if 'pin_target_audio' in wanted and wanted['pin_target_audio'] is not None:
         if bool(saved.get('pin_target_audio', False)) != bool(wanted['pin_target_audio']):
+            return False
+    if not ('trigger_words' in wanted and wanted['trigger_words'] is None):
+        if (normalize_trigger_words(saved.get('trigger_words')).casefold()
+                != normalize_trigger_words(wanted.get('trigger_words')).casefold()):
             return False
     context, carry = wanted.get('context_frames'), wanted.get('carry_audio')
     requested = wanted.get('audio_context_frames', 0)

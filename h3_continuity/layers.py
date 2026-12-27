@@ -266,12 +266,13 @@ def _named(message, index, name):
 
 
 def plan(timeline, index, layer, context, carry_audio, width, height, ref_image_size, images, audios, *,
-         audio_context_frames=0):
+         audio_context_frames=0, trigger_words=""):
     """What to render for `layer` of clip `index`: the clip's box plan, made on the layer view."""
     name = label(timeline, index, layer["id"])
     try:
         result = rules.plan_box(view(timeline, index, layer), index, context, carry_audio, width, height,
-                                ref_image_size, images, audios, audio_context_frames=audio_context_frames)
+                                ref_image_size, images, audios, audio_context_frames=audio_context_frames,
+                                trigger_words=trigger_words)
     except ValueError as error:
         raise ValueError(_named(str(error), index, name)) from None
     result.notes = [re.sub(rf"\bBox {index + 1}\b", f"Clip {index + 1} video {name}", note) for note in result.notes]
@@ -311,7 +312,8 @@ def settings(timeline, index, layer, known, context):
     """The node settings a layer's render depends on: a fresh box's, None where they are unknown."""
     mode = rules.box_slots(view(timeline, index, layer), index, 39 if context is None else context).mode
     return rules.box_settings(True, mode, known.get("width"), known.get("height"), context, known.get("carry_audio"),
-                              known.get("ref_image_size"), audio_context_frames=known.get("audio_context_frames", 0))
+                              known.get("ref_image_size"), audio_context_frames=known.get("audio_context_frames", 0),
+                              trigger_words=known.get("trigger_words"))
 
 
 def reason(folder, timeline, index, layer, entry, known, context):

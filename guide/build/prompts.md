@@ -57,6 +57,9 @@ Mentions turn into H3's native reference tags when the clip is prepared. A refer
 
 **Project settings → Shared prompt & visual style** holds the **Visual style** (`ComboField`) and shared text added before every clip's prompt: a place to set the look, the setting, or who `@image1` is once. It applies to every clip, including any bridge.
 
+!!! tip "LoRA trigger words (`H3 Timeline.trigger_words`)"
+    Load LoRAs with any loader you prefer and wire any `STRING` output (such as LoRA Manager's **TriggerWord Toggle** `filtered_trigger_words`, **Lora Loader** `trigger_words`, or a `PrimitiveString`) into **H3 Timeline → `trigger_words`**. Studio normalizes `,` / `,,` separators, deduplicates case-insensitively, and injects them non-destructively at compile time onto the style line before `[Shot 1]` (`watercolor_fx, ink_outline, Warm hand-painted animation.`)—or right after `[Shot 1] ` (`[Shot 1] watercolor_fx, ink_outline, ...`) when no separate style line exists—without mutating your saved Timeline JSON.
+
 ## Effective prompt
 
 Inside **Structured cues & dialogue**, **Effective H3 prompt** (when available, including [timed text](../sound/timed-text.md)) shows the final prompt with references rewritten and any projected lettering window. For still guides, **H3 conditioning prompt** under a candidate shows exactly what the still generator received. Use these to check what the model will actually see.

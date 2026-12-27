@@ -610,13 +610,19 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_valid(
             timeline_node.H3C_Timeline,
             name="demo", width=1344, height=768, context_frames="39", ref_image_size="match",
-            timeline=valid_tl, audio_context_frames=0,
+            timeline=valid_tl, audio_context_frames=0, trigger_words="",
+        )
+        self._assert_valid(
+            timeline_node.H3C_Timeline,
+            name="demo", width=1344, height=768, context_frames="39", ref_image_size="match",
+            timeline=valid_tl, audio_context_frames=0, trigger_words="watercolor_fx, ink_outline",
         )
         self._assert_invalid(timeline_node.H3C_Timeline, name="../bad")
         self._assert_invalid(timeline_node.H3C_Timeline, width=1000)
         self._assert_invalid(timeline_node.H3C_Timeline, context_frames="999")
         self._assert_invalid(timeline_node.H3C_Timeline, ref_image_size="stretch")
         self._assert_invalid(timeline_node.H3C_Timeline, audio_context_frames=-5)
+        self._assert_invalid(timeline_node.H3C_Timeline, trigger_words=123)
         self._assert_invalid(timeline_node.H3C_Timeline, timeline="{broken")
         self._assert_invalid(timeline_node.H3C_Timeline, timeline='{"version": 1, "boxes": [], "unfreeze_ending": true}')
 

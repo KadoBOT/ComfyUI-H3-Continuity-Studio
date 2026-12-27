@@ -547,10 +547,10 @@ def layout(timeline, bridge):
     return rules._digest(payload)
 
 
-def settings(width, height, context, carry_audio, *, audio_context_frames=0):
+def settings(width, height, context, carry_audio, *, audio_context_frames=0, trigger_words=""):
     """The node settings that change a bridge's render; None where they are unknown."""
     result = rules.box_settings(False, 't2va', width, height, context, carry_audio, None,
-                                audio_context_frames=audio_context_frames)
+                                audio_context_frames=audio_context_frames, trigger_words=trigger_words)
     result.pop('ref_image_size')
     return result
 
@@ -701,7 +701,7 @@ def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio
         "settings": {
             name: value
             for name, value in known.items()
-            if name != "pin_target_audio" and (value is not None or name == "audio_context_frames")
+            if name != "pin_target_audio" and (value is not None or name in ("audio_context_frames", "trigger_words"))
         },
     }
     if bridge.get("bypass") is True:
@@ -926,10 +926,14 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
     if rec.get("layout") != wanted["layout"]:
         return "its prompt, length or seed changed"
     if wanted.get("mode", "insert") in ("flf2va", "edit"):
-        # FLF2VA/edit bridges do not depend on context_frames or audio_context_frames; compare width/height/carry_audio
+        # FLF2VA/edit bridges do not depend on context_frames or audio_context_frames; compare width/height/trigger_words
         for k in ("width", "height"):
             if wanted["settings"].get(k) is not None and recorded.get(k) != wanted["settings"].get(k):
                 return "the node's width, height, context or audio changed"
+        if not ("trigger_words" in wanted["settings"] and wanted["settings"]["trigger_words"] is None):
+            if (rules.normalize_trigger_words(recorded.get("trigger_words")).casefold()
+                    != rules.normalize_trigger_words(wanted["settings"].get("trigger_words")).casefold()):
+                return "the node's trigger words changed"
     elif not rules.settings_match(_source_settings(recorded, before), _source_settings(wanted['settings'], before)):
         return "the node's width, height, context or audio changed"
     if wanted.get("pinned_audio_digest") != rec.get("pinned_audio_digest"):
@@ -1079,17 +1083,19 @@ def states(folder, timeline, manifest, done, known, *, pin_target_audio=False):
     return found
 
 
-def plan(timeline, bridge, context, carry_audio, width, height, before, after, *, audio_context_frames=0):
+def plan(timeline, bridge, context, carry_audio, width, height, before, after, *,
+         audio_context_frames=0, trigger_words=""):
     """The run that renders the bridge: T2VA for `insert`, FLF2VA (N + 2 -> trimmed 1f/end) for `flf2va`,
     or Ref2VA two-clip transition (`<Video 1>` + `<Video 2>` + endpoint guides, N + 2 -> trimmed 1f/end) for `edit`."""
     index = position(timeline, bridge)
     prev_idx = rules.previous_index(timeline, index)
     mode = bridge_mode(bridge)
-    compiled_prompt = compile_bridge_prompt(timeline, bridge)
+    compiled_prompt = rules.inject_trigger_words(compile_bridge_prompt(timeline, bridge), trigger_words)
     if mode == "edit":
         target_frames = bridge_frames(bridge)
         carried, _, gen = edit_generated_frames(timeline, bridge)
-        edit_settings = rules.box_settings(True, "ref2va", width, height, 0, carry_audio, None, audio_context_frames=0)
+        edit_settings = rules.box_settings(True, "ref2va", width, height, 0, carry_audio, None,
+                                           audio_context_frames=0, trigger_words=trigger_words)
         edit_settings.pop("ref_image_size", None)
         if carried > 0:
             stand_in = rules.Box(bridge["before"], target_frames, bridge.get("prompt") or "", bridge["seed"], True, "", "")
@@ -1108,7 +1114,8 @@ def plan(timeline, bridge, context, carry_audio, width, height, before, after, *
         target_frames = bridge_frames(bridge)
         gen = flf2va_generated_frames(target_frames)
         stand_in = rules.Box(bridge["before"], target_frames + 2, bridge.get("prompt") or "", bridge["seed"], True, "", "")
-        flf_settings = rules.box_settings(True, "flf2va", width, height, 0, carry_audio, None, audio_context_frames=0)
+        flf_settings = rules.box_settings(True, "flf2va", width, height, 0, carry_audio, None,
+                                          audio_context_frames=0, trigger_words=trigger_words)
         flf_settings.pop("ref_image_size", None)
         return rules.BoxPlan(
             index, stand_in, True, target_frames + 2, 0, gen,
@@ -1129,4 +1136,5 @@ def plan(timeline, bridge, context, carry_audio, width, height, before, after, *
                          carried + bridge["frames"] + frozen, rules.Slots("t2va", [], [], "", "", {}),
                          compiled_prompt, layout(timeline, bridge),
                          _source_settings(settings(width, height, context, carry_audio,
-                                                   audio_context_frames=audio_context_frames), before), [])
+                                                   audio_context_frames=audio_context_frames,
+                                                   trigger_words=trigger_words), before), [])
