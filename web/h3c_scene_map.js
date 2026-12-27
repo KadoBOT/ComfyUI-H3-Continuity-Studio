@@ -3,7 +3,7 @@
 import {app} from '../../scripts/app.js';
 import {api} from '../../scripts/api.js';
 import {showOwnElement} from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import {HEIGHT, SceneMapEditor} from './h3c_scene_map_editor.mjs?v=ee1418f1c437';
+import {HEIGHT, SceneMapEditor} from './h3c_scene_map_editor.mjs?v=985657a7b632';
 
 const NODE_TYPE = 'H3C_SceneMap';
 

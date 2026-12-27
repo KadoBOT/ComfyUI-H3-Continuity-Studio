@@ -1,27 +1,27 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=941c0446c981';
-import {LibraryManager} from './h3c_library_manager.mjs?v=ff7edc9bb2d1';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=12b5d20191c4';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=064c7fd982f8';
+import {LibraryManager} from './h3c_library_manager.mjs?v=70b68f8600b2';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=faf455b657f0';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=6603b50921a1';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=fbd2587e5cdb';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=22f33b324c1e';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=fba588ccf8b3';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=1ab09509c93b';
-import {historyShortcut} from './h3c_history.mjs?v=bde4c2e38a03';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=4bdcd46a346b';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=ef0f1ef1fb1b';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=77d367ac8131';
+import {historyShortcut} from './h3c_history.mjs?v=beac86864965';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
 import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=83501e4d4ff9';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=cf1018268f38';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5f78dfdc6e9b';
+import {StageTransport} from './h3c_transport.mjs?v=2cc635dff022';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b4d40ff9f7cd';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=22be48a881f2';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -681,6 +681,91 @@ function link(className, text, title) {
   const node = el('a', `h3ct-link ${className}`, text);
   node.title = title;
   return node;
+}
+
+function syncProgressControls(studio, host, watch, {batch, batchActive, batchPaused, batchPausedError = false, batchWarn, managed}) {
+  const status = watchStatus(watch);
+  const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id), null, {
+    nodeTypeOf: (id) => host.nodeTypeOf?.(id) ?? '',
+  });
+  setText(studio.progressEl, progressCopy);
+  studio.progressEl.title = progressCopy || '';
+  studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn));
+  if (studio.connectionPill) {
+    studio.connectionPill.hidden = !status.warn;
+    setText(studio.connectionPill, status.label);
+    studio.connectionPill.title = status.title;
+    studio.connectionPill.classList.toggle('is-reconnecting', status.state === 'reconnecting');
+    studio.connectionPill.classList.toggle('is-stalled', status.state === 'stalled');
+  }
+  const directRunning = Boolean(watch.running && !watch.turn);
+  if (studio.progressBar) {
+    const showBar = Boolean(directRunning || batchActive);
+    studio.progressBar.hidden = !showBar;
+    if (showBar) {
+      const determinate = Boolean(directRunning && watch.total > 0);
+      studio.progressBar.classList.toggle('is-indeterminate', !determinate);
+      studio.progressBar.classList.toggle('is-warn', status.warn);
+      if (determinate) {
+        const pct = Math.max(0, Math.min(100, Math.round((watch.step / watch.total) * 100)));
+        if (studio.progressBarFill) studio.progressBarFill.style.width = `${pct}%`;
+        studio.progressBar.setAttribute('aria-valuemin', '0');
+        studio.progressBar.setAttribute('aria-valuemax', '100');
+        studio.progressBar.setAttribute('aria-valuenow', String(pct));
+      } else {
+        if (studio.progressBarFill) studio.progressBarFill.style.width = '';
+        studio.progressBar.removeAttribute('aria-valuenow');
+        studio.progressBar.removeAttribute('aria-valuemin');
+        studio.progressBar.removeAttribute('aria-valuemax');
+      }
+    } else {
+      studio.progressBar.classList.remove('is-indeterminate', 'is-warn');
+      if (studio.progressBarFill) studio.progressBarFill.style.width = '0%';
+    }
+  }
+  studio._syncProgressTick?.(Boolean(directRunning || batchActive || status.state === 'reconnecting'));
+  studio.stopButton.hidden = managed || !(batchActive || directRunning);
+  studio.stopButton.title = (batchPaused && directRunning)
+    ? 'Stop the active single-clip render without cancelling the paused batch'
+    : 'Stop this workflow’s active render or batch without affecting other workflows';
+  if (studio.livePipButton) {
+    const showPipBtn = Boolean(directRunning || batchActive || studio._livePipPinned);
+    studio.livePipButton.hidden = !showPipBtn;
+    studio.livePipButton.setAttribute('aria-pressed', String(Boolean(studio._livePipPinned)));
+    setText(studio.livePipButton, studio._livePipPinned ? 'PiP pinned' : 'Pin PiP');
+    studio.livePipButton.title = studio._livePipPinned
+      ? 'Unpin the floating live render preview'
+      : 'Pin a floating live render preview across all Studio screens';
+  }
+  if (studio.pauseButton) {
+    studio.pauseButton.hidden = managed || !batchActive;
+    const pausing = Boolean(batch?.pause_requested);
+    setText(studio.pauseButton, pausing ? 'Pausing…' : 'Pause');
+    studio.pauseButton.disabled = pausing;
+    studio.pauseButton.title = pausing
+      ? 'Waiting for the current clip to finish before pausing'
+      : 'Pause after the current clip finishes';
+  }
+  if (studio.resumeButton) {
+    studio.resumeButton.hidden = managed || !batchPaused;
+    setText(studio.resumeButton, batchPausedError ? 'Retry' : 'Resume');
+    studio.resumeButton.title = batchPausedError
+      ? 'Retry the failed step and continue the batch'
+      : 'Resume the paused server batch from where it stopped';
+  }
+  if (studio.skipStepButton) studio.skipStepButton.hidden = managed || !batchPausedError;
+  if (studio.cancelBatchButton) {
+    studio.cancelBatchButton.hidden = managed || !batchPaused;
+    setText(studio.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
+  }
+  const hostBatchActive = Boolean(host.batchActive?.());
+  const batchRecoverable = !managed && !batchActive && !hostBatchActive && isBatchRecoverable(batch);
+  if (studio.retryBatchButton) studio.retryBatchButton.hidden = !batchRecoverable;
+  if (studio.continueBatchButton) studio.continueBatchButton.hidden = !batchRecoverable;
+  if (studio.dismissBatchButton) studio.dismissBatchButton.hidden = !batchRecoverable;
+  studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || studio._activityOverride?.error));
+  studio._syncStillBatchActivity?.(host);
+  studio._syncActivityVisibility?.();
 }
 
 export class Studio {
@@ -3107,6 +3192,28 @@ export class Studio {
     }
   }
 
+  refreshProgress() {
+    if (this.root.hidden || !this.host) return;
+    const host = this.host;
+    const watch = host.watch();
+    const batch = host.batchState?.() ?? null;
+    const batchActive = isBatchActive(batch);
+    const batchPaused = isBatchPaused(batch);
+    const batchPausedError = isBatchPausedOnError(batch);
+    const batchWarn = isBatchNotice(batch);
+    const managed = host.editor.host.projectAttached === true;
+    syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
+    if (this.isTimelineExpanded?.()) {
+      this._playerDirty = true;
+      this._syncExpandedLivePreview?.(watch);
+      this._syncLivePip?.(watch);
+    } else {
+      this._playerDirty = false;
+      this.refreshPlayer(watch);
+      this._syncLivePip?.(watch);
+    }
+  }
+
   async requestContinuousExport() {
     const editor = this.host?.editor;
     if (!editor || editor.host?.projectAttached === true) return null;
@@ -3438,88 +3545,7 @@ export class Studio {
     this.showStory(host);
     this.syncSaveStatus();
     this.refreshProjectTrigger();
-    const status = watchStatus(watch);
-    const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id), null, {
-      nodeTypeOf: (id) => host.nodeTypeOf?.(id) ?? '',
-    });
-    setText(this.progressEl, progressCopy);
-    this.progressEl.title = progressCopy || '';
-    this.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn));
-    if (this.connectionPill) {
-      this.connectionPill.hidden = !status.warn;
-      setText(this.connectionPill, status.label);
-      this.connectionPill.title = status.title;
-      this.connectionPill.classList.toggle('is-reconnecting', status.state === 'reconnecting');
-      this.connectionPill.classList.toggle('is-stalled', status.state === 'stalled');
-    }
-    const directRunning = Boolean(watch.running && !watch.turn);
-    if (this.progressBar) {
-      const showBar = Boolean(directRunning || batchActive);
-      this.progressBar.hidden = !showBar;
-      if (showBar) {
-        const determinate = Boolean(directRunning && watch.total > 0);
-        this.progressBar.classList.toggle('is-indeterminate', !determinate);
-        this.progressBar.classList.toggle('is-warn', status.warn);
-        if (determinate) {
-          const pct = Math.max(0, Math.min(100, Math.round((watch.step / watch.total) * 100)));
-          if (this.progressBarFill) this.progressBarFill.style.width = `${pct}%`;
-          this.progressBar.setAttribute('aria-valuemin', '0');
-          this.progressBar.setAttribute('aria-valuemax', '100');
-          this.progressBar.setAttribute('aria-valuenow', String(pct));
-        } else {
-          if (this.progressBarFill) this.progressBarFill.style.width = '';
-          this.progressBar.removeAttribute('aria-valuenow');
-          this.progressBar.removeAttribute('aria-valuemin');
-          this.progressBar.removeAttribute('aria-valuemax');
-        }
-      } else {
-        this.progressBar.classList.remove('is-indeterminate', 'is-warn');
-        if (this.progressBarFill) this.progressBarFill.style.width = '0%';
-      }
-    }
-    this._syncProgressTick?.(Boolean(directRunning || batchActive || status.state === 'reconnecting'));
-    this.stopButton.hidden = managed || !(batchActive || directRunning);
-    this.stopButton.title = (batchPaused && directRunning)
-      ? 'Stop the active single-clip render without cancelling the paused batch'
-      : 'Stop this workflow’s active render or batch without affecting other workflows';
-    if (this.livePipButton) {
-      const showPipBtn = Boolean(directRunning || batchActive || this._livePipPinned);
-      this.livePipButton.hidden = !showPipBtn;
-      this.livePipButton.setAttribute('aria-pressed', String(Boolean(this._livePipPinned)));
-      setText(this.livePipButton, this._livePipPinned ? 'PiP pinned' : 'Pin PiP');
-      this.livePipButton.title = this._livePipPinned
-        ? 'Unpin the floating live render preview'
-        : 'Pin a floating live render preview across all Studio screens';
-    }
-    if (this.pauseButton) {
-      this.pauseButton.hidden = managed || !batchActive;
-      const pausing = Boolean(batch?.pause_requested);
-      setText(this.pauseButton, pausing ? 'Pausing…' : 'Pause');
-      this.pauseButton.disabled = pausing;
-      this.pauseButton.title = pausing
-        ? 'Waiting for the current clip to finish before pausing'
-        : 'Pause after the current clip finishes';
-    }
-    if (this.resumeButton) {
-      this.resumeButton.hidden = managed || !batchPaused;
-      setText(this.resumeButton, batchPausedError ? 'Retry' : 'Resume');
-      this.resumeButton.title = batchPausedError
-        ? 'Retry the failed step and continue the batch'
-        : 'Resume the paused server batch from where it stopped';
-    }
-    if (this.skipStepButton) this.skipStepButton.hidden = managed || !batchPausedError;
-    if (this.cancelBatchButton) {
-      this.cancelBatchButton.hidden = managed || !batchPaused;
-      setText(this.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
-    }
-    const hostBatchActive = Boolean(host.batchActive?.());
-    const batchRecoverable = !managed && !batchActive && !hostBatchActive && isBatchRecoverable(batch);
-    if (this.retryBatchButton) this.retryBatchButton.hidden = !batchRecoverable;
-    if (this.continueBatchButton) this.continueBatchButton.hidden = !batchRecoverable;
-    if (this.dismissBatchButton) this.dismissBatchButton.hidden = !batchRecoverable;
-    this.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || this._activityOverride?.error));
-    this._syncStillBatchActivity(host);
-    this._syncActivityVisibility();
+    syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
     this.renderNavigation();
     const full = host.editor.fullLink.hidden ? null : host.editor.fullLink.getAttribute('href');
     const partial = full ? host.editor.partialVideo : null;
