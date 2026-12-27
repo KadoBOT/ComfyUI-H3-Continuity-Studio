@@ -211,3 +211,174 @@ test('applyLoadedProject with resetHistory does not leave stale workflow JSON in
   assert.equal(host.history.value.timeline.boxes[0].frames, 158);
   assert.ok(notifyCount > 0);
 });
+
+test('TimelineHost undo/redo reconciles clear, same-seed switch, relink, multi-step jump, skips metadata edits, and reports busy/missing takes', async () => {
+  const {TakesClient} = await import('../../web/h3c_takes.mjs');
+  const {importVideoBatch} = await import('../../web/h3c_video_import.mjs');
+  const initialDoc = {
+    version: 1,
+    prompt: 'base',
+    boxes: [
+      {id: 'a', frames: 107, prompt: 'First', seed: 42, cut: true},
+      {id: 'b', frames: 107, prompt: 'Second', seed: 99, cut: true, imported: true, import_name: 'v1.mp4', exact: true},
+    ],
+  };
+  const widget = {name: 'timeline', value: JSON.stringify(initialDoc)};
+  const nameWidget = {name: 'name', value: 'seq_undo'};
+  const pidWidget = {name: 'project_id', value: 'p_undo'};
+  const node = {
+    id: 7,
+    type: 'H3C_Timeline',
+    widgets: [nameWidget, widget, pidWidget],
+    inputs: [],
+    properties: {h3c_project_id: 'p_undo'},
+    setDirtyCanvas() {},
+  };
+
+  const reconcileCalls = [];
+  let reconcileResponder = async (body) => ({
+    ok: true,
+    reconciled: true,
+    missing: [],
+    active_takes: {...host.activeTakes, ...body.active_takes},
+  });
+  const notices = [];
+  const host = Object.create(TimelineHost.prototype);
+  const state = structuredClone(initialDoc);
+  Object.assign(host, {
+    node,
+    widget,
+    projectIdWidget: pidWidget,
+    removed: false,
+    project: null,
+    activeTakes: null,
+    _reconcileTicket: 0,
+    takesClient: new TakesClient(async (url, body) => {
+      if (url === '/h3c/timeline/takes/reconcile') {
+        reconcileCalls.push(structuredClone(body));
+        return reconcileResponder(body);
+      }
+      return {ok: true};
+    }),
+    editor: {
+      state,
+      selected: 0,
+      selectedShot: 1,
+      followNote: '',
+      root: document.createElement('div'),
+      box() { return this.state.boxes[this.selected]; },
+      load() { this.state = JSON.parse(widget.value); },
+      renderHint() { notices.push(this.followNote); },
+      flushTyping() {},
+    },
+    changed() {},
+    async refresh() {},
+    showUndoTakeNotice(text, opts) {
+      notices.push({text, opts});
+      TimelineHost.prototype.showUndoTakeNotice.call(this, text, opts);
+    },
+  });
+  host.history = new TimelineHistory({
+    read: () => host.historyState(),
+    identity: () => 'seq_undo/p_undo',
+    apply: (value) => host.restoreHistory(value),
+    notify: () => {},
+    group: () => null,
+    flush: () => {},
+    fresh: true,
+  });
+
+  // Initial status populates live activeTakes and backfills entry 0 without adding an undo step.
+  host.syncActiveTakesFromStatus({
+    ok: true,
+    active_takes: {a: '2026-12-05T10:00:00', b: '2026-12-05T10:01:00'},
+  });
+  assert.equal(host.history.entries.length, 1);
+  assert.deepEqual(host.history.value.active_takes, {a: '2026-12-05T10:00:00', b: '2026-12-05T10:01:00'});
+
+  // 1. Pure metadata edit (prompt) -> Undo/Redo sends ZERO reconciliation requests.
+  const docPrompt = JSON.parse(widget.value);
+  docPrompt.boxes[0].prompt = 'Edited prompt';
+  host.writeTimeline(JSON.stringify(docPrompt));
+  assert.equal(host.history.entries.length, 2);
+  host.undo();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(reconcileCalls.length, 0);
+  host.redo();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(reconcileCalls.length, 0);
+
+  // 2. Clearing a normal rendered clip records an undo entry; Undo restores it, Redo vacates it.
+  host.setActiveTake('a', null);
+  host.history.capture();
+  assert.equal(host.history.entries.length, 3);
+  host.undo();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(reconcileCalls.length, 1);
+  assert.deepEqual(reconcileCalls[0], {active_takes: {a: '2026-12-05T10:00:00'}});
+  host.redo();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(reconcileCalls.length, 2);
+  assert.deepEqual(reconcileCalls[1], {active_takes: {a: null}});
+
+  // 3. Same-seed take switch on clip a -> Undo swaps back, Redo swaps forward.
+  host.setActiveTake('a', '2026-12-05T10:10:00');
+  host.history.capture();
+  host.setActiveTake('a', '2026-12-05T10:20:00');
+  host.history.capture();
+  reconcileCalls.length = 0;
+  host.undo();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(reconcileCalls, [{active_takes: {a: '2026-12-05T10:10:00'}}]);
+  host.redo();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(reconcileCalls[1], {active_takes: {a: '2026-12-05T10:20:00'}});
+
+  // 4. Relinking imported video clip b with same seed -> updates activeTakes and Undo restores earlier segment.
+  const relinkState = JSON.parse(widget.value);
+  const relinkRes = await importVideoBatch([{name: 'v2.mp4', type: 'video/mp4'}], {
+    state: relinkState,
+    relinkIndex: 1,
+    host: {
+      setActiveTake: (k, c) => host.setActiveTake(k, c),
+      async importVideo(_file, {boxId, seed}) {
+        assert.equal(boxId, 'b');
+        assert.equal(seed, 99);
+        return {ok: true, box_id: 'b', frames: 120, entry: {created: '2026-12-05T10:30:00', source_name: 'v2.mp4'}};
+      },
+    },
+  });
+  assert.deepEqual(relinkRes.imported, [1]);
+  host.writeTimeline(JSON.stringify(relinkState));
+  assert.equal(host.activeTakes.b, '2026-12-05T10:30:00');
+
+  // 5. Multi-step jump across 5 history entries reconciles final active_takes in ONE server request.
+  reconcileCalls.length = 0;
+  assert.equal(host.history.index, 5);
+  host.jumpHistory(0);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(reconcileCalls.length, 1);
+  assert.deepEqual(reconcileCalls[0], {
+    active_takes: {a: '2026-12-05T10:00:00', b: '2026-12-05T10:01:00'},
+  });
+
+  // 6. Busy render rejection surfaces non-destructive user notice.
+  reconcileResponder = async () => ({ok: false, busy: true, error: "Wait until this sequence's runs finish."});
+  notices.length = 0;
+  host.jumpHistory(5);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(notices.some((n) => typeof n === 'string' && /left untouched/i.test(n) && /Wait until/.test(n)));
+
+  // 7. Missing deleted take reports the missing take clearly while syncing remaining valid takes.
+  host.setActiveTake('a', null);
+  reconcileResponder = async () => ({
+    ok: true,
+    reconciled: true,
+    missing: [{key: 'a', kind: 'box', id: 'a', created: '2026-12-05T10:00:00'}],
+    active_takes: {a: null, b: '2026-12-05T10:01:00'},
+  });
+  notices.length = 0;
+  host.jumpHistory(0);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(notices.some((n) => typeof n === 'string' && /2026-12-05T10:00:00/.test(n) && /no longer on disk/.test(n)));
+});
