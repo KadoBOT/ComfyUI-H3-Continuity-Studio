@@ -389,6 +389,12 @@
         "h3_project_manage"
       ]
     },
+    "POST /h3c/projects/{id}/export-dataset": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_export_dataset"
+      ]
+    },
     "POST /h3c/projects/{id}/save": {
       "status": "ui_only",
       "tools": [],
@@ -705,6 +711,7 @@
         "h3_register_workflow",
         "h3_export_workflow",
         "h3_project_export_json",
+        "h3_export_dataset",
         "h3_project_import_json",
         "h3_project_manage",
         "h3_checkpoints"

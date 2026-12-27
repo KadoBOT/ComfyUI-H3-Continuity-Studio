@@ -70,6 +70,8 @@ if "jsonschema" in sys.modules and not hasattr(sys.modules["jsonschema"], "Draft
         def iter_errors(self, *args, **kwargs):
             return []
     sys.modules["jsonschema"].Draft202012Validator = _StubValidator
+if "aiohttp" in sys.modules and not hasattr(sys.modules["aiohttp"], "ClientError"):
+    sys.modules["aiohttp"].ClientError = Exception
 
 if "comfy_api" not in sys.modules:
     class _DummyIO:

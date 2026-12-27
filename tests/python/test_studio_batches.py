@@ -1623,7 +1623,79 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out_tl["boxes"][0]["frames"], 22)
         self.assertEqual(out_tl["boxes"][1]["start"], 22)
         self.assertEqual(out_tl["boxes"][2]["start"], 124)
+        self.assertEqual(prep["mutation"]["box_starts"], {"b2": 22, "b3": 124})
         track_rules.validate_data(out_tl)
+
+        # Write-back persists shifted downstream starts, keeps exact continuation adjacency,
+        # and preserves concurrent edits to unrelated fields.
+        pid = "proj_track_shift"
+        seq = "seq_track_shift"
+        project_store.save_current(pid, title="Track Shift", sequence=seq, timeline=tl)
+        edited_tl = copy.deepcopy(tl)
+        edited_tl["boxes"][1]["prompt"] = "Next edited by user"
+        project_store.save_current(pid, title="Track Shift", sequence=seq, timeline=edited_tl, expected_revision=1)
+
+        self.assertTrue(studio_batches.merge_step_mutation_to_project(pid, seq, prep["mutation"]))
+        saved = project_store.load_current(pid)["timeline"]
+        self.assertEqual(saved["boxes"][0]["frames"], 22)
+        self.assertNotIn("trim_out", saved["boxes"][0])
+        self.assertEqual(saved["boxes"][1]["start"], 22)
+        self.assertEqual(saved["boxes"][1]["prompt"], "Next edited by user")
+        self.assertEqual(saved["boxes"][2]["start"], 124)
+        track_rules.validate_data(saved)
+        self.assertEqual(studio_batches._tracks_previous_index(saved, 1, adjacent=True), 0)
+        self.assertEqual(studio_batches._tracks_following_index(saved, 0), 1)
+        self.assertEqual(studio_batches._tracks_following_index(saved, 1), 2)
+
+    def test_merge_step_mutation_box_starts_handles_deleted_and_rightward_moved_boxes(self):
+        from h3_continuity import tracks as track_rules
+
+        tl = {
+            "version": 1,
+            "requires": [track_rules.FEATURE, "clip-edits-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "Video 1"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 107, "trim_out": 10, "cut": True, "prompt": "Short", "seed": 1},
+                {"id": "b2", "track": "v1", "start": 10, "frames": 102, "cut": False, "prompt": "Next", "seed": 2},
+                {"id": "b3", "track": "v1", "start": 112, "frames": 102, "cut": False, "prompt": "Third", "seed": 3},
+            ],
+        }
+        prep = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+            next_seed=lambda: 99,
+        )
+        self.assertEqual(prep["mutation"]["box_starts"], {"b2": 22, "b3": 124})
+
+        # Concurrent user edit deletes b2 and moves b3 further right (start=200 > 124).
+        pid = "proj_track_shift_edges"
+        seq = "seq_track_shift_edges"
+        concurrent_tl = copy.deepcopy(tl)
+        concurrent_tl["boxes"] = [
+            concurrent_tl["boxes"][0],
+            {**concurrent_tl["boxes"][2], "start": 200},
+        ]
+        project_store.save_current(pid, title="Track Shift Edges", sequence=seq, timeline=concurrent_tl)
+
+        self.assertTrue(studio_batches.merge_step_mutation_to_project(pid, seq, prep["mutation"]))
+        saved = project_store.load_current(pid)["timeline"]
+        self.assertEqual([b["id"] for b in saved["boxes"]], ["b1", "b3"])
+        self.assertEqual(saved["boxes"][0]["frames"], 22)
+        # b3 was already further right than 124, so write-back keeps 200 instead of pulling it backward.
+        self.assertEqual(saved["boxes"][1]["start"], 200)
+        track_rules.validate_data(saved)
+
+        # A box_starts-only mutation (empty set/delete) still passes the empty-mutation guard.
+        starts_only_mut = {
+            "kind": "box",
+            "box_id": "b1",
+            "set": {},
+            "delete": [],
+            "box_starts": {"b3": 240},
+        }
+        self.assertTrue(studio_batches.merge_step_mutation_to_project(pid, seq, starts_only_mut))
+        self.assertEqual(project_store.load_current(pid)["timeline"]["boxes"][1]["start"], 240)
 
 
 if __name__ == "__main__":
