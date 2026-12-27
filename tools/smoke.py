@@ -1,21 +1,28 @@
 """Smoke test one scenario: render each arm through render_scene, then a side-by-side and a JSON summary.
 
-python tools/smoke.py --spec examples/prefixstream_scenes/smoke/s2_baseline.json --graph speed_graph.json
+python tools/smoke.py --spec examples/prefixstream_scenes/smoke/s2_baseline.json
+    [--graph examples/prefixstream_scenes/smoke/graphs/canonical_h3_api.json]
     [--server http://127.0.0.1:8188] [--output $COMFY_ROOT/output]
     [--out .tmp/smoke/s2] [--cap 600] [--arm base]
 
-A spec is {"scene": "<path relative to the repository>" or an inline scene, "arms": {name: patch}}. A patch may hold
-"settings" (Timeline node inputs), "timeline" (Timeline keys), "boxes" ({box id: fields}) and "graph" ({node id: node
-or null}). Projects are named ps-<scenario>-<arm>; run the batch inside one shared GPU-queue turn."""
+A spec is {"scene": "<path relative to the repository>" or an inline scene, "arms": {name: patch}} and may also
+include a declarative "matrix" (or "sweep") block for checkpoint/LoRA/strength sweeps. A patch may hold "settings"
+(Timeline node inputs), "timeline" (Timeline keys), "boxes" ({box id: fields}), "graph" (new nodes or semantic
+"$select:..." patches), "graph_patches" (structured ops), "checkpoint", and "lora". Projects are named
+ps-<scenario>-<arm>; run the batch inside one shared GPU-queue turn."""
 
 import argparse
 import copy
+import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import urllib.error
+import urllib.request
+import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +31,252 @@ if str(ROOT) not in sys.path:
 
 import render_scene  # noqa: E402
 import side_by_side  # noqa: E402
+
+DEFAULT_GRAPH = ROOT / "examples" / "prefixstream_scenes" / "smoke" / "graphs" / "canonical_h3_api.json"
+
+_GUIDER_CLASSES = ("BasicGuider", "CFGGuider", "DualCFGGuider")
+_SCHEDULER_CLASSES = ("BasicScheduler", "KarrasScheduler", "AlignYourStepsScheduler")
+_MODEL_LOADER_CLASSES = ("UNETLoader", "CheckpointLoaderSimple", "CheckpointLoader", "DiffusionModelLoader")
+_LORA_CLASSES = ("LoraLoaderModelOnly", "LoraLoader")
+
+
+class GraphPatchError(ValueError):
+    """Raised when a semantic graph selector, patch operation, or patched graph validation fails."""
+
+
+def _is_link(value):
+    return (isinstance(value, list) and len(value) == 2 and isinstance(value[0], str)
+            and isinstance(value[1], int) and not isinstance(value[1], bool))
+
+
+def _parse_selector_string(text):
+    if not text.startswith("$select:"):
+        raise GraphPatchError(f"Invalid selector string {text!r}: expected '$select:' prefix")
+    body = text[len("$select:"):].strip()
+    if not body:
+        raise GraphPatchError(f"Empty selector string {text!r}")
+    selector = {}
+    for part in body.split(","):
+        if "=" not in part:
+            raise GraphPatchError(f"Invalid selector clause {part!r} in {text!r}: expected key=value")
+        key, value = part.split("=", 1)
+        selector[key.strip()] = value.strip()
+    return selector
+
+
+def _unique_linked_node(graph, role_or_class_matches, input_name):
+    if len(role_or_class_matches) != 1:
+        return None
+    node = graph.get(role_or_class_matches[0], {})
+    val = (node.get("inputs") or {}).get(input_name)
+    if _is_link(val) and val[0] in graph:
+        return [val[0]]
+    return None
+
+
+def _match_role(graph, role):
+    by_class = lambda classes: [nid for nid, node in graph.items()
+                                if isinstance(node, dict) and node.get("class_type") in classes]
+    if role == "timeline":
+        return by_class(("H3C_Timeline",))
+    if role == "save_segment":
+        return by_class(("H3C_SaveSegment",))
+    if role == "sampler":
+        return by_class(("SamplerCustomAdvanced",))
+    if role == "guider":
+        linked = _unique_linked_node(graph, by_class(("SamplerCustomAdvanced",)), "guider")
+        return linked if linked is not None else by_class(_GUIDER_CLASSES)
+    if role == "scheduler":
+        linked = _unique_linked_node(graph, by_class(("SamplerCustomAdvanced",)), "sigmas")
+        return linked if linked is not None else by_class(_SCHEDULER_CLASSES)
+    if role == "sampler_select":
+        linked = _unique_linked_node(graph, by_class(("SamplerCustomAdvanced",)), "sampler")
+        return linked if linked is not None else by_class(("KSamplerSelect",))
+    if role == "noise":
+        linked = _unique_linked_node(graph, by_class(("SamplerCustomAdvanced",)), "noise")
+        return linked if linked is not None else by_class(("RandomNoise",))
+    if role == "guider_model":
+        guiders = _match_role(graph, "guider")
+        linked = _unique_linked_node(graph, guiders, "model")
+        return linked if linked is not None else []
+    if role in ("model_loader", "checkpoint"):
+        return by_class(_MODEL_LOADER_CLASSES)
+    if role == "lora":
+        return by_class(_LORA_CLASSES)
+    if role == "video_decode":
+        return by_class(("VAEDecode",))
+    if role == "audio_decode":
+        return by_class(("VAEDecodeAudio",))
+    if role == "clip":
+        linked = _unique_linked_node(graph, by_class(("H3C_Timeline",)), "clip")
+        return linked if linked is not None else by_class(("CLIPLoader",))
+    if role == "video_vae":
+        linked = _unique_linked_node(graph, by_class(("H3C_Timeline",)), "vae")
+        return linked if linked is not None else []
+    if role == "audio_vae":
+        linked = _unique_linked_node(graph, by_class(("H3C_Timeline",)), "audio_vae")
+        return linked if linked is not None else []
+    raise GraphPatchError(f"Unknown semantic node role {role!r}")
+
+
+def match_selector(graph, selector):
+    """Return all node IDs in graph matching a semantic selector (dict or '$select:...' string)."""
+    if isinstance(selector, str):
+        selector = _parse_selector_string(selector)
+    if not isinstance(selector, dict) or not selector:
+        raise GraphPatchError(f"Selector must be a non-empty dict or '$select:...' string, got {selector!r}")
+
+    candidates = list(graph.keys())
+
+    if "role" in selector:
+        role_matches = set(_match_role(graph, selector["role"]))
+        candidates = [nid for nid in candidates if nid in role_matches]
+
+    if "class_type" in selector:
+        wanted = selector["class_type"]
+        allowed = {wanted} if isinstance(wanted, str) else set(wanted)
+        candidates = [nid for nid in candidates
+                      if isinstance(graph[nid], dict) and graph[nid].get("class_type") in allowed]
+
+    if "title" in selector:
+        wanted_title = selector["title"]
+        candidates = [nid for nid in candidates
+                      if isinstance(graph[nid], dict)
+                      and (graph[nid].get("_meta") or {}).get("title") == wanted_title]
+
+    if "input_of" in selector:
+        input_name = selector.get("input")
+        if not input_name:
+            raise GraphPatchError(f"Selector with 'input_of' requires 'input': {selector!r}")
+        target_id = resolve_selector(graph, selector["input_of"])
+        val = (graph[target_id].get("inputs") or {}).get(input_name)
+        if not _is_link(val) or val[0] not in graph:
+            return []
+        candidates = [nid for nid in candidates if nid == val[0]]
+
+    if "input_link" in selector:
+        spec = selector["input_link"]
+        if not isinstance(spec, dict):
+            raise GraphPatchError(f"'input_link' must be a dict, got {spec!r}")
+        if "of" in spec:
+            input_name = spec.get("input")
+            if not input_name:
+                raise GraphPatchError(f"'input_link' with 'of' requires 'input': {selector!r}")
+            target_id = resolve_selector(graph, spec["of"])
+            val = (graph[target_id].get("inputs") or {}).get(input_name)
+            if not _is_link(val) or val[0] not in graph:
+                return []
+            candidates = [nid for nid in candidates if nid == val[0]]
+        elif "from" in spec:
+            src_id = resolve_selector(graph, spec["from"])
+            req_input = spec.get("input")
+            req_slot = spec.get("slot")
+            matched = []
+            for nid in candidates:
+                inputs = (graph[nid].get("inputs") or {}) if isinstance(graph[nid], dict) else {}
+                items = [(req_input, inputs.get(req_input))] if req_input is not None else list(inputs.items())
+                if any(_is_link(v) and v[0] == src_id and (req_slot is None or v[1] == req_slot) for _, v in items):
+                    matched.append(nid)
+            candidates = matched
+        else:
+            raise GraphPatchError(f"'input_link' requires 'of' or 'from': {selector!r}")
+
+    if "consumes" in selector:
+        src_id = resolve_selector(graph, selector["consumes"])
+        req_input = selector.get("input")
+        req_slot = selector.get("slot")
+        matched = []
+        for nid in candidates:
+            inputs = (graph[nid].get("inputs") or {}) if isinstance(graph[nid], dict) else {}
+            items = [(req_input, inputs.get(req_input))] if req_input is not None else list(inputs.items())
+            if any(_is_link(v) and v[0] == src_id and (req_slot is None or v[1] == req_slot) for _, v in items):
+                matched.append(nid)
+        candidates = matched
+
+    return candidates
+
+
+def resolve_selector(graph, selector):
+    """Resolve a semantic selector to a single node ID, failing fast on 0 or >1 matches."""
+    matches = match_selector(graph, selector)
+    if not matches:
+        available = sorted({node.get("class_type", "<unknown>") for node in graph.values() if isinstance(node, dict)})
+        raise GraphPatchError(f"Selector {selector!r} matched 0 nodes (available class_types: {available})")
+    if len(matches) > 1:
+        details = [f"{nid} ({graph[nid].get('class_type')})" for nid in matches]
+        raise GraphPatchError(f"Selector {selector!r} is ambiguous: matched {len(matches)} nodes: {details}")
+    return matches[0]
+
+
+def resolve_link(graph, link_spec):
+    """Resolve a {'role'|'select'|..., 'input': '<name>'} spec to the [node_id, slot] link currently wired there."""
+    if not isinstance(link_spec, dict) or "input" not in link_spec:
+        raise GraphPatchError(f"$link spec must be a dict containing 'input', got {link_spec!r}")
+    input_name = link_spec["input"]
+    target_selector = link_spec["select"] if "select" in link_spec else {k: v for k, v in link_spec.items() if k != "input"}
+    target_id = resolve_selector(graph, target_selector)
+    val = (graph[target_id].get("inputs") or {}).get(input_name)
+    if not _is_link(val):
+        raise GraphPatchError(f"Node {target_id!r} input {input_name!r} is not a link: {val!r}")
+    if val[0] not in graph:
+        raise GraphPatchError(f"Node {target_id!r} input {input_name!r} links to missing node {val[0]!r}")
+    return [val[0], val[1]]
+
+
+def _resolve_value(base_graph, value):
+    if isinstance(value, dict):
+        if "$link" in value and len(value) == 1:
+            return resolve_link(base_graph, value["$link"])
+        if "$select" in value and len(value) == 1:
+            return resolve_selector(base_graph, value["$select"])
+        return {k: _resolve_value(base_graph, v) for k, v in value.items()}
+    if isinstance(value, list):
+        if (len(value) == 2 and isinstance(value[0], dict) and "$select" in value[0] and len(value[0]) == 1
+                and isinstance(value[1], int) and not isinstance(value[1], bool)):
+            return [resolve_selector(base_graph, value[0]["$select"]), value[1]]
+        return [_resolve_value(base_graph, item) for item in value]
+    return copy.deepcopy(value)
+
+
+def _find_unresolved_markers(value):
+    if isinstance(value, dict):
+        if "$select" in value or "$link" in value:
+            return value
+        for v in value.values():
+            found = _find_unresolved_markers(v)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _find_unresolved_markers(item)
+            if found is not None:
+                return found
+    return None
+
+
+def validate_graph(graph):
+    """Validate a ComfyUI API prompt graph; raise GraphPatchError on malformed nodes, unresolved refs, or dangling links."""
+    if not isinstance(graph, dict) or not graph:
+        raise GraphPatchError("Graph must be a non-empty dict of nodes")
+    for node_id, node in graph.items():
+        if not isinstance(node, dict):
+            raise GraphPatchError(f"Node {node_id!r} must be a dict, got {type(node).__name__}")
+        class_type = node.get("class_type")
+        if not isinstance(class_type, str) or not class_type.strip():
+            raise GraphPatchError(f"Node {node_id!r} is missing a valid 'class_type'")
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            raise GraphPatchError(f"Node {node_id!r} ({class_type}) must have a dict 'inputs'")
+        unresolved = _find_unresolved_markers(inputs)
+        if unresolved is not None:
+            raise GraphPatchError(f"Node {node_id!r} ({class_type}) contains unresolved selector {unresolved!r}")
+        for inp_name, inp_val in inputs.items():
+            if _is_link(inp_val) and inp_val[0] not in graph:
+                raise GraphPatchError(
+                    f"Dangling link in node {node_id!r} ({class_type}) input {inp_name!r}: "
+                    f"target node {inp_val[0]!r} does not exist"
+                )
+    return graph
 
 
 def merge(base, patch):
@@ -50,8 +303,224 @@ def arm_scene(scene, arm):
     return scene
 
 
+def _apply_graph_patch_op(base_graph, out, op):
+    if not isinstance(op, dict) or "op" not in op:
+        raise GraphPatchError(f"Each graph_patches entry must be a dict with 'op', got {op!r}")
+    kind = op["op"]
+    if kind == "add_node":
+        node_id = op.get("id")
+        if not isinstance(node_id, str) or not node_id:
+            raise GraphPatchError(f"add_node requires a non-empty string 'id': {op!r}")
+        node = {"class_type": op["class_type"], "inputs": _resolve_value(base_graph, op.get("inputs", {}))}
+        if "_meta" in op:
+            node["_meta"] = copy.deepcopy(op["_meta"])
+        out[node_id] = node
+    elif kind == "set_inputs":
+        target_id = resolve_selector(base_graph, op["select"])
+        out[target_id] = merge(out[target_id], {"inputs": _resolve_value(base_graph, op.get("inputs", {}))})
+    elif kind == "delete_node":
+        target_id = resolve_selector(base_graph, op["select"])
+        out.pop(target_id, None)
+    elif kind == "rewire_output":
+        from_spec = op.get("from")
+        if not isinstance(from_spec, dict):
+            raise GraphPatchError(f"rewire_output requires a dict 'from': {op!r}")
+        src_slot = int(from_spec.get("slot", 0))
+        src_selector = (from_spec["select"] if "select" in from_spec
+                        else {k: v for k, v in from_spec.items() if k != "slot"})
+        src_id = resolve_selector(base_graph, src_selector)
+        to_link = _resolve_value(base_graph, op["to"])
+        if not _is_link(to_link):
+            raise GraphPatchError(f"rewire_output 'to' must resolve to a [node_id, slot] link, got {to_link!r}")
+        exclude = set(op.get("exclude", ()))
+        rewired = 0
+        for nid, node in out.items():
+            if nid in exclude or not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            for inp_name, inp_val in list(inputs.items()):
+                if _is_link(inp_val) and inp_val[0] == src_id and inp_val[1] == src_slot:
+                    inputs[inp_name] = copy.deepcopy(to_link)
+                    rewired += 1
+        if rewired == 0:
+            raise GraphPatchError(f"rewire_output matched 0 consumers of [{src_id!r}, {src_slot}]")
+    else:
+        raise GraphPatchError(f"Unknown graph_patches op {kind!r}")
+
+
+def _apply_declarative_model_patches(base_graph, out, arm):
+    checkpoint = arm.get("checkpoint") or arm.get("unet")
+    if checkpoint:
+        loader_id = resolve_selector(base_graph, arm.get("checkpoint_selector") or {"role": "model_loader"})
+        loader = out[loader_id]
+        inputs = loader.setdefault("inputs", {})
+        if "unet_name" in inputs or loader.get("class_type") in ("UNETLoader", "DiffusionModelLoader"):
+            inputs["unet_name"] = checkpoint
+        else:
+            inputs["ckpt_name"] = checkpoint
+
+    lora_cfg = arm.get("lora")
+    if lora_cfg:
+        if isinstance(lora_cfg, str):
+            lora_cfg = {"lora_name": lora_cfg, "strength_model": 1.0}
+        if not isinstance(lora_cfg, dict):
+            raise GraphPatchError(f"arm 'lora' must be a dict or string, got {lora_cfg!r}")
+        lora_name = lora_cfg.get("lora_name")
+        strength = lora_cfg.get("strength_model")
+        selector = lora_cfg.get("selector")
+        continuation_only = bool(lora_cfg.get("continuation_only", False))
+
+        if selector is not None:
+            lora_id = resolve_selector(base_graph, selector)
+            inputs = out[lora_id].setdefault("inputs", {})
+            if lora_name is not None:
+                inputs["lora_name"] = lora_name
+            if strength is not None:
+                inputs["strength_model"] = strength
+        elif lora_name is not None:
+            guider_id = resolve_selector(base_graph, {"role": "guider"})
+            upstream_model = resolve_link(base_graph, {"role": "guider", "input": "model"})
+            lora_node_id = lora_cfg.get("node_id") or "ps_sweep_lora"
+            out[lora_node_id] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {
+                    "model": upstream_model,
+                    "lora_name": lora_name,
+                    "strength_model": 1.0 if strength is None else strength,
+                },
+            }
+            if continuation_only:
+                timeline_id = resolve_selector(base_graph, {"class_type": "H3C_Timeline"})
+                cm_node_id = lora_cfg.get("continuation_node_id") or "ps_sweep_cm"
+                out[cm_node_id] = {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {
+                        "model": copy.deepcopy(upstream_model),
+                        "segment": [timeline_id, 3],
+                        "continuation_model": [lora_node_id, 0],
+                    },
+                }
+                out[guider_id]["inputs"]["model"] = [cm_node_id, 0]
+            else:
+                out[guider_id]["inputs"]["model"] = [lora_node_id, 0]
+        elif strength is not None:
+            lora_id = resolve_selector(base_graph, {"role": "lora"})
+            out[lora_id].setdefault("inputs", {})["strength_model"] = strength
+
+
 def arm_graph(graph, arm):
-    return merge(graph, arm.get("graph", {}))
+    base_graph = copy.deepcopy(graph)
+    out = copy.deepcopy(graph)
+    raw_graph_patch = arm.get("graph") or {}
+    for key, value in raw_graph_patch.items():
+        if isinstance(key, str) and key.startswith("$select:"):
+            target_id = resolve_selector(base_graph, key)
+            if value is None:
+                out.pop(target_id, None)
+            else:
+                resolved = _resolve_value(base_graph, value)
+                out[target_id] = merge(out[target_id], resolved) if isinstance(resolved, dict) else resolved
+        else:
+            is_existing_patch = key in base_graph and (
+                value is None or not (isinstance(value, dict) and "class_type" in value)
+            )
+            if is_existing_patch:
+                warnings.warn(
+                    f"Patching or deleting graph node by literal ID {key!r} is deprecated; "
+                    "use semantic selectors ('$select:...' or 'graph_patches') instead.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+            if value is None:
+                out.pop(key, None)
+            else:
+                resolved = _resolve_value(base_graph, value)
+                if key in out and isinstance(out[key], dict) and isinstance(resolved, dict):
+                    out[key] = merge(out[key], resolved)
+                else:
+                    out[key] = resolved
+
+    for op in arm.get("graph_patches") or ():
+        _apply_graph_patch_op(base_graph, out, op)
+
+    _apply_declarative_model_patches(base_graph, out, arm)
+    validate_graph(out)
+    return out
+
+
+def _slug(value):
+    text = Path(str(value)).stem if ("/" in str(value) or "\\" in str(value) or str(value).endswith(".safetensors")) else str(value)
+    text = text.replace(".", "p")
+    text = re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_")
+    return text or "arm"
+
+
+def _strength_slug(value):
+    formatted = f"{float(value):g}" if isinstance(value, (int, float)) else str(value)
+    return f"s{formatted.replace('-', 'm').replace('.', 'p')}"
+
+
+def expand_arms(spec):
+    """Return the full ordered mapping of arm_name -> arm_patch, expanding any declarative matrix/sweep."""
+    arms = copy.deepcopy(spec.get("arms") or {})
+    matrix = spec.get("matrix") or spec.get("sweep")
+    if not matrix:
+        return arms
+    if not isinstance(matrix, dict):
+        raise ValueError(f"Spec 'matrix'/'sweep' must be a dict, got {type(matrix).__name__}")
+
+    if matrix.get("include_base") and "base" not in arms:
+        arms["base"] = {}
+
+    checkpoints = matrix.get("checkpoints")
+    if checkpoints is None and "checkpoint" in matrix:
+        checkpoints = [matrix["checkpoint"]]
+    loras = matrix.get("loras")
+    if loras is None and ("lora" in matrix or "lora_name" in matrix):
+        loras = [matrix.get("lora") or matrix.get("lora_name")]
+    strengths = matrix.get("lora_strengths")
+    if strengths is None and "strength_model" in matrix:
+        strengths = [matrix["strength_model"]]
+
+    if not checkpoints and not loras and not strengths:
+        raise ValueError("Spec 'matrix'/'sweep' must declare at least one of checkpoints, loras, or lora_strengths")
+
+    ckpt_axis = list(checkpoints) if checkpoints else [None]
+    lora_axis = list(loras) if loras else [None]
+    strength_axis = list(strengths) if strengths else [None]
+    base_arm = copy.deepcopy(matrix.get("base_arm") or {})
+    continuation_only = bool(matrix.get("continuation_only", False))
+    checkpoint_selector = matrix.get("checkpoint_selector")
+    lora_selector = matrix.get("lora_selector")
+
+    for ckpt, lora_name, strength in itertools.product(ckpt_axis, lora_axis, strength_axis):
+        parts = []
+        arm = copy.deepcopy(base_arm)
+        if ckpt is not None:
+            arm["checkpoint"] = ckpt
+            if checkpoint_selector is not None:
+                arm["checkpoint_selector"] = copy.deepcopy(checkpoint_selector)
+            parts.append(_slug(ckpt))
+        if lora_name is not None or strength is not None:
+            lora_patch = {}
+            if lora_name is not None:
+                lora_patch["lora_name"] = lora_name
+                parts.append(_slug(lora_name))
+            if strength is not None:
+                lora_patch["strength_model"] = strength
+                parts.append(_strength_slug(strength))
+            if continuation_only:
+                lora_patch["continuation_only"] = True
+            if lora_selector is not None:
+                lora_patch["selector"] = copy.deepcopy(lora_selector)
+            arm["lora"] = lora_patch
+        name = "_".join(parts)
+        if name in arms:
+            raise ValueError(f"Duplicate arm name {name!r} generated by matrix expansion")
+        arms[name] = arm
+    return arms
 
 
 def load_scene(spec, root=ROOT):
@@ -165,15 +634,17 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     scene = load_scene(spec)
+    expanded = expand_arms(spec)
     summary = {"scenario": scenario, "arms": {}}
-    for name, arm in spec["arms"].items():
+    for name, arm in expanded.items():
         if arms and name not in arms:
             continue
         records, info = [], []
         arm_sc = arm_scene(scene, arm)
+        patched_graph = arm_graph(graph, arm)
         project = f"ps-{scenario}-{name}"
         try:
-            for record in render(server, arm_graph(graph, arm), arm_sc, project, cap):
+            for record in render(server, patched_graph, arm_sc, project, cap):
                 records.append(record)
                 info += record["info"]
         except SystemExit as stopped:  # render_scene stops a run that exceeds its cap
@@ -253,7 +724,8 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--spec", required=True)
-    parser.add_argument("--graph", required=True)
+    parser.add_argument("--graph", default=str(DEFAULT_GRAPH),
+                        help="ComfyUI API prompt graph; defaults to the canonical H3 smoke graph")
     parser.add_argument("--server", default="http://127.0.0.1:8188")
     comfy = os.environ.get("COMFY_ROOT")
     parser.add_argument("--output", default=comfy and str(Path(comfy) / "output"), required=not comfy,

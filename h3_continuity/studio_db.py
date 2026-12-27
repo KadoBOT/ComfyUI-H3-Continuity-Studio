@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS projects (
     updated REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_projects_sequence ON projects(sequence);
+CREATE INDEX IF NOT EXISTS idx_projects_sequence_lower ON projects(LOWER(TRIM(sequence)));
 CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_projects_rev_updated ON projects(revision, updated DESC, id ASC);
 
@@ -119,6 +120,7 @@ CREATE TABLE IF NOT EXISTS project_take_refs (
     PRIMARY KEY (sequence, owner_kind, owner_id, take_key, entry_created)
 );
 CREATE INDEX IF NOT EXISTS idx_take_refs_sequence ON project_take_refs(sequence);
+CREATE INDEX IF NOT EXISTS idx_take_refs_owner ON project_take_refs(owner_kind, owner_id);
 
 CREATE TABLE IF NOT EXISTS studio_settings (
     key TEXT PRIMARY KEY,
@@ -133,6 +135,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
     folder,
     body,
     tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS projects_fts_map (
+    project_key TEXT PRIMARY KEY,
+    fts_rowid INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS studio_batches (
@@ -226,6 +233,33 @@ def _ensure_schema(target: str, real_path: str) -> None:
                 "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
                 (DEFAULT_FOLDER, time.time()),
             )
+            fts_map_flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'projects_fts_map_v1'"
+            ).fetchone()
+            if fts_map_flag is None or fts_map_flag["value"] != "1":
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    fts_map_flag = conn.execute(
+                        "SELECT value FROM studio_meta WHERE key = 'projects_fts_map_v1'"
+                    ).fetchone()
+                    if fts_map_flag is None or fts_map_flag["value"] != "1":
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO projects_fts_map (project_key, fts_rowid)
+                            SELECT project_key, rowid FROM projects_fts
+                            """
+                        )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO studio_meta (key, value) VALUES ('projects_fts_map_v1', '1')"
+                        )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    try:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                    raise
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA synchronous=FULL")
         finally:
@@ -625,13 +659,13 @@ def migrate_mandatory_folders_if_needed(path: str | None = None) -> int:
                             else title
                         )
                         fts_body = project_store._extract_fts_body(tl, ss)
-                        db.execute("DELETE FROM projects_fts WHERE project_key = ?", (pid,))
-                        db.execute(
-                            """
-                            INSERT INTO projects_fts (project_key, title, sequence, folder, body)
-                            VALUES (?, ?, ?, ?, ?)
-                            """,
-                            (pid, fts_title or "", sequence or "", DEFAULT_FOLDER, fts_body or ""),
+                        fts_upsert_in_tx(
+                            db,
+                            pid,
+                            title=fts_title or "",
+                            sequence=sequence or "",
+                            folder=DEFAULT_FOLDER,
+                            body=fts_body or "",
                         )
 
             db.execute(
@@ -868,34 +902,33 @@ def _update_fts_folder_in_tx(
         placeholders = ",".join("?" for _ in chunk)
         rows = db.execute(
             f"""
-            SELECT project_key, title, sequence, body
-            FROM projects_fts
-            WHERE project_key IN ({placeholders})
+            SELECT m.project_key, m.fts_rowid, f.title, f.sequence, f.body
+            FROM projects_fts_map m
+            JOIN projects_fts f ON f.rowid = m.fts_rowid
+            WHERE m.project_key IN ({placeholders})
             """,
             chunk,
         ).fetchall()
         if not rows:
             continue
-        by_key: dict[str, sqlite3.Row] = {}
         for row in rows:
-            by_key[row["project_key"]] = row
-        found_keys = list(by_key.keys())
-        del_placeholders = ",".join("?" for _ in found_keys)
-        db.execute(
-            f"DELETE FROM projects_fts WHERE project_key IN ({del_placeholders})",
-            found_keys,
-        )
-        db.executemany(
-            """
-            INSERT INTO projects_fts (project_key, title, sequence, folder, body)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            [
-                (key, row["title"], row["sequence"], folder, row["body"])
-                for key, row in by_key.items()
-            ],
-        )
-        updated_keys.update(found_keys)
+            key = row["project_key"]
+            db.execute("DELETE FROM projects_fts WHERE rowid = ?", (int(row["fts_rowid"]),))
+            cur = db.execute(
+                """
+                INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (key, row["title"], row["sequence"], folder, row["body"]),
+            )
+            db.execute(
+                """
+                INSERT OR REPLACE INTO projects_fts_map (project_key, fts_rowid)
+                VALUES (?, ?)
+                """,
+                (key, int(cur.lastrowid)),
+            )
+            updated_keys.add(key)
     return updated_keys
 
 
@@ -1135,6 +1168,43 @@ def sanitize_fts_query(query: str) -> str:
     return " ".join(f'"{tok}"*' for tok in tokens)
 
 
+def fts_delete_in_tx(db: sqlite3.Connection, project_key: str) -> None:
+    row = db.execute(
+        "SELECT fts_rowid FROM projects_fts_map WHERE project_key = ?",
+        (project_key,),
+    ).fetchone()
+    if row is None:
+        return
+    db.execute("DELETE FROM projects_fts WHERE rowid = ?", (int(row["fts_rowid"]),))
+    db.execute("DELETE FROM projects_fts_map WHERE project_key = ?", (project_key,))
+
+
+def fts_upsert_in_tx(
+    db: sqlite3.Connection,
+    project_key: str,
+    *,
+    title: str,
+    sequence: str = "",
+    folder: str = "",
+    body: str = "",
+) -> None:
+    fts_delete_in_tx(db, project_key)
+    cur = db.execute(
+        """
+        INSERT INTO projects_fts (project_key, title, sequence, folder, body)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (project_key, title or "", sequence or "", folder or "", body or ""),
+    )
+    db.execute(
+        """
+        INSERT OR REPLACE INTO projects_fts_map (project_key, fts_rowid)
+        VALUES (?, ?)
+        """,
+        (project_key, int(cur.lastrowid)),
+    )
+
+
 def fts_upsert(
     project_key: str,
     *,
@@ -1144,19 +1214,19 @@ def fts_upsert(
     body: str = "",
 ) -> None:
     with transaction() as db:
-        db.execute("DELETE FROM projects_fts WHERE project_key = ?", (project_key,))
-        db.execute(
-            """
-            INSERT INTO projects_fts (project_key, title, sequence, folder, body)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (project_key, title or "", sequence or "", folder or "", body or ""),
+        fts_upsert_in_tx(
+            db,
+            project_key,
+            title=title,
+            sequence=sequence,
+            folder=folder,
+            body=body,
         )
 
 
 def fts_delete(project_key: str) -> None:
     with transaction() as db:
-        db.execute("DELETE FROM projects_fts WHERE project_key = ?", (project_key,))
+        fts_delete_in_tx(db, project_key)
 
 
 def fts_search(query: str) -> list[str]:
