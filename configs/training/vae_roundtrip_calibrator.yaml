@@ -1,0 +1,62 @@
+schema_version: 1
+name: vae_roundtrip_calibrator
+description: >-
+  Two-stage Video VAE latent calibrator bundle: Stage A1 PhasePhotometricProjector
+  (21-D orthogonal nullspace-safe per-phase RGB/CIELAB projector) and Stage A2
+  H3LatentRoundtripCalibrator (contractive 3D spectral & channel-affine inverse
+  network trained on multi-hop EncoderFCN3D + ViT3DDecoder rollouts).
+kind: vae_calibrator
+
+artifact:
+  filename: h3_vae_roundtrip_calibrator_v1.safetensors
+  version: v1
+  storage: bundled
+  comfyui_loader: learned_continuity
+  compatible_nodes:
+    - H3C_ContextAVDecode
+
+base_checkpoints:
+  vae: Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors
+
+dataset:
+  crop_h: 16
+  crop_w: 24
+  max_tokens: 22
+  split_seed: 42
+  test_fraction: 0.25
+  held_out_sequences:
+    - generation_64933481474b4b2abef0f94d0afaff08
+    - orixas_ep01_the_11_pm_street
+    - lantern_pier_19b12075
+
+runtime:
+  target: auto
+  precision: auto
+  vram_budget_gb: auto
+  block_streaming: false
+  activation_checkpointing: false
+  hf_cache_dir: .tmp/hf_cache
+  output_dir: .tmp/training_out/vae_roundtrip_calibrator
+  seed: 42
+
+model:
+  architecture: PhasePhotometricProjector+H3LatentRoundtripCalibrator
+  projector_hidden_dim: 48
+  calibrator_hidden_channels: 64
+  ridge_lambda: 0.015
+
+training:
+  stage_a1_steps: 400
+  stage_a1_lr: 3.0e-3
+  stage_a1_max_train_clips: 28
+  stage_a2_round1_steps: 300
+  stage_a2_round1_lr: 2.0e-3
+  stage_a2_round2_steps: 250
+  stage_a2_round2_lr: 8.0e-4
+  stage_a2_max_rollout_clips: 24
+  stage_a2_closed_loop_clips: 14
+  candidate_strengths: [0.0, 0.35, 0.50, 0.65, 0.80, 0.95]
+
+evaluation:
+  eval_hops: [1, 5, 10, 20]
+  max_eval_clips: 6

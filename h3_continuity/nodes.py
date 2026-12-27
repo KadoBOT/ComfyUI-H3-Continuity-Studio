@@ -471,14 +471,30 @@ class H3C_ContinuationModel(io.ComfyNode):
                 SegmentType.Input("segment", tooltip="From H3 Timeline or H3 Continue."),
                 io.Model.Input("continuation_model", optional=True,
                                tooltip="The model for continuing boxes. Unconnected: every box uses model."),
+                io.Float.Input("seam_lora_strength", default=0.0, min=0.0, max=2.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes "
+                                       "(0 = off, default render output unchanged)."),
+                io.Boolean.Input("seam_lora_scoped", default=False, optional=True, advanced=True,
+                                 tooltip="When seam_lora_strength > 0, apply via quantized-safe seam-window-scoped "
+                                         "FP32 sidecar hooks instead of global ModelPatcher weight patching."),
             ],
             outputs=[io.Model.Output(display_name="model")],
         )
 
     @classmethod
-    def execute(cls, model, segment, continuation_model=None) -> io.NodeOutput:
+    def execute(cls, model, segment, continuation_model=None,
+                seam_lora_strength=0.0, seam_lora_scoped=False) -> io.NodeOutput:
         continues = segment.carried_video is not None
-        return io.NodeOutput(continuation_model if continues and continuation_model is not None else model)
+        selected = continuation_model if continues and continuation_model is not None else model
+        if continues and float(seam_lora_strength or 0.0) > 0.0:
+            from . import learned_continuity
+            selected = learned_continuity.apply_seam_continuity_lora(
+                selected,
+                strength=float(seam_lora_strength),
+                seam_scoped=bool(seam_lora_scoped),
+            )
+        return io.NodeOutput(selected)
 
 
 def _iter_router_loras(lora_stack=None, lora_overrides=None):

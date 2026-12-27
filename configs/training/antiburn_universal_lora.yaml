@@ -1,0 +1,76 @@
+schema_version: 1
+name: antiburn_universal_lora
+description: >-
+  Universal anti-burn continuation LoRA for MiniMaxH3Model targeting mid-to-late
+  lighting and contrast blocks to suppress cumulative exposure burn, saturation
+  creep, and high-frequency ringing across long multi-clip chains. Referenced by
+  smoke specs s1_antiburn03.json (strength 0.3) and s1_phase2.json (strength 0.5).
+kind: dit_lora
+
+artifact:
+  filename: h3_antiburn_universal_v1.safetensors
+  version: v1
+  storage: external
+  storage_note: >-
+    Higher-rank / wider-block anti-burn LoRA exceeds the 5 MB bundled git budget
+    and is trained locally or on Colab via tools/training/train.py, then placed
+    in ComfyUI/models/loras/ or synced from external release storage.
+  comfyui_loader: LoraLoaderModelOnly
+  compatible_nodes:
+    - H3C_ContinuationModel
+
+base_checkpoints:
+  dit: Comfy-Org/MiniMax-H3:diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors
+  vae: Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors
+
+dataset:
+  crop_h: 16
+  crop_w: 24
+  max_tokens: 22
+  split_seed: 42
+  test_fraction: 0.25
+  held_out_sequences:
+    - generation_64933481474b4b2abef0f94d0afaff08
+    - orixas_ep01_the_11_pm_street
+    - lantern_pier_19b12075
+
+runtime:
+  target: auto
+  precision: auto
+  vram_budget_gb: auto
+  block_streaming: auto
+  activation_checkpointing: auto
+  hf_cache_dir: .tmp/hf_cache
+  output_dir: .tmp/training_out/antiburn_universal_lora
+  seed: 42
+
+model:
+  architecture: MiniMaxH3Model
+  lora_rank: 8
+  lora_alpha: 8.0
+  target_blocks: [26, 29, 31, 32, 33, 36, 38, 40, 42, 44, 47]
+  target_projections: [qkv_proj, out_proj]
+  export_dtype: float16
+
+training:
+  objective: masked_continuation_antiburn_photometric_rf
+  steps: 96
+  steps_16gb: 64
+  learning_rate: 1.2e-4
+  min_learning_rate: 1.5e-5
+  weight_decay: 1.5e-3
+  grad_clip_norm: 1.0
+  ctx_tokens: [7, 12]
+  sigma_min: 0.15
+  sigma_max: 0.85
+  seam_span_tokens: 5
+  seam_token_weight: 1.5
+  velocity_loss_weight: 0.25
+  photometric_loss_weight: 0.60
+  hf_overshoot_weight: 0.40
+
+evaluation:
+  eval_sigmas: [0.30, 0.55, 0.75]
+  euler_sigmas: [0.75, 0.50, 0.25, 0.0]
+  max_eval_windows: 8
+  max_eval_windows_16gb: 6
