@@ -12,9 +12,10 @@ The heart of the pack (`H3C_Timeline`). Draw and edit clips in the Studio; each 
 | `width`, `height` | int | Output size. |
 | `context_frames` | 22, 39, 90, 141 | Frames each clip carries from the clip before (0.9 s, 1.6 s, 3.75 s, 5.9 s). |
 | `carry_audio` | boolean | Also carry and freeze the matching audio. |
-| `ref_image_size` | `match` or `max` | Reference image sizing, as in MiniMax H3 Reference to Video. |
-| `audio_context_frames` | int | Incoming audio context in 24 fps frames; 0 follows video. |
-| `timeline` | string | The clips as JSON, written by the editor. |
+| `ref_image_size` | `match` or `max` *(advanced)* | How connected reference images are sized for H3 (`match` fits the clip resolution; `max` preserves higher source detail). |
+| `audio_context_frames` | int *(advanced)* | How many 24 fps frames of audio to carry from the previous clip; `0` matches `context_frames`. |
+| `pin_target_audio` | boolean *(advanced)* | Locks the active audio track directly as each clip's soundtrack so H3 preserves your source audio intact and synchronizes video motion to it. |
+| `timeline` | string *(hidden behind Studio face)* | Timeline clip sequence data managed automatically by the Studio editor. |
 | `clip`, `vae`, `audio_vae` | optional | H3 CLIP, video VAE and audio VAE. `vae` also encodes off-grid/composited bridge edges and GPU Flatten passes; `audio_vae` enables `@audio` references, raw audio decode on Arm D audio-only range patches (avoiding `VAEDecodeAudio`'s global loudness limiter), and composited bridge/flatten audio encoding. |
 | `images.imageN`, `videos.videoN`, `video_audios.…`, `audios.audioN` | optional | [Connected references](../build/references.md) (lazy: only references mentioned by the active clip or patch evaluate). |
 | `negative` | optional | Negative conditioning. |

@@ -1984,6 +1984,116 @@ class ClipEditsCompositorTests(unittest.TestCase):
             expected_amp = (clip_f + 1) / 100.0
             self.assertAlmostEqual(float(stack_wave[0, s0:s1].mean()), expected_amp, places=4)
 
+    # ------------------------------------------------------------------
+    # Test 18: Promoted clip with audio_source_take preserves base audio,
+    #          falls back cleanly if missing, protects take from pruning,
+    #          and clears on flatten/re-render
+    # ------------------------------------------------------------------
+    def test_promoted_clip_audio_source_take_preserves_base_audio_and_fallback(self):
+        base_created = "2026-11-30T13:00:01"
+        patch_created = "2026-11-30T13:00:02"
+        total_frames = 56
+        base_entry = _write_segment(
+            self.folder,
+            "seg@base",
+            coded(total_frames, 0, SIZE),
+            0.25,
+            created=base_created,
+            index=1,
+            box_id="a",
+            context_frames=0,
+        )
+        patch_entry = _write_segment(
+            self.folder,
+            "patch@p1",
+            coded(total_frames, 2, SIZE),
+            0.85,
+            created=patch_created,
+            index=1,
+            box_id="a",
+            context_frames=0,
+            extra={"patch": "p1", "played": total_frames},
+        )
+        manifest = {"version": 1, "name": "seq_comp", "segments": [base_entry], "patches": [patch_entry], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        doc_keep = document(
+            [
+                box(
+                    "mid",
+                    total_frames,
+                    "Promoted visual patch.",
+                    cut=True,
+                    exact=True,
+                    trim_in=10,
+                    trim_out=30,
+                    source_take=patch_created,
+                    audio_source_take=base_created,
+                    source_box="a",
+                )
+            ],
+            requires=[patches.FEATURE],
+        )
+        tl_keep = rules.parse(json.dumps(doc_keep))
+        self.assertEqual(tl_keep.audio_source_take, [base_created])
+        self.assertTrue(stacks.has_clip_edits(tl_keep, 0))
+
+        # Pruning protection collects both source_take and audio_source_take
+        collected = set()
+        project_store._collect_timeline_source_takes(doc_keep, collected)
+        self.assertIn(patch_created, collected)
+        self.assertIn(base_created, collected)
+
+        # Stack assembly uses video from patch_created (channel 2) and audio from base_created (0.25, NOT 0.85!)
+        stack_keep = stacks.ensure_clip_stack(self.folder, tl_keep, manifest, 0)
+        self.assertIsNotNone(stack_keep)
+        self.assertEqual(stack_keep["video"]["frames"], 20)
+        self.assertEqual(self._read_labels(stack_keep), [(2, f) for f in range(10, 30)])
+        wave_keep = store.load_waveform(self.folder, stack_keep)
+        self.assertIsNotNone(wave_keep)
+        self.assertAlmostEqual(float(wave_keep.mean()), 0.25, places=3)
+
+        # Stack cache fingerprint changes when audio_source_take is removed
+        doc_regen = copy.deepcopy(doc_keep)
+        del doc_regen["boxes"][0]["audio_source_take"]
+        tl_regen = rules.parse(json.dumps(doc_regen))
+        src_keep = stacks.sources(self.folder, tl_keep, 0, patch_entry, manifest=manifest)
+        src_regen = stacks.sources(self.folder, tl_regen, 0, patch_entry, manifest=manifest)
+        self.assertNotEqual(src_keep, src_regen)
+
+        # Missing audio_source_take falls back to main_entry (patch_created -> 0.85) without crashing
+        doc_missing = copy.deepcopy(doc_keep)
+        doc_missing["boxes"][0]["audio_source_take"] = "2026-11-30T99:99:99"
+        tl_missing = rules.parse(json.dumps(doc_missing))
+        stack_missing = stacks.ensure_clip_stack(self.folder, tl_missing, manifest, 0)
+        self.assertIsNotNone(stack_missing)
+        wave_missing = store.load_waveform(self.folder, stack_missing)
+        self.assertIsNotNone(wave_missing)
+        self.assertAlmostEqual(float(wave_missing.mean()), 0.85, places=3)
+
+        # Flatten state cleanup clears audio_source_take
+        from h3_continuity import flatten as flatten_mod, studio_batches
+
+        flatten_mod._apply_flattened_box_state(tl_keep, 0, 20)
+        self.assertIsNone(tl_keep.audio_source_take[0])
+
+        # Batch render preparation and clip-edit commit clear audio_source_take
+        commit_doc = copy.deepcopy(doc_keep)
+        self.assertTrue(studio_batches._commit_clip_edits_for_render(commit_doc, 0, 39))
+        self.assertNotIn("source_take", commit_doc["boxes"][0])
+        self.assertNotIn("audio_source_take", commit_doc["boxes"][0])
+
+        batch_doc = copy.deepcopy(doc_keep)
+        del batch_doc["boxes"][0]["source_take"]
+        prepared = studio_batches.prepare_batch_step(
+            batch_doc,
+            {"kind": "box", "id": "mid", "number": 1},
+            context_frames=39,
+            next_seed=lambda: 777,
+        )
+        self.assertNotIn("audio_source_take", prepared["timeline"]["boxes"][0])
+        self.assertIn("audio_source_take", prepared["mutation"]["delete"])
+
 
 if __name__ == "__main__":
     unittest.main()

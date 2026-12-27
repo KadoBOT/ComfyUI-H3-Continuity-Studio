@@ -1,5 +1,5 @@
 // Reference chips, shared image lightbox, and picture pickers.
-import { decorateIcon, icon } from './h3c_icons.mjs?v=1f61067cfb6a';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=064c7fd982f8';
 
 const STYLE_ID = 'h3cp-style';
 const CSS = `
@@ -469,30 +469,62 @@ export function fillPicturePicker(root, { value, refs, none = true, label }, onP
     list = el('div', 'h3cp-choices');
     list.setAttribute('role', 'radiogroup');
     root.replaceChildren(filter, list);
+    root._h3cpPool = new Map();
+    root._h3cpOrderSig = '';
   }
-  if (label) list.setAttribute('aria-label', label);
+  if (label && list.getAttribute('aria-label') !== label) list.setAttribute('aria-label', label);
   filter.hidden = refs.length <= FILTER_AFTER;
-  if (filter.hidden) filter.value = '';
+  if (filter.hidden && filter.value) filter.value = '';
+  root._h3cpOnPick = onPick;
   const current = value || '';
   const choices = pictureChoices(value, refs, { none });
+  const pool = root._h3cpPool ?? (root._h3cpPool = new Map());
   root.h3cpShow = () => {
     const query = filter.value.trim().toLowerCase();
     const shown = choices.filter((choice) => !query || !choice.value || choice.value === current
       || `@${choice.name} ${choice.title}`.toLowerCase().includes(query));
-    list.replaceChildren(...shown.map((choice) => {
-      const option = el('button', choice.value ? 'h3cp-choice' : 'h3cp-choice none');
-      option.type = 'button';
-      option.dataset.value = choice.value;
-      option.setAttribute('role', 'radio');
-      option.setAttribute('aria-checked', String(choice.value === current));
-      option.title = choice.value ? `@${choice.name}${choice.title ? ` · ${choice.title}` : ''}` : 'None';
-      option.append(choice.value ? referenceChip(choice, { interactive: false }) : 'None');
-      option.addEventListener('click', (event) => {
-        event.preventDefault?.();
-        onPick(choice.value);
-      });
-      return option;
-    }));
+    const shownKeys = new Set();
+    let orderParts = '';
+    const nextNodes = [];
+    for (const choice of shown) {
+      const key = choice.value;
+      shownKeys.add(key);
+      const chipSig = key ? `${choice.name}|${choice.title ?? ''}|${choice.preview ?? ''}|${choice.missing ? 1 : 0}` : '__none__';
+      orderParts += `${key}=${chipSig}\n`;
+      let entry = pool.get(key);
+      if (!entry || entry.sig !== chipSig) {
+        const option = entry?.option ?? el('button', key ? 'h3cp-choice' : 'h3cp-choice none');
+        if (!entry) {
+          option.type = 'button';
+          option.dataset.value = key;
+          option.setAttribute('role', 'radio');
+          option.addEventListener('click', (event) => {
+            event.preventDefault?.();
+            root._h3cpOnPick?.(option.dataset.value);
+          });
+        }
+        option.className = key ? 'h3cp-choice' : 'h3cp-choice none';
+        option.replaceChildren(key ? referenceChip(choice, { interactive: false }) : 'None');
+        entry = { option, sig: chipSig };
+        pool.set(key, entry);
+      }
+      const option = entry.option;
+      option.hidden = false;
+      option.setAttribute('aria-checked', String(key === current));
+      const wantTitle = key ? `@${choice.name}${choice.title ? ` · ${choice.title}` : ''}` : 'None';
+      if (option.title !== wantTitle) option.title = wantTitle;
+      nextNodes.push(option);
+    }
+    if (root._h3cpOrderSig === orderParts && list.childNodes.length === nextNodes.length
+      && nextNodes.every((node, i) => list.childNodes[i] === node)) {
+      return;
+    }
+    // Keep unused pooled options out of the DOM only when the choice set itself changes.
+    for (const key of [...pool.keys()]) {
+      if (!shownKeys.has(key)) pool.delete(key);
+    }
+    root._h3cpOrderSig = orderParts;
+    list.replaceChildren(...nextNodes);
   };
   root.h3cpShow();
 }

@@ -1,0 +1,752 @@
+import copy
+import json
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+for _mod_name in (
+    "numpy",
+    "torch",
+    "torch.nn",
+    "torch.nn.functional",
+    "PIL",
+    "PIL.Image",
+    "av",
+    "safetensors",
+    "safetensors.torch",
+    "jsonschema",
+    "folder_paths",
+    "comfy_extras",
+    "comfy_extras.nodes_audio",
+    "comfy",
+    "comfy.nested_tensor",
+    "comfy_execution",
+    "comfy_execution.graph_utils",
+    "aiohttp",
+    "yaml",
+):
+    if _mod_name not in sys.modules:
+        try:
+            __import__(_mod_name)
+        except ImportError:
+            _stub = types.ModuleType(_mod_name)
+            sys.modules[_mod_name] = _stub
+if "comfy_execution" in sys.modules and "comfy_execution.graph_utils" in sys.modules:
+    sys.modules["comfy_execution"].graph_utils = sys.modules["comfy_execution.graph_utils"]
+    if not hasattr(sys.modules["comfy_execution.graph_utils"], "ExecutionBlocker"):
+        sys.modules["comfy_execution.graph_utils"].ExecutionBlocker = object
+if "comfy" in sys.modules and "comfy.nested_tensor" in sys.modules:
+    sys.modules["comfy"].nested_tensor = sys.modules["comfy.nested_tensor"]
+if "comfy_extras" in sys.modules and "comfy_extras.nodes_audio" in sys.modules:
+    sys.modules["comfy_extras"].nodes_audio = sys.modules["comfy_extras.nodes_audio"]
+    if not hasattr(sys.modules["comfy_extras.nodes_audio"], "load"):
+        sys.modules["comfy_extras.nodes_audio"].load = None
+if "numpy" in sys.modules and not hasattr(sys.modules["numpy"], "array"):
+    sys.modules["numpy"].array = lambda *a, **kw: None
+    sys.modules["numpy"].float32 = float
+    sys.modules["numpy"].ndarray = object
+    sys.modules["torch"].nn = sys.modules["torch.nn"]
+if "torch" in sys.modules and not hasattr(sys.modules["torch"], "Tensor"):
+    sys.modules["torch"].Tensor = object
+    sys.modules["torch"].tensor = lambda *a, **kw: None
+    sys.modules["torch"].float32 = float
+if "torch.nn" in sys.modules and "torch.nn.functional" in sys.modules and not hasattr(sys.modules["torch.nn"], "functional"):
+    sys.modules["torch.nn"].functional = sys.modules["torch.nn.functional"]
+if "PIL" in sys.modules and "PIL.Image" in sys.modules and not hasattr(sys.modules["PIL"], "Image"):
+    sys.modules["PIL"].Image = sys.modules["PIL.Image"]
+if "safetensors" in sys.modules and not hasattr(sys.modules["safetensors"], "safe_open"):
+    sys.modules["safetensors"].safe_open = None
+    sys.modules["safetensors"].SafetensorError = Exception
+if "safetensors.torch" in sys.modules and not hasattr(sys.modules["safetensors.torch"], "save_file"):
+    sys.modules["safetensors.torch"].save_file = None
+    sys.modules["safetensors.torch"].load_file = None
+if "jsonschema" in sys.modules and not hasattr(sys.modules["jsonschema"], "Draft202012Validator"):
+    class _StubValidator:
+        def __init__(self, *args, **kwargs):
+            pass
+        def iter_errors(self, *args, **kwargs):
+            return []
+    sys.modules["jsonschema"].Draft202012Validator = _StubValidator
+if "aiohttp" in sys.modules and not hasattr(sys.modules["aiohttp"], "ClientError"):
+    sys.modules["aiohttp"].ClientError = Exception
+
+if "comfy_api" not in sys.modules:
+    class _DummyIO:
+        class ComfyNode:
+            pass
+
+        class Schema:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        class NodeOutput:
+            def __init__(self, *args):
+                self.args = args
+
+        class _Slot:
+            class Input:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+            class Output:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+        Model = _Slot
+        Clip = _Slot
+        String = _Slot
+        Int = _Slot
+        Float = _Slot
+        Boolean = _Slot
+        Image = _Slot
+        Audio = _Slot
+        Latent = _Slot
+        Conditioning = _Slot
+        Sigmas = _Slot
+        Combo = _Slot
+
+        @staticmethod
+        def Custom(name):
+            return _DummyIO._Slot
+
+    _fake_comfy_api = types.ModuleType("comfy_api")
+    _fake_comfy_latest = types.ModuleType("comfy_api.latest")
+    _fake_comfy_latest.__path__ = []
+    _fake_comfy_latest.io = _DummyIO
+    _fake_comfy_latest.ui = types.SimpleNamespace()
+    _fake_input_impl = types.ModuleType("comfy_api.latest._input_impl")
+    _fake_input_impl.__path__ = []
+    _fake_video_types = types.ModuleType("comfy_api.latest._input_impl.video_types")
+    _fake_video_types.set_video_color_properties = None
+    _fake_video_types.video_stream_color_space = None
+    _fake_input_impl.video_types = _fake_video_types
+    _fake_comfy_latest._input_impl = _fake_input_impl
+    _fake_comfy_api.latest = _fake_comfy_latest
+    sys.modules["comfy_api"] = _fake_comfy_api
+    sys.modules["comfy_api.latest"] = _fake_comfy_latest
+    sys.modules["comfy_api.latest._input_impl"] = _fake_input_impl
+    sys.modules["comfy_api.latest._input_impl.video_types"] = _fake_video_types
+
+from h3_continuity import run_record, timeline, vram_fit
+from h3_continuity.timeline_api import profiles
+
+
+def _make_fake_comfy_modules(lora_files: dict[str, str]):
+    """Build lightweight sys.modules stubs so nodes.py can be tested without torch/ComfyUI."""
+    loaded_calls = []
+
+    class FakeModelPatcher:
+        def __init__(self, tag="base", patches=None):
+            self.tag = tag
+            self.patches = list(patches or [])
+
+        def clone(self):
+            return FakeModelPatcher(f"{self.tag}:clone", list(self.patches))
+
+    class FakeClip:
+        def __init__(self, tag="clip", patches=None):
+            self.tag = tag
+            self.patches = list(patches or [])
+
+        def clone(self):
+            return FakeClip(f"{self.tag}:clone", list(self.patches))
+
+    folder_paths = types.ModuleType("folder_paths")
+    folder_paths.get_filename_list = lambda kind: sorted(lora_files.keys()) if kind == "loras" else []
+    folder_paths.get_full_path = lambda kind, name: lora_files.get(name) if kind == "loras" else None
+    folder_paths.get_full_path_or_raise = lambda kind, name: lora_files[name]
+
+    comfy_utils = types.ModuleType("comfy.utils")
+    comfy_utils.load_torch_file = lambda path, safe_load=True: {"path": path, "safe_load": safe_load}
+
+    comfy_sd = types.ModuleType("comfy.sd")
+
+    def fake_load_lora_for_models(model, clip, lora, strength_model, strength_clip):
+        loaded_calls.append((lora["path"], strength_model, strength_clip))
+        new_model = model.clone() if hasattr(model, "clone") else model
+        if hasattr(new_model, "patches"):
+            new_model.patches.append((lora["path"], strength_model, strength_clip))
+        new_clip = clip.clone() if (clip is not None and hasattr(clip, "clone")) else clip
+        if new_clip is not None and hasattr(new_clip, "patches"):
+            new_clip.patches.append((lora["path"], strength_model, strength_clip))
+        return new_model, new_clip
+
+    comfy_sd.load_lora_for_models = fake_load_lora_for_models
+
+    comfy = types.ModuleType("comfy")
+    comfy.utils = comfy_utils
+    comfy.sd = comfy_sd
+    comfy_nested = types.ModuleType("comfy.nested_tensor")
+    comfy.nested_tensor = comfy_nested
+
+    return {
+        "folder_paths": folder_paths,
+        "comfy": comfy,
+        "comfy.utils": comfy_utils,
+        "comfy.sd": comfy_sd,
+        "comfy.nested_tensor": comfy_nested,
+        "FakeModelPatcher": FakeModelPatcher,
+        "FakeClip": FakeClip,
+        "loaded_calls": loaded_calls,
+    }
+
+
+class TimelineClipLorasTest(unittest.TestCase):
+    def test_existing_timeline_without_lora_overrides_is_unchanged(self):
+        raw = json.dumps({
+            "version": 1,
+            "boxes": [{"id": "b1", "frames": 48, "seed": 42, "prompt": "Opening"}],
+        })
+        parsed = timeline.parse(raw)
+        self.assertEqual(parsed.boxes[0].lora_overrides, [])
+        key_before = timeline.layout_key(parsed, 0, context=15)
+        self.assertEqual(timeline.active_lora_overrides(parsed.boxes[0].lora_overrides), [])
+        # Re-parsing produces identical layout key.
+        self.assertEqual(timeline.layout_key(timeline.parse(raw), 0, context=15), key_before)
+
+    def test_lora_overrides_requires_clip_loras_1_feature_gate(self):
+        raw = json.dumps({
+            "version": 1,
+            "boxes": [{
+                "id": "b1",
+                "frames": 48,
+                "seed": 42,
+                "prompt": "Opening",
+                "lora_overrides": [{"name": "style.safetensors", "strength_model": 0.8}],
+            }],
+        })
+        with self.assertRaisesRegex(ValueError, "clip-loras-1"):
+            timeline.parse(raw)
+
+    def test_lora_overrides_parse_and_layout_key_invalidation(self):
+        base_doc = {
+            "version": 1,
+            "requires": ["clip-loras-1"],
+            "boxes": [{"id": "b1", "frames": 48, "seed": 42, "prompt": "Opening"}],
+        }
+        base_key = timeline.layout_key(timeline.parse(json.dumps(base_doc)), 0, context=15)
+
+        with_disabled = copy.deepcopy(base_doc)
+        with_disabled["boxes"][0]["lora_overrides"] = [
+            {"name": "style.safetensors", "strength_model": 0.8, "enabled": False},
+        ]
+        parsed_disabled = timeline.parse(json.dumps(with_disabled))
+        self.assertEqual(len(parsed_disabled.boxes[0].lora_overrides), 1)
+        self.assertEqual(timeline.active_lora_overrides(parsed_disabled.boxes[0].lora_overrides), [])
+        self.assertEqual(timeline.layout_key(parsed_disabled, 0, context=15), base_key)
+
+        with_active = copy.deepcopy(base_doc)
+        with_active["boxes"][0]["lora_overrides"] = [
+            {"name": "style.safetensors", "strength_model": 0.8, "strength_clip": 0.5, "enabled": True},
+            {"name": "skip.safetensors", "strength_model": 1.0, "enabled": False},
+            {"name": "motion.safetensors", "strength_model": 0.6},
+        ]
+        parsed_active = timeline.parse(json.dumps(with_active))
+        active = timeline.active_lora_overrides(parsed_active.boxes[0].lora_overrides)
+        self.assertEqual(
+            active,
+            [
+                {"name": "style.safetensors", "strength_model": 0.8, "strength_clip": 0.5, "enabled": True},
+                {"name": "motion.safetensors", "strength_model": 0.6, "enabled": True},
+            ],
+        )
+        active_key = timeline.layout_key(parsed_active, 0, context=15)
+        self.assertNotEqual(active_key, base_key)
+
+    def test_lora_overrides_validation_rejects_malformed_entries(self):
+        bad_cases = [
+            "not-a-list",
+            [{"name": "", "strength_model": 1.0}],
+            [{"name": "a.safetensors", "strength_model": "bad"}],
+            [{"name": "a.safetensors", "strength_model": 1.0, "strength_clip": True}],
+            [{"name": "a.safetensors", "strength_model": 1.0, "enabled": "yes"}],
+        ]
+        for bad in bad_cases:
+            doc = {
+                "version": 1,
+                "requires": ["clip-loras-1"],
+                "boxes": [{"id": "b1", "frames": 48, "seed": 1, "prompt": "x", "lora_overrides": bad}],
+            }
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad!r}"):
+                timeline.parse(json.dumps(doc))
+
+
+class ClipLoraRouterLogicTest(unittest.TestCase):
+    def _load_apply_clip_loras(self, env):
+        """Import apply_clip_loras with stubbed comfy modules."""
+        patch_modules = {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+            "comfy.nested_tensor": env["comfy.nested_tensor"],
+        }
+        saved_nodes = sys.modules.pop("h3_continuity.nodes", None)
+        try:
+            with mock.patch.dict(sys.modules, patch_modules):
+                import h3_continuity.nodes as nodes_mod
+                return nodes_mod
+        finally:
+            if saved_nodes is not None:
+                sys.modules["h3_continuity.nodes"] = saved_nodes
+            else:
+                sys.modules.pop("h3_continuity.nodes", None)
+
+    def test_apply_clip_loras_order_continuation_and_non_mutation(self):
+        env = _make_fake_comfy_modules({
+            "stack_a.safetensors": "/loras/stack_a.safetensors",
+            "clip_b.safetensors": "/loras/clip_b.safetensors",
+            "clip_c.safetensors": "/loras/clip_c.safetensors",
+        })
+        nodes_mod = self._load_apply_clip_loras(env)
+        base_model = env["FakeModelPatcher"]("base")
+        cont_model = env["FakeModelPatcher"]("cont")
+        base_clip = env["FakeClip"]("clip")
+
+        segment = types.SimpleNamespace(
+            carried_video=object(),
+            lora_overrides=[
+                {"name": "clip_b.safetensors", "strength_model": 0.75, "strength_clip": 0.4},
+                {"name": "clip_c.safetensors", "strength_model": 0.5},
+            ],
+        )
+        stack = [("stack_a.safetensors", 0.9, 0.2)]
+
+        with mock.patch.dict(sys.modules, {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+        }):
+            out_model, out_clip = nodes_mod.apply_clip_loras(
+                base_model,
+                base_clip,
+                segment,
+                continuation_model=cont_model,
+                lora_stack=stack,
+            )
+
+        # Continuation model selected, base and continuation models NOT mutated.
+        self.assertEqual(base_model.patches, [])
+        self.assertEqual(cont_model.patches, [])
+        self.assertEqual(base_clip.patches, [])
+        self.assertTrue(out_model.tag.startswith("cont:"))
+        self.assertEqual(
+            env["loaded_calls"],
+            [
+                ("/loras/stack_a.safetensors", 0.9, 0.2),
+                ("/loras/clip_b.safetensors", 0.75, 0.4),
+                ("/loras/clip_c.safetensors", 0.5, 0.0),
+            ],
+        )
+        self.assertEqual(len(out_model.patches), 3)
+        self.assertEqual(len(out_clip.patches), 3)
+
+    def test_apply_clip_loras_missing_file_raises_value_error(self):
+        env = _make_fake_comfy_modules({})
+        nodes_mod = self._load_apply_clip_loras(env)
+        base_model = env["FakeModelPatcher"]("base")
+        segment = types.SimpleNamespace(
+            continues=False,
+            lora_overrides=[{"name": "missing.safetensors", "strength_model": 1.0}],
+        )
+        with mock.patch.dict(sys.modules, {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+        }):
+            with self.assertRaisesRegex(ValueError, "missing.safetensors"):
+                nodes_mod.apply_clip_loras(base_model, None, segment)
+
+
+class RunRecordClipLorasTest(unittest.TestCase):
+    def test_generation_records_router_stack_and_per_clip_overrides(self):
+        prompt = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_base.safetensors"}},
+            "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_cont.safetensors"}},
+            "3": {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {"model": ["1", 0], "lora_name": "base_stack.safetensors", "strength_model": 0.9},
+            },
+            "4": {
+                "class_type": "H3C_ClipLoraRouter",
+                "inputs": {
+                    "model": ["3", 0],
+                    "continuation_model": ["2", 0],
+                    "segment": ["5", 0],
+                },
+            },
+            "5": {"class_type": "H3C_Timeline", "inputs": {}},
+            "6": {"class_type": "H3C_SaveSegment", "inputs": {"model": ["4", 0]}},
+        }
+        gen_cut = run_record.generation(
+            prompt,
+            node_id="6",
+            continues=False,
+            lora_overrides=[
+                {"name": "clip_style.safetensors", "strength_model": 0.7, "strength_clip": 0.3},
+            ],
+        )
+        self.assertEqual(gen_cut["models"], ["ltx_base.safetensors"])
+        self.assertEqual(
+            gen_cut["loras"],
+            [
+                {"name": "base_stack.safetensors", "strength": 0.9},
+                {"name": "clip_style.safetensors", "strength": 0.7, "strength_clip": 0.3},
+            ],
+        )
+
+        gen_cont = run_record.generation(
+            prompt,
+            node_id="6",
+            continues=True,
+            lora_overrides=[{"name": "clip_style.safetensors", "strength_model": 0.7}],
+        )
+        self.assertEqual(gen_cont["models"], ["ltx_cont.safetensors"])
+        self.assertEqual(
+            gen_cont["loras"],
+            [{"name": "clip_style.safetensors", "strength": 0.7}],
+        )
+
+
+class ProfilesClipLorasTest(unittest.TestCase):
+    def setUp(self):
+        self.workflow_path = (
+            Path(__file__).resolve().parents[1]
+            / "h3_continuity"
+            / "timeline_api"
+            / "profiles"
+            / "native-turbo4.json"
+        )
+        self.raw_workflow = json.loads(self.workflow_path.read_text(encoding="utf-8"))
+
+    def test_production_size_allowlists_width_height_and_lora_overrides(self):
+        profile = copy.deepcopy(self.raw_workflow)
+        profile["immutable_settings"] = True
+        # Add a single configuration node driving H3C_Timeline width/height + second pass for immutable size testing.
+        api = profile["workflow"]["api"]
+        tl_node = api[profile["workflow"]["timeline_node"]]
+        api["999"] = {
+            "class_type": "H3C_ProductionConfig",
+            "inputs": {
+                "width": 768,
+                "height": 512,
+                "second_pass_width": 1536,
+                "second_pass_height": 1024,
+            },
+        }
+        tl_node["inputs"]["width"] = ["999", 2]
+        tl_node["inputs"]["height"] = ["999", 3]
+
+        with mock.patch.object(profiles, "_installed_loras", return_value=({"style.safetensors"}, None)):
+            # Allowed: width + height (distinct within tolerance) + valid lora_overrides
+            size = profiles.production_size(
+                profile,
+                {
+                    "width": 704,
+                    "height": 544,
+                    "lora_overrides": [
+                        {"name": "style.safetensors", "strength_model": 0.75, "enabled": True},
+                    ],
+                },
+            )
+            self.assertEqual(size["workflow"]["api"]["999"]["inputs"]["width"], 704)
+            self.assertEqual(size["workflow"]["api"]["999"]["inputs"]["height"], 544)
+
+            # Allowed: lora_overrides only (without width/height) even on unmodified native-turbo4
+            turbo_immutable = copy.deepcopy(self.raw_workflow)
+            turbo_immutable["immutable_settings"] = True
+            size_only_lora = profiles.production_size(
+                turbo_immutable,
+                {"lora_overrides": [{"name": "style.safetensors", "strength_model": 0.5}]},
+            )
+            self.assertIsNone(size_only_lora)
+
+            # Rejected: uninstalled LoRA -> 422 unknown_lora
+            with self.assertRaises(profiles.ProductionSizeError) as ctx_422:
+                profiles.production_size(
+                    profile,
+                    {"lora_overrides": [{"name": "missing.safetensors", "strength_model": 0.8}]},
+                )
+            self.assertEqual(ctx_422.exception.status, 422)
+            self.assertEqual(ctx_422.exception.code, "unknown_lora")
+
+            # Rejected: disallowed key -> 409 immutable_profile
+            with self.assertRaises(profiles.ProductionSizeError) as ctx_409:
+                profiles.production_size(profile, {"steps": 12})
+            self.assertEqual(ctx_409.exception.status, 409)
+            self.assertEqual(ctx_409.exception.code, "immutable_profile")
+
+            # Rejected: unpaired width -> 409 immutable_profile
+            with self.assertRaises(profiles.ProductionSizeError) as ctx_unpaired:
+                profiles.production_size(profile, {"width": 768})
+            self.assertEqual(ctx_unpaired.exception.status, 409)
+            self.assertEqual(ctx_unpaired.exception.code, "immutable_profile")
+
+    def test_inject_lora_overrides_chains_settings_loras_and_clip_router(self):
+        workflow = copy.deepcopy(self.raw_workflow["workflow"])
+        target = workflow["timeline_node"]
+        updated = profiles._inject_lora_overrides(
+            workflow,
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+            has_box_loras=True,
+        )
+        api = updated["api"]
+        classes = {n["class_type"] for n in api.values() if isinstance(n, dict)}
+        self.assertIn("LoraLoaderModelOnly", classes)
+        self.assertIn("H3C_ClipLoraRouter", classes)
+        router_id = next(nid for nid, n in api.items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter")
+        self.assertEqual(api[router_id]["inputs"]["segment"], [target, 3])
+        self.assertNotIn("clip", api[router_id]["inputs"])
+
+    def test_inject_lora_overrides_targets_video_chain_over_still_sampler(self):
+        # Multi-pipeline workflow where an unrelated still-image KSampler appears BEFORE the video chain.
+        workflow = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "still_model.safetensors"}},
+                "2": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "model": ["1", 0],
+                        "positive": ["3", 0],
+                        "negative": ["4", 0],
+                        "latent_image": ["5", 0],
+                    },
+                },
+                "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["9", 0]}},
+                "21": {
+                    "class_type": "KSampler",
+                    "inputs": {
+                        "model": ["10", 0],
+                        "positive": ["20", 0],
+                        "latent_image": ["20", 2],
+                    },
+                },
+            },
+        }
+        updated = profiles._inject_lora_overrides(
+            workflow,
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+            has_box_loras=True,
+        )
+        api = updated["api"]
+        # Unrelated still-image KSampler must remain untouched.
+        self.assertEqual(api["2"]["inputs"]["model"], ["1", 0])
+        # Video KSampler fed by H3C_Timeline must receive the injected H3C_ClipLoraRouter output.
+        router_id = next(nid for nid, n in api.items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter")
+        self.assertEqual(api["21"]["inputs"]["model"], [router_id, 0])
+        self.assertNotIn("clip", api[router_id]["inputs"])
+        lora_id = api[router_id]["inputs"]["model"][0]
+        self.assertEqual(api[lora_id]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(api[lora_id]["inputs"]["model"], ["10", 0])
+
+
+class VramFitClipLorasTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.lora_dir = Path(self.tmp.name)
+        self.ckpt_path = self.lora_dir / "model.safetensors"
+        self.te_path = self.lora_dir / "te.safetensors"
+        self.vae_path = self.lora_dir / "vae.safetensors"
+        self.lora_a = self.lora_dir / "stack_a.safetensors"
+        self.lora_b = self.lora_dir / "clip_b.safetensors"
+        self.ckpt_path.write_bytes(b"\x00" * (2 * 1024 * 1024))
+        self.te_path.write_bytes(b"\x00" * (128 * 1024))
+        self.vae_path.write_bytes(b"\x00" * (64 * 1024))
+        self.lora_a.write_bytes(b"\x00" * (512 * 1024))
+        self.lora_b.write_bytes(b"\x00" * (256 * 1024))
+
+        self.fake_fp = types.ModuleType("folder_paths")
+        files = {
+            ("diffusion_models", "model.safetensors"): str(self.ckpt_path),
+            ("text_encoders", "te.safetensors"): str(self.te_path),
+            ("vae", "vae.safetensors"): str(self.vae_path),
+            ("loras", "stack_a.safetensors"): str(self.lora_a),
+            ("loras", "clip_b.safetensors"): str(self.lora_b),
+        }
+        self.fake_fp.get_full_path = lambda kind, name: files.get((kind, name))
+
+    def test_router_registered_in_known_loaders_and_video_types(self):
+        self.assertIn("H3C_ClipLoraRouter", vram_fit._KNOWN_LOADERS)
+        self.assertIn("H3C_ClipLoraRouter", vram_fit.VIDEO_CLASS_TYPES)
+
+    def test_estimate_prompt_vram_traces_lora_stack_and_timeline_overrides(self):
+        tl_json = json.dumps({
+            "version": 1,
+            "requires": ["clip-loras-1"],
+            "boxes": [{
+                "id": "b1",
+                "frames": 48,
+                "seed": 1,
+                "prompt": "Shot",
+                "lora_overrides": [{"name": "clip_b.safetensors", "strength_model": 0.8, "enabled": True}],
+            }],
+        })
+        prompt = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "model.safetensors"}},
+            "2": {"class_type": "H3C_Timeline", "inputs": {"timeline": tl_json}},
+            "3": {
+                "class_type": "CR LoRA Stack",
+                "inputs": {
+                    "switch_1": "On",
+                    "lora_name_1": "stack_a.safetensors",
+                    "model_weight_1": 0.9,
+                },
+            },
+            "4": {
+                "class_type": "H3C_ClipLoraRouter",
+                "inputs": {
+                    "model": ["1", 0],
+                    "segment": ["2", 0],
+                    "lora_stack": ["3", 0],
+                },
+            },
+        }
+        with mock.patch.dict(sys.modules, {"folder_paths": self.fake_fp}):
+            est = vram_fit.estimate_prompt_vram(prompt)
+
+        self.assertFalse(est.unknown)
+        self.assertEqual(est.peak_stage_bytes, 2 * 1024 * 1024 + 512 * 1024 + 256 * 1024)
+        self.assertTrue(est.is_video)
+
+    def test_estimate_prompt_vram_traces_ph3_still_lora_stack(self):
+        prompt = {
+            "1": {
+                "class_type": "LoraStackNode",
+                "inputs": {"lora_name": "stack_a.safetensors", "strength_model": 0.7},
+            },
+            "2": {
+                "class_type": "H3C_PH3ImageStill",
+                "inputs": {
+                    "diffusion_model": "model.safetensors",
+                    "text_encoder": "te.safetensors",
+                    "vae": "vae.safetensors",
+                    "lora_stack": ["1", 0],
+                },
+            },
+        }
+        with mock.patch.dict(sys.modules, {"folder_paths": self.fake_fp}):
+            est = vram_fit.estimate_prompt_vram(prompt)
+        self.assertFalse(est.unknown)
+        self.assertEqual(est.peak_stage_bytes, 2 * 1024 * 1024 + 512 * 1024)
+        self.assertFalse(est.is_video)
+
+    def test_estimate_prompt_vram_returns_unknown_for_missing_or_dynamic_lora(self):
+        # Missing LoRA file on disk -> unknown=True
+        tl_missing = json.dumps({
+            "version": 1,
+            "requires": ["clip-loras-1"],
+            "boxes": [{
+                "id": "b1",
+                "frames": 48,
+                "seed": 1,
+                "prompt": "Shot",
+                "lora_overrides": [{"name": "not_installed.safetensors", "strength_model": 0.8}],
+            }],
+        })
+        prompt_missing = {
+            "1": {"class_type": "H3C_Timeline", "inputs": {"timeline": tl_missing}},
+            "2": {"class_type": "H3C_ClipLoraRouter", "inputs": {"segment": ["1", 0]}},
+        }
+        with mock.patch.dict(sys.modules, {"folder_paths": self.fake_fp}):
+            est_missing = vram_fit.estimate_prompt_vram(prompt_missing)
+        self.assertTrue(est_missing.unknown)
+
+        # Dynamic linked LoRA name in stack -> unknown=True
+        prompt_dynamic = {
+            "1": {"class_type": "DynamicStringNode", "inputs": {}},
+            "2": {"class_type": "LoraStackNode", "inputs": {"lora_name": ["1", 0]}},
+            "3": {"class_type": "H3C_ClipLoraRouter", "inputs": {"lora_stack": ["2", 0]}},
+        }
+        with mock.patch.dict(sys.modules, {"folder_paths": self.fake_fp}):
+            est_dynamic = vram_fit.estimate_prompt_vram(prompt_dynamic)
+        self.assertTrue(est_dynamic.unknown)
+
+    def test_should_unload_local_llm_respects_lora_stage(self):
+        est = vram_fit.PromptVramEstimate(
+            needs_gpu=True,
+            is_video=True,
+            peak_stage_bytes=4 * vram_fit.GIB,
+            unknown=False,
+            reason="known video loaders",
+        )
+        # Required for video = 4 GiB + 2 GiB min_inf + 6 GiB VIDEO_SAFETY_MARGIN_BYTES = 12 GiB
+        unload_fit, _ = vram_fit.should_unload_local_llm(
+            {},
+            estimate=est,
+            effective_free=13 * vram_fit.GIB,
+            min_inference=2 * vram_fit.GIB,
+        )
+        unload_tight, _ = vram_fit.should_unload_local_llm(
+            {},
+            estimate=est,
+            effective_free=11 * vram_fit.GIB,
+            min_inference=2 * vram_fit.GIB,
+        )
+        self.assertFalse(unload_fit)
+        self.assertTrue(unload_tight)
+
+    def test_resolve_timeline_lora_overrides_respects_node_input_render_box(self):
+        # Box 1 uses clip_b (256 KiB); Box 2 uses stack_a (512 KiB).
+        tl_json = json.dumps({
+            "version": 1,
+            "requires": ["clip-loras-1"],
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 48,
+                    "seed": 1,
+                    "prompt": "Shot 1",
+                    "lora_overrides": [{"name": "clip_b.safetensors", "strength_model": 0.8, "enabled": True}],
+                },
+                {
+                    "id": "b2",
+                    "frames": 48,
+                    "seed": 2,
+                    "prompt": "Shot 2",
+                    "lora_overrides": [{"name": "stack_a.safetensors", "strength_model": 0.9, "enabled": True}],
+                },
+            ],
+        })
+        base_prompt = lambda tl_inputs: {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "model.safetensors"}},
+            "2": {"class_type": "H3C_Timeline", "inputs": tl_inputs},
+            "3": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["2", 0]}},
+        }
+        with mock.patch.dict(sys.modules, {"folder_paths": self.fake_fp}):
+            # Node input render_box=1 selects box 1 only (256 KiB, not box 2's 512 KiB).
+            est_box1 = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_json, "render_box": 1}))
+            self.assertFalse(est_box1.unknown)
+            self.assertEqual(est_box1.peak_stage_bytes, 2 * 1024 * 1024 + 256 * 1024)
+
+            # Node input render_box=2 selects box 2 (512 KiB).
+            est_box2 = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_json, "render_box": 2}))
+            self.assertFalse(est_box2.unknown)
+            self.assertEqual(est_box2.peak_stage_bytes, 2 * 1024 * 1024 + 512 * 1024)
+
+            # Node input render_box=0 (auto) peaks across all boxes (512 KiB).
+            est_auto = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_json, "render_box": 0}))
+            self.assertFalse(est_auto.unknown)
+            self.assertEqual(est_auto.peak_stage_bytes, 2 * 1024 * 1024 + 512 * 1024)
+
+            # Node input render_box=0 falls back to timeline JSON render_box if present.
+            tl_with_json_rb = json.dumps({**json.loads(tl_json), "render_box": 1})
+            est_fallback = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_with_json_rb, "render_box": 0}))
+            self.assertFalse(est_fallback.unknown)
+            self.assertEqual(est_fallback.peak_stage_bytes, 2 * 1024 * 1024 + 256 * 1024)
+
+            # Node input render_box takes precedence over timeline JSON render_box.
+            est_override = vram_fit.estimate_prompt_vram(base_prompt({"timeline": tl_with_json_rb, "render_box": 2}))
+            self.assertFalse(est_override.unknown)
+            self.assertEqual(est_override.peak_stage_bytes, 2 * 1024 * 1024 + 512 * 1024)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -29,3 +29,114 @@ test('moving a clip away from its insertion bridge is refused and deleting a lan
  assert.deepEqual(Object.keys(t.audio_clips[0].box_windows.by_box),['A']);
  assert.deepEqual(t.bible.entities[0].pins,[{box:'A'}]);assert.deepEqual(t.bible.entities[0].looks,[{from:'A'}]);
 });
+
+test('retracted timeline ruler and stills have sticky left gutter heads above playhead and scrub relative to rulerBody', async () => {
+ const { findAll, installDom } = await import('./fake_dom.mjs');
+ installDom();
+ const proto = Object.getPrototypeOf(document.createElement('div'));
+ proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 600, bottom: 40, width: 600, height: 40 });
+ proto.querySelectorAll ??= () => [];
+ proto.querySelector ??= () => null;
+ proto.setCustomValidity ??= () => {};
+ proto.checkValidity ??= () => true;
+ if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+ proto.focus ??= () => {};
+ proto.closest ??= function closest(selector) {
+  const classes = selector.split(',').map((p) => p.trim()).filter((p) => p.startsWith('.')).map((p) => p.slice(1));
+  for (let cur = this; cur; cur = cur.parentNode) {
+   if (classes.some((c) => cur.classList?.contains?.(c))) return cur;
+  }
+  return null;
+ };
+ globalThis.CustomEvent ??= class CustomEvent {
+  constructor(type, init = {}) { this.type = type; this.bubbles = Boolean(init.bubbles); this.detail = init.detail; }
+ };
+ const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+ const { Studio } = await import('../../web/h3c_studio.mjs');
+
+ // 1. Track Mode: rulerHead and stillsHead are visible; ticks/markers live in rulerBody and stills live in stillsBody
+ const trackState = fixture();
+ trackState.markers = [{ id: 'm1', frame: 24, label: 'Beat 1' }];
+ const host = {
+  text: JSON.stringify(trackState),
+  read() { return this.text; },
+  write(v) { this.text = v; },
+  context: () => 39,
+  connected: () => ({ images: [], audios: [] }),
+  viewUrl: () => '/view',
+  changed() {},
+  async queue() {},
+ };
+ const editor = new TimelineEditor(host);
+ assert.ok(editor.rulerHead && editor.rulerBody, 'TimelineEditor exposes rulerHead and rulerBody inside rulerEl');
+ assert.ok(editor.stillsHead && editor.stillsBody, 'TimelineEditor exposes stillsHead and stillsBody inside stillsEl');
+ assert.equal(editor.rulerHead.parentNode, editor.rulerEl);
+ assert.equal(editor.rulerBody.parentNode, editor.rulerEl);
+ assert.equal(editor.stillsHead.parentNode, editor.stillsEl);
+ assert.equal(editor.stillsBody.parentNode, editor.stillsEl);
+ assert.equal(editor.rulerHead.hidden, false, 'rulerHead is visible in Track Mode');
+ assert.equal(editor.stillsHead.hidden, false, 'stillsHead is visible in Track Mode');
+ assert.ok(findAll(editor.rulerBody, (n) => n.classList?.contains('h3ct-tick')).length > 0, 'ruler ticks render inside rulerBody');
+ assert.equal(findAll(editor.rulerBody, (n) => n.classList?.contains('h3ct-marker')).length, 1, 'markers render inside rulerBody');
+ assert.ok(findAll(editor.stillsBody, (n) => n.classList?.contains('h3ct-still')).length > 0, 'still buttons render inside stillsBody');
+
+ // 2. Scrubbing ignores pointerdown on rulerHead and measures against rulerBody (not rulerEl including gutter)
+ editor.setPlayhead(10);
+ editor.rulerEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 568, bottom: 24, width: 568, height: 24 });
+ editor.rulerBody.getBoundingClientRect = () => ({ left: 68, top: 0, right: 568, bottom: 24, width: 500, height: 24 });
+ let sought = [];
+ editor.rulerEl.addEventListener('h3c-seek', (e) => sought.push(e.detail.frame));
+ editor.scrubStart({
+  button: 0, pointerId: 1, clientX: 20, target: editor.rulerHead, currentTarget: editor.rulerEl,
+  preventDefault() {}, stopPropagation() {},
+ });
+ assert.equal(sought.length, 0, 'Pointerdown on sticky rulerHead must not seek playhead');
+ assert.equal(editor.playheadFrame, 10);
+
+ editor.scrubStart({
+  button: 0, pointerId: 2, clientX: 318, target: editor.rulerBody, currentTarget: editor.rulerEl,
+  preventDefault() {}, stopPropagation() {},
+ });
+ // (318 - 68) / 500 = 0.5 of span (defaultSpan = 480) -> frame 240
+ assert.equal(editor.playheadFrame, Math.round(0.5 * editor.defaultSpan()), 'Scrubbing computes frame relative to rulerBody');
+ assert.equal(sought.at(-1), editor.playheadFrame);
+
+ // 3. Single-track mode hides rulerHead and stillsHead
+ const singleHost = {
+  ...host,
+  text: JSON.stringify({ version: 1, prompt: '', boxes: [{ id: 'a1', frames: 48, cut: true, prompt: '', seed: 1 }] }),
+ };
+ const singleEditor = new TimelineEditor(singleHost);
+ assert.equal(singleEditor.rulerHead.hidden, true, 'rulerHead hidden when tracks are disabled');
+ assert.equal(singleEditor.stillsHead.hidden, true, 'stillsHead hidden when tracks are disabled');
+
+ // 4. CSS guarantees sticky gutters sit at z-index 7 above playhead (z-index 5), zero margin-left overhang on ruler/stills, and compact coarse lane actions
+ const origCreate = document.createElement.bind(document);
+ document.createElement = (tag) => {
+  const n = origCreate(tag);
+  n.style.setProperty ??= function (k, v) { this[k] = v; };
+  n.style.removeProperty ??= function (k) { delete this[k]; };
+  return n;
+ };
+ globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+ globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+ document.addEventListener ??= () => {};
+ globalThis.window ??= globalThis;
+ globalThis.addEventListener ??= () => {};
+ globalThis.innerWidth ??= 1440;
+ globalThis.innerHeight ??= 900;
+ globalThis.localStorage ??= { getItem: () => null, setItem() {} };
+ new Studio();
+ const timelineCss = document.getElementById('h3ct-style')?.textContent ?? '';
+ const trackCss = document.getElementById('h3ct-track-editor-style')?.textContent ?? '';
+ const studioCss = document.getElementById('h3cx-style')?.textContent ?? '';
+
+ assert.match(timelineCss, /\.h3ct-ruler-head[^{]*\{[^}]*position:\s*sticky[^}]*left:\s*0[^}]*z-index:\s*7/i);
+ assert.match(timelineCss, /\.h3ct-stills-head[^{]*\{[^}]*position:\s*sticky[^}]*left:\s*0[^}]*z-index:\s*7/i);
+ assert.match(trackCss, /\.h3ct-track-head\{[^}]*position:sticky;left:0;z-index:7;/);
+ assert.match(trackCss, /\.h3ct-independent \.h3ct-lane-header\{[^}]*z-index:7;/);
+ assert.doesNotMatch(trackCss, /\.h3ct-lane\.h3ct-independent>\.h3ct-stills,[^}]*margin-left:var\(--h3ct-track-head/);
+ assert.match(trackCss, /\.h3ct-independent>\.h3ct-audio \.h3ct-audio-lanes>\.h3ct-audio-lane\{[^}]*width:calc\(100% - var\(--h3ct-track-head/);
+ assert.match(trackCss, /@media\(pointer:coarse\)\{[\s\S]*?\.h3ct-lane \.h3ci-button\.h3ct-lane-action\{[^}]*min-height:32px;min-width:32px/);
+ assert.match(studioCss, /\.h3ct-lane-action[^{]*\{[^}]*min-height:\s*32px[^}]*min-width:\s*32px/i);
+});

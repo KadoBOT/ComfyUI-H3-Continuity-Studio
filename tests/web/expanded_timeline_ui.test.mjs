@@ -7,6 +7,7 @@ import { createEmptyPromptSpec } from '../../web/h3c_prompt_spec.mjs';
 import { icon } from '../../web/h3c_icons.mjs';
 import { Studio } from '../../web/h3c_studio.mjs';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
+import { collectTextLanes } from '../../web/h3c_expanded_timeline.mjs';
 
 function setupStudioDom({ savedLayout = null } = {}) {
   installDom();
@@ -2122,5 +2123,105 @@ test('Features 1-4: pill ellipsis & clickable wire pills, live hover-enlarge + P
 
   delete c1Card.getBoundingClientRect;
   delete c4Card.getBoundingClientRect;
+  editor.destroy();
+});
+
+test('ExpandedTimeline stacks multiple text lanes separately, ignores duplicate legacy timed_text, selects track on click, and repositions all lanes on zoom', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+
+  // Pure helper: dual timed_text + text_lanes does not duplicate cues; order follows state.tracks
+  tracks.enableTracks(editor.state);
+  const t1 = tracks.addTrack(editor.state, 'text');
+  const t2 = tracks.addTrack(editor.state, 'text');
+  const tr1 = editor.state.tracks.find((t) => t.id === t1);
+  const tr2 = editor.state.tracks.find((t) => t.id === t2);
+  tr1.name = 'English';
+  tr2.name = 'Português';
+  editor.state.timed_text = { cues: [{ start: 0.5, end: 3.0, text: 'Legacy duplicate' }] };
+  editor.state.text_lanes = [
+    {
+      track: t2,
+      attachment: {
+        start: 0, source_start: 0,
+        cues: [
+          { start: 0.5, end: 3.5, text: 'Eram quase onze da noite' },
+          { start: 4.0, end: 7.0, text: 'A rua estava deserta' },
+        ],
+      },
+    },
+    {
+      track: t1,
+      attachment: {
+        start: 0, source_start: 0,
+        cues: [
+          { start: 0.5, end: 3.5, text: 'It was almost eleven at night' },
+          { start: 4.0, end: 7.0, text: 'The street was empty' },
+        ],
+      },
+    },
+  ];
+  const lanes = collectTextLanes(editor.state);
+  assert.equal(lanes.length, 2, 'collectTextLanes must separate 2 text lanes and ignore duplicate legacy timed_text');
+  assert.equal(lanes[0].trackId, t1, 'Lane order follows state.tracks');
+  assert.equal(lanes[0].name, 'English');
+  assert.equal(lanes[1].trackId, t2);
+  assert.equal(lanes[1].name, 'Português');
+
+  // Legacy-only timed_text (no populated text_lanes) still produces one Text lane
+  const legacyOnly = collectTextLanes({ timed_text: { cues: [{ start: 0.2, end: 1.4, text: 'Solo line' }] } });
+  assert.equal(legacyOnly.length, 1);
+  assert.equal(legacyOnly[0].name, 'Text');
+  assert.equal(legacyOnly[0].cues[0].text, 'Solo line');
+
+  // Render Expanded Timeline and verify stacked .h3cet-text-lane rows + aligned rail items
+  editor.commit();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+  assert.equal(et.textRow.hidden, false);
+
+  const laneEls = findAll(et.textTrack, (n) => n.classList?.contains('h3cet-text-lane'));
+  assert.equal(laneEls.length, 2, 'Two text lanes render as two distinct .h3cet-text-lane rows');
+  assert.equal(laneEls[0].dataset.textTrack, t1);
+  assert.equal(laneEls[1].dataset.textTrack, t2);
+  const lane1Cues = findAll(laneEls[0], (n) => n.classList?.contains('h3cet-text-cue'));
+  const lane2Cues = findAll(laneEls[1], (n) => n.classList?.contains('h3cet-text-cue'));
+  assert.deepEqual(lane1Cues.map((c) => c.textContent), ['It was almost eleven at night', 'The street was empty']);
+  assert.deepEqual(lane2Cues.map((c) => c.textContent), ['Eram quase onze da noite', 'A rua estava deserta']);
+  assert.equal(findAll(et.textTrack, (n) => n.classList?.contains('h3cet-text-cue')).length, 4);
+
+  const railItems = findAll(et.textRail, (n) => n.classList?.contains('h3cet-text-rail-item'));
+  assert.equal(railItems.length, 2, 'Left rail renders one aligned label per stacked text lane');
+  assert.deepEqual(railItems.map((r) => r.textContent), ['English', 'Português']);
+
+  // Zooming repositions cues in BOTH lanes even after a redundant re-render (replaceChanged DOM reuse)
+  et.render();
+  const beforeL1 = parseFloat(lane1Cues[1].style.left);
+  const beforeL2 = parseFloat(lane2Cues[1].style.left);
+  studio.setZoom(3);
+  const afterL1 = parseFloat(lane1Cues[1].style.left);
+  const afterL2 = parseFloat(lane2Cues[1].style.left);
+  assert.ok(afterL1 > beforeL1, `Lane 1 cue shifts right on zoom (${beforeL1} -> ${afterL1})`);
+  assert.ok(afterL2 > beforeL2, `Lane 2 cue shifts right on zoom (${beforeL2} -> ${afterL2})`);
+
+  // Clicking lane 2 rail label selects track t2 and minimizes to Text inspector
+  railItems[1].click();
+  assert.equal(editor.audioLanes.selectedTextTrack, t2, 'Clicking lane 2 rail label selects track t2');
+  assert.equal(studio.isTimelineExpanded(), false, 'Clicking lane 2 rail label minimizes to Text inspector');
+  assert.equal(studio.inspectorTarget.kind, 'text');
+
+  // Re-expand and verify clicking a lane 2 cue also selects track t2
+  studio.setTimelineExpanded(true);
+  editor.audioLanes.selectedTextTrack = t1;
+  const freshLane2Cue = findAll(et.textTrack, (n) => n.classList?.contains('h3cet-text-lane'))[1]
+    .children[0];
+  freshLane2Cue.click();
+  assert.equal(editor.audioLanes.selectedTextTrack, t2, 'Clicking lane 2 cue selects track t2');
+
   editor.destroy();
 });

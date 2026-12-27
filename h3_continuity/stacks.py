@@ -19,10 +19,10 @@ import av
 import numpy as np
 import torch
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 from safetensors import safe_open
 
-from . import layers, media, patches, store, timing
+from . import layers, media, patches, shot_preview, store, timing
 from . import timeline as rules
 from .timing import FPS
 
@@ -55,6 +55,11 @@ def _box_source_take(timeline, index: int):
     return st_list[index] if index < len(st_list) else None
 
 
+def _box_audio_source_take(timeline, index: int):
+    ast_list = getattr(timeline, "audio_source_take", None) or []
+    return ast_list[index] if index < len(ast_list) else None
+
+
 def _box_patches(timeline, index: int) -> list[dict]:
     p_list = getattr(timeline, "patches", None) or []
     return p_list[index] if index < len(p_list) else []
@@ -79,6 +84,8 @@ def has_clip_edits(timeline, index: int) -> bool:
     if _box_freeze(timeline, index) is not None:
         return True
     if _box_source_take(timeline, index) is not None:
+        return True
+    if _box_audio_source_take(timeline, index) is not None:
         return True
     trim_in, trim_end, base_frames = _box_trim(timeline, index)
     if trim_in > 0 or trim_end < base_frames:
@@ -216,7 +223,7 @@ def _active_patches(
             if not store.has_segment_latents(patch_dir, patch_entry):
                 continue
         result.append((patch, patch_dir, patch_entry))
-    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"]))
+    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"], str(item[0].get("id") or "")))
     return result
 
 
@@ -244,7 +251,13 @@ def _patch_origin_frame(patch_entry: dict | None, *, base_context_frames: int = 
 def _is_full_clip_patch(patch_entry: dict | None, played: int) -> bool:
     if not isinstance(patch_entry, dict):
         return False
-    win = patch_entry.get("patch_window") or (patch_entry.get("timeline") or {}).get("patch_window")
+    tl = patch_entry.get("timeline") or {}
+    win = (
+        patch_entry.get("patch_window")
+        or patch_entry.get("audio_window")
+        or tl.get("patch_window")
+        or tl.get("audio_window")
+    )
     if isinstance(win, dict) and "is_full_clip" in win:
         return bool(win["is_full_clip"])
     return _patch_origin_frame(patch_entry) == 0 and store.played_frames(patch_entry) >= played
@@ -306,6 +319,74 @@ def _file_stamp(directory: str, entry: dict | None, *, require_latents: bool = T
         lat_stamp,
         entry.get("context_frames", 0),
     ]
+
+
+def _spatial_mask_stamp(spatial_mask: dict | None):
+    if not isinstance(spatial_mask, dict):
+        return None
+    file_desc = spatial_mask.get("file")
+    size = mtime_ns = None
+    if isinstance(file_desc, dict):
+        try:
+            mask_path = shot_preview.resolve_patch_mask_path(file_desc)
+            st = os.stat(mask_path)
+            size, mtime_ns = st.st_size, st.st_mtime_ns
+        except (OSError, ValueError):
+            pass
+    return [
+        file_desc,
+        size,
+        mtime_ns,
+        spatial_mask.get("feather_px", 0),
+        bool(spatial_mask.get("invert", False)),
+        spatial_mask.get("bbox"),
+    ]
+
+
+def _load_spatial_mask_yuv420(spatial_mask: dict, width: int, height: int) -> np.ndarray:
+    """Load a patch spatial_mask PNG, apply invert and Gaussian feathering, and pack into 4:2:0 [H * 3 // 2, W] float32 alpha."""
+    mask_path = shot_preview.resolve_patch_mask_path(spatial_mask["file"])
+    with Image.open(mask_path) as src:
+        mask_img = ImageOps.exif_transpose(src).convert("L")
+    if mask_img.size != (width, height):
+        mask_img = mask_img.resize((width, height), resample=Image.Resampling.BILINEAR)
+    if spatial_mask.get("invert"):
+        mask_img = ImageOps.invert(mask_img)
+    feather_px = float(spatial_mask.get("feather_px") or 0.0)
+    if feather_px > 0.0:
+        mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=feather_px))
+    alpha_y = np.asarray(mask_img, dtype=np.float32) * (1.0 / 255.0)
+    # Exact 2x2 box average for 4:2:0 chroma subsampling: zero-alpha 2x2 blocks stay strictly 0.0 in U/V.
+    alpha_uv = (
+        alpha_y[0:height:2, 0:width:2]
+        + alpha_y[0:height:2, 1:width:2]
+        + alpha_y[1:height:2, 0:width:2]
+        + alpha_y[1:height:2, 1:width:2]
+    ) * 0.25
+    packed = np.concatenate((alpha_y.reshape(-1), alpha_uv.reshape(-1), alpha_uv.reshape(-1)))
+    return packed.reshape((height * 3 // 2, width))
+
+
+def _blend_patch_yuv(
+    picture: np.ndarray,
+    incoming: np.ndarray,
+    weight: float,
+    spatial_alpha: np.ndarray | None = None,
+) -> np.ndarray:
+    """Blend `incoming` over `picture` in native packed 4:2:0 YUV using temporal `weight` and optional `spatial_alpha`."""
+    if spatial_alpha is None:
+        return (
+            incoming
+            if weight >= 1.0
+            else picture.astype(np.float32) * (1.0 - weight) + incoming.astype(np.float32) * weight
+        )
+    alpha = spatial_alpha if weight >= 1.0 else (spatial_alpha * float(weight))
+    base_f = picture.astype(np.float32)
+    inc_f = incoming.astype(np.float32)
+    blended = base_f * (1.0 - alpha) + inc_f * alpha
+    blended = np.where(alpha <= 0.0, base_f, blended)
+    blended = np.where(alpha >= 1.0, inc_f, blended)
+    return blended
 
 
 def sources(
@@ -374,6 +455,7 @@ def sources(
                     "source_take": patch.get("source_take"),
                     "base_take": (p_entry or {}).get("base_take"),
                     "file": p_stamp,
+                    "spatial_mask": _spatial_mask_stamp(patch.get("spatial_mask")),
                 }
             )
         payload["edits"] = {
@@ -381,6 +463,7 @@ def sources(
             "trim_end": trim_end,
             "base_frames": base_frames,
             "source_take": _box_source_take(timeline, index),
+            "audio_source_take": _box_audio_source_take(timeline, index),
             "freeze": _box_freeze(timeline, index),
             "patches": patch_stamps,
         }
@@ -816,6 +899,7 @@ def _sound(
     patch_spans=None,
     trim=(0, None),
     entry_dirs=None,
+    audio_base=None,
     keep_context=False,
 ):
     """`(waveform, sample_rate)` of the stack in clip-local coordinates sliced by `trim`, or None when silent/absent.
@@ -827,8 +911,10 @@ def _sound(
     so `stack@<clip_id>.safetensors` retains native incoming overlap audio for seam crossfades.
     """
     entry_dirs = entry_dirs or {}
-    base_entry = entries[clip_id]
-    base_dir = entry_dirs.get(clip_id, folder)
+    main_entry = entries[clip_id]
+    main_dir = entry_dirs.get(clip_id, folder)
+    base_entry = main_entry
+    base_dir = main_dir
     base_sr = base_entry.get("audio_sample_rate")
     base_wave = None
 
@@ -852,7 +938,15 @@ def _sound(
                  for k, (start, video) in enumerate(spans)]
             )
     else:
+        if audio_base is not None:
+            base_dir, base_entry = audio_base
+            base_sr = base_entry.get("audio_sample_rate")
         base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
+        if base_wave is None and audio_base is not None:
+            base_entry = main_entry
+            base_dir = main_dir
+            base_sr = base_entry.get("audio_sample_rate")
+            base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
         if base_wave is not None and base_sr:
             base_ctx = int(base_entry.get("context_frames") or 0)
             base_origin = _patch_origin_frame(base_entry)
@@ -906,23 +1000,26 @@ def _sound(
         sound = (sliced, sr)
 
     if keep_context and trim_in == 0 and sound is not None:
-        base_ctx = int(base_entry.get("context_frames") or 0)
-        if base_ctx > 0 and _patch_origin_frame(base_entry) == 0:
+        main_ctx = int(main_entry.get("context_frames") or 0)
+        if main_ctx > 0 and _patch_origin_frame(main_entry) == 0:
             wave, sr = sound
-            prefix_len = timing.sample_at_frame(base_ctx, sr)
+            prefix_len = timing.sample_at_frame(main_ctx, sr)
             use_base_prefix = switch is None or switch.get("sound") in ("screen", clip_id)
             if use_base_prefix and base_wave is None and base_sr:
                 base_wave = store.load_waveform(base_dir, base_entry)
-            if use_base_prefix and base_wave is not None and base_sr:
+            base_ctx = int(base_entry.get("context_frames") or 0)
+            if use_base_prefix and base_wave is not None and base_sr and base_ctx > 0 and _patch_origin_frame(base_entry) == 0:
                 lead = base_wave.float().cpu()
                 if int(base_sr) != sr:
                     import comfy.audio
                     lead = comfy.audio.resample(lead, int(base_sr), sr)
                 channels = wave.shape[0]
                 lead = lead[:channels] if lead.shape[0] >= channels else lead.repeat(channels, 1)
-                prefix = lead[:, :prefix_len]
+                ctx_end = timing.sample_at_frame(base_ctx, sr)
+                ctx_start = max(0, ctx_end - prefix_len)
+                prefix = lead[:, ctx_start:ctx_end]
                 if prefix.shape[1] < prefix_len:
-                    prefix = torch.nn.functional.pad(prefix, (0, prefix_len - prefix.shape[1]))
+                    prefix = torch.nn.functional.pad(prefix, (prefix_len - prefix.shape[1], 0))
             else:
                 prefix = torch.zeros((wave.shape[0], prefix_len), dtype=torch.float32)
             sound = (torch.cat([prefix, wave], dim=1), sr)
@@ -1045,12 +1142,15 @@ def _single_pass_patch(timeline, index, switch, active_patches, played):
     """Return `(patch, patch_dir, patch_entry)` when Spike Mandate #2 single-pass fast path applies, else None."""
     if switch is not None or _box_freeze(timeline, index) is not None:
         return None
-    if len(active_patches) != 1:
+    visual_patches = [item for item in active_patches if item[0].get("kind") != "audio_patch"]
+    if len(visual_patches) != 1:
         return None
-    patch, patch_dir, patch_entry = active_patches[0]
+    patch, patch_dir, patch_entry = visual_patches[0]
     if patch.get("kind") not in ("ai_chunk", "keyframe_chunk"):
         return None
     if int(patch.get("fade_in") or 0) != 0 or int(patch.get("fade_out") or 0) != 0:
+        return None
+    if patch.get("spatial_mask") is not None:
         return None
     if not _is_full_clip_patch(patch_entry, played):
         return None
@@ -1128,6 +1228,8 @@ def build(
         else:
             sound = None
     else:
+        audio_source_take = _box_audio_source_take(timeline, index)
+        audio_override = _find_take_by_created(folder, manifest, audio_source_take) if audio_source_take else None
         sound = _sound(
             folder,
             clip_id,
@@ -1137,6 +1239,7 @@ def build(
             patch_spans=patch_spans,
             trim=(trim_in, trim_end),
             entry_dirs=entry_dirs,
+            audio_base=audio_override,
             keep_context=(out_ctx > 0),
         )
 
@@ -1256,7 +1359,13 @@ def build(
                     local_f = max(0.0, center_time - p_origin)
                     p_picks.append(max(0, int(local_f * float(p_fps) / FPS)))
             p_iter = _frames(os.path.join(patch_dir or folder, patch_entry["video"]["file"]), p_picks, (width, height), fmt)
-            patch_streams.append((patch, p_iter))
+            spatial_mask = patch.get("spatial_mask")
+            spatial_alpha = (
+                _load_spatial_mask_yuv420(spatial_mask, width, height)
+                if spatial_mask is not None
+                else None
+            )
+            patch_streams.append((patch, p_iter, spatial_alpha))
         held_frame = None
 
     align = (switch or {}).get("align", {})
@@ -1283,16 +1392,12 @@ def build(
                                 break
                             incoming = arrays[cut["to"]]
                             picture = incoming if weight >= 1 else picture.astype(np.float32) * (1 - weight) + incoming * weight
-                    for patch, p_iter in patch_streams:
+                    for patch, p_iter, spatial_alpha in patch_streams:
                         weight = _patch_weight(patch, frame_time)
                         if weight <= 0.0:
                             continue
                         incoming = next(p_iter)
-                        picture = (
-                            incoming
-                            if weight >= 1.0
-                            else picture.astype(np.float32) * (1.0 - weight) + incoming.astype(np.float32) * weight
-                        )
+                        picture = _blend_patch_yuv(picture, incoming, weight, spatial_alpha)
                 picture = np.clip(np.rint(picture), 0, (1 << bits) - 1).astype(np.uint16 if bits > 8 else np.uint8)
                 frame = av.VideoFrame.from_ndarray(picture, format=fmt)
                 set_video_color_properties(frame, space)

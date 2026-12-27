@@ -1,15 +1,15 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=417ffedd42c8';
+import * as model from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {drawsSame, setText} from './h3c_dom.mjs?v=584a9bf55653';
-import {decorateIcon} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=5e7dd2d2defe';
+import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {decorateIcon} from './h3c_icons.mjs?v=064c7fd982f8';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=22be48a881f2';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
-  delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
+  reconcile: '/h3c/timeline/takes/reconcile', delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
 const STYLE_ID = 'h3ctk-style';
 const CSS = `
 .h3ctk-root { display: flex; flex-direction: column; gap: 7px; padding: 8px; min-width: 0;
@@ -76,17 +76,17 @@ const CSS = `
 .h3ctk-stars { display: inline-flex; align-items: center; gap: 0; }
 .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { appearance: none; border: 0; background: transparent; padding: 1px 1.5px; margin: 0;
   min-width: 18px; min-height: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;
-  font-size: 13px; line-height: 1; color: #5c6577; cursor: pointer; transition: color .12s ease, background-color .12s ease; }
+  font-size: 13px; line-height: 1; color: var(--h3c-icon-muted, #8892a4); cursor: pointer; transition: color .12s ease, background-color .12s ease; }
 .h3ctk-star[aria-pressed="true"], .h3cx-studio .h3ctk-stars .h3ctk-star[aria-pressed="true"] { color: #eab308; }
 .h3ctk-stars:hover .h3ctk-star, .h3cx-studio .h3ctk-stars:hover .h3ctk-star { color: #f5c542; }
-.h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star { color: #5c6577; }
+.h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star { color: var(--h3c-icon-muted, #8892a4); }
 .h3ctk-star:hover:not(:disabled), .h3cx-studio .h3ctk-stars .h3ctk-star:hover:not(:disabled) { color: #facc15; background: rgba(234,179,8,.12); }
 .h3ctk-star:focus-visible, .h3cx-studio .h3ctk-stars .h3ctk-star:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3ctk-tag, .h3cx-inspector input.h3ct-input.h3ctk-tag { width: 78px; min-width: 64px; flex: 0 0 auto; min-height: 22px; height: 22px; padding: 0 8px;
   border-radius: 999px; border: 1px solid #2e3440; background: #14171d; color: #cfd6e2; font-size: 11px; line-height: 1;
   transition: border-color .14s ease, background-color .14s ease; }
-.h3ctk-tag::placeholder { color: #6b7485; }
-.h3ctk-tag:focus { border-color: #5b84c9; background: #181c24; outline: none; }
+.h3ctk-tag::placeholder { color: var(--h3c-text-muted, #9ca5b5); opacity: 1; }
+.h3ctk-tag:focus { border-color: #5b84c9; background: #181c24; }
 .h3ctk-imported { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
   background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; }
 @media (pointer: coarse) {
@@ -127,6 +127,7 @@ function withIcon(node, name, label, options) {
 }
 
 function injectStyle() {
+  ensureFocusStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;
@@ -173,8 +174,12 @@ export function generationText(generation) {
   if (frames) parts.push(`${frames} frames${fps ? ` at ${rounded(fps)} fps` : ''}`);
   if (models?.length) parts.push(`Model: ${models.map(shortName).join(', ')}`);
   if (loras) {
-    parts.push(loras.length ? `LoRAs: ${loras.map(({name, strength}) =>
-      `${shortName(name)}${strength != null ? ` (${rounded(strength)})` : ''}`).join(', ')}` : 'No LoRAs');
+    parts.push(loras.length ? `LoRAs: ${loras.map(({name, strength, strength_clip: strengthClip}) => {
+      const weights = strength != null
+        ? (strengthClip != null && strengthClip !== 0 ? `${rounded(strength)} / ${rounded(strengthClip)}` : `${rounded(strength)}`)
+        : (strengthClip != null && strengthClip !== 0 ? `clip ${rounded(strengthClip)}` : '');
+      return `${shortName(name)}${weights ? ` (${weights})` : ''}`;
+    }).join(', ')}` : 'No LoRAs');
   }
   return parts.join(' · ');
 }
@@ -204,6 +209,30 @@ export function followNote(state, followed) {
   });
   if (!parts.length) return '';
   return `Put back ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}.`;
+}
+
+// Clear notice naming any permanently deleted take(s) that could not be restored on undo/redo.
+export function reconcileMissingNote(state, missing) {
+  const items = Array.isArray(missing) ? missing : [];
+  if (!items.length) return '';
+  const boxes = state?.boxes ?? [];
+  const describe = (item) => {
+    const kind = item?.kind ?? (String(item?.key ?? '').startsWith('bridge:') ? 'bridge'
+      : String(item?.key ?? '').startsWith('patch:') ? 'patch' : 'box');
+    const id = item?.id ?? String(item?.key ?? '').replace(/^(bridge|patch|layer):/, '');
+    const created = typeof item?.created === 'string' && item.created ? item.created : '';
+    const stamp = created ? `${when(created)} (${created})` : 'unknown take';
+    if (kind === 'bridge') {
+      const idx = boxes.findIndex((box) => box.id === id);
+      return `${idx >= 0 ? `bridge before clip ${idx + 1}` : `bridge ${id}`} take ${stamp}`;
+    }
+    if (kind === 'patch') return `patch ${id} take ${stamp}`;
+    const idx = boxes.findIndex((box) => box.id === id);
+    return `${idx >= 0 ? `clip ${idx + 1}` : `clip ${id}`} take ${stamp}`;
+  };
+  const labels = items.map(describe);
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}`;
+  return `Restored timeline, but deleted ${list} ${labels.length === 1 ? 'is' : 'are'} no longer on disk.`;
 }
 
 // The host's side of the takes requests. post(url, body) answers the parsed JSON. A status sent while a Use or a
@@ -694,6 +723,7 @@ export class TakesPanel {
           + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
+        take: take.folder ?? null, created: take.created ?? null,
         video: take.video, label, autoplay: true}}));
   }
 
@@ -787,6 +817,8 @@ export class TakesPanel {
       : {box: boxId, bridge: section.bridge, take: take.folder, created: take.created, timeline: stringifyJSON(timeline)};
     await this.change(section, 'use', requestBody, (found) => {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
+      const activeKey = section.patch ? `patch:${patchId}` : section.bridge ? `bridge:${boxId}` : boxId;
+      editor.host.setActiveTake?.(activeKey, take.created ?? found.created ?? null);
       const live = target(editor.state);
       if (live) {
         if (take.seed !== undefined) live.seed = take.seed;
@@ -855,9 +887,15 @@ export class TakesPanel {
     if (this.editor.readOnly?.length || this.waiting(section)) return;
     const boxId = this.list.box;
     section.confirm = null;
+    this.editor.host.undoStep?.();
     await this.change(section, 'clear', {box: boxId}, async (found) => {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true);
-      this._clearClipSourceState(boxId);
+      this.editor.host.setActiveTake?.(boxId, null);
+      const clearedFields = this._clearClipSourceState(boxId);
+      if (!clearedFields) {
+        this.editor.host.recordTakeHistory?.();
+        this.editor.host.undoStep?.();
+      }
       await this.editor.host.refresh?.();
       const number = this.editor.state.boxes.findIndex((box) => box.id === boxId) + 1;
       const msg = found.archived
@@ -912,6 +950,7 @@ export class TakesPanel {
       if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
       if (body.scope === 'current') {
         if (found.count > 0) {
+          this.editor.host.setActiveTake?.(boxId, null);
           this._clearClipSourceState(boxId);
           await this.editor.host.refresh?.();
           return this.setNote(section, boxId, `Deleted current take (${size(found.bytes)}).`, false, patchId);
@@ -938,11 +977,20 @@ export class TakesPanel {
   async change(section, action, body, done) {
     if (section.patch) this.showPatch();
     else this.show();
-    section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
+    const detail = {
+      action,
+      scope: body?.scope ?? null,
+      boxId: body?.box ?? this.list?.box ?? null,
+      bridge: Boolean(body?.bridge ?? section.bridge),
+      patchId: body?.patch ?? (section.patch ? this.list?.patch ?? null : null),
+      take: body?.take ?? null,
+      created: body?.created ?? null,
+    };
+    section.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true, detail}));
     try {
       await done(await this.editor.host.takes(action, body));
     } finally {
-      section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true}));
+      section.root.dispatchEvent(new CustomEvent('h3c-takes-changed', {bubbles: true, detail}));
     }
   }
 }

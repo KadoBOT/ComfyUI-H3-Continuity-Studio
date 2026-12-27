@@ -370,18 +370,105 @@ test('model round-trips audio_patch and keyframe_chunk with helpers, clamping, g
   assert.equal(switched.keyframe_image, null);
   assert.equal(switched.guide_frame, undefined);
 
-  // 5. Cross-kind active non-overlap invariant matches Python patches.validate_non_overlapping
+  // 5. Per-channel active non-overlap invariant matches Python patches.validate_non_overlapping:
+  // Video-only keyframe_chunk (keep_original) CAN coexist with an overlapping audio_patch,
+  // while switching keyframe_chunk to audio_mode='regenerate' detects the audio-channel conflict.
+  const coexistingAudId = model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 45, out_frame: 70, audio_mode: 'mute' });
+  assert.equal(s.boxes[0].patches.find((p) => p.id === kfId).bypass, false);
+  assert.equal(s.boxes[0].patches.find((p) => p.id === coexistingAudId).bypass, false);
+
+  // Overlapping audio_patch on the audio channel is rejected without bypassOverlapping
   assert.throws(
-    () => model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 45, out_frame: 70, audio_mode: 'mute' }),
-    /overlap/i,
-    'active audio_patch cannot overlap active keyframe_chunk',
+    () => model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 50, out_frame: 80, audio_mode: 'duck' }),
+    /audio channel/i,
+    'overlapping active audio_patch must conflict on the audio channel',
   );
-  // Bypassed audio_patch CAN overlap active keyframe_chunk, and un-bypassing auto-bypasses overlapping keyframe_chunk
-  const bypAudId = model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 45, out_frame: 70, audio_mode: 'mute', bypass: true });
-  const toggleRes = model.togglePatchBypass(s, 0, bypAudId);
+
+  // Switching active keyframe_chunk to audio_mode='regenerate' conflicts with overlapping active audio_patch
+  assert.throws(
+    () => model.updatePatch(s, 0, kfId, { audio_mode: 'regenerate' }),
+    /audio channel/i,
+    'switching visual patch to regenerate must conflict with overlapping active audio_patch',
+  );
+  // With bypassOverlapping: true, switching to regenerate bypasses only the conflicting audio_patch
+  model.updatePatch(s, 0, kfId, { audio_mode: 'regenerate' }, { bypassOverlapping: true });
+  assert.equal(s.boxes[0].patches.find((p) => p.id === kfId).audio_mode, 'regenerate');
+  assert.equal(s.boxes[0].patches.find((p) => p.id === coexistingAudId).bypass, true);
+
+  // Un-bypassing coexistingAudId auto-bypasses the regenerate keyframe_chunk (shared audio channel)
+  const toggleRes = model.togglePatchBypass(s, 0, coexistingAudId);
   assert.equal(toggleRes.bypass, false);
   assert.deepEqual(toggleRes.autoBypassed, [kfId]);
   assert.equal(s.boxes[0].patches.find((p) => p.id === kfId).bypass, true);
+});
+
+test('routeRangeAction creates ai_chunk at identical bounds to an active audio_patch without bypassing it, and flattenEligibility handles coexisting full-clip AI patches', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 124,
+        prompt: 'Kitchen scene.',
+        seed: 1,
+        cut: true,
+        patches: [
+          { id: 'p_aud', kind: 'audio_patch', in_frame: 39, out_frame: 85, audio_mode: 'mute', bypass: false },
+        ],
+      },
+    ],
+  };
+  const { editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Rendered.',
+      boxes: [
+        {
+          id: 'b1',
+          status: 'done',
+          created: 'T1',
+          video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 },
+          patches: [
+            { id: 'p_aud', kind: 'audio_patch', status: 'done', created: 'PA1', base_take: 'T1', frames: 124 },
+          ],
+        },
+      ],
+    },
+  });
+
+  // Range routing at exact [39, 85) bounds creates a new ai_chunk instead of selecting p_aud, keeping both active
+  const routed = editor.editChunkFromRange({ inFrame: 39, outFrame: 85 });
+  assert.equal(routed.routed, 'patch');
+  assert.notEqual(routed.patchId, 'p_aud');
+  assert.equal(routed.existing, undefined);
+  const visPatch = editor.state.boxes[0].patches.find((p) => p.id === routed.patchId);
+  const audPatch = editor.state.boxes[0].patches.find((p) => p.id === 'p_aud');
+  assert.equal(visPatch.kind, 'ai_chunk');
+  assert.equal(visPatch.audio_mode, 'keep_original');
+  assert.equal(visPatch.bypass, false);
+  assert.equal(audPatch.bypass, false);
+
+  // Calling editChunkFromRange again at [39, 85) now selects the existing visual patch
+  const routedAgain = editor.editChunkFromRange({ inFrame: 39, outFrame: 85 });
+  assert.equal(routedAgain.routed, 'patch');
+  assert.equal(routedAgain.patchId, visPatch.id);
+  assert.equal(routedAgain.existing, true);
+
+  // With CPU mute + ai_chunk, flattenEligibilityOf requires GPU Audio VAE
+  editor.status.boxes[0].patches.push({
+    id: visPatch.id, kind: 'ai_chunk', status: 'done', created: 'PV1', base_take: 'T1', frames: 124,
+  });
+  const eligMute = editor.flattenEligibilityOf(0);
+  assert.equal(eligMute.mode, 'gpu');
+  assert.equal(eligMute.needs_audio_vae, true);
+
+  // Switching p_aud to unfaded full-clip ai_audio_only + unfaded full-clip ai_chunk -> instant CPU flatten!
+  model.updatePatch(editor.state, 0, 'p_aud', { audio_mode: 'ai_audio_only', fade_in: 0, fade_out: 0 });
+  model.updatePatch(editor.state, 0, visPatch.id, { fade_in: 0, fade_out: 0 });
+  const eligInstant = editor.flattenEligibilityOf(0);
+  assert.equal(eligInstant.mode, 'instant');
+  assert.equal(eligInstant.needs_audio_vae, false);
 });
 
 test('PatchInspector renders Mode Switcher (hidden on take), M2.1 Mute/Duck (zero GPU, never stale), and Arm D ai_audio_only (40Hz ticks, AI Assist, Render Audio Patch, stale banner)', async () => {
@@ -1381,4 +1468,265 @@ test('Final Review regressions: M2 (thumbImg getAttribute src avoids redundant b
   await studio.patchInspector.askAi();
   assert.equal(sentChunkEdits.length, 1);
   assert.equal(sentChunkEdits[0].patch_kind, 'audio_patch', 'M4: askAi must send patch_kind to /h3c/story/chunk-edit');
+});
+
+test('Multi-anchor keyframe_guides: model validation, legacy migration, trim/split rebasing, PatchInspector controls, prompt persistence across reload, and async (patch, frame) receipt matching', async () => {
+  // 1. Model normalization, legacy migration, ordering, and duplicate/out-of-range rejection
+  const s = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'b1', frames: 124, prompt: 'Dance studio.', seed: 1, cut: true, first: '', last: '' }],
+  }));
+
+  // Legacy single-anchor normalizes into a single-entry keyframe_guides list
+  const legacyId = model.addPatch(s, 0, {
+    id: 'p_legacy',
+    kind: 'keyframe_chunk',
+    in_frame: 10,
+    out_frame: 40,
+    guide_frame: 22,
+    keyframe_image: { filename: 'legacy_22.png', subfolder: 'h3_previews', type: 'output' },
+  });
+  const legacyPatch = s.boxes[0].patches.find((p) => p.id === legacyId);
+  assert.deepEqual(legacyPatch.keyframe_guides, [
+    { frame: 22, image: { filename: 'legacy_22.png', subfolder: 'h3_previews', type: 'output' }, retouch_prompt: '' },
+  ]);
+  assert.equal(legacyPatch.guide_frame, 22);
+  assert.equal(legacyPatch.keyframe_image.filename, 'legacy_22.png');
+
+  // Unsorted multi-anchor keyframe_guides sorts ascending and preserves retouch_prompt
+  const multiId = model.addPatch(s, 0, {
+    id: 'p_multi',
+    kind: 'keyframe_chunk',
+    in_frame: 50,
+    out_frame: 110,
+    keyframe_guides: [
+      { frame: 90, image: { filename: 'g90.png', subfolder: 'h3_previews', type: 'output' }, retouch_prompt: 'Raise right arm' },
+      { frame: 60, image: null, retouch_prompt: 'Fix left hand' },
+    ],
+  });
+  const multiPatch = s.boxes[0].patches.find((p) => p.id === multiId);
+  assert.deepEqual(multiPatch.keyframe_guides.map((g) => g.frame), [60, 90]);
+  assert.equal(multiPatch.keyframe_guides[0].retouch_prompt, 'Fix left hand');
+  assert.equal(multiPatch.keyframe_guides[1].retouch_prompt, 'Raise right arm');
+  assert.equal(multiPatch.guide_frame, 60);
+
+  // Duplicate and out-of-range frames are rejected in strict mode
+  assert.throws(() => model.updatePatch(s, 0, multiId, {
+    keyframe_guides: [
+      { frame: 60, image: null, retouch_prompt: '' },
+      { frame: 60, image: null, retouch_prompt: '' },
+    ],
+  }), /duplicate frame/i);
+  assert.throws(() => model.updatePatch(s, 0, multiId, {
+    keyframe_guides: [{ frame: 110, image: null, retouch_prompt: '' }],
+  }), /within \[50, 110\)/);
+  assert.throws(() => model.updatePatch(s, 0, multiId, {
+    keyframe_guides: [{ frame: 49, image: null, retouch_prompt: '' }],
+  }), /within \[50, 110\)/);
+
+  // 2. Split (rendered & unrendered) and trim/length rebase shift/prune all keyframe_guides entries
+  const splitRendered = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      prompt: 'Studio.',
+      seed: 1,
+      cut: true,
+      patches: [{
+        id: 'p_kf',
+        kind: 'keyframe_chunk',
+        in_frame: 20,
+        out_frame: 100,
+        keyframe_guides: [
+          { frame: 30, image: { filename: 'f30.png', subfolder: 'h3_previews', type: 'output' }, retouch_prompt: 'Pose A' },
+          { frame: 55, image: { filename: 'f55.png', subfolder: 'h3_previews', type: 'output' }, retouch_prompt: 'Pose B' },
+          { frame: 85, image: { filename: 'f85.png', subfolder: 'h3_previews', type: 'output' }, retouch_prompt: 'Pose C' },
+        ],
+      }],
+    }],
+  }));
+  model.splitClipAt(splitRendered, 0, 60, 'TAKE_1');
+  assert.deepEqual(splitRendered.boxes[0].patches[0].keyframe_guides.map((g) => g.frame), [30, 55]);
+  assert.deepEqual(splitRendered.boxes[1].patches[0].keyframe_guides.map((g) => g.frame), [85]);
+  assert.equal(splitRendered.boxes[1].patches[0].guide_frame, 85);
+
+  // Unrendered split with trim_in=10 at f=60 shifts left by -10 and right by -60
+  const splitUnrendered = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      trim_in: 10,
+      trim_out: 110,
+      prompt: 'Studio.',
+      seed: 1,
+      cut: true,
+      patches: [{
+        id: 'p_kf',
+        kind: 'keyframe_chunk',
+        in_frame: 20,
+        out_frame: 100,
+        keyframe_guides: [
+          { frame: 25, image: { filename: 'f25.png', subfolder: 'h3_previews', type: 'output' }, retouch_prompt: 'Left' },
+          { frame: 75, image: { filename: 'f75.png', subfolder: 'h3_previews', type: 'output' }, retouch_prompt: 'Right' },
+        ],
+      }],
+    }],
+  }));
+  model.splitClipAt(splitUnrendered, 0, 60);
+  assert.deepEqual(splitUnrendered.boxes[0].patches[0].keyframe_guides.map((g) => g.frame), [15]);
+  assert.deepEqual(splitUnrendered.boxes[1].patches[0].keyframe_guides.map((g) => g.frame), [15]);
+
+  // 3. PatchInspector: no _stillFixPrompts, multi-anchor add/select/retouch/upload/clear/remove, reload persistence, async (patch, frame) attachment
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      prompt: 'Dance studio.',
+      seed: 7,
+      cut: true,
+      patches: [{
+        id: 'p_kf',
+        kind: 'keyframe_chunk',
+        in_frame: 30,
+        out_frame: 86,
+        guide_frame: 40,
+        prompt: 'Keep smooth dance motion.',
+        bypass: false,
+      }],
+    }],
+  };
+
+  let stillClient;
+  let seq = 0;
+  const generatedByFrame = new Map();
+  const { studio, editor, host } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{ id: 'b1', status: 'done', created: 'T1', video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+    },
+    stillControlsImpl: { adapter: 'pixels', label: 'MiniMax H3 Image' },
+    generateStillImpl: async (req) => stillClient.generate(req),
+    importGuideImpl: async (file) => ({
+      filename: `import_uploaded_${file.name}`,
+      subfolder: 'h3_previews',
+      type: 'output',
+    }),
+  });
+
+  stillClient = new StillClient({
+    context: () => 'ctx-multi',
+    read: () => model.parseState(host.read()),
+    write: async (state) => {
+      host.write(model.serialize(state));
+      editor.load();
+      studio.refresh();
+    },
+    capture: async (request) => {
+      seq += 1;
+      const promptId = `33333333-3333-4333-8333-${String(seq).padStart(12, '0')}`;
+      generatedByFrame.set(promptId, request.target.frame);
+      return {
+        ok: true,
+        prompt_id: promptId,
+        prompt: { '5': { class_type: 'H3C_MiniMaxH3ImageStill', inputs: {} } },
+        outputs: ['h3c_still_output'],
+        provenance: { frame: request.target.frame, target: request.target, prompt: request.prompt },
+        request: { ...request, request_id: `req-${seq}`, workflow: { ui: {} } },
+      };
+    },
+    request: async (url, body) => {
+      if (url === '/prompt') return { prompt_id: body.prompt_id };
+      if (url === '/h3c/stills/result') {
+        const targetFrame = generatedByFrame.get(body.prompt_id) ?? body.provenance?.frame ?? 0;
+        return {
+          ok: true,
+          state: 'complete',
+          images: [{ file: { filename: `import_fixed_f${targetFrame}.png`, subfolder: 'h3_previews', type: 'output' }, batch_index: 0 }],
+          provenance: body.provenance,
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  // _stillFixPrompts must be removed from PatchInspector
+  assert.equal('_stillFixPrompts' in studio.patchInspector, false, 'PatchInspector must not keep ephemeral _stillFixPrompts map');
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  await tick();
+  const root = studio.pages.patch;
+
+  // Type retouch prompt for anchor f40 -> persisted directly in timeline state
+  const stillPromptEl = byAria(root, 'Still fix prompt');
+  stillPromptEl.value = 'Fix left wrist at f40';
+  stillPromptEl.fire('input');
+  assert.equal(editor.state.boxes[0].patches[0].keyframe_guides[0].retouch_prompt, 'Fix left wrist at f40');
+
+  // Add second anchor at playhead f68
+  editor.setPlayhead(68);
+  buttonNamed(root, '+ Add anchor').click();
+  const guidesAfterAdd = editor.state.boxes[0].patches[0].keyframe_guides;
+  assert.deepEqual(guidesAfterAdd.map((g) => g.frame), [40, 68]);
+
+  // Type distinct retouch prompt for anchor f68
+  stillPromptEl.value = 'Fix right elbow at f68';
+  stillPromptEl.fire('input');
+  assert.equal(editor.state.boxes[0].patches[0].keyframe_guides[1].retouch_prompt, 'Fix right elbow at f68');
+
+  // Upload still for anchor f40 by selecting chip f40
+  const chip40 = findAll(root, (n) => n.dataset?.guideFrame === '40')[0];
+  assert.ok(chip40, 'Anchor chip f40 must exist');
+  chip40.click();
+  assert.equal(stillPromptEl.value, 'Fix left wrist at f40');
+  const fileInput = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0];
+  fileInput.files = [{ name: 'anchor40.png', type: 'image/png' }];
+  fileInput.fire('change');
+  await tick();
+  assert.equal(editor.state.boxes[0].patches[0].keyframe_guides[0].image.filename, 'import_uploaded_anchor40.png');
+  assert.equal(editor.state.boxes[0].patches[0].keyframe_guides[1].image, null);
+
+  // Select chip f68 and run async Fix with AI -> StillClient.recover() attaches ONLY to frame 68!
+  const chip68 = findAll(root, (n) => n.dataset?.guideFrame === '68')[0];
+  assert.ok(chip68, 'Anchor chip f68 must exist');
+  chip68.click();
+  assert.equal(stillPromptEl.value, 'Fix right elbow at f68');
+  await studio.patchInspector.fixStillFrame();
+  await stillClient.recover();
+  await tick();
+  const liveGuides = editor.state.boxes[0].patches[0].keyframe_guides;
+  assert.equal(liveGuides[0].image.filename, 'import_uploaded_anchor40.png', 'Anchor f40 image must remain intact');
+  assert.equal(liveGuides[1].image.filename, 'import_fixed_f68.png', 'Async still must attach to matching frame 68');
+
+  // Multi-anchor badge in stackEl shows both frames
+  assert.equal(editor.patchLaneLabel(editor.state.boxes[0].patches[0]), 'Keyframe f40, f68');
+
+  // Simulate full page reload from serialized timeline JSON -> both retouch prompts & images restore!
+  const serializedAfterEdits = host.read();
+  const reloaded = await makeHarness(JSON.parse(serializedAfterEdits), {
+    status: {
+      ok: true,
+      boxes: [{ id: 'b1', status: 'done', created: 'T1', video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+    },
+  });
+  reloaded.studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
+  await tick();
+  const reloadedPromptEl = byAria(reloaded.studio.pages.patch, 'Still fix prompt');
+  assert.equal(reloadedPromptEl.value, 'Fix left wrist at f40', 'Anchor f40 retouch_prompt must survive full reload');
+  findAll(reloaded.studio.pages.patch, (n) => n.dataset?.guideFrame === '68')[0].click();
+  assert.equal(reloadedPromptEl.value, 'Fix right elbow at f68', 'Anchor f68 retouch_prompt must survive full reload');
+
+  // Clear clears ONLY f68 image; Remove anchor removes f68 and keeps f40
+  buttonNamed(reloaded.studio.pages.patch, 'Clear').click();
+  assert.equal(reloaded.editor.state.boxes[0].patches[0].keyframe_guides[0].image.filename, 'import_uploaded_anchor40.png');
+  assert.equal(reloaded.editor.state.boxes[0].patches[0].keyframe_guides[1].image, null);
+  buttonNamed(reloaded.studio.pages.patch, 'Remove anchor').click();
+  assert.deepEqual(reloaded.editor.state.boxes[0].patches[0].keyframe_guides.map((g) => g.frame), [40]);
+  assert.equal(buttonNamed(reloaded.studio.pages.patch, 'Remove anchor').disabled, true, 'Cannot remove the last remaining anchor');
 });
