@@ -17,7 +17,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import atomic_io, audio_tracks, bridges, latents, media, run_record, store, timing
+from . import atomic_io, audio_tracks, bridges, latents, media, run_record, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -335,12 +335,24 @@ class H3C_Sequence(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, name, continue_from, **kwargs):
-        try:
-            folder = store.sequence_dir(sequences_root(), name)
-        except (AttributeError, ValueError):
-            # a linked name arrives as None, so the manifest is unknown: always run rather than reuse a stale sequence
+        if not isinstance(name, str):
             return float("nan")
-        return f"{store.manifest_fingerprint(folder)}:{continue_from}"
+        return validation.safe_fingerprint(
+            lambda: f"{store.manifest_fingerprint(store.sequence_dir(sequences_root(), name))}:{continue_from}"
+        )
+
+    @classmethod
+    def validate_inputs(cls, name=None, continue_from=None, **kwargs):
+        checks = [
+            validation.validate_int_range(continue_from, label="continue_from", min_value=-1, max_value=9999,
+                                          node="H3 Sequence"),
+        ]
+        if name is not None:
+            if not isinstance(name, str):
+                checks.append("H3 Sequence: name must be a string.")
+            else:
+                checks.append(validation.validate_callable(store.validate_name, name))
+        return validation.first_error(*checks)
 
     @classmethod
     def execute(cls, name, continue_from, start_image=None) -> io.NodeOutput:
@@ -411,6 +423,16 @@ class H3C_Continue(io.ComfyNode):
         )
 
     @classmethod
+    def validate_inputs(cls, context_frames=None, audio_context_frames=None, audio_continuation=None, **kwargs):
+        return validation.first_error(
+            validation.validate_context_frames(context_frames, timing.CONTEXT_OPTIONS, node="H3 Continue"),
+            validation.validate_int_range(audio_context_frames, label="audio_context_frames", min_value=0,
+                                          node="H3 Continue"),
+            validation.validate_choice(audio_continuation, ("freeze", "guide"), label="audio_continuation",
+                                       node="H3 Continue"),
+        )
+
+    @classmethod
     def execute(cls, sequence, latent, context_frames, carry_audio, positive=None, negative=None,
                 audio_context_frames=0, audio_continuation="freeze") -> io.NodeOutput:
         out, positive, negative, plan, removed = prepare_segment(
@@ -478,6 +500,15 @@ class H3C_SigmasTail(io.ComfyNode):
         )
 
     @classmethod
+    def validate_inputs(cls, tail_steps=None, strength=None, **kwargs):
+        return validation.first_error(
+            validation.validate_int_range(tail_steps, label="tail_steps", min_value=1, max_value=20,
+                                          node="H3 Sigmas Tail"),
+            validation.validate_float_range(strength, label="strength", min_value=-0.9, max_value=3.0,
+                                            node="H3 Sigmas Tail"),
+        )
+
+    @classmethod
     def execute(cls, sigmas, tail_steps, strength, segment=None) -> io.NodeOutput:
         values = [float(value) for value in sigmas]
         end = len(values) - 1 if values and values[-1] == 0 else len(values)
@@ -533,6 +564,16 @@ class H3C_SaveSegment(io.ComfyNode):
                                        "change to the finishing steps does not change the next box's first pass."),
             ],
             outputs=[io.String.Output(display_name="info")],
+        )
+
+    @classmethod
+    def validate_inputs(cls, fps=None, crf=None, color_space=None, codec=None, **kwargs):
+        return validation.first_error(
+            validation.validate_float_range(fps, label="fps", min_value=1.0, max_value=240.0, node="H3 Save Segment"),
+            validation.validate_int_range(crf, label="crf", min_value=0, max_value=51, node="H3 Save Segment"),
+            validation.validate_choice(color_space, ("sRGB", "HDR", "HDR PQ"), label="color_space",
+                                       node="H3 Save Segment"),
+            validation.validate_choice(codec, tuple(media.CODECS), label="codec", node="H3 Save Segment"),
         )
 
     @classmethod
