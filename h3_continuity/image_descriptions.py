@@ -146,24 +146,31 @@ def vision_metadata(item):
 async def has_vision(url, model, key=None):
     if not url or not model:
         return False
-    story_keys.host_of(url)
+    story_keys.validate_outbound_url(url)
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     root = url.rstrip("/")
     endpoints = [root + "/models"]
     if root.endswith("/v1"):
         endpoints.append(root[:-3] + "/api/v1/models")
     try:
-        async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as session:
-            for endpoint in endpoints:
-                async with session.get(endpoint) as response:
-                    if response.status != 200:
-                        continue
-                    data = await response.json(content_type=None)
-                    entries = data.get("data", data.get("models", [])) if isinstance(data, dict) else []
-                    for item in entries:
-                        if isinstance(item, dict) and model in (item.get("id"), item.get("key"), item.get("model"), item.get("name")):
-                            if vision_metadata(item):
-                                return True
+        async with story_keys.outbound_connector() as connector:
+            async with aiohttp.ClientSession(
+                connector=connector,
+                connector_owner=False,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as session:
+                for endpoint in endpoints:
+                    async with session.get(endpoint, headers=headers, allow_redirects=False) as response:
+                        if 300 <= response.status < 400:
+                            return False
+                        if response.status != 200:
+                            continue
+                        data = await response.json(content_type=None)
+                        entries = data.get("data", data.get("models", [])) if isinstance(data, dict) else []
+                        for item in entries:
+                            if isinstance(item, dict) and model in (item.get("id"), item.get("key"), item.get("model"), item.get("name")):
+                                if vision_metadata(item):
+                                    return True
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
         pass
     return False

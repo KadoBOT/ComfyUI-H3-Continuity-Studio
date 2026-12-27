@@ -340,8 +340,14 @@ def _instances(models, model):
     return list(dict.fromkeys(found))
 
 
-async def _call(session, method, url, body=None):
-    async with session.request(method, url, json=body) as response:
+class _RedirectError(aiohttp.ClientError):
+    """Raised when an outbound VRAM server request returns a 3xx redirect."""
+
+
+async def _call(session, method, url, body=None, headers=None):
+    async with session.request(method, url, json=body, headers=headers, allow_redirects=False) as response:
+        if 300 <= response.status < 400:
+            raise _RedirectError(f"redirect {response.status}")
         text = await response.text(errors="replace")
     try:
         data = json.loads(text)
@@ -350,20 +356,25 @@ async def _call(session, method, url, body=None):
     return response.status, data, text
 
 
-async def _lm_studio(session, root, models, model):
+async def _lm_studio(session, root, models, model, headers=None):
     instances = _instances(models, model)
     if not instances:
         return "LM Studio had already unloaded the model."
     for instance in instances:
-        status, _, text = await _call(session, "POST", root + "/api/v1/models/unload", {"instance_id": instance})
+        status, _, text = await _call(
+            session, "POST", root + "/api/v1/models/unload", {"instance_id": instance}, headers=headers
+        )
         if status != 200:
             return f"LM Studio kept the model loaded: {_reason(text, status)}."
     return "LM Studio unloaded the model."
 
 
-async def _ollama(session, root, model):
-    status, _, text = await _call(session, "POST", root + "/api/chat",
-                                  {"model": model, "messages": [], "keep_alive": 0})
+async def _ollama(session, root, model, headers=None):
+    status, _, text = await _call(
+        session, "POST", root + "/api/chat",
+        {"model": model, "messages": [], "keep_alive": 0},
+        headers=headers,
+    )
     if status == 200:
         return "Ollama unloaded the model."
     return f"Ollama kept the model loaded: {_reason(text, status)}."
@@ -377,10 +388,10 @@ def _unsloth_model(data):
     return data.get("model_identifier") or data["active_model"]
 
 
-async def _unsloth(session, root, host):
+async def _unsloth(session, root, host, headers=None):
     """Unloads Unsloth Studio's one loaded chat model, the one that answered Write. The unload has to name it the
     way the status does: the node's model may be an alias such as "default", and an alias leaves it loaded."""
-    status, data, text = await _call(session, "GET", root + "/v1/status")
+    status, data, text = await _call(session, "GET", root + "/v1/status", headers=headers)
     if status in (401, 403):
         return REFUSED.format(host=host)
     if status != 200:
@@ -388,48 +399,48 @@ async def _unsloth(session, root, host):
     loaded = _unsloth_model(data)
     if loaded is None:
         return "Unsloth Studio had already unloaded the model."
-    status, _, text = await _call(session, "POST", root + "/v1/unload", {"model_path": loaded})
+    status, _, text = await _call(session, "POST", root + "/v1/unload", {"model_path": loaded}, headers=headers)
     if status != 200:
         return f"Unsloth Studio kept the model loaded: {_reason(text, status)}."
-    status, data, _ = await _call(session, "GET", root + "/v1/status")
+    status, data, _ = await _call(session, "GET", root + "/v1/status", headers=headers)
     if status == 200 and _unsloth_model(data) == loaded:
         return "Unsloth Studio answered the unload but still has the model loaded."
-    status, data, _ = await _call(session, "GET", root + "/api/settings/openai-auto-switch")
+    status, data, _ = await _call(session, "GET", root + "/api/settings/openai-auto-switch", headers=headers)
     if status == 200 and isinstance(data, dict) and data.get("enabled") is False:
         return ("Unsloth Studio unloaded the model. Its Model auto-switch is off, so load the model again in Unsloth "
                 "Studio before the next Write, or turn auto-switch on in Settings > API.")
     return "Unsloth Studio unloaded the model."
 
 
-async def _unload(session, root, host, model):
-    status, data, _ = await _call(session, "GET", root + "/api/health")
+async def _unload(session, root, host, model, headers=None):
+    status, data, _ = await _call(session, "GET", root + "/api/health", headers=headers)
     if status in (401, 403):
         return REFUSED.format(host=host)
     if status == 200 and isinstance(data, dict) and data.get("service") == "Unsloth UI Backend":
-        return await _unsloth(session, root, host)
+        return await _unsloth(session, root, host, headers=headers)
     if status == 200 and isinstance(data, dict) and data.get("service") == "strata":
-        status, data, text = await _call(session, "GET", root + "/v1/status")
+        status, data, text = await _call(session, "GET", root + "/v1/status", headers=headers)
         if status != 200 or not isinstance(data, dict):
             return f"Strata kept the model loaded: {_reason(text, status)}."
         if data.get("loaded") is False:
             return "Strata had already unloaded the model."
-        status, _, text = await _call(session, "POST", root + "/v1/unload", {"model": data.get("model")})
+        status, _, text = await _call(session, "POST", root + "/v1/unload", {"model": data.get("model")}, headers=headers)
         if status != 200:
             return f"Strata kept the model loaded: {_reason(text, status)}."
-        status, data, _ = await _call(session, "GET", root + "/v1/status")
+        status, data, _ = await _call(session, "GET", root + "/v1/status", headers=headers)
         if status == 200 and isinstance(data, dict) and data.get("loaded") is False:
             return "Strata unloaded the model; the next request loads it again."
         return "Strata answered the unload but did not confirm the model was unloaded."
-    status, data, _ = await _call(session, "GET", root + "/api/v1/models")
+    status, data, _ = await _call(session, "GET", root + "/api/v1/models", headers=headers)
     if status in (401, 403):
         return REFUSED.format(host=host)
     if status == 200 and isinstance(data, dict) and isinstance(data.get("models"), list):
-        return await _lm_studio(session, root, data["models"], model)
-    status, data, _ = await _call(session, "GET", root + "/api/version")
+        return await _lm_studio(session, root, data["models"], model, headers=headers)
+    status, data, _ = await _call(session, "GET", root + "/api/version", headers=headers)
     if status in (401, 403):
         return REFUSED.format(host=host)
     if status == 200 and isinstance(data, dict) and isinstance(data.get("version"), str):
-        return await _ollama(session, root, model)
+        return await _ollama(session, root, model, headers=headers)
     return UNKNOWN.format(host=host)
 
 
@@ -437,12 +448,19 @@ async def unload(base_url, model, key=None, timeout=UNLOAD_SECONDS):
     """Asks Strata, Unsloth Studio, LM Studio or Ollama at the root of `base_url` to unload the model Write used: `model`,
     or on Unsloth Studio the chat model it has loaded. Returns one sentence saying what happened, without the key.
     Failures are sentences too; each request may take `timeout` seconds."""
-    host = story_keys.host_of(base_url)
+    host = story_keys.validate_outbound_url(base_url)
     root = f"{urlsplit(base_url.strip()).scheme.lower()}://{host}"
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    headers = {"Authorization": f"Bearer {key}"} if key else None
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), headers=headers) as session:
-            sentence = await _unload(session, root, host, model)
+        async with story_keys.outbound_connector() as connector:
+            async with aiohttp.ClientSession(
+                connector=connector,
+                connector_owner=False,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as session:
+                sentence = await _unload(session, root, host, model, headers=headers)
+    except _RedirectError:
+        sentence = f"{host} redirected the request, so the model may still be loaded."
     except (TimeoutError, ValueError, aiohttp.ClientError):
         sentence = SILENT.format(host=host)
     return llm.scrub(sentence, key)
@@ -458,53 +476,58 @@ def _ollama_names_match(requested: str, running: str) -> bool:
 
 async def is_server_loaded(resident: ResidentLLM, timeout: float = STATUS_SECONDS) -> bool | None:
     """Probe Unsloth Studio, Strata, LM Studio, or Ollama (/api/ps) for whether `resident` is loaded."""
-    host = story_keys.host_of(resident.base_url)
+    host = story_keys.validate_outbound_url(resident.base_url)
     scheme = urlsplit(resident.base_url.strip()).scheme.lower()
     if not scheme or not host:
         return None
     root = f"{scheme}://{host}"
-    headers = {"Authorization": f"Bearer {resident.key}"} if resident.key else {}
+    headers = {"Authorization": f"Bearer {resident.key}"} if resident.key else None
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), headers=headers) as session:
-            status, data, _ = await _call(session, "GET", root + "/api/health")
-            if status in (401, 403):
-                return None
-            if status == 200 and isinstance(data, dict):
-                service = data.get("service")
-                if service == "Unsloth UI Backend":
-                    st, sdata, _ = await _call(session, "GET", root + "/v1/status")
-                    if st != 200 or not isinstance(sdata, dict):
-                        return None
-                    return _unsloth_model(sdata) is not None
-                if service == "strata":
-                    st, sdata, _ = await _call(session, "GET", root + "/v1/status")
-                    if st != 200 or not isinstance(sdata, dict):
-                        return None
-                    loaded = sdata.get("loaded")
-                    return loaded if isinstance(loaded, bool) else None
-
-            status, data, _ = await _call(session, "GET", root + "/api/v1/models")
-            if status in (401, 403):
-                return None
-            if status == 200 and isinstance(data, dict) and isinstance(data.get("models"), list):
-                return bool(_instances(data["models"], resident.model))
-
-            status, data, _ = await _call(session, "GET", root + "/api/version")
-            if status in (401, 403):
-                return None
-            if status == 200 and isinstance(data, dict) and isinstance(data.get("version"), str):
-                st, ps, _ = await _call(session, "GET", root + "/api/ps")
-                if st != 200 or not isinstance(ps, dict) or not isinstance(ps.get("models"), list):
+        async with story_keys.outbound_connector() as connector:
+            async with aiohttp.ClientSession(
+                connector=connector,
+                connector_owner=False,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as session:
+                status, data, _ = await _call(session, "GET", root + "/api/health", headers=headers)
+                if status in (401, 403):
                     return None
-                for entry in ps["models"]:
-                    if not isinstance(entry, dict):
-                        continue
-                    running_name = entry.get("name") or entry.get("model") or ""
-                    size_vram = entry.get("size_vram")
-                    vram_bytes = 1 if size_vram is None else size_vram
-                    if _ollama_names_match(resident.model, running_name) and vram_bytes > 0:
-                        return True
-                return False
+                if status == 200 and isinstance(data, dict):
+                    service = data.get("service")
+                    if service == "Unsloth UI Backend":
+                        st, sdata, _ = await _call(session, "GET", root + "/v1/status", headers=headers)
+                        if st != 200 or not isinstance(sdata, dict):
+                            return None
+                        return _unsloth_model(sdata) is not None
+                    if service == "strata":
+                        st, sdata, _ = await _call(session, "GET", root + "/v1/status", headers=headers)
+                        if st != 200 or not isinstance(sdata, dict):
+                            return None
+                        loaded = sdata.get("loaded")
+                        return loaded if isinstance(loaded, bool) else None
+
+                status, data, _ = await _call(session, "GET", root + "/api/v1/models", headers=headers)
+                if status in (401, 403):
+                    return None
+                if status == 200 and isinstance(data, dict) and isinstance(data.get("models"), list):
+                    return bool(_instances(data["models"], resident.model))
+
+                status, data, _ = await _call(session, "GET", root + "/api/version", headers=headers)
+                if status in (401, 403):
+                    return None
+                if status == 200 and isinstance(data, dict) and isinstance(data.get("version"), str):
+                    st, ps, _ = await _call(session, "GET", root + "/api/ps", headers=headers)
+                    if st != 200 or not isinstance(ps, dict) or not isinstance(ps.get("models"), list):
+                        return None
+                    for entry in ps["models"]:
+                        if not isinstance(entry, dict):
+                            continue
+                        running_name = entry.get("name") or entry.get("model") or ""
+                        size_vram = entry.get("size_vram")
+                        vram_bytes = 1 if size_vram is None else size_vram
+                        if _ollama_names_match(resident.model, running_name) and vram_bytes > 0:
+                            return True
+                    return False
     except (TimeoutError, ValueError, aiohttp.ClientError, OSError):
         return None
     return None

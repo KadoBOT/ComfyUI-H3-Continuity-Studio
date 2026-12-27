@@ -21,6 +21,10 @@ STREAM_WORDS = re.compile(r"\bstream(?:ing)?\b", re.IGNORECASE)
 EFFORTS = {effort: effort for effort in ("minimal", "low", "medium", "high", "xhigh", "max")}
 EFFORTS.update({"on": "medium", "off": "none"})
 REPEATING = "Stopped the model because it kept repeating the same text."
+MAX_PROVIDER_ERROR_CHARS = 200
+MAX_ERROR_BODY_BYTES = 65536
+_CONTROL_WS = re.compile(r"[\x00-\x1f\x7f]+")
+_AUTH_TOKEN = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
 
 
 class ChatError(ValueError):
@@ -84,19 +88,27 @@ def _duration(seconds):
     return f"{seconds / 60:g} minutes" if seconds >= 60 else f"{seconds:g} seconds"
 
 
+def _sanitize_provider_message(text):
+    cleaned = _CONTROL_WS.sub(" ", str(text or "")).strip()
+    cleaned = _AUTH_TOKEN.sub(r"\1[redacted]", cleaned)
+    if len(cleaned) > MAX_PROVIDER_ERROR_CHARS:
+        cleaned = cleaned[:MAX_PROVIDER_ERROR_CHARS].rstrip() + "..."
+    return cleaned
+
+
 def provider_text(body):
-    """The error message in a provider's error body, else the start of the body."""
+    """The sanitized error message in a provider's JSON error body, or empty string for non-JSON bodies."""
     try:
         data = json.loads(body)
-    except ValueError:
-        data = None
+    except (ValueError, TypeError):
+        return ""
     if isinstance(data, dict):
         error = data.get("error")
         if isinstance(error, dict) and isinstance(error.get("message"), str):
-            return error["message"]
+            return _sanitize_provider_message(error["message"])
         if isinstance(error, str):
-            return error
-    return body[:300]
+            return _sanitize_provider_message(error)
+    return ""
 
 
 def _reply_text(body, host):
@@ -134,7 +146,8 @@ async def _stream_text(response, host):
         try:
             data = json.loads(payload)
             if data.get("error"):
-                raise ChatError(f"{host} stopped the stream: {provider_text(payload)}")
+                detail = provider_text(payload)
+                raise ChatError(f"{host} stopped the stream: {detail}" if detail else f"{host} stopped the stream.")
             choices = data.get("choices") or []
             if not choices:  # usage-only and keepalive events
                 return False
@@ -197,7 +210,7 @@ async def complete(base_url, model, messages, key=None, pictures=True, timeout=R
     "off" sends "none" and legacy "on" sends "medium". No output token cap is sent; provider limits still apply.
     `stream` enables early repetition detection; buffered replies are checked only after receipt. The server may
     go `timeout` seconds without sending anything."""
-    host = story_keys.host_of(base_url)
+    host = story_keys.validate_outbound_url(base_url)
     url = base_url.strip().rstrip("/") + "/chat/completions"
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     body = {"model": model, "messages": _openai(messages, pictures)}
@@ -208,11 +221,23 @@ async def complete(base_url, model, messages, key=None, pictures=True, timeout=R
     if stream:
         body["stream"] = True
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(sock_connect=timeout, sock_read=timeout)) as session:
-            async with session.post(url, json=body, headers=headers) as response:
-                if response.status == 200 and response.content_type == "text/event-stream":
-                    return await _stream_text(response, host)
-                status, text = response.status, await response.text()
+        async with story_keys.outbound_connector() as connector:
+            async with aiohttp.ClientSession(
+                connector=connector,
+                connector_owner=False,
+                timeout=aiohttp.ClientTimeout(sock_connect=timeout, sock_read=timeout),
+            ) as session:
+                async with session.post(url, json=body, headers=headers, allow_redirects=False) as response:
+                    if 300 <= response.status < 400:
+                        raise ChatError(f"{host} redirected the request ({response.status}); redirects are not allowed.")
+                    if response.status == 200 and response.content_type == "text/event-stream":
+                        return await _stream_text(response, host)
+                    status = response.status
+                    if status == 200:
+                        text = await response.text()
+                    else:
+                        raw = await response.content.read(MAX_ERROR_BODY_BYTES)
+                        text = raw.decode("utf-8", errors="replace")
     except ChatError as error:
         error.args = (scrub(str(error), key),)
         error.reason = scrub(error.reason, key)
@@ -240,7 +265,8 @@ async def complete(base_url, model, messages, key=None, pictures=True, timeout=R
     refuses_thinking = status in (400, 422) and "reasoning_effort" in body and bool(THINKING_WORDS.search(provider))
     refuses_stream = status in (400, 422) and stream and bool(STREAM_WORDS.search(provider))
     refuses_pictures = status in (400, 422) and sent_pictures and bool(PICTURE_WORDS.search(provider))
-    raise ChatError(f"{host} answered {status}: {provider}",
+    detail = f"{host} answered {status}: {provider}" if provider else f"{host} answered {status}."
+    raise ChatError(detail,
                     refuses_pictures=refuses_pictures,
                     refuses_format=status in (400, 422) and reply_format is not None and not refuses_thinking
                     and not refuses_stream and not refuses_pictures,
