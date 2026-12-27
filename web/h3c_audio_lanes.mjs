@@ -75,7 +75,7 @@ export class AudioLanes {
     this.beatMessage = node('span', 'h3ct-hint');
     this.beatMessage.setAttribute('role', 'status');
     this.snapField = node('label', 'h3ct-field', 'Snap to beats');
-    this.snapField.title = 'Dragging a clip’s edge lands it on the nearest beat (hold Shift to drag freely). A clip '
+    this.snapField.title = 'Dragging a clip’s edge lands it on the nearest beat (hold Alt to drag freely). A clip '
       + 'without an exact length still keeps a length on the frame grid.';
     this.snapInput = node('input'); this.snapInput.type = 'checkbox';
     this.snapInput.setAttribute('aria-label', 'Snap clip edges to beats');
