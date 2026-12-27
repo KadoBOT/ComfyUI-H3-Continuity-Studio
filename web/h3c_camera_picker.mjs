@@ -1,5 +1,6 @@
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import {icon} from './h3c_icons.mjs?v=f3365888cb6a';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 const FRAMING_BY_ID = new Map(CAMERA_CATALOG.framing.map((p) => [p.id, p]));
@@ -416,7 +417,10 @@ export class CameraPickerModal {
     this._open = false;
     this._onKeyDown = (event) => this._handleKeyDown(event);
     this._handledEvents = new WeakSet();
-    this._restoreFocus = null;
+    this._focusManager = createModalFocusManager({
+      container: () => this._dialogEl,
+      initialFocus: () => this._searchEl ?? this._dialogEl,
+    });
     this._brokenAssets = new Set();
     this._stillFrames = new Map();
     this._reducedMotionMql = null;
@@ -617,7 +621,7 @@ export class CameraPickerModal {
     this.includeRigPosition = this.showRigPosition ? matched.includeRigPosition : false;
     this.rigTouched = this.showRigPosition ? matched.rigTouched : false;
     this._movementTouched = false;
-    this._restoreFocus = document.activeElement ?? null;
+    const previousFocus = document.activeElement ?? null;
     this._open = true;
 
     if (!this.root) {
@@ -634,7 +638,11 @@ export class CameraPickerModal {
     const activeSel = this._cardEntries.find((e) =>
       e.isFraming ? e.item.id === this.stagedFramingId : e.item.id === this.stagedMovementId);
     activeSel?.card?.scrollIntoView?.({block: 'nearest'});
-    (this._searchEl ?? this._dialogEl)?.focus?.();
+    this._focusManager.activate({
+      container: this._dialogEl,
+      previousFocus,
+      initialFocus: () => this._searchEl ?? this._dialogEl,
+    });
   }
 
   close() {
@@ -642,9 +650,7 @@ export class CameraPickerModal {
     this._open = false;
     globalThis.removeEventListener?.('keydown', this._onKeyDown);
     this.root?.remove();
-    const prev = this._restoreFocus;
-    this._restoreFocus = null;
-    prev?.focus?.();
+    this._focusManager.deactivate({restoreFocus: true});
     this.onClose?.();
   }
 
@@ -670,27 +676,6 @@ export class CameraPickerModal {
     this._recipeBtns = [];
   }
 
-  _focusables() {
-    if (!this._dialogEl) return [];
-    const out = [];
-    const walk = (node) => {
-      if (!node || node.hidden) return;
-      const tag = node.tagName;
-      if ((tag === 'BUTTON' || tag === 'INPUT' || tag === 'SUMMARY' || tag === 'SELECT' || tag === 'TEXTAREA') && !node.disabled) {
-        out.push(node);
-      }
-      if (tag === 'DETAILS' && !node.open) {
-        for (const child of node.children ?? []) {
-          if (child.tagName === 'SUMMARY') walk(child);
-        }
-        return;
-      }
-      for (const child of node.children ?? []) walk(child);
-    };
-    walk(this._dialogEl);
-    return out;
-  }
-
   _handleKeyDown(event) {
     if (!this._open || !event) return;
     if (this._handledEvents.has(event)) return;
@@ -702,24 +687,7 @@ export class CameraPickerModal {
       this.close();
       return;
     }
-    if (event.key === 'Tab' && this._dialogEl) {
-      const focusables = this._focusables();
-      if (focusables.length) {
-        const first = focusables[0];
-        const last = focusables.at(-1);
-        const active = document.activeElement;
-        if (event.shiftKey && (active === first || !this._dialogEl.contains(active))) {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          last.focus?.();
-        } else if (!event.shiftKey && (active === last || !this._dialogEl.contains(active))) {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          first.focus?.();
-        }
-      }
-      return;
-    }
+    if (event.key === 'Tab') return;
     if (event.key === 'Enter'
       && event.target !== this._searchEl
       && !event.target?.classList?.contains?.('h3cam-search')
@@ -1472,6 +1440,9 @@ export class CameraPickerModal {
       : 'Pair a framing shot and camera movement in one visit; all H3 prompt fields stay editable.');
     dialog.setAttribute('aria-label', this._activeTitle ?? `Camera Picker — Shot ${this.shotNumber}`);
     this._dialogEl = dialog;
+    if (this._focusManager?.isActive()) {
+      this._focusManager.update({container: dialog});
+    }
 
     // Header
     const head = el('div', 'h3cam-head');

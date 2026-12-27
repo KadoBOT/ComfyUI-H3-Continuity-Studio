@@ -22,6 +22,21 @@ except ImportError:
         return None
 
 from .timing import AUDIO_TICKS_PER_SECOND, audio_tail_start, sample_at_frame, ticks_for_frames
+from .delivery import (
+    AUDIO_FORMATS,
+    AUDIO_ROUTING_MODES,
+    CONTAINERS,
+    DELIVERY_PROFILES,
+    STEM_FORMATS,
+    VIDEO_CODECS,
+    delivery_fingerprint_key,
+    encode_audio_to_stream,
+    export_audio_stems,
+    mix_audio_buses,
+    probe_capabilities,
+    resolve_delivery_spec,
+    write_audio_file,
+)
 
 AUDIO_BIT_RATE = 192000
 CROSSFADE_SECONDS = 0.1
@@ -137,9 +152,16 @@ def read_tail_exit_motion(folder, entry, tail_frames=6):
 
 
 # Delivery codecs of saved videos. H.264 plays everywhere; HEVC (Main10 for HDR, tagged hvc1) is what phones
-# decode in hardware for 10-bit HDR and what Apple players need to show HLG.
-CODECS = {"H.264": "libx264", "HEVC": "libx265"}
-CODEC_OF_STREAM = {"h264": "H.264", "hevc": "HEVC"}
+# decode in hardware for 10-bit HDR and what Apple players need to show HLG. Mezzanine codecs (ProRes 422,
+# ProRes 422 HQ, DNxHR, FFV1) are supported for full-timeline delivery and continuous latent export.
+CODECS = {cid: spec["encoder"] for cid, spec in VIDEO_CODECS.items()}
+CODEC_OF_STREAM = {
+    "h264": "H.264",
+    "hevc": "HEVC",
+    "prores": "ProRes 422 HQ",
+    "dnxhd": "DNxHR",
+    "ffv1": "FFV1",
+}
 
 
 def video_codec(path):
@@ -154,41 +176,63 @@ def _export_encoder_threads() -> int:
 
 
 def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", codec="H.264", preset="medium",
-                      threads: int | None = None):
-    if codec not in CODECS:
-        raise ValueError(f"Unknown video codec {codec!r}; choose one of {', '.join(CODECS)}.")
-    stream = container.add_stream(CODECS[codec], rate=Fraction(fps).limit_denominator(1001))
+                      threads: int | None = None, video_bitrate: int | None = None):
+    if codec not in VIDEO_CODECS:
+        raise ValueError(f"Unknown video codec {codec!r}; choose one of {', '.join(VIDEO_CODECS)}.")
+    spec = VIDEO_CODECS[codec]
+    hdr = color_space in ("HDR", "HDR PQ")
+    stream = container.add_stream(spec["encoder"], rate=Fraction(fps).limit_denominator(1001))
     stream.width, stream.height = width, height
-    stream.pix_fmt = "yuv420p10le" if color_space in ("HDR", "HDR PQ") else "yuv420p"
+    stream.pix_fmt = spec["hdr_pix_fmt"] if hdr else spec["sdr_pix_fmt"]
     set_video_color_properties(stream.codec_context, color_space)
-    stream.options = {"crf": str(crf), "preset": preset}
+    options = dict(spec.get("hdr_options") if hdr and spec.get("hdr_options") else spec.get("options") or {})
+    if spec["supports_crf"]:
+        if video_bitrate is not None:
+            stream.bit_rate = int(video_bitrate)
+        elif crf is not None:
+            options["crf"] = str(int(crf))
+        options["preset"] = preset
     if threads is not None:
         thread_count = max(1, int(threads))
-        stream.options["threads"] = str(thread_count)
+        options["threads"] = str(thread_count)
     if codec == "HEVC":
         stream.codec_tag = "hvc1"
         x265_params = "log-level=error:bframes=0"
         if threads is not None:
             x265_params += f":pools={max(1, int(threads))}"
-        stream.options["x265-params"] = x265_params
+        options["x265-params"] = x265_params
+    stream.options = options
     # decode order must equal presentation order so segments can be joined by packet copy
-    stream.codec_context.max_b_frames = 0
+    if codec in ("H.264", "HEVC"):
+        stream.codec_context.max_b_frames = 0
     return stream
 
 
-def _add_audio_stream(container, waveform, sample_rate):
-    stream = container.add_stream("aac", rate=sample_rate, layout=_layout(waveform.shape[0]))
-    stream.bit_rate = AUDIO_BIT_RATE
+def _add_audio_stream(container, waveform, sample_rate, audio_format="aac", audio_bitrate=None):
+    fmt = str(audio_format or "aac").lower()
+    if fmt not in AUDIO_FORMATS:
+        raise ValueError(f"Unknown audio format {fmt!r}; choose one of {', '.join(AUDIO_FORMATS)}.")
+    spec = AUDIO_FORMATS[fmt]
+    n_ch = waveform.shape[0] if hasattr(waveform, "shape") else len(waveform)
+    stream = container.add_stream(spec["encoder"], rate=int(sample_rate), layout=_layout(n_ch))
+    if fmt == "aac":
+        stream.bit_rate = int(audio_bitrate) if audio_bitrate is not None else AUDIO_BIT_RATE
+    elif fmt == "flac":
+        stream.codec_context.format = "s32"
     return stream
 
 
-def _mux_audio(container, stream, waveform, sample_rate):
-    frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(waveform.float().cpu().numpy()), format="fltp",
-                                       layout=_layout(waveform.shape[0]))
-    frame.sample_rate = sample_rate
-    frame.pts = 0
-    container.mux(stream.encode(frame))
-    container.mux(stream.encode(None))
+def _mux_audio(container, stream, waveform, sample_rate, audio_format="aac"):
+    fmt = str(audio_format or "aac").lower()
+    if fmt == "aac" and hasattr(waveform, "float"):
+        frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(waveform.float().cpu().numpy()), format="fltp",
+                                           layout=_layout(waveform.shape[0]))
+        frame.sample_rate = sample_rate
+        frame.pts = 0
+        container.mux(stream.encode(frame))
+        container.mux(stream.encode(None))
+        return
+    encode_audio_to_stream(container, stream, waveform, int(sample_rate), audio_format=fmt)
 
 
 def write_segment_video(path, images, fps, crf, audio=None, color_space="sRGB", size=None, codec="H.264",
@@ -904,6 +948,7 @@ def _active_seams(windows, signatures, rate, seams):
 
 
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, preset="medium", report=None,
+                     codec=None, container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
                      check_cancel=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
@@ -914,9 +959,9 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     When `seams` provides saved continuation overlap sidecars, matching continuation boundaries replace trailing
     interpolator duplicate frames with true cross-seam midpoints, crossfade the overlapping carried frames, and
     smoothly decay residual exposure steps across the join.
-    Packets are copied when every file has the same encoding, every window starts at its first frame, and no seam
-    blending is needed (segments have no B-frames, so a prefix is its first packets); otherwise the frames are
-    re-encoded in the first video's codec, so a sequence saved as HEVC stays HEVC.
+    Packets are copied when every file has the same encoding, every window starts at its first frame, no seam
+    blending is needed, and the requested output is standard MP4 with matching codec and default AAC audio;
+    otherwise the frames are re-encoded in the requested codec (or the first video's codec).
     Returns (written path or None, note)."""
     if check_cancel is not None:
         check_cancel()
@@ -930,10 +975,23 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     width, height = size or min((signature[2:4] for signature in signatures), key=lambda pair: pair[0] * pair[1])
     active_seams = _active_seams(windows, signatures, rate, seams)
     has_seams = any(item is not None for item in active_seams)
+    source_codec = CODEC_OF_STREAM.get(first[0], "H.264")
+    target_codec = codec or source_codec
+    target_ext = os.path.splitext(path)[1].lower() or ".mp4"
+    target_container = (container_format or target_ext.lstrip(".")).lower()
+    target_audio_fmt = str(audio_format or "aac").lower()
+    custom_encode = (
+        target_container != "mp4"
+        or target_codec != source_codec
+        or target_codec not in ("H.264", "HEVC")
+        or video_bitrate is not None
+        or target_audio_fmt != "aac"
+        or (audio_bitrate is not None and int(audio_bitrate) != AUDIO_BIT_RATE)
+    )
     formats_match = (all(signature[:2] == first[:2] and signature[2:4] == (width, height) and signature[4:] == first[4:]
                          for signature in signatures)
                      and all(start == 0 for _, start, _ in windows))
-    copy = formats_match and not has_seams
+    copy = formats_match and not has_seams and not custom_encode
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
     if temporary is None:
@@ -943,7 +1001,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
         fd, temporary = tempfile.mkstemp(
             dir=parent or ".",
             prefix=f".{os.path.basename(path)}.",
-            suffix=".tmp.mp4",
+            suffix=f".tmp{target_ext}",
         )
         os.close(fd)
     converted = set()
@@ -956,9 +1014,12 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                     video_stream.codec_tag = "hvc1"  # the mp4 muxer would otherwise write hev1, which Apple refuses
             else:
                 video_stream = _add_video_stream(container, rate, width, height, crf, space,
-                                                 CODEC_OF_STREAM.get(first[0], "H.264"), preset=preset,
-                                                 threads=_export_encoder_threads())
-            audio_stream = _add_audio_stream(container, *audio) if audio is not None else None
+                                                 target_codec, preset=preset,
+                                                 threads=_export_encoder_threads(),
+                                                 video_bitrate=video_bitrate)
+            audio_stream = (_add_audio_stream(container, *audio, audio_format=target_audio_fmt,
+                                              audio_bitrate=audio_bitrate)
+                            if audio is not None else None)
             offset, encoded, clock = Fraction(0), 0, Fraction(0)
             incoming_gain = 1.0
             for idx, ((video, start, frames), signature) in enumerate(zip(windows, signatures)):
@@ -1066,7 +1127,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             if audio_stream is not None:
                 if check_cancel is not None:
                     check_cancel()
-                _mux_audio(container, audio_stream, *audio)
+                _mux_audio(container, audio_stream, *audio, audio_format=target_audio_fmt)
         if check_cancel is not None:
             check_cancel()
         written, note = _replace(temporary, path)

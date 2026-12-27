@@ -755,7 +755,7 @@ def use(body, *, managed_owner=None):
                 current = _in_use(sequence.in_use(kind, box_id), {}) or {}
                 if (current.get("created") is not None and current["created"] == body.get("created")
                         and (current.get("imported") or current["seed"] == wanted)):
-                    return {"ok": True}
+                    return {"ok": True, "created": current.get("created")}
                 return {"ok": False, "error": "This take is no longer saved."}
             if _target(take["entry"]) != (kind, box_id):
                 return {"ok": False, "error": "This take belongs to another patch." if kind == "patch" else "This take belongs to another box."}
@@ -767,7 +767,7 @@ def use(body, *, managed_owner=None):
                 return {"ok": False, "error": "Send the Timeline with this take's seed."}
             replaced = sequence.in_use(kind, box_id)
             _put_back(sequence, kind, box_id, take)
-            result = {"ok": True}
+            result = {"ok": True, "created": incoming.get("created")}
             if kind == "box" and (incoming.get("imported") or (replaced and replaced.get("imported"))):
                 is_imp = bool(incoming.get("imported"))
                 result["box_patch"] = {
@@ -934,6 +934,360 @@ def _mark_vacated(manifest, box_id):
     manifest["vacated"] = vacated
     for key in ("full_video", "draft_video", "preview_video", "partial_video"):
         manifest.pop(key, None)
+
+
+def _parse_active_take_key(key):
+    """Parse an active_takes key into `(kind, target_id)`."""
+    if not isinstance(key, str) or not key:
+        raise ValueError("H3 Timeline: active_takes keys must be non-empty strings")
+    if key.startswith("bridge:"):
+        target = key[len("bridge:"):]
+        if not target:
+            raise ValueError(f"H3 Timeline: invalid bridge active_takes key {key!r}")
+        return "bridge", target
+    if key.startswith("layer:"):
+        target = key[len("layer:"):]
+        if not target:
+            raise ValueError(f"H3 Timeline: invalid layer active_takes key {key!r}")
+        return "layer", target
+    if key.startswith("patch:"):
+        target = key[len("patch:"):]
+        if not target:
+            raise ValueError(f"H3 Timeline: invalid patch active_takes key {key!r}")
+        return "patch", target
+    return "box", key
+
+
+def _active_manifest_items(manifest):
+    """Return `(kind, key, target_id, entry)` tuples across active segments, bridges, layers, and patches."""
+    found = []
+    for entry in manifest.get("segments", []):
+        if not isinstance(entry, dict):
+            continue
+        box_id = store.box_of(entry)
+        if box_id:
+            found.append(("box", box_id, box_id, entry))
+    for entry in manifest.get("bridges", []):
+        if not isinstance(entry, dict):
+            continue
+        box_id = entry.get("box") or (entry.get("timeline") or {}).get("bridge")
+        if box_id:
+            found.append(("bridge", f"bridge:{box_id}", box_id, entry))
+    for entry in manifest.get("layers", []):
+        if not isinstance(entry, dict):
+            continue
+        layer_id = entry.get("layer") or (entry.get("timeline") or {}).get("layer")
+        if layer_id:
+            found.append(("layer", f"layer:{layer_id}", layer_id, entry))
+    for entry in manifest.get("patches", []):
+        if not isinstance(entry, dict):
+            continue
+        patch_id = entry.get("patch") or (entry.get("timeline") or {}).get("patch")
+        if patch_id:
+            found.append(("patch", f"patch:{patch_id}", patch_id, entry))
+    return found
+
+
+def active_takes_map(manifest, parsed=None):
+    """Map each box, bridge, and non-take patch target to its active immutable `created` ID or None when vacated."""
+    result = {}
+    if parsed is not None:
+        for box in getattr(parsed, "boxes", ()):
+            result[box.id] = None
+        for bridge in getattr(parsed, "all_bridges", ()):
+            if isinstance(bridge, dict) and bridge.get("before") and bridges.bridge_mode(bridge) != "replace":
+                result[f"bridge:{bridge['before']}"] = None
+        for box_patches in getattr(parsed, "patches", ()):
+            for patch in box_patches or ():
+                if isinstance(patch, dict) and patch.get("kind") != "take" and patch.get("id"):
+                    result[f"patch:{patch['id']}"] = None
+    for _kind, key, _target_id, entry in _active_manifest_items(manifest or {}):
+        created = entry.get("created")
+        if isinstance(created, str) and created:
+            result[key] = created
+    for box_id in (manifest or {}).get("vacated") or ():
+        if isinstance(box_id, str) and box_id and box_id not in result:
+            result[box_id] = None
+    return result
+
+
+def _entry_files_present(directory, entry):
+    if not entry or not entry.get("stem"):
+        return False
+    if store.has_segment_media(directory, entry):
+        return True
+    video = entry.get("video")
+    if isinstance(video, dict) and video.get("file"):
+        return False
+    return store.has_segment_latents(directory, entry)
+
+
+def _archive_record(kind, entry, relative, now):
+    ts = now.isoformat(timespec="seconds")
+    if kind == "bridge":
+        return {"bridge": entry.get("box") or (entry.get("timeline") or {}).get("bridge"),
+                "archived": ts, "folder": relative}
+    if kind == "layer":
+        return {"layer": entry.get("layer") or (entry.get("timeline") or {}).get("layer"),
+                "archived": ts, "folder": relative}
+    if kind == "patch":
+        return {"patch": entry.get("patch") or (entry.get("timeline") or {}).get("patch"),
+                "archived": ts, "folder": relative}
+    return {"index": entry.get("index"), "archived": ts, "folder": relative}
+
+
+def _archive_stem_tracked(folder, stem, now, all_moves, created_archives):
+    """Move all files of `stem` into a new takes/<stem>_<ts>/ folder via os.replace, tracking every move."""
+    names = store._stem_files(folder, stem)
+    if not names:
+        return None
+    relative = store._take_folder(folder, stem, now)
+    created_archives.append(relative)
+    for name in names:
+        src = os.path.join(folder, name)
+        dst = os.path.join(folder, relative, name)
+        os.replace(src, dst)
+        all_moves.append((src, dst))
+    return relative
+
+
+def reconcile(body):
+    """Atomically reconcile `manifest.json` and `takes/` to match `body["active_takes"]` under `sequence_lock`.
+    Pre-validates all requested takes before moving any files, rolls back all moves on I/O error, rejects when busy,
+    and reports permanently deleted takes in `missing` while syncing all other valid takes."""
+    try:
+        from .timeline_api.service import authorize_sequence
+        if not isinstance(body, dict):
+            raise ValueError(REQUEST)
+        wanted = body.get("active_takes")
+        if not isinstance(wanted, dict):
+            raise ValueError("H3 Timeline: active_takes must be a JSON object")
+        for key, created_id in wanted.items():
+            _parse_active_take_key(key)
+            if created_id is not None and (not isinstance(created_id, str) or not created_id):
+                raise ValueError(f"H3 Timeline: invalid take id for {key!r}")
+        parsed, folder, known, context = timeline_node.read_request(body)
+        with continuity.sequence_lock(folder):
+            authorize_sequence(body.get("name"), None, "take_reconcile")
+            if busy(folder):
+                return {"ok": False, "busy": True, "error": BUSY}
+            folder_exists = os.path.isdir(folder)
+            manifest = store.load_manifest(folder) if folder_exists else store.empty_manifest(parsed.boxes and body.get("name") or "")
+            archived_list = saved_takes(folder) if folder_exists else []
+
+            active_items = _active_manifest_items(manifest)
+            active_by_key = {key: (kind, target_id, entry) for kind, key, target_id, entry in active_items}
+            active_by_target_created = {
+                (kind, target_id, entry["created"]): (kind, key, target_id, entry)
+                for kind, key, target_id, entry in active_items
+                if isinstance(entry.get("created"), str) and entry["created"]
+            }
+            archived_by_target_created = {}
+            for take in archived_list:
+                entry = take.get("entry")
+                if isinstance(entry, dict) and isinstance(entry.get("created"), str) and entry["created"]:
+                    take_kind, take_target_id = _target(entry)
+                    if take_kind is not None and take_target_id is not None:
+                        archived_by_target_created.setdefault((take_kind, take_target_id, entry["created"]), take)
+
+            # Phase 1: Pre-validate every requested take BEFORE moving any file on disk.
+            box_index_by_id = {box.id: idx + 1 for idx, box in enumerate(parsed.boxes)}
+            kept_entries = {}      # key -> (kind, target_id, entry)
+            to_restore = []        # list of (key, kind, target_id, take)
+            to_vacate = []         # list of (key, kind, target_id, current_entry_or_None)
+            missing = []           # list of {"key", "kind", "id", "created"}
+            touched_keys = set()
+
+            for key, created_id in wanted.items():
+                kind, target_id = _parse_active_take_key(key)
+                if created_id is None:
+                    touched_keys.add(key)
+                    current = active_by_key.get(key)
+                    to_vacate.append((key, kind, target_id, current[2] if current is not None else None))
+                    continue
+
+                if key in active_by_key and active_by_key[key][2].get("created") == created_id:
+                    entry = active_by_key[key][2]
+                    if not folder_exists or not _entry_files_present(folder, entry):
+                        missing.append({"key": key, "kind": kind, "id": target_id, "created": created_id})
+                        continue
+                    touched_keys.add(key)
+                    kept_entries[key] = (kind, target_id, copy.deepcopy(entry))
+                    continue
+
+                target_created_key = (kind, target_id, created_id)
+                if target_created_key in active_by_target_created:
+                    _, _, _, entry = active_by_target_created[target_created_key]
+                    if not folder_exists or not _entry_files_present(folder, entry):
+                        missing.append({"key": key, "kind": kind, "id": target_id, "created": created_id})
+                        continue
+                    touched_keys.add(key)
+                    kept_entries[key] = (kind, target_id, copy.deepcopy(entry))
+                    continue
+
+                take = archived_by_target_created.get(target_created_key)
+                if take is None:
+                    missing.append({"key": key, "kind": kind, "id": target_id, "created": created_id})
+                    continue
+                entry = take["entry"]
+                take_dir = os.path.join(folder, take["folder"])
+                if not _entry_files_present(take_dir, entry):
+                    missing.append({"key": key, "kind": kind, "id": target_id, "created": created_id})
+                    continue
+                touched_keys.add(key)
+                to_restore.append((key, kind, target_id, take))
+
+            # Build the set of active entries that remain untouched vs displaced, and verify zero stem collisions.
+            kept_target_created = {
+                (kind, target_id, entry["created"])
+                for kind, target_id, entry in kept_entries.values()
+                if entry.get("created")
+            }
+            untouched_entries = {}
+            displaced = []
+            for kind, key, target_id, entry in active_items:
+                entry_id = (kind, target_id, entry.get("created"))
+                if key not in touched_keys:
+                    if entry_id in kept_target_created:
+                        # Moved to a touched key; do not keep twice.
+                        continue
+                    untouched_entries[key] = (kind, target_id, entry)
+                elif entry_id not in kept_target_created:
+                    displaced.append((kind, key, target_id, entry))
+
+            required_stems = {}
+            for key, (_kind, _target_id, entry) in {**untouched_entries, **kept_entries}.items():
+                stem = entry.get("stem")
+                if stem:
+                    if stem in required_stems:
+                        raise ValueError(f"H3 Timeline: conflicting stem {stem!r} while reconciling takes")
+                    required_stems[stem] = key
+            for key, _kind, _target_id, take in to_restore:
+                stem = take["entry"].get("stem")
+                if stem:
+                    if stem in required_stems:
+                        raise ValueError(f"H3 Timeline: another clip uses take stem {stem!r}; cannot restore {key!r}")
+                    required_stems[stem] = key
+
+            restore_stems = {take["entry"]["stem"] for _, _, _, take in to_restore if take["entry"].get("stem")}
+            displaced_by_stem = {
+                entry["stem"]: (kind, entry)
+                for kind, _key, _target_id, entry in displaced
+                if entry.get("stem")
+            }
+
+            cur_vacated = list(manifest.get("vacated") or [])
+            next_vacated = list(cur_vacated)
+            vacated_boxes = []
+            if folder_exists:
+                for key, kind, target_id, _entry in to_vacate:
+                    if kind == "box":
+                        vacated_boxes.append(target_id)
+                        if target_id not in next_vacated:
+                            next_vacated.append(target_id)
+                for key, (kind, target_id, _entry) in kept_entries.items():
+                    if kind == "box" and target_id in next_vacated:
+                        next_vacated = [item for item in next_vacated if item != target_id]
+                for key, kind, target_id, _take in to_restore:
+                    if kind == "box" and target_id in next_vacated:
+                        next_vacated = [item for item in next_vacated if item != target_id]
+
+            changed = bool(folder_exists and (to_restore or displaced or next_vacated != cur_vacated))
+            restored_report = []
+
+            # Phase 2: Perform swaps/archives with full rollback tracking.
+            if changed:
+                now = datetime.datetime.now()
+                all_moves = []
+                created_archives = []
+                new_manifest = copy.deepcopy(manifest)
+                new_takes = list(new_manifest.get("takes", []))
+                restored_entries = {}
+                try:
+                    for kind, _key, _target_id, entry in displaced:
+                        stem = entry.get("stem")
+                        if not stem or stem in restore_stems:
+                            continue
+                        rel = _archive_stem_tracked(folder, stem, now, all_moves, created_archives)
+                        if rel:
+                            new_takes.append(_archive_record(kind, entry, rel, now))
+
+                    for key, kind, target_id, take in to_restore:
+                        entry = copy.deepcopy(take["entry"])
+                        stem = entry["stem"]
+                        if kind == "box" and target_id in box_index_by_id:
+                            entry["index"] = box_index_by_id[target_id]
+                        elif kind == "patch" and entry.get("patch") != target_id:
+                            entry["patch"] = target_id
+                        elif kind == "bridge" and entry.get("box") != target_id:
+                            entry["box"] = target_id
+                        archived, moves = store.put_back_take(folder, stem, take["folder"], now)
+                        all_moves.extend(moves)
+                        if archived:
+                            created_archives.append(archived)
+                            disp_kind, disp_entry = displaced_by_stem.get(stem, (kind, entry))
+                            new_takes.append(_archive_record(disp_kind, disp_entry, archived, now))
+                        new_takes = [item for item in new_takes if item.get("folder") != take["folder"]]
+                        restored_entries[key] = (kind, target_id, entry)
+                        restored_report.append({
+                            "key": key,
+                            "kind": kind,
+                            "id": target_id,
+                            "created": entry.get("created"),
+                        })
+
+                    combined = {**untouched_entries, **kept_entries, **restored_entries}
+                    new_segments, new_bridges, new_layers, new_patches = [], [], [], []
+                    for _key, (kind, target_id, entry) in combined.items():
+                        if kind == "bridge":
+                            new_bridges.append(entry)
+                        elif kind == "layer":
+                            new_layers.append(entry)
+                        elif kind == "patch":
+                            new_patches.append(entry)
+                        else:
+                            if target_id in box_index_by_id:
+                                entry["index"] = box_index_by_id[target_id]
+                            new_segments.append(entry)
+                    new_segments.sort(key=lambda e: e.get("index", 0))
+                    new_manifest["segments"] = new_segments
+                    if new_bridges or "bridges" in new_manifest:
+                        new_manifest["bridges"] = new_bridges
+                    if new_layers or "layers" in new_manifest:
+                        new_manifest["layers"] = new_layers
+                    if new_patches or "patches" in new_manifest:
+                        new_manifest["patches"] = new_patches
+                    new_manifest["takes"] = new_takes
+                    if next_vacated:
+                        new_manifest["vacated"] = next_vacated
+                    else:
+                        new_manifest.pop("vacated", None)
+
+                    if parsed.boxes:
+                        store.align(new_manifest, [box.id for box in parsed.boxes])
+
+                    for video_key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                        new_manifest.pop(video_key, None)
+                    store.write_manifest(folder, new_manifest)
+                    manifest = new_manifest
+                except Exception:
+                    store.undo_moves(folder, all_moves, None)
+                    for rel in reversed(created_archives):
+                        path = os.path.join(folder, rel)
+                        if os.path.isdir(path) and not os.listdir(path):
+                            os.rmdir(path)
+                    raise
+
+            return {
+                "ok": True,
+                "reconciled": changed,
+                "restored": restored_report,
+                "vacated": vacated_boxes,
+                "missing": missing,
+                "active_takes": active_takes_map(manifest, parsed),
+            }
+    except ERRORS as error:
+        return {"ok": False, "error": str(error)}
 
 
 def clear(body):

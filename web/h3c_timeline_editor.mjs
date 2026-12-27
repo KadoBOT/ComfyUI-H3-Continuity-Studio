@@ -1,38 +1,39 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f3365888cb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=9a1525e3d2c0';
+import {TrackEditor} from './h3c_track_editor.mjs?v=12c6a1ffe0f9';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=fec0d24ed5a4';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=7a69c0ab0ad1';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=7f4bfb815810';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=e2a3ce1e77cd';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=25712c3ab3c1';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=34d83d219596';
-import * as videoLayers from './h3c_layers.mjs?v=34d83d219596';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=ca59fc792d43';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=34d83d219596';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=b43e6dab80d1';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=185950ae3817';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=9ee51fd204cb';
+import * as model from './h3c_timeline_model.mjs?v=04f900371037';
+import * as videoLayers from './h3c_layers.mjs?v=04f900371037';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=186a774c6ea7';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=04f900371037';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=cda8b6b964c0';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=422e289e8953';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=6ac47e10694e';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=242ff7a217fd';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=c842afaf1773';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=2488b2d50c6f';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=b2f63a74d800';
-import { CastPage } from './h3c_cast.mjs?v=3e22a99a76af';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=2d7247b1d88b';
+import { CastPage } from './h3c_cast.mjs?v=951cbbcf03d7';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=2de7f36dbc31';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=4cb7d8f08462';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=a7848ada6228';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=c30e85b93ee8';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=c537e18b952b';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=22942de9b379';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=593b93a5afef';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=5777be77bc3a';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=2c5c2e0c8400';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=834849f1f604';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a5019ce0db20';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=b671b61719a4';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=20fe87a0d639';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=cb7486d2ba33';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=4dea2731cab8';
+import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=ecada1d02306';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=1c1f0d134d6d';
 
 export { MAX_TAKES };
 
@@ -2835,7 +2836,9 @@ export class TimelineEditor {
     if (cls.kind === 'clip') {
       if (this.readOnly.length) return { routed: 'none', reason: 'readonly' };
       const box = this.state.boxes[cls.boxIndex];
-      const existing = (box.patches ?? []).find((p) => !p.bypass && p.in_frame === cls.localIn && p.out_frame === cls.localOut);
+      const existing = (box.patches ?? []).find(
+        (p) => !p.bypass && p.kind !== 'audio_patch' && p.in_frame === cls.localIn && p.out_frame === cls.localOut,
+      );
       if (existing) {
         this.selected = cls.boxIndex;
         this.selectionAnchor = cls.boxIndex;
@@ -3132,23 +3135,38 @@ export class TimelineEditor {
       const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
       return { mode: 'gpu', reason: 'Non-zero patch fade requires GPU VAE flatten.', needs_audio_vae: needsAudio };
     }
-    if (!hasTrim && active.length === 1) {
-      const p0 = active[0];
-      if (model.isAiPatch(p0)) {
-        const pStatus = this.patchStatusOf(box, p0.id);
-        const winMeta = pStatus?.patch_window ?? pStatus?.window;
-        const fullClip = (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
-          ? Boolean(winMeta.is_full_clip)
-          : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
-          : savedTotalL <= model.MAX_FRAMES;
-        if (fullClip) {
-          return { mode: 'instant', reason: 'Single full-clip unfaded AI patch is eligible for instant CPU flatten.', needs_audio_vae: false };
-        }
+    const isFullClipAiPatch = (p) => {
+      if (!model.isAiPatch(p)) return false;
+      const pStatus = this.patchStatusOf(box, p.id);
+      const winMeta = pStatus?.patch_window ?? pStatus?.audio_window ?? pStatus?.window;
+      return (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
+        ? Boolean(winMeta.is_full_clip)
+        : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
+        : savedTotalL <= model.MAX_FRAMES;
+    };
+    let fullVideoPatchId = null;
+    let fullAudioPatchId = null;
+    if (!hasTrim) {
+      const videoActive = active.filter((p) => model.patchChannels(p).video);
+      const audioActive = active.filter((p) => model.patchChannels(p).audio);
+      if (videoActive.length === 1 && (videoActive[0].kind === 'ai_chunk' || videoActive[0].kind === 'keyframe_chunk') && isFullClipAiPatch(videoActive[0])) {
+        fullVideoPatchId = videoActive[0].id;
+      }
+      if (audioActive.length === 1 && isFullClipAiPatch(audioActive[0])) {
+        fullAudioPatchId = audioActive[0].id;
+      }
+      if (active.length && active.every((p) => {
+        const ch = model.patchChannels(p);
+        return (!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId);
+      })) {
+        return { mode: 'instant', reason: 'Full-clip unfaded AI patch(es) are eligible for instant CPU flatten.', needs_audio_vae: false };
       }
     }
     const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
       && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
     for (const p of active) {
+      const ch = model.patchChannels(p);
+      if ((!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId)) continue;
       const startL = ctx + p.in_frame;
       const endL = ctx + p.out_frame;
       const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
@@ -3924,8 +3942,8 @@ export class TimelineEditor {
     this.host.undoStep?.();
     this.capture(event, (move) => {
       let wanted = startVisible + (move.clientX - startX) * perPixel;
-      // Snap to beats and markers: the edge lands on the nearest snap target within 12 pixels (Shift drags freely).
-      const snap = !move.shiftKey ? this.nearestSnapPoint(start + wanted, 12 * perPixel) : null;
+      // Snap to beats and markers: the edge lands on the nearest snap target within 12 pixels (Alt drags freely).
+      const snap = !isSnapBypass(move) ? this.nearestSnapPoint(start + wanted, 12 * perPixel) : null;
       if (snap != null) wanted = snap - start;
       const frames = fit(wanted, fresh, context, model.maxFrames(this.state));
       if (frames === box.frames && box.trim_in == null && box.trim_out == null) return;
@@ -3990,7 +4008,7 @@ export class TimelineEditor {
     this.host.undoStep?.();
     this.capture(event, (move) => {
       let delta = Math.round((move.clientX - startX) * perPixel);
-      if (!move.shiftKey) {
+      if (!isSnapBypass(move)) {
         const edgeGlobal = edge === 'left' ? initStart + delta : initStart + (initOut - initIn) + delta;
         const snap = this.nearestSnapPoint(edgeGlobal, 10 * perPixel);
         if (snap != null) delta += Math.round(snap - edgeGlobal);
@@ -5432,7 +5450,7 @@ export class TimelineEditor {
     const start = tracks.startFrame(this.state, box.id);
     this.capture(event, (move) => {
       let frame = tIn + (move.clientX - rect.left) * perPixel;
-      const beat = this.audioLanes.snapping && !move.shiftKey ? this.nearestBeat(start + (frame - tIn), 12 * perPixel) : null;
+      const beat = this.audioLanes.snapping && !isSnapBypass(move) ? this.nearestBeat(start + (frame - tIn), 12 * perPixel) : null;
       if (beat != null) frame = tIn + (beat - start);
       const before = box.switch.cuts[cut].at;
       videoLayers.setSwap(this.state, index, cut, frame);

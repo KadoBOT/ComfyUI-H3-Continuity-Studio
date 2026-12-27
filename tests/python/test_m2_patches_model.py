@@ -331,16 +331,43 @@ class M2PatchesModelTests(unittest.TestCase):
         self.assertEqual((res_kf_fade.mode, res_kf_fade.needs_audio_vae), ("gpu", False))
         self.assertEqual(patches.check_flatten_eligibility(tl_kf_fade, 0, "", t2_manifest).mode, "instant")
 
-        # Keyframe_chunk + active CPU duck -> gpu, needs_audio_vae=True
+        # Keyframe_chunk + overlapping active CPU duck -> gpu, needs_audio_vae=True
         tl_kf_and_duck = rules.parse(_doc([{
             "id": "b1", "frames": 124, "prompt": "Scene.",
             "patches": [
-                {"id": "p_duck", "kind": "audio_patch", "in_frame": 10, "out_frame": 30, "audio_mode": "duck", "gain_db": -12.0},
+                {"id": "p_duck", "kind": "audio_patch", "in_frame": 39, "out_frame": 85, "audio_mode": "duck", "gain_db": -12.0},
                 {"id": "p_kf", "kind": "keyframe_chunk", "in_frame": 39, "out_frame": 85, "guide_frame": 60},
             ],
         }], requires=[rules.CLIP_EDITS_FEATURE]))
         res_combo = patches.check_flatten_eligibility(tl_kf_and_duck, 0, "", base_manifest)
         self.assertEqual((res_combo.mode, res_combo.needs_audio_vae), ("gpu", True))
+
+        # Coexisting full-clip unfaded keyframe_chunk (keep_original) + overlapping full-clip ai_audio_only -> instant!
+        tl_kf_and_ai_aud = rules.parse(_doc([{
+            "id": "b1", "frames": 124, "prompt": "Scene.",
+            "patches": [
+                {"id": "p_kf", "kind": "keyframe_chunk", "in_frame": 39, "out_frame": 85, "guide_frame": 60, "fade_in": 0, "fade_out": 0},
+                {"id": "p_aud", "kind": "audio_patch", "in_frame": 39, "out_frame": 85, "audio_mode": "ai_audio_only", "fade_in": 0, "fade_out": 0},
+            ],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        res_kf_aud = patches.check_flatten_eligibility(tl_kf_and_ai_aud, 0, "", base_manifest)
+        self.assertEqual((res_kf_aud.mode, res_kf_aud.needs_audio_vae), ("instant", False))
+
+        # Full-clip unfaded keyframe_chunk (off-grid [39, 85)) + two on-grid ai_audio_only patches -> instant!
+        multi_aud_manifest = copy.deepcopy(base_manifest)
+        multi_aud_manifest["patches"].append(
+            {"patch": "p_aud2", "stem": "patch@p_aud2", "base_take": "T1", "frames": 124, "context_frames": 0}
+        )
+        tl_kf_two_aud = rules.parse(_doc([{
+            "id": "b1", "frames": 124, "prompt": "Scene.",
+            "patches": [
+                {"id": "p_kf", "kind": "keyframe_chunk", "in_frame": 39, "out_frame": 85, "guide_frame": 60, "fade_in": 0, "fade_out": 0},
+                {"id": "p_aud", "kind": "audio_patch", "in_frame": 17, "out_frame": 34, "audio_mode": "ai_audio_only"},
+                {"id": "p_aud2", "kind": "audio_patch", "in_frame": 51, "out_frame": 68, "audio_mode": "ai_audio_only"},
+            ],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        res_two_aud = patches.check_flatten_eligibility(tl_kf_two_aud, 0, "", multi_aud_manifest)
+        self.assertEqual((res_two_aud.mode, res_two_aud.needs_audio_vae), ("instant", False))
 
         # Off-grid ai_audio_only combined with on-grid trim -> gpu, needs_audio_vae=True
         tl_aud_trim = rules.parse(_doc([{
