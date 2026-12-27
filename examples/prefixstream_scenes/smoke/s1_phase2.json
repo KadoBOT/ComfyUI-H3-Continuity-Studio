@@ -7,10 +7,12 @@
         "ps_lora": {
           "class_type": "LoraLoaderModelOnly",
           "inputs": {
-            "model": [
-              "1409",
-              0
-            ],
+            "model": {
+              "$link": {
+                "role": "guider",
+                "input": "model"
+              }
+            },
             "lora_name": "h3_antiburn_universal_v1.safetensors",
             "strength_model": 0.5
           }
@@ -18,12 +20,18 @@
         "ps_cm": {
           "class_type": "H3C_ContinuationModel",
           "inputs": {
-            "model": [
-              "1409",
-              0
-            ],
+            "model": {
+              "$link": {
+                "role": "guider",
+                "input": "model"
+              }
+            },
             "segment": [
-              "1672",
+              {
+                "$select": {
+                  "class_type": "H3C_Timeline"
+                }
+              },
               3
             ],
             "continuation_model": [
@@ -32,7 +40,7 @@
             ]
           }
         },
-        "115": {
+        "$select:role=guider": {
           "inputs": {
             "model": [
               "ps_cm",
@@ -57,19 +65,25 @@
         "ps_tail": {
           "class_type": "H3C_SigmasTail",
           "inputs": {
-            "sigmas": [
-              "1071_994",
-              0
-            ],
+            "sigmas": {
+              "$link": {
+                "role": "sampler",
+                "input": "sigmas"
+              }
+            },
             "tail_steps": 3,
             "strength": 0.5,
             "segment": [
-              "1672",
+              {
+                "$select": {
+                  "class_type": "H3C_Timeline"
+                }
+              },
               3
             ]
           }
         },
-        "116": {
+        "$select:role=sampler": {
           "inputs": {
             "sigmas": [
               "ps_tail",

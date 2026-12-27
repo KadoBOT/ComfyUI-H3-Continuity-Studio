@@ -18,7 +18,7 @@ import {historyShortcut} from './h3c_history.mjs?v=941b114f3b01';
 import {setText} from './h3c_dom.mjs?v=584a9bf55653';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ae0ded85e248';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f2e2ab8f3645';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=858b5519ed72';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5e7dd2d2defe';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -454,17 +454,6 @@ const CSS = `
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
 .h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
 .h3cx-history-list .h3cx-future { opacity:.65; }
-.h3cx-shortcuts { width:min(700px,calc(100vw - 24px)); max-height:88dvh; overflow:auto; padding:16px 18px;
-  background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:6px; font:13px/1.4 system-ui,sans-serif; }
-.h3cx-shortcuts::backdrop { background:#0009; }
-.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:12px 22px; margin-top:10px; }
-.h3cx-shortcuts-group h3 { margin:0 0 6px; font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:#9ba8bf; }
-.h3cx-shortcuts-list { margin:0; padding:0; display:flex; flex-direction:column; gap:4px; }
-.h3cx-shortcuts-row { display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding:3px 0; border-bottom:1px solid #ffffff10; }
-.h3cx-shortcuts-row dt { display:flex; flex-wrap:wrap; gap:4px; align-items:center; flex-shrink:0; }
-.h3cx-shortcuts-row dd { margin:0; color:#c8d0de; text-align:right; }
-.h3cx-shortcuts kbd { display:inline-block; padding:1px 6px; border-radius:4px; background:#2a303c; border:1px solid #4c5566;
-  color:#eef2f8; font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
 @media(max-width:1150px) { .h3cx-main { --h3cx-lib-min:220px; --h3cx-insp-min:310px; } .h3cx-bar .h3cx-slot { font-size:12px; } }
@@ -892,7 +881,6 @@ export class Studio {
       el('span', 'h3cx-grow'), this.projectActions);
     this.bar = bar;
     this.buildHistory();
-    this.buildShortcutsDialog();
     this.conflictBanner = el('div', 'h3cx-conflict-banner');
     this.conflictBanner.setAttribute('role', 'alert');
     this.conflictBanner.hidden = true;
@@ -1195,9 +1183,9 @@ export class Studio {
     this.track = el('footer', 'h3cx-track');
     this.track.setAttribute('aria-label', 'Timeline');
     const toolbar = el('div', 'h3cx-track-toolbar');
-    this.zoomOut = button('−', 'Zoom the timeline out (- or Ctrl/Cmd + scroll)', () => this.zoomBy(1 / 1.25), 'h3cx-zoom-out');
-    this.zoomIn = button('+', 'Zoom the timeline in (+ or Ctrl/Cmd + scroll)', () => this.zoomBy(1.25), 'h3cx-zoom-in');
-    this.zoomFit = button('Fit', 'Fit the whole timeline in the panel (0 or Shift+Z)', () => this.setZoom(1), 'h3cx-zoom-fit');
+    this.zoomOut = button('−', 'Zoom the timeline out (Ctrl + scroll)', () => this.zoomBy(1 / 1.25), 'h3cx-zoom-out');
+    this.zoomIn = button('+', 'Zoom the timeline in (Ctrl + scroll)', () => this.zoomBy(1.25), 'h3cx-zoom-in');
+    this.zoomFit = button('Fit', 'Fit the whole timeline in the panel', () => this.setZoom(1), 'h3cx-zoom-fit');
     this.zoomOut.setAttribute('aria-label', 'Zoom timeline out');
     this.zoomIn.setAttribute('aria-label', 'Zoom timeline in');
     this.zoomText = el('output');
@@ -1233,9 +1221,8 @@ export class Studio {
     toolbarActions.append(this.storyQuickButton, this.actionsSlot);
     this.mobileEditClipBtn = button('Edit clip', 'Open the Clip inspector for the selected clip',
       () => this.setPage('box'), 'h3cx-mobile-edit-clip');
-    this.expandTrackBtn = button('', 'Expand timeline (E)', () => this.setTimelineExpanded(this.focusPage ? true : !this.layout.expanded), 'h3cx-expand-track');
+    this.expandTrackBtn = button('', 'Expand timeline', () => this.setTimelineExpanded(this.focusPage ? true : !this.layout.expanded), 'h3cx-expand-track');
     decorateIcon(this.expandTrackBtn, 'maximize', 'Expand timeline');
-    this.expandTrackBtn.title = 'Expand timeline (E)';
     this.expandTrackBtn.dataset.icon = 'maximize';
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
     toolbar.append(el('h2', 'h3cx-title', 'Timeline'), expandedNav, toolbarActions, this.mobileEditClipBtn, zoom, this.expandTrackBtn);
@@ -1245,37 +1232,28 @@ export class Studio {
     this.buildLivePip();
     root.append(bar, this.conflictBanner, this.syncNoticeBanner, this.notice, activity, main, this.splitTrack, this.track, this.mobileNav, this.livePip);
     this.applyLayout();
-    // Ctrl/Cmd + scroll over the lane zooms about the pointer; Shift + scroll pans horizontally.
+    // Ctrl + scroll over the lane zooms about the pointer; plain scroll still pans.
     // Coalesce burst wheel events per animation frame to prevent layout thrashing on fast trackpad/wheel zooms.
     this.track.addEventListener('wheel', (event) => {
       const lane = this.host?.editor.activeLaneEl?.() ?? this.host?.editor.laneEl;
-      if (!lane?.contains(event.target)) return;
-      if (event.ctrlKey || event.metaKey) {
-        event.preventDefault();
-        const step = event.deltaY < 0 ? 1.15 : 1 / 1.15;
-        if (this.isTimelineExpanded() && typeof requestAnimationFrame === 'function') {
-          this._wheelZoomFactor = (this._wheelZoomFactor ?? 1) * step;
-          this._wheelZoomX = event.clientX;
-          if (!this._wheelZoomRaf) {
-            this._wheelZoomRaf = requestAnimationFrame(() => {
-              this._wheelZoomRaf = 0;
-              const factor = this._wheelZoomFactor ?? 1;
-              const anchorX = this._wheelZoomX;
-              this._wheelZoomFactor = 1;
-              if (Math.abs(factor - 1) > 1e-6) this.zoomBy(factor, anchorX, {deferSave: true});
-            });
-          }
-          return;
+      if (!event.ctrlKey || !lane?.contains(event.target)) return;
+      event.preventDefault();
+      const step = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+      if (this.isTimelineExpanded() && typeof requestAnimationFrame === 'function') {
+        this._wheelZoomFactor = (this._wheelZoomFactor ?? 1) * step;
+        this._wheelZoomX = event.clientX;
+        if (!this._wheelZoomRaf) {
+          this._wheelZoomRaf = requestAnimationFrame(() => {
+            this._wheelZoomRaf = 0;
+            const factor = this._wheelZoomFactor ?? 1;
+            const anchorX = this._wheelZoomX;
+            this._wheelZoomFactor = 1;
+            if (Math.abs(factor - 1) > 1e-6) this.zoomBy(factor, anchorX, {deferSave: true});
+          });
         }
-        this.zoomBy(step, event.clientX, {deferSave: true});
         return;
       }
-      if (event.shiftKey) {
-        const delta = event.deltaY || event.deltaX;
-        if (!delta) return;
-        event.preventDefault();
-        lane.scrollLeft = Math.max(0, (Number(lane.scrollLeft) || 0) + delta);
-      }
+      this.zoomBy(step, event.clientX, {deferSave: true});
     }, {passive: false});
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
@@ -2333,82 +2311,6 @@ export class Studio {
     this.root.append(dialog);
   }
 
-  buildShortcutsDialog() {
-    const dialog = this.shortcutsDialog = el('dialog', 'h3cx-shortcuts');
-    dialog.setAttribute('aria-label', 'Keyboard shortcuts');
-    const head = el('div', 'h3cx-history-head');
-    const closeBtn = button('Close', 'Close keyboard shortcuts', () => dialog.close());
-    head.append(el('h2', 'h3cx-title', 'Keyboard shortcuts'), closeBtn);
-    const groups = [
-      ['Transport', [
-        [['Space'], 'Play / pause'],
-        [['J', 'K', 'L'], 'Shuttle reverse / pause / fwd'],
-        [['←', '→'], 'Step ±1 frame'],
-        [['Shift', '← / →'], 'Step ±17 frames'],
-      ]],
-      ['Navigation & Zoom', [
-        [['Home', 'End'], 'Jump to timeline start / end'],
-        [['↑', '↓'], 'Previous / next cut'],
-        [['+', '='], 'Zoom timeline in'],
-        [['-'], 'Zoom timeline out'],
-        [['0', 'Shift+Z'], 'Fit timeline'],
-        [['Ctrl/Cmd', 'Wheel'], 'Zoom at pointer'],
-        [['Shift', 'Wheel'], 'Pan timeline horizontally'],
-        [['E'], 'Expand / minimize timeline'],
-      ]],
-      ['Editing', [
-        [['I', 'O'], 'Mark In / Out point'],
-        [['Alt', 'X'], 'Clear In/Out range'],
-        [['S'], 'Split clip at playhead'],
-        [['M'], 'Add or edit marker'],
-        [['Ctrl/Cmd', 'D'], 'Duplicate selected clip'],
-        [['Alt', '← / →'], 'Nudge focused audio clip ±1f'],
-        [['Del', 'Backspace'], 'Delete (Shift to lift)'],
-      ]],
-      ['History & General', [
-        [['Ctrl/Cmd', 'Z'], 'Undo'],
-        [['Ctrl/Cmd', 'Y'], 'Redo (or Shift+Z)'],
-        [['?'], 'Show or hide this guide'],
-        [['Esc'], 'Exit field / close / minimize'],
-      ]],
-    ];
-    const grid = el('div', 'h3cx-shortcuts-grid');
-    for (const [title, items] of groups) {
-      const section = el('section', 'h3cx-shortcuts-group');
-      section.append(el('h3', null, title));
-      const list = el('dl', 'h3cx-shortcuts-list');
-      for (const [keys, desc] of items) {
-        const row = el('div', 'h3cx-shortcuts-row');
-        const dt = el('dt');
-        for (const k of keys) dt.append(el('kbd', null, k));
-        row.append(dt, el('dd', null, desc));
-        list.append(row);
-      }
-      section.append(list);
-      grid.append(section);
-    }
-    dialog.append(head, grid);
-    dialog.addEventListener('keydown', (event) => {
-      event.stopPropagation();
-      if (event.key === 'Escape' || (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === '?' && !event.repeat)) {
-        event.preventDefault();
-        dialog.close();
-      }
-    });
-    this.root.append(dialog);
-  }
-
-  openShortcuts() {
-    if (!this.shortcutsDialog) this.buildShortcutsDialog();
-    if (!this.shortcutsDialog.open) this.shortcutsDialog.showModal?.();
-  }
-
-  toggleShortcuts() {
-    if (!this.shortcutsDialog) this.buildShortcutsDialog();
-    if (this.shortcutsDialog.open) this.shortcutsDialog.close?.();
-    else this.shortcutsDialog.showModal?.();
-  }
-
   openHistory() {
     if (!this.host) return;
     document.activeElement?.blur?.();
@@ -2448,7 +2350,6 @@ export class Studio {
     const closingHost = this.host;
     this.libraryManager?.close();
     this.historyDialog.close();
-    this.shortcutsDialog?.close?.();
     this.host?.history.endGroup();
     this.hideConflictBanner();
     this.hideSyncNotice();
@@ -4522,7 +4423,7 @@ export class Studio {
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
-    const inModal = Boolean(this.historyDialog?.open || this.shortcutsDialog?.open || this.projectErrorDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
+    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
@@ -4570,19 +4471,7 @@ export class Studio {
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
-      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === '?' && !event.repeat) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.toggleShortcuts?.();
-        return;
-      }
       if (!this.focusPage) {
-        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'd' && !event.repeat) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.duplicateSelectedClip();
-          return;
-        }
         if (!event.ctrlKey && !event.metaKey && !event.altKey
           && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
           && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
@@ -4601,54 +4490,6 @@ export class Studio {
           return;
         }
         if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-          if (event.key === '=' || event.key === '+') {
-            event.preventDefault();
-            event.stopPropagation();
-            this.zoomBy(1.25);
-            return;
-          }
-          if (event.key === '-' && !event.shiftKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.zoomBy(1 / 1.25);
-            return;
-          }
-          if ((event.key === '0' && !event.shiftKey) || (lower === 'z' && event.shiftKey && !event.repeat)) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.setZoom(1);
-            return;
-          }
-          if (event.key === 'Home' && !event.shiftKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.jumpToTimelineBoundary('start');
-            return;
-          }
-          if (event.key === 'End' && !event.shiftKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.jumpToTimelineBoundary('end');
-            return;
-          }
-          if (event.key === 'ArrowUp' && !event.shiftKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.jumpToCut(-1);
-            return;
-          }
-          if (event.key === 'ArrowDown' && !event.shiftKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.jumpToCut(1);
-            return;
-          }
-          if (lower === 'e' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.setTimelineExpanded(!this.isTimelineExpanded?.());
-            return;
-          }
           if (lower === 'j' && !event.repeat) {
             event.preventDefault();
             event.stopPropagation();
@@ -4861,63 +4702,6 @@ export class Studio {
       editor.setPlayhead(Math.max(0, Math.min(maxF, Math.round(cur + deltaFrames))));
     }
     this.syncTransport?.();
-  }
-
-  cutBoundaries() {
-    const state = this.host?.editor?.state;
-    const boxes = state?.boxes ?? [];
-    const total = Math.max(0, totalFrames(state));
-    const points = new Set([0, total]);
-    for (let i = 0; i < boxes.length; i++) {
-      const start = Math.max(0, Math.round(boxStart(state, i)));
-      const len = Math.max(0, Math.round(visibleFrames(state, i)));
-      points.add(start);
-      points.add(start + len);
-    }
-    return [...points].sort((a, b) => a - b);
-  }
-
-  jumpToTimelineBoundary(which) {
-    const editor = this.host?.editor;
-    if (!editor) return;
-    this._stopReverseShuttle?.();
-    this._clearRegionPlayback?.();
-    const target = which === 'end' ? Math.max(0, totalFrames(editor.state)) : 0;
-    this.seekTimeline(target);
-  }
-
-  jumpToCut(dir) {
-    const editor = this.host?.editor;
-    if (!editor || !dir) return;
-    this._stopReverseShuttle?.();
-    this._clearRegionPlayback?.();
-    const boundaries = this.cutBoundaries();
-    if (!boundaries.length) return;
-    const cur = Math.round(this.currentPlayheadFrame());
-    let target = cur;
-    if (dir < 0) {
-      for (let i = boundaries.length - 1; i >= 0; i--) {
-        if (boundaries[i] < cur) { target = boundaries[i]; break; }
-      }
-      if (target === cur) target = boundaries[0];
-    } else {
-      for (let i = 0; i < boundaries.length; i++) {
-        if (boundaries[i] > cur) { target = boundaries[i]; break; }
-      }
-      if (target === cur) target = boundaries[boundaries.length - 1];
-    }
-    this.seekTimeline(target);
-  }
-
-  duplicateSelectedClip() {
-    const editor = this.host?.editor;
-    if (!editor || editor.readOnly?.length || editor.promptDraftsReady?.() === false) return false;
-    if (this.isTimelineExpanded?.() && editor.expandedTimeline?.isCalmDeselected?.()) return false;
-    if (!editor.state?.boxes?.length) return false;
-    this.host?.undoStep?.();
-    editor.duplicate?.();
-    this.host?.undoStep?.();
-    return true;
   }
 
   shuttle(dir) {
