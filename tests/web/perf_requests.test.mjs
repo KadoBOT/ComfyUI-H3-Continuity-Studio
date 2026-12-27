@@ -88,6 +88,7 @@ const {ImageJobClient} = await import('../../web/h3c_image_jobs.mjs');
 const {confirmRegeneration} = await import('../../web/h3c_regeneration.mjs');
 const {TimelineHost} = await import('../../web/h3c_timeline.js');
 const {Studio} = await import('../../web/h3c_studio.mjs');
+const {videoOutputs} = await import('../../web/h3c_stills.mjs');
 
 function deferred() {
   let resolve, reject;
@@ -865,4 +866,212 @@ test('TimelineHost.newProject flushes active typing, aborts on conflict or flush
   assert.equal(host.editor.takes.list, null);
   assert.equal(host.editor.takes.asked, null);
   assert.equal(JSON.parse(host.widget.value).boxes.length, 0);
+});
+
+// 8. TimelineHost /object_info output node metadata caching, deduplication, error recovery, and videoOutputs equivalence
+test('TimelineHost caches distilled /object_info output nodes across queue(), queueSteps(), and captureBatchGraph()', async () => {
+  comfyMock.reset();
+  const prevGraphToPrompt = comfyMock.graphToPrompt;
+  const fullCatalog = {
+    H3C_Timeline: {
+      output_node: false,
+      description: 'Large unused timeline schema',
+      input: {required: {timeline: ['STRING', {multiline: true}]}},
+    },
+    H3C_RenderBridge: {
+      description: 'Intermediate node without output_node flag',
+      input: {required: {frames: ['INT', {default: 48}]}},
+    },
+    H3C_SaveSegment: {
+      output_node: true,
+      description: 'Video output node with large input schema',
+      input: {required: {images: ['IMAGE'], fps: ['FLOAT', {default: 24}]}},
+    },
+    VHS_VideoCombine: {
+      output_node: true,
+      input: {required: {images: ['IMAGE']}},
+    },
+    UnrelatedOutput: {
+      output_node: true,
+      input: {required: {text: ['STRING']}},
+    },
+  };
+
+  function makeRenderableHost() {
+    const timelineDoc = {
+      version: 1,
+      prompt: '',
+      boxes: [{id: 'a', frames: 48, prompt: 'First clip.'}],
+    };
+    const {host, graph} = makeHostStub(timelineDoc);
+    comfyMock.rootGraph = graph;
+    Object.assign(host, {
+      project: null,
+      projectStore: {projectId: null},
+      directPromptIds: new Set(),
+      serverBatch: null,
+      feed: null,
+      showProgress() {},
+      _applyBatchConflict() {},
+    });
+    host.editor.host = {context: () => 39, undoStep() {}};
+    host.editor.commit = () => {};
+    return host;
+  }
+
+  let objectInfoFetches = 0;
+  let promptPosts = 0;
+  try {
+    comfyMock.autosave = 0;
+    const timelineJson = JSON.stringify({
+      version: 1,
+      prompt: '',
+      boxes: [{id: 'a', frames: 48, prompt: 'First clip.'}],
+    });
+    const promptSnapshot = {
+      output: {
+        '1': {class_type: 'H3C_Timeline', inputs: {timeline: timelineJson, context_frames: 39}},
+        '2': {class_type: 'H3C_RenderBridge', inputs: {timeline: ['1', 0]}},
+        '3': {class_type: 'H3C_SaveSegment', inputs: {images: ['2', 0]}},
+        '4': {class_type: 'VHS_VideoCombine', inputs: {images: ['2', 0]}},
+        '5': {class_type: 'UnrelatedOutput', inputs: {text: 'disconnected'}},
+      },
+      workflow: {nodes: [{id: 1, type: 'H3C_Timeline'}]},
+    };
+    comfyMock.graphToPrompt = async () => structuredClone(promptSnapshot);
+    comfyMock.fetchHandler = async (url) => {
+      if (url === '/object_info') {
+        objectInfoFetches += 1;
+        return {ok: true, status: 200, json: async () => fullCatalog};
+      }
+      if (url === '/prompt') {
+        promptPosts += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({prompt_id: `p-${promptPosts}`}),
+          text: async () => JSON.stringify({prompt_id: `p-${promptPosts}`}),
+        };
+      }
+      return {ok: true, status: 200, json: async () => ({ok: true}), text: async () => '{"ok":true}'};
+    };
+
+    const host = makeRenderableHost();
+
+    // 4 render submissions across captureBatchGraph(), queue(), and queueSteps() -> only 1 /object_info fetch.
+    const batchGraph = await host.captureBatchGraph();
+    await host.queue(1, 1);
+    await host.queueSteps([{kind: 'box', id: 'a', number: 1, label: 'Clip 1'}]);
+    await host.queue(1, 1);
+
+    assert.equal(objectInfoFetches, 1, 'repeated render submissions must reuse cached /object_info output nodes');
+    assert.equal(promptPosts, 3, 'all 3 direct render submissions still post to /prompt');
+    assert.deepEqual(batchGraph.outputs, ['3', '4']);
+
+    // Verify distilled cache strips non-output nodes and schemas while preserving exact videoOutputs() equivalence.
+    const distilled = await host.loadOutputNodeDefinitions();
+    assert.deepEqual(distilled, {
+      H3C_SaveSegment: {output_node: true},
+      VHS_VideoCombine: {output_node: true},
+      UnrelatedOutput: {output_node: true},
+    });
+    assert.deepEqual(
+      videoOutputs(promptSnapshot, '1', distilled),
+      videoOutputs(promptSnapshot, '1', fullCatalog),
+      'videoOutputs() with distilled definitions must match full /object_info catalog exactly',
+    );
+
+    // Separate TimelineHost instance has its own isolated cache.
+    const host2 = makeRenderableHost();
+    await host2.captureBatchGraph();
+    assert.equal(objectInfoFetches, 2, 'separate TimelineHost instances must not share /object_info cache');
+  } finally {
+    comfyMock.graphToPrompt = prevGraphToPrompt;
+  }
+});
+
+test('TimelineHost.loadOutputNodeDefinitions deduplicates concurrent fetches and clears cache on fetch, HTTP, or JSON errors', async () => {
+  comfyMock.reset();
+  const prevGraphToPrompt = comfyMock.graphToPrompt;
+  try {
+    const {host, graph} = makeHostStub({
+      version: 1,
+      prompt: '',
+      boxes: [{id: 'a', frames: 48, prompt: 'First clip.'}],
+    });
+    comfyMock.rootGraph = graph;
+    Object.assign(host, {
+      project: null,
+      projectStore: {projectId: null},
+      directPromptIds: new Set(),
+      serverBatch: null,
+      feed: null,
+      showProgress() {},
+      _applyBatchConflict() {},
+    });
+
+    // 1. Concurrent callers share a single in-flight /object_info request.
+    let fetches = 0;
+    const inflight = deferred();
+    comfyMock.fetchHandler = (url) => {
+      if (url === '/object_info') {
+        fetches += 1;
+        return inflight.promise;
+      }
+      return Promise.resolve({ok: true, status: 200, json: async () => ({ok: true})});
+    };
+
+    const p1 = host.loadOutputNodeDefinitions();
+    const p2 = host.loadOutputNodeDefinitions();
+    assert.equal(fetches, 1, 'concurrent calls must share one in-flight /object_info fetch');
+    inflight.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({H3C_SaveSegment: {output_node: true, input: {required: {}}}, Other: {output_node: false}}),
+    });
+    const [d1, d2] = await Promise.all([p1, p2]);
+    assert.equal(d1, d2);
+    assert.deepEqual(d1, {H3C_SaveSegment: {output_node: true}});
+
+    // 2. Network error clears cache so next call retries.
+    const {host: errHost} = makeHostStub({version: 1, prompt: '', boxes: [{id: 'a', frames: 48, prompt: 'A.'}]});
+    Object.assign(errHost, {
+      project: null,
+      projectStore: {projectId: null},
+      directPromptIds: new Set(),
+      serverBatch: null,
+      feed: null,
+      showProgress() {},
+      _applyBatchConflict() {},
+    });
+    let attempts = 0;
+    comfyMock.fetchHandler = async (url) => {
+      if (url !== '/object_info') return {ok: true, status: 200, json: async () => ({ok: true})};
+      attempts += 1;
+      if (attempts === 1) throw new Error('network down');
+      if (attempts === 2) return {ok: false, status: 503, json: async () => ({})};
+      if (attempts === 3) return {ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token'); }};
+      return {ok: true, status: 200, json: async () => ({H3C_SaveSegment: {output_node: true}})};
+    };
+
+    await assert.rejects(() => errHost.queue(1, 1), /network down/);
+    assert.equal(errHost.submitting, false, 'queue() resets submitting after network error');
+    assert.equal(errHost._outputNodeDefinitionsPromise, null, 'network error clears cached promise');
+
+    await assert.rejects(() => errHost.loadOutputNodeDefinitions(), /503/);
+    assert.equal(errHost._outputNodeDefinitionsPromise, null, 'HTTP error clears cached promise');
+
+    await assert.rejects(() => errHost.loadOutputNodeDefinitions(), /Unexpected token/);
+    assert.equal(errHost._outputNodeDefinitionsPromise, null, 'JSON parse error clears cached promise');
+
+    const recovered = await errHost.loadOutputNodeDefinitions();
+    assert.deepEqual(recovered, {H3C_SaveSegment: {output_node: true}});
+    assert.equal(attempts, 4, 'subsequent call retries after errors');
+
+    // Once succeeded, stays cached.
+    await errHost.loadOutputNodeDefinitions();
+    assert.equal(attempts, 4, 'successful retry is cached for subsequent calls');
+  } finally {
+    comfyMock.graphToPrompt = prevGraphToPrompt;
+  }
 });

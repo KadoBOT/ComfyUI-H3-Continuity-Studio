@@ -4,6 +4,8 @@ import math
 import os
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -352,6 +354,332 @@ class ImportedVideosRouteStatusTests(unittest.TestCase):
                 )
         self.assertIs(ctx.exception, sentinel_error)
         tail_mock.assert_called_once()
+
+    def _assert_no_import_temp_files(self):
+        for directory in (self.seq_root, self.folder):
+            leftovers = [f for f in os.listdir(directory) if f.startswith(".import") or f.endswith(".tmp")]
+            self.assertEqual(leftovers, [], f"Leftover temp files in {directory}: {leftovers}")
+
+    def test_import_video_offloads_file_io_to_worker_threads_without_blocking_event_loop(self):
+        src = os.path.join(self.src_dir, "clip_offload.mp4")
+        _write_clean_mp4(src, 160, 96, frames=24, fps=24, with_audio=False)
+        with open(src, "rb") as f:
+            raw_bytes = f.read()
+
+        # Split into at least 4 chunks so multiple offloaded writes occur.
+        chunk_size = max(1, len(raw_bytes) // 4)
+        video_field = _MockMultipartField("video", raw_bytes, filename="clip_offload.mp4", chunk_size=chunk_size)
+        req = _MockMultipartRequest(
+            [
+                _MockMultipartField("sequence", self.seq_name.encode("utf-8")),
+                _MockMultipartField("box_id", b"imp_offload_1"),
+                video_field,
+            ]
+        )
+
+        events = []
+        write_threads = []
+        open_threads = []
+        close_threads = []
+        cleanup_threads = []
+        isfile_threads = []
+
+        orig_open = routes._open_import_upload_temp
+        orig_cleanup = routes._cleanup_import_upload_temp
+        orig_ingest = imported_videos.ingest_video
+        orig_isfile = os.path.isfile
+
+        class _TrackingFile:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def write(self, data):
+                write_threads.append(threading.get_ident())
+                events.append("write")
+                time.sleep(0.02)
+                return self._inner.write(data)
+
+            def close(self):
+                close_threads.append(threading.get_ident())
+                events.append("close")
+                return self._inner.close()
+
+            @property
+            def closed(self):
+                return self._inner.closed
+
+        def tracked_open(stage_dir):
+            open_threads.append(threading.get_ident())
+            events.append("open")
+            out_f, tmp_path = orig_open(stage_dir)
+            return _TrackingFile(out_f), tmp_path
+
+        def tracked_cleanup(tmp_path):
+            cleanup_threads.append(threading.get_ident())
+            events.append("cleanup")
+            return orig_cleanup(tmp_path)
+
+        def tracked_ingest(*args, **kwargs):
+            events.append("ingest")
+            return orig_ingest(*args, **kwargs)
+
+        def tracked_isfile(path):
+            if str(path).endswith("_last.png"):
+                isfile_threads.append(threading.get_ident())
+                events.append("isfile")
+            return orig_isfile(path)
+
+        async def _scenario():
+            loop_thread = threading.get_ident()
+            ticks = 0
+            done = False
+
+            async def _ticker():
+                nonlocal ticks
+                while not done:
+                    ticks += 1
+                    await asyncio.sleep(0.005)
+
+            ticker_task = asyncio.create_task(_ticker())
+            try:
+                resp = await routes.timeline_import_video(req)
+            finally:
+                done = True
+                await ticker_task
+            return loop_thread, ticks, resp
+
+        with (
+            mock.patch.object(continuity, "sequences_root", return_value=self.seq_root),
+            mock.patch.object(routes, "_open_import_upload_temp", side_effect=tracked_open),
+            mock.patch.object(routes, "_cleanup_import_upload_temp", side_effect=tracked_cleanup),
+            mock.patch.object(imported_videos, "ingest_video", side_effect=tracked_ingest),
+            mock.patch.object(os.path, "isfile", side_effect=tracked_isfile),
+        ):
+            loop_thread, ticks, resp = asyncio.run(_scenario())
+
+        self.assertEqual(resp.status, 200)
+        payload = json.loads(resp.text)
+        self.assertTrue(payload["ok"])
+        self.assertGreaterEqual(len(write_threads), 2)
+        self.assertTrue(all(tid != loop_thread for tid in open_threads))
+        self.assertTrue(all(tid != loop_thread for tid in write_threads))
+        self.assertTrue(all(tid != loop_thread for tid in close_threads))
+        self.assertTrue(all(tid != loop_thread for tid in cleanup_threads))
+        self.assertTrue(isfile_threads and all(tid != loop_thread for tid in isfile_threads))
+        self.assertGreaterEqual(ticks, 2, "Event loop should keep ticking while upload chunks write on worker threads")
+        self.assertLess(events.index("close"), events.index("ingest"))
+        self.assertLess(events.index("close"), events.index("cleanup"))
+        self._assert_no_import_temp_files()
+
+    def test_import_video_invalid_fields_and_oversized_leave_no_temp_files(self):
+        cases = [
+            (
+                "wrong_content_type",
+                _MockMultipartRequest([], content_type="application/json"),
+                "multipart/form-data",
+            ),
+            (
+                "invalid_seed",
+                _MockMultipartRequest(
+                    [
+                        _MockMultipartField("sequence", self.seq_name.encode("utf-8")),
+                        _MockMultipartField("box_id", b"imp_bad_seed"),
+                        _MockMultipartField("seed", b"not-an-int"),
+                    ]
+                ),
+                "invalid seed",
+            ),
+            (
+                "duplicate_video",
+                _MockMultipartRequest(
+                    [
+                        _MockMultipartField("sequence", self.seq_name.encode("utf-8")),
+                        _MockMultipartField("box_id", b"imp_dup"),
+                        _MockMultipartField("video", b"1234", filename="a.mp4", chunk_size=2),
+                        _MockMultipartField("video", b"5678", filename="b.mp4", chunk_size=2),
+                    ]
+                ),
+                "multiple video fields",
+            ),
+            (
+                "invalid_box_id",
+                _MockMultipartRequest(
+                    [
+                        _MockMultipartField("sequence", self.seq_name.encode("utf-8")),
+                        _MockMultipartField("box_id", b"../bad box!"),
+                        _MockMultipartField("video", b"1234", filename="a.mp4", chunk_size=2),
+                    ]
+                ),
+                "invalid box_id",
+            ),
+            (
+                "empty_video",
+                _MockMultipartRequest(
+                    [
+                        _MockMultipartField("sequence", self.seq_name.encode("utf-8")),
+                        _MockMultipartField("box_id", b"imp_empty"),
+                        _MockMultipartField("video", b"", filename="empty.mp4"),
+                    ]
+                ),
+                "non-empty video",
+            ),
+        ]
+
+        for label, req, expected_substr in cases:
+            with self.subTest(case=label):
+                with mock.patch.object(continuity, "sequences_root", return_value=self.seq_root):
+                    resp = asyncio.run(routes.timeline_import_video(req))
+                self.assertEqual(resp.status, 400)
+                payload = json.loads(resp.text)
+                self.assertFalse(payload["ok"])
+                self.assertIn(expected_substr, payload["error"])
+                self._assert_no_import_temp_files()
+
+    def test_import_video_cancellation_during_read_and_write_closes_and_cleans_up(self):
+        orig_open = routes._open_import_upload_temp
+        orig_cleanup = routes._cleanup_import_upload_temp
+
+        # Case 1: Client cancels mid-stream while awaiting field.read_chunk.
+        read_events = []
+        opened_files = []
+
+        class _CancellingField(_MockMultipartField):
+            async def read_chunk(self, size: int = 8192) -> bytes:
+                if self.read_chunk_calls == 1:
+                    raise asyncio.CancelledError()
+                return await super().read_chunk(size)
+
+        class _OrderFile:
+            def __init__(self, inner, event_log):
+                self._inner = inner
+                self._log = event_log
+
+            def write(self, data):
+                self._log.append("write")
+                return self._inner.write(data)
+
+            def close(self):
+                self._log.append("close")
+                return self._inner.close()
+
+            @property
+            def closed(self):
+                return self._inner.closed
+
+        def _open_for_read_cancel(stage_dir):
+            out_f, tmp_path = orig_open(stage_dir)
+            wrapped = _OrderFile(out_f, read_events)
+            opened_files.append(wrapped)
+            return wrapped, tmp_path
+
+        def _cleanup_for_read_cancel(tmp_path):
+            read_events.append("cleanup")
+            return orig_cleanup(tmp_path)
+
+        req_read_cancel = _MockMultipartRequest(
+            [
+                _MockMultipartField("sequence", self.seq_name.encode("utf-8")),
+                _MockMultipartField("box_id", b"imp_cancel_read"),
+                _CancellingField("video", b"abcdef123456", filename="cancel.mp4", chunk_size=4),
+            ]
+        )
+
+        with (
+            mock.patch.object(continuity, "sequences_root", return_value=self.seq_root),
+            mock.patch.object(routes, "_open_import_upload_temp", side_effect=_open_for_read_cancel),
+            mock.patch.object(routes, "_cleanup_import_upload_temp", side_effect=_cleanup_for_read_cancel),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(routes.timeline_import_video(req_read_cancel))
+
+        self.assertEqual(len(opened_files), 1)
+        self.assertTrue(opened_files[0].closed)
+        self.assertLess(read_events.index("close"), read_events.index("cleanup"))
+        self._assert_no_import_temp_files()
+
+        # Case 2: Task is cancelled while out_f.write is actively running on a worker thread.
+        write_events = []
+        write_started = threading.Event()
+        release_write = threading.Event()
+        write_files = []
+
+        class _BlockingWriteFile:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def write(self, data):
+                write_events.append("write_start")
+                write_started.set()
+                release_write.wait(timeout=5.0)
+                res = self._inner.write(data)
+                write_events.append("write_end")
+                return res
+
+            def close(self):
+                write_events.append("close")
+                return self._inner.close()
+
+            @property
+            def closed(self):
+                return self._inner.closed
+
+        def _open_for_write_cancel(stage_dir):
+            out_f, tmp_path = orig_open(stage_dir)
+            wrapped = _BlockingWriteFile(out_f)
+            write_files.append(wrapped)
+            return wrapped, tmp_path
+
+        def _cleanup_for_write_cancel(tmp_path):
+            write_events.append("cleanup")
+            return orig_cleanup(tmp_path)
+
+        req_write_cancel = _MockMultipartRequest(
+            [
+                _MockMultipartField("sequence", self.seq_name.encode("utf-8")),
+                _MockMultipartField("box_id", b"imp_cancel_write"),
+                _MockMultipartField("video", b"abcdef123456", filename="cancel_write.mp4", chunk_size=4),
+            ]
+        )
+
+        async def _cancel_during_write():
+            task = asyncio.create_task(routes.timeline_import_video(req_write_cancel))
+            while not write_started.is_set():
+                await asyncio.sleep(0.005)
+            task.cancel()
+            await asyncio.sleep(0.01)
+            release_write.set()
+            await task
+
+        with (
+            mock.patch.object(continuity, "sequences_root", return_value=self.seq_root),
+            mock.patch.object(routes, "_open_import_upload_temp", side_effect=_open_for_write_cancel),
+            mock.patch.object(routes, "_cleanup_import_upload_temp", side_effect=_cleanup_for_write_cancel),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(_cancel_during_write())
+
+        self.assertEqual(len(write_files), 1)
+        self.assertTrue(write_files[0].closed)
+        self.assertEqual(write_events, ["write_start", "write_end", "close", "cleanup"])
+        self._assert_no_import_temp_files()
+
+    def test_open_import_upload_temp_closes_fd_and_unlinks_on_fdopen_error(self):
+        closed_fds = []
+        orig_close = os.close
+
+        def spy_close(fd):
+            closed_fds.append(fd)
+            return orig_close(fd)
+
+        with (
+            mock.patch.object(os, "fdopen", side_effect=OSError("fdopen failed")),
+            mock.patch.object(os, "close", side_effect=spy_close),
+        ):
+            with self.assertRaises(OSError):
+                routes._open_import_upload_temp(self.seq_root)
+
+        self.assertEqual(len(closed_fds), 1)
+        self._assert_no_import_temp_files()
 
 
 if __name__ == "__main__":

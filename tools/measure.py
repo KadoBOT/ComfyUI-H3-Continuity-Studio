@@ -13,7 +13,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from h3_continuity import benchmark  # noqa: E402
+from h3_continuity import benchmark, check_frames, media  # noqa: E402
+
+_frame_indices = benchmark._frame_indices
 
 
 def measure(folder, every=8, *, plugins=None):

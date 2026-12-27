@@ -479,16 +479,22 @@ def _is_new_scene(entry: dict[str, Any]) -> bool:
     return bool(entry.get("new_scene"))
 
 
-def _segment_frame_count(entry: dict[str, Any]) -> tuple[int, float]:
+def _frame_indices(entry: dict[str, Any]) -> list[int]:
+    """Native video frame indices for `entry`'s played 24 fps timeline frames, clamped to the video's frame count."""
     video = entry["video"]
-    fps = float(video.get("fps") or timing.FPS)
     video_frames = int(video.get("frames") or 0)
-    played = entry.get("played")
-    if played is not None and fps <= timing.FPS + 0.5:
-        count = min(int(played), video_frames) if video_frames > 0 else int(played)
+    if video_frames <= 0:
+        return []
+    fps = float(video.get("fps") or timing.FPS)
+    if entry.get("played") is not None:
+        count = int(entry["played"])
+    elif entry.get("frames") is not None:
+        count = int(entry["frames"]) - int(entry.get("context_frames") or 0)
     else:
-        count = video_frames if video_frames > 0 else int(played or 0)
-    return max(0, count), fps
+        count = max(1, round(video_frames * timing.FPS / fps))
+    if count <= 0:
+        return []
+    return [min(video_frames - 1, max(0, media.window_at_fps(i, 1, fps)[0])) for i in range(count)]
 
 
 def _round_or_none(value: float | None, digits: int = 4) -> float | None:
@@ -608,11 +614,17 @@ def evaluate_sequence(
 
     for entry in raw_segments:
         seg_idx = entry["index"]
-        count, fps = _segment_frame_count(entry)
+        fps = float(entry["video"].get("fps") or timing.FPS)
+        indices = _frame_indices(entry)
+        if not indices:
+            prev_entry = None
+            prev_tail = None
+            prev_fps = float(timing.FPS)
+            continue
+        count = len(indices)
         video_path = os.path.join(folder_path, entry["video"]["file"])
-        indices = list(range(count))
-        found = media.read_frames(video_path, indices) if indices else {}
-        frames = [found[i] for i in indices]
+        found = media.read_frames(video_path, sorted(set(indices)))
+        frames = [found[idx] for idx in indices]
         sample = frames[::every] if frames else []
 
         lab = check_frames.lab_mean(sample) if sample else np.zeros(3, dtype=np.float64)
@@ -629,7 +641,7 @@ def evaluate_sequence(
             anchor_sample = list(sample)
 
         de = delta_e76(lab, anchor_lab)
-        tex_ratio = [round(float(v / b), 3) if b > 0 else 1.0 for v, b in zip(tex, anchor_tex)]
+        tex_ratio = [round(float(v / b), 3) if b > 0 else None for v, b in zip(tex, anchor_tex)]
         words = check_frames.drift_words(lab, anchor_lab, tex, anchor_tex)
 
         joined = bool(entry.get("context_frames")) and prev_tail is not None and len(prev_tail) > 0
@@ -637,7 +649,8 @@ def evaluate_sequence(
         found_holds = check_frames.holds(hold_frames) if hold_frames else []
         hold_recs = check_frames.hold_records(found_holds, joined)
 
-        side_cap = max(12, round(4 * max(1.0, fps / timing.FPS)))
+        sampled_fps = float(timing.FPS)
+        side_cap = max(12, round(4 * max(1.0, sampled_fps / timing.FPS)))
         curr_head = frames[:side_cap]
         curr_tail = frames[-side_cap:]
 
@@ -660,11 +673,11 @@ def evaluate_sequence(
             }
         else:
             v_step = check_frames.vignette_step(prev_tail, curr_head)
-            l_step = check_frames.adjacent_luma_step(prev_tail, curr_head, fps=fps)
-            s_freeze = check_frames.seam_freeze(prev_tail, curr_head, before_fps=prev_fps, after_fps=fps)
-            m_ratio = check_frames.motion_speed_ratio(prev_tail, curr_head, before_fps=prev_fps, after_fps=fps)
+            l_step = check_frames.adjacent_luma_step(prev_tail, curr_head, fps=sampled_fps)
+            s_freeze = check_frames.seam_freeze(prev_tail, curr_head, before_fps=prev_fps, after_fps=sampled_fps)
+            m_ratio = check_frames.motion_speed_ratio(prev_tail, curr_head, before_fps=prev_fps, after_fps=sampled_fps)
             if seam_checks is not None:
-                v_join = seam_checks.video_join(prev_tail, curr_head, fps=fps)
+                v_join = seam_checks.video_join(prev_tail, curr_head, fps=sampled_fps)
             else:
                 v_join = {"status": "unavailable", "reason": "seam_checks module unavailable."}
             a_join, o_lag = _evaluate_audio_seams(folder_path, prev_entry, entry)
@@ -713,7 +726,7 @@ def evaluate_sequence(
 
         prev_entry = entry
         prev_tail = curr_tail
-        prev_fps = fps
+        prev_fps = sampled_fps
 
     slopes = {
         "delta_e76": _round_or_none(linear_slope([r["delta_e76"] for r in rows]), 6),
@@ -945,7 +958,7 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
         vj = seam.get("video_join") or {}
         aj = seam.get("audio_join") or {}
         lom = seam.get("latent_overlap_mismatch") or {}
-        tex_str = " / ".join(f"{r:.2f}" for r in seg.get("texture_ratio", []))
+        tex_str = " / ".join(f"{r:.2f}" if r is not None else "n/a" for r in seg.get("texture_ratio", []))
         bmae = vj.get("boundary_frame_mae") if vj.get("status") == "ok" else None
         lstep = seam.get("adjacent_luma_step")
         audio_status = aj.get("status", "unavailable")
