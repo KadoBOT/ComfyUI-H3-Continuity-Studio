@@ -16,6 +16,7 @@ import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBad
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=77d367ac8131';
 import {historyShortcut} from './h3c_history.mjs?v=beac86864965';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
@@ -117,7 +118,7 @@ function estimateStoryHint(totalSeconds, pacing, clipCount) {
 }
 const STYLE_ID = 'h3cx-style';
 const LAYOUT_KEY = 'h3cx-layout';
-const TRACK_MIN = 250;
+const TRACK_MIN = 168;
 const ZOOM_MAX = 16;
 const MOBILE_QUERY = '(max-width:600px), (max-width:1100px) and (max-height:500px)';
 const CSS = `
@@ -402,7 +403,7 @@ const CSS = `
 .h3cx-template select { width: 100%; }
 .h3cx-template-details p, .h3cx-template-folder { margin: 0; font-size: 12px; color: #aab1bd; }
 .h3cx-template-folder { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
-.h3cx-track { display: flex; flex-direction: column; flex: 0 0 clamp(250px, var(--h3cx-track-h, 320px), 70vh); min-height: 0; max-height: max(250px, 70vh); overflow-y: auto; padding: 6px 10px 8px;
+.h3cx-track { display: flex; flex-direction: column; flex: 0 0 clamp(168px, var(--h3cx-track-h, min(28vh, 220px)), 60vh); min-height: 0; max-height: max(168px, 60vh); overflow-y: auto; padding: 6px 10px 8px;
   background: #1d2027; border-top: 1px solid #2c313c; }
 .h3cx-track .h3ct-hint { margin-top: 4px; }
 .h3cx-track .h3ct-ruler { height: 24px; }
@@ -1306,9 +1307,9 @@ export class Studio {
       activeKey: 'viewer',
       prefix: 'h3cx',
       label: 'Workspace views',
-      onSelect: (name) => {
-        if (name === 'viewer') this.backToViewer();
-        else this.openFocus(name);
+      onSelect: (name, meta) => {
+        if (name === 'viewer') this.backToViewer({restoreFocus: !meta?.viaKeyboard});
+        else this.openFocus(name, {moveFocus: !meta?.viaKeyboard});
       },
     });
     this.pages.assets.append(el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
@@ -1356,6 +1357,7 @@ export class Studio {
     this.inspector.setAttribute('aria-label', 'Inspector');
     this.inspectorHead = el('div', 'h3cx-sidebar-head h3cx-inspector-head');
     this.inspectorTitle = el('h2', 'h3cx-title h3cx-inspector-title');
+    this.inspectorTitle.tabIndex = -1;
     this.inspectorCloseBtn = button('', 'Close inspector sidebar', () => this.setInspectorVisible(false), 'h3cx-sidebar-close h3cx-inspector-close');
     decorateIcon(this.inspectorCloseBtn, 'close', 'Close inspector');
     this.inspectorHead.append(this.inspectorTitle, this.inspectorCloseBtn);
@@ -1381,6 +1383,7 @@ export class Studio {
     this.focus = el('section', 'h3cx-focus');
     this.focus.setAttribute('aria-label', 'Project focus');
     this.focusTitle = el('h2', 'h3cx-title');
+    this.focusTitle.tabIndex = -1;
     this.focusContext = el('span', 'h3cx-note');
     const focusHead = el('div', 'h3cx-focus-head');
     focusHead.append(this.focusTitle, this.focusContext);
@@ -1589,7 +1592,7 @@ export class Studio {
     const narrow = typeof matchMedia === 'function' ? matchMedia('(max-width:1150px)').matches : false;
     const h = typeof innerHeight === 'number' && Number.isFinite(innerHeight) ? innerHeight : 900;
     const w = typeof innerWidth === 'number' && Number.isFinite(innerWidth) ? innerWidth : 1440;
-    if (name === 'track') return {min: TRACK_MIN, max: Math.max(TRACK_MIN, h * .7)};
+    if (name === 'track') return {min: TRACK_MIN, max: Math.max(TRACK_MIN, h * .6)};
     const min = name === 'lib' ? (narrow ? 220 : 256) : (narrow ? 310 : 346);
     return {min, max: Math.max(min, w * .4)};
   }
@@ -2820,7 +2823,12 @@ export class Studio {
   }
 
   setInspectorVisible(visible) {
-    this.inspectorVisible = !!visible;
+    const next = !!visible;
+    const wasVisible = this.inspectorVisible;
+    if (next && !wasVisible && this.mobileMedia?.matches && !this.inspector?.contains?.(document.activeElement)) {
+      this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement);
+    }
+    this.inspectorVisible = next;
     this.inspector.hidden = !this.inspectorVisible && !this.mobileMedia.matches;
     this.root.classList.toggle('h3cx-inspector-hidden', !this.inspectorVisible);
     this.root.classList.toggle('h3cx-inspector-open', this.inspectorVisible);
@@ -2829,13 +2837,29 @@ export class Studio {
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.referencesVisible) this.setReferencesVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('clip');
     else if (this.mobilePage === 'clip' && !visible) this.setMobilePage('viewer');
+    else if (!next && wasVisible && this.mobileMedia?.matches) {
+      const origin = this._mobileDrawerReturnEl;
+      this._mobileDrawerReturnEl = null;
+      restoreFocus(origin);
+    }
   }
 
   setMobilePage(page) {
     if (!['viewer','clip','references','timeline','more','focus'].includes(page)) return;
+    const prevPage = this.mobilePage;
     if (page !== this.mobilePage) this.focusedField = null;
+    if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
+      this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement) ?? this._mobileDrawerReturnEl ?? null;
+    }
     this.mobilePage = page;
     this.renderMobile();
+    if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip') {
+      focusSurface(this.inspector, {preferred: this.inspectorTitle});
+    } else if (this.mobileMedia?.matches && page === 'viewer' && prevPage === 'clip') {
+      const origin = this._mobileDrawerReturnEl;
+      this._mobileDrawerReturnEl = null;
+      restoreFocus(origin);
+    }
     if (page === 'timeline' && this.mobileMedia?.matches) {
       this.trackWidth = 0;
       if (this.track?.clientWidth > 0) {
@@ -2896,10 +2920,14 @@ export class Studio {
     if (this.root.contains(field) && field.matches('input, textarea, select')) field.scrollIntoView({block:'nearest'});
   }
 
-  openFocus(page, {link = true, refreshCast = true} = {}) {
+  openFocus(page, {link = true, refreshCast = true, moveFocus = true} = {}) {
     const referenceSection=page==='pictures'||page==='refmods'?page:null;
     if(referenceSection)page='assets';
     if (!FOCUS.includes(page)) return;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!this.focusPage || (active && !this.focus?.contains?.(active))) {
+      this._focusReturnEl = captureFocusOrigin(active) ?? this._focusReturnEl ?? null;
+    }
     if (page === 'project') this.refreshProjectActions();
     if (page === 'story') this.refreshNativeStory();
     this.focusPage = page;
@@ -2916,9 +2944,11 @@ export class Studio {
     // Below 900 px the Inspector and References float over the centre, where this page opens.
     else if (this.narrowMedia.matches) { this.setInspectorVisible(false); this.setReferencesVisible(false); }
     this.renderNavigation();
+    if (moveFocus) focusSurface(this.focus, {preferred: this.focusTitle});
   }
 
-  backToViewer({keepExpanded = false} = {}) {
+  backToViewer({keepExpanded = false, restoreFocus: shouldRestoreFocus = true} = {}) {
+    const wasFocus = Boolean(this.focusPage);
     this.focusPage = null;
     this.page = 'box';
     this.libraryPage = 'references';
@@ -2928,6 +2958,11 @@ export class Studio {
     }
     if (this.mobileMedia.matches) this.setMobilePage('viewer');
     this.renderNavigation();
+    if (wasFocus) {
+      const origin = this._focusReturnEl;
+      this._focusReturnEl = null;
+      if (shouldRestoreFocus) restoreFocus(origin);
+    }
   }
 
   inspect(target) {

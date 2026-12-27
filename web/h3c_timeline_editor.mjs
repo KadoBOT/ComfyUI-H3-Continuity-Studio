@@ -32,7 +32,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=22be48a881f2';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0a41bb9b9ec';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=ed961703c81c';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=7f5da513615e';
 import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=beac86864965';
 
