@@ -192,10 +192,11 @@ test('Expanded Timeline edge handles support keyboard resize/trim, More drawer i
   document.body.append(et.root);
   et.setActive(true);
 
-  // Edge handle is a focusable button with aria-label and ArrowRight resizes duration
+  // Edge handle is a focusable button/slider with aria-label and ArrowRight resizes duration
   const resizeHandle = findAll(et.videoGrid, (n) => n.dataset?.resizeEdge === 'right')[0];
   assert.equal(resizeHandle?.tagName, 'BUTTON');
-  assert.ok(resizeHandle.getAttribute('aria-label')?.includes('Resize Clip 1'));
+  assert.equal(resizeHandle.getAttribute('role'), 'slider');
+  assert.ok(resizeHandle.getAttribute('aria-label')?.includes('Clip 1 duration'));
   const beforeFrames = editor.state.boxes[0].frames;
   resizeHandle.dispatchEvent({type: 'keydown', key: 'ArrowRight', shiftKey: false, preventDefault() {}, stopPropagation() {}});
   assert.ok(editor.state.boxes[0].frames > beforeFrames, 'ArrowRight on resize edge handle should increase clip frames');

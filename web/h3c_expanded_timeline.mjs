@@ -1,25 +1,26 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=fce48fb118ab';
+import * as model from './h3c_timeline_model.mjs?v=0c586a9a9e08';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=fce48fb118ab';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=d7e2fb0f76ae';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0c586a9a9e08';
+import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=abadbee9d9ae';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=2196baddf870';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=da95432cbe9f';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=8b227ca5dbbb';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=bee589cd04b4';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=c97d28b32023';
-import { replaceChanged, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=cc36f52fd67d';
+import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=4bdcd46a346b';
+import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
 import { captureFocusOrigin, restoreFocus } from './h3c_focus.mjs?v=f52e67a0f441';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=f3365888cb6a';
+import { icon } from './h3c_icons.mjs?v=171a50a94d33';
 import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=fce48fb118ab';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0c586a9a9e08';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2a0811a64501';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=987a2188fe2a';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2d5417e8b6bb';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=8d3858ae0a3d';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -35,8 +36,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=545b497238a5';
-import { placeClip } from './h3c_track_editor.mjs?v=13c4c5739cd1';
+} from './h3c_timeline_interactions.mjs?v=9a59cdc8a6ad';
+import { placeClip } from './h3c_track_editor.mjs?v=b07cdf31e412';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -1439,12 +1440,12 @@ const CSS = `
 .h3cet-root .h3cet-shot-tag.is-active { background: #2a3a55; border-color: #6ea5ff; color: #f0f5ff; font-weight: 600; }
 .h3cet-words { display: flex; flex-direction: column; gap: 6px; }
 .h3cet-root .h3cet-words > .h3cet-prompt-ta { display: block; width: 100%; min-height: 64px; max-height: 200px; padding: 2px 0; background: transparent; border: 0; border-radius: 0; resize: none; font-family: inherit; font-weight: 400; font-size: 14px; line-height: 1.5; color: #dfe3ea; caret-color: #9dbef1; field-sizing: content; box-sizing: border-box; user-select: text; }
-.h3cet-root .h3cet-words > .h3cet-prompt-ta:focus, .h3cet-root .h3cet-words > .h3cet-prompt-ta:focus-visible { outline: none; border: 0; }
+.h3cet-root .h3cet-words > .h3cet-prompt-ta:focus { border: 0; }
 .h3cet-root .h3cet-words > .h3cet-prompt-ta::placeholder { color: #7e8695; }
 .h3cet-root .h3cet-words > .h3cet-prompt-ta:disabled { opacity: 0.55; cursor: default; }
 .h3cet-root .h3cet-sec-ta { width: 100%; min-height: 68px; max-height: 200px; resize: vertical; field-sizing: content; background: #15171c; border: 1px solid #343a46; border-radius: 6px; padding: 7px 9px; font-family: inherit; font-weight: 400; font-size: 13px; line-height: 1.45; color: #dfe3ea; caret-color: #9dbef1; box-sizing: border-box; user-select: text; }
 .h3cet-root .h3cet-sec-ta:hover:not(:disabled) { border-color: #4b5363; }
-.h3cet-root .h3cet-sec-ta:focus { border-color: #6ea5ff; outline: none; }
+.h3cet-root .h3cet-sec-ta:focus { border-color: #6ea5ff; }
 .h3cet-root .h3cet-sec-ta:disabled { opacity: 0.55; cursor: default; }
 .h3cet-p-raw-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 7px; background: rgba(232,188,84,0.09); border: 1px solid rgba(232,188,84,0.28); font-size: 11.5px; color: #f0cf7b; }
 /* Grouped Sections Header: Section [Summary v] · N of 6 written + inline Advanced switch */
@@ -1481,7 +1482,7 @@ const CSS = `
 .h3cet-chip-k { color: #8b93a1; font-weight: 400; flex-shrink: 0; }
 .h3cet-chip-v { color: #dfe3ea; font-weight: 600; max-width: 145px; overflow: hidden; text-overflow: ellipsis; }
 .h3cet-root .h3cet-chip svg { width: 11px; height: 11px; color: #8b93a1; flex-shrink: 0; transition: transform 140ms ease; }
-.h3cet-root .h3cet-chip select, .h3cet-root .h3cet-chip input { min-height: 26px; padding: 0; background: transparent; border: 0; color: #dfe3ea; font-family: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; outline: none; }
+.h3cet-root .h3cet-chip select, .h3cet-root .h3cet-chip input { min-height: 26px; padding: 0; background: transparent; border: 0; color: #dfe3ea; font-family: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
 .h3cet-root .h3cet-chip select { field-sizing: content; max-width: 155px; }
 .h3cet-root .h3cet-chip select:disabled, .h3cet-root .h3cet-chip input:disabled { opacity: 0.5; cursor: default; }
 .h3cet-root .h3cet-chip select option { background: #252a33; color: #dfe3ea; font-weight: 400; }
@@ -1526,7 +1527,7 @@ const CSS = `
 .h3cet-pop-lbl { font-size: 10.5px; font-weight: 500; color: #9aa3b4; }
 .h3cet-root .h3cet-pop-input, .h3cet-root .h3cet-pop-select { width: 100%; background: #15171c; border: 1px solid #343a46; border-radius: 6px; padding: 5px 8px; font-family: inherit; font-weight: 400; font-size: 12px; line-height: 1.25; min-height: 28px; color: #dfe3ea; box-sizing: border-box; user-select: text; }
 .h3cet-root .h3cet-pop-input:hover:not(:disabled), .h3cet-root .h3cet-pop-select:hover:not(:disabled) { border-color: #4b5363; }
-.h3cet-root .h3cet-pop-input:focus, .h3cet-root .h3cet-pop-select:focus { border-color: #6ea5ff; outline: none; }
+.h3cet-root .h3cet-pop-input:focus, .h3cet-root .h3cet-pop-select:focus { border-color: #6ea5ff; }
 .h3cet-pop-row { display: flex; align-items: center; gap: 6px; }
 .h3cet-pop-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #cfd6e4; cursor: pointer; }
 .h3cet-pin-row { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 6px; background: #18231a; border: 1px solid rgba(142,224,104,0.32); font-size: 11.5px; color: #d5f6c6; }
@@ -1549,13 +1550,14 @@ const CSS = `
 .h3cet-pop-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .h3cet-pop-sub { font-size: 10px; font-weight: 600; color: #8b93a1; margin-top: 2px; }
 .h3cet-empty-track { font-size: 11.5px; color: #7e889b; padding: 24px 12px; }
-.h3cet-root :is(button, select, input, textarea):focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cet-root :is(button, select, input, textarea):focus-visible { outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset); }
 @media (max-width: 960px) { .h3cet-bar { flex-wrap: wrap; row-gap: 4px; overflow-x: visible; } .h3cet-ctx { flex-wrap: wrap; margin-left: 0; } }
 @media (max-width: 720px) { .h3cet-pair { grid-template-columns: 1fr; } .h3cet-footer-hints { display: none; } }
 @media (prefers-reduced-motion: reduce) { .h3cet-root *, .h3cet-root *::before, .h3cet-root *::after { transition: none !important; animation: none !important; } }
 `;
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -3939,43 +3941,79 @@ export class ExpandedTimeline {
 
       // Direct hover edge-drag handles (non-destructive trim on rendered clips; H3 grid resize on unrendered clips!)
       if (!readOnly) {
-        const stopHandleClick = (e) => { e.preventDefault(); e.stopPropagation(); };
-        const onHandleKey = (mode) => (e) => {
-          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-            e.preventDefault();
-            e.stopPropagation();
-            this._nudgeClipEdge(idx, mode, e.key === 'ArrowRight' ? 1 : -1, Boolean(e.shiftKey), durEl);
-          } else if (e.key === ' ' || e.key === 'Enter') {
-            e.stopPropagation();
-          }
-        };
+        const boxId = box.id;
         if (isRendered && !box.freeze) {
           const leftH = el('button', 'h3cet-edge-handle left');
           leftH.type = 'button';
           leftH.dataset.trimEdge = 'left';
-          leftH.title = 'Drag or press Left/Right arrows to trim In (non-destructive)';
-          leftH.setAttribute('aria-label', `Trim Clip ${idx + 1} in-point (use Left and Right arrow keys)`);
+          leftH.title = 'Drag or use Arrow keys to trim In (non-destructive)';
           leftH.addEventListener('pointerdown', (e) => this._edgeDragStart(e, idx, 'trim-left', durEl));
-          leftH.addEventListener('keydown', onHandleKey('trim-left'));
-          leftH.addEventListener('click', stopHandleClick);
+          attachAccessibleSlider(leftH, {
+            handleKey: `expanded-trim-in-${boxId}`,
+            label: () => {
+              const curIdx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+              return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} trim In`;
+            },
+            hintKind: 'trim',
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            getMin: () => this._edgeBounds(boxId).minIn,
+            getMax: () => Math.max(this._edgeBounds(boxId).minIn, this._edgeBounds(boxId).origOut - 1),
+            getValue: () => this._edgeBounds(boxId).origIn,
+            step: 1,
+            coarseStep: 10,
+            formatValue: (v) => `In ${formatFrameTime(v, model.FPS)}`,
+            onChange: (next) => this._nudgeEdge(boxId, 'trim-left', next),
+          });
           const rightH = el('button', 'h3cet-edge-handle right');
           rightH.type = 'button';
           rightH.dataset.trimEdge = 'right';
-          rightH.title = 'Drag or press Left/Right arrows to trim Out (non-destructive)';
-          rightH.setAttribute('aria-label', `Trim Clip ${idx + 1} out-point (use Left and Right arrow keys)`);
+          rightH.title = 'Drag or use Arrow keys to trim Out (non-destructive)';
           rightH.addEventListener('pointerdown', (e) => this._edgeDragStart(e, idx, 'trim-right', durEl));
-          rightH.addEventListener('keydown', onHandleKey('trim-right'));
-          rightH.addEventListener('click', stopHandleClick);
+          attachAccessibleSlider(rightH, {
+            handleKey: `expanded-trim-out-${boxId}`,
+            label: () => {
+              const curIdx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+              return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} trim Out`;
+            },
+            hintKind: 'trim',
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            getMin: () => this._edgeBounds(boxId).origIn + 1,
+            getMax: () => this._edgeBounds(boxId).maxOut,
+            getValue: () => this._edgeBounds(boxId).origOut,
+            step: 1,
+            coarseStep: 10,
+            formatValue: (v) => `Out ${formatFrameTime(v, model.FPS)}`,
+            onChange: (next) => this._nudgeEdge(boxId, 'trim-right', next),
+          });
           card.append(leftH, rightH);
         } else if (!model.isImported(state, idx) && !box.freeze) {
           const resizeH = el('button', 'h3cet-edge-handle right');
           resizeH.type = 'button';
           resizeH.dataset.resizeEdge = 'right';
-          resizeH.title = 'Drag or press Left/Right arrows to change duration on H3 frame grid';
-          resizeH.setAttribute('aria-label', `Resize Clip ${idx + 1} duration (use Left and Right arrow keys)`);
+          resizeH.title = 'Drag or use Arrow keys to change duration on H3 frame grid';
           resizeH.addEventListener('pointerdown', (e) => this._edgeDragStart(e, idx, 'resize', durEl));
-          resizeH.addEventListener('keydown', onHandleKey('resize'));
-          resizeH.addEventListener('click', stopHandleClick);
+          attachAccessibleSlider(resizeH, {
+            handleKey: `expanded-resize-${boxId}`,
+            label: () => {
+              const curIdx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+              return `Clip ${(curIdx >= 0 ? curIdx : idx) + 1} duration`;
+            },
+            hintKind: 'resize',
+            isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
+            getMin: () => this._edgeBounds(boxId).resizeMin,
+            getMax: () => this._edgeBounds(boxId).resizeMax,
+            getValue: () => this._edgeBounds(boxId).origVis,
+            getStep: () => {
+              const curBox = this.editor.state.boxes.find((b) => b.id === boxId);
+              return curBox?.exact ? 1 : model.GRID;
+            },
+            getCoarseStep: () => {
+              const curBox = this.editor.state.boxes.find((b) => b.id === boxId);
+              return curBox?.exact ? model.FPS : model.GRID * 2;
+            },
+            formatValue: (v) => formatFrameTime(v, model.FPS),
+            onChange: (next) => this._nudgeEdge(boxId, 'resize', next),
+          });
           card.append(resizeH);
         }
       }
@@ -4258,7 +4296,9 @@ export class ExpandedTimeline {
       }
     }
 
-    this.videoGrid.replaceChildren(...gridNodes);
+    preserveHandleFocus(this.videoGrid, () => {
+      this.videoGrid.replaceChildren(...gridNodes);
+    });
     showImages(this.videoGrid);
     this._syncVideoSelectionClasses(state, selIdx, rememberedMap);
     this._syncLivePreviewDom();
@@ -4535,14 +4575,15 @@ export class ExpandedTimeline {
     }
   }
 
-  _nudgeClipEdge(idx, mode, dir, fast = false, durEl = null) {
-    if (this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+  _edgeBounds(boxId) {
     const editor = this.editor;
     const state = editor.state;
+    const idx = state.boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0) {
+      return { idx: -1, origIn: 0, origOut: 1, origVis: 1, minIn: 0, maxOut: 1, resizeMin: 1, resizeMax: model.MAX_FRAMES, trackMaxPlayed: Infinity, fresh: true, ctx: 39, maxF: model.MAX_FRAMES };
+    }
     const box = state.boxes[idx];
-    if (!box) return;
     const renderedTotal = model.renderedFrames(state, idx);
-    if ((mode === 'trim-left' || mode === 'trim-right') && renderedTotal < 1) return;
     const origVis = model.visibleFrames(state, idx);
     const origIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const origOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
@@ -4563,51 +4604,54 @@ export class ExpandedTimeline {
         if (p.end <= curStart && p.end > minStart) minStart = p.end;
         if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
       }
-      if (mode === 'trim-left' || mode === 'trim-right') {
-        const origin = curStart - origIn;
-        minIn = Math.max(0, minStart - origin);
-        maxOut = Number.isFinite(maxEnd) ? Math.min(renderedTotal, maxEnd - origin) : renderedTotal;
-      } else if (Number.isFinite(maxEnd)) {
-        trackMaxPlayed = Math.max(origVis, maxEnd - curStart);
-      }
+      const origin = curStart - origIn;
+      minIn = Math.max(0, minStart - origin);
+      maxOut = Number.isFinite(maxEnd) ? Math.min(renderedTotal, maxEnd - origin) : renderedTotal;
+      if (Number.isFinite(maxEnd)) trackMaxPlayed = Math.max(origVis, maxEnd - curStart);
     }
-    const trimStep = fast ? 12 : 1;
+    const lim = model.limits(fresh, ctx, maxF);
+    const resizeMin = box.exact ? 1 : lim.min;
+    const resizeMax = Number.isFinite(trackMaxPlayed) ? Math.min(lim.max, trackMaxPlayed) : lim.max;
+    return { idx, box, renderedTotal, origIn, origOut, origVis, minIn, maxOut, resizeMin, resizeMax, trackMaxPlayed, fresh, ctx, maxF };
+  }
+
+  _nudgeEdge(boxId, mode, targetVal) {
+    const editor = this.editor;
+    if (editor?.readOnly?.length || editor?.promptDraftsReady?.() === false) return;
+    const state = editor.state;
+    const b = this._edgeBounds(boxId);
+    if (b.idx < 0 || !b.box) return;
     if (mode === 'trim-left') {
-      const nextVal = Math.max(minIn, Math.min(origOut - 1, origIn + dir * trimStep));
-      if (nextVal === origIn) return;
+      const nextVal = Math.max(b.minIn, Math.min(b.origOut - 1, Math.round(targetVal)));
+      if (nextVal === b.origIn) return;
       editor.host?.undoStep?.();
-      model.trimClip(state, idx, { trim_in: nextVal });
-      if (durEl) setText(durEl, `${model.seconds(origOut - nextVal)} s`);
+      model.trimClip(state, b.idx, { trim_in: nextVal });
       editor.commit();
       editor.host?.undoStep?.();
     } else if (mode === 'trim-right') {
-      const nextVal = Math.max(origIn + 1, Math.min(maxOut, origOut + dir * trimStep));
-      if (nextVal === origOut) return;
+      const nextVal = Math.max(b.origIn + 1, Math.min(b.maxOut, Math.round(targetVal)));
+      if (nextVal === b.origOut) return;
       editor.host?.undoStep?.();
-      model.trimClip(state, idx, { trim_out: nextVal });
-      if (durEl) setText(durEl, `${model.seconds(nextVal - origIn)} s`);
+      model.trimClip(state, b.idx, { trim_out: nextVal });
       editor.commit();
       editor.host?.undoStep?.();
-    } else {
-      const step = box.exact ? (fast ? 24 : 4) : (fast ? model.GRID * 2 : model.GRID);
-      const raw = origVis + dir * step;
+    } else if (mode === 'resize') {
       let nextVal;
-      if (box.exact) {
-        const fitted = model.fitExact(raw, fresh, ctx, maxF);
-        nextVal = Number.isFinite(trackMaxPlayed) ? Math.min(trackMaxPlayed, fitted) : fitted;
+      if (b.box.exact) {
+        const fitted = model.fitExact(targetVal, b.fresh, b.ctx, b.maxF);
+        nextVal = Number.isFinite(b.trackMaxPlayed) ? Math.min(b.trackMaxPlayed, fitted) : fitted;
       } else {
-        let snapped = model.snapFrames(raw, fresh, ctx, maxF);
-        if (Number.isFinite(trackMaxPlayed) && snapped > trackMaxPlayed) {
-          const offset = fresh ? model.GRID_BASE : 0;
-          const maxSteps = Math.floor((trackMaxPlayed - offset) / model.GRID);
-          snapped = maxSteps >= 1 ? model.GRID * maxSteps + offset : origVis;
+        let snapped = model.snapFrames(targetVal, b.fresh, b.ctx, b.maxF);
+        if (Number.isFinite(b.trackMaxPlayed) && snapped > b.trackMaxPlayed) {
+          const offset = b.fresh ? model.GRID_BASE : 0;
+          const maxSteps = Math.floor((b.trackMaxPlayed - offset) / model.GRID);
+          snapped = maxSteps >= 1 ? model.GRID * maxSteps + offset : b.origVis;
         }
         nextVal = snapped;
       }
-      if (nextVal === origVis) return;
+      if (nextVal === b.origVis) return;
       editor.host?.undoStep?.();
-      model.setFrames(state, idx, nextVal, ctx);
-      if (durEl) setText(durEl, `${model.seconds(nextVal)} s`);
+      model.setFrames(state, b.idx, nextVal, b.ctx);
       editor.commit();
       editor.host?.undoStep?.();
     }

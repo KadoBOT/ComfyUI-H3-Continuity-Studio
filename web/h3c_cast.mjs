@@ -1,12 +1,12 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=83d623215b06';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=dd4319be150b';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=fce48fb118ab';
-import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=b2f63a74d800';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=4e7dde6c0c2f';
-import { drawsSame, setAccessibleLabel, setText } from './h3c_dom.mjs?v=45c3bf7a8aa6';
+import * as model from './h3c_timeline_model.mjs?v=0c586a9a9e08';
+import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=67f9a5cd68d2';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=9923545e2cd6';
+import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=4bdcd46a346b';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=f3365888cb6a';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=171a50a94d33';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
@@ -210,7 +210,7 @@ const CSS = `
 .h3cc-popover-clear[aria-pressed="true"] { background: #2a3a55; border-color: #5b84c9; color: #e3edff; }
 .h3cc-popover-search { width: 100%; box-sizing: border-box; padding: 4px 8px; border: 1px solid #343a46; border-radius: 5px;
   background: #15171c; color: #dfe3ea; font: inherit; font-size: 12px; }
-.h3cc-popover-search:focus { outline: none; border-color: #5b84c9; }
+.h3cc-popover-search:focus { border-color: #5b84c9; }
 .h3cc-popover-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; overflow-y: auto; max-height: 240px; padding: 1px; }
 .h3cc-popover-item { position: relative; display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 3px;
   border: 1px solid #2c313c; border-radius: 6px; background: #15171c; color: #dfe3ea; font: inherit; cursor: pointer; text-align: left;
@@ -261,6 +261,7 @@ const CSS = `
 `;
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;

@@ -1,8 +1,8 @@
 // Compact NLE transport & non-destructive editing bar mounted inside the Studio Timeline footer.
 // Emits custom events (`h3c-range-set`, `h3c-split`, `h3c-branch`, `h3c-freeze`, `h3c-edit-chunk`, `h3c-toggle-loop`,
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
-import { setText } from './h3c_dom.mjs?v=45c3bf7a8aa6';
-import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=f3365888cb6a';
+import { setText } from './h3c_dom.mjs?v=4bdcd46a346b';
+import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=171a50a94d33';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
