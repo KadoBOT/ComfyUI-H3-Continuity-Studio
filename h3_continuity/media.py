@@ -351,11 +351,13 @@ def entry_audio_window(entry, first, count, waveform, sample_rate):
     return waveform[..., start:start + sample_at_frame(count, sample_rate)], sample_rate
 
 
-def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wrap=False):
+def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wrap=False, cut_audio=None):
     """Assemble audio for `(entry, first, count, played, waveform, sample_rate, break_seam[, continues_prev])` items.
 
     Tracks cumulative decoded sample positions and applies `carried_local_sample` across contiguous
     continuations (`break_seam=False`, `continues_prev=True`, `first == 0`, matching `played` end of previous entry).
+    When `cut_audio` is provided (sequence aligned with `items` of `{"offset_frames", "crossfade_frames"}` or None),
+    applies per-cut J/L audio split offsets and raised-cosine crossfades using available trim handles first.
     When `loop_wrap=True`, cyclically crossfades the loop wrap boundary using any extra tail samples remaining
     past the final trimmed frame (or falls back to +/-3 ms symmetric wrap de-clicking).
     """
@@ -365,7 +367,7 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
     prev_break = True
     last_wave = last_sr = last_end_sample = None
     cursor = 0
-    for item in items:
+    for idx, item in enumerate(items):
         entry, first, count, played, wave, sr, break_seam = item[:7]
         continues_prev = bool(item[7]) if len(item) > 7 else (not break_seam)
         context = int(entry.get("context_frames") or 0) if entry is not None else 0
@@ -386,7 +388,8 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
             last_wave, last_sr, last_end_sample = None, None, None
         cursor += count
         prev_entry, prev_first, prev_count, prev_played, prev_break = entry, first, count, played, break_seam
-        parts.append((front + first + count, front + first, wave, sr, local))
+        ca = cut_audio[idx] if (cut_audio is not None and idx < len(cut_audio)) else None
+        parts.append((front + first + count, front + first, wave, sr, local, ca))
     assembled = assemble_audio(parts, crossfade_seconds=crossfade_seconds)
     if assembled is None or not loop_wrap:
         return assembled
@@ -530,25 +533,197 @@ def _declick_cut(merged, cut, actual_len, end, sample_rate):
         merged[:, cut:cut + half].clamp_(-1.0, 1.0)
 
 
+def _slice_wave_padded(waveform, start_sample, length, channels):
+    """Extract `[channels, length]` from `waveform` starting at signed `start_sample` (zero-padding <0 and past end)."""
+    length = int(length)
+    if length <= 0:
+        return torch.zeros(channels, 0)
+    if waveform is None:
+        return torch.zeros(channels, length)
+    s0 = int(start_sample)
+    s1 = s0 + length
+    avail = waveform.shape[1]
+    if s1 <= 0 or s0 >= avail:
+        return torch.zeros(channels, length)
+    pad_left = max(0, -s0)
+    src_start = max(0, s0)
+    src_end = min(avail, s1)
+    piece = waveform[:, src_start:src_end]
+    pad_right = length - pad_left - piece.shape[1]
+    if pad_left > 0 or pad_right > 0:
+        piece = torch.nn.functional.pad(piece, (pad_left, max(0, pad_right)))
+    return piece
+
+
+def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_seconds):
+    """Assemble audio when one or more parts carry per-cut J/L `audio_offset` or `audio_crossfade` settings."""
+    from . import cut_transitions
+
+    n = len(normalized)
+    orig_starts = []
+    orig_ends = []
+    position = 0
+    for frames, context, *_ in normalized:
+        orig_starts.append(sample_at_frame(position, sample_rate))
+        position += frames - context
+        orig_ends.append(sample_at_frame(position, sample_rate))
+    total = orig_ends[-1] if orig_ends else 0
+    out = torch.zeros(channels, total)
+
+    # Prepare resampled/channel-matched waveforms and local sample origins.
+    waves = []
+    locals_ = []
+    for frames, context, waveform, rate, local_override, _ in normalized:
+        if waveform is None:
+            waves.append(None)
+            locals_.append(0)
+            continue
+        w = waveform.float().cpu()
+        if rate != sample_rate:
+            import comfy.audio
+            w = comfy.audio.resample(w, rate, sample_rate)
+        w = w[:channels] if w.shape[0] >= channels else w.repeat(channels, 1)
+        loc = sample_at_frame(context, sample_rate) if local_override is None else max(0, int(local_override))
+        loc = min(loc, w.shape[1])
+        waves.append(w)
+        locals_.append(loc)
+
+    # Resolve shifted cut boundaries and raised-cosine fade widths per boundary.
+    cuts = [0] + [orig_starts[i] for i in range(1, n)] + [total]
+    fades = [0] * n
+    shifts = [0] * n
+    for i in range(1, n):
+        ca = normalized[i][5]
+        if not isinstance(ca, dict):
+            continue
+        offset_frames = int(ca.get("offset_frames") or 0)
+        fade_frames = int(ca.get("crossfade_frames") or 0)
+        if offset_frames == 0 and fade_frames == 0:
+            continue
+        prev_vis = max(0, orig_ends[i - 1] - cuts[i - 1])
+        curr_vis = max(0, orig_ends[i] - orig_starts[i])
+        prev_w = waves[i - 1]
+        curr_w = waves[i]
+        prev_end_local = locals_[i - 1] + (orig_ends[i - 1] - orig_starts[i - 1])
+        prev_tail_handle = max(0, prev_w.shape[1] - prev_end_local) if prev_w is not None else 0
+        curr_head_handle = locals_[i] if curr_w is not None else 0
+        resolved = cut_transitions.resolve_audio_cut(
+            offset_frames,
+            fade_frames,
+            prev_vis,
+            curr_vis,
+            prev_tail_handle,
+            curr_head_handle,
+            sample_rate,
+        )
+        shift = resolved["shift_samples"]
+        if shift < 0:
+            shift = max(shift, -curr_head_handle)
+        elif shift > 0:
+            shift = min(shift, prev_tail_handle)
+        cut_pos = max(cuts[i - 1], min(orig_ends[i], orig_starts[i] + shift))
+        cuts[i] = cut_pos
+        shifts[i] = cut_pos - orig_starts[i]
+        # Clamp fade width to actual available output spans around the shifted cut.
+        left_avail = max(0, cut_pos - cuts[i - 1])
+        right_avail = max(0, orig_ends[i] - cut_pos)
+        fades[i] = min(resolved["fade_samples"], left_avail, right_avail)
+
+    def _source_pos_for(idx, out_sample):
+        """Signed source sample index in `waves[idx]` corresponding to timeline `out_sample`."""
+        return locals_[idx] + (out_sample - orig_starts[idx])
+
+    # Fill each segment's non-overlapping primary span `[cuts[i], cuts[i+1])`.
+    real_end = 0
+    for i in range(n):
+        seg_s, seg_e = cuts[i], cuts[i + 1]
+        span = max(0, seg_e - seg_s)
+        w = waves[i]
+        if w is None or span <= 0:
+            if w is None and crossfade_seconds > 0 and 0 < real_end <= seg_s:
+                _taper_tail(out, real_end, sample_rate)
+            continue
+        src_start = _source_pos_for(i, seg_s)
+        piece = _slice_wave_padded(w, src_start, span, channels)
+        out[:, seg_s:seg_e] = piece
+        # If no custom cut_audio on boundary i, preserve standard continuation crossfade or declick.
+        ca = normalized[i][5]
+        if i > 0 and not (isinstance(ca, dict) and (int(ca.get("offset_frames") or 0) != 0 or int(ca.get("crossfade_frames") or 0) > 0)):
+            fade = min(round(crossfade_seconds * sample_rate), locals_[i], seg_s) if w.shape[1] >= locals_[i] else 0
+            if fade > 0:
+                valid_fade = max(0, min(fade, real_end - (seg_s - fade)))
+                if valid_fade > 0:
+                    ramp = torch.linspace(0, 1, valid_fade + 2)[1:-1]
+                    fstart = seg_s - fade
+                    pre = _slice_wave_padded(w, max(0, locals_[i] - fade), valid_fade, channels)
+                    out[:, fstart:fstart + valid_fade] = (
+                        out[:, fstart:fstart + valid_fade] * (1 - ramp) + pre * ramp
+                    )
+            elif crossfade_seconds > 0 and real_end >= seg_s:
+                _declick_cut(out, seg_s, span, seg_e, sample_rate)
+        real_end = min(total, seg_s + min(span, max(0, w.shape[1] - src_start)))
+
+    # Apply per-cut raised-cosine crossfades (or declick when crossfade_frames == 0) at shifted/custom boundaries.
+    for i in range(1, n):
+        ca = normalized[i][5]
+        if not isinstance(ca, dict):
+            continue
+        if int(ca.get("offset_frames") or 0) == 0 and int(ca.get("crossfade_frames") or 0) == 0:
+            continue
+        cut_pos = cuts[i]
+        fade_len = fades[i]
+        if fade_len >= 2 and waves[i - 1] is not None and waves[i] is not None:
+            half_l = fade_len // 2
+            half_r = fade_len - half_l
+            c0 = max(cuts[i - 1], cut_pos - half_l)
+            c1 = min(cuts[i + 1], cut_pos + half_r)
+            actual_fade = c1 - c0
+            if actual_fade >= 2:
+                a_src = _source_pos_for(i - 1, c0)
+                b_src = _source_pos_for(i, c0)
+                a_slice = _slice_wave_padded(waves[i - 1], a_src, actual_fade, channels)
+                b_slice = _slice_wave_padded(waves[i], b_src, actual_fade, channels)
+                t = (torch.arange(actual_fade, dtype=torch.float32) + 0.5) / actual_fade
+                w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
+                w_out = 1.0 - w_in
+                out[:, c0:c1] = a_slice * w_out + b_slice * w_in
+        elif crossfade_seconds > 0 and waves[i - 1] is not None and waves[i] is not None:
+            _declick_cut(out, cut_pos, cuts[i + 1] - cut_pos, cuts[i + 1], sample_rate)
+
+    if crossfade_seconds > 0 and 0 < real_end < total:
+        _taper_tail(out, real_end, sample_rate)
+    return out, sample_rate
+
+
 def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
     """Join segment audio on the 24 fps timeline.
 
     `parts` holds `(frames, context_frames, waveform [C, S] or None, sample_rate or None)` or a 5-tuple ending
-    with an explicit `local_sample` override for tick-aligned H3 continuations.
+    with an explicit `local_sample` override for tick-aligned H3 continuations, or a 6-tuple ending with a
+    `cut_audio` dict (`{"offset_frames", "crossfade_frames"}`) for J/L split edits and per-cut crossfades.
     Each segment fills the span of its new frames from its own waveform, starting after its carried
     frames, and fades in over the end of the previous segment from its own decode of that moment.
     Returns `(waveform, sample_rate)`, or `None` when no segment has audio."""
-    normalized = [(part[0], part[1], part[2], part[3], part[4] if len(part) > 4 else None) for part in parts]
-    with_audio = [(waveform, rate) for _, _, waveform, rate, _ in normalized if waveform is not None]
+    normalized = [
+        (part[0], part[1], part[2], part[3], part[4] if len(part) > 4 else None, part[5] if len(part) > 5 else None)
+        for part in parts
+    ]
+    with_audio = [(waveform, rate) for _, _, waveform, rate, _, _ in normalized if waveform is not None]
     if not with_audio:
         return None
     sample_rate = with_audio[0][1]
     channels = min(2, max(waveform.shape[0] for waveform, _ in with_audio))
-    total = sample_at_frame(sum(f - c for f, c, _, _, _ in normalized), sample_rate)
+    has_cut_audio = any(
+        isinstance(ca, dict) and (int(ca.get("offset_frames") or 0) != 0 or int(ca.get("crossfade_frames") or 0) > 0)
+        for _, _, _, _, _, ca in normalized[1:]
+    )
+    if has_cut_audio:
+        return _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_seconds)
+    total = sample_at_frame(sum(f - c for f, c, _, _, _, _ in normalized), sample_rate)
     out = torch.zeros(channels, total)
     position = 0
     real_end = 0
-    for index, (frames, context, waveform, rate, local_override) in enumerate(normalized):
+    for index, (frames, context, waveform, rate, local_override, _) in enumerate(normalized):
         start = sample_at_frame(position, sample_rate)
         position += frames - context
         end = sample_at_frame(position, sample_rate)
@@ -947,9 +1122,27 @@ def _active_seams(windows, signatures, rate, seams):
     return result
 
 
-def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, preset="medium", report=None,
-                     codec=None, container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
-                     check_cancel=None):
+def _active_transitions(windows, transitions):
+    """Validate optional per-window incoming deterministic visual cut transitions aligned with `windows`."""
+    from . import cut_transitions
+
+    if not transitions:
+        return [None] * len(windows)
+    result = [None] * len(windows)
+    for idx in range(1, min(len(windows), len(transitions))):
+        tr = transitions[idx]
+        if cut_transitions.is_visual_active(tr):
+            result[idx] = {
+                "type": tr["type"],
+                "frames": int(tr["frames"]),
+                "direction": tr.get("direction", "left"),
+            }
+    return result
+
+
+def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
+                     preset="medium", report=None, codec=None, container_format=None, video_bitrate=None,
+                     audio_format="aac", audio_bitrate=None, check_cancel=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -959,13 +1152,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     When `seams` provides saved continuation overlap sidecars, matching continuation boundaries replace trailing
     interpolator duplicate frames with true cross-seam midpoints, crossfade the overlapping carried frames, and
     smoothly decay residual exposure steps across the join.
+    When `transitions` provides active deterministic visual cut transitions (`cross_dissolve`, `dip_to_black`,
+    `dip_to_white`, `wipe`), blends frames in-place across the cut boundary in HDR-safe float32 RGB using available
+    trim handles or surviving edge frames while preserving exact total frame count.
     Packets are copied when every file has the same encoding, every window starts at its first frame, no seam
-    blending is needed, and the requested output is standard MP4 with matching codec and default AAC audio;
-    otherwise the frames are re-encoded in the requested codec (or the first video's codec).
+    blending or visual transitions are needed, and the requested output is standard MP4 with matching codec and
+    default AAC audio; otherwise the frames are re-encoded in the requested codec (or the first video's codec).
     Returns (written path or None, note)."""
     if check_cancel is not None:
         check_cancel()
-    from . import color
+    from . import color, cut_transitions
     windows = [(video, 0, None) if isinstance(video, str) else tuple(video) for video in videos]
     signatures = [_signature(video) for video, _, _ in windows]
     first = signatures[0]
@@ -974,7 +1170,9 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     hdr = space in color.HDR_SPACES
     width, height = size or min((signature[2:4] for signature in signatures), key=lambda pair: pair[0] * pair[1])
     active_seams = _active_seams(windows, signatures, rate, seams)
+    active_trs = _active_transitions(windows, transitions)
     has_seams = any(item is not None for item in active_seams)
+    has_transitions = any(item is not None for item in active_trs)
     source_codec = CODEC_OF_STREAM.get(first[0], "H.264")
     target_codec = codec or source_codec
     target_ext = os.path.splitext(path)[1].lower() or ".mp4"
@@ -991,7 +1189,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     formats_match = (all(signature[:2] == first[:2] and signature[2:4] == (width, height) and signature[4:] == first[4:]
                          for signature in signatures)
                      and all(start == 0 for _, start, _ in windows))
-    copy = formats_match and not has_seams and not custom_encode
+    copy = formats_match and not has_seams and not has_transitions and not custom_encode
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
     if temporary is None:
@@ -1006,6 +1204,21 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
         os.close(fd)
     converted = set()
     blended_seams = 0
+    applied_transitions = 0
+    # Precompute frame picks & transition spans when re-encoding with active visual transitions.
+    pre_picks = None
+    tr_spans = [(0, 0)] * len(windows)
+    if not copy and has_transitions:
+        pre_picks = []
+        pre_clock = Fraction(0)
+        for (video, start, frames), signature in zip(windows, signatures):
+            p, pre_clock = _picks(start, _source_frames(video, start, frames), signature[4], rate, pre_clock)
+            pre_picks.append(p)
+        for idx in range(1, len(windows)):
+            tr = active_trs[idx]
+            if tr is not None:
+                tr_out_frames = max(1, round(tr["frames"] * float(rate) / 24.0))
+                tr_spans[idx] = cut_transitions.transition_span(tr_out_frames, len(pre_picks[idx - 1]), len(pre_picks[idx]))
     try:
         with av.open(windows[0][0]) as template, av.open(temporary, mode="w") as container:
             if copy:
@@ -1022,6 +1235,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                             if audio is not None else None)
             offset, encoded, clock = Fraction(0), 0, Fraction(0)
             incoming_gain = 1.0
+            pending_tr = None  # {"tr", "left", "right", "a_tail": [rgb], "a_handles": [rgb], "a_last": rgb}
             for idx, ((video, start, frames), signature) in enumerate(zip(windows, signatures)):
                 if check_cancel is not None:
                     check_cancel()
@@ -1029,35 +1243,105 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                     source = source_container.streams.video[0]
                     if not copy:
                         source_space = signature[5]
-                        picks, clock = _picks(start, _source_frames(video, start, frames), signature[4], rate, clock)
+                        if pre_picks is not None:
+                            picks = pre_picks[idx]
+                        else:
+                            picks, clock = _picks(start, _source_frames(video, start, frames), signature[4], rate, clock)
                         convert = source_space != space
                         if convert:
                             converted.add(os.path.basename(video))
                         next_seam = active_seams[idx + 1] if idx + 1 < len(active_seams) else None
+                        next_tr = active_trs[idx + 1] if idx + 1 < len(active_trs) else None
+                        next_left, next_right = tr_spans[idx + 1] if idx + 1 < len(tr_spans) else (0, 0)
+                        if next_tr is not None and next_left + next_right > 0:
+                            next_seam = None  # visual cut transition owns the cut boundary
                         tail_keep = min(len(picks), 3 * k_mult + max(0, k_mult - 1)) if next_seam is not None else 0
+                        tr_tail_keep = next_left if (next_tr is not None and next_left + next_right > 0) else 0
                         tail_start = len(picks) - tail_keep
+                        tr_tail_start = len(picks) - tr_tail_keep
                         tail_buf = []
+                        tr_tail_buf = []
+                        tr_a_handles = []
+                        # Incoming transition state from previous window
+                        in_tr = pending_tr
+                        pending_tr = None
+                        in_left = in_tr["left"] if in_tr is not None else 0
+                        in_right = in_tr["right"] if in_tr is not None else 0
+                        in_total = in_left + in_right
+                        b_pre_handles = {}
+                        b_pre_start = max(0, picks[0] - in_left) if (in_tr is not None and picks and in_left > 0) else -1
+                        b_pre_end = picks[0] if (in_tr is not None and picks and in_left > 0) else -1
+                        in_a_flushed = False
+                        a_handle_start = (picks[-1] + 1) if (next_tr is not None and next_right > 0 and picks) else None
+                        a_handle_end = (a_handle_start + next_right) if a_handle_start is not None else None
+                        last_visible_rgb = None
                         position = 0
                         for number, frame in enumerate(source_container.decode(source)):
                             if check_cancel is not None and (number % _CANCEL_CHECK_INTERVAL == 0):
                                 check_cancel()
+                            # Collect incoming B pre-roll trim handles before picks[0]
+                            if in_tr is not None and not in_a_flushed and b_pre_start <= number < b_pre_end:
+                                b_pre_handles[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                continue
                             if position >= len(picks):
+                                # Collect outgoing A post-roll trim handles after picks[-1]
+                                if a_handle_start is not None and a_handle_start <= number < a_handle_end:
+                                    tr_a_handles.append(_frame_to_rgb(frame, source_space, space, width, height, color))
+                                    if len(tr_a_handles) >= next_right:
+                                        break
+                                    continue
                                 break
                             if number < picks[position]:
                                 continue
                             rgb_cached = None
                             base_frame = None
                             while position < len(picks) and picks[position] == number:
+                                # Flush pending A-side transition frames once B[0] is available
+                                if in_tr is not None and not in_a_flushed:
+                                    if rgb_cached is None:
+                                        rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                    b0_rgb = rgb_cached
+                                    tr_info = in_tr["tr"]
+                                    for k, a_rgb in enumerate(in_tr["a_tail"]):
+                                        progress = (k + 0.5) / max(1, in_total)
+                                        h_idx = picks[0] - (in_left - k)
+                                        b_ref = b_pre_handles.get(h_idx, b0_rgb)
+                                        blended_rgb = cut_transitions.blend_frame(
+                                            a_rgb, b_ref, tr_info["type"], progress, tr_info["direction"]
+                                        )
+                                        out = _rgb_to_frame(blended_rgb, video_stream, space, hdr)
+                                        out.pts, out.time_base = encoded, 1 / rate
+                                        encoded += 1
+                                        container.mux(video_stream.encode(out))
+                                    in_a_flushed = True
+                                    applied_transitions += 1
+
+                                in_b_blend = in_tr is not None and position < in_right
                                 needs_gain = incoming_gain != 1.0 and position < decay_len
                                 in_tail = tail_keep > 0 and position >= tail_start
-                                if needs_gain or in_tail:
+                                in_tr_tail = tr_tail_keep > 0 and position >= tr_tail_start
+                                need_last_rgb = (next_tr is not None and next_left == 0 and next_right > 0 and position == len(picks) - 1)
+                                if in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb:
                                     if rgb_cached is None:
                                         rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
                                     rgb = rgb_cached
+                                    if in_b_blend:
+                                        tr_info = in_tr["tr"]
+                                        progress = (in_left + position + 0.5) / max(1, in_total)
+                                        a_handles = in_tr["a_handles"]
+                                        a_ref = a_handles[position] if position < len(a_handles) else in_tr["a_last"]
+                                        rgb = cut_transitions.blend_frame(
+                                            a_ref, rgb, tr_info["type"], progress, tr_info["direction"]
+                                        )
                                     if needs_gain:
                                         w_decay = 0.5 * (1.0 + math.cos(math.pi * (position + 1) / (decay_len + 1)))
                                         frame_gain = 1.0 + (incoming_gain - 1.0) * w_decay
                                         rgb = np.clip(rgb * frame_gain, 0.0, 1.0)
+                                    last_visible_rgb = rgb
+                                    if in_tr_tail:
+                                        tr_tail_buf.append(rgb.copy())
+                                        position += 1
+                                        continue
                                     if in_tail:
                                         tail_buf.append(rgb.copy())
                                         position += 1
@@ -1088,8 +1372,27 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 encoded += 1
                                 position += 1
                                 container.mux(video_stream.encode(out))
+                        if in_tr is not None and not in_a_flushed and in_tr["a_tail"]:
+                            for a_idx, a_rgb in enumerate(in_tr["a_tail"]):
+                                if check_cancel is not None and (a_idx % _CANCEL_CHECK_INTERVAL == 0):
+                                    check_cancel()
+                                out = _rgb_to_frame(a_rgb, video_stream, space, hdr)
+                                out.pts, out.time_base = encoded, 1 / rate
+                                encoded += 1
+                                container.mux(video_stream.encode(out))
+                            in_a_flushed = True
                         incoming_gain = 1.0
-                        if next_seam is not None and tail_buf:
+                        if next_tr is not None and next_left + next_right > 0:
+                            a_last = tr_tail_buf[-1] if tr_tail_buf else last_visible_rgb
+                            pending_tr = {
+                                "tr": next_tr,
+                                "left": next_left,
+                                "right": next_right,
+                                "a_tail": tr_tail_buf,
+                                "a_handles": tr_a_handles,
+                                "a_last": a_last,
+                            }
+                        elif next_seam is not None and tail_buf:
                             overlap_rgb = _decode_overlap(next_seam["overlap"], space, width, height, rate, color)
                             blended, incoming_gain, applied = _blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
                             if applied:
@@ -1120,6 +1423,15 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         container.mux(packet)
                         count += 1
                     offset += Fraction(count) / source.average_rate
+            if not copy and pending_tr is not None and pending_tr["a_tail"]:
+                for a_idx, a_rgb in enumerate(pending_tr["a_tail"]):
+                    if check_cancel is not None and (a_idx % _CANCEL_CHECK_INTERVAL == 0):
+                        check_cancel()
+                    out = _rgb_to_frame(a_rgb, video_stream, space, hdr)
+                    out.pts, out.time_base = encoded, 1 / rate
+                    encoded += 1
+                    container.mux(video_stream.encode(out))
+                pending_tr = None
             if check_cancel is not None:
                 check_cancel()
             if not copy:
@@ -1138,6 +1450,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     if isinstance(report, dict):
         report["copy"] = bool(copy)
         report["blended_seams"] = int(blended_seams)
+        report["applied_transitions"] = int(applied_transitions)
     if not copy:
         details = []
         if len({signature[4] for signature in signatures}) > 1:

@@ -1163,6 +1163,7 @@ def decode_context_av(
     halo_ticks: int = audio_halo.DEFAULT_HALO_TICKS,
     core_ticks: int = audio_halo.DEFAULT_CORE_TICKS,
     video_output: str = "full_clip",
+    vae_calibrator_strength: float = 0.0,
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[torch.Tensor, dict | None, str]:
     """Decode one MiniMax H3 AV latent with Halo audio lookback and optional 1-chunk-warmed `new_frames_only` crop."""
@@ -1182,6 +1183,16 @@ def decode_context_av(
     total_frames = timing.frames_for_tokens(int(video.shape[2]))
 
     context_frames = int(getattr(segment, "context_frames", 0) or 0) if segment is not None else 0
+    if float(vae_calibrator_strength or 0.0) > 0.0:
+        from . import learned_continuity
+        _, calibrator = learned_continuity.load_vae_roundtrip_calibrator()
+        ctx_tok = timing.tokens_for_frames(context_frames) if context_frames > 0 else 0
+        with torch.no_grad():
+            video = calibrator(
+                video,
+                strength=float(vae_calibrator_strength),
+                preserve_prefix_tokens=ctx_tok,
+            )
     seq = getattr(segment, "sequence", None) if segment is not None else None
     prev_video = getattr(seq, "video", None) if seq is not None else None
     prev_audio = getattr(seq, "audio", None) if seq is not None else None
@@ -1355,6 +1366,10 @@ class H3C_ContextAVDecode(io.ComfyNode):
                                optional=True, advanced=True,
                                tooltip="full_clip: full segment length for H3 Save Segment / RIFE / upscalers; "
                                        "new_frames_only: lightweight 1-chunk-warmed decode of only new frames for fast preview."),
+                io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
+                                       "(0 = off, default render output unchanged)."),
             ],
             outputs=[
                 io.Image.Output(display_name="images"),
@@ -1398,6 +1413,7 @@ class H3C_ContextAVDecode(io.ComfyNode):
         halo_ticks=audio_halo.DEFAULT_HALO_TICKS,
         core_ticks=audio_halo.DEFAULT_CORE_TICKS,
         video_output="full_clip",
+        vae_calibrator_strength=0.0,
     ) -> io.NodeOutput:
         images, audio_out, info = decode_context_av(
             samples,
@@ -1408,6 +1424,7 @@ class H3C_ContextAVDecode(io.ComfyNode):
             halo_ticks=halo_ticks,
             core_ticks=core_ticks,
             video_output=video_output,
+            vae_calibrator_strength=vae_calibrator_strength,
             check_cancel=check_interrupted,
         )
         return io.NodeOutput(images, audio_out, info)

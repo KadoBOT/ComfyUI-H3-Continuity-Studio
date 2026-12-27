@@ -1,0 +1,59 @@
+schema_version: 1
+name: seam_transition_adapter
+description: >-
+  Low-rank phase-aware latent kinematic and statistical seam transition smoother
+  operating strictly across post-carry tokens [ctx_tok : ctx_tok + 6] with
+  bit-identical carryErr == 0.0 guarantee on carried prefix and frozen endings.
+kind: seam_adapter
+
+artifact:
+  filename: h3_seam_transition_adapter_v1.safetensors
+  version: v1
+  storage: bundled
+  comfyui_loader: learned_continuity
+  compatible_nodes:
+    - H3C_ContinuityProtection
+
+base_checkpoints:
+  vae: Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors
+
+dataset:
+  crop_h: 16
+  crop_w: 24
+  max_tokens: 22
+  split_seed: 42
+  test_fraction: 0.25
+  held_out_sequences:
+    - generation_64933481474b4b2abef0f94d0afaff08
+    - orixas_ep01_the_11_pm_street
+    - lantern_pier_19b12075
+
+runtime:
+  target: auto
+  precision: auto
+  vram_budget_gb: auto
+  block_streaming: false
+  activation_checkpointing: false
+  hf_cache_dir: .tmp/hf_cache
+  output_dir: .tmp/training_out/seam_transition_adapter
+  seed: 42
+
+model:
+  architecture: H3SeamTransitionAdapter
+  window_tokens: 6
+  rank_channels: 32
+
+training:
+  steps: 500
+  learning_rate: 3.0e-3
+  min_learning_rate: 5.0e-5
+  weight_decay: 2.0e-4
+  grad_clip_norm: 1.0
+  batch_size: 8
+  velocity_loss_weight: 0.65
+  photometric_loss_weight: 0.45
+  identity_loss_weight: 0.25
+
+evaluation:
+  max_eval_clips: 6
+  max_real_pairs: 8

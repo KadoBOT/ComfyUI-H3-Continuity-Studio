@@ -13,6 +13,7 @@ ps-<scenario>-<arm>; run the batch inside one shared GPU-queue turn."""
 
 import argparse
 import copy
+import hashlib
 import itertools
 import json
 import os
@@ -26,6 +27,7 @@ import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFEST_PATH = ROOT / "h3_continuity" / "weights" / "manifest.json"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -33,6 +35,50 @@ import render_scene  # noqa: E402
 import side_by_side  # noqa: E402
 
 DEFAULT_GRAPH = ROOT / "examples" / "prefixstream_scenes" / "smoke" / "graphs" / "canonical_h3_api.json"
+
+
+def extract_weight_references(spec):
+    """Return sorted unique ``.safetensors`` filenames referenced across all arm graph inputs."""
+    found = set()
+    for arm in (spec.get("arms") or {}).values():
+        for node in (arm.get("graph") or {}).values():
+            if not isinstance(node, dict):
+                continue
+            for value in (node.get("inputs") or {}).values():
+                if isinstance(value, str) and value.endswith(".safetensors"):
+                    found.add(Path(value).name)
+    return sorted(found)
+
+
+def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT):
+    """Verify every ``.safetensors`` referenced by ``spec`` exists in ``manifest.json`` with a valid recipe."""
+    refs = extract_weight_references(spec)
+    if not refs:
+        return {"ok": True, "weights": []}
+    mpath = Path(manifest_path)
+    if not mpath.is_file():
+        raise FileNotFoundError(f"Weight manifest not found: {mpath}")
+    manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    artifacts = manifest.get("artifacts") or {}
+    root_path = Path(root)
+    checked = []
+    for filename in refs:
+        entry = artifacts.get(filename)
+        if not entry:
+            raise ValueError(f"Smoke spec references weight {filename!r} not listed in {mpath}")
+        recipe_rel = entry.get("recipe")
+        if not recipe_rel or not (root_path / recipe_rel).is_file():
+            raise FileNotFoundError(f"Manifest entry for {filename!r} points to missing recipe {recipe_rel!r}")
+        if entry.get("storage") == "bundled":
+            wpath = mpath.parent / filename
+            if not wpath.is_file():
+                raise FileNotFoundError(f"Bundled weight {filename!r} missing at {wpath}")
+            actual_sha = hashlib.sha256(wpath.read_bytes()).hexdigest()
+            if actual_sha != entry.get("sha256"):
+                raise ValueError(f"SHA-256 mismatch for bundled weight {filename!r}")
+        checked.append({"filename": filename, "recipe": recipe_rel, "storage": entry.get("storage")})
+    return {"ok": True, "weights": checked}
+
 
 _GUIDER_CLASSES = ("BasicGuider", "CFGGuider", "DualCFGGuider")
 _SCHEDULER_CLASSES = ("BasicScheduler", "KarrasScheduler", "AlignYourStepsScheduler")
@@ -728,11 +774,13 @@ def main(argv=None):
                         help="ComfyUI API prompt graph; defaults to the canonical H3 smoke graph")
     parser.add_argument("--server", default="http://127.0.0.1:8188")
     comfy = os.environ.get("COMFY_ROOT")
-    parser.add_argument("--output", default=comfy and str(Path(comfy) / "output"), required=not comfy,
+    parser.add_argument("--output", default=comfy and str(Path(comfy) / "output"),
                         help="ComfyUI's output folder; defaults to $COMFY_ROOT/output")
     parser.add_argument("--out")
     parser.add_argument("--cap", type=float, default=600)
     parser.add_argument("--arm", action="append", help="render only these arms")
+    parser.add_argument("--check-weights", action="store_true",
+                        help="Validate referenced .safetensors weights against manifest and configs/training/ then exit")
     parser.add_argument("--no-measure", action="store_true", help="skip temporal stability benchmarking and report.md")
     parser.add_argument("--plugin", action="append", help="optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
     parser.add_argument("--max-delta-e", type=float, default=None, help="threshold gate: max ΔE76")
@@ -743,8 +791,16 @@ def main(argv=None):
     parser.add_argument("--max-overlap-mad", type=float, default=None, help="threshold gate: max latent overlap MAD")
     args = parser.parse_args(argv)
     spec_path = Path(args.spec)
-    scenario = spec_path.stem.split("_")[0]
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    weight_report = validate_spec_weights(spec)
+    if args.check_weights:
+        print(json.dumps({"spec": str(spec_path), **weight_report}, indent=2))
+        return
+    if not args.graph:
+        parser.error("--graph is required unless --check-weights is set")
+    if not args.output:
+        parser.error("--output (or COMFY_ROOT) is required unless --check-weights is set")
+    scenario = spec_path.stem.split("_")[0]
     graph = json.loads(Path(args.graph).read_text(encoding="utf-8"))
     out = args.out or ROOT / ".tmp" / "smoke" / spec_path.stem
     thresholds = {
