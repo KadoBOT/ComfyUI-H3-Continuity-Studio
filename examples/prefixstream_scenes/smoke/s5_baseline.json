@@ -18,7 +18,7 @@
             ]
           }
         },
-        "1672": {
+        "$select:class_type=H3C_Timeline": {
           "inputs": {
             "videos.video1": [
               "ps_parts",
