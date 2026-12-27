@@ -1,38 +1,39 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f61067cfb6a';
-import {TrackEditor} from './h3c_track_editor.mjs?v=2b94ece0ed18';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f3365888cb6a';
+import {TrackEditor} from './h3c_track_editor.mjs?v=9dc74bc7ce2c';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=12b5d20191c4';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=fec0d24ed5a4';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=c2cd2b8e288e';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=51ff91eaddbf';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=50cd356f4a84';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=4f7663717137';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=573f45beebe9';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=a477a7f95340';
-import * as videoLayers from './h3c_layers.mjs?v=a477a7f95340';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=45ed31f32ca3';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=a477a7f95340';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=06c9a6281338';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=c1bd6c314baf';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=279957783cdb';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f0f1118c7aa6';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=5897232a7c84';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f4e7140f6fb9';
-import { CastPage } from './h3c_cast.mjs?v=132db0e3938b';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=603f82e37237';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=99f02583c6b8';
-import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=4646eb887c58';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=80c3f1c97323';
+import * as model from './h3c_timeline_model.mjs?v=913146bfff7a';
+import * as videoLayers from './h3c_layers.mjs?v=913146bfff7a';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=5213d747c773';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=913146bfff7a';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=5e303096687b';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=86289e32fe68';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=7e0b2cd5d99c';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=242ff7a217fd';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=aa35078bf42b';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=b2f63a74d800';
+import { CastPage } from './h3c_cast.mjs?v=376cc00eaa32';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=73f9442b4a5c';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=4cb7d8f08462';
+import { BridgePanel, bridgeLine } from './h3c_bridges.mjs?v=dbda52113609';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=f883d260831f';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=1b75500b2d4e';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=c7b3bc5e083e';
-import { drawsSame, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=584a9bf55653';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5dc1229dc5a7';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=5d39b74e31fb';
+import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=45c3bf7a8aa6';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=db7ee0555f65';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=7015140b5f73';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=01e40de3e790';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=032a5d2d0ab2';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=941b114f3b01';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=efe5157be6a9';
+import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=24404aaa6126';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=987a2188fe2a';
 
 export { MAX_TAKES };
 
@@ -74,12 +75,14 @@ export function buildRunRequest({
   layer = null,
   patch = null,
   flatten = null,
+  continuousExport = null,
   seedOverride = null,
   deferFullVideo = false,
   unfreezeEnding = false,
 } = {}) {
   const request = {};
-  if (flatten != null) request.render_flatten = flatten;
+  if (continuousExport != null) request.render_continuous_export = continuousExport;
+  else if (flatten != null) request.render_flatten = flatten;
   else if (patch != null) request.render_patch = patch;
   else if (layer != null) request.render_layer = layer;
   else if (bridge != null) request.render_bridge = bridge;
@@ -2835,7 +2838,9 @@ export class TimelineEditor {
     if (cls.kind === 'clip') {
       if (this.readOnly.length) return { routed: 'none', reason: 'readonly' };
       const box = this.state.boxes[cls.boxIndex];
-      const existing = (box.patches ?? []).find((p) => !p.bypass && p.in_frame === cls.localIn && p.out_frame === cls.localOut);
+      const existing = (box.patches ?? []).find(
+        (p) => !p.bypass && p.kind !== 'audio_patch' && p.in_frame === cls.localIn && p.out_frame === cls.localOut,
+      );
       if (existing) {
         this.selected = cls.boxIndex;
         this.selectionAnchor = cls.boxIndex;
@@ -3132,23 +3137,42 @@ export class TimelineEditor {
       const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
       return { mode: 'gpu', reason: 'Non-zero patch fade requires GPU VAE flatten.', needs_audio_vae: needsAudio };
     }
-    if (!hasTrim && active.length === 1) {
-      const p0 = active[0];
-      if (model.isAiPatch(p0)) {
-        const pStatus = this.patchStatusOf(box, p0.id);
-        const winMeta = pStatus?.patch_window ?? pStatus?.window;
-        const fullClip = (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
-          ? Boolean(winMeta.is_full_clip)
-          : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
-          : savedTotalL <= model.MAX_FRAMES;
-        if (fullClip) {
-          return { mode: 'instant', reason: 'Single full-clip unfaded AI patch is eligible for instant CPU flatten.', needs_audio_vae: false };
-        }
+    if (active.some((p) => (p.kind === 'ai_chunk' || p.kind === 'keyframe_chunk') && p.spatial_mask != null)) {
+      const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
+      return { mode: 'gpu', reason: 'Active spatial mask requires GPU VAE flatten.', needs_audio_vae: needsAudio };
+    }
+    const isFullClipAiPatch = (p) => {
+      if (!model.isAiPatch(p)) return false;
+      const pStatus = this.patchStatusOf(box, p.id);
+      const winMeta = pStatus?.patch_window ?? pStatus?.audio_window ?? pStatus?.window;
+      return (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
+        ? Boolean(winMeta.is_full_clip)
+        : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
+        : savedTotalL <= model.MAX_FRAMES;
+    };
+    let fullVideoPatchId = null;
+    let fullAudioPatchId = null;
+    if (!hasTrim) {
+      const videoActive = active.filter((p) => model.patchChannels(p).video);
+      const audioActive = active.filter((p) => model.patchChannels(p).audio);
+      if (videoActive.length === 1 && (videoActive[0].kind === 'ai_chunk' || videoActive[0].kind === 'keyframe_chunk') && isFullClipAiPatch(videoActive[0])) {
+        fullVideoPatchId = videoActive[0].id;
+      }
+      if (audioActive.length === 1 && isFullClipAiPatch(audioActive[0])) {
+        fullAudioPatchId = audioActive[0].id;
+      }
+      if (active.length && active.every((p) => {
+        const ch = model.patchChannels(p);
+        return (!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId);
+      })) {
+        return { mode: 'instant', reason: 'Full-clip unfaded AI patch(es) are eligible for instant CPU flatten.', needs_audio_vae: false };
       }
     }
     const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
       && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
     for (const p of active) {
+      const ch = model.patchChannels(p);
+      if ((!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId)) continue;
       const startL = ctx + p.in_frame;
       const endL = ctx + p.out_frame;
       const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
@@ -3924,8 +3948,8 @@ export class TimelineEditor {
     this.host.undoStep?.();
     this.capture(event, (move) => {
       let wanted = startVisible + (move.clientX - startX) * perPixel;
-      // Snap to beats and markers: the edge lands on the nearest snap target within 12 pixels (Shift drags freely).
-      const snap = !move.shiftKey ? this.nearestSnapPoint(start + wanted, 12 * perPixel) : null;
+      // Snap to beats and markers: the edge lands on the nearest snap target within 12 pixels (Alt drags freely).
+      const snap = !isSnapBypass(move) ? this.nearestSnapPoint(start + wanted, 12 * perPixel) : null;
       if (snap != null) wanted = snap - start;
       const frames = fit(wanted, fresh, context, model.maxFrames(this.state));
       if (frames === box.frames && box.trim_in == null && box.trim_out == null) return;
@@ -3990,7 +4014,7 @@ export class TimelineEditor {
     this.host.undoStep?.();
     this.capture(event, (move) => {
       let delta = Math.round((move.clientX - startX) * perPixel);
-      if (!move.shiftKey) {
+      if (!isSnapBypass(move)) {
         const edgeGlobal = edge === 'left' ? initStart + delta : initStart + (initOut - initIn) + delta;
         const snap = this.nearestSnapPoint(edgeGlobal, 10 * perPixel);
         if (snap != null) delta += Math.round(snap - edgeGlobal);
@@ -5439,7 +5463,7 @@ export class TimelineEditor {
     const start = tracks.startFrame(this.state, box.id);
     this.capture(event, (move) => {
       let frame = tIn + (move.clientX - rect.left) * perPixel;
-      const beat = this.audioLanes.snapping && !move.shiftKey ? this.nearestBeat(start + (frame - tIn), 12 * perPixel) : null;
+      const beat = this.audioLanes.snapping && !isSnapBypass(move) ? this.nearestBeat(start + (frame - tIn), 12 * perPixel) : null;
       if (beat != null) frame = tIn + (beat - start);
       const before = box.switch.cuts[cut].at;
       videoLayers.setSwap(this.state, index, cut, frame);
@@ -6320,9 +6344,9 @@ export class TimelineEditor {
       },'h3ct-target');
       pick.dataset.box=boxObj.id;
       pick.dataset.target=target.kind==='shot'?`shot:${target.shot}`:target.kind;
-      pick.setAttribute('aria-label',`${targetLabel(target)} image`);
       pick.setAttribute('aria-pressed',String(this.frameImages.target.kind===target.kind&&this.frameImages.target.shot===target.shot));
       this.fillStill(pick,boxObj,target,targetLabel(target),images,{index:this.selected,trackIndex,flfMode});
+      setAccessibleLabel(pick,{description:`${targetLabel(target)} image, frame ${frame}`});
       imageDrop(pick,file=>{
         pick.click();
         if(target.kind==='last'&&model.isLastFrameDisabled(this.state,this.selected,trackIndex)) return;
@@ -6501,6 +6525,7 @@ export class TimelineEditor {
   }
 
   fillStill(mark,box,target,label,images,ctx=null) {
+    const emptySymbol=(symbol)=>{const span=el('span','h3ct-still-empty',symbol);span.setAttribute('aria-hidden','true');return span;};
     const index=ctx?.index ?? this.state.boxes.indexOf(box),endpoint=target.kind!=='shot'&&index>=0;
     const trackIndex=ctx?.trackIndex ?? null;
     if (target.kind === 'last' && index >= 0) {
@@ -6515,7 +6540,7 @@ export class TimelineEditor {
         const url = file ? this.host.viewUrl(file) : null;
         if (url) {
           const img = el('img'); img.dataset.src = url; img.alt = ''; img.draggable = false; mark.append(img);
-        } else mark.append(el('span', 'h3ct-still-empty', '→'));
+        } else mark.append(emptySymbol('→'));
         const caption = el('span', 'h3ct-still-caption');
         caption.append(el('b', null, label), el('small', null, `→ Clip ${continuousNext + 1} First`));
         mark.append(caption);
@@ -6536,7 +6561,7 @@ export class TimelineEditor {
         const url = loopInfo?.previewUrl || (loopInfo?.file ? this.host.viewUrl(loopInfo.file) : null);
         if (url) {
           const img = el('img'); img.dataset.src = url; img.alt = ''; img.draggable = false; mark.append(img);
-        } else mark.append(el('span', 'h3ct-still-empty', '↻'));
+        } else mark.append(emptySymbol('↻'));
         const caption = el('span', 'h3ct-still-caption');
         const sub = loopInfo?.stale
           ? '⟳ Clip changed'
@@ -6566,7 +6591,7 @@ export class TimelineEditor {
     const url=reference?.preview??(file?this.host.viewUrl(file):null);
     if(url) {
       const img=el('img');img.dataset.src=url;img.alt='';img.draggable=false;mark.append(img);
-    } else mark.append(el('span','h3ct-still-empty','+'));
+    } else mark.append(emptySymbol('+'));
     const caption=el('span','h3ct-still-caption');
     caption.append(el('b',null,label),el('small',null,reference?'In use':guide?(frameMode?'In use':'Guide'):file?'Candidate':'Add'));
     mark.append(caption);mark.classList.toggle('accepted',!!(guide||reference));
@@ -6635,7 +6660,6 @@ export class TimelineEditor {
           this.inspect({kind:'clip',box:box.id});
         }, 'h3ct-still');
         mark.dataset.box=box.id;mark.dataset.target=name;mark.dataset.frame=String(movieFrame);
-        mark.setAttribute('aria-label',`Clip ${index+1}, ${label} image`);
         if(target.kind==='shot') {
           // Keep timing gaps where possible; late or coincident shots fit inside their clip.
           mark.classList.add('interior');mark.style.left=percent(positions.get(target.shot)/width);
@@ -6653,6 +6677,7 @@ export class TimelineEditor {
           && this.frameImages.target.kind===target.kind && this.frameImages.target.shot===target.shot);
         this.fillStill(mark,box,target,`${index+1} · ${targetLabel(target)}`,images,fillCtx);
         if(target.kind==='last'&&box.layers?.length) this.markClosing(mark,index);
+        setAccessibleLabel(mark,{description:`Clip ${index+1}, ${label} image, movie frame ${movieFrame}`});
         imageDrop(mark,file=>{
           mark.click();
           if(target.kind==='last'&&model.isLastFrameDisabled(this.state,index,trackIndex)) return;
@@ -6661,7 +6686,7 @@ export class TimelineEditor {
         marks.push(mark);
       }
     }
-    replaceChanged(this.stillsEl,marks,mark=>[mark.getAttribute('aria-label'),mark.dataset.box,mark.dataset.target].join('|'));
+    replaceChanged(this.stillsEl,marks,mark=>[mark.dataset.box,mark.dataset.target].join('|'));
     this.stillsEl.style.height=`${clips.some(clip=>clip.shots.length)?146:74}px`;
     this.stillsEl.hidden=!this.state.boxes.length;
   }
@@ -6671,7 +6696,10 @@ export class TimelineEditor {
     const closing = videoLayers.closingVideo(this.state.boxes[index], this.played(index));
     const video = videoLayers.videosOf(this.state, index).find((item) => item.id === closing);
     if (!video || video.main) return;
-    const small = mark.lastChild.lastChild; // fillStill ends the mark with its caption, and that with its status
+    const caption = [...mark.children].find((node) => node.classList?.contains('h3ct-still-caption'));
+    const small = mark.querySelector?.('.h3ct-still-caption small')
+      ?? [...(caption?.children ?? [])].find((node) => node.tagName === 'SMALL');
+    if (!small) return;
     setText(small, `under ${video.label}`);
     small.classList.add('under');
     mark.title += ` · ${video.label} is on screen at the end of the clip`;

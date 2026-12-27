@@ -1,5 +1,6 @@
 """Timeline status, regeneration preflight, high-level NLE/document edit, video plan/render, build, and flatten."""
 import copy
+import math
 import re
 from typing import Any, Literal
 
@@ -376,6 +377,51 @@ def _find_box(tl: dict[str, Any], box_id: str) -> tuple[int, dict[str, Any]]:
 def _normalize_seed_in_dict(obj: dict[str, Any]) -> None:
     if 'seed' in obj and obj['seed'] is not None:
         obj['seed'] = parse_uint64_seed(obj['seed'])
+
+
+def _validate_patch_spatial_mask(kind: str | None, mask: Any) -> None:
+    if mask is None:
+        return
+    if kind is not None and kind not in ('ai_chunk', 'keyframe_chunk'):
+        raise StudioError('spatial_mask is only supported on ai_chunk and keyframe_chunk patches.', code='invalid_arguments')
+    if not isinstance(mask, dict):
+        raise StudioError('spatial_mask must be a JSON object or null.', code='invalid_arguments')
+    file_desc = mask.get('file')
+    if not isinstance(file_desc, dict) or not isinstance(file_desc.get('filename'), str) or not file_desc['filename'].strip():
+        raise StudioError('spatial_mask.file must be a PNG file descriptor object.', code='invalid_arguments')
+    filename = file_desc['filename'].strip()
+    subfolder = str(file_desc.get('subfolder') or '')
+    file_type = file_desc.get('type')
+    if (
+        not filename.lower().endswith('.png')
+        or '/' in filename
+        or '\\' in filename
+        or '..' in filename
+        or subfolder.startswith(('/', '\\'))
+        or ':' in subfolder
+        or '\x00' in subfolder
+        or '..' in subfolder.replace('\\', '/').split('/')
+        or file_type not in ('output', 'input', 'temp')
+    ):
+        raise StudioError('spatial_mask.file must be a safe PNG inside a ComfyUI folder.', code='invalid_arguments')
+    feather = mask.get('feather_px', 0)
+    if feather is not None:
+        if isinstance(feather, bool) or not isinstance(feather, (int, float)) or not math.isfinite(float(feather)) or not 0.0 <= float(feather) <= 128.0:
+            raise StudioError('spatial_mask.feather_px must be a finite number between 0 and 128.', code='invalid_arguments')
+    invert = mask.get('invert', False)
+    if invert is not None and type(invert) is not bool:
+        raise StudioError('spatial_mask.invert must be a boolean.', code='invalid_arguments')
+    bbox = mask.get('bbox')
+    if bbox is not None:
+        if (
+            not isinstance(bbox, list)
+            or len(bbox) != 4
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in bbox)
+        ):
+            raise StudioError('spatial_mask.bbox must be a 4-element normalized [x, y, w, h] list.', code='invalid_arguments')
+        bx, by, bw, bh = (float(v) for v in bbox)
+        if not (0.0 <= bx <= 1.0 and 0.0 <= by <= 1.0 and bw > 0.0 and bh > 0.0 and bx + bw <= 1.0 + 1e-6 and by + bh <= 1.0 + 1e-6):
+            raise StudioError('spatial_mask.bbox must stay normalized within [0, 1].', code='invalid_arguments')
 
 
 def _validate_loop_target(tl: dict[str, Any], idx: int) -> None:
@@ -780,6 +826,56 @@ def _check_prompt_spec_write_conflict(existing: dict[str, Any], payload: dict[st
         )
 
 
+def _patch_channels(patch: dict[str, Any]) -> frozenset[str]:
+    """Return the set of channels ('video', 'audio') modified by a patch dict."""
+    kind = patch.get('kind') or 'ai_chunk'
+    raw_audio_mode = patch.get('audio_mode')
+    if raw_audio_mode == 'preserve_source':
+        audio_mode = 'keep_original'
+    elif raw_audio_mode is None:
+        if kind == 'take':
+            audio_mode = 'regenerate'
+        elif kind == 'audio_patch':
+            audio_mode = 'mute'
+        else:
+            audio_mode = 'keep_original'
+    else:
+        audio_mode = raw_audio_mode
+
+    channels: set[str] = set()
+    if kind != 'audio_patch':
+        channels.add('video')
+    if kind == 'audio_patch' or audio_mode == 'regenerate':
+        channels.add('audio')
+    return frozenset(channels)
+
+
+def _validate_box_patch_channels(box: dict[str, Any]) -> None:
+    """Enforce per-channel non-overlapping active patches on a box (video and audio validated independently)."""
+    raw_patches = box.get('patches')
+    if not isinstance(raw_patches, list):
+        return
+    active = [
+        p for p in raw_patches
+        if isinstance(p, dict)
+        and not p.get('bypass', False)
+        and type(p.get('in_frame')) is int
+        and type(p.get('out_frame')) is int
+        and p['out_frame'] > p['in_frame']
+    ]
+    for channel in ('video', 'audio'):
+        lane = [p for p in active if channel in _patch_channels(p)]
+        lane.sort(key=lambda p: (p['in_frame'], p['out_frame']))
+        for prev, curr in zip(lane, lane[1:]):
+            if curr['in_frame'] < prev['out_frame']:
+                raise StudioError(
+                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel.",
+                    code='invalid_arguments',
+                    status=400,
+                )
+
+
 def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -789,6 +885,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
         raise StudioError('Document timeline must be a JSON object.', code='invalid_document')
     tl.setdefault('boxes', [])
     applied: list[str] = []
+    patch_touched_box_ids: set[str] = set()
 
     for item in operations:
         op = item.op
@@ -1020,10 +1117,13 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _, box = _find_box(tl, item.box_id)
             patch = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(patch)
+            if 'spatial_mask' in patch:
+                _validate_patch_spatial_mask(patch.get('kind'), patch.get('spatial_mask'))
             patches = box.setdefault('patches', [])
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
                 raise StudioError(f"Patch id {patch['id']!r} already exists on box {item.box_id!r}.", code='invalid_arguments')
             patches.append(patch)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f"add_patch:{item.box_id}/{patch['id']}")
 
@@ -1038,7 +1138,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 raise StudioError(f'Patch {pid!r} not found on box {item.box_id!r}.', code='invalid_arguments')
             updates = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(updates)
+            if 'spatial_mask' in updates:
+                next_kind = updates.get('kind', target_patch.get('kind'))
+                _validate_patch_spatial_mask(next_kind, updates.get('spatial_mask'))
             target_patch.update(updates)
+            patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'update_patch:{item.box_id}/{pid}')
 
@@ -1614,6 +1718,11 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 target_video['prompt'] = _shift_shot_clocks_ms(target_video['prompt'], int(item.carry_ms))
             _sync_structured_prompts_requires(tl)
             applied.append(f'detach_prompt_spec:{label}')
+
+    if patch_touched_box_ids:
+        for box in tl.get('boxes') or []:
+            if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
+                _validate_box_patch_channels(box)
 
     return applied
 

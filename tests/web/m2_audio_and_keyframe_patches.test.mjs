@@ -370,18 +370,105 @@ test('model round-trips audio_patch and keyframe_chunk with helpers, clamping, g
   assert.equal(switched.keyframe_image, null);
   assert.equal(switched.guide_frame, undefined);
 
-  // 5. Cross-kind active non-overlap invariant matches Python patches.validate_non_overlapping
+  // 5. Per-channel active non-overlap invariant matches Python patches.validate_non_overlapping:
+  // Video-only keyframe_chunk (keep_original) CAN coexist with an overlapping audio_patch,
+  // while switching keyframe_chunk to audio_mode='regenerate' detects the audio-channel conflict.
+  const coexistingAudId = model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 45, out_frame: 70, audio_mode: 'mute' });
+  assert.equal(s.boxes[0].patches.find((p) => p.id === kfId).bypass, false);
+  assert.equal(s.boxes[0].patches.find((p) => p.id === coexistingAudId).bypass, false);
+
+  // Overlapping audio_patch on the audio channel is rejected without bypassOverlapping
   assert.throws(
-    () => model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 45, out_frame: 70, audio_mode: 'mute' }),
-    /overlap/i,
-    'active audio_patch cannot overlap active keyframe_chunk',
+    () => model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 50, out_frame: 80, audio_mode: 'duck' }),
+    /audio channel/i,
+    'overlapping active audio_patch must conflict on the audio channel',
   );
-  // Bypassed audio_patch CAN overlap active keyframe_chunk, and un-bypassing auto-bypasses overlapping keyframe_chunk
-  const bypAudId = model.addPatch(s, 0, { kind: 'audio_patch', in_frame: 45, out_frame: 70, audio_mode: 'mute', bypass: true });
-  const toggleRes = model.togglePatchBypass(s, 0, bypAudId);
+
+  // Switching active keyframe_chunk to audio_mode='regenerate' conflicts with overlapping active audio_patch
+  assert.throws(
+    () => model.updatePatch(s, 0, kfId, { audio_mode: 'regenerate' }),
+    /audio channel/i,
+    'switching visual patch to regenerate must conflict with overlapping active audio_patch',
+  );
+  // With bypassOverlapping: true, switching to regenerate bypasses only the conflicting audio_patch
+  model.updatePatch(s, 0, kfId, { audio_mode: 'regenerate' }, { bypassOverlapping: true });
+  assert.equal(s.boxes[0].patches.find((p) => p.id === kfId).audio_mode, 'regenerate');
+  assert.equal(s.boxes[0].patches.find((p) => p.id === coexistingAudId).bypass, true);
+
+  // Un-bypassing coexistingAudId auto-bypasses the regenerate keyframe_chunk (shared audio channel)
+  const toggleRes = model.togglePatchBypass(s, 0, coexistingAudId);
   assert.equal(toggleRes.bypass, false);
   assert.deepEqual(toggleRes.autoBypassed, [kfId]);
   assert.equal(s.boxes[0].patches.find((p) => p.id === kfId).bypass, true);
+});
+
+test('routeRangeAction creates ai_chunk at identical bounds to an active audio_patch without bypassing it, and flattenEligibility handles coexisting full-clip AI patches', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 124,
+        prompt: 'Kitchen scene.',
+        seed: 1,
+        cut: true,
+        patches: [
+          { id: 'p_aud', kind: 'audio_patch', in_frame: 39, out_frame: 85, audio_mode: 'mute', bypass: false },
+        ],
+      },
+    ],
+  };
+  const { editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Rendered.',
+      boxes: [
+        {
+          id: 'b1',
+          status: 'done',
+          created: 'T1',
+          video: { file: { filename: 'seg_0001.mp4', v: 'T1' }, frames: 124, fps: 24 },
+          patches: [
+            { id: 'p_aud', kind: 'audio_patch', status: 'done', created: 'PA1', base_take: 'T1', frames: 124 },
+          ],
+        },
+      ],
+    },
+  });
+
+  // Range routing at exact [39, 85) bounds creates a new ai_chunk instead of selecting p_aud, keeping both active
+  const routed = editor.editChunkFromRange({ inFrame: 39, outFrame: 85 });
+  assert.equal(routed.routed, 'patch');
+  assert.notEqual(routed.patchId, 'p_aud');
+  assert.equal(routed.existing, undefined);
+  const visPatch = editor.state.boxes[0].patches.find((p) => p.id === routed.patchId);
+  const audPatch = editor.state.boxes[0].patches.find((p) => p.id === 'p_aud');
+  assert.equal(visPatch.kind, 'ai_chunk');
+  assert.equal(visPatch.audio_mode, 'keep_original');
+  assert.equal(visPatch.bypass, false);
+  assert.equal(audPatch.bypass, false);
+
+  // Calling editChunkFromRange again at [39, 85) now selects the existing visual patch
+  const routedAgain = editor.editChunkFromRange({ inFrame: 39, outFrame: 85 });
+  assert.equal(routedAgain.routed, 'patch');
+  assert.equal(routedAgain.patchId, visPatch.id);
+  assert.equal(routedAgain.existing, true);
+
+  // With CPU mute + ai_chunk, flattenEligibilityOf requires GPU Audio VAE
+  editor.status.boxes[0].patches.push({
+    id: visPatch.id, kind: 'ai_chunk', status: 'done', created: 'PV1', base_take: 'T1', frames: 124,
+  });
+  const eligMute = editor.flattenEligibilityOf(0);
+  assert.equal(eligMute.mode, 'gpu');
+  assert.equal(eligMute.needs_audio_vae, true);
+
+  // Switching p_aud to unfaded full-clip ai_audio_only + unfaded full-clip ai_chunk -> instant CPU flatten!
+  model.updatePatch(editor.state, 0, 'p_aud', { audio_mode: 'ai_audio_only', fade_in: 0, fade_out: 0 });
+  model.updatePatch(editor.state, 0, visPatch.id, { fade_in: 0, fade_out: 0 });
+  const eligInstant = editor.flattenEligibilityOf(0);
+  assert.equal(eligInstant.mode, 'instant');
+  assert.equal(eligInstant.needs_audio_vae, false);
 });
 
 test('PatchInspector renders Mode Switcher (hidden on take), M2.1 Mute/Duck (zero GPU, never stale), and Arm D ai_audio_only (40Hz ticks, AI Assist, Render Audio Patch, stale banner)', async () => {
