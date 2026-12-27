@@ -88,7 +88,7 @@ def _normalize_settings(data: dict, base: dict | None = None) -> dict:
         elif isinstance(raw_url, str):
             cleaned_url = raw_url.strip()
             if cleaned_url:
-                story_keys.host_of(cleaned_url)
+                story_keys.validate_outbound_url(cleaned_url)
             merged["base_url"] = cleaned_url
         else:
             raise ValueError("AI base_url must be a string.")
