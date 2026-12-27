@@ -296,6 +296,242 @@ class TestSmartVramIntegration(unittest.TestCase):
             ],
         )
 
+    def test_local_vl_fallback_holds_story_turn_until_finally_cleanup_finishes(self):
+        import comfy.model_management
+
+        wf = {"timeline_node": "1", "api": {"1": {"class_type": "H3C_Timeline", "inputs": {}}}}
+        png = _png_bytes()
+        events = []
+
+        class _WorkerComfy:
+            def __init__(self):
+                self.running = []
+                self.waiting = []
+                self.cancelled = []
+                self._busy_checked = False
+                self._next_id = 0
+
+            def busy(self):
+                self._busy_checked = True
+                return bool(self.running or self.waiting)
+
+            async def queue(self, prompt, outputs=None, front=False):
+                self._next_id += 1
+                pid = f"turn-{self._next_id}"
+                self.waiting.append((self._next_id, pid, prompt))
+                events.append(("queue_turn", pid))
+                # Queue a user render right after H3C_StoryTurn enters the queue (TOCTOU window after busy()==False).
+                self.waiting.append((self._next_id + 1, "render-1", {"1": {"class_type": "KSampler", "inputs": {}}}))
+                events.append(("queue_render", "render-1"))
+                return pid
+
+            def ahead(self, prompt_id):
+                if any(item[1] == prompt_id for item in self.running):
+                    return 0
+                for idx, item in enumerate(self.waiting):
+                    if item[1] == prompt_id:
+                        return len(self.running) + idx
+                return None
+
+            def cancel(self, prompt_id):
+                self.cancelled.append(prompt_id)
+                self.waiting = [item for item in self.waiting if item[1] != prompt_id]
+
+        comfy_client = _WorkerComfy()
+        story_vram.mark_resident("http://127.0.0.1:1234/v1", "resident-llm")
+
+        class FakeCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("vl_load", clip_name))
+                return ("FAKE_CLIP",)
+
+        class FakeTextGen:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("vl_exec_start",))
+                # Yield CPU time so the worker loop would start render-1 if H3C_StoryTurn weren't held.
+                import time
+                time.sleep(0.06)
+                events.append(("vl_exec_end",))
+                return ('{"continuity_facts": "Guarded local VL fact.", "conflicting_phrases": []}', "")
+
+        def tracked_unload():
+            events.append(("unload_all_models",))
+
+        def tracked_cache():
+            events.append(("soft_empty_cache",))
+
+        def tracked_ephemeral():
+            events.append(("cleanup_ephemeral",))
+
+        async def run_scenario():
+            worker_done = asyncio.Event()
+
+            async def prompt_worker():
+                while len(events) < 20:
+                    if comfy_client.waiting:
+                        item = comfy_client.waiting.pop(0)
+                        comfy_client.running.append(item)
+                        _, pid, prompt = item
+                        try:
+                            if "h3c_turn" in prompt:
+                                write_id = prompt["h3c_turn"]["inputs"]["write"]
+                                events.append(("hold_start", pid))
+                                await story_vram.hold(write_id)
+                                events.append(("hold_end", pid))
+                            else:
+                                events.append(("render_start", pid))
+                                worker_done.set()
+                                return
+                        finally:
+                            comfy_client.running.remove(item)
+                    else:
+                        await asyncio.sleep(0.005)
+
+            worker_task = asyncio.create_task(prompt_worker())
+            try:
+                out = await asyncio.wait_for(
+                    image_descriptions.describe_continuity(
+                        [{"kind": "video_frame", "scope": "full"}],
+                        None,
+                        wf,
+                        state={},
+                        extract_fn=lambda s, f: png,
+                        local_turn_timeout=1.0,
+                    ),
+                    timeout=2.0,
+                )
+                await asyncio.wait_for(worker_done.wait(), timeout=1.0)
+            finally:
+                worker_task.cancel()
+                with mock.patch("builtins.BaseException", BaseException):
+                    try:
+                        await worker_task
+                    except asyncio.CancelledError:
+                        pass
+            return out
+
+        async def fake_unload_llm(base_url, model, key=None):
+            events.append(("release_resident_llm", model))
+            return "Unloaded."
+
+        with (
+            mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=["qwen3.5_9b.safetensors"]),
+            mock.patch.object(story_vram, "Comfy", return_value=comfy_client),
+            mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)),
+            mock.patch.object(story_vram, "unload", side_effect=fake_unload_llm),
+            mock.patch.object(vram_fit, "should_unload_local_llm", return_value=(True, "unload")),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGen}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=tracked_unload),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=tracked_cache),
+            mock.patch.object(comfy.model_management, "cleanup_ephemeral_models", side_effect=tracked_ephemeral, create=True),
+            mock.patch.object(comfy.model_management, "throw_exception_if_processing_interrupted", lambda: None),
+        ):
+            out = asyncio.run(run_scenario())
+
+        self.assertEqual(out["facts"], "Guarded local VL fact.")
+        self.assertEqual(story_vram.TURNS, {})
+        self.assertIsNone(story_vram.get_resident())
+        # Verify strict ordering: release resident LLM -> queue turn -> hold_start -> VL exec -> VL finally cleanup -> hold_end -> render_start
+        idx_release = events.index(("release_resident_llm", "resident-llm"))
+        idx_queue_turn = events.index(("queue_turn", "turn-1"))
+        idx_hold_start = events.index(("hold_start", "turn-1"))
+        idx_vl_load = events.index(("vl_load", "qwen3.5_9b.safetensors"))
+        idx_vl_end = events.index(("vl_exec_end",))
+        idx_ephemeral = events.index(("cleanup_ephemeral",))
+        idx_hold_end = events.index(("hold_end", "turn-1"))
+        idx_render_start = events.index(("render_start", "render-1"))
+        self.assertLess(idx_release, idx_queue_turn)
+        self.assertLess(idx_queue_turn, idx_hold_start)
+        self.assertLess(idx_hold_start, idx_vl_load)
+        self.assertLess(idx_vl_load, idx_vl_end)
+        self.assertLess(idx_vl_end, idx_ephemeral)
+        self.assertLess(idx_ephemeral, idx_hold_end)
+        self.assertLess(idx_hold_end, idx_render_start)
+
+    def test_local_vl_fallback_cancels_turn_and_skips_on_timeout_or_dropped_turn(self):
+        wf = {"timeline_node": "1", "api": {"1": {"class_type": "H3C_Timeline", "inputs": {}}}}
+        png = _png_bytes()
+
+        class _DelayedComfy:
+            def __init__(self, *, drop_turn=False):
+                self.drop_turn = drop_turn
+                self.queued = []
+                self.cancelled = []
+
+            def busy(self):
+                return False
+
+            async def queue(self, prompt, outputs=None, front=False):
+                pid = f"pending-turn-{len(self.queued) + 1}"
+                self.queued.append(pid)
+                return pid
+
+            def ahead(self, prompt_id):
+                return None if self.drop_turn else 1
+
+            def cancel(self, prompt_id):
+                self.cancelled.append(prompt_id)
+
+        # Case 1: H3C_StoryTurn delayed beyond wait timeout -> cancels turn, skips local VL, returns empty promptly
+        delayed_comfy = _DelayedComfy(drop_turn=False)
+        with (
+            mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=["qwen3.5_9b.safetensors"]),
+            mock.patch.object(image_descriptions, "_run_local_textgen_vl") as local_vl_mock,
+            mock.patch.object(story_vram, "Comfy", return_value=delayed_comfy),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
+            self.assertLogs(image_descriptions._log, level="WARNING") as logs,
+        ):
+            out = asyncio.run(
+                asyncio.wait_for(
+                    image_descriptions.describe_continuity(
+                        [{"kind": "video_frame", "scope": "full"}],
+                        None,
+                        wf,
+                        state={},
+                        extract_fn=lambda s, f: png,
+                        local_turn_timeout=0.05,
+                    ),
+                    timeout=1.0,
+                )
+            )
+        self.assertEqual(out, {"facts": "", "conflicting_phrases": []})
+        local_vl_mock.assert_not_called()
+        self.assertEqual(delayed_comfy.cancelled, ["pending-turn-1"])
+        self.assertEqual(story_vram.TURNS, {})
+        self.assertTrue(any("timed out" in msg for msg in logs.output))
+
+        # Case 2: ComfyUI drops/interrupts H3C_StoryTurn -> skips local VL, cleans up turn, logs warning
+        dropped_comfy = _DelayedComfy(drop_turn=True)
+        with (
+            mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=["qwen3.5_9b.safetensors"]),
+            mock.patch.object(image_descriptions, "_run_local_textgen_vl") as local_vl_mock,
+            mock.patch.object(story_vram, "Comfy", return_value=dropped_comfy),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
+            self.assertLogs(image_descriptions._log, level="WARNING") as logs,
+        ):
+            out = asyncio.run(
+                asyncio.wait_for(
+                    image_descriptions.describe_continuity(
+                        [{"kind": "video_frame", "scope": "full"}],
+                        None,
+                        wf,
+                        state={},
+                        extract_fn=lambda s, f: png,
+                        local_turn_timeout=0.5,
+                    ),
+                    timeout=1.0,
+                )
+            )
+        self.assertEqual(out, {"facts": "", "conflicting_phrases": []})
+        local_vl_mock.assert_not_called()
+        self.assertEqual(story_vram.TURNS, {})
+        self.assertTrue(any("H3C_StoryTurn unavailable" in msg for msg in logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()
