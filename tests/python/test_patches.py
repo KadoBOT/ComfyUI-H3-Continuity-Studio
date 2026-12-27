@@ -182,6 +182,74 @@ class PatchesAndWindowTests(unittest.TestCase):
                 {"id": "p2", "in_frame": 39, "out_frame": 60, "bypass": False},
             ])
 
+        # Per-channel classification & non-overlap: video-only + audio-only coexist; same-channel overlaps fail
+        self.assertEqual(patches.patch_channels({"kind": "ai_chunk"}), frozenset({"video"}))
+        self.assertEqual(patches.patch_channels({"kind": "ai_chunk", "audio_mode": "preserve_source"}), frozenset({"video"}))
+        self.assertEqual(patches.patch_channels({"kind": "ai_chunk", "audio_mode": "regenerate"}), frozenset({"video", "audio"}))
+        self.assertEqual(patches.patch_channels({"kind": "keyframe_chunk"}), frozenset({"video"}))
+        self.assertEqual(patches.patch_channels({"kind": "take"}), frozenset({"video", "audio"}))
+        self.assertEqual(patches.patch_channels({"kind": "take", "audio_mode": "keep_original"}), frozenset({"video"}))
+        self.assertEqual(patches.patch_channels({"kind": "audio_patch", "audio_mode": "mute"}), frozenset({"audio"}))
+        self.assertEqual(patches.patch_channels({"kind": "audio_patch", "audio_mode": "ai_audio_only"}), frozenset({"audio"}))
+
+        patches.validate_non_overlapping([
+            {"id": "p_vis", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "keep_original", "bypass": False},
+            {"id": "p_aud", "kind": "audio_patch", "in_frame": 10, "out_frame": 50, "audio_mode": "mute", "bypass": False},
+        ])
+        patches.validate_non_overlapping([
+            {"id": "p_kf", "kind": "keyframe_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "keep_original", "bypass": False},
+            {"id": "p_duck", "kind": "audio_patch", "in_frame": 20, "out_frame": 40, "audio_mode": "duck", "bypass": False},
+        ])
+        patches.validate_non_overlapping([
+            {"id": "p_take", "kind": "take", "in_frame": 10, "out_frame": 50, "audio_mode": "keep_original", "bypass": False},
+            {"id": "p_aud", "kind": "audio_patch", "in_frame": 10, "out_frame": 50, "audio_mode": "ai_audio_only", "bypass": False},
+        ])
+
+        with self.assertRaisesRegex(ValueError, "audio channel"):
+            patches.validate_non_overlapping([
+                {"id": "p_vis", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "regenerate", "bypass": False},
+                {"id": "p_aud", "kind": "audio_patch", "in_frame": 20, "out_frame": 40, "audio_mode": "mute", "bypass": False},
+            ])
+        with self.assertRaisesRegex(ValueError, "audio channel"):
+            patches.validate_non_overlapping([
+                {"id": "p_take", "kind": "take", "in_frame": 10, "out_frame": 50, "bypass": False},
+                {"id": "p_aud", "kind": "audio_patch", "in_frame": 20, "out_frame": 40, "audio_mode": "duck", "bypass": False},
+            ])
+        with self.assertRaisesRegex(ValueError, "audio channel"):
+            patches.validate_non_overlapping([
+                {"id": "a1", "kind": "audio_patch", "in_frame": 10, "out_frame": 40, "audio_mode": "mute", "bypass": False},
+                {"id": "a2", "kind": "audio_patch", "in_frame": 30, "out_frame": 60, "audio_mode": "duck", "bypass": False},
+            ])
+        with self.assertRaisesRegex(ValueError, "video channel"):
+            patches.validate_non_overlapping([
+                {"id": "v1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 40, "bypass": False},
+                {"id": "v2", "kind": "keyframe_chunk", "in_frame": 30, "out_frame": 60, "bypass": False},
+            ])
+
+        # timeline.parse accepts overlapping active visual (keep_original) + audio_patch
+        tl_coexist = rules.parse(_doc([{
+            "id": "b1",
+            "frames": 124,
+            "prompt": "Scene.",
+            "patches": [
+                {"id": "p_vis", "kind": "ai_chunk", "in_frame": 20, "out_frame": 60, "audio_mode": "keep_original"},
+                {"id": "p_aud", "kind": "audio_patch", "in_frame": 20, "out_frame": 60, "audio_mode": "duck", "gain_db": -12.0},
+            ],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        self.assertEqual(len(tl_coexist.patches[0]), 2)
+
+        # timeline.parse rejects overlapping regenerate visual + audio_patch
+        with self.assertRaisesRegex(ValueError, "audio channel"):
+            rules.parse(_doc([{
+                "id": "b1",
+                "frames": 124,
+                "prompt": "Scene.",
+                "patches": [
+                    {"id": "p_vis", "kind": "ai_chunk", "in_frame": 20, "out_frame": 60, "audio_mode": "regenerate"},
+                    {"id": "p_aud", "kind": "audio_patch", "in_frame": 30, "out_frame": 50, "audio_mode": "mute"},
+                ],
+            }], requires=[rules.CLIP_EDITS_FEATURE]))
+
         self.assertTrue(patches.is_stale_ai_patch({"kind": "ai_chunk"}, {"base_take": "T1"}, "T2"))
         self.assertFalse(patches.is_stale_ai_patch({"kind": "ai_chunk"}, {"base_take": "T2"}, "T2"))
         self.assertFalse(patches.is_stale_ai_patch({"kind": "ai_chunk"}, None, "T2"))
