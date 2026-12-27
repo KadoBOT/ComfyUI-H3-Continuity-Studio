@@ -38,10 +38,10 @@ import {
   lookupRunState,
   queueAhead,
 } from './h3c_queue_feed.mjs?v=8ce7236dad5d';
-import { studio } from './h3c_studio.mjs?v=dc4cbc400625';
+import { studio } from './h3c_studio.mjs?v=983023e9daad';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=cb79afd40d1c';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=9b2e6f659390';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=64f55bb99cba';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=759d0599811a';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=ed3b88b8ffd9';
 import { pictureRefs } from './h3c_pictures.mjs?v=4de0f0a4585a';

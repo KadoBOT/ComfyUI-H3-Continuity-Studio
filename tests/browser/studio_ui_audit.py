@@ -133,7 +133,185 @@ with sync_playwright() as p:
     def tab(name):
         page.locator('.h3cx-inspector [role=tab]').filter(has_text=name).first.click()
 
+    def run_accessibility_regressions():
+        # 1. 1280x720 default track clamp, viewer height >= 360px, and manual splitter drag
+        page.set_viewport_size(dict(width=1280, height=720))
+        page.evaluate('studio.backToViewer?.(); studio.setTimelineExpanded(false); studio.layout.track = null; studio.applyLayout();')
+        page.wait_for_timeout(150)
+        layout_1280 = page.evaluate('''() => {
+            const track = document.querySelector('.h3cx-track')?.getBoundingClientRect();
+            const screen = document.querySelector('.h3cx-screen')?.getBoundingClientRect();
+            return { trackH: track?.height ?? 0, screenH: screen?.height ?? 0 };
+        }''')
+        assert layout_1280['trackH'] <= 220.5, f"Expected .h3cx-track <= 220px at 1280x720, got {layout_1280}"
+        assert layout_1280['screenH'] >= 360, f"Expected .h3cx-screen >= 360px at 1280x720, got {layout_1280}"
+
+        splitter = page.locator('.h3cx-split-track').bounding_box()
+        assert splitter is not None, 'Horizontal track splitter should be visible'
+        sx = splitter['x'] + splitter['width'] / 2
+        sy = splitter['y'] + splitter['height'] / 2
+        page.mouse.move(sx, sy)
+        page.mouse.down()
+        page.mouse.move(sx, sy - 80, steps=6)
+        page.mouse.up()
+        page.wait_for_timeout(100)
+        dragged = page.evaluate('''() => ({
+            prop: document.querySelector('.h3cx-studio')?.style.getPropertyValue('--h3cx-track-h') || '',
+            trackH: document.querySelector('.h3cx-track')?.getBoundingClientRect().height ?? 0,
+        })''')
+        assert dragged['prop'].endswith('px') and dragged['trackH'] >= layout_1280['trackH'] + 40, f"Splitter drag did not resize track: {dragged}"
+        page.locator('.h3cx-split-track').dblclick()
+        page.wait_for_timeout(100)
+
+        # 2. Expanded Timeline target sizes >= 24x24px at 1440x900 and 1280x720
+        page.evaluate('studio.setTimelineExpanded(true)')
+        page.wait_for_timeout(200)
+        for vw, vh in ((1440, 900), (1280, 720)):
+            page.set_viewport_size(dict(width=vw, height=vh))
+            page.wait_for_timeout(150)
+            small_controls = page.evaluate('''() => {
+                const root = document.querySelector('.h3cet-root');
+                if (!root) return ['missing .h3cet-root'];
+                const sel = 'button, input, select, textarea, a[href], [role="button"], [tabindex]:not([tabindex="-1"])';
+                const bad = [];
+                for (const el of root.querySelectorAll(sel)) {
+                    const style = getComputedStyle(el);
+                    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width === 0 || rect.height === 0) continue;
+                    if (rect.width < 23.5 || rect.height < 23.5) {
+                        bad.push(`${el.tagName.toLowerCase()}.${[...el.classList].join('.')} (${rect.width.toFixed(1)}x${rect.height.toFixed(1)})`);
+                    }
+                }
+                return bad;
+            }''')
+            assert not small_controls, f"Controls below 24x24px at {vw}x{vh}: {small_controls}"
+
+        # 3. Computed WCAG 2.2 AA contrast >= 4.5:1 for muted Expanded Timeline tokens
+        contrast_results = page.evaluate('''() => {
+            const parseRgba = (str) => {
+                const m = String(str || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+                if (!m) return null;
+                return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };
+            };
+            const relLum = ({ r, g, b }) => {
+                const ch = [r, g, b].map((v) => {
+                    const s = v / 255;
+                    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+                });
+                return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+            };
+            const effectiveBg = (node) => {
+                for (let cur = node; cur; cur = cur.parentElement) {
+                    const c = parseRgba(getComputedStyle(cur).backgroundColor);
+                    if (c && c.a > 0.85) return c;
+                }
+                return { r: 16, g: 19, b: 26, a: 1 };
+            };
+            const out = [];
+            for (const sel of ['.h3cet-empty-lane-hint', '.h3cet-footer-hints', '.h3cet-rail-sub']) {
+                const el = document.querySelector(sel);
+                if (!el) { out.push({ sel, missing: true }); continue; }
+                const fg = parseRgba(getComputedStyle(el).color);
+                const bg = effectiveBg(el);
+                const l1 = relLum(fg), l2 = relLum(bg);
+                const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                out.push({ sel, ratio: Number(ratio.toFixed(2)) });
+            }
+            return out;
+        }''')
+        for item in contrast_results:
+            assert not item.get('missing'), f"Missing contrast target: {item}"
+            assert item['ratio'] >= 4.5, f"Contrast below 4.5:1: {item}"
+
+        # 4 & 5. Floating Composer aria-modal, More drawer labels, Tab trap, and Escape focus restoration
+        page.set_viewport_size(dict(width=1440, height=900))
+        page.wait_for_timeout(120)
+        prompt_cell = page.locator('.h3cet-prompt-cell').nth(1)
+        prompt_cell.focus()
+        prompt_cell.click()
+        page.wait_for_timeout(120)
+        composer = page.locator('.h3cet-composer')
+        assert composer.is_visible(), 'Floating Composer should open when clicking a prompt cell'
+        assert composer.get_attribute('role') == 'dialog'
+        assert composer.get_attribute('aria-modal') == 'true'
+
+        composer.locator('button', has_text='More').first.click()
+        page.wait_for_timeout(100)
+        drawer_labels = page.evaluate('''() => {
+            const drawer = document.querySelector('[data-more-drawer]');
+            if (!drawer) return null;
+            const labelOf = (el) => {
+                if (!el) return '';
+                const aria = (el.getAttribute('aria-label') || '').trim();
+                if (aria) return aria;
+                if (el.id) {
+                    const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                    if (lbl) return lbl.textContent.trim();
+                }
+                const wrap = el.closest('label');
+                return wrap ? wrap.textContent.trim() : '';
+            };
+            const seed = drawer.querySelector('[data-more-seed]');
+            const note = drawer.querySelector('[data-more-join-note]');
+            const frames = drawer.querySelector('[data-set-frames]');
+            return {
+                seed: labelOf(seed),
+                note: labelOf(note),
+                frames: labelOf(frames),
+                framesPlaceholder: frames?.getAttribute('placeholder') || '',
+            };
+        }''')
+        assert drawer_labels and drawer_labels['seed'] and drawer_labels['note'] and drawer_labels['frames'], f"Missing drawer labels: {drawer_labels}"
+        assert drawer_labels['framesPlaceholder'], f"Frames input missing placeholder: {drawer_labels}"
+
+        # Tab trap: Tab and Shift+Tab must keep focus inside .h3cet-composer
+        for _ in range(35):
+            page.keyboard.press('Tab')
+            inside = page.evaluate('Boolean(document.querySelector(".h3cet-composer")?.contains(document.activeElement))')
+            assert inside, 'Tab escaped .h3cet-composer'
+        for _ in range(5):
+            page.keyboard.press('Shift+Tab')
+            inside = page.evaluate('Boolean(document.querySelector(".h3cet-composer")?.contains(document.activeElement))')
+            assert inside, 'Shift+Tab escaped .h3cet-composer'
+
+        # Escape restores focus to the triggering prompt cell (not BODY)
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(100)
+        assert not composer.is_visible(), 'Escape should close Floating Composer'
+        restored_cell = page.evaluate('Boolean(document.activeElement?.classList?.contains("h3cet-prompt-cell"))')
+        assert restored_cell, f"Expected focus on .h3cet-prompt-cell after Escape, got {page.evaluate('document.activeElement?.tagName + \".\" + document.activeElement?.className')}"
+
+        # 6. .h3cx-focus overlay and 390x844 mobile .h3cx-inspector drawer focus handoff & restore
+        page.evaluate('studio.setTimelineExpanded(false)')
+        page.wait_for_timeout(120)
+        story_tab = page.locator('#h3cx-tab-story')
+        story_tab.focus()
+        story_tab.click()
+        page.wait_for_timeout(100)
+        assert page.evaluate('Boolean(document.querySelector(".h3cx-focus")?.contains(document.activeElement))'), 'Opening Story focus overlay should move focus into .h3cx-focus'
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(100)
+        assert page.evaluate('document.activeElement?.id === "h3cx-tab-story"'), 'Closing Story focus overlay should restore focus to #h3cx-tab-story'
+
+        page.set_viewport_size(dict(width=390, height=844))
+        page.wait_for_timeout(150)
+        clip_btn = page.locator('.h3cx-mobile-nav button', has_text='Clip').first
+        clip_btn.focus()
+        clip_btn.click()
+        page.wait_for_timeout(120)
+        assert page.evaluate('Boolean(document.querySelector(".h3cx-inspector")?.contains(document.activeElement))'), 'Opening mobile Clip drawer should move focus into .h3cx-inspector'
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(120)
+        assert page.evaluate('document.activeElement?.textContent?.trim() === "Clip"'), 'Closing mobile Clip drawer should restore focus to the Clip trigger button'
+        page.set_viewport_size(dict(width=1440, height=1000))
+        page.wait_for_timeout(100)
+        return dict(layout_1280=layout_1280, contrast=contrast_results, drawer_labels=drawer_labels)
+
     only = set(sys.argv[1:])
+    a11y_report = None
+    if not only or 'a11y' in only:
+        a11y_report = run_accessibility_regressions()
     shots = [
         ('prompt', lambda: tab('Prompt'), 1700),
         ('shots', lambda: tab('Shots'), 1700),
@@ -175,5 +353,5 @@ with sync_playwright() as p:
         page.set_viewport_size(dict(width=390, height=844))
         page.get_by_role('button', name='Clip', exact=True).click()
         capture('mobile-clip.png')
-    print(json.dumps(dict(captures=len(list(OUT.glob('*.png'))), overflow=overflow, page_errors=errors), indent=1))
+    print(json.dumps(dict(captures=len(list(OUT.glob('*.png'))), overflow=overflow, page_errors=errors, a11y=a11y_report), indent=1))
     browser.close()
