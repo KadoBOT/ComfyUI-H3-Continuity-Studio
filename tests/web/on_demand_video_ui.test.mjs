@@ -846,3 +846,92 @@ test('Fix #3: playRegion is a no-op while studio.moving is true after letGo() (W
   assert.deepEqual(buildCalls, []);
 });
 
+test('syncTransport short-circuits playlist builds when media or inline playable is active and preserves hasVideo when unmounted', () => {
+  const {studio, editor} = makeStudio({
+    ok: true,
+    full_video: null,
+    boxes: [
+      {id: 'a', status: 'done', video: {file: {filename: 'a.mp4'}}},
+      {id: 'b', status: 'done', video: {file: {filename: 'b.mp4'}}},
+    ],
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, quality: null, master_ready: false, needs_master: true, building: false, building_quality: null, error: ''},
+  }, {boxes: [{id: 'a', frames: 48, exact: true}, {id: 'b', frames: 48, exact: true}]});
+
+  const transportUpdates = [];
+  studio.transport = {update(state) { transportUpdates.push(state); }};
+
+  let playlistCalls = 0;
+  const origPlaylist = studio.currentSequencePlaylist.bind(studio);
+  studio.currentSequencePlaylist = () => {
+    playlistCalls += 1;
+    return origPlaylist();
+  };
+
+  let playableChecks = 0;
+  const origPlayable = studio.hasSequencePlayable.bind(studio);
+  studio.hasSequencePlayable = () => {
+    playableChecks += 1;
+    return origPlayable();
+  };
+
+  // 1. Active media mounted: must NOT call currentSequencePlaylist() or hasSequencePlayable().
+  studio.openFullView();
+  assert.ok(studio.sequencePlayer);
+  playlistCalls = 0;
+  playableChecks = 0;
+  studio.syncTransport();
+  assert.equal(playlistCalls, 0, 'active media must not invoke currentSequencePlaylist()');
+  assert.equal(playableChecks, 0, 'active media must short-circuit before hasSequencePlayable()');
+  assert.equal(transportUpdates.at(-1).hasVideo, true);
+
+  // Unmount media for unmounted / expanded-timeline checks.
+  studio.setScreen();
+
+  // 2. Expanded timeline with inline playable clip: must NOT call currentSequencePlaylist() or hasSequencePlayable().
+  studio.isTimelineExpanded = () => true;
+  editor.expandedTimeline = {
+    isInlinePlaying: () => false,
+    hasAnyPlayableClip: () => true,
+  };
+  playlistCalls = 0;
+  playableChecks = 0;
+  studio.syncTransport();
+  assert.equal(playlistCalls, 0, 'hasInlinePlayable must not invoke currentSequencePlaylist()');
+  assert.equal(playableChecks, 0, 'hasInlinePlayable must short-circuit before hasSequencePlayable()');
+  assert.equal(transportUpdates.at(-1).hasVideo, true);
+
+  // 3. Unmounted & not expanded, fullLink hidden, playable sequence: uses lightweight check, never currentSequencePlaylist().
+  studio.isTimelineExpanded = () => false;
+  editor.fullLink.hidden = true;
+  playlistCalls = 0;
+  playableChecks = 0;
+  studio.syncTransport();
+  assert.equal(playlistCalls, 0, 'unmounted syncTransport must not invoke currentSequencePlaylist()');
+  assert.equal(playableChecks, 1, 'unmounted syncTransport should call lightweight hasSequencePlayable()');
+  assert.equal(transportUpdates.at(-1).hasVideo, true);
+
+  // 4. Unmounted & not expanded, fullLink visible: short-circuits before hasSequencePlayable().
+  editor.fullLink.hidden = false;
+  playlistCalls = 0;
+  playableChecks = 0;
+  studio.syncTransport();
+  assert.equal(playlistCalls, 0);
+  assert.equal(playableChecks, 0);
+  assert.equal(transportUpdates.at(-1).hasVideo, true);
+
+  // 5. Unmounted & not expanded, fullLink hidden, unplayable sequence (first clip pending): hasVideo === false.
+  editor.fullLink.hidden = true;
+  editor.status = {
+    ok: true,
+    full_video: null,
+    boxes: [{id: 'a', status: 'pending'}, {id: 'b', status: 'done', video: {file: {filename: 'b.mp4'}}}],
+  };
+  playlistCalls = 0;
+  playableChecks = 0;
+  studio.syncTransport();
+  assert.equal(playlistCalls, 0);
+  assert.equal(playableChecks, 1);
+  assert.equal(transportUpdates.at(-1).hasVideo, false);
+});
+
+
