@@ -18,14 +18,12 @@ import types
 import unittest
 from unittest import mock
 
+_SAVED_MODULES: dict[str, types.ModuleType | None] = {}
+_SAVED_H3C: dict[str, types.ModuleType] = {}
 _INSTALLED_STUBS: list[str] = []
-_PREEXISTING_H3C: set[str] = set()
-_MODS: dict[str, types.ModuleType] = {}
 
 
 def setUpModule() -> None:
-    global _PREEXISTING_H3C
-    _PREEXISTING_H3C = {name for name in sys.modules if name == "h3_continuity" or name.startswith("h3_continuity.")}
     _install_comfy_stubs_if_needed()
     try:
         from h3_continuity import timeline_node as _timeline_node
@@ -68,31 +66,50 @@ def setUpModule() -> None:
 
 
 def tearDownModule() -> None:
-    if _INSTALLED_STUBS:
+    if _INSTALLED_STUBS or _SAVED_H3C:
         for name in list(sys.modules):
-            if (name == "h3_continuity" or name.startswith("h3_continuity.")) and name not in _PREEXISTING_H3C:
+            if name == "h3_continuity" or name.startswith("h3_continuity."):
                 sys.modules.pop(name, None)
         for name in reversed(_INSTALLED_STUBS):
-            sys.modules.pop(name, None)
+            prev = _SAVED_MODULES.pop(name, None)
+            if prev is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prev
         _INSTALLED_STUBS.clear()
+        _SAVED_MODULES.clear()
+        sys.modules.update(_SAVED_H3C)
+        _SAVED_H3C.clear()
+
+
+def _is_real_module(name: str) -> bool:
+    mod = sys.modules.get(name)
+    return mod is not None and getattr(mod, "__file__", None) is not None
 
 
 def _install_comfy_stubs_if_needed() -> None:
     """Install minimal stubs for ComfyUI/ML runtime dependencies when running in bare Python."""
     try:
-        import comfy_api.latest  # noqa: F401
-        return
+        import comfy_api.latest as _cal
+
+        if getattr(_cal, "__file__", None) is not None:
+            return
     except ImportError:
         pass
 
+    for name in list(sys.modules):
+        if name == "h3_continuity" or name.startswith("h3_continuity."):
+            _SAVED_H3C[name] = sys.modules.pop(name)
+
     def _register(name: str, module: types.ModuleType) -> types.ModuleType:
-        if name not in sys.modules:
+        if not _is_real_module(name):
+            _SAVED_MODULES[name] = sys.modules.get(name)
             sys.modules[name] = module
             _INSTALLED_STUBS.append(name)
         return sys.modules[name]
 
     # --- torch stub (supports protection.py import-time matrix math) ---
-    if "torch" not in sys.modules:
+    if not _is_real_module("torch"):
         class _DummyTensor:
             def __init__(self, data=None, dtype=None):
                 self.data = data
@@ -131,19 +148,19 @@ def _install_comfy_stubs_if_needed() -> None:
         _register("torch.nn.functional", fn_mod)
 
     # --- numpy, av, safetensors, jsonschema stubs ---
-    if "numpy" not in sys.modules:
+    if not _is_real_module("numpy"):
         np_mod = types.ModuleType("numpy")
         np_mod.float32 = float
         np_mod.ndarray = object
         np_mod.array = lambda data, dtype=None: list(data)
         _register("numpy", np_mod)
 
-    if "av" not in sys.modules:
+    if not _is_real_module("av"):
         av_mod = types.ModuleType("av")
         av_mod.error = types.SimpleNamespace(FFmpegError=RuntimeError)
         _register("av", av_mod)
 
-    if "safetensors" not in sys.modules:
+    if not _is_real_module("safetensors"):
         st_mod = types.ModuleType("safetensors")
         st_mod.safe_open = lambda *a, **kw: None
         st_mod.SafetensorError = type("SafetensorError", (Exception,), {})
@@ -152,29 +169,29 @@ def _install_comfy_stubs_if_needed() -> None:
         _register("safetensors", st_mod)
         _register("safetensors.torch", st_torch_mod)
 
-    if "jsonschema" not in sys.modules:
+    if not _is_real_module("jsonschema"):
         js_mod = types.ModuleType("jsonschema")
         js_mod.validate = lambda *a, **kw: None
         _register("jsonschema", js_mod)
 
-    if "aiohttp" not in sys.modules:
+    if not _is_real_module("aiohttp"):
         aio_mod = types.ModuleType("aiohttp")
         aio_mod.ClientError = type("ClientError", (Exception,), {})
         aio_mod.web = types.SimpleNamespace(json_response=lambda *a, **kw: None)
         _register("aiohttp", aio_mod)
 
-    if "server" not in sys.modules:
+    if not _is_real_module("server"):
         srv_mod = types.ModuleType("server")
         srv_mod.PromptServer = types.SimpleNamespace(instance=None)
         _register("server", srv_mod)
 
-    if "yaml" not in sys.modules:
+    if not _is_real_module("yaml"):
         yaml_mod = types.ModuleType("yaml")
         yaml_mod.safe_load = lambda *a, **kw: {}
         _register("yaml", yaml_mod)
 
     # --- folder_paths, nodes, comfy, comfy_execution stubs ---
-    if "folder_paths" not in sys.modules:
+    if not _is_real_module("folder_paths"):
         fp_mod = types.ModuleType("folder_paths")
         fp_mod._output_dir = tempfile.gettempdir()
         fp_mod._input_dir = tempfile.gettempdir()
@@ -188,13 +205,13 @@ def _install_comfy_stubs_if_needed() -> None:
         )
         _register("folder_paths", fp_mod)
 
-    if "nodes" not in sys.modules:
+    if not _is_real_module("nodes"):
         nodes_mod = types.ModuleType("nodes")
         nodes_mod.NODE_CLASS_MAPPINGS = {}
         nodes_mod.LoadImage = types.SimpleNamespace(IS_CHANGED=lambda path: path)
         _register("nodes", nodes_mod)
 
-    if "comfy" not in sys.modules:
+    if not _is_real_module("comfy"):
         comfy_mod = types.ModuleType("comfy")
         comfy_mod.__path__ = []
         mm_mod = types.ModuleType("comfy.model_management")
@@ -209,7 +226,7 @@ def _install_comfy_stubs_if_needed() -> None:
         _register("comfy.nested_tensor", nt_mod)
         _register("comfy.utils", utils_mod)
 
-    if "comfy_extras" not in sys.modules:
+    if not _is_real_module("comfy_extras"):
         ce_pkg = types.ModuleType("comfy_extras")
         ce_pkg.__path__ = []
         na_mod = types.ModuleType("comfy_extras.nodes_audio")
@@ -218,7 +235,7 @@ def _install_comfy_stubs_if_needed() -> None:
         _register("comfy_extras", ce_pkg)
         _register("comfy_extras.nodes_audio", na_mod)
 
-    if "comfy_execution" not in sys.modules:
+    if not _is_real_module("comfy_execution"):
         ce_mod = types.ModuleType("comfy_execution")
         gu_mod = types.ModuleType("comfy_execution.graph_utils")
         gu_mod.GraphBuilder = type("GraphBuilder", (), {})
