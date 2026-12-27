@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=c680e4bc103c';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=4a9869bd5609';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -25,18 +25,18 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=7e79d74f39f5';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=e8a7abdddcfe';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a07d0d204ebf';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=bca45e04da27';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=417ffedd42c8';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=12ce49fad0c4';
-import { pictureRefs } from './h3c_pictures.mjs?v=b7297837b72d';
-import { voiceRefs } from './h3c_voices.mjs?v=a72a8af58d82';
+import { studio } from './h3c_studio.mjs?v=03a529cabf10';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a6a02b852a98';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=1c8784923890';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=49dc8dada970';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=74d74543ddbb';
+import { pictureRefs } from './h3c_pictures.mjs?v=ae9aca66283a';
+import { voiceRefs } from './h3c_voices.mjs?v=bda60060a552';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=e3c9a49fe305';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=5f14350da057';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=f02019dbc8ca';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=90fb5cc6f82b';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=292f708f248a';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=7aa131cf1bb7';
-import { TakesClient } from './h3c_takes.mjs?v=4a2987e91ed2';
+import { TakesClient } from './h3c_takes.mjs?v=5d597aa8b332';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {TimelineHistory, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1538fcf50250';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
@@ -362,6 +362,7 @@ export class TimelineHost {
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
+      listLoras: () => this.loadLoras(),
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
       isManaged: () => Boolean(this.project),
       feeding: () => this.feeding(),
@@ -2922,6 +2923,20 @@ export class TimelineHost {
     this.connectedCache = null;
     this.editor.renderRefmods();
     this.editor.render();
+  }
+
+  async loadLoras() {
+    const response = await api.fetchApi('/h3c/loras');
+    if (response.status === 404) throw new Error('The LoRA library route is unavailable. Restart ComfyUI, then refresh.');
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.error || `Could not read installed LoRAs (HTTP ${response.status}).`);
+    const list = Array.isArray(result?.loras)
+      ? result.loras.filter((item) => typeof item === 'string' && item)
+      : Array.isArray(result?.entries)
+        ? result.entries.map((item) => item?.name).filter((item) => typeof item === 'string' && item)
+        : [];
+    this.loraChoices = list;
+    return list;
   }
 
   handleComfyError(phase, error) {

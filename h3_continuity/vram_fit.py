@@ -1,7 +1,9 @@
 """GPU headroom telemetry and prompt-graph VRAM estimator for local AI retention."""
 
 from dataclasses import dataclass
+import json
 import os
+import re
 
 GIB = 1024 ** 3
 IMAGE_SAFETY_MARGIN_BYTES = 4 * GIB
@@ -15,6 +17,7 @@ VIDEO_CLASS_TYPES = frozenset({
     "H3C_Sequence",
     "H3C_Continue",
     "H3C_ContinuationModel",
+    "H3C_ClipLoraRouter",
     "H3C_ContextWindows",
     "H3C_SaveSegment",
     "MiniMaxH3ImageToVideo",
@@ -75,6 +78,7 @@ _KNOWN_LOADERS = frozenset({
     "UpscaleModelLoader",
     "H3C_PH3ImageStill",
     "H3C_MiniMaxH3ImageStill",
+    "H3C_ClipLoraRouter",
 })
 
 _GPU_EXPLICIT_TYPES = _KNOWN_LOADERS | frozenset({
@@ -385,6 +389,183 @@ def _minimax_enhancers() -> list[str]:
         return []
 
 
+_LORA_STACK_INPUT_RE = re.compile(r"lora(?:_name)?(_?\d+)?$")
+_LORA_STACK_LINK_KEYS = ("lora_stack", "optional_lora_stack")
+_LORA_MODEL_STRENGTH_KEYS = ("strength_model", "model_weight", "lora_wt", "strength", "lora_strength")
+_LORA_CLIP_STRENGTH_KEYS = ("strength_clip", "clip_weight", "strengthTwo")
+
+
+def _extract_lora_stack_entries(inputs: dict, class_type: str):
+    """Extract static LoRA entries from a LoRA stack node's inputs.
+    Returns (entries, upstream_links, error_reason, recognized_any).
+    Each entry is (lora_name, strength_model, strength_clip)."""
+    entries = []
+    upstream_links = []
+    recognized_any = False
+
+    if inputs.get("toggle") is False or inputs.get("enabled") is False:
+        return [], [], None, True
+
+    num_loras = inputs.get("num_loras")
+    if isinstance(num_loras, (list, tuple)):
+        return [], [], f"linked num_loras on {class_type}", True
+    max_index = int(num_loras) if isinstance(num_loras, int) and not isinstance(num_loras, bool) and num_loras >= 0 else None
+
+    for key, val in inputs.items():
+        if key in _LORA_STACK_LINK_KEYS:
+            if _is_link(val):
+                upstream_links.append(val)
+                recognized_any = True
+            elif val is not None:
+                recognized_any = True
+            continue
+
+        if isinstance(val, dict) and "lora" in val:
+            recognized_any = True
+            if not val.get("on", True):
+                continue
+            lora_name = val.get("lora")
+            if isinstance(lora_name, (list, tuple)):
+                return [], [], f"linked lora input {class_type}.{key}", True
+            if not isinstance(lora_name, str) or lora_name.strip() in ("", "None"):
+                continue
+            sm = val.get("strength", val.get("strength_model", 1.0))
+            sc = val.get("strengthTwo", val.get("strength_clip", sm))
+            if isinstance(sm, (list, tuple)) or isinstance(sc, (list, tuple)):
+                return [], [], f"linked lora strength {class_type}.{key}", True
+            if _is_zero(sm) and _is_zero(sc):
+                continue
+            entries.append((lora_name.strip(), sm, sc))
+            continue
+
+        match = _LORA_STACK_INPUT_RE.fullmatch(key)
+        if not match:
+            continue
+        recognized_any = True
+        suffix = match.group(1) or ""
+        if max_index is not None and suffix:
+            digits = suffix.lstrip("_")
+            if digits.isdigit() and int(digits) > max_index:
+                continue
+        if isinstance(val, (list, tuple)):
+            return [], [], f"linked lora input {class_type}.{key}", True
+        if not isinstance(val, str) or val.strip() in ("", "None"):
+            continue
+        switch_val = inputs.get("switch" + suffix)
+        if isinstance(switch_val, (list, tuple)):
+            return [], [], f"linked lora switch {class_type}.switch{suffix}", True
+        if switch_val in ("Off", "off", False):
+            continue
+        sm = next((inputs[k + suffix] for k in _LORA_MODEL_STRENGTH_KEYS if (k + suffix) in inputs), 1.0)
+        sc = next((inputs[k + suffix] for k in _LORA_CLIP_STRENGTH_KEYS if (k + suffix) in inputs), 0.0)
+        if isinstance(sm, (list, tuple)) or isinstance(sc, (list, tuple)):
+            return [], [], f"linked lora strength {class_type}.{key}", True
+        if _is_zero(sm) and _is_zero(sc):
+            continue
+        entries.append((val.strip(), sm, sc))
+
+    return entries, upstream_links, None, recognized_any
+
+
+def _resolve_lora_stack(prompt: dict, link_val, visited=None) -> tuple[int, str | None, set[str]]:
+    """Trace an upstream LORA_STACK link chain and sum resolved models/loras file sizes.
+    Returns (total_bytes, error_reason, visited_node_ids)."""
+    if visited is None:
+        visited = set()
+    if not _is_link(link_val):
+        return 0, "invalid lora_stack link", visited
+    nid = link_val[0]
+    if nid in visited:
+        return 0, None, visited
+    node = prompt.get(nid)
+    if not isinstance(node, dict):
+        return 0, f"missing lora_stack node {nid}", visited
+    ct = node.get("class_type")
+    if not isinstance(ct, str):
+        return 0, f"invalid lora_stack node {nid}", visited
+    lower = ct.lower()
+    if any(sub in lower for sub in CUSTOM_UNKNOWN_SUBSTRINGS):
+        return 0, f"unrecognized loader: {ct}", visited
+    visited.add(nid)
+    inputs = node.get("inputs")
+    if not isinstance(inputs, dict):
+        return 0, f"unresolvable lora_stack node: {ct}", visited
+    entries, upstream_links, err, recognized = _extract_lora_stack_entries(inputs, ct)
+    if err:
+        return 0, err, visited
+    if not recognized:
+        return 0, f"unresolvable lora_stack node: {ct}", visited
+    total = 0
+    for up_link in upstream_links:
+        up_bytes, up_err, _ = _resolve_lora_stack(prompt, up_link, visited)
+        if up_err:
+            return 0, up_err, visited
+        total += up_bytes
+    for lora_name, _, _ in entries:
+        size = _resolve_model_size(lora_name, ("loras",))
+        if size is None:
+            return 0, f"unresolved lora file {lora_name}", visited
+        total += size
+    return total, None, visited
+
+
+def _resolve_timeline_lora_overrides(prompt: dict, router_inputs: dict) -> tuple[int, str | None]:
+    """Resolve active per-clip lora_overrides from a connected H3C_Timeline segment into bytes."""
+    seg_link = router_inputs.get("segment")
+    if not _is_link(seg_link):
+        return 0, None
+    seg_node = prompt.get(seg_link[0])
+    if not isinstance(seg_node, dict) or seg_node.get("class_type") != "H3C_Timeline":
+        return 0, None
+    tl_inputs = seg_node.get("inputs")
+    if not isinstance(tl_inputs, dict):
+        return 0, None
+    raw_tl = tl_inputs.get("timeline")
+    if isinstance(raw_tl, (list, tuple)):
+        return 0, "linked timeline input on H3C_Timeline"
+    if not isinstance(raw_tl, str) or not raw_tl.strip():
+        return 0, None
+    try:
+        data = json.loads(raw_tl)
+    except ValueError:
+        return 0, "invalid timeline JSON on H3C_Timeline"
+    if not isinstance(data, dict):
+        return 0, None
+    boxes = data.get("boxes")
+    if not isinstance(boxes, list) or not boxes:
+        return 0, None
+    render_box = data.get("render_box")
+    if isinstance(render_box, int) and not isinstance(render_box, bool) and 1 <= render_box <= len(boxes):
+        target_boxes = [boxes[render_box - 1]]
+    else:
+        target_boxes = boxes
+
+    peak_box_bytes = 0
+    for box in target_boxes:
+        if not isinstance(box, dict):
+            continue
+        overrides = box.get("lora_overrides")
+        if not isinstance(overrides, list) or not overrides:
+            continue
+        box_bytes = 0
+        for item in overrides:
+            if not isinstance(item, dict) or not item.get("enabled", True):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or name.strip() in ("", "None"):
+                continue
+            sm = item.get("strength_model", 1.0)
+            sc = item.get("strength_clip")
+            if _is_zero(sm) and (sc is None or _is_zero(sc)):
+                continue
+            size = _resolve_model_size(name.strip(), ("loras",))
+            if size is None:
+                return 0, f"unresolved lora file {name.strip()}"
+            box_bytes += size
+        peak_box_bytes = max(peak_box_bytes, box_bytes)
+    return peak_box_bytes, None
+
+
 def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEstimate:
     """Statically estimate peak GPU weight stage and video/unknown flags for a ComfyUI prompt."""
     if not isinstance(prompt, dict) or not prompt:
@@ -408,15 +589,36 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
 
     is_video = any(_is_video_node(ct) for _, ct in types)
 
+    # Pre-resolve linked lora_stack upstream nodes consumed by known H3C nodes so static stack
+    # providers are accounted for in lora_stage and not misflagged as unknown loaders.
+    resolved_stack_nodes: set[str] = set()
+    pre_lora_bytes = 0
+    for node, ct in types:
+        if ct not in ("H3C_PH3ImageStill", "H3C_MiniMaxH3ImageStill", "H3C_ClipLoraRouter"):
+            continue
+        node_inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        if isinstance(node_inputs.get("lora_stack"), (list, tuple)):
+            stack_bytes, stack_err, stack_ids = _resolve_lora_stack(prompt, node_inputs["lora_stack"])
+            if stack_err:
+                return PromptVramEstimate(True, is_video, 0, True, stack_err)
+            pre_lora_bytes += stack_bytes
+            resolved_stack_nodes.update(stack_ids)
+
+    node_id_by_obj = {id(n): nid for nid, n in prompt.items() if isinstance(n, dict)}
+
     clip_stage = 0
     unet_stage = 0
-    lora_stage = 0
+    lora_stage = pre_lora_bytes
     controlnet_stage = 0
     vae_stage = 0
     checkpoint_stage = 0
     other_stage = 0
 
     for node, ct in types:
+        nid = node_id_by_obj.get(id(node))
+        if nid is not None and nid in resolved_stack_nodes:
+            continue
+
         if _is_unknown_loader(ct):
             return PromptVramEstimate(True, is_video, 0, True, f"unrecognized loader: {ct}")
 
@@ -509,9 +711,13 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
                 return PromptVramEstimate(True, is_video, 0, True, err)
             other_stage = max(other_stage, size)
 
+        elif ct == "H3C_ClipLoraRouter":
+            tl_bytes, tl_err = _resolve_timeline_lora_overrides(prompt, inputs)
+            if tl_err:
+                return PromptVramEstimate(True, is_video, 0, True, tl_err)
+            lora_stage += tl_bytes
+
         elif ct in ("H3C_PH3ImageStill", "H3C_MiniMaxH3ImageStill"):
-            if isinstance(inputs.get("lora_stack"), (list, tuple)):
-                return PromptVramEstimate(True, is_video, 0, True, f"linked lora_stack on {ct}")
             diff_sz, err = _resolve_filename_input(inputs, "diffusion_model", ("diffusion_models",), ct)
             if err:
                 return PromptVramEstimate(True, is_video, 0, True, err)

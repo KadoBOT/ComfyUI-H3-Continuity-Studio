@@ -747,6 +747,22 @@ async def refmod_library(request):
         return web.json_response({"entries": [], "error": str(error)}, status=400)
 
 
+def _installed_loras():
+    import folder_paths
+    try:
+        names = sorted(str(item) for item in (folder_paths.get_filename_list("loras") or []) if item)
+    except Exception:
+        names = []
+    return {"loras": names, "entries": [{"name": name} for name in names]}
+
+
+async def lora_library(request):
+    try:
+        return web.json_response(await _run(_FAST_EXECUTOR, _installed_loras))
+    except (ValueError, OSError) as error:
+        return web.json_response({"loras": [], "entries": [], "error": str(error)}, status=400)
+
+
 async def refmod_thumbnail(request):
     def _find(name):
         pack, _ = refmods.backend()
@@ -1773,6 +1789,7 @@ def register():
     routes.post("/h3c/stills/result")(still_result)
     routes.get("/h3c/refmods")(refmod_library)
     routes.get("/h3c/refmods/thumbnail")(refmod_thumbnail)
+    routes.get("/h3c/loras")(lora_library)
     routes.post(OUTLINE_ROUTE)(story_outline)
     routes.post(EXPAND_ROUTE)(story_expand)
     routes.post(RIPPLE_ROUTE)(story_ripple)

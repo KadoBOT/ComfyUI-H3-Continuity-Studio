@@ -7,7 +7,7 @@ import re
 import uuid
 from pathlib import Path
 
-from .. import timeline_prepare
+from .. import timeline as timeline_rules, timeline_prepare
 from .contracts import APIError, canonical, digest
 
 
@@ -177,22 +177,176 @@ def production_size_record(saved, width, height):
     return record
 
 
+_IMMUTABLE_ALLOWED_SETTINGS = frozenset({"width", "height", "lora_overrides"})
+
+
+def _installed_loras():
+    """Return the set of installed LoRA filenames from ComfyUI's models/loras folder."""
+    import folder_paths
+    try:
+        items = folder_paths.get_filename_list("loras") or []
+    except Exception:
+        items = []
+    return set(items), folder_paths
+
+
+def _lora_is_installed(name, installed_set, folder_paths_mod):
+    if name in installed_set:
+        return True
+    normalized = name.replace("\\", "/")
+    if any(item.replace("\\", "/") == normalized for item in installed_set):
+        return True
+    try:
+        return bool(folder_paths_mod.get_full_path("loras", name))
+    except Exception:
+        return False
+
+
+def validate_lora_overrides(raw, *, path="/settings/lora_overrides"):
+    """Validate a list of LoRA override dicts and confirm every filename exists in models/loras."""
+    if not isinstance(raw, list):
+        raise ProductionSizeError("invalid_lora_overrides", f"{path} must be a list of LoRA override objects.", path=path)
+    normalized = []
+    for index, item in enumerate(raw):
+        item_path = f"{path}/{index}"
+        try:
+            normalized.append(timeline_rules.normalize_lora_override(item, item_path))
+        except ValueError as err:
+            raise ProductionSizeError("invalid_lora_overrides", str(err), path=item_path) from None
+    if not normalized:
+        return normalized
+    installed_set, fp = _installed_loras()
+    for index, entry in enumerate(normalized):
+        if not _lora_is_installed(entry["name"], installed_set, fp):
+            raise ProductionSizeError(
+                "unknown_lora",
+                f"LoRA '{entry['name']}' is not installed in models/loras.",
+                status=422,
+                path=f"{path}/{index}/name",
+                details={"lora": entry["name"]},
+            )
+    return normalized
+
+
+def _validate_timeline_lora_overrides(timeline_obj):
+    """Validate any per-box lora_overrides in a timeline payload against models/loras."""
+    boxes = timeline_obj.get("boxes") if isinstance(timeline_obj, dict) else None
+    if not isinstance(boxes, list):
+        return False
+    has_any = False
+    for index, box in enumerate(boxes):
+        if not isinstance(box, dict):
+            continue
+        raw = box.get("lora_overrides")
+        if raw is None or raw == []:
+            continue
+        validated = validate_lora_overrides(raw, path=f"/timeline/boxes/{index}/lora_overrides")
+        if timeline_rules.active_lora_overrides(validated):
+            has_any = True
+    return has_any
+
+
+def _next_api_node_id(api):
+    numeric = [int(k) for k in api if isinstance(k, str) and k.isdigit()]
+    return str(max(numeric, default=0) + 1)
+
+
+def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False):
+    """Chain settings-level LoraLoaderModelOnly nodes and/or H3C_ClipLoraRouter into a cloned API graph."""
+    active_settings = timeline_rules.active_lora_overrides(settings_loras)
+    if not active_settings and not has_box_loras:
+        return workflow
+    api = workflow.get("api")
+    target = workflow.get("timeline_node")
+    if not isinstance(api, dict) or not target or target not in api:
+        return workflow
+    # Find the final model node feeding sampling/shift nodes (e.g. MiniMaxH3SigmaShift, BasicGuider, BasicScheduler).
+    consumers = []
+    source_link = None
+    for nid, node in api.items():
+        if not isinstance(node, dict):
+            continue
+        ct = node.get("class_type")
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        model_in = inputs.get("model")
+        if ct in ("MiniMaxH3SigmaShift", "BasicGuider", "BasicScheduler", "CFGGuider", "KSampler", "KSamplerAdvanced") and isinstance(model_in, list) and len(model_in) == 2:
+            if source_link is None:
+                source_link = list(model_in)
+            if model_in == source_link:
+                consumers.append(nid)
+    if source_link is None:
+        return workflow
+
+    current_link = source_link
+    for entry in active_settings:
+        new_id = _next_api_node_id(api)
+        api[new_id] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": current_link,
+                "lora_name": entry["name"],
+                "strength_model": entry["strength_model"],
+            },
+        }
+        current_link = [new_id, 0]
+
+    if has_box_loras and not any(
+        isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter" for n in api.values()
+    ):
+        router_id = _next_api_node_id(api)
+        router_inputs = {
+            "model": current_link,
+            "segment": [target, 3],
+        }
+        clip_in = api[target].get("inputs", {}).get("clip")
+        if isinstance(clip_in, list) and len(clip_in) == 2:
+            router_inputs["clip"] = list(clip_in)
+        api[router_id] = {
+            "class_type": "H3C_ClipLoraRouter",
+            "inputs": router_inputs,
+        }
+        current_link = [router_id, 0]
+
+    for nid in consumers:
+        api[nid]["inputs"]["model"] = list(current_link)
+    return workflow
+
+
 def production_size(profile, settings):
-    """None without a size change, else the rewritten workflow and its record."""
+    """None without a size change, else the rewritten workflow and its record.
+    On immutable profiles, only width, height (together), and lora_overrides are allowlisted."""
     if not settings:
         return None
-    if not isinstance(settings, dict) or set(settings) != {"width", "height"}:
+    if not isinstance(settings, dict):
         raise ProductionSizeError(
             "immutable_profile",
-            "Technical settings belong to this saved workflow; upload a new revision. Only width and height may change, "
-            "together, at the saved pixel count.", status=409)
+            "Technical settings belong to this saved workflow; upload a new revision. Only width, height (together), "
+            "and lora_overrides may change.", status=409)
+    keys = set(settings)
+    if not keys <= _IMMUTABLE_ALLOWED_SETTINGS or (("width" in keys) != ("height" in keys)):
+        raise ProductionSizeError(
+            "immutable_profile",
+            "Technical settings belong to this saved workflow; upload a new revision. Only width and height (together) "
+            "and lora_overrides may change.", status=409)
+    if "lora_overrides" in settings:
+        validate_lora_overrides(settings["lora_overrides"], path="/settings/lora_overrides")
+    if "width" not in settings:
+        return None
     width, height = settings["width"], settings["height"]
     for key, value in (("width", width), ("height", height)):
         if (type(value) is not int or value % PRODUCTION_SIZE_MULTIPLE
                 or not PRODUCTION_SIZE_LIMITS[0] <= value <= PRODUCTION_SIZE_LIMITS[1]):
             raise ProductionSizeError("invalid_production_size",
                 f"settings.{key} must be a multiple of {PRODUCTION_SIZE_MULTIPLE} between 32 and 16384.", path="/settings/" + key)
-    saved = production_saved_size(profile)
+    try:
+        saved = production_saved_size(profile)
+    except ProductionSizeError:
+        workflow = profile.get("workflow") if isinstance(profile, dict) else None
+        api = workflow.get("api") if isinstance(workflow, dict) else None
+        tl_inputs = api.get(workflow.get("timeline_node"), {}).get("inputs", {}) if isinstance(api, dict) else {}
+        if (tl_inputs.get("width"), tl_inputs.get("height")) == (width, height):
+            return None
+        raise
     if (width, height) == saved["first"]:
         return None
     record = production_size_record(saved, width, height)
@@ -378,13 +532,25 @@ class Profiles:
 
     def prepare(self, profile, sequence, body, resolved_assets):
         production = None
-        if profile.get("immutable_settings") is True and body.get("settings"):
-            try:
-                production = production_size(profile, body["settings"])
-            except ProductionSizeError as error:
-                raise APIError(error.code, str(error), status=error.status, path=error.path, details=error.details) from None
+        raw_settings = copy.deepcopy(body.get("settings", {}))
+        validated_settings_loras = None
+        has_box_loras = False
+        try:
+            if profile.get("immutable_settings") is True and raw_settings:
+                production = production_size(profile, raw_settings)
+            if isinstance(raw_settings, dict) and "lora_overrides" in raw_settings:
+                validated_settings_loras = validate_lora_overrides(
+                    raw_settings.pop("lora_overrides"), path="/settings/lora_overrides"
+                )
+            has_box_loras = _validate_timeline_lora_overrides(body.get("timeline"))
+        except ProductionSizeError as error:
+            raise APIError(error.code, str(error), status=error.status, path=error.path, details=error.details) from None
+        workflow = production["workflow"] if production else copy.deepcopy(profile["workflow"])
+        workflow = _inject_lora_overrides(
+            workflow, settings_loras=validated_settings_loras, has_box_loras=has_box_loras
+        )
         request = {"version": 1, "name": sequence, "timeline": copy.deepcopy(body["timeline"]),
-                   "settings": copy.deepcopy(body.get("settings", {})), "workflow": production["workflow"] if production else copy.deepcopy(profile["workflow"]),
+                   "settings": raw_settings, "workflow": workflow,
                    "assets": copy.deepcopy(resolved_assets), "semantic_boxes": copy.deepcopy(body.get("semantic_boxes", {}))}
         prepared = timeline_prepare.prepare(request)
         if not prepared.get("ok"):
@@ -393,6 +559,8 @@ class Profiles:
             raise APIError("invalid_timeline", error["message"], path=pointer)
         if production:
             prepared["production_size"] = production["record"]
+        if validated_settings_loras is not None:
+            prepared["lora_overrides"] = validated_settings_loras
         return prepared
 
     def workflow(self, profile, project, *, mode="fork"):

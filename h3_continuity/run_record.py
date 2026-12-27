@@ -27,7 +27,13 @@ def of(node, segment=None):
             found["prompt"] = prompt
         metadata = found or None
     continues = getattr(segment, "carried_video", None) is not None
-    return Run(metadata, None if prompt is None else generation(prompt, getattr(hidden, "unique_id", None), continues))
+    lora_overrides = getattr(segment, "lora_overrides", None)
+    return Run(
+        metadata,
+        None if prompt is None else generation(
+            prompt, getattr(hidden, "unique_id", None), continues, lora_overrides=lora_overrides
+        ),
+    )
 
 
 def _metadata_disabled():
@@ -39,11 +45,11 @@ def _metadata_disabled():
     return bool(getattr(args, "disable_metadata", False))
 
 
-def generation(prompt, node_id=None, continues=False):
+def generation(prompt, node_id=None, continues=False, lora_overrides=None):
     """{"models": [name], "loras": [{"name", "strength"?}]}: what the nodes that node `node_id` of `prompt` reads from
     loaded, from the farthest loader to the nearest. A LoRA switched off or at strength 0 is left out, and so is the
-    model H3 Continuation Model did not pass on: `continues` says whether this run continued the clip before. Without
-    `node_id` every node of the prompt counts."""
+    model H3 Continuation Model / H3 Clip LoRA Router did not pass on: `continues` says whether this run continued the
+    clip before. Active per-clip `lora_overrides` are appended in order. Without `node_id` every node of the prompt counts."""
     models, loras = [], []
     for node in reversed(_upstream(prompt, node_id, continues)):
         inputs = node.get("inputs")
@@ -55,6 +61,25 @@ def generation(prompt, node_id=None, continues=False):
         for lora in _loras(inputs):
             if lora not in loras:
                 loras.append(lora)
+    for override in lora_overrides or ():
+        if not isinstance(override, dict) or not override.get("enabled", True):
+            continue
+        name = override.get("name")
+        if not isinstance(name, str) or name in ("", "None"):
+            continue
+        sm = override.get("strength_model", 1.0)
+        sc = override.get("strength_clip")
+        sm_zero = not isinstance(sm, bool) and isinstance(sm, (int, float)) and sm == 0
+        sc_zero = sc is None or (not isinstance(sc, bool) and isinstance(sc, (int, float)) and sc == 0)
+        if sm_zero and sc_zero:
+            continue
+        entry = {"name": name}
+        if not isinstance(sm, bool) and isinstance(sm, (int, float)):
+            entry["strength"] = sm
+        if sc is not None and not isinstance(sc, bool) and isinstance(sc, (int, float)) and sc != 0:
+            entry["strength_clip"] = sc
+        if entry not in loras:
+            loras.append(entry)
     return {"models": models, "loras": loras}
 
 
@@ -77,7 +102,7 @@ def _upstream(prompt, node_id, continues):
         found.append(node)
         inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
         unused = None
-        if node.get("class_type") == "H3C_ContinuationModel":
+        if node.get("class_type") in ("H3C_ContinuationModel", "H3C_ClipLoraRouter"):
             unused = "model" if continues and _is_link(inputs.get("continuation_model")) else "continuation_model"
         queue.extend(str(value[0]) for name, value in inputs.items() if name != unused and _is_link(value))
     return found
