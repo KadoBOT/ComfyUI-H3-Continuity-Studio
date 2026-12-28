@@ -623,11 +623,12 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
             shift = min(shift, prev_tail_handle)
         cut_pos = max(cuts[i - 1], min(orig_ends[i], orig_starts[i] + shift))
         cuts[i] = cut_pos
-        shifts[i] = cut_pos - orig_starts[i]
-        # Clamp fade width to actual available output spans around the shifted cut.
-        left_avail = max(0, cut_pos - cuts[i - 1])
-        right_avail = max(0, orig_ends[i] - cut_pos)
-        fades[i] = min(resolved["fade_samples"], left_avail, right_avail)
+        actual_shift = cut_pos - orig_starts[i]
+        shifts[i] = actual_shift
+        # Clamp fade width to actual available non-padded spans around the shifted cut.
+        left_avail = min(max(0, cut_pos - cuts[i - 1]), max(0, curr_head_handle + actual_shift))
+        right_avail = min(max(0, orig_ends[i] - cut_pos), max(0, prev_tail_handle - actual_shift))
+        fades[i] = min(resolved["fade_samples"], left_avail + right_avail)
 
     def _source_pos_for(idx, out_sample):
         """Signed source sample index in `waves[idx]` corresponding to timeline `out_sample`."""
@@ -672,11 +673,34 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
             continue
         cut_pos = cuts[i]
         fade_len = fades[i]
+        applied_fade = False
         if fade_len >= 2 and waves[i - 1] is not None and waves[i] is not None:
+            min_c0 = max(
+                cuts[i - 1],
+                orig_starts[i - 1] - locals_[i - 1],
+                orig_starts[i] - locals_[i],
+            )
+            max_c1 = min(
+                cuts[i + 1],
+                orig_starts[i - 1] - locals_[i - 1] + waves[i - 1].shape[1],
+                orig_starts[i] - locals_[i] + waves[i].shape[1],
+            )
+            left_cap = max(0, cut_pos - min_c0)
+            right_cap = max(0, max_c1 - cut_pos)
             half_l = fade_len // 2
             half_r = fade_len - half_l
-            c0 = max(cuts[i - 1], cut_pos - half_l)
-            c1 = min(cuts[i + 1], cut_pos + half_r)
+            fade_l = min(half_l, left_cap)
+            fade_r = min(half_r, right_cap)
+            rem = fade_len - (fade_l + fade_r)
+            if rem > 0 and fade_l < left_cap:
+                add = min(rem, left_cap - fade_l)
+                fade_l += add
+                rem -= add
+            if rem > 0 and fade_r < right_cap:
+                add = min(rem, right_cap - fade_r)
+                fade_r += add
+            c0 = cut_pos - fade_l
+            c1 = cut_pos + fade_r
             actual_fade = c1 - c0
             if actual_fade >= 2:
                 a_src = _source_pos_for(i - 1, c0)
@@ -687,7 +711,8 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
                 w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
                 w_out = 1.0 - w_in
                 out[:, c0:c1] = a_slice * w_out + b_slice * w_in
-        elif crossfade_seconds > 0 and waves[i - 1] is not None and waves[i] is not None:
+                applied_fade = True
+        if not applied_fade and crossfade_seconds > 0 and waves[i - 1] is not None and waves[i] is not None:
             _declick_cut(out, cut_pos, cuts[i + 1] - cut_pos, cuts[i + 1], sample_rate)
 
     if crossfade_seconds > 0 and 0 < real_end < total:
@@ -1207,12 +1232,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     applied_transitions = 0
     # Precompute frame picks & transition spans when re-encoding with active visual transitions.
     pre_picks = None
+    pre_src_counts = None
     tr_spans = [(0, 0)] * len(windows)
     if not copy and has_transitions:
         pre_picks = []
+        pre_src_counts = []
         pre_clock = Fraction(0)
         for (video, start, frames), signature in zip(windows, signatures):
-            p, pre_clock = _picks(start, _source_frames(video, start, frames), signature[4], rate, pre_clock)
+            src_count = _source_frames(video, start, frames)
+            pre_src_counts.append(src_count)
+            p, pre_clock = _picks(start, src_count, signature[4], rate, pre_clock)
             pre_picks.append(p)
         for idx in range(1, len(windows)):
             tr = active_trs[idx]
@@ -1243,10 +1272,13 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                     source = source_container.streams.video[0]
                     if not copy:
                         source_space = signature[5]
+                        source_rate = Fraction(signature[4])
                         if pre_picks is not None:
                             picks = pre_picks[idx]
+                            src_count = pre_src_counts[idx]
                         else:
-                            picks, clock = _picks(start, _source_frames(video, start, frames), signature[4], rate, clock)
+                            src_count = _source_frames(video, start, frames)
+                            picks, clock = _picks(start, src_count, source_rate, rate, clock)
                         convert = source_space != space
                         if convert:
                             converted.add(os.path.basename(video))
@@ -1269,25 +1301,43 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         in_right = in_tr["right"] if in_tr is not None else 0
                         in_total = in_left + in_right
                         b_pre_handles = {}
-                        b_pre_start = max(0, picks[0] - in_left) if (in_tr is not None and picks and in_left > 0) else -1
-                        b_pre_end = picks[0] if (in_tr is not None and picks and in_left > 0) else -1
+                        b_pre_indices = (
+                            [
+                                max(0, start + math.floor((k - in_left + Fraction(1, 2)) * source_rate / rate))
+                                for k in range(in_left)
+                            ]
+                            if (in_tr is not None and picks and in_left > 0)
+                            else []
+                        )
+                        b_pre_needed = {h for h in b_pre_indices if h < picks[0]} if picks else set()
                         in_a_flushed = False
-                        a_handle_start = (picks[-1] + 1) if (next_tr is not None and next_right > 0 and picks) else None
-                        a_handle_end = (a_handle_start + next_right) if a_handle_start is not None else None
+                        a_end_src = start + src_count
+                        a_post_indices = (
+                            [
+                                a_end_src + math.floor((j + Fraction(1, 2)) * source_rate / rate)
+                                for j in range(next_right)
+                            ]
+                            if (next_tr is not None and next_right > 0 and picks)
+                            else []
+                        )
+                        a_post_needed = set(a_post_indices)
+                        a_post_max = max(a_post_needed) if a_post_needed else -1
+                        a_post_decoded = {}
                         last_visible_rgb = None
                         position = 0
                         for number, frame in enumerate(source_container.decode(source)):
                             if check_cancel is not None and (number % _CANCEL_CHECK_INTERVAL == 0):
                                 check_cancel()
                             # Collect incoming B pre-roll trim handles before picks[0]
-                            if in_tr is not None and not in_a_flushed and b_pre_start <= number < b_pre_end:
+                            if in_tr is not None and not in_a_flushed and number in b_pre_needed:
                                 b_pre_handles[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
                                 continue
                             if position >= len(picks):
                                 # Collect outgoing A post-roll trim handles after picks[-1]
-                                if a_handle_start is not None and a_handle_start <= number < a_handle_end:
-                                    tr_a_handles.append(_frame_to_rgb(frame, source_space, space, width, height, color))
-                                    if len(tr_a_handles) >= next_right:
+                                if a_post_needed and number <= a_post_max:
+                                    if number in a_post_needed:
+                                        a_post_decoded[number] = _frame_to_rgb(frame, source_space, space, width, height, color)
+                                    if number >= a_post_max:
                                         break
                                     continue
                                 break
@@ -1304,10 +1354,10 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     tr_info = in_tr["tr"]
                                     for k, a_rgb in enumerate(in_tr["a_tail"]):
                                         progress = (k + 0.5) / max(1, in_total)
-                                        h_idx = picks[0] - (in_left - k)
+                                        h_idx = b_pre_indices[k] if k < len(b_pre_indices) else picks[0]
                                         b_ref = b_pre_handles.get(h_idx, b0_rgb)
                                         blended_rgb = cut_transitions.blend_frame(
-                                            a_rgb, b_ref, tr_info["type"], progress, tr_info["direction"]
+                                            a_rgb, b_ref, tr_info["type"], progress, tr_info["direction"], space=space
                                         )
                                         out = _rgb_to_frame(blended_rgb, video_stream, space, hdr)
                                         out.pts, out.time_base = encoded, 1 / rate
@@ -1331,7 +1381,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                         a_handles = in_tr["a_handles"]
                                         a_ref = a_handles[position] if position < len(a_handles) else in_tr["a_last"]
                                         rgb = cut_transitions.blend_frame(
-                                            a_ref, rgb, tr_info["type"], progress, tr_info["direction"]
+                                            a_ref, rgb, tr_info["type"], progress, tr_info["direction"], space=space
                                         )
                                     if needs_gain:
                                         w_decay = 0.5 * (1.0 + math.cos(math.pi * (position + 1) / (decay_len + 1)))
@@ -1383,6 +1433,13 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                             in_a_flushed = True
                         incoming_gain = 1.0
                         if next_tr is not None and next_left + next_right > 0:
+                            if a_post_indices and a_post_decoded:
+                                last_post = None
+                                for h_idx in a_post_indices:
+                                    if h_idx in a_post_decoded:
+                                        last_post = a_post_decoded[h_idx]
+                                    if last_post is not None:
+                                        tr_a_handles.append(last_post)
                             a_last = tr_tail_buf[-1] if tr_tail_buf else last_visible_rgb
                             pending_tr = {
                                 "tr": next_tr,
