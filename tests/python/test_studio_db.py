@@ -726,6 +726,207 @@ class StudioDbTest(unittest.TestCase):
         self.assertEqual(fts_keys, ["legacy-2"])
         self.assertEqual(map_keys, ["legacy-2"])
 
+    def test_legacy_state_migration_defers_flag_on_lookup_and_glob_errors_then_recovers(self):
+        state_dir = self.root / "h3c_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        wf_hash = studio_db.key_hash("workflow", "transient-g1", "workflow")
+        (state_dir / f"{wf_hash}.json").write_text(
+            json.dumps({"revision": 3, "value": {"1/H3C_Story/state": "{}"}}),
+            encoding="utf-8",
+        )
+
+        target = studio_db.db_path()
+        real_path = studio_db._canonical_path(target)
+        studio_db._SCHEMA_READY.discard(real_path)
+        studio_db._MIGRATED_PATHS.discard(real_path)
+
+        def _fail_state(name="system"):
+            if name == "h3c_state":
+                raise RuntimeError("h3c_state unavailable")
+            return str(self.root / name)
+
+        with mock.patch("folder_paths.get_system_user_directory", side_effect=_fail_state):
+            self.assertEqual(studio_db.migrate_h3c_state_if_needed(target), 0)
+
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_state_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(flag)
+
+        with mock.patch.object(Path, "glob", side_effect=OSError("scandir failed")):
+            self.assertEqual(studio_db.migrate_h3c_state_if_needed(target), 0)
+
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_state_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(flag)
+
+        # After recovery, migration imports the legacy record and sets the completion flag.
+        self.assertEqual(studio_db.migrate_h3c_state_if_needed(target), 1)
+        self.assertEqual(studio_db.migrate_h3c_state_if_needed(target), 0)
+        self.assertEqual(studio_db.kv_read("workflow", "transient-g1", "workflow")["revision"], 3)
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_state_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(flag)
+        self.assertEqual(flag["value"], "1")
+
+    def test_legacy_agent_migration_defers_flag_on_lookup_and_glob_errors_then_recovers(self):
+        agent_dir = self.root / "h3c_agent" / "projects"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        agent_hash = hashlib.sha256("transient-agent".encode()).hexdigest()
+        (agent_dir / f"{agent_hash}.json").write_text(
+            json.dumps({"target": {"kind": "native", "graph": "transient-agent"}, "revision": 2}),
+            encoding="utf-8",
+        )
+
+        target = studio_db.db_path()
+        real_path = studio_db._canonical_path(target)
+        studio_db._SCHEMA_READY.discard(real_path)
+        studio_db._MIGRATED_PATHS.discard(real_path)
+
+        def _fail_agent(name="system"):
+            if name == "h3c_agent":
+                raise RuntimeError("h3c_agent unavailable")
+            return str(self.root / name)
+
+        with mock.patch("folder_paths.get_system_user_directory", side_effect=_fail_agent):
+            self.assertEqual(studio_db.migrate_h3c_agent_if_needed(target), 0)
+
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_agent_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(flag)
+
+        with mock.patch.object(Path, "glob", side_effect=OSError("glob failed")):
+            self.assertEqual(studio_db.migrate_h3c_agent_if_needed(target), 0)
+
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_agent_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(flag)
+
+        self.assertEqual(studio_db.migrate_h3c_agent_if_needed(target), 1)
+        self.assertEqual(studio_db.migrate_h3c_agent_if_needed(target), 0)
+        self.assertEqual(studio_db.agent_read("transient-agent")["revision"], 2)
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_agent_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(flag)
+        self.assertEqual(flag["value"], "1")
+
+    def test_ensure_initialized_distinguishes_folder_paths_error_from_non_default_path_and_retries(self):
+        default_db = studio_db.db_path()
+        real_default = studio_db._canonical_path(default_db)
+        isolated_db = str(self.root / "isolated" / "studio.sqlite3")
+
+        self.assertIs(studio_db._uses_folder_paths_root(default_db), True)
+        self.assertIs(studio_db._uses_folder_paths_root(isolated_db), False)
+        with mock.patch("folder_paths.get_system_user_directory", side_effect=RuntimeError("boom")):
+            self.assertIsNone(studio_db._uses_folder_paths_root(default_db))
+
+        state_dir = self.root / "h3c_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        wf_hash = studio_db.key_hash("workflow", "deferred-init-g1", "workflow")
+        (state_dir / f"{wf_hash}.json").write_text(
+            json.dumps({"revision": 6, "value": {"1/H3C_Story/state": "{}"}}),
+            encoding="utf-8",
+        )
+
+        studio_db._SCHEMA_READY.discard(real_default)
+        studio_db._MIGRATED_PATHS.discard(real_default)
+
+        from h3_continuity import project_store
+
+        with (
+            mock.patch("folder_paths.get_system_user_directory", side_effect=RuntimeError("projects root error")),
+            mock.patch.object(project_store, "migrate_h3c_projects_if_needed") as mock_proj_migrate,
+        ):
+            studio_db._ensure_initialized(default_db, real_default)
+            mock_proj_migrate.assert_not_called()
+
+        self.assertNotIn(real_default, studio_db._MIGRATED_PATHS)
+        self.assertFalse(
+            studio_db._meta_flags_present(
+                default_db,
+                ("h3c_state_migrated_v1", "h3c_agent_migrated_v1", "h3c_projects_migrated_v1"),
+            )
+        )
+
+        # Next call after folder_paths recovers completes migrations and caches real_default.
+        studio_db._ensure_initialized(default_db, real_default)
+        self.assertIn(real_default, studio_db._MIGRATED_PATHS)
+        self.assertTrue(
+            studio_db._meta_flags_present(
+                default_db,
+                ("h3c_state_migrated_v1", "h3c_agent_migrated_v1", "h3c_projects_migrated_v1"),
+            )
+        )
+        self.assertEqual(studio_db.kv_read("workflow", "deferred-init-g1", "workflow")["revision"], 6)
+
+    def test_ensure_initialized_omits_migrated_cache_when_state_migration_defers_then_retries(self):
+        state_dir = self.root / "h3c_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        wf_hash = studio_db.key_hash("workflow", "deferred-state-g1", "workflow")
+        (state_dir / f"{wf_hash}.json").write_text(
+            json.dumps({"revision": 9, "value": {"1/H3C_Story/state": "{}"}}),
+            encoding="utf-8",
+        )
+
+        default_db = studio_db.db_path()
+        real_default = studio_db._canonical_path(default_db)
+        studio_db._SCHEMA_READY.discard(real_default)
+        studio_db._MIGRATED_PATHS.discard(real_default)
+
+        def _fail_state_only(name="system"):
+            if name == "h3c_state":
+                raise RuntimeError("h3c_state temporarily offline")
+            return str(self.root / name)
+
+        with mock.patch("folder_paths.get_system_user_directory", side_effect=_fail_state_only):
+            with studio_db.connect(default_db):
+                pass
+
+        self.assertNotIn(real_default, studio_db._MIGRATED_PATHS)
+        self.assertFalse(studio_db._meta_flags_present(default_db, ("h3c_state_migrated_v1",)))
+        self.assertFalse(studio_db._meta_flags_present(default_db, ("h3c_projects_migrated_v1",)))
+
+        # Next connection after h3c_state recovers completes all migrations and caches real_default.
+        with studio_db.connect(default_db):
+            pass
+        self.assertIn(real_default, studio_db._MIGRATED_PATHS)
+        self.assertTrue(
+            studio_db._meta_flags_present(
+                default_db,
+                ("h3c_state_migrated_v1", "h3c_agent_migrated_v1", "h3c_projects_migrated_v1"),
+            )
+        )
+        self.assertEqual(studio_db.kv_read("workflow", "deferred-state-g1", "workflow")["revision"], 9)
+
 
 class SqliteBackedModulesTest(unittest.TestCase):
     def setUp(self):
