@@ -597,6 +597,105 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
             self.assertEqual(env_before["loaded_calls"], env_after["loaded_calls"])
             self.assertLess(cached_elapsed, uncached_elapsed)
 
+    def test_clip_lora_router_execute_applies_seam_lora_only_on_continuing_when_positive(self):
+        env = _make_fake_comfy_modules({
+            "stack_a.safetensors": "/loras/stack_a.safetensors",
+            "clip_b.safetensors": "/loras/clip_b.safetensors",
+        })
+        nodes_mod = self._load_apply_clip_loras(env)
+        nodes_mod.clear_clip_lora_cache()
+        base_model = env["FakeModelPatcher"]("base")
+        cont_model = env["FakeModelPatcher"]("cont")
+        base_clip = env["FakeClip"]("clip")
+
+        seam_calls = []
+
+        def fake_apply_seam(model, *, strength=1.0, seam_scoped=False, **_kw):
+            seam_calls.append((model.tag, strength, seam_scoped))
+            cloned = model.clone()
+            cloned.patches.append(("__seam_lora__", strength, seam_scoped))
+            if seam_scoped:
+                cloned.wrapper = "h3c_seam_continuity_lora"
+            return cloned
+
+        fake_lc = types.ModuleType("h3_continuity.learned_continuity")
+        fake_lc.apply_seam_continuity_lora = fake_apply_seam
+
+        patch_mods = {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+            "h3_continuity.learned_continuity": fake_lc,
+        }
+
+        fresh_seg = types.SimpleNamespace(carried_video=None, lora_overrides=[])
+        cont_seg_empty = types.SimpleNamespace(carried_video=object(), lora_overrides=[])
+        cont_seg_with_loras = types.SimpleNamespace(
+            carried_video=object(),
+            lora_overrides=[{"name": "clip_b.safetensors", "strength_model": 0.7, "strength_clip": 0.3}],
+        )
+        stack = [("stack_a.safetensors", 0.9, 0.2)]
+
+        with mock.patch.dict(sys.modules, patch_mods):
+            # 1. Fresh segment with seam_lora_strength > 0 -> untouched, seam LoRA NOT called.
+            out_fresh = nodes_mod.H3C_ClipLoraRouter.execute(
+                base_model, fresh_seg, clip=base_clip, continuation_model=cont_model,
+                seam_lora_strength=0.6, seam_lora_scoped=True,
+            )
+            self.assertIs(out_fresh.args[0], base_model)
+            self.assertIs(out_fresh.args[1], base_clip)
+            self.assertEqual(seam_calls, [])
+
+            # 2. Continuing segment with seam_lora_strength == 0.0 -> untouched, seam LoRA NOT called.
+            out_zero = nodes_mod.H3C_ClipLoraRouter.execute(
+                base_model, cont_seg_empty, clip=base_clip, continuation_model=cont_model,
+                seam_lora_strength=0.0, seam_lora_scoped=True,
+            )
+            self.assertIs(out_zero.args[0], cont_model)
+            self.assertEqual(seam_calls, [])
+
+            # 3. Continuing segment with seam_lora_strength > 0 and NO clip/stack LoRAs -> seam LoRA still applied.
+            out_seam_only = nodes_mod.H3C_ClipLoraRouter.execute(
+                base_model, cont_seg_empty, clip=base_clip, continuation_model=cont_model,
+                seam_lora_strength=0.5, seam_lora_scoped=False,
+            )
+            self.assertEqual(seam_calls, [("cont", 0.5, False)])
+            self.assertEqual(out_seam_only.args[0].patches, [("__seam_lora__", 0.5, False)])
+            self.assertEqual(cont_model.patches, [])
+
+            # 4. Continuing segment with seam_lora_scoped=False + lora_stack + lora_overrides -> seam applied FIRST.
+            out_global = nodes_mod.H3C_ClipLoraRouter.execute(
+                base_model, cont_seg_with_loras, clip=base_clip, continuation_model=cont_model,
+                lora_stack=stack, seam_lora_strength=0.6, seam_lora_scoped=False,
+            )
+            self.assertEqual(
+                out_global.args[0].patches,
+                [
+                    ("__seam_lora__", 0.6, False),
+                    ("/loras/stack_a.safetensors", 0.9, 0.2),
+                    ("/loras/clip_b.safetensors", 0.7, 0.3),
+                ],
+            )
+
+            # 5. Continuing segment with seam_lora_scoped=True + lora_stack + lora_overrides -> composes without mutating base/cont.
+            out_scoped = nodes_mod.H3C_ClipLoraRouter.execute(
+                base_model, cont_seg_with_loras, clip=base_clip, continuation_model=cont_model,
+                lora_stack=stack, seam_lora_strength=0.8, seam_lora_scoped=True,
+            )
+            self.assertEqual(
+                out_scoped.args[0].patches,
+                [
+                    ("__seam_lora__", 0.8, True),
+                    ("/loras/stack_a.safetensors", 0.9, 0.2),
+                    ("/loras/clip_b.safetensors", 0.7, 0.3),
+                ],
+            )
+
+        self.assertEqual(base_model.patches, [])
+        self.assertEqual(cont_model.patches, [])
+        self.assertEqual(base_clip.patches, [])
+
 
 class RunRecordClipLorasTest(unittest.TestCase):
     def test_generation_records_router_stack_and_per_clip_overrides(self):

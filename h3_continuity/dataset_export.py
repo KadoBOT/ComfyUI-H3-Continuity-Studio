@@ -33,6 +33,8 @@ OVERLAP_SUFFIX = "_overlap.mp4"
 MARKS_FILENAME = "takes_marks.json"
 SEQUENCE_MANIFEST_FILENAME = "manifest.json"
 VALID_LINK_MODES = ("hardlink", "copy")
+VALID_TAKE_KINDS = ("box", "bridge", "layer", "patch")
+DEFAULT_TAKE_KINDS = ("box", "layer")
 _MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
@@ -44,29 +46,52 @@ def datasets_root() -> str:
     return os.path.join(folder_paths.get_output_directory(), "h3_datasets")
 
 
-def read_safetensors_header(path: str) -> tuple[dict[str, Any] | None, list[str]]:
-    """Read `h3c` metadata and tensor names from a `.safetensors` file without loading tensors."""
+def _inspect_safetensors(path: str) -> tuple[bool, dict[str, Any] | None, list[str], str | None]:
+    """Validate a `.safetensors` header and tensor byte offsets without loading tensor data.
+
+    Returns `(ok, h3c_entry, tensor_names, error_reason)` where `error_reason` is
+    `None`, `"invalid_safetensors_header"`, or `"missing_video_tensor"`.
+    """
     try:
         file_size = os.path.getsize(path)
         if file_size < 8:
-            return None, []
+            return False, None, [], "invalid_safetensors_header"
         with open(path, "rb") as handle:
             raw_len = handle.read(8)
             if len(raw_len) != 8:
-                return None, []
+                return False, None, [], "invalid_safetensors_header"
             (header_len,) = struct.unpack("<Q", raw_len)
             if header_len == 0 or header_len > _MAX_SAFETENSORS_HEADER_BYTES or header_len > file_size - 8:
-                return None, []
+                return False, None, [], "invalid_safetensors_header"
             header_bytes = handle.read(header_len)
             if len(header_bytes) != header_len:
-                return None, []
+                return False, None, [], "invalid_safetensors_header"
         header = json.loads(header_bytes.decode("utf-8"))
     except (OSError, ValueError, struct.error, UnicodeDecodeError):
-        return None, []
+        return False, None, [], "invalid_safetensors_header"
     if not isinstance(header, dict):
-        return None, []
-    tensors = sorted(key for key in header.keys() if key != "__metadata__")
+        return False, None, [], "invalid_safetensors_header"
+
+    data_len = file_size - 8 - header_len
     meta = header.get("__metadata__")
+    if meta is not None and not isinstance(meta, dict):
+        return False, None, [], "invalid_safetensors_header"
+
+    tensors: list[str] = []
+    for key, info in header.items():
+        if key == "__metadata__":
+            continue
+        if not isinstance(info, dict):
+            return False, None, [], "invalid_safetensors_header"
+        offsets = info.get("data_offsets")
+        if not isinstance(offsets, list) or len(offsets) != 2:
+            return False, None, [], "invalid_safetensors_header"
+        start, end = offsets[0], offsets[1]
+        if type(start) is not int or type(end) is not int or start < 0 or end < start or end > data_len:
+            return False, None, [], "invalid_safetensors_header"
+        tensors.append(key)
+    tensors.sort()
+
     entry = None
     if isinstance(meta, dict) and isinstance(meta.get("h3c"), str):
         try:
@@ -75,6 +100,17 @@ def read_safetensors_header(path: str) -> tuple[dict[str, Any] | None, list[str]
                 entry = parsed
         except ValueError:
             entry = None
+
+    if "video" not in tensors:
+        return False, entry, tensors, "missing_video_tensor"
+    return True, entry, tensors, None
+
+
+def read_safetensors_header(path: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """Read `h3c` metadata and tensor names from a `.safetensors` file without loading tensors."""
+    _, entry, tensors, error = _inspect_safetensors(path)
+    if error == "invalid_safetensors_header":
+        return None, []
     return entry, tensors
 
 
@@ -139,6 +175,47 @@ def _tag_tokens(raw_tag: str) -> set[str]:
     return tokens
 
 
+def _normalize_kind_list(kinds: Any) -> list[str]:
+    if kinds is None:
+        return list(DEFAULT_TAKE_KINDS)
+    if isinstance(kinds, str):
+        items = [part.strip() for part in kinds.split(",")]
+    elif isinstance(kinds, (list, tuple, set)):
+        items = []
+        for item in kinds:
+            if not isinstance(item, str):
+                raise ValueError("include_kinds entries must be strings.")
+            items.append(item.strip())
+    else:
+        raise ValueError("include_kinds must be a list of strings.")
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for item in items:
+        if not item:
+            continue
+        key = item.lower()
+        if key not in VALID_TAKE_KINDS:
+            raise ValueError(f"include_kinds entries must be one of {', '.join(VALID_TAKE_KINDS)}.")
+        if key not in seen:
+            seen.add(key)
+            normalized.append(key)
+    if not normalized:
+        raise ValueError(f"include_kinds must include at least one of {', '.join(VALID_TAKE_KINDS)}.")
+    return normalized
+
+
+def _classify_take_kind(entry: dict[str, Any]) -> str:
+    """Classify a saved entry into 'box', 'bridge', 'layer', or 'patch' matching takes._target."""
+    record = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
+    if record.get("bridge") is not None:
+        return "bridge"
+    if record.get("layer") is not None:
+        return "layer"
+    if record.get("patch") is not None or entry.get("patch") is not None:
+        return "patch"
+    return "box"
+
+
 def _validate_filters(
     *,
     min_rating: int,
@@ -146,6 +223,8 @@ def _validate_filters(
     excluded_tags: Any,
     active_only: bool,
     continuation_only: bool,
+    include_kinds: Any,
+    include_partial_patches: bool,
     include_video: bool,
     include_overlap: bool,
     link_mode: str,
@@ -157,6 +236,8 @@ def _validate_filters(
         raise ValueError("active_only must be a boolean.")
     if not isinstance(continuation_only, bool):
         raise ValueError("continuation_only must be a boolean.")
+    if not isinstance(include_partial_patches, bool):
+        raise ValueError("include_partial_patches must be a boolean.")
     if not isinstance(include_video, bool):
         raise ValueError("include_video must be a boolean.")
     if not isinstance(include_overlap, bool):
@@ -167,12 +248,15 @@ def _validate_filters(
         raise ValueError(f"link_mode must be one of {', '.join(VALID_LINK_MODES)}.")
     req = _normalize_tag_list(required_tags, "required_tags")
     exc = _normalize_tag_list(excluded_tags, "excluded_tags")
+    kinds = _normalize_kind_list(include_kinds)
     return {
         "min_rating": min_rating,
         "required_tags": req,
         "excluded_tags": exc,
         "active_only": active_only,
         "continuation_only": continuation_only,
+        "include_kinds": kinds,
+        "include_partial_patches": include_partial_patches,
         "include_video": include_video,
         "include_overlap": include_overlap,
         "link_mode": link_mode,
@@ -329,25 +413,64 @@ def _resolve_prompt(
     if source_obj is None and isinstance(box_id, str):
         source_obj = boxes_by_id.get(box_id)
 
-    raw_spec = None
-    if isinstance(source_obj, dict) and source_obj.get("prompt_spec") is not None:
-        raw_spec = source_obj.get("prompt_spec")
-    elif isinstance(tl.get("prompt_spec"), dict):
-        raw_spec = tl.get("prompt_spec")
-
-    if raw_spec is not None:
-        validated = prompt_spec.validate_prompt_spec(raw_spec)
+    # 1. Recorded structured prompt_spec on the entry itself always wins.
+    if isinstance(tl.get("prompt_spec"), dict):
+        validated = prompt_spec.validate_prompt_spec(tl["prompt_spec"])
         compiled = prompt_spec.compile_prompt_spec(validated)
         return compiled, validated
 
-    for candidate in (
-        source_obj.get("prompt") if isinstance(source_obj, dict) else None,
-        tl.get("prompt"),
-        entry.get("description"),
-    ):
+    # 2. Recorded render-time text on the entry (timeline.prompt or description) takes
+    # precedence over current timeline box/layer prompts. Only attach the current
+    # timeline prompt_spec when its compiled text matches the recorded caption.
+    recorded: str | None = None
+    for candidate in (tl.get("prompt"), entry.get("description")):
         if isinstance(candidate, str) and candidate.strip():
-            return candidate.strip(), None
+            recorded = candidate.strip()
+            break
+
+    if recorded is not None:
+        if isinstance(source_obj, dict) and source_obj.get("prompt_spec") is not None:
+            try:
+                validated = prompt_spec.validate_prompt_spec(source_obj["prompt_spec"])
+                compiled = prompt_spec.compile_prompt_spec(validated)
+                if compiled.strip() == recorded:
+                    return recorded, validated
+            except ValueError:
+                pass
+        return recorded, None
+
+    # 3. Fallback to current timeline box/layer fields when no render-time caption exists.
+    if isinstance(source_obj, dict) and source_obj.get("prompt_spec") is not None:
+        validated = prompt_spec.validate_prompt_spec(source_obj["prompt_spec"])
+        compiled = prompt_spec.compile_prompt_spec(validated)
+        return compiled, validated
+
+    if isinstance(source_obj, dict):
+        tl_prompt = source_obj.get("prompt")
+        if isinstance(tl_prompt, str) and tl_prompt.strip():
+            return tl_prompt.strip(), None
     return "", None
+
+
+def _resolve_trim_fields(
+    entry: dict[str, Any],
+    source: str,
+    boxes_by_id: dict[str, dict[str, Any]],
+) -> dict[str, int]:
+    tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
+    box_id = tl.get("box")
+    active_box = boxes_by_id.get(box_id) if source == "active" and isinstance(box_id, str) else None
+
+    trims: dict[str, int] = {}
+    for key in ("trim_in", "trim_out", "trim_start_frames"):
+        for container in (entry, tl, active_box):
+            if not isinstance(container, dict):
+                continue
+            val = container.get(key)
+            if type(val) is int:
+                trims[key] = val
+                break
+    return trims
 
 
 def _safe_filename(name: Any) -> str | None:
@@ -397,7 +520,10 @@ def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[
                 continue
             latents.sort()
             latent_path = latents[0] if len(latents) == 1 else None
-            entry, tensors = read_safetensors_header(latent_path) if latent_path else (None, [])
+            if latent_path:
+                _, entry, tensors, header_error = _inspect_safetensors(latent_path)
+            else:
+                entry, tensors, header_error = None, [], None
             take_items.append(
                 {
                     "source": "take",
@@ -406,6 +532,8 @@ def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[
                     "entry": entry,
                     "latent_path": latent_path,
                     "tensors": tensors,
+                    "header_checked": latent_path is not None,
+                    "header_error": header_error,
                 }
             )
         take_items.sort(
@@ -479,6 +607,8 @@ def export_sequence_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_kinds: list[str] | tuple[str, ...] | None = None,
+    include_partial_patches: bool = False,
     include_video: bool = True,
     include_overlap: bool = True,
     link_mode: str = "hardlink",
@@ -498,6 +628,8 @@ def export_sequence_dataset(
         excluded_tags=excluded_tags,
         active_only=active_only,
         continuation_only=continuation_only,
+        include_kinds=include_kinds,
+        include_partial_patches=include_partial_patches,
         include_video=include_video,
         include_overlap=include_overlap,
         link_mode=link_mode,
@@ -525,11 +657,14 @@ def export_sequence_dataset(
 
     req_tags = filters["required_tags"]
     exc_tags = filters["excluded_tags"]
+    allowed_kinds = set(filters["include_kinds"])
+    allow_partial_patches = filters["include_partial_patches"]
 
     for item in candidates:
         source = item["source"]
         source_folder = item["source_folder"]
         entry = item["entry"]
+        kind = _classify_take_kind(entry) if isinstance(entry, dict) else None
 
         def _skip(reason: str) -> None:
             tl = entry.get("timeline") if isinstance(entry, dict) and isinstance(entry.get("timeline"), dict) else {}
@@ -540,6 +675,7 @@ def export_sequence_dataset(
                     "created": entry.get("created") if isinstance(entry, dict) else None,
                     "stem": entry.get("stem") if isinstance(entry, dict) else None,
                     "box_id": tl.get("box"),
+                    "kind": kind,
                     "reason": reason,
                 }
             )
@@ -548,12 +684,24 @@ def export_sequence_dataset(
             _skip("active_only")
             continue
 
+        if item.get("header_error") == "invalid_safetensors_header":
+            _skip("invalid_safetensors_header")
+            continue
+
         if not isinstance(entry, dict):
             _skip("unreadable_entry")
             continue
 
         if entry.get("imported"):
             _skip("imported_no_latents")
+            continue
+
+        if entry.get("latent_is_full_clip") is False and not allow_partial_patches:
+            _skip("partial_patch_latent")
+            continue
+
+        if kind not in allowed_kinds:
+            _skip("excluded_kind")
             continue
 
         latent_path = item["latent_path"]
@@ -589,20 +737,30 @@ def export_sequence_dataset(
             _skip("not_continuation")
             continue
 
-        tensors = item.get("tensors")
-        if tensors is None:
-            _, tensors = read_safetensors_header(latent_path)
+        if item.get("header_checked"):
+            tensors = item.get("tensors") or []
+            header_error = item.get("header_error")
+        else:
+            _, _, tensors, header_error = _inspect_safetensors(latent_path)
+
+        if header_error is not None:
+            _skip(header_error)
+            continue
 
         if isinstance(created, str) and created:
             seen_created.add(created)
 
         compiled_prompt, validated_spec = _resolve_prompt(entry, boxes_by_id, layers_by_key)
+        trim_fields = _resolve_trim_fields(entry, source, boxes_by_id)
         matched.append(
             {
                 "source": source,
                 "source_folder": source_folder,
                 "directory": item["directory"],
                 "entry": entry,
+                "kind": kind,
+                "latent_is_full_clip": bool(entry.get("latent_is_full_clip", True)),
+                "trim_fields": trim_fields,
                 "latent_path": latent_path,
                 "tensors": tensors,
                 "rating": rating,
@@ -671,6 +829,8 @@ def export_sequence_dataset(
                 "sample_id": sample_id,
                 "source": sample["source"],
                 "source_folder": sample["source_folder"],
+                "kind": sample["kind"],
+                "latent_is_full_clip": sample["latent_is_full_clip"],
                 "index": entry.get("index"),
                 "stem": stem,
                 "box_id": tl.get("box"),
@@ -692,6 +852,8 @@ def export_sequence_dataset(
                 "tensors": list(sample["tensors"]),
                 "files": files_map,
             }
+            for trim_key, trim_val in sample["trim_fields"].items():
+                record[trim_key] = trim_val
             if sample["prompt_spec"] is not None:
                 record["prompt_spec"] = sample["prompt_spec"]
             if video_meta is not None:
@@ -765,6 +927,8 @@ def export_project_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_kinds: list[str] | tuple[str, ...] | None = None,
+    include_partial_patches: bool = False,
     include_video: bool = True,
     include_overlap: bool = True,
     link_mode: str = "hardlink",
@@ -808,6 +972,8 @@ def export_project_dataset(
             excluded_tags=excluded_tags,
             active_only=active_only,
             continuation_only=continuation_only,
+            include_kinds=include_kinds,
+            include_partial_patches=include_partial_patches,
             include_video=include_video,
             include_overlap=include_overlap,
             link_mode=link_mode,
@@ -838,11 +1004,14 @@ def _filter_sequence_candidates(
     exc_tags = filters["excluded_tags"]
     active_only = filters["active_only"]
     continuation_only = filters["continuation_only"]
+    allowed_kinds = set(filters["include_kinds"])
+    allow_partial_patches = filters["include_partial_patches"]
 
     for item in candidates:
         source = item["source"]
         source_folder = item["source_folder"]
         entry = item["entry"]
+        kind = _classify_take_kind(entry) if isinstance(entry, dict) else None
 
         def _skip(reason: str) -> None:
             tl = entry.get("timeline") if isinstance(entry, dict) and isinstance(entry.get("timeline"), dict) else {}
@@ -852,6 +1021,7 @@ def _filter_sequence_candidates(
                 "created": entry.get("created") if isinstance(entry, dict) else None,
                 "stem": entry.get("stem") if isinstance(entry, dict) else None,
                 "box_id": tl.get("box"),
+                "kind": kind,
                 "reason": reason,
             }
             if project_id is not None:
@@ -863,11 +1033,20 @@ def _filter_sequence_candidates(
         if source == "take" and active_only:
             _skip("active_only")
             continue
+        if item.get("header_error") == "invalid_safetensors_header":
+            _skip("invalid_safetensors_header")
+            continue
         if not isinstance(entry, dict):
             _skip("unreadable_entry")
             continue
         if entry.get("imported"):
             _skip("imported_no_latents")
+            continue
+        if entry.get("latent_is_full_clip") is False and not allow_partial_patches:
+            _skip("partial_patch_latent")
+            continue
+        if kind not in allowed_kinds:
+            _skip("excluded_kind")
             continue
         latent_path = item["latent_path"]
         if not latent_path or not os.path.isfile(latent_path):
@@ -902,20 +1081,30 @@ def _filter_sequence_candidates(
             _skip("not_continuation")
             continue
 
-        tensors = item.get("tensors")
-        if tensors is None:
-            _, tensors = read_safetensors_header(latent_path)
+        if item.get("header_checked"):
+            tensors = item.get("tensors") or []
+            header_error = item.get("header_error")
+        else:
+            _, _, tensors, header_error = _inspect_safetensors(latent_path)
+
+        if header_error is not None:
+            _skip(header_error)
+            continue
 
         if isinstance(created, str) and created:
             seen_created.add(created)
 
         compiled_prompt, validated_spec = _resolve_prompt(entry, boxes_by_id, layers_by_key)
+        trim_fields = _resolve_trim_fields(entry, source, boxes_by_id)
         matched.append(
             {
                 "source": source,
                 "source_folder": source_folder,
                 "directory": item["directory"],
                 "entry": entry,
+                "kind": kind,
+                "latent_is_full_clip": bool(entry.get("latent_is_full_clip", True)),
+                "trim_fields": trim_fields,
                 "latent_path": latent_path,
                 "tensors": tensors,
                 "rating": rating,
@@ -938,6 +1127,8 @@ def export_sequences_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_kinds: list[str] | tuple[str, ...] | None = None,
+    include_partial_patches: bool = False,
     include_video: bool = True,
     include_overlap: bool = True,
     link_mode: str = "hardlink",
@@ -966,6 +1157,8 @@ def export_sequences_dataset(
         excluded_tags=excluded_tags,
         active_only=active_only,
         continuation_only=continuation_only,
+        include_kinds=include_kinds,
+        include_partial_patches=include_partial_patches,
         include_video=include_video,
         include_overlap=include_overlap,
         link_mode=link_mode,
@@ -1155,6 +1348,8 @@ def export_sequences_dataset(
                 "split": split_label,
                 "source": sample["source"],
                 "source_folder": sample["source_folder"],
+                "kind": sample["kind"],
+                "latent_is_full_clip": sample["latent_is_full_clip"],
                 "index": entry.get("index"),
                 "stem": stem,
                 "box_id": tl.get("box"),
@@ -1176,6 +1371,8 @@ def export_sequences_dataset(
                 "tensors": list(sample["tensors"]),
                 "files": files_map,
             }
+            for trim_key, trim_val in sample["trim_fields"].items():
+                record[trim_key] = trim_val
             if sample["prompt_spec"] is not None:
                 record["prompt_spec"] = sample["prompt_spec"]
             if video_meta is not None:
@@ -1282,6 +1479,8 @@ def export_corpus_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_kinds: list[str] | tuple[str, ...] | None = None,
+    include_partial_patches: bool = False,
     include_video: bool = True,
     include_overlap: bool = True,
     link_mode: str = "hardlink",
@@ -1379,6 +1578,8 @@ def export_corpus_dataset(
             excluded_tags=excluded_tags,
             active_only=active_only,
             continuation_only=continuation_only,
+            include_kinds=include_kinds,
+            include_partial_patches=include_partial_patches,
             include_video=include_video,
             include_overlap=include_overlap,
             link_mode=link_mode,

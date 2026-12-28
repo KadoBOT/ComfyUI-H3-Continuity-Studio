@@ -135,6 +135,8 @@ class DomainTest(unittest.TestCase):
             excluded_tags=['blurry'],
             active_only=False,
             continuation_only=True,
+            include_kinds=['box', 'layer', 'patch'],
+            include_partial_patches=True,
             include_video=True,
             include_overlap=True,
             link_mode='hardlink',
@@ -148,6 +150,8 @@ class DomainTest(unittest.TestCase):
         self.assertEqual(captured_dataset_body['required_tags'], ['keeper'])
         self.assertEqual(captured_dataset_body['excluded_tags'], ['blurry'])
         self.assertTrue(captured_dataset_body['continuation_only'])
+        self.assertEqual(captured_dataset_body['include_kinds'], ['box', 'layer', 'patch'])
+        self.assertTrue(captured_dataset_body['include_partial_patches'])
         self.assertEqual(captured_dataset_body['link_mode'], 'hardlink')
         with self.assertRaises(StudioError):
             self.tools.h3_export_dataset('   ')

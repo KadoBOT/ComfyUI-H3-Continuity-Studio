@@ -2,6 +2,7 @@
 import copy
 import math
 import os
+import re
 import threading
 from fractions import Fraction
 
@@ -15,6 +16,7 @@ from .timing import FPS
 
 _LOCK = threading.RLock()
 _JOBS = {}
+_TRACK_STEM_RE = re.compile(r'_tracks_[0-9a-f]{8}_stem_')
 
 
 def _trim_offset(parsed, entries, box_id):
@@ -222,21 +224,18 @@ def _track_frames(path, picks, size, source_space, target_space='sRGB'):
         yield last
 
 
-def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, delivery=None):
-    """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
-    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
-    effective_crf = spec['crf'] if spec.get('crf') is not None else crf
-    key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
-                      active_bridges=active_bridges, delivery=spec)
+def _prepare_rows(folder, name, parsed, manifest, crf, mode='full', *, active_bridges=None):
+    """Prepare substituted entries, edit-list rows, and loop-trim state without decoding any video frames."""
     view = manifest
     if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
         view, waiting = stacks.substitute(folder, parsed, manifest, len(parsed.boxes), crf, partial=mode!='full')
-        if waiting and mode == 'full': return None, ' '.join(waiting)
+        if waiting and mode == 'full':
+            return None, None, None, False, ' '.join(waiting)
     entries = _entries(view)
-    source=manifest.get('source')
-    if mode=='partial' and source:
-        entries['source']=dict(stem=name+'_source',frames=source['frames'],context_frames=0,
-                               video=dict(file=source['file'],fps=24),audio_sample_rate=None)
+    source = manifest.get('source')
+    if mode == 'partial' and source:
+        entries['source'] = dict(stem=name+'_source', frames=source['frames'], context_frames=0,
+                                 video=dict(file=source['file'], fps=24), audio_sample_rate=None)
     loop_trim = (mode == 'full' and rules.is_loop_trim_active(parsed))
     spans, rows = edit_list(parsed, view, loop_trim=loop_trim, active_bridges=active_bridges), []
     note = ''
@@ -244,14 +243,183 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         missing = _missing(folder, parsed, row, entries)
         if missing:
             note = f'Missing footage for clip {missing} at {row["start"]/FPS:.2f} s.'
-            if mode == 'full': return None, note
-            if mode == 'so_far': break
-            if source and row['end']<=source['frames'] and os.path.isfile(os.path.join(folder,source['file'])):
-                row={**row,'sources':[dict(id='source',first=row['start'],weight=1)],'sound':'source'}
+            if mode == 'full':
+                return None, None, None, False, note
+            if mode == 'so_far':
+                break
+            if source and row['end'] <= source['frames'] and os.path.isfile(os.path.join(folder, source['file'])):
+                row = {**row, 'sources': [dict(id='source', first=row['start'], weight=1)], 'sound': 'source'}
             else:
                 row = {**row, 'sources': [], 'sound': None, 'missing': missing}
         rows.append(row)
-    if not rows: return None, note or 'No visible footage is ready.'
+    if not rows:
+        return None, None, None, False, note or 'No visible footage is ready.'
+    return view, entries, rows, loop_trim, note
+
+
+def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=False, spec=None, source=None,
+                         box_index=None, tr_by_box=None):
+    """Assemble multi-track generated, soundtrack, routed mix, and per-slot stem audio without decoding video frames."""
+    spec = spec or {}
+    if box_index is None:
+        box_index = {box.id: idx for idx, box in enumerate(parsed.boxes)}
+    if tr_by_box is None:
+        tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
+    source_sound = None
+    if source and source.get('audio'):
+        from safetensors import safe_open
+        with safe_open(os.path.join(folder, source['audio']), framework='pt') as stream:
+            source_sound = (stream.get_tensor('waveform'), int(stream.metadata()['sample_rate']))
+    sound_items, own_sound, sound_cut_audio = [], [], []
+    prev_sound_id = None
+    prev_was_bridge = False
+    active_bridge_boxes = {
+        bridge['before']
+        for bridge in getattr(parsed, 'all_bridges', ()) or ()
+        if isinstance(bridge, dict) and bridge.get('bypass') is not True
+    }
+    waveform_cache = {}
+    for row in rows:
+        count = row['outputEnd'] - row['outputStart']
+        sound_id = row['sound']
+        entry = entries.get(sound_id)
+        if entry and entry.get('audio_sample_rate'):
+            if sound_id not in waveform_cache:
+                waveform_cache[sound_id] = store.load_waveform(folder, entry)
+            wave = waveform_cache[sound_id]
+        else:
+            wave = None
+        p = parsed.placements.get(row['sound'])
+        if p:
+            first = _trim_offset(parsed, entries, row['sound']) + row['start'] - p['start']
+        elif row['sources'] and row['sources'][0]['id'] == row['sound']:
+            first = row['sources'][0]['first']
+        else:
+            first = 0
+        rate = entry.get('audio_sample_rate') if wave is not None else None
+        is_source = row['sound'] == 'source' and source_sound
+        if is_source:
+            wave, rate = source_sound
+            first = row['start']
+        is_bridge_sound = bool(row['sound'] and str(row['sound']).startswith('bridge:'))
+        is_bridge_row = bool(row.get('bridgeId') or is_bridge_sound)
+        break_seam = bool(is_bridge_sound or is_source or entry is None)
+        continues_prev = (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
+                          and not parsed.boxes[box_index[row['sound']]].cut
+                          and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
+        played = store.played_frames(entry) if entry is not None and not break_seam else None
+        ca = None
+        if (not break_seam and not is_bridge_row and not prev_was_bridge
+                and prev_sound_id in box_index and row['sound'] in box_index
+                and row['sound'] not in active_bridge_boxes
+                and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id]):
+            tr = tr_by_box.get(row['sound'])
+            if cut_transitions.is_audio_active(tr):
+                ca = {
+                    'offset_frames': int(tr.get('audio_offset') or 0),
+                    'crossfade_frames': int(tr.get('audio_crossfade') or 0),
+                }
+        sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
+        sound_cut_audio.append(ca)
+        # Under a soundtrack, an inserted bridge still plays its own audio.
+        own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
+        prev_sound_id = None if break_seam else row['sound']
+        prev_was_bridge = is_bridge_row
+    generated_sound = media.assemble_entry_audio(
+        sound_items,
+        loop_wrap=loop_trim,
+        cut_audio=sound_cut_audio if any(sound_cut_audio) else None,
+    )
+    soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
+    soundtrack_sound = None
+    coverage = []
+    if soundtrack:
+        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(tracks.document(parsed)) if s['bridgeId']}
+        priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
+        for row, own in zip(rows, own_sound):
+            cnt = row['outputEnd'] - row['outputStart']
+            is_inserting = row['bridgeId'] in inserting_bridges
+            if is_inserting:
+                cov = []
+            elif row['bridgeId']:
+                owner_id = row['sound'] if row['sound'] in parsed.placements else None
+                if owner_id is None:
+                    active_p = sorted(
+                        (pl for pl in parsed.placements.values() if pl['start'] <= row['start'] < pl['end']),
+                        key=lambda pl: priority[pl['track']],
+                    )
+                    owner_id = active_p[-1]['id'] if active_p else None
+                owner_p = parsed.placements.get(owner_id) if owner_id else None
+                if owner_p is not None:
+                    owner_entry = entries.get(owner_id) or {}
+                    owner_trim = int(owner_entry.get('trim_in') or 0) if 'stack' in owner_entry else _trim_offset(parsed, entries, owner_id)
+                    cov = [dict(box=owner_id, first=owner_trim + row['start'] - owner_p['start'], frames=cnt)]
+                else:
+                    cov = []
+            else:
+                cov = [
+                    dict(
+                        box=s['id'],
+                        first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
+                                            if 'stack' in (entries.get(s['id']) or {}) else 0),
+                        frames=cnt,
+                    )
+                    for s in row['sources'][:1]
+                ]
+            entry_cov = dict(frames=cnt, coverage=cov, inserted=is_inserting)
+            if is_inserting and own:
+                entry_cov['own'] = own
+            coverage.append(entry_cov)
+        if spec.get('audio_routing', 'replace') != 'generated_only':
+            soundtrack_sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
+    sound = media.mix_audio_buses(
+        generated_sound,
+        soundtrack_sound,
+        mode=spec.get('audio_routing', 'replace'),
+        generated_gain_db=spec.get('generated_gain_db', 0.0),
+        soundtrack_gain_db=spec.get('soundtrack_gain_db', 0.0),
+        clip_protect=bool(spec.get('audio_clip_protection', True)),
+    )
+    slot_audios = (
+        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim)
+        if (soundtrack and spec.get('export_stems'))
+        else {}
+    )
+    return sound, generated_sound, slot_audios
+
+
+def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_bridges=None, delivery=None):
+    """Assemble multi-track routed mix, generated bus, and soundtrack slot stems without decoding video frames."""
+    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    view, entries, rows, loop_trim, note = _prepare_rows(
+        folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges
+    )
+    if rows is None:
+        raise ValueError(note)
+    return _assemble_rows_audio(
+        folder,
+        parsed,
+        manifest,
+        entries,
+        rows,
+        loop_trim=loop_trim,
+        spec=spec,
+        source=manifest.get('source'),
+    )
+
+
+def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, delivery=None):
+    """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
+    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    effective_crf = spec['crf'] if spec.get('crf') is not None else crf
+    key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
+                      active_bridges=active_bridges, delivery=spec)
+    view, entries, rows, loop_trim, note = _prepare_rows(
+        folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges
+    )
+    if rows is None:
+        return None, note
+    source = manifest.get('source')
     used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
     sig_by_id = {identity: media._signature(os.path.join(folder, entries[identity]['video']['file'])) for identity in used}
     target_space = color.target_space([sig_by_id[identity][5] for identity in used])
@@ -322,112 +490,20 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     streams = {identity: _track_frames(os.path.join(folder, entries[identity]['video']['file']), frames,
                                        (width, height), sig_by_id[identity][5], target_space)
                for identity, frames in picks.items()}
-    source_sound=None
-    if source and source.get('audio'):
-        from safetensors import safe_open
-        with safe_open(os.path.join(folder,source['audio']),framework='pt') as stream:
-            source_sound=(stream.get_tensor('waveform'),int(stream.metadata()['sample_rate']))
-    sound_items, own_sound, sound_cut_audio = [], [], []
-    prev_sound_id = None
-    waveform_cache = {}
-    for row in rows:
-        count = row['outputEnd']-row['outputStart']
-        sound_id = row['sound']
-        entry = entries.get(sound_id)
-        if entry and entry.get('audio_sample_rate'):
-            if sound_id not in waveform_cache:
-                waveform_cache[sound_id] = store.load_waveform(folder, entry)
-            wave = waveform_cache[sound_id]
-        else:
-            wave = None
-        p = parsed.placements.get(row['sound'])
-        if p:
-            first = _trim_offset(parsed, entries, row['sound']) + row['start'] - p['start']
-        elif row['sources'] and row['sources'][0]['id'] == row['sound']:
-            first = row['sources'][0]['first']
-        else:
-            first = 0
-        rate = entry.get('audio_sample_rate') if wave is not None else None
-        is_source = row['sound']=='source' and source_sound
-        if is_source:
-            wave,rate=source_sound;first=row['start']
-        is_bridge_sound = bool(row['sound'] and str(row['sound']).startswith('bridge:'))
-        break_seam = bool(is_bridge_sound or is_source or entry is None)
-        continues_prev = (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
-                          and not parsed.boxes[box_index[row['sound']]].cut
-                          and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
-        played = store.played_frames(entry) if entry is not None and not break_seam else None
-        ca = None
-        if (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
-                and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id]):
-            tr = tr_by_box.get(row['sound'])
-            if cut_transitions.is_audio_active(tr):
-                ca = {
-                    'offset_frames': int(tr.get('audio_offset') or 0),
-                    'crossfade_frames': int(tr.get('audio_crossfade') or 0),
-                }
-        sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
-        sound_cut_audio.append(ca)
-        # Under a soundtrack, an inserted bridge still plays its own audio.
-        own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
-        prev_sound_id = None if break_seam else row['sound']
-    generated_sound = media.assemble_entry_audio(
-        sound_items,
-        loop_wrap=loop_trim,
-        cut_audio=sound_cut_audio if any(sound_cut_audio) else None,
-    )
-    soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
-    soundtrack_sound = None
-    coverage = []
-    if soundtrack:
-        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(tracks.document(parsed)) if s['bridgeId']}
-        priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
-        for row, own in zip(rows, own_sound):
-            cnt = row['outputEnd'] - row['outputStart']
-            is_inserting = row['bridgeId'] in inserting_bridges
-            if is_inserting:
-                cov = []
-            elif row['bridgeId']:
-                owner_id = row['sound'] if row['sound'] in parsed.placements else None
-                if owner_id is None:
-                    active_p = sorted(
-                        (pl for pl in parsed.placements.values() if pl['start'] <= row['start'] < pl['end']),
-                        key=lambda pl: priority[pl['track']],
-                    )
-                    owner_id = active_p[-1]['id'] if active_p else None
-                owner_p = parsed.placements.get(owner_id) if owner_id else None
-                if owner_p is not None:
-                    owner_entry = entries.get(owner_id) or {}
-                    owner_trim = int(owner_entry.get('trim_in') or 0) if 'stack' in owner_entry else _trim_offset(parsed, entries, owner_id)
-                    cov = [dict(box=owner_id, first=owner_trim + row['start'] - owner_p['start'], frames=cnt)]
-                else:
-                    cov = []
-            else:
-                cov = [
-                    dict(
-                        box=s['id'],
-                        first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
-                                            if 'stack' in (entries.get(s['id']) or {}) else 0),
-                        frames=cnt,
-                    )
-                    for s in row['sources'][:1]
-                ]
-            entry_cov = dict(frames=cnt, coverage=cov, inserted=is_inserting)
-            if is_inserting and own:
-                entry_cov['own'] = own
-            coverage.append(entry_cov)
-        if spec.get('audio_routing', 'replace') != 'generated_only':
-            soundtrack_sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
-    sound = media.mix_audio_buses(
-        generated_sound,
-        soundtrack_sound,
-        mode=spec.get('audio_routing', 'replace'),
-        generated_gain_db=spec.get('generated_gain_db', 0.0),
-        soundtrack_gain_db=spec.get('soundtrack_gain_db', 0.0),
+    sound, generated_sound, slot_audios = _assemble_rows_audio(
+        folder,
+        parsed,
+        manifest,
+        entries,
+        rows,
+        loop_trim=loop_trim,
+        spec=spec,
+        source=manifest.get('source'),
+        box_index=box_index,
+        tr_by_box=tr_by_box,
     )
     stems = []
     if spec.get('export_stems'):
-        slot_audios = audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim) if soundtrack else {}
         stems = media.export_audio_stems(
             folder,
             f'{name}_tracks_{key[:8]}',
@@ -465,6 +541,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     target_codec = codec if spec.get('is_default_mp4', True) else spec.get('video_codec', codec)
     target_audio_fmt = spec.get('audio_format', 'aac')
     black_rgb = np.zeros((height, width, 3), dtype=np.float32)
+    encoded_frames = 0
     try:
         with av.open(temporary, mode='w') as container:
             video = media._add_video_stream(container, out_rate, width, height, effective_crf, target_space, target_codec,
@@ -540,6 +617,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                                     a_rgb, b_ref, tr_type, prog, tr_dir, space=target_space
                                 )
                                 container.mux(video.encode(media._rgb_to_frame(blended, video, target_space, hdr)))
+                                encoded_frames += 1
                             active_cut = (cut_tr, cut_left, cut_right, [], a_post_handles, a_edge)
                         if pos < cut_right:
                             a_ref = a_post_handles[pos] if pos < len(a_post_handles) else a_edge
@@ -554,11 +632,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                         tail_buf.append(rgb.copy())
                     else:
                         container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                     if has_next_cut and pos == out_count - 1:
                         last_rgb = rgb.copy()
                 if active_cut is not None and active_cut[3]:
                     for a_rgb in active_cut[3]:
                         container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                 if has_next_cut:
                     a_post_handles = (
                         [next(streams[curr_id]) for _ in range(next_cut_span[1])]
@@ -573,12 +653,14 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     blended, gain_delta, applied = media._blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
                     for rgb in blended:
                         container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                     if applied:
                         incoming_gain, decay_pos = gain_delta, 0
                         decay_box_id = next_row['sources'][0]['id']
             if pending_cut is not None and pending_cut[3]:
                 for a_rgb in pending_cut[3]:
                     container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
+                    encoded_frames += 1
             container.mux(video.encode(None))
             if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         os.replace(temporary,path)
@@ -606,7 +688,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     frames = rows[-1]['outputEnd']
     clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
              for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
-    record = dict(file=filename,sources=key,frames=frames,fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
+    record = dict(file=filename,sources=key,frames=frames,output_frames=encoded_frames,
+                  fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
                   clock=clock,mode=mode,note=note)
     if not spec.get('is_default_mp4'):
         record['delivery'] = {k: v for k, v in spec.items() if k != 'is_default_mp4'}
@@ -670,6 +753,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                 if record:
                     from .nodes import sequence_lock
                     discard_file = None
+                    discard_stems = []
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
                         if fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
@@ -685,6 +769,12 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                 )
                             if master_current:
                                 discard_file = os.path.join(folder, record['file'])
+                                kept_stems = _kept_stem_files(latest)
+                                discard_stems = [
+                                    os.path.join(folder, s['file'])
+                                    for s in (record.get('stems') or ())
+                                    if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems
+                                ]
                             else:
                                 latest[record_key] = record
                                 if record_key == 'track_full':
@@ -693,9 +783,20 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                 discard_superseded(folder, latest)
                         else:
                             discard_file = os.path.join(folder, record['file'])
+                            kept_stems = _kept_stem_files(latest)
+                            discard_stems = [
+                                os.path.join(folder, s['file'])
+                                for s in (record.get('stems') or ())
+                                if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems
+                            ]
                     if discard_file:
                         try:
                             os.remove(discard_file)
+                        except OSError:
+                            pass
+                    for stem_path in discard_stems:
+                        try:
+                            os.remove(stem_path)
                         except OSError:
                             pass
             except Exception as failure:
@@ -710,15 +811,34 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
         return None, True, ''
 
 
+def _kept_stem_files(manifest):
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict):
+            for item in record.get('stems') or ():
+                if isinstance(item, dict) and item.get('file'):
+                    kept.add(item['file'])
+    return kept
+
+
 def discard_superseded(folder, manifest):
     """Outputs are named by content, so every edit writes a new file; only the recorded ones are kept. A file a
     player still holds (Windows) stays until a later edit."""
-    kept = {record['file'] for key,record in manifest.items()
-            if key.startswith('track_') and isinstance(record,dict) and record.get('file')}
-    for file in os.listdir(folder):
-        if file.startswith('tracks@') and file.endswith(('.mp4', '.mov', '.mkv')) and file not in kept:
-            try: os.remove(os.path.join(folder,file))
-            except OSError: pass
+    kept = {record['file'] for key, record in manifest.items()
+            if key.startswith('track_') and isinstance(record, dict) and record.get('file')}
+    kept.update(_kept_stem_files(manifest))
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for file in entries:
+        is_video = file.startswith('tracks@') and file.endswith(('.mp4', '.mov', '.mkv'))
+        is_stem = file.endswith(('.wav', '.flac')) and bool(_TRACK_STEM_RE.search(file))
+        if (is_video or is_stem) and file not in kept:
+            try:
+                os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
 
 
 def restacker(parsed):

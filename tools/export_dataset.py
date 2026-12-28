@@ -66,6 +66,19 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Export continuing segments only (requires carried_from or context_frames > 0).",
     )
+    parser.add_argument(
+        "--include-kind",
+        dest="include_kinds",
+        action="append",
+        choices=dataset_export.VALID_TAKE_KINDS,
+        default=None,
+        help="Take kind to include (repeatable; default: box, layer).",
+    )
+    parser.add_argument(
+        "--include-partial-patches",
+        action="store_true",
+        help="Include partial-window patch takes where latent_is_full_clip is false (requires --include-kind patch).",
+    )
     parser.add_argument("--no-video", action="store_true", help="Omit played .mp4 video clips from the bundle.")
     parser.add_argument("--no-overlap", action="store_true", help="Omit _overlap.mp4 sidecars from the bundle.")
     parser.add_argument(
@@ -119,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_kinds=args.include_kinds,
+                    include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
@@ -135,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_kinds=args.include_kinds,
+                    include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
@@ -182,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_kinds=args.include_kinds,
+                    include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
@@ -200,6 +219,8 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_kinds=args.include_kinds,
+                    include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
