@@ -585,6 +585,24 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     finally:
         for stream in streams.values(): stream.close()
         if os.path.exists(temporary): os.remove(temporary)
+    from . import export_seams
+    seam_boundaries = export_seams.boundaries_from_track_rows(
+        rows,
+        row_out_counts,
+        parsed,
+        out_fps=out_fps,
+        tr_by_box=tr_by_box,
+    )
+    if seam_boundaries:
+        entries_by_box = {box.id: entries[box.id] for box in parsed.boxes if box.id in entries}
+        export_seams.verify_and_save(
+            folder,
+            path,
+            seam_boundaries,
+            export_kind=_record_key(mode, quality),
+            entries_by_box=entries_by_box,
+            out_fps=out_fps,
+        )
     frames = rows[-1]['outputEnd']
     clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
              for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
@@ -607,6 +625,22 @@ def state(folder, mode, quality='master'):
         job = _JOBS.get((os.path.normcase(folder), mode, quality)) or {}
         thread = job.get('thread')
         return {'building': bool(thread and thread.is_alive()), 'key': job.get('key'), 'error': job.get('error')}
+
+
+def delivery_state(folder):
+    """{"building": bool, "error": str or None} for any track delivery job in `folder`."""
+    norm = os.path.normcase(folder)
+    with _LOCK:
+        error = None
+        for (job_folder, _mode, quality), job in _JOBS.items():
+            if job_folder != norm or not isinstance(quality, str) or not quality.startswith('delivery:'):
+                continue
+            thread = job.get('thread')
+            if thread and thread.is_alive():
+                return {'building': True, 'error': None}
+            if job.get('error'):
+                error = job['error']
+        return {'building': False, 'error': error}
 
 
 def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None,
