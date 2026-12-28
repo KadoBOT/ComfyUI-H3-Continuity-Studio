@@ -53,6 +53,9 @@ PHOTO_SHADOW_MAX_DY = 0.06
 PHOTO_SHADOW_Y_MID = -0.50
 PHOTO_SHADOW_MIN_GATE = 0.25
 MODES = ('full', 'photometric', 'contrast_only')
+CONTEXT_WINDOWS_POLICIES = ('auto', 'error')
+DEFAULT_CONTEXT_WINDOW_FRAMES = 124
+DEFAULT_CONTEXT_WINDOW_OVERLAP = 39
 
 # Exact 24ch -> 3D linear RGB projection matching comfy/latent_formats.py MiniMaxH3Video ([-1, +1] range).
 _H3_LATENT_RGB_FACTORS = torch.tensor([
@@ -1569,6 +1572,59 @@ from comfy_api.latest import io
 from .nodes import CATEGORY, SegmentType
 
 
+def _context_windows_fit(model, segment):
+    """Return (fits_one_window, window_count, window_length_frames) for a model carrying context_handler."""
+    frames = getattr(segment, 'frames', None)
+    if not isinstance(frames, int) or isinstance(frames, bool) or frames <= 0:
+        return False, 2, DEFAULT_CONTEXT_WINDOW_FRAMES
+    options = getattr(model, 'model_options', None) or {}
+    h3c_cw = options.get('h3c_context_windows')
+    if isinstance(h3c_cw, dict):
+        length = h3c_cw.get('context_length')
+        overlap = h3c_cw.get('context_overlap', DEFAULT_CONTEXT_WINDOW_OVERLAP)
+        if isinstance(length, int) and not isinstance(length, bool) and length > 0:
+            if not isinstance(overlap, int) or isinstance(overlap, bool) or overlap <= 0:
+                overlap = DEFAULT_CONTEXT_WINDOW_OVERLAP
+            snapped_len, snapped_ov = timing.window_settings(length, overlap)
+            count = timing.window_count(frames, snapped_len, snapped_ov)
+            return count <= 1, count, snapped_len
+
+    handler = options.get('context_handler')
+    h_len = getattr(handler, 'context_length', None)
+    if isinstance(h_len, int) and not isinstance(h_len, bool) and h_len > 0:
+        if hasattr(handler, 'context_schedule'):
+            # ComfyUI IndexListContextHandler stores context_length/overlap in latent video tokens.
+            total_tokens = timing.tokens_for_frames(timing.window_frames(frames))
+            if total_tokens <= h_len:
+                return True, 1, timing.frames_for_tokens(h_len)
+            h_ov = getattr(handler, 'context_overlap', 0)
+            if not isinstance(h_ov, int) or isinstance(h_ov, bool) or h_ov < 0:
+                h_ov = 0
+            stride = max(1, h_len - h_ov)
+            count = 1 + -(-(total_tokens - h_len) // stride)
+            return False, count, timing.frames_for_tokens(h_len)
+        h_ov = getattr(handler, 'context_overlap', DEFAULT_CONTEXT_WINDOW_OVERLAP)
+        if not isinstance(h_ov, int) or isinstance(h_ov, bool) or h_ov <= 0:
+            h_ov = DEFAULT_CONTEXT_WINDOW_OVERLAP
+        snapped_len, snapped_ov = timing.window_settings(h_len, h_ov)
+        count = timing.window_count(frames, snapped_len, snapped_ov)
+        return count <= 1, count, snapped_len
+
+    snapped_len, snapped_ov = timing.window_settings(DEFAULT_CONTEXT_WINDOW_FRAMES, DEFAULT_CONTEXT_WINDOW_OVERLAP)
+    count = timing.window_count(frames, snapped_len, snapped_ov)
+    return count <= 1, count, snapped_len
+
+
+def _strip_context_windows(model):
+    """Clone model and remove context_handler metadata without mutating the incoming model_options."""
+    cloned = model.clone()
+    if getattr(cloned, 'model_options', None) is getattr(model, 'model_options', None):
+        cloned.model_options = dict(model.model_options)
+    cloned.model_options.pop('context_handler', None)
+    cloned.model_options.pop('h3c_context_windows', None)
+    return cloned
+
+
 class H3C_ContinuityProtection(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -1576,7 +1632,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
                          description='Sampler-level protection against darkening, color burn, saturation creep and '
                                      'edge halos across continuations and visual-memory cuts. Connect model to the '
                                      'guider, latent to the sampler and the returned segment to Save Segment. Turn off '
-                                     'old Context noise. Protected sampling bypasses disk cache. No Context Windows.',
+                                     'old Context noise. Protected sampling bypasses disk cache. Coordinates with '
+                                     'Context Windows on mixed-length timelines.',
                          inputs=[io.Model.Input('model'), io.Latent.Input('latent'), SegmentType.Input('segment'),
                                  io.Boolean.Input('enabled', default=True),
                                  io.Float.Input('strength', default=DEFAULT_STRENGTH, min=0.0, max=1.0, step=0.05,
@@ -1604,13 +1661,19 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                  io.Float.Input('seam_adapter_strength', default=0.0, min=0.0, max=1.0,
                                                 step=0.05, optional=True, advanced=True,
                                                 tooltip='Opt-in bundled H3SeamTransitionAdapter post-sampling seam '
-                                                        'smoother across post-carry tokens (0 = off; carryErr == 0.0).')],
+                                                        'smoother across post-carry tokens (0 = off; carryErr == 0.0).'),
+                                 io.Combo.Input('on_context_windows', options=list(CONTEXT_WINDOWS_POLICIES),
+                                                default='auto', optional=True, advanced=True,
+                                                tooltip="Policy when incoming model carries Context Windows: 'auto' "
+                                                        "(default) strips unused context windows on single-window clips "
+                                                        "so full protection runs and passes through with a warning on "
+                                                        "multi-window clips; 'error' raises ValueError.")],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
                                   SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
 
     @classmethod
     def validate_inputs(cls, strength=None, mode=None, attention_balance=None, attention_blocks=None,
-                        feature_guard=None, tail_noise_aug=None, **kwargs):
+                        feature_guard=None, tail_noise_aug=None, on_context_windows=None, **kwargs):
         checks = [
             validation.validate_float_range(strength, label='strength', min_value=0.0, max_value=1.0, node=WHO),
             validation.validate_choice(mode, MODES, label='mode', node=WHO),
@@ -1620,6 +1683,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                             node=WHO),
             validation.validate_float_range(tail_noise_aug, label='tail_noise_aug', min_value=0.0,
                                             max_value=MAX_TAIL_NOISE_AUG, node=WHO),
+            validation.validate_choice(on_context_windows, CONTEXT_WINDOWS_POLICIES,
+                                       label='on_context_windows', node=WHO),
         ]
         if attention_blocks is not None:
             if not isinstance(attention_blocks, str):
@@ -1632,10 +1697,33 @@ class H3C_ContinuityProtection(io.ComfyNode):
     def execute(cls, model, latent, segment, enabled=True, strength=DEFAULT_STRENGTH, mode='full',
                 attention_balance=1.0, attention_blocks=LIGHTING_BLOCKS,
                 feature_guard=DEFAULT_FEATURE_GUARD, tail_noise_aug=DEFAULT_TAIL_NOISE_AUG,
-                seam_adapter_strength=0.0):
+                seam_adapter_strength=0.0, on_context_windows='auto'):
+        policy = 'auto' if on_context_windows is None else on_context_windows
+        if policy not in CONTEXT_WINDOWS_POLICIES:
+            raise ValueError(f'{WHO}: unsupported on_context_windows policy {policy!r}; '
+                             f'expected one of {CONTEXT_WINDOWS_POLICIES}.')
         reason = 'Disabled.' if not enabled else passthrough_reason(segment)
         if reason:
             return io.NodeOutput(model, latent, segment, f'{WHO}: passed through. {reason}')
+        stripped_windows = False
+        model_opts = getattr(model, 'model_options', None)
+        if isinstance(model_opts, dict) and model_opts.get('context_handler') is not None:
+            if policy == 'error':
+                raise ValueError(f'{WHO}: Context Windows are not supported (on_context_windows="error"); '
+                                 f'use a non-windowed continuing clip or set on_context_windows="auto".')
+            fits_one, cw_windows, cw_length = _context_windows_fit(model, segment)
+            if not fits_one:
+                frames = getattr(segment, 'frames', None)
+                return io.NodeOutput(
+                    model,
+                    latent,
+                    segment,
+                    f'{WHO}: passed through. Warning: Context Windows took precedence for this '
+                    f'{frames}-frame clip ({cw_windows} windows of {cw_length} frames); '
+                    f'continuity protection skipped.',
+                )
+            model = _strip_context_windows(model)
+            stripped_windows = True
         blocks = parse_blocks(attention_blocks)
         owned = replace(segment, timeline=copy.deepcopy(segment.timeline),
                         protection_source=copy.deepcopy(segment.protection_source))
@@ -1660,6 +1748,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
         message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '
                    f'mode {mode}, strength {float(strength):.2f}); sampler-level stabilization active. '
                    f'Disk sampling cache bypassed.')
+        if stripped_windows:
+            message += ' Stripped unused Context Windows handler (clip fits in 1 window).'
         t_opts = model.model_options.get('transformer_options', {})
         if hasattr(t_opts.get('optimized_attention_override'), 'h3c_balance'):
             message += f' Attention balance {attention_balance:g} on {len(blocks)} blocks.'
