@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
-import {TrackEditor} from './h3c_track_editor.mjs?v=cbddc6687bf4';
+import {TrackEditor} from './h3c_track_editor.mjs?v=16fa8cf5f21d';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
@@ -33,8 +33,8 @@ import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=77fbb327b39c';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=388886aa4a31';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=25ac357d2935';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0cfc0ce1f34';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=072607b09187';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=cf039971c218';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
@@ -46,6 +46,13 @@ import {
   describeH3Mode,
   formatUserError,
 } from './h3c_copy.mjs?v=b1a75346ebe4';
+import {
+  BulkInspector,
+  applyPasteAttributes,
+  extractClipAttributes,
+  openPasteAttributesDialog,
+  selectedBoxIndices,
+} from './h3c_bulk_inspector.mjs?v=6e779ecc287f';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -1021,8 +1028,22 @@ export class TimelineEditor {
     this.root = el('div', 'h3ct-root');
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
     this.root.addEventListener('keydown', (event) => {
+      const mod = Boolean(event.ctrlKey || event.metaKey);
+      if (mod && event.shiftKey && !event.altKey) {
+        const key = String(event.key ?? '').toLowerCase();
+        const tag = String(event.target?.tagName ?? '').toUpperCase();
+        const editable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(event.target?.isContentEditable);
+        if (!editable && (key === 'c' || key === 'v')) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (key === 'c') this.copyAttributes();
+          else this.pasteAttributes();
+          return;
+        }
+      }
       if (!event.ctrlKey && !event.metaKey && !event.altKey) event.stopPropagation();
     });
+    this.attributeClipboard = null;
     this.frameImages = new FrameImages(this, {isStillBatchBusy: () => Boolean(this.host?.stillBatchBusy?.())});
     this.stillBatch = new StillBatchControl(this);
     this.build();
@@ -1164,7 +1185,7 @@ export class TimelineEditor {
     this.touchPan = false;
 
     this.panelEl = el('div', 'h3ct-panel');
-    const panelHead = el('div', 'h3ct-panelhead');
+    const panelHead = this._panelHeadEl = el('div', 'h3ct-panelhead');
     this.titleEl = el('span', 'h3ct-title');
     this.leftButton = button('◀', 'Move the clip earlier', () => this.move(-1));
     this.rightButton = button('▶', 'Move the clip later', () => this.move(1));
@@ -1707,7 +1728,8 @@ export class TimelineEditor {
     for(const [control,name,label] of [[this.addButton,'plus','Add clip'],[this.renderNextButton,'next','Render next'],[this.renderButton,'all','Render remaining'],[this.boxRenderButton,'play','Generate clip'],[this.boxRebuildButton,'rewrite','Rebuild ending'],[this.leftButton,'left','Move clip earlier'],[this.rightButton,'right','Move clip later'],[this.duplicateButton,'duplicate','Duplicate'],[this.deleteButton,'trash','Delete']])decorateIcon(control,name,label);
     this.importMetaEl = el('div', 'h3ct-clip-import-bar');
     this.importMetaEl.hidden = true;
-    this.panelEl.append(panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
+    this.bulkInspector = new BulkInspector(this);
+    this.panelEl.append(this.bulkInspector.root, panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
       ...['prompt', 'box', 'takes', 'still'].map(key => this.tabPanels[key]));
     this.setTab(this.activeTab);
 
@@ -2796,9 +2818,121 @@ export class TimelineEditor {
     if (stacked >= 0) this.host.showUndoToast?.(`Switched clip ${stacked + 2} to Cut after reorder`);
   }
 
+  clearSelection() {
+    this.syncSelectedIds();
+    if (!this.state.boxes.length) return;
+    this.select(this.selected);
+  }
+
+  applyBulkMutation(mutator) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    this.syncSelectedIds();
+    const indices = selectedBoxIndices(this.state, this.selectedIds);
+    if (!indices.length) return false;
+    this.host.undoStep?.();
+    const changed = Boolean(mutator(indices));
+    if (changed) {
+      this.commit();
+      this.host.undoStep?.();
+    } else {
+      this.renderPanel();
+    }
+    return changed;
+  }
+
+  copyAttributes() {
+    this.syncSelectedIds();
+    const attrs = extractClipAttributes(this.state, this.selected);
+    if (!attrs) return null;
+    this.attributeClipboard = attrs;
+    this.bulkInspector?.setNotice(`Copied attributes from Clip ${this.selected + 1}.`, false);
+    if (this.selectedIds.size > 1) this.bulkInspector?.render();
+    if (this.expandedTimeline?.active) this.expandedTimeline.render();
+    return attrs;
+  }
+
+  async pasteAttributes({ groups = null, skipDialog = false, opener = null } = {}) {
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    if (!this.attributeClipboard) return false;
+    this.syncSelectedIds();
+    const indices = selectedBoxIndices(this.state, this.selectedIds);
+    if (!indices.length) return false;
+    let chosenGroups = groups;
+    if (!skipDialog && !chosenGroups) {
+      const result = await openPasteAttributesDialog({
+        clipboard: this.attributeClipboard,
+        targetCount: indices.length,
+        opener: opener ?? (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON' ? document.activeElement : null),
+      });
+      if (!result || result.action !== 'paste' || !result.groups?.length) return false;
+      chosenGroups = result.groups;
+      if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    }
+    if (!chosenGroups?.length) return false;
+    let notes = [];
+    const changed = this.applyBulkMutation((targetIndices) => {
+      const res = applyPasteAttributes(this.state, targetIndices, this.attributeClipboard, chosenGroups, this.host.context());
+      notes = res.notes ?? [];
+      return res.changed;
+    });
+    if (notes.length) {
+      this.bulkInspector?.setNotice(notes.join(' '), true);
+    } else if (changed) {
+      this.bulkInspector?.setNotice(`Pasted attributes onto ${indices.length} clip${indices.length === 1 ? '' : 's'}.`, false);
+    }
+    if (this.selectedIds.size > 1) this.bulkInspector?.render();
+    return changed;
+  }
+
   duplicate() {
-    if(this.promptDraftsReady?.()===false)return;
-    if(tracks.enabled(this.state))return this.trackEditor.duplicate();
+    if (this.readOnly.length || this.promptDraftsReady?.() === false) return;
+    if (tracks.enabled(this.state)) return this.trackEditor.duplicate();
+    this.syncSelectedIds();
+    const indices = selectedBoxIndices(this.state, this.selectedIds);
+    if (indices.length > 1) {
+      const context = this.host.context();
+      const snapshots = indices.map((idx) => structuredClone(this.state.boxes[idx]));
+      const insertAt = indices[indices.length - 1] + 1;
+      const newIds = [];
+      this.host.undoStep?.();
+      for (let i = 0; i < snapshots.length; i += 1) {
+        const copy = { ...snapshots[i], id: model.newId(this.state), seed: model.newSeed(), cut: false };
+        delete copy.new_scene;
+        delete copy.loop_to_start;
+        if (copy.layers?.length) {
+          copy.cut = true;
+          const ids = new Map();
+          for (const layer of copy.layers) {
+            const id = model.newId(this.state);
+            ids.set(layer.id, id);
+            Object.assign(layer, { id, seed: model.newSeed() });
+          }
+          const sw = copy.switch;
+          sw.cuts = sw.cuts.map((cut) => ({ ...cut, to: ids.get(cut.to) ?? copy.id }));
+          if (ids.has(sw.sound)) sw.sound = ids.get(sw.sound);
+          if (sw.align) {
+            sw.align = Object.fromEntries(Object.entries(sw.align).map(([video, shift]) => [ids.get(video) ?? copy.id, shift]));
+          }
+        }
+        if (copy.patches?.length) {
+          for (const patch of copy.patches) {
+            patch.id = model.newPatchId(this.state);
+            delete patch.active_take;
+          }
+        }
+        this.state.boxes.splice(insertAt + i, 0, copy);
+        newIds.push(copy.id);
+      }
+      model.normalize(this.state, context);
+      this.selected = insertAt;
+      this.selectionAnchor = insertAt;
+      this.selectedIds = new Set(newIds);
+      this.picked = null;
+      this.commit();
+      this.host.undoStep?.();
+      this.inspectClip();
+      return;
+    }
     this.selected = model.duplicateBox(this.state, this.selected, this.host.context());
     this.selectionAnchor = this.selected;
     this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
@@ -4039,6 +4173,65 @@ export class TimelineEditor {
         if (nextRemaining > 0) await this.submit(nextRemaining);
         return;
       }
+      await this.submitSteps(steps);
+    }
+  }
+
+  async queueSelected() {
+    if (this.promptDraftsReady?.() === false) return;
+    if (this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
+    if (this.host.hasVideo?.() === false) return;
+    this.syncSelectedIds();
+    const ids = [...this.selectedIds];
+    if (!ids.length) return;
+    if (this.stale || !this.status?.ok || this.status.unavailable) await this.host.refresh?.();
+    if (this.promptDraftsReady?.() === false || this.readOnly?.length || this.batchBusy || this.queuing || this.host.feeding?.()) return;
+    if (typeof this.host.batchPreflight !== 'function') return;
+    const opener = (typeof document !== 'undefined' && document.activeElement?.tagName === 'BUTTON')
+      ? document.activeElement
+      : (this.bulkInspector?.renderBtn ?? this.renderButton);
+    this.batchBusy = true;
+    this.expandedTimeline?.syncQueuingState?.();
+    this.renderHead();
+    if (this.selectedIds.size > 1) this.bulkInspector?.render();
+    let result = null;
+    try {
+      const preflight = await this.host.batchPreflight({ includeAll: true });
+      if (!preflight?.plan?.ok) {
+        this.setStatus({
+          ok: false,
+          error: preflight?.plan?.error ?? 'Could not inspect selected clips for batch render.',
+        });
+        return;
+      }
+      result = await openBatchRenderDialog({
+        plan: preflight.plan,
+        mode: 'selected',
+        initialSelectedIds: ids,
+        opener,
+      });
+      if (!result || result.action === 'cancel') return;
+      if (typeof preflight.isUnchanged === 'function' && !preflight.isUnchanged()) {
+        this.setStatus({ ok: false, error: 'The Timeline changed while reviewing the batch; press Render Selected again.' });
+        return;
+      }
+    } catch (error) {
+      this.setStatus({ ok: false, error: `Could not prepare batch render: ${error?.message ?? error}` });
+      return;
+    } finally {
+      this.batchBusy = false;
+      this.expandedTimeline?.syncQueuingState?.();
+      this.renderHead();
+      if (this.selectedIds.size > 1) this.bulkInspector?.render();
+    }
+    if (result.action === 'skip_outdated') {
+      const nextRemaining = this.remaining();
+      if (nextRemaining > 0) await this.submit(nextRemaining);
+      return;
+    }
+    if (result.action === 'render') {
+      const steps = result.steps ?? [];
+      if (!steps.length) return;
       await this.submitSteps(steps);
     }
   }
@@ -7034,9 +7227,24 @@ export class TimelineEditor {
       return;
     }
     this._panelDirty = false;
+    this.syncSelectedIds();
     this.card.hide();
     this.panelEl.hidden = !box;
     this.frameImages.renderRecovery();
+    const isBulk = Boolean(box) && this.selectedIds.size > 1;
+    if (this.bulkInspector) this.bulkInspector.root.hidden = !isBulk;
+    if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
+    if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
+    if (isBulk) {
+      this.importMetaEl.hidden = true;
+      this.videoPickerEl.hidden = true;
+      for (const key of ['prompt', 'still', 'takes', 'box']) {
+        if (this.tabPanels[key]) this.tabPanels[key].hidden = true;
+      }
+      this.bulkInspector.render();
+      if (this.expandedTimeline?.active) this.expandedTimeline.render();
+      return;
+    }
     this.setTab(this.activeTab);
     if (this.sharedEl.value !== this.state.prompt) this.sharedEl.value = this.state.prompt;
     this.sharedMarks.render();
