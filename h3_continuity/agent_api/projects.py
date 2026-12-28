@@ -510,7 +510,7 @@ def save(target, expected_revision, document, folder=None):
 
 
 def context(target, expected_revision, operation):
-    with nodes.SEQUENCE_LOCK, project_store.LOCK:
+    with project_store.LOCK:
         target, current, snapshot, ui, revision = _current(target)
         _check_revision(expected_revision, revision)
         pid = target['project_id']
@@ -565,14 +565,14 @@ def context(target, expected_revision, operation):
             outputs=outputs,
             fields=fields_map,
         )
-        if operation == 'video_plan':
-            from ..timeline_node import request_status
-            result['assets'] = _text_audio_assets(document['timeline'], api, tid)
-            result['native_status'] = request_status(
-                dict(name=result['name'], timeline=json.dumps(document['timeline']), settings=document['settings']),
-                materialize=False,
-            )
-        return result
+    if operation == 'video_plan':
+        from ..timeline_node import request_status
+        result['assets'] = _text_audio_assets(document['timeline'], api, tid)
+        result['native_status'] = request_status(
+            dict(name=result['name'], timeline=json.dumps(document['timeline']), settings=document['settings']),
+            materialize=False,
+        )
+    return result
 
 
 def _text_audio_assets(line, api, timeline_node):

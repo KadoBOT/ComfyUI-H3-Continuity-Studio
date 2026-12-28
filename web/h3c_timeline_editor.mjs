@@ -22,7 +22,7 @@ import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_ref
 import { CastPage } from './h3c_cast.mjs?v=53303947e963';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=04a89ca57c21';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=317a0fc3de9c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=06b379094100';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=0a5ecf46596f';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=97c269e51d67';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=ef0f1ef1fb1b';
@@ -32,7 +32,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=22be48a881f2';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0a41bb9b9ec';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=55c6289d6b91';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=0182cb7bb92f';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=795be32e0615';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=beac86864965';
 
@@ -4956,6 +4956,20 @@ export class TimelineEditor {
     else scrollToBridge();
   }
 
+  openCutTransitionFor(index) {
+    const box = this.state.boxes[index];
+    if (!box) return;
+    this.setTab('box');
+    if (this.cutTransitionDetails) this.cutTransitionDetails.open = true;
+    const hostEl = this.laneEl?.isConnected ? this.laneEl : (this.trackEl?.isConnected ? this.trackEl : this.root);
+    hostEl.dispatchEvent(new CustomEvent('h3c-show-page', { bubbles: true, detail: { page: 'box' } }));
+    this.select(index);
+    this.inspect({ kind: 'clip', box: box.id });
+    const scrollToCutTransition = () => this.cutTransitionDetails?.root?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scrollToCutTransition);
+    else scrollToCutTransition();
+  }
+
   buildBridgeOverlayNodes(span, { trackId = null, trackIndex = null } = {}) {
     if (!(span > 0)) return [];
     const ti = trackIndex ?? tracks.buildIndex(this.state);
@@ -5020,14 +5034,12 @@ export class TimelineEditor {
       out.push(mark);
     }
     for (const tr of model.keptCutTransitions(this.state)) {
-      const index = this.state.boxes.findIndex((box) => box.id === tr.before);
+      const index = ti.indexById.get(tr.before) ?? -1;
       if (index < 0) continue;
       if (trackId && this.state.boxes[index]?.track !== trackId) continue;
       const label = model.cutTransitionBadgeLabel(tr);
       if (!label) continue;
-      const cutFrame = tracks.enabled(this.state)
-        ? Number(this.state.boxes[index]?.start || 0)
-        : Math.round(model.boxStart(this.state, index) * model.FPS);
+      const cutFrame = ti.startById.get(tr.before) ?? 0;
       const bypassed = tr.bypass === true;
       const prob = model.cutTransitionProblem(this.state, index);
       const badge = el('button', 'h3ct-cut-badge', label);
@@ -5045,9 +5057,7 @@ export class TimelineEditor {
       badge.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        this.selected = index;
-        this.cutTransitionDetails.open = true;
-        this.render();
+        this.openCutTransitionFor(index);
       });
       out.push(badge);
     }
