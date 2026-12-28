@@ -112,7 +112,12 @@ def train_vae_calibrator(
         srgb01_to_cielab,
         token_phases,
     )
-    from tools.training.evaluate import compute_video_metrics, evaluate_photometric_pairs, pool_decoded_frames_to_tokens
+    from tools.training.evaluate import (
+        evaluate_photometric_pairs,
+        evaluate_vae_calibrator,
+        pool_decoded_frames_to_tokens,
+        select_calibrator_strength,
+    )
     from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
 
     device = torch.device(plan.device)
@@ -276,22 +281,32 @@ def train_vae_calibrator(
         sched2.step()
     calibrator.eval()
 
+    cal_start = int(tr.get("stage_a2_max_rollout_clips", 24))
+    cal_latents = (
+        train_latents[cal_start : cal_start + 4]
+        if len(train_latents) >= cal_start + 4
+        else train_latents[-min(4, len(train_latents)) :]
+    )
+    candidate_strengths = tuple(float(c) for c in tr.get("candidate_strengths", (0.0, 0.35, 0.50, 0.65, 0.80, 0.95)))
+    sweep = select_calibrator_strength(
+        calibrator,
+        vae,
+        cal_latents,
+        candidate_strengths=candidate_strengths,
+        device=device,
+    )
+
     eval_hops = tuple(int(h) for h in ev.get("eval_hops", (1, 5, 10, 20)))
-    eval_clips = [z[:, :, : min(12, int(z.shape[2]))].to(device=device, dtype=torch.float32) for z in test_latents[: int(ev.get("max_eval_clips", 6))]]
-    hop_rows: dict[int, list[dict[str, float]]] = {h: [] for h in eval_hops}
-    with torch.no_grad():
-        for z_orig in eval_clips:
-            px_ref = vae.decode_01(z_orig)
-            z1_ref = vae.encode_01(px_ref).float()
-            z_enc = z1_ref.clone()
-            for hop in range(1, max(eval_hops) + 1):
-                px_out = vae.decode_01(calibrator(z_enc))
-                z_next_enc = vae.encode_01(px_out).float()
-                if hop in hop_rows:
-                    m = compute_video_metrics(px_out, px_ref)
-                    m["latent_mse"] = round(float(F.mse_loss(z_next_enc, z1_ref).item()), 5)
-                    hop_rows[hop].append(m)
-                z_enc = z_next_enc
+    eval_metrics = evaluate_vae_calibrator(
+        projector,
+        calibrator,
+        vae,
+        test_latents,
+        eval_hops=eval_hops,
+        max_eval_clips=int(ev.get("max_eval_clips", 6)),
+        a1_eval=a1_eval,
+        device=device,
+    )
 
     out_path = save_vae_calibrator_bundle(
         projector,
@@ -302,18 +317,12 @@ def train_vae_calibrator(
             "environment": plan.environment,
             "vae_checkpoint": recipe.base_checkpoints["vae"],
             "version": str(recipe.artifact.get("version", "v1")),
+            "calibrated_strength": str(sweep["calibrated_strength"]),
         },
     )
-    hop_max = max(eval_hops)
     metrics = {
         "elapsed_sec": round(time.time() - t0, 2),
-        "stage_a1_psnr_db": a1_eval["calibrated_phase_gated_mlp"]["psnr_db"],
-        "stage_a1_r2": a1_eval["calibrated_phase_gated_mlp"]["r2"],
-        "stage_a1_delta_e76": a1_eval["calibrated_phase_gated_mlp"]["delta_e76_overall"],
-        f"stage_a2_hop{hop_max}_psnr_db": round(float(np.mean([r["psnr_db"] for r in hop_rows[hop_max]])), 4),
-        f"stage_a2_hop{hop_max}_ssim": round(float(np.mean([r["ssim"] for r in hop_rows[hop_max]])), 4),
-        f"stage_a2_hop{hop_max}_delta_e76": round(float(np.mean([r["delta_e76"] for r in hop_rows[hop_max]])), 4),
-        f"stage_a2_hop{hop_max}_latent_mse": round(float(np.mean([r["latent_mse"] for r in hop_rows[hop_max]])), 4),
+        **eval_metrics,
     }
     return out_path, metrics
 
@@ -323,6 +332,8 @@ def train_seam_adapter(
     plan: RuntimePlan,
     dataset_path: str | Path,
     out_dir: Path,
+    *,
+    calibrator_path: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     import torch
     import torch.nn.functional as F
@@ -332,14 +343,25 @@ def train_seam_adapter(
         load_vae_roundtrip_calibrator,
         save_seam_transition_adapter,
     )
+    from tools.training.evaluate import evaluate_seam_adapter, simulate_continuation_seam_artifact
+    from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
 
     device = torch.device(plan.device)
-    train_latents, test_latents, _, _ = _load_dataset_splits(dataset_path)
-    projector, _ = load_vae_roundtrip_calibrator()
+    train_latents, test_latents, cont_pairs, _ = _load_dataset_splits(dataset_path)
+    train_long = [z.to(device=device, dtype=torch.float32) for z in train_latents if int(z.shape[2]) >= 14]
+    if not train_long:
+        max_tok = max((int(z.shape[2]) for z in train_latents), default=0)
+        raise ValueError(
+            "train_seam_adapter requires at least one training clip with >= 14 tokens "
+            f"(found {len(train_latents)} training clips, max token length {max_tok})."
+        )
+
+    projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
     projector = projector.to(device).eval()
 
     mdl = recipe.model
     tr = recipe.training
+    ev = recipe.evaluation
     t0 = time.time()
 
     adapter = H3SeamTransitionAdapter(
@@ -347,7 +369,6 @@ def train_seam_adapter(
         rank_channels=int(mdl.get("rank_channels", 32)),
     ).to(device)
 
-    train_long = [z.to(device=device, dtype=torch.float32) for z in train_latents if int(z.shape[2]) >= 14]
     steps = int(tr.get("steps", 500))
     batch_size = int(tr.get("batch_size", 8))
     opt = torch.optim.AdamW(adapter.parameters(), lr=float(tr.get("learning_rate", 3e-3)), weight_decay=float(tr.get("weight_decay", 2e-4)))
@@ -359,14 +380,7 @@ def train_seam_adapter(
         loss = torch.zeros((), device=device)
         for z_true in batch:
             c_tok = 7 if int(z_true.shape[2]) < 17 else random.choice((7, 12))
-            z_corrupt = z_true.clone()
-            post_len = int(z_true.shape[2]) - c_tok
-            freeze_mix = random.uniform(0.25, 0.80)
-            z_corrupt[:, :, c_tok] = (1.0 - freeze_mix) * z_true[:, :, c_tok] + freeze_mix * z_true[:, :, c_tok - 1]
-            ch_shift = torch.randn((1, 24, 1, 1, 1), device=device) * 0.14
-            ch_scale = 1.0 + torch.randn((1, 24, 1, 1, 1), device=device) * 0.08
-            taper = torch.exp(-0.22 * torch.arange(post_len, device=device, dtype=torch.float32)).view(1, 1, post_len, 1, 1)
-            z_corrupt[:, :, c_tok:] = (z_corrupt[:, :, c_tok:] * (1.0 + (ch_scale - 1.0) * taper)) + ch_shift * taper
+            z_corrupt = simulate_continuation_seam_artifact(z_true, c_tok)
 
             z_fixed = adapter(z_corrupt, c_tok)
             win_hi = min(int(z_true.shape[2]), c_tok + 7)
@@ -390,13 +404,18 @@ def train_seam_adapter(
         sched.step()
     adapter.eval()
 
-    max_carry_err = 0.0
-    with torch.no_grad():
-        for z in test_latents[:4]:
-            if int(z.shape[2]) >= 14:
-                zt = z.to(device)
-                zf = adapter(zt, 7)
-                max_carry_err = max(max_carry_err, float((zf[:, :, :7] - zt[:, :, :7]).abs().max().item()))
+    vae_dtype = _precision_to_torch_dtype(plan.precision)
+    vae_ckpt = _download_checkpoint(recipe.base_checkpoints["vae"], plan.hf_cache_dir)
+    vae = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
+    eval_metrics = evaluate_seam_adapter(
+        adapter,
+        vae,
+        test_latents,
+        cont_pairs,
+        max_eval_clips=int(ev.get("max_eval_clips", 6)),
+        max_real_pairs=int(ev.get("max_real_pairs", 8)),
+        device=device,
+    )
 
     out_path = save_seam_transition_adapter(
         adapter,
@@ -408,7 +427,7 @@ def train_seam_adapter(
             "version": str(recipe.artifact.get("version", "v1")),
         },
     )
-    return out_path, {"elapsed_sec": round(time.time() - t0, 2), "max_carry_err": max_carry_err}
+    return out_path, {"elapsed_sec": round(time.time() - t0, 2), **eval_metrics}
 
 
 def train_dit_lora(
@@ -416,6 +435,8 @@ def train_dit_lora(
     plan: RuntimePlan,
     dataset_path: str | Path,
     out_dir: Path,
+    *,
+    calibrator_path: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     import numpy as np
     import torch
@@ -550,7 +571,7 @@ def train_dit_lora(
         T_max=total_steps,
         eta_min=float(tr.get("min_learning_rate", 2e-5)),
     )
-    projector, _ = load_vae_roundtrip_calibrator()
+    projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
     projector = projector.to(device).eval()
 
     w_vel = float(tr.get("velocity_loss_weight", 0.35))
@@ -643,6 +664,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hf-cache", help="Override runtime.hf_cache_dir")
     parser.add_argument("--target", choices=["auto", "local", "colab"], help="Override runtime.target")
     parser.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], help="Override runtime.precision")
+    parser.add_argument("--calibrator-path", help="Optional path to a custom VAE calibrator .safetensors bundle")
     parser.add_argument("--dry-run", action="store_true", help="Resolve config and runtime plan without training")
     parser.add_argument("--package", action="store_true", help="Package output artifact into weights manifest after training")
     return parser
@@ -685,9 +707,21 @@ def main(argv: list[str] | None = None) -> int:
     if recipe.kind == "vae_calibrator":
         out_path, metrics = train_vae_calibrator(recipe, plan, args.dataset, out_dir)
     elif recipe.kind == "seam_adapter":
-        out_path, metrics = train_seam_adapter(recipe, plan, args.dataset, out_dir)
+        out_path, metrics = train_seam_adapter(
+            recipe,
+            plan,
+            args.dataset,
+            out_dir,
+            calibrator_path=args.calibrator_path,
+        )
     elif recipe.kind == "dit_lora":
-        out_path, metrics = train_dit_lora(recipe, plan, args.dataset, out_dir)
+        out_path, metrics = train_dit_lora(
+            recipe,
+            plan,
+            args.dataset,
+            out_dir,
+            calibrator_path=args.calibrator_path,
+        )
     else:
         raise ValueError(f"Unsupported recipe kind: {recipe.kind}")
 
