@@ -194,6 +194,8 @@ class ProjectTools(ToolGroup):
         excluded_tags: list[str] | None = None,
         active_only: bool = False,
         continuation_only: bool = False,
+        include_kinds: list[Literal['box', 'bridge', 'layer', 'patch']] | None = None,
+        include_partial_patches: bool = False,
         include_video: bool = True,
         include_overlap: bool = True,
         link_mode: Literal['hardlink', 'copy'] = 'hardlink',
@@ -206,6 +208,7 @@ class ProjectTools(ToolGroup):
             'min_rating': min_rating,
             'active_only': active_only,
             'continuation_only': continuation_only,
+            'include_partial_patches': include_partial_patches,
             'include_video': include_video,
             'include_overlap': include_overlap,
             'link_mode': link_mode,
@@ -217,6 +220,8 @@ class ProjectTools(ToolGroup):
             body['required_tags'] = required_tags
         if excluded_tags is not None:
             body['excluded_tags'] = excluded_tags
+        if include_kinds is not None:
+            body['include_kinds'] = include_kinds
         return self.post(
             '/h3c/projects/' + quote(project_id, safe='') + '/export-dataset',
             body,

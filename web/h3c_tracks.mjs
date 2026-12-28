@@ -296,40 +296,43 @@ export function formatSwitchReconcileNotice(summary) {
   if (removed) parts.push(`removed ${removed} invalid overlap ${removed === 1 ? 'switch' : 'switches'}`);
   return `Overlap switches updated: ${parts.join(' and ')}.`;
 }
-export function retargetSplitOverlapSwitches(state, originalId, leftId, rightId, { duration = length } = {}) {
+export function retargetSplitOverlapSwitches(state, originalId, targetOrLeftId, rightIdOrOpts, maybeOpts) {
   if (!enabled(state) || !Array.isArray(state.overlap_switches) || !state.overlap_switches.length) return 0;
-  if (!originalId || (!leftId && !rightId)) return 0;
-  if ((leftId ?? originalId) === originalId && (rightId ?? originalId) === originalId) return 0;
+  if (!originalId) return 0;
+  const isList = Array.isArray(targetOrLeftId);
+  const rawIds = isList ? targetOrLeftId : [targetOrLeftId, rightIdOrOpts];
+  const opts = isList ? (rightIdOrOpts && typeof rightIdOrOpts === 'object' ? rightIdOrOpts : {}) : (maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {});
+  const { duration = length } = opts;
   const byId = new Map(placements(state, duration).map((p) => [p.id, p]));
-  const leftSpan = leftId ? byId.get(leftId) : null;
-  const rightSpan = rightId ? byId.get(rightId) : null;
-  if (!leftSpan && !rightSpan) return 0;
+  const seen = new Set();
+  const candidates = [];
+  for (const id of rawIds) {
+    if (typeof id !== 'string' || !id || seen.has(id)) continue;
+    seen.add(id);
+    const span = byId.get(id);
+    if (span) candidates.push({ id, span });
+  }
+  if (!candidates.length || candidates.every((c) => c.id === originalId)) return 0;
+  candidates.sort((a, b) => a.span.start - b.span.start);
   let retargeted = 0;
   for (const sw of state.overlap_switches) {
     if (!sw || (sw.from !== originalId && sw.to !== originalId)) continue;
     const partnerId = sw.from === originalId ? sw.to : sw.from;
     const partner = byId.get(partnerId);
     if (!partner) continue;
-    const leftOverlap = leftSpan && leftSpan.track !== partner.track
-      ? Math.min(leftSpan.end, partner.end) - Math.max(leftSpan.start, partner.start)
-      : 0;
-    const rightOverlap = rightSpan && rightSpan.track !== partner.track
-      ? Math.min(rightSpan.end, partner.end) - Math.max(rightSpan.start, partner.start)
-      : 0;
-    let targetId = originalId;
-    if (rightId && rightSpan && rightOverlap >= 2) {
-      if (leftOverlap < 2 || (Number.isInteger(sw.at) && sw.at >= rightSpan.start)) {
-        targetId = rightId;
-      } else if (leftId && leftOverlap >= 2) {
-        targetId = leftId;
+    const valid = candidates.filter((c) => c.span.track !== partner.track
+      && Math.min(c.span.end, partner.end) - Math.max(c.span.start, partner.start) >= 2);
+    if (!valid.length) continue;
+    let target = valid[0];
+    if (Number.isInteger(sw.at)) {
+      for (const c of valid) {
+        if (sw.at >= c.span.start) target = c;
       }
-    } else if (leftId && leftOverlap >= 2) {
-      targetId = leftId;
     }
-    if (targetId && targetId !== originalId) {
-      if (sw.from === originalId) sw.from = targetId;
-      if (sw.to === originalId) sw.to = targetId;
-      if (sw.sound === originalId) sw.sound = targetId;
+    if (target.id !== originalId) {
+      if (sw.from === originalId) sw.from = target.id;
+      if (sw.to === originalId) sw.to = target.id;
+      if (sw.sound === originalId) sw.sound = target.id;
       retargeted += 1;
     }
   }
