@@ -392,6 +392,27 @@ def _iter_generic_vae_chunked(
             t0 += step_tokens
 
 
+_DEFAULT_FREE_VRAM_BYTES = 16 * 1024**3
+
+
+def _get_free_vram_bytes(device) -> int:
+    """Query free VRAM in bytes via comfy.model_management, falling back to 16 GiB on CPU/MPS/error."""
+    get_free_memory = getattr(comfy.model_management, "get_free_memory", None)
+    if not callable(get_free_memory):
+        return _DEFAULT_FREE_VRAM_BYTES
+    try:
+        free = get_free_memory(device)
+    except Exception:
+        return _DEFAULT_FREE_VRAM_BYTES
+    if isinstance(free, bool) or not isinstance(free, (int, float)):
+        return _DEFAULT_FREE_VRAM_BYTES
+    try:
+        free_bytes = int(free)
+    except (ValueError, OverflowError):
+        return _DEFAULT_FREE_VRAM_BYTES
+    return free_bytes if free_bytes > 0 else _DEFAULT_FREE_VRAM_BYTES
+
+
 def iter_video_vae_chunks(
     vae,
     video_latent: torch.Tensor,
@@ -429,11 +450,7 @@ def iter_video_vae_chunks(
         probe_shape = (1, int(z.shape[1]), min(int(z.shape[2]), block), int(z.shape[3]), int(z.shape[4]))
         if hasattr(vae, "prepare_decode"):
             vae.prepare_decode(probe_shape)
-        free_vram = (
-            int(vae.patcher.get_free_memory(device))
-            if hasattr(vae, "patcher") and hasattr(vae.patcher, "get_free_memory")
-            else 16 * 1024**3
-        )
+        free_vram = _get_free_vram_bytes(device)
         est = int(vae.memory_used_decode(z.shape, dtype)) if hasattr(vae, "memory_used_decode") else 0
         if est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
             return "noncausal_stream", _iter_noncausal_stream(vae, fsm, z, est, check_cancel=check_cancel)
