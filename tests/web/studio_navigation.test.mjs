@@ -111,7 +111,7 @@ test('test_mobile_more_page_buttons_have_icons_labels_and_round_trip_to_desktop'
   // Desktop initial state: projectActions lives in studio.bar with original .h3ci-sr spans.
   assert.equal(studio.projectActions.parentNode, studio.bar);
   const actionButtons = findAll(studio.projectActions, (n) => n.tagName === 'BUTTON');
-  assert.equal(actionButtons.length, 5, 'Expected 5 project action buttons (Undo, Redo, History, New project, Project settings)');
+  assert.equal(actionButtons.length, 6, 'Expected 6 project action buttons (Undo, Redo, History, New project, Project settings, Keyboard shortcuts)');
   const originalSrSpans = actionButtons.map((btn) => findAll(btn, (n) => n.classList?.contains('h3ci-sr'))[0]);
   assert.ok(originalSrSpans.every(Boolean), 'Every projectActions button starts with a .h3ci-sr span');
 
@@ -136,7 +136,7 @@ test('test_mobile_more_page_buttons_have_icons_labels_and_round_trip_to_desktop'
   assert.equal(studio.projectActions.parentNode, studio.mobileMore);
   assert.equal(studio.mobileMore.contains(studio.projectActions), true);
   const allMoreButtons = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON');
-  assert.equal(allMoreButtons.length, 8, 'Mobile More holds 3 workspace + 5 project action buttons');
+  assert.equal(allMoreButtons.length, 9, 'Mobile More holds 3 workspace + 6 project action buttons');
 
   // Verify injected Studio CSS reveals .h3ci-sr and unifies .h3cx-project-actions .h3ct-button rows.
   const css = document.getElementById('h3cx-style')?.textContent ?? '';

@@ -117,7 +117,7 @@ test('dark-theme contrast rules in LibraryManager, DatasetExportDialog, and Stil
   assert.match(library, /\.h3cl-btn-danger:hover:not\(:disabled\)\s*\{[^}]*background:\s*#a33232;/);
 
   const exportDialog = readWeb('h3c_dataset_export_dialog.mjs');
-  assert.match(exportDialog, /\.h3cd-btn-primary:hover:not\(:disabled\)\s*\{[^}]*background:\s*#2660cc;/);
+  assert.match(exportDialog, /\.h3cd-btn-primary:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--h3b-accent-hover,\s*#335ea6\);/);
 
   const stillBatch = readWeb('h3c_still_batch.mjs');
   assert.match(stillBatch, /\.h3csb-badge\.disabled\{background:#343a46;color:#b8c0ce\}/);

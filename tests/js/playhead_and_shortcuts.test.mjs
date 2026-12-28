@@ -2470,6 +2470,161 @@ test('Studio.refreshPlayer holds live preview across execution_success until ren
   }
 });
 
+test('STUDIO_SHORTCUTS registry and modal: ? opens/toggles, Esc dismisses, restores focus, suppresses in inputs/modals, and stays reachable in mobileMore', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 90, exact: true, cut: true, prompt: 'First.', seed: 1 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc);
+  const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
+
+  try {
+    // 1) Registry structure & required entries (17-frame stepping and lift delete)
+    assert.ok(Array.isArray(STUDIO_SHORTCUTS) && STUDIO_SHORTCUTS.length === 5);
+    assert.deepEqual(
+      STUDIO_SHORTCUTS.map((group) => group.category),
+      [
+        'Playback and Shuttle',
+        'Navigation and 17-Frame Stepping',
+        'Editing and Marking',
+        'History and Workspace',
+        'Help',
+      ],
+    );
+    const allItems = STUDIO_SHORTCUTS.flatMap((g) => g.items);
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('←') && /17/.test(item.description)),
+      'registry includes Shift+Left 17-frame jump',
+    );
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('→') && /17/.test(item.description)),
+      'registry includes Shift+Right 17-frame jump',
+    );
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('Delete') && /lift delete/i.test(item.description)),
+      'registry includes Shift+Delete lift delete',
+    );
+
+    // 2) Dialog DOM renders all categories and <kbd> badges from STUDIO_SHORTCUTS
+    assert.ok(studio.shortcutsDialog, 'Studio builds shortcutsDialog');
+    assert.equal(studio.shortcutsDialog.tagName, 'DIALOG');
+    assert.equal(studio.shortcutsDialog.classList.contains('h3cx-shortcuts'), true);
+    const headings = findAll(studio.shortcutsDialog, (n) => n.tagName === 'H3').map((n) => n.textContent);
+    assert.deepEqual(headings, STUDIO_SHORTCUTS.map((g) => g.category));
+    const kbds = findAll(studio.shortcutsDialog, (n) => n.tagName === 'KBD').map((n) => n.textContent);
+    assert.ok(kbds.includes('Space') && kbds.includes('Shift') && kbds.includes('Delete') && kbds.includes('?'));
+    assert.match(studio.shortcutsDialog.textContent, /17 frames/);
+    assert.match(studio.shortcutsDialog.textContent, /Lift delete/i);
+
+    // 3) Header button is in projectActions with accessible label and icon
+    assert.equal(studio.shortcutsButton.parentNode, studio.projectActions);
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (?)');
+    assert.equal(studio.shortcutsButton.getAttribute('aria-haspopup'), 'dialog');
+
+    // 4) '?' opens modal, traps/moves focus inside, and '?' toggles it closed with focus restored
+    studio.shortcutsButton.focus();
+    assert.equal(document.activeElement, studio.shortcutsButton);
+
+    const openEv = makeKeyEvent('?', studio.root, { shiftKey: true });
+    studio.key(openEv);
+    assert.equal(openEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, true);
+    assert.equal(studio.shortcutsDialog.getAttribute('aria-modal'), 'true');
+    assert.equal(studio.shortcutsDialog.contains(document.activeElement), true, 'focus moves inside shortcuts dialog');
+
+    // Non-close shortcuts are blocked while shortcutsDialog is open
+    const blockedSpace = makeKeyEvent(' ', studio.shortcutsDialog);
+    studio.key(blockedSpace);
+    assert.equal(blockedSpace.stopped, true);
+    assert.equal(blockedSpace.defaultPrevented, false);
+    assert.equal(studio.shortcutsDialog.open, true);
+
+    // '?' toggles modal closed and restores focus to opener
+    const toggleCloseEv = makeKeyEvent('?', studio.shortcutsDialog, { shiftKey: true });
+    studio.key(toggleCloseEv);
+    assert.equal(toggleCloseEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, false);
+    assert.equal(document.activeElement, studio.shortcutsButton, 'focus restores to previous opener after ? toggle');
+
+    // 5) Escape dismisses shortcutsDialog without closing Studio, and restores focus
+    studio.historyButton.focus();
+    studio.key(makeKeyEvent('?', studio.root));
+    assert.equal(studio.shortcutsDialog.open, true);
+    assert.equal(studio.shortcutsDialog.contains(document.activeElement), true);
+
+    const escEv = makeKeyEvent('Escape', studio.shortcutsDialog);
+    studio.key(escEv);
+    assert.equal(escEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, false);
+    assert.equal(studio.root.hidden, false, 'Escape closes shortcuts dialog without closing Studio');
+    assert.equal(document.activeElement, studio.historyButton, 'focus restores to previously focused control on Escape');
+
+    // 6) Suppression inside editable inputs (input, textarea, select, contenteditable)
+    const editableNodes = [
+      Object.assign(document.createElement('input'), { type: 'text' }),
+      document.createElement('textarea'),
+      document.createElement('select'),
+      (() => { const d = document.createElement('div'); d.setAttribute('contenteditable', 'true'); d.isContentEditable = true; return d; })(),
+    ];
+    for (const node of editableNodes) {
+      document.activeElement = node;
+      const ev = makeKeyEvent('?', node, { shiftKey: true });
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `? must not preventDefault inside ${node.tagName}`);
+      assert.equal(studio.shortcutsDialog.open, false, `? must not open shortcuts dialog inside ${node.tagName}`);
+    }
+    document.activeElement = studio.root;
+
+    // 7) Suppression with Ctrl/Meta/Alt modifiers
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const ev = makeKeyEvent('?', studio.root, mod);
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false);
+      assert.equal(studio.shortcutsDialog.open, false);
+    }
+
+    // 8) Suppression when other modals are open
+    studio.historyDialog.open = true;
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when historyDialog is open');
+    studio.historyDialog.open = false;
+
+    studio.exportDialog = { open: true };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when exportDialog is open');
+    studio.exportDialog = null;
+
+    studio.datasetExportDialog = { isOpen: true, close() {} };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when datasetExportDialog is open');
+    studio.datasetExportDialog = null;
+
+    studio.libraryManager = { isOpen: true, close() {} };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when libraryManager is open');
+    studio.libraryManager = null;
+
+    // 9) Narrow viewport moves projectActions (including shortcutsButton) into mobileMore
+    studio.mobileMedia = { matches: true, addEventListener() {}, removeEventListener() {} };
+    studio.renderMobile();
+    assert.equal(studio.projectActions.parentNode, studio.mobileMore);
+    assert.equal(studio.mobileMore.contains(studio.shortcutsButton), true);
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (?)');
+
+    // 10) Studio.close() closes an open shortcutsDialog
+    studio.historyDialog.close ??= () => { studio.historyDialog.open = false; };
+    studio.openShortcutsDialog();
+    assert.equal(studio.shortcutsDialog.open, true);
+    studio.close();
+    assert.equal(studio.shortcutsDialog.open, false);
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
 test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rate, syncs snapshot/disabled state, persists across pause/ended/mount, and J/L shuttle reaches 4x/-4x', async () => {
   const doc = {
     version: 1,
