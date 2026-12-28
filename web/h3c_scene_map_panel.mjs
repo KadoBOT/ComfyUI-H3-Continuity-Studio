@@ -5,7 +5,8 @@ import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=040102
 import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {SwitchSection} from './h3c_switch_section.mjs?v=faf455b657f0';
-import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {bindActionButton, bindTablist} from './h3c_a11y.mjs?v=9e0986319b88';
+import {focusSurface} from './h3c_focus.mjs?v=f52e67a0f441';
 
 let nextSceneMapPageId = 0;
 
@@ -124,8 +125,14 @@ export class SceneMapSection {
     this.root = this.block.root;
     this.canvas = el('canvas', {className: 'h3csm-preview', width: 320, height: 180});
     this.editButton = el('button', {type: 'button', className: 'h3ct-button', textContent: 'Edit map', title: 'Open the map in the centre'});
-    // A focused control keeps its SwitchSection on, so the button lets go before the next clip's switch is drawn.
-    this.editButton.addEventListener('click', () => { this.editButton.blur(); editor.host.openSceneMap?.(); });
+    // Move focus into the opened Scene Map editor instead of blurring to document.body so SwitchSection releases cleanly.
+    bindActionButton(this.editButton, () => {
+      const opened = editor.host.openSceneMap?.();
+      if (opened && typeof document !== 'undefined' && document.activeElement === this.editButton) {
+        if (typeof opened.focus === 'function') opened.focus();
+        else if (opened.root) focusSurface(opened.root);
+      }
+    });
     this.sendInput = el('input', {type: 'checkbox'});
     this.sendInput.addEventListener('change', () => {
       const map = editor.box()?.scene_map;
@@ -259,6 +266,11 @@ export class SceneMapPage {
       onSelect: (phase) => { this.phase = phase; this.refresh(this.timeline); },
     });
     this.root.append(this.head, this.absentRow, this.message, this.holder);
+  }
+
+  focus() {
+    if (!this.head.hidden && this.phaseTabs?.focus(this.phase)) return true;
+    return focusSurface(this.root);
   }
 
   refresh(timeline) {
