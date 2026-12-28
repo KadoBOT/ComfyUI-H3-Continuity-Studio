@@ -1,8 +1,8 @@
 {
   "id": "3d1be7e0-93c4-4184-b2ce-5b95cc51e68a",
   "revision": 0,
-  "last_node_id": 36,
-  "last_link_id": 79,
+  "last_node_id": 37,
+  "last_link_id": 81,
   "nodes": [
     {
       "id": 1,
@@ -631,20 +631,6 @@
           "link": 55
         },
         {
-          "localized_name": "image1",
-          "name": "images.image1",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": null
-        },
-        {
-          "localized_name": "audio1",
-          "name": "audios.audio1",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
           "localized_name": "negative",
           "name": "negative",
           "shape": 7,
@@ -657,27 +643,6 @@
           "shape": 7,
           "type": "H3C_STILL_RECIPE",
           "link": 52
-        },
-        {
-          "localized_name": "story",
-          "name": "story",
-          "shape": 7,
-          "type": "H3C_STORY",
-          "link": null
-        },
-        {
-          "localized_name": "video1",
-          "name": "videos.video1",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": null
-        },
-        {
-          "localized_name": "video_audio1",
-          "name": "video_audios.video_audio1",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
         },
         {
           "localized_name": "name",
@@ -772,7 +737,8 @@
           "type": "H3C_SEGMENT",
           "links": [
             70,
-            79
+            79,
+            80
           ]
         },
         {
@@ -808,7 +774,7 @@
         "39",
         true,
         "match",
-        "{\"version\":1,\"boxes\":[]}",
+        "{\"version\":1,\"prompt\":\"\",\"boxes\":[{\"id\":\"clip_1\",\"frames\":90,\"prompt\":\"Wide cinematic shot along a quiet wooden harbor pier at twilight. Warm amber paper lanterns strung between weathered pilings sway gently in the evening breeze while golden reflections ripple across the dark bay. The camera glides slowly forward down the boardwalk. Soft lapping water against wooden posts, faint pier creaks, and a distant harbor bell.\",\"seed\":4201,\"cut\":false,\"first\":\"\",\"last\":\"\"},{\"id\":\"clip_2\",\"frames\":85,\"prompt\":\"Continuing smoothly forward along the same lantern-lit wooden pier at twilight, a small wooden rowboat drifts into view beneath the swaying amber lanterns and glides out toward the open bay, leaving shimmering ripples across the water. Warm lantern glow against the deep indigo sky, soft rhythmic oar splashes, and gentle lapping water.\",\"seed\":4202,\"cut\":false,\"join\":{\"kind\":\"continue\",\"note\":\"Continues smoothly forward along the pier from Clip 1\"},\"first\":\"\",\"last\":\"\"}]}",
         0,
         "",
         false
@@ -820,7 +786,7 @@
         "context_frames": "39",
         "carry_audio": true,
         "ref_image_size": "match",
-        "timeline": "{\"version\":1,\"boxes\":[]}",
+        "timeline": "{\"version\":1,\"prompt\":\"\",\"boxes\":[{\"id\":\"clip_1\",\"frames\":90,\"prompt\":\"Wide cinematic shot along a quiet wooden harbor pier at twilight. Warm amber paper lanterns strung between weathered pilings sway gently in the evening breeze while golden reflections ripple across the dark bay. The camera glides slowly forward down the boardwalk. Soft lapping water against wooden posts, faint pier creaks, and a distant harbor bell.\",\"seed\":4201,\"cut\":false,\"first\":\"\",\"last\":\"\"},{\"id\":\"clip_2\",\"frames\":85,\"prompt\":\"Continuing smoothly forward along the same lantern-lit wooden pier at twilight, a small wooden rowboat drifts into view beneath the swaying amber lanterns and glides out toward the open bay, leaving shimmering ripples across the water. Warm lantern glow against the deep indigo sky, soft rhythmic oar splashes, and gentle lapping water.\",\"seed\":4202,\"cut\":false,\"join\":{\"kind\":\"continue\",\"note\":\"Continues smoothly forward along the pier from Clip 1\"},\"first\":\"\",\"last\":\"\"}]}",
         "audio_context_frames": 0,
         "project_id": "",
         "pin_target_audio": false
@@ -845,7 +811,7 @@
           "localized_name": "model",
           "name": "model",
           "type": "MODEL",
-          "link": 56
+          "link": 81
         },
         {
           "localized_name": "shift_video",
@@ -1586,6 +1552,75 @@
         "seam_adapter_strength": 0.0,
         "on_context_windows": "auto"
       }
+    },
+    {
+      "id": 37,
+      "type": "H3C_ClipLoraRouter",
+      "pos": [
+        2140,
+        -160
+      ],
+      "size": [
+        300,
+        126
+      ],
+      "flags": {},
+      "order": 37,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 56
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 80
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "continuation_model",
+          "name": "continuation_model",
+          "type": "MODEL",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "lora_stack",
+          "name": "lora_stack",
+          "type": "LORA_STACK",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            81
+          ]
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3C_ClipLoraRouter"
+      }
     }
   ],
   "links": [
@@ -1650,7 +1685,7 @@
       23,
       0,
       24,
-      6,
+      4,
       "H3C_STILL_RECIPE"
     ],
     [
@@ -1681,7 +1716,7 @@
       56,
       2,
       0,
-      25,
+      37,
       0,
       "MODEL"
     ],
@@ -1852,6 +1887,22 @@
       31,
       3,
       "H3C_SEGMENT"
+    ],
+    [
+      80,
+      24,
+      3,
+      37,
+      1,
+      "H3C_SEGMENT"
+    ],
+    [
+      81,
+      37,
+      0,
+      25,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [],
