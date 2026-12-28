@@ -95,6 +95,115 @@ class ReplayGatingTest(unittest.TestCase):
         self.assertFalse(rules.replays_previous(tl_sel, 1))
         self.assertEqual(rules.memory_sources(tl_sel, 1), [(0, 34, "the blue scarf")])
 
+    def test_new_scene_same_place_cast_cut_blocks_place_and_tail_and_sets_new_scene_record(self):
+        bible = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Kira", "pictures": [], "description": "Coat.", "looks": [],
+                 "pins": [{"box": "b1", "frame": 17}]},
+                {"id": "e2", "kind": "place", "name": "Hall", "pictures": [], "description": "Marble.", "looks": []},
+            ]
+        }
+        tl = parse([
+            box("b1", 124, prompt="Kira in hall at night.", cut=True, new_scene=True, memory="off",
+                schedule={"entities": ["e1"], "place": "e2"}, cast={"<Subject 1>": "e1"}),
+            box("b2", 124, prompt="Kira in hall at dawn.", cut=True, new_scene=True, memory="cast",
+                schedule={"entities": ["e1"], "place": "e2"}, cast={"<Subject 1>": "e1"}),
+        ], bible=bible)
+        self.assertFalse(rules.replays_previous(tl, 1))
+        self.assertEqual(rules.memory_sources(tl, 1), [(0, 17, "showing <Subject 1>")])
+
+        entries = {1: _make_entry(1, "b1", 124)}
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs = visual_memory.records(tl, 1, "", entries, lambda idx, e: True)
+        self.assertEqual(len(recs), 1)
+        self.assertFalse(recs[0].get("whole", False))
+        self.assertTrue(recs[0].get("new_scene"))
+
+    def test_new_scene_selected_memory_sets_new_scene_flag_on_non_whole_records(self):
+        tl = parse([
+            box("b1", 124, prompt="Hall.", cut=True, new_scene=True, memory="off"),
+            box("b2", 124, prompt="Rooftop.", cut=True, new_scene=True, memory="selected",
+                memories=[{"box": "b1", "frame": 34, "label": "the blue scarf"}]),
+        ])
+        entries = {1: _make_entry(1, "b1", 124)}
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs = visual_memory.records(tl, 1, "", entries, lambda idx, e: True)
+        self.assertEqual(len(recs), 1)
+        self.assertFalse(recs[0].get("whole", False))
+        self.assertTrue(recs[0].get("new_scene"))
+
+    def test_with_note_emits_new_scene_wording_independently_of_whole(self):
+        # Non-whole new_scene=True (e.g. Cast or Selected memory on a new scene)
+        note_non_whole_new = visual_memory.with_note(
+            "[Shot 1] Kira walks into sunlit courtyard.",
+            [{"label": "showing <Subject 1>", "new_scene": True}],
+            first_video=1,
+            cast=True,
+        )
+        self.assertIn("<Video 1> is an earlier moment of this film showing <Subject 1>.", note_non_whole_new)
+        self.assertIn("new scene", note_non_whole_new)
+        self.assertIn("new setting, time, lighting, style", note_non_whole_new)
+        self.assertNotIn("keeps the people, clothing, setting, lighting and style", note_non_whole_new)
+
+        # Whole + new_scene=True still emits new-scene wording
+        note_whole_new = visual_memory.with_note(
+            "[Shot 1] Kira steps outside.",
+            [{"label": "the previous shot before this cut", "whole": True, "new_scene": True}],
+            first_video=1,
+        )
+        self.assertIn("defines the new setting, time, appearance, lighting", note_whole_new)
+        self.assertNotIn("Keep the scene's people, clothing, object appearance, layout", note_whole_new)
+
+        # Non-whole same-scene (new_scene=False) keeps existing wording unchanged
+        note_same = visual_memory.with_note(
+            "[Shot 1] Close-up on Kira.",
+            [{"label": "showing <Subject 1>"}],
+            first_video=1,
+            cast=True,
+        )
+        self.assertIn("keeps the people, clothing, setting, lighting and style these videos show", note_same)
+
+    def test_box_problem_flags_legacy_new_scene_saved_records_without_new_scene_flag(self):
+        from tests.continuity_support import enable_comfy_cpu
+        enable_comfy_cpu()
+        from h3_continuity import timeline_node
+
+        with tempfile.TemporaryDirectory(prefix="h3c-new-scene-stale-") as folder:
+            known = {"width": 64, "height": 64, "carry_audio": True, "ref_image_size": "match", "audio_context_frames": 0}
+            tl = parse([
+                box("a", 39, prompt="Hall at night.", cut=True, new_scene=True, memory="off"),
+                box("b", 56, prompt="Rooftop at dawn.", cut=True, new_scene=True, memory="selected",
+                    memories=[{"box": "a", "frame": 17, "label": "the blue scarf"}]),
+            ])
+            e1 = {
+                **_make_entry(1, "a", 39, width=64, height=64),
+                "timeline": {"box": "a", "layout": rules.layout_key(tl, 0, 39),
+                             "settings": rules.box_settings(True, "t2va", 64, 64, 39, True, "match")},
+            }
+            store.save_segment(folder, e1, torch.zeros(1, 24, 12, 4, 4), torch.zeros(1, 32, 2, 65), None)
+            current_recs = visual_memory.records(tl, 1, folder, {1: e1}, lambda idx, e: True, 64, 64)
+            self.assertTrue(current_recs[0]["new_scene"])
+            # Simulate a legacy saved record rendered before new_scene was attached to non-whole records
+            legacy_recs = [{k: v for k, v in current_recs[0].items() if k != "new_scene"}]
+            e2 = {
+                **_make_entry(2, "b", 56, width=64, height=64),
+                "timeline": {
+                    "box": "b",
+                    "layout": rules.layout_key(tl, 1, 39),
+                    "settings": rules.box_settings(True, "t2va", 64, 64, 39, True, "match"),
+                    "memories": legacy_recs,
+                },
+            }
+            store.save_segment(folder, e2, torch.zeros(1, 24, 17, 4, 4), torch.zeros(1, 32, 2, 95), None)
+            entries = {1: e1, 2: e2}
+            is_done, _ = timeline_node.status_test(tl, folder, entries, known, 39)
+            problem = timeline_node.box_problem(tl, 1, e2, folder, entries, known, 39, is_done)
+            self.assertIsNotNone(problem)
+            self.assertEqual(problem[0], "sources")
+
+
 
 class ReplayCapAndContextSliceTest(unittest.TestCase):
     """Bug 3: same-scene silent-cut replay is capped to trailing phase-aligned own frames (never context_frames)."""

@@ -831,6 +831,11 @@ def check_flatten_eligibility(
     source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
     resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index, take_index=take_index)
     base_dir, base_entry = resolved_base if resolved_base is not None else (None, None)
+    resolved_audio = stacks._resolve_audio_base_entry(
+        folder, timeline, manifest, box_index, base_pair=resolved_base, take_index=take_index
+    )
+    audio_dir, audio_entry = resolved_audio if resolved_audio is not None else (base_dir, base_entry)
+    has_audio_override = audio_entry is not base_entry or audio_dir != base_dir
     is_imported = rules.is_imported(timeline, box_index) or bool(base_entry and base_entry.get("imported"))
     if is_imported:
         visible = rules.visible_frames(timeline, box_index)
@@ -901,7 +906,7 @@ def check_flatten_eligibility(
     has_trim_in = trim_in > 0
     has_trim_out = trim_out is not None and trim_out < rendered
     has_trim = has_trim_in or has_trim_out
-    any_audio_edit = has_trim or any(
+    any_audio_edit = has_trim or has_audio_override or any(
         stacks.normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only", "mute", "duck")
         for p, _, _ in active
     )
@@ -925,6 +930,60 @@ def check_flatten_eligibility(
         span_l = clip_end_l - clip_start_l
         if clip_start_l % GRID_STEP != 0 or span_l < GRID_BASE or (span_l - GRID_BASE) % GRID_STEP != 0:
             return FlattenEligibility("gpu", "Off-grid trim boundaries require GPU VAE flatten.", True)
+
+    if has_audio_override and audio_entry is not None:
+        if audio_entry.get("imported"):
+            return FlattenEligibility(
+                "gpu",
+                "Audio source take is imported and has no native H3 latents; requires GPU Audio VAE flatten.",
+                True,
+            )
+        if folder and (not audio_entry.get("stem") or not store.has_segment_latents(audio_dir, audio_entry)):
+            return FlattenEligibility(
+                "gpu",
+                "Audio source take is missing its latent file; requires GPU Audio VAE flatten.",
+                True,
+            )
+        audio_ctx = int(audio_entry.get("context_frames") or 0)
+        audio_origin = 0 if audio_entry.get("latent_is_full_clip") else stacks._patch_origin_frame(audio_entry)
+        flat_clip_start = trim_in if has_trim_in else -context_frames
+        flat_span = (clip_end_l - clip_start_l) if has_trim else saved_total_l
+        if audio_origin > 0 and flat_clip_start < audio_origin:
+            return FlattenEligibility(
+                "gpu",
+                "Audio source take does not cover the flattened span; requires GPU Audio VAE flatten.",
+                True,
+            )
+        audio_start_l = audio_ctx + (flat_clip_start - audio_origin)
+        if audio_start_l < 0:
+            return FlattenEligibility(
+                "gpu",
+                "Audio source take lacks incoming context frames for the flattened span; requires GPU Audio VAE flatten.",
+                True,
+            )
+        audio_end_l = audio_start_l + flat_span
+        if folder and audio_dir and audio_entry.get("stem"):
+            try:
+                audio_shape = store.audio_latent_shape(audio_dir, audio_entry)
+            except (OSError, ValueError):
+                return FlattenEligibility(
+                    "gpu",
+                    "Audio source take latent file could not be read; requires GPU Audio VAE flatten.",
+                    True,
+                )
+            audio_ticks = audio_shape[-1] if audio_shape else 0
+            if audio_ticks < timing.ticks_for_frames(flat_span) or audio_ticks < timing.ticks_for_frames(audio_end_l):
+                return FlattenEligibility(
+                    "gpu",
+                    "Audio source take does not cover the flattened span; requires GPU Audio VAE flatten.",
+                    True,
+                )
+        elif _is_int(audio_entry.get("frames")) and audio_end_l > int(audio_entry["frames"]):
+            return FlattenEligibility(
+                "gpu",
+                "Audio source take does not cover the flattened span; requires GPU Audio VAE flatten.",
+                True,
+            )
 
     if any(p.get("fade_in", 0) > 0 or p.get("fade_out", 0) > 0 for p, _, _ in active):
         return FlattenEligibility("gpu", "Non-zero patch fade requires GPU VAE flatten.", any_audio_edit)
