@@ -1,12 +1,12 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=a11e2135558c';
+import * as model from './h3c_timeline_model.mjs?v=877abdcd69c5';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=a11e2135558c';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=9f9c48707e24';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=877abdcd69c5';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=0ee444489282';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=42a57ea90ccd';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=27484b0db9a3';
-import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=aa9d9333e044';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=c67b65b5c6d0';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=3191e9d928b5';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
@@ -859,6 +859,7 @@ function el(tag, className, text) {
 }
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;
@@ -943,6 +944,7 @@ export class StillBatchControl {
 
   buildDialog() {
     const dialog = this.dialog = el('dialog', 'h3csb-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-label', 'Batch generate stills');
     dialog.addEventListener('keydown', (event) => {
       event.stopPropagation();
@@ -1104,6 +1106,7 @@ export class StillBatchControl {
 
   open() {
     if (!this.host?.startStillBatch) return;
+    ensureStyle();
     if (!this.dialog.parentNode) {
       const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
       mount.append(this.dialog);
