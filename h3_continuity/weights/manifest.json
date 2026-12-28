@@ -41,7 +41,8 @@
       "sha256": "b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976",
       "comfyui_loader": "LoraLoaderModelOnly",
       "compatible_nodes": [
-        "H3C_ContinuationModel"
+        "H3C_ContinuationModel",
+        "H3C_ClipLoraRouter"
       ],
       "lora_spec": {
         "rank": 4,

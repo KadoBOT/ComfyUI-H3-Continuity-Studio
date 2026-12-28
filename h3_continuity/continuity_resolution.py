@@ -36,6 +36,8 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "segment": "segment_selector",
         "clip": "preserved_input",
         "lora_stack": "preserved_input",
+        "seam_lora_strength": "seam_lora",
+        "seam_lora_scoped": "seam_lora",
     },
     "H3C_ContinuityProtection": {
         "model": "passthrough_active",
@@ -171,7 +173,7 @@ def inactive_model_input(class_type: str | None, inputs: dict[str, Any], continu
 
 
 def resolve_seam_lora(inputs: dict[str, Any], continues: bool) -> ActiveSeamLora | None:
-    """Resolve active bundled seam LoRA settings on H3C_ContinuationModel.
+    """Resolve active bundled seam LoRA settings on H3C_ContinuationModel / H3C_ClipLoraRouter.
 
     Returns None whenever `continues` is False or `seam_lora_strength` is absent / <= 0.
     """
@@ -250,14 +252,23 @@ def resolve_clip_lora_router(
     continues: bool,
     lora_overrides: Any = None,
 ) -> ResolvedContinuityNode:
-    """Resolve active model branch, preserved links, and normalized per-clip LoRAs for H3C_ClipLoraRouter."""
+    """Resolve active model branch, preserved links, optional bundled seam LoRA, and normalized per-clip LoRAs for H3C_ClipLoraRouter."""
     active = active_model_input(inputs, continues)
     keep = ROUTER_PRESERVED_INPUTS | {active}
     filtered = {key: value for key, value in inputs.items() if key in keep}
+    seam_lora = resolve_seam_lora(inputs, continues)
+    if seam_lora is not None:
+        filtered["seam_lora_strength"] = (
+            inputs["seam_lora_strength"] if seam_lora.strength_is_link else seam_lora.strength
+        )
+        filtered["seam_lora_scoped"] = (
+            inputs["seam_lora_scoped"] if seam_lora.scoped_is_link else bool(seam_lora.scoped)
+        )
     normalized = normalize_lora_overrides(lora_overrides)
     return ResolvedContinuityNode(
         inputs=filtered,
         active_model_input=active,
+        seam_lora=seam_lora,
         lora_overrides=normalized,
     )
 

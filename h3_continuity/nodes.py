@@ -567,11 +567,27 @@ def _load_clip_lora_cached(lora_path: str):
     return lora_sd
 
 
-def apply_clip_loras(model, clip, segment, continuation_model=None, lora_stack=None):
-    """Select base vs continuation model and apply optional lora_stack + per-clip lora_overrides in order
-    without mutating the shared upstream base model."""
+def apply_clip_loras(
+    model,
+    clip,
+    segment,
+    continuation_model=None,
+    lora_stack=None,
+    seam_lora_strength=0.0,
+    seam_lora_scoped=False,
+):
+    """Select base vs continuation model, apply optional bundled seam LoRA on continuing clips,
+    and apply optional lora_stack + per-clip lora_overrides in order without mutating the
+    shared upstream base model."""
     continues = getattr(segment, "carried_video", None) is not None
     active_model = continuation_model if continues and continuation_model is not None else model
+    if continues and float(seam_lora_strength or 0.0) > 0.0:
+        from . import learned_continuity
+        active_model = learned_continuity.apply_seam_continuity_lora(
+            active_model,
+            strength=float(seam_lora_strength),
+            seam_scoped=bool(seam_lora_scoped),
+        )
     active_clip = clip
     overrides = getattr(segment, "lora_overrides", None)
     entries = list(_iter_router_loras(lora_stack=lora_stack, lora_overrides=overrides))
@@ -609,6 +625,13 @@ class H3C_ClipLoraRouter(io.ComfyNode):
                                tooltip="The model for continuing boxes. Unconnected: every box uses model."),
                 io.Custom("LORA_STACK").Input("lora_stack", optional=True,
                                               tooltip="Optional base LoRA stack applied before per-clip overrides."),
+                io.Float.Input("seam_lora_strength", default=0.0, min=0.0, max=2.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes "
+                                       "(0 = off, default render output unchanged)."),
+                io.Boolean.Input("seam_lora_scoped", default=False, optional=True, advanced=True,
+                                 tooltip="When seam_lora_strength > 0, apply via quantized-safe seam-window-scoped "
+                                         "FP32 sidecar hooks instead of global ModelPatcher weight patching."),
             ],
             outputs=[
                 io.Model.Output(display_name="model"),
@@ -617,9 +640,14 @@ class H3C_ClipLoraRouter(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, model, segment, clip=None, continuation_model=None, lora_stack=None) -> io.NodeOutput:
+    def execute(cls, model, segment, clip=None, continuation_model=None, lora_stack=None,
+                seam_lora_strength=0.0, seam_lora_scoped=False) -> io.NodeOutput:
         patched_model, patched_clip = apply_clip_loras(
-            model, clip, segment, continuation_model=continuation_model, lora_stack=lora_stack
+            model, clip, segment,
+            continuation_model=continuation_model,
+            lora_stack=lora_stack,
+            seam_lora_strength=seam_lora_strength,
+            seam_lora_scoped=seam_lora_scoped,
         )
         return io.NodeOutput(patched_model, patched_clip)
 
