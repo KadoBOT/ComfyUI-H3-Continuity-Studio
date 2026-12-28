@@ -13,7 +13,6 @@ import gc
 import json
 import math
 import os
-import pickle
 import platform
 import random
 import subprocess
@@ -73,30 +72,118 @@ def _download_checkpoint(spec: str, cache_dir: str) -> str:
     return hf_hub_download(repo_id=repo_id, filename=filename, cache_dir=cache_dir)
 
 
-def _load_dataset_splits(dataset_path: str | Path) -> tuple[list[Any], list[Any], list[dict[str, Any]], dict[str, Any]]:
-    import torch
+def _compute_sample_weights(
+    items: list[dict[str, Any]],
+    training_cfg: dict[str, Any],
+) -> tuple[list[float], bool]:
+    """Compute optional rating-based sample weights from recipe training config."""
+    if not items:
+        return [], False
 
-    try:
-        bundle = torch.load(str(dataset_path), map_location="cpu", weights_only=True)
-    except pickle.UnpicklingError as exc:
-        raise pickle.UnpicklingError(
-            f"Failed to safely load dataset bundle '{dataset_path}' with weights_only=True. "
-            "Re-extract the dataset with tools/training/dataset.py so it contains only plain Python primitives, "
-            "containers, and torch.Tensor objects."
-        ) from exc
-    if not isinstance(bundle, dict) or not isinstance(bundle.get("clips"), list):
-        raise ValueError(
-            f"Malformed dataset bundle '{dataset_path}': expected a dict containing a 'clips' list."
-        )
+    raw_map = training_cfg.get("rating_weights")
+    scale = float(training_cfg.get("rating_weight_scale", 0.0) or 0.0)
+    if not isinstance(raw_map, dict) and scale <= 0.0:
+        return [1.0] * len(items), False
+
+    weights: list[float] = []
+    if isinstance(raw_map, dict):
+        default_w = float(raw_map.get("default", 1.0))
+        for item in items:
+            rating = int(item.get("rating") or 0)
+            if rating in raw_map:
+                w = float(raw_map[rating])
+            elif str(rating) in raw_map:
+                w = float(raw_map[str(rating)])
+            else:
+                w = default_w
+            weights.append(max(0.0, w))
+    else:
+        for item in items:
+            rating = max(0, int(item.get("rating") or 0))
+            weights.append(max(0.0, 1.0 + scale * rating))
+
+    if sum(weights) <= 0.0:
+        return [1.0] * len(items), False
+    return weights, True
+
+
+def _sample_one(items: list[Any], weights: list[float], weighted: bool) -> Any:
+    if weighted:
+        return random.choices(items, weights=weights, k=1)[0]
+    return random.choice(items)
+
+
+def _load_dataset_splits(
+    dataset_path: str | Path,
+    *,
+    recipe: TrainingRecipe | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    from tools.training.dataset import build_dataset_bundle
+
+    ds_cfg = recipe.dataset if recipe is not None else {}
+    bundle = build_dataset_bundle(
+        dataset_path,
+        crop_h=int(ds_cfg.get("crop_h", 16)),
+        crop_w=int(ds_cfg.get("crop_w", 24)),
+        max_tokens=int(ds_cfg.get("max_tokens", 22)),
+        held_out_sequences=ds_cfg.get("held_out_sequences"),
+        test_fraction=float(ds_cfg.get("test_fraction", 0.25)),
+        split_seed=int(ds_cfg.get("split_seed", 42)),
+    )
     clips = bundle["clips"]
     cont_pairs = bundle.get("continuation_pairs", [])
-    train_latents = [c["video"].float() for c in clips if c.get("split", "train") == "train"]
-    test_latents = [c["video"].float() for c in clips if c.get("split") == "test"]
-    if not test_latents and len(train_latents) >= 2:
-        split_at = max(1, int(len(train_latents) * 0.75))
-        test_latents = train_latents[split_at:]
-        train_latents = train_latents[:split_at]
-    return train_latents, test_latents, cont_pairs, bundle.get("meta", {})
+    meta = dict(bundle.get("meta") or {})
+
+    train_clips: list[dict[str, Any]] = []
+    test_clips: list[dict[str, Any]] = []
+    for c in clips:
+        rec = dict(c)
+        rec["video"] = c["video"].float()
+        if rec.get("split", "train") == "train":
+            train_clips.append(rec)
+        else:
+            test_clips.append(rec)
+
+    train_pairs = [dict(p) for p in cont_pairs if p.get("split", "train") == "train"]
+    test_pairs = [dict(p) for p in cont_pairs if p.get("split") == "test"]
+
+    split_mode = "sequence"
+    if not test_clips and len(train_clips) >= 2:
+        split_mode = "clip_fallback"
+        split_at = max(1, int(len(train_clips) * 0.75))
+        test_clips = train_clips[split_at:]
+        train_clips = train_clips[:split_at]
+        test_ids = {
+            c.get("sample_id") or c.get("created") or (c.get("seq"), c.get("index"))
+            for c in test_clips
+        }
+        kept_train_pairs = []
+        for p in train_pairs:
+            curr_key = p.get("curr_sample_id") or p.get("curr_created") or (p.get("seq"), p.get("curr_index"))
+            if curr_key in test_ids:
+                test_pairs.append(p)
+            else:
+                kept_train_pairs.append(p)
+        train_pairs = kept_train_pairs
+
+    dataset_summary = {
+        "path": str(dataset_path),
+        "format": str(meta.get("dataset_format", "pt")),
+        "bundle_count": int(meta.get("bundle_count", 1)),
+        "num_clips": len(clips),
+        "num_train_clips": len(train_clips),
+        "num_test_clips": len(test_clips),
+        "num_continuation_pairs": len(cont_pairs),
+        "num_verified_continuation_pairs": sum(1 for p in cont_pairs if p.get("lineage_verified", True)),
+        "num_train_pairs": len(train_pairs),
+        "num_test_pairs": len(test_pairs),
+        "train_sequences": sorted({str(c["seq"]) for c in train_clips if c.get("seq")}),
+        "held_out_test_sequences": sorted({str(c["seq"]) for c in test_clips if c.get("seq")}),
+        "split_assignments": dict(meta.get("split_assignments") or {}),
+        "split_seed": int(meta.get("split_seed", ds_cfg.get("split_seed", 42))),
+        "split_mode": split_mode,
+    }
+    return train_clips, test_clips, train_pairs, test_pairs, dataset_summary
 
 
 def _precision_to_torch_dtype(precision: str):
@@ -134,7 +221,9 @@ def train_vae_calibrator(
 
     device = torch.device(plan.device)
     vae_dtype = _precision_to_torch_dtype(plan.precision)
-    train_latents, test_latents, _, _ = _load_dataset_splits(dataset_path)
+    train_clips, test_clips, _, _, dataset_summary = _load_dataset_splits(dataset_path, recipe=recipe)
+    train_latents = [c["video"] for c in train_clips]
+    test_latents = [c["video"] for c in test_clips]
     vae_ckpt = _download_checkpoint(recipe.base_checkpoints["vae"], plan.hf_cache_dir)
     vae = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
 
@@ -335,6 +424,7 @@ def train_vae_calibrator(
     metrics = {
         "elapsed_sec": round(time.time() - t0, 2),
         **eval_metrics,
+        "_dataset_summary": dataset_summary,
     }
     return out_path, metrics
 
@@ -359,13 +449,37 @@ def train_seam_adapter(
     from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
 
     device = torch.device(plan.device)
-    train_latents, test_latents, cont_pairs, _ = _load_dataset_splits(dataset_path)
-    train_long = [z.to(device=device, dtype=torch.float32) for z in train_latents if int(z.shape[2]) >= 14]
-    if not train_long:
-        max_tok = max((int(z.shape[2]) for z in train_latents), default=0)
+    train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(dataset_path, recipe=recipe)
+    train_long = [
+        {"video": c["video"].to(device=device, dtype=torch.float32), "rating": int(c.get("rating") or 0)}
+        for c in train_clips
+        if int(c["video"].shape[2]) >= 14
+    ]
+    verified_train_pairs = [
+        {
+            "video": p["curr_window"].to(device=device, dtype=torch.float32),
+            "ctx_tok": int(p["ctx_tok"]),
+            "rating": int(p.get("rating") or 0),
+        }
+        for p in train_pairs
+        if p.get("lineage_verified", True)
+        and int(p.get("ctx_tok", 0)) >= 2
+        and int(p["curr_window"].shape[2]) >= int(p["ctx_tok"]) + 2
+    ]
+    verified_test_pairs = [
+        p
+        for p in test_pairs
+        if p.get("lineage_verified", True)
+        and int(p.get("ctx_tok", 0)) >= 2
+        and int(p["curr_window"].shape[2]) >= int(p["ctx_tok"]) + 2
+    ]
+    if not train_long and not verified_train_pairs:
+        max_tok = max((int(c["video"].shape[2]) for c in train_clips), default=0)
         raise ValueError(
             "train_seam_adapter requires at least one training clip with >= 14 tokens "
-            f"(found {len(train_latents)} training clips, max token length {max_tok})."
+            "or a verified continuation pair "
+            f"(found {len(train_clips)} training clips, max token length {max_tok}, "
+            "0 verified continuation pairs)."
         )
 
     projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
@@ -381,17 +495,35 @@ def train_seam_adapter(
         rank_channels=int(mdl.get("rank_channels", 32)),
     ).to(device)
 
+    clip_weights, clip_weighted = _compute_sample_weights(train_long, tr)
+    pair_weights, pair_weighted = _compute_sample_weights(verified_train_pairs, tr)
+    rating_weighting_enabled = bool(clip_weighted or pair_weighted)
+    pair_prob = min(1.0, max(0.0, float(tr.get("continuation_pair_prob", 0.5))))
     steps = int(tr.get("steps", 500))
     batch_size = int(tr.get("batch_size", 8))
+    total_available = len(train_long) + len(verified_train_pairs)
+    effective_batch = max(1, min(batch_size, total_available))
     opt = torch.optim.AdamW(adapter.parameters(), lr=float(tr.get("learning_rate", 3e-3)), weight_decay=float(tr.get("weight_decay", 2e-4)))
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=float(tr.get("min_learning_rate", 5e-5)))
 
+    pair_samples_used = 0
     for _ in range(1, steps + 1):
         opt.zero_grad()
-        batch = random.sample(train_long, k=min(batch_size, len(train_long)))
+        batch_items: list[tuple[torch.Tensor, int]] = []
+        for _ in range(effective_batch):
+            use_pair = bool(verified_train_pairs) and (not train_long or random.random() < pair_prob)
+            if use_pair:
+                p_item = _sample_one(verified_train_pairs, pair_weights, pair_weighted)
+                batch_items.append((p_item["video"], int(p_item["ctx_tok"])))
+                pair_samples_used += 1
+            else:
+                c_item = _sample_one(train_long, clip_weights, clip_weighted)
+                z_clip = c_item["video"]
+                c_tok = 7 if int(z_clip.shape[2]) < 17 else random.choice((7, 12))
+                batch_items.append((z_clip, c_tok))
+
         loss = torch.zeros((), device=device)
-        for z_true in batch:
-            c_tok = 7 if int(z_true.shape[2]) < 17 else random.choice((7, 12))
+        for z_true, c_tok in batch_items:
             z_corrupt = simulate_continuation_seam_artifact(z_true, c_tok)
 
             z_fixed = adapter(z_corrupt, c_tok)
@@ -409,13 +541,14 @@ def train_seam_adapter(
                 + float(tr.get("velocity_loss_weight", 0.65)) * l_vel
                 + float(tr.get("photometric_loss_weight", 0.45)) * l_rgb
                 + l_id
-            ) / len(batch)
+            ) / len(batch_items)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(adapter.parameters(), float(tr.get("grad_clip_norm", 1.0)))
         opt.step()
         sched.step()
     adapter.eval()
 
+    test_latents = [c["video"] for c in test_clips]
     vae_dtype = _precision_to_torch_dtype(plan.precision)
     vae_ckpt = _download_checkpoint(recipe.base_checkpoints["vae"], plan.hf_cache_dir)
     vae = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
@@ -423,7 +556,7 @@ def train_seam_adapter(
         adapter,
         vae,
         test_latents,
-        cont_pairs,
+        verified_test_pairs,
         max_eval_clips=int(ev.get("max_eval_clips", 6)),
         max_real_pairs=int(ev.get("max_real_pairs", 8)),
         device=device,
@@ -439,7 +572,15 @@ def train_seam_adapter(
             "version": str(recipe.artifact.get("version", "v1")),
         },
     )
-    return out_path, {"elapsed_sec": round(time.time() - t0, 2), **eval_metrics}
+    return out_path, {
+        "elapsed_sec": round(time.time() - t0, 2),
+        **eval_metrics,
+        "train_continuation_pairs": len(verified_train_pairs),
+        "test_continuation_pairs": len(verified_test_pairs),
+        "continuation_pair_samples_used": pair_samples_used,
+        "rating_weighting_enabled": rating_weighting_enabled,
+        "_dataset_summary": dataset_summary,
+    }
 
 
 def _prep_dit_windows(
@@ -540,7 +681,7 @@ def train_dit_lora(
 
     device = torch.device(plan.device)
     t0 = time.time()
-    train_latents, test_latents, _, _ = _load_dataset_splits(dataset_path)
+    train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(dataset_path, recipe=recipe)
     dit_ckpt = _download_checkpoint(recipe.base_checkpoints["dit"], plan.hf_cache_dir)
 
     gc.collect()
@@ -583,17 +724,62 @@ def train_dit_lora(
             lora_modules[(b_idx, proj_name)] = wrapped
             trainable_params.extend([wrapped.lora_down.weight, wrapped.lora_up.weight])
 
+    h_cap, w_cap = int(plan.spatial_tile_cap[0]), int(plan.spatial_tile_cap[1])
+    seam_span_cfg = int(tr.get("seam_span_tokens", 4))
     max_tokens = int(recipe.dataset.get("max_tokens", 22))
 
-    def _prep_windows(src_list: list[torch.Tensor]) -> list[torch.Tensor]:
-        return _prep_dit_windows(src_list, spatial_tile_cap=plan.spatial_tile_cap, max_tokens=max_tokens)
+    def _prep_windows(src_clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        wins = []
+        for c in src_clips:
+            prepped = _prep_dit_windows(
+                [c["video"]],
+                spatial_tile_cap=plan.spatial_tile_cap,
+                max_tokens=max_tokens,
+            )
+            if prepped:
+                wins.append({"video": prepped[0], "rating": int(c.get("rating") or 0)})
+        return wins
 
-    train_wins = _prep_windows(train_latents)
-    test_wins = _prep_windows(test_latents)
+    def _prep_pairs(src_pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out_pairs = []
+        for p in src_pairs:
+            if not p.get("lineage_verified", True):
+                continue
+            z = p["curr_window"]
+            c_tok = int(p.get("ctx_tok", 0))
+            if c_tok >= 2 and int(z.shape[2]) > c_tok and int(z.shape[3]) >= 12 and int(z.shape[4]) >= 12:
+                h_even = min(h_cap, int(z.shape[3])) - (min(h_cap, int(z.shape[3])) % 2)
+                w_even = min(w_cap, int(z.shape[4])) - (min(w_cap, int(z.shape[4])) % 2)
+                t_cap = min(int(z.shape[2]), max(12, max_tokens, c_tok + seam_span_cfg + 1))
+                out_pairs.append(
+                    {
+                        "video": z[:, :, :t_cap, :h_even, :w_even].float(),
+                        "ctx_tok": c_tok,
+                        "rating": int(p.get("rating") or 0),
+                    }
+                )
+        return out_pairs
+
+    train_wins = _prep_windows(train_clips)
+    test_wins = _prep_windows(test_clips)
+    verified_train_pairs = _prep_pairs(train_pairs)
+    verified_test_pairs = _prep_pairs(test_pairs)
+    if not train_wins and not verified_train_pairs:
+        raise ValueError("No eligible training windows or verified continuation_pairs found for dit_lora.")
+
+    win_weights, win_weighted = _compute_sample_weights(train_wins, tr)
+    pair_weights, pair_weighted = _compute_sample_weights(verified_train_pairs, tr)
+    rating_weighting_enabled = bool(win_weighted or pair_weighted)
+    pair_prob = min(1.0, max(0.0, float(tr.get("continuation_pair_prob", 0.5))))
+
     ctx_choices = tuple(int(c) for c in tr.get("ctx_tokens", (7, 12)))
     sigmas_eval = tuple(float(s) for s in ev.get("eval_sigmas", (0.30, 0.55, 0.75)))
     euler_sigmas = tuple(float(s) for s in ev.get("euler_sigmas", ()))
     max_eval = int(ev.get("max_eval_windows_16gb", 6) if plan.vram_gb <= 16.5 else ev.get("max_eval_windows", 8))
+
+    eval_items: list[tuple[torch.Tensor, int | None]] = [(w["video"], None) for w in test_wins[:max_eval]]
+    if not eval_items:
+        eval_items = [(p["video"], int(p["ctx_tok"])) for p in verified_test_pairs[:max_eval]]
 
     def _eval(enable_lora: bool) -> dict[str, float]:
         for m in lora_modules.values():
@@ -601,11 +787,18 @@ def train_dit_lora(
         rf_losses, x0_mses, vel_errs = [], [], []
         euler_x0_mses, euler_vel_errs, euler_hf_ratios = [], [], []
         with torch.no_grad():
-            for wi, z0_cpu in enumerate(test_wins[:max_eval]):
+            for wi, (z0_cpu, explicit_c_eval) in enumerate(eval_items):
                 z0 = z0_cpu.to(device)
                 t_len = int(z0.shape[2])
-                for c_eval in _valid_ctx_tokens(t_len, ctx_choices):
+                eval_ctx_list = (
+                    [explicit_c_eval]
+                    if explicit_c_eval is not None and 1 <= explicit_c_eval < t_len
+                    else _valid_ctx_tokens(t_len, ctx_choices)
+                )
+                for c_eval in eval_ctx_list:
                     eval_span = min(4, t_len - c_eval)
+                    if eval_span <= 0:
+                        continue
                     mask = torch.ones((1, 1, t_len, z0.shape[3], z0.shape[4]), device=device)
                     mask[:, :, :c_eval] = 0.0
                     for sv in sigmas_eval:
@@ -677,13 +870,22 @@ def train_dit_lora(
     w_photo = float(tr.get("photometric_loss_weight", 0.25))
     w_hf = float(tr.get("hf_overshoot_weight", 0.0))
     seam_w = float(tr.get("seam_token_weight", 2.0))
-    seam_span_cfg = int(tr.get("seam_span_tokens", 4))
 
+    pair_samples_used = 0
     for _ in range(1, total_steps + 1):
         opt.zero_grad()
-        z0 = random.choice(train_wins).to(device)
-        t_len, h_l, w_l = int(z0.shape[2]), int(z0.shape[3]), int(z0.shape[4])
-        c_tok = random.choice(_valid_ctx_tokens(t_len, ctx_choices))
+        use_pair = bool(verified_train_pairs) and (not train_wins or random.random() < pair_prob)
+        if use_pair:
+            p_item = _sample_one(verified_train_pairs, pair_weights, pair_weighted)
+            z0 = p_item["video"].to(device)
+            t_len, h_l, w_l = int(z0.shape[2]), int(z0.shape[3]), int(z0.shape[4])
+            c_tok = max(1, min(int(p_item["ctx_tok"]), t_len - 1))
+            pair_samples_used += 1
+        else:
+            w_item = _sample_one(train_wins, win_weights, win_weighted)
+            z0 = w_item["video"].to(device)
+            t_len, h_l, w_l = int(z0.shape[2]), int(z0.shape[3]), int(z0.shape[4])
+            c_tok = random.choice(_valid_ctx_tokens(t_len, ctx_choices))
         mask = torch.ones((1, 1, t_len, h_l, w_l), device=device)
         mask[:, :, :c_tok] = 0.0
 
@@ -746,6 +948,11 @@ def train_dit_lora(
         "val_post_seam_x0_mse_after": after["val_post_seam_x0_mse"],
         "val_cross_seam_velocity_l1_before": before["val_cross_seam_velocity_l1"],
         "val_cross_seam_velocity_l1_after": after["val_cross_seam_velocity_l1"],
+        "train_continuation_pairs": len(verified_train_pairs),
+        "test_continuation_pairs": len(verified_test_pairs),
+        "continuation_pair_samples_used": pair_samples_used,
+        "rating_weighting_enabled": rating_weighting_enabled,
+        "_dataset_summary": dataset_summary,
     }
     for euler_key in ("val_euler_x0_mse", "val_euler_cross_seam_velocity_l1", "val_euler_hf_grad_ratio"):
         if euler_key in before and euler_key in after:
@@ -757,7 +964,10 @@ def train_dit_lora(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Train a MiniMax H3 continuity weight from a YAML recipe.")
     parser.add_argument("--config", required=True, help="Path to YAML recipe in configs/training/")
-    parser.add_argument("--dataset", help="Path to extracted .pt dataset bundle (required unless --dry-run)")
+    parser.add_argument(
+        "--dataset",
+        help="Path to an h3c-dataset-v1 bundle, parent dir of bundles, .pt bundle, or raw sequences (required unless --dry-run)",
+    )
     parser.add_argument("--output-dir", help="Override runtime.output_dir")
     parser.add_argument("--hf-cache", help="Override runtime.hf_cache_dir")
     parser.add_argument("--target", choices=["auto", "local", "colab"], help="Override runtime.target")
@@ -832,10 +1042,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         raise ValueError(f"Unsupported recipe kind: {recipe.kind}")
 
+    dataset_summary = metrics.pop("_dataset_summary", None)
     results_path = out_dir / f"{recipe.name}_results.json"
     results = {
         "recipe": recipe.name,
         "artifact": str(out_path),
+        "dataset": dataset_summary,
         "runtime_plan": dataclasses.asdict(plan),
         "hardware": collect_hardware_telemetry(),
         "metrics": metrics,

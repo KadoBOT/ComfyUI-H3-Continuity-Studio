@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 from collections.abc import Sequence
@@ -11,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 from h3_continuity.learned_continuity import (
@@ -258,6 +260,7 @@ def evaluate_vae_calibrator(
     max_stage_a1_clips: int = 14,
     a1_eval: dict[str, dict[str, float]] | None = None,
     device: torch.device | str | None = None,
+    details_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate Stage A1 photometric projection and Stage A2 multi-hop VAE rollouts on held-out clips."""
     dev = torch.device(device) if device is not None else next(calibrator.parameters()).device
@@ -298,6 +301,22 @@ def evaluate_vae_calibrator(
                     m["latent_mse"] = round(float(F.mse_loss(z_next_enc, z1_ref).item()), 5)
                     hop_rows[hop].append(m)
                 z_enc = z_next_enc
+
+    if details_out is not None:
+        hops_summary: dict[str, dict[str, float]] = {}
+        for hop in hops:
+            rows = hop_rows[hop]
+            if rows:
+                hops_summary[str(hop)] = {
+                    "psnr_db": round(float(np.mean([r["psnr_db"] for r in rows])), 4),
+                    "ssim": round(float(np.mean([r["ssim"] for r in rows])), 4),
+                    "delta_e76": round(float(np.mean([r["delta_e76"] for r in rows])), 4),
+                    "latent_mse": round(float(np.mean([r["latent_mse"] for r in rows])), 4),
+                    "hf_grad_ratio": round(float(np.mean([r["hf_grad_ratio"] for r in rows])), 4),
+                }
+        details_out["clips_evaluated"] = len(eval_clips)
+        details_out["stage_a1"] = a1_eval
+        details_out["hops"] = hops_summary
 
     a1_mlp = a1_eval["calibrated_phase_gated_mlp"] if a1_eval else None
     max_rows = hop_rows[hop_max]
@@ -354,6 +373,7 @@ def evaluate_seam_adapter(
     max_real_pairs: int = 8,
     seed: int = 2026,
     device: torch.device | str | None = None,
+    details_out: dict[str, Any] | None = None,
 ) -> dict[str, float | None]:
     """Evaluate ``H3SeamTransitionAdapter`` on perturbed held-out clips and real continuation pairs.
 
@@ -401,6 +421,7 @@ def evaluate_seam_adapter(
     real_pop_after: list[float] = []
     real_luma_step_before: list[float] = []
     real_luma_step_after: list[float] = []
+    real_pairs_evaluated = 0
 
     with torch.no_grad():
         for pair in eval_pairs[:max_pairs_n]:
@@ -408,6 +429,7 @@ def evaluate_seam_adapter(
             z_win = pair["curr_window"].to(device=dev, dtype=torch.float32)
             if int(z_win.shape[2]) < c_tok + 4:
                 continue
+            real_pairs_evaluated += 1
             z_sm = adapter(z_win, c_tok)
             max_carry_err = max(
                 max_carry_err,
@@ -436,6 +458,10 @@ def evaluate_seam_adapter(
                         ).mean(dim=(-2, -1)) * 255.0
                         luma_jump = float((luma[sf_local : sf_local + 3] - luma[sf_local - 1]).abs().max().item())
                         luma_list.append(luma_jump)
+
+    if details_out is not None:
+        details_out["clips_evaluated"] = len(test_long)
+        details_out["real_pairs_evaluated"] = real_pairs_evaluated
 
     return {
         "max_carry_err": max_carry_err,
@@ -480,7 +506,11 @@ def evaluate_artifact_on_dataset(
     )
     device = torch.device(plan.device)
     vae_dtype = _precision_to_torch_dtype(plan.precision)
-    _, test_latents, cont_pairs, _ = _load_dataset_splits(dataset_path)
+    _, test_clips, train_pairs, test_pairs, _ = _load_dataset_splits(dataset_path, recipe=recipe)
+    test_latents = [c["video"] for c in test_clips]
+    cont_pairs = [p for p in test_pairs if p.get("lineage_verified", True)]
+    if not cont_pairs:
+        cont_pairs = [p for p in train_pairs if p.get("lineage_verified", True)]
     vae_ckpt = _download_checkpoint(recipe.base_checkpoints["vae"], plan.hf_cache_dir)
     vae = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
 
@@ -532,6 +562,7 @@ def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path
         "sha256": sha256_file(src),
     }
 
+    invariants_passed = True
     if recipe.kind == "dit_lora":
         sd = load_file(str(src), device="cpu")
         lora_info = validate_comfyui_lora_keys(
@@ -541,6 +572,7 @@ def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path
             expected_rank=recipe.model.get("lora_rank"),
         )
         all_finite = all(bool(torch.isfinite(t).all()) for t in sd.values())
+        invariants_passed = bool(all_finite)
         report.update({"all_finite": all_finite, "lora": lora_info})
     elif recipe.kind == "vae_calibrator":
         sd = load_file(str(src), device="cpu")
@@ -549,12 +581,15 @@ def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path
         z = torch.randn(1, 24, 12, 8, 8)
         proj_out = projector.project_srgb01(z)
         out = calibrator(z, preserve_prefix_tokens=5)
+        all_finite = bool(
+            tensors_finite and bool(torch.isfinite(proj_out).all()) and bool(torch.isfinite(out).all())
+        )
+        prefix_preserved = bool(torch.equal(out[:, :, :5], z[:, :, :5]))
+        invariants_passed = bool(all_finite and prefix_preserved)
         report.update(
             {
-                "all_finite": bool(
-                    tensors_finite and bool(torch.isfinite(proj_out).all()) and bool(torch.isfinite(out).all())
-                ),
-                "prefix_preserved": bool(torch.equal(out[:, :, :5], z[:, :, :5])),
+                "all_finite": all_finite,
+                "prefix_preserved": prefix_preserved,
                 "calibrated_strength": round(float(calibrator.calibrated_strength.item()), 4),
             }
         )
@@ -564,15 +599,638 @@ def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path
         adapter = load_seam_transition_adapter(src, use_cache=False)
         z = torch.randn(1, 24, 17, 8, 8)
         out = adapter(z, ctx_tok=7, ending_tokens=2)
+        all_finite = bool(tensors_finite and bool(torch.isfinite(out).all()))
         carry_err = float((out[:, :, :7] - z[:, :, :7]).abs().max().item())
         end_err = float((out[:, :, -2:] - z[:, :, -2:]).abs().max().item())
+        invariants_passed = bool(all_finite and carry_err == 0.0 and end_err == 0.0)
         report.update(
             {
-                "all_finite": bool(tensors_finite and bool(torch.isfinite(out).all())),
+                "all_finite": all_finite,
                 "max_carry_err": carry_err,
                 "max_ending_err": end_err,
             }
         )
+    report["invariants_passed"] = invariants_passed
+    return report
+
+
+def _precision_to_torch_dtype(precision: str) -> torch.dtype:
+    return {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[precision]
+
+
+def _resolve_checkpoint_path(
+    spec: str,
+    cache_dir: str,
+    override_path: str | Path | None = None,
+) -> str:
+    if override_path is not None:
+        p = Path(override_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"Checkpoint override not found: {p}")
+        return str(p)
+    from tools.training.train import _download_checkpoint
+
+    return _download_checkpoint(spec, cache_dir)
+
+
+def _load_eval_splits(
+    dataset_path: str | Path,
+    *,
+    recipe: Any | None = None,
+) -> tuple[list[torch.Tensor], list[dict[str, Any]], dict[str, Any]]:
+    """Load held-out test clips and continuation pairs from a ``.pt`` bundle or dataset directory."""
+    path = Path(dataset_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Dataset path not found: {path}")
+    from tools.training.train import _load_dataset_splits
+
+    train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(
+        path,
+        recipe=recipe,
+    )
+    selected_clips = test_clips if test_clips else train_clips
+    test_latents = [c["video"] for c in selected_clips]
+    cont_pairs = [p for p in test_pairs if p.get("lineage_verified", True)]
+    if not cont_pairs:
+        cont_pairs = [p for p in train_pairs if p.get("lineage_verified", True)]
+
+    return test_latents, cont_pairs, dict(dataset_summary)
+
+
+class _LoRALinearEvalSidecar(nn.Module):
+    """Read-only LoRA sidecar wrapper matching ``train.py`` evaluation semantics."""
+
+    def __init__(
+        self,
+        base: nn.Module,
+        down_weight: torch.Tensor,
+        up_weight: torch.Tensor,
+        alpha: float,
+    ):
+        super().__init__()
+        self.base = base
+        self.rank = int(down_weight.shape[0])
+        self.alpha = float(alpha)
+        self.scale = self.alpha / max(1, self.rank)
+        self.register_buffer("lora_down", down_weight.detach().float())
+        self.register_buffer("lora_up", up_weight.detach().float())
+        self.enabled = True
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.base.weight
+        if w.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
+            b = self.base.bias.to(x.dtype) if self.base.bias is not None else None
+            base_out = F.linear(x, w.to(x.dtype), b)
+        else:
+            b = self.base.bias.to(w.dtype) if self.base.bias is not None else None
+            base_out = F.linear(x.to(w.dtype), w, b).to(x.dtype)
+        if not self.enabled:
+            return base_out
+        delta = F.linear(F.linear(x.float(), self.lora_down), self.lora_up) * self.scale
+        return base_out + delta.to(base_out.dtype)
+
+
+def evaluate_dit_lora_dataset(
+    recipe: Any,
+    artifact_path: str | Path,
+    dataset_path: str | Path,
+    *,
+    plan: Any | None = None,
+    dit: Any | None = None,
+    dit_checkpoint: str | Path | None = None,
+) -> dict[str, Any]:
+    """Evaluate a ``dit_lora`` artifact on held-out test windows using ``recipe.evaluation``."""
+    from safetensors.torch import load_file
+    from tools.training.config import LOW_VRAM_THRESHOLD_GB, resolve_runtime_plan
+    from tools.training.h3_standalone_models import StandaloneMiniMaxH3DiT
+    from tools.training.package import validate_comfyui_lora_keys
+
+    resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
+    device = torch.device(resolved_plan.device)
+    test_latents, _, ds_meta = _load_eval_splits(dataset_path, recipe=recipe)
+
+    ev = recipe.evaluation
+    tr = recipe.training
+    eval_sigmas = tuple(float(s) for s in ev.get("eval_sigmas", (0.30, 0.55, 0.75)))
+    euler_sigmas = tuple(float(s) for s in ev.get("euler_sigmas", ()))
+    use_16gb_cap = bool(0.0 < resolved_plan.vram_gb <= LOW_VRAM_THRESHOLD_GB)
+    max_eval = int(ev.get("max_eval_windows_16gb", 6) if use_16gb_cap else ev.get("max_eval_windows", 8))
+
+    ctx_choices = tuple(int(c) for c in tr.get("ctx_tokens", (7, 12)))
+    ctx_eval = ctx_choices[0]
+    seam_span_cfg = int(tr.get("seam_span_tokens", 4))
+    h_cap, w_cap = resolved_plan.spatial_tile_cap
+
+    eval_wins: list[torch.Tensor] = []
+    for z in test_latents:
+        t_len, h_len, w_len = int(z.shape[2]), int(z.shape[3]), int(z.shape[4])
+        if t_len <= ctx_eval or h_len < 2 or w_len < 2:
+            continue
+        t_win = min(12, t_len)
+        if t_win <= ctx_eval:
+            t_win = t_len
+        h_even = min(h_cap, h_len) - (min(h_cap, h_len) % 2)
+        w_even = min(w_cap, w_len) - (min(w_cap, w_len) % 2)
+        if h_even >= 2 and w_even >= 2:
+            eval_wins.append(z[:, :, :t_win, :h_even, :w_even].float())
+        if len(eval_wins) >= max_eval:
+            break
+
+    if not eval_wins:
+        raise ValueError(
+            f"Dataset bundle {dataset_path} has no held-out test windows with T > {ctx_eval} for dit_lora evaluation."
+        )
+
+    lora_sd = load_file(str(artifact_path), device="cpu")
+    validate_comfyui_lora_keys(
+        lora_sd,
+        expected_blocks=recipe.model.get("target_blocks"),
+        expected_projections=recipe.model.get("target_projections"),
+        expected_rank=recipe.model.get("lora_rank"),
+    )
+
+    if dit is None:
+        dit_ckpt = _resolve_checkpoint_path(
+            recipe.base_checkpoints["dit"],
+            resolved_plan.hf_cache_dir,
+            override_path=dit_checkpoint,
+        )
+        dit_model = StandaloneMiniMaxH3DiT.from_safetensors(dit_ckpt, device=device)
+    else:
+        dit_model = dit
+
+    target_blocks = [int(b) for b in recipe.model["target_blocks"]]
+    target_projs = [str(p) for p in recipe.model["target_projections"]]
+    originals: list[tuple[Any, str, nn.Module]] = []
+    lora_modules: dict[tuple[int, str], _LoRALinearEvalSidecar] = {}
+
+    try:
+        for b_idx in target_blocks:
+            attn = dit_model.blocks[b_idx].attn
+            for proj_name in target_projs:
+                prefix = f"diffusion_model.blocks.{b_idx}.attn.{proj_name}"
+                orig_lin = getattr(attn, proj_name)
+                down_w = lora_sd[f"{prefix}.lora_down.weight"].to(device=device)
+                up_w = lora_sd[f"{prefix}.lora_up.weight"].to(device=device)
+                alpha_val = float(lora_sd[f"{prefix}.alpha"].item())
+                wrapped = _LoRALinearEvalSidecar(orig_lin, down_w, up_w, alpha_val)
+                originals.append((attn, proj_name, orig_lin))
+                setattr(attn, proj_name, wrapped)
+                lora_modules[(b_idx, proj_name)] = wrapped
+
+        def _eval_single_step(enable_lora: bool) -> dict[str, float]:
+            for mod in lora_modules.values():
+                mod.enabled = enable_lora
+            rf_losses, x0_mses, vel_errs = [], [], []
+            with torch.no_grad():
+                for wi, z0_cpu in enumerate(eval_wins):
+                    z0 = z0_cpu.to(device)
+                    t_len = int(z0.shape[2])
+                    span = min(seam_span_cfg, t_len - ctx_eval)
+                    mask = torch.ones((1, 1, t_len, z0.shape[3], z0.shape[4]), device=device)
+                    mask[:, :, :ctx_eval] = 0.0
+                    for sv in eval_sigmas:
+                        gen = torch.Generator(device="cpu").manual_seed(1000 + wi * 31 + int(round(sv * 100)))
+                        eps = torch.randn(z0.shape, generator=gen, dtype=torch.float32).to(device)
+                        z_noisy = z0.clone()
+                        z_noisy[:, :, ctx_eval:] = (1.0 - sv) * z0[:, :, ctx_eval:] + sv * eps[:, :, ctx_eval:]
+                        v_pred = dit_model.forward_video_continuation(z_noisy, sv, mask)
+                        v_target = (eps - z0) * mask
+                        rf_losses.append(float(((v_pred[:, :, ctx_eval:] - v_target[:, :, ctx_eval:]) ** 2).mean().item()))
+                        x0_hat = z_noisy - sv * v_pred
+                        x0_hat[:, :, :ctx_eval] = z0[:, :, :ctx_eval]
+                        x0_mses.append(float(F.mse_loss(x0_hat[:, :, ctx_eval : ctx_eval + span], z0[:, :, ctx_eval : ctx_eval + span]).item()))
+                        vel_pred = x0_hat[:, :, ctx_eval : ctx_eval + span] - x0_hat[:, :, ctx_eval - 1 : ctx_eval + span - 1]
+                        vel_true = z0[:, :, ctx_eval : ctx_eval + span] - z0[:, :, ctx_eval - 1 : ctx_eval + span - 1]
+                        vel_errs.append(float(F.l1_loss(vel_pred, vel_true).item()))
+            return {
+                "val_rf_velocity_mse": round(float(np.mean(rf_losses)), 5),
+                "val_post_seam_x0_mse": round(float(np.mean(x0_mses)), 5),
+                "val_cross_seam_velocity_l1": round(float(np.mean(vel_errs)), 5),
+            }
+
+        def _eval_euler_rollout(enable_lora: bool) -> dict[str, float]:
+            for mod in lora_modules.values():
+                mod.enabled = enable_lora
+            x0_mses, vel_errs = [], []
+            sv0 = euler_sigmas[0]
+            with torch.no_grad():
+                for wi, z0_cpu in enumerate(eval_wins):
+                    z0 = z0_cpu.to(device)
+                    t_len = int(z0.shape[2])
+                    span = min(seam_span_cfg, t_len - ctx_eval)
+                    mask = torch.ones((1, 1, t_len, z0.shape[3], z0.shape[4]), device=device)
+                    mask[:, :, :ctx_eval] = 0.0
+                    gen = torch.Generator(device="cpu").manual_seed(2000 + wi * 31)
+                    eps = torch.randn(z0.shape, generator=gen, dtype=torch.float32).to(device)
+                    z_cur = z0.clone()
+                    z_cur[:, :, ctx_eval:] = (1.0 - sv0) * z0[:, :, ctx_eval:] + sv0 * eps[:, :, ctx_eval:]
+                    for s_curr, s_next in zip(euler_sigmas[:-1], euler_sigmas[1:]):
+                        v_pred = dit_model.forward_video_continuation(z_cur, s_curr, mask)
+                        z_cur[:, :, ctx_eval:] = z_cur[:, :, ctx_eval:] + (s_next - s_curr) * v_pred[:, :, ctx_eval:]
+                        z_cur[:, :, :ctx_eval] = z0[:, :, :ctx_eval]
+                    x0_mses.append(float(F.mse_loss(z_cur[:, :, ctx_eval : ctx_eval + span], z0[:, :, ctx_eval : ctx_eval + span]).item()))
+                    vel_pred = z_cur[:, :, ctx_eval : ctx_eval + span] - z_cur[:, :, ctx_eval - 1 : ctx_eval + span - 1]
+                    vel_true = z0[:, :, ctx_eval : ctx_eval + span] - z0[:, :, ctx_eval - 1 : ctx_eval + span - 1]
+                    vel_errs.append(float(F.l1_loss(vel_pred, vel_true).item()))
+            return {
+                "val_euler_post_seam_x0_mse": round(float(np.mean(x0_mses)), 5),
+                "val_euler_cross_seam_velocity_l1": round(float(np.mean(vel_errs)), 5),
+            }
+
+        before = _eval_single_step(enable_lora=False)
+        after = _eval_single_step(enable_lora=True)
+        summary: dict[str, float] = {
+            "val_rf_velocity_mse_before": before["val_rf_velocity_mse"],
+            "val_rf_velocity_mse_after": after["val_rf_velocity_mse"],
+            "val_post_seam_x0_mse_before": before["val_post_seam_x0_mse"],
+            "val_post_seam_x0_mse_after": after["val_post_seam_x0_mse"],
+            "val_cross_seam_velocity_l1_before": before["val_cross_seam_velocity_l1"],
+            "val_cross_seam_velocity_l1_after": after["val_cross_seam_velocity_l1"],
+        }
+
+        result: dict[str, Any] = {
+            "kind": "dit_lora",
+            "dataset": str(dataset_path),
+            "dataset_meta": ds_meta,
+            "runtime_plan": dataclasses.asdict(resolved_plan),
+            "evaluation_config": {
+                "eval_sigmas": list(eval_sigmas),
+                "euler_sigmas": list(euler_sigmas),
+                "max_eval_windows": max_eval,
+                "used_16gb_cap": use_16gb_cap,
+                "ctx_tokens": ctx_eval,
+            },
+            "windows_evaluated": len(eval_wins),
+            "before": before,
+            "after": after,
+            "summary": summary,
+        }
+
+        if len(euler_sigmas) >= 2:
+            euler_before = _eval_euler_rollout(enable_lora=False)
+            euler_after = _eval_euler_rollout(enable_lora=True)
+            result["euler_before"] = euler_before
+            result["euler_after"] = euler_after
+            summary["val_euler_post_seam_x0_mse_before"] = euler_before["val_euler_post_seam_x0_mse"]
+            summary["val_euler_post_seam_x0_mse_after"] = euler_after["val_euler_post_seam_x0_mse"]
+            summary["val_euler_cross_seam_velocity_l1_before"] = euler_before["val_euler_cross_seam_velocity_l1"]
+            summary["val_euler_cross_seam_velocity_l1_after"] = euler_after["val_euler_cross_seam_velocity_l1"]
+
+        return result
+    finally:
+        for attn, proj_name, orig_lin in originals:
+            setattr(attn, proj_name, orig_lin)
+
+
+def evaluate_vae_calibrator_dataset(
+    recipe: Any,
+    artifact_path: str | Path,
+    dataset_path: str | Path,
+    *,
+    plan: Any | None = None,
+    vae: Any | None = None,
+    vae_checkpoint: str | Path | None = None,
+) -> dict[str, Any]:
+    """Evaluate a ``vae_calibrator`` artifact on held-out clips using ``recipe.evaluation``."""
+    from tools.training.config import resolve_runtime_plan
+    from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
+
+    resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
+    device = torch.device(resolved_plan.device)
+    vae_dtype = _precision_to_torch_dtype(resolved_plan.precision)
+    test_latents, _, ds_meta = _load_eval_splits(dataset_path, recipe=recipe)
+
+    ev = recipe.evaluation
+    eval_hops = tuple(sorted({int(h) for h in ev.get("eval_hops", (1, 5, 10, 20)) if int(h) >= 1}))
+    if not eval_hops:
+        eval_hops = (1,)
+    max_eval_clips = int(ev.get("max_eval_clips", 6))
+
+    if not test_latents[: max(0, max_eval_clips)]:
+        raise ValueError(f"Dataset bundle {dataset_path} has no held-out test clips for vae_calibrator evaluation.")
+
+    projector, calibrator = load_vae_roundtrip_calibrator(artifact_path, use_cache=False)
+    projector = projector.to(device).eval()
+    calibrator = calibrator.to(device).eval()
+
+    if vae is None:
+        vae_ckpt = _resolve_checkpoint_path(
+            recipe.base_checkpoints["vae"],
+            resolved_plan.hf_cache_dir,
+            override_path=vae_checkpoint,
+        )
+        vae_model = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
+    else:
+        vae_model = vae
+
+    details: dict[str, Any] = {}
+    summary = evaluate_vae_calibrator(
+        projector,
+        calibrator,
+        vae_model,
+        test_latents,
+        eval_hops=eval_hops,
+        max_eval_clips=max_eval_clips,
+        device=device,
+        details_out=details,
+    )
+
+    return {
+        "kind": "vae_calibrator",
+        "dataset": str(dataset_path),
+        "dataset_meta": ds_meta,
+        "runtime_plan": dataclasses.asdict(resolved_plan),
+        "evaluation_config": {
+            "eval_hops": list(eval_hops),
+            "max_eval_clips": max_eval_clips,
+        },
+        "clips_evaluated": details.get("clips_evaluated", 0),
+        "stage_a1": details.get("stage_a1"),
+        "hops": details.get("hops", {}),
+        "summary": summary,
+    }
+
+
+def evaluate_seam_adapter_dataset(
+    recipe: Any,
+    artifact_path: str | Path,
+    dataset_path: str | Path,
+    *,
+    plan: Any | None = None,
+    vae: Any | None = None,
+    vae_checkpoint: str | Path | None = None,
+    projector: PhasePhotometricProjector | None = None,
+) -> dict[str, Any]:
+    """Evaluate a ``seam_adapter`` artifact on held-out clips and real continuation pairs."""
+    from tools.training.config import resolve_runtime_plan
+    from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
+
+    _ = projector  # Reserved for backward compatibility; pixel-space evaluation uses the Video VAE.
+    resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
+    device = torch.device(resolved_plan.device)
+    vae_dtype = _precision_to_torch_dtype(resolved_plan.precision)
+    test_latents, cont_pairs, ds_meta = _load_eval_splits(dataset_path, recipe=recipe)
+
+    ev = recipe.evaluation
+    mdl = recipe.model
+    max_eval_clips = int(ev.get("max_eval_clips", 6))
+    max_real_pairs = int(ev.get("max_real_pairs", 8))
+    window_tokens = int(mdl.get("window_tokens", 6))
+
+    eligible_clips = [z for z in test_latents if int(z.shape[2]) >= 14][: max(0, max_eval_clips)]
+    if not eligible_clips and not cont_pairs:
+        raise ValueError(
+            f"Dataset bundle {dataset_path} has no held-out clips (T >= 14) or continuation pairs for seam_adapter evaluation."
+        )
+
+    adapter = load_seam_transition_adapter(artifact_path, use_cache=False).to(device).eval()
+    if vae is None:
+        vae_ckpt = _resolve_checkpoint_path(
+            recipe.base_checkpoints["vae"],
+            resolved_plan.hf_cache_dir,
+            override_path=vae_checkpoint,
+        )
+        vae_model = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
+    else:
+        vae_model = vae
+
+    details: dict[str, Any] = {}
+    summary = evaluate_seam_adapter(
+        adapter,
+        vae_model,
+        test_latents,
+        cont_pairs,
+        max_eval_clips=max_eval_clips,
+        max_real_pairs=max_real_pairs,
+        device=device,
+        details_out=details,
+    )
+
+    return {
+        "kind": "seam_adapter",
+        "dataset": str(dataset_path),
+        "dataset_meta": ds_meta,
+        "runtime_plan": dataclasses.asdict(resolved_plan),
+        "evaluation_config": {
+            "max_eval_clips": max_eval_clips,
+            "max_real_pairs": max_real_pairs,
+            "window_tokens": window_tokens,
+        },
+        "clips_evaluated": details.get("clips_evaluated", 0),
+        "real_pairs_evaluated": details.get("real_pairs_evaluated", 0),
+        "summary": summary,
+    }
+
+
+def evaluate_artifact_dataset(
+    recipe_path: str | Path,
+    artifact_path: str | Path,
+    dataset_path: str | Path,
+    *,
+    runtime_overrides: dict[str, Any] | None = None,
+    plan: Any | None = None,
+    dit: Any | None = None,
+    vae: Any | None = None,
+    projector: PhasePhotometricProjector | None = None,
+    dit_checkpoint: str | Path | None = None,
+    vae_checkpoint: str | Path | None = None,
+) -> dict[str, Any]:
+    """Dispatch held-out dataset evaluation for a recipe kind."""
+    from tools.training.config import load_recipe, resolve_runtime_plan
+
+    recipe = load_recipe(recipe_path)
+    resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe, overrides=runtime_overrides)
+    if recipe.kind == "dit_lora":
+        return evaluate_dit_lora_dataset(
+            recipe,
+            artifact_path,
+            dataset_path,
+            plan=resolved_plan,
+            dit=dit,
+            dit_checkpoint=dit_checkpoint,
+        )
+    if recipe.kind == "vae_calibrator":
+        return evaluate_vae_calibrator_dataset(
+            recipe,
+            artifact_path,
+            dataset_path,
+            plan=resolved_plan,
+            vae=vae,
+            vae_checkpoint=vae_checkpoint,
+        )
+    if recipe.kind == "seam_adapter":
+        return evaluate_seam_adapter_dataset(
+            recipe,
+            artifact_path,
+            dataset_path,
+            plan=resolved_plan,
+            vae=vae,
+            vae_checkpoint=vae_checkpoint,
+            projector=projector,
+        )
+    raise ValueError(f"Unsupported recipe kind for dataset evaluation: {recipe.kind}")
+
+
+def evaluate_artifact_sequence(
+    sequence_dir: str | Path,
+    *,
+    baseline_dir: str | Path | None = None,
+    every: int = 8,
+    plugins: list[str] | tuple[str, ...] | None = None,
+    thresholds: dict[str, float | None] | None = None,
+) -> dict[str, Any]:
+    """Run read-only multi-segment temporal stability benchmark via ``h3_continuity.benchmark``."""
+    from h3_continuity import benchmark
+
+    seq_report = benchmark.evaluate_sequence(sequence_dir, every=every, plugins=plugins)
+    comparison: dict[str, Any] | None = None
+    if baseline_dir is not None:
+        base_report = benchmark.evaluate_sequence(baseline_dir, every=every, plugins=plugins)
+        comparison = benchmark.compare_reports(base_report, seq_report)
+
+    active_thresholds = {
+        k: float(v)
+        for k, v in (thresholds or {}).items()
+        if v is not None
+    }
+    gates = benchmark.evaluate_gates(seq_report, active_thresholds or None)
+
+    result: dict[str, Any] = {
+        "sequence": str(sequence_dir),
+        "every": int(every),
+        "summary": seq_report.get("summary", {}),
+        "slopes": seq_report.get("slopes", {}),
+        "gates": gates,
+        "report": seq_report,
+    }
+    if baseline_dir is not None:
+        result["baseline"] = str(baseline_dir)
+    if comparison is not None:
+        result["comparison"] = comparison
+    if active_thresholds:
+        result["thresholds"] = active_thresholds
+    return result
+
+
+def build_manifest_metrics(
+    *,
+    dataset_report: dict[str, Any] | None = None,
+    benchmark_report: dict[str, Any] | None = None,
+) -> dict[str, int | float | bool]:
+    """Flatten offline recipe metrics and temporal benchmark metrics for ``manifest.json``."""
+    flat: dict[str, int | float | bool] = {}
+
+    if dataset_report:
+        for key, value in (dataset_report.get("summary") or {}).items():
+            if isinstance(value, (int, float, bool)) and not (isinstance(value, float) and not math.isfinite(value)):
+                flat[str(key)] = value
+
+    if benchmark_report:
+        summary = benchmark_report.get("summary") or {}
+        for key in (
+            "segment_count",
+            "mean_delta_e76",
+            "max_delta_e76",
+            "mean_lightness",
+            "mean_saturation",
+            "mean_crush16",
+            "mean_crackle",
+            "mean_vignette",
+            "total_holds",
+            "seam_freeze_count",
+            "seam_flash_count",
+            "stale_overlap_count",
+            "max_boundary_frame_mae",
+            "max_abs_luma_step",
+            "max_overlap_mad",
+        ):
+            val = summary.get(key)
+            if isinstance(val, (int, float, bool)) and not (isinstance(val, float) and not math.isfinite(val)):
+                flat[f"benchmark_{key}"] = val
+
+        slopes = benchmark_report.get("slopes") or {}
+        for key in ("delta_e76", "lightness", "crackle", "saturation", "crush16"):
+            val = slopes.get(key)
+            if isinstance(val, (int, float, bool)) and not (isinstance(val, float) and not math.isfinite(val)):
+                flat[f"benchmark_{key}_slope"] = val
+
+        comparison = benchmark_report.get("comparison") or {}
+        summary_deltas = comparison.get("summary_deltas") or {}
+        for key in (
+            "mean_delta_e76",
+            "max_delta_e76",
+            "mean_lightness",
+            "mean_saturation",
+            "mean_crush16",
+            "mean_crackle",
+            "max_abs_luma_step",
+            "max_overlap_mad",
+        ):
+            val = summary_deltas.get(key)
+            if isinstance(val, (int, float, bool)) and not (isinstance(val, float) and not math.isfinite(val)):
+                flat[f"benchmark_vs_baseline_{key}"] = val
+
+    return flat
+
+
+def evaluate_artifact(
+    recipe_path: str | Path,
+    artifact_path: str | Path,
+    *,
+    dataset_path: str | Path | None = None,
+    sequence_dir: str | Path | None = None,
+    baseline_dir: str | Path | None = None,
+    every: int = 8,
+    plugins: list[str] | tuple[str, ...] | None = None,
+    thresholds: dict[str, float | None] | None = None,
+    runtime_overrides: dict[str, Any] | None = None,
+    plan: Any | None = None,
+    dit: Any | None = None,
+    vae: Any | None = None,
+    projector: PhasePhotometricProjector | None = None,
+    dit_checkpoint: str | Path | None = None,
+    vae_checkpoint: str | Path | None = None,
+) -> dict[str, Any]:
+    """Run CPU invariants plus optional held-out dataset evaluation and sequence benchmark."""
+    report = evaluate_artifact_cpu_invariants(recipe_path, artifact_path)
+    dataset_report: dict[str, Any] | None = None
+    benchmark_report: dict[str, Any] | None = None
+
+    if dataset_path is not None:
+        dataset_report = evaluate_artifact_dataset(
+            recipe_path,
+            artifact_path,
+            dataset_path,
+            runtime_overrides=runtime_overrides,
+            plan=plan,
+            dit=dit,
+            vae=vae,
+            projector=projector,
+            dit_checkpoint=dit_checkpoint,
+            vae_checkpoint=vae_checkpoint,
+        )
+        report["dataset"] = str(dataset_path)
+        report["dataset_evaluation"] = dataset_report
+        report["metrics"] = dict(dataset_report.get("summary") or {})
+
+    gates_passed = True
+    if sequence_dir is not None:
+        benchmark_report = evaluate_artifact_sequence(
+            sequence_dir,
+            baseline_dir=baseline_dir,
+            every=every,
+            plugins=plugins,
+            thresholds=thresholds,
+        )
+        report["sequence_benchmark"] = benchmark_report
+        gates_passed = bool(benchmark_report["gates"]["passed"])
+
+    report["manifest_metrics"] = build_manifest_metrics(
+        dataset_report=dataset_report,
+        benchmark_report=benchmark_report,
+    )
+    report["passed"] = bool(report.get("invariants_passed", True) and gates_passed)
     return report
 
 
@@ -580,32 +1238,73 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Evaluate a trained H3 continuity weight artifact.")
     parser.add_argument("--config", required=True, help="Path to YAML recipe in configs/training/")
     parser.add_argument("--artifact", required=True, help="Path to .safetensors artifact to evaluate")
-    parser.add_argument("--dataset", help="Optional path to extracted .pt dataset bundle for dataset-backed evaluation")
-    parser.add_argument("--hf-cache", help="Override runtime.hf_cache_dir for checkpoint downloads")
-    parser.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], help="Override runtime.precision")
     parser.add_argument("--output", help="Optional path to write JSON evaluation report")
+
+    ds_group = parser.add_argument_group("Held-out dataset evaluation")
+    ds_group.add_argument(
+        "--dataset",
+        help="Optional path to .pt dataset bundle, h3c-dataset-v1 bundle/parent dir, or raw sequences dir for recipe evaluation",
+    )
+    ds_group.add_argument("--hf-cache", help="Override runtime.hf_cache_dir for standalone model checkpoints")
+    ds_group.add_argument("--target", choices=["auto", "local", "colab"], help="Override runtime.target")
+    ds_group.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], help="Override runtime.precision")
+    ds_group.add_argument("--dit-checkpoint", help="Optional local path to MiniMax H3 DiT .safetensors checkpoint")
+    ds_group.add_argument("--vae-checkpoint", help="Optional local path to MiniMax H3 Video VAE .safetensors checkpoint")
+
+    seq_group = parser.add_argument_group("Sequence temporal benchmark & threshold gates")
+    seq_group.add_argument("--sequence", help="Optional saved sequence folder (manifest.json) to benchmark read-only")
+    seq_group.add_argument("--baseline", help="Optional baseline sequence folder for delta comparison (requires --sequence)")
+    seq_group.add_argument("--every", type=int, default=8, help="Frame sampling stride for sequence benchmark (default: 8)")
+    seq_group.add_argument("--plugin", action="append", help="Optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
+    seq_group.add_argument("--max-delta-e", type=float, default=None, help="Gate: maximum allowed peak ΔE76")
+    seq_group.add_argument("--max-mean-delta-e", type=float, default=None, help="Gate: maximum allowed mean ΔE76")
+    seq_group.add_argument("--max-crackle", type=float, default=None, help="Gate: maximum allowed mean crackle")
+    seq_group.add_argument("--max-crush16", type=float, default=None, help="Gate: maximum allowed mean crush16")
+    seq_group.add_argument("--max-seam-luma-step", type=float, default=None, help="Gate: maximum allowed |seam L* step|")
+    seq_group.add_argument("--max-overlap-mad", type=float, default=None, help="Gate: maximum allowed latent overlap MAD")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    report = evaluate_artifact_cpu_invariants(args.config, args.artifact)
-    if args.dataset:
-        report["dataset"] = str(args.dataset)
-        report["metrics"] = evaluate_artifact_on_dataset(
-            args.config,
-            args.artifact,
-            args.dataset,
-            hf_cache_dir=args.hf_cache,
-            precision=args.precision,
-        )
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    thresholds = {
+        "max_delta_e": args.max_delta_e,
+        "max_mean_delta_e": args.max_mean_delta_e,
+        "max_crackle": args.max_crackle,
+        "max_crush16": args.max_crush16,
+        "max_seam_luma_step": args.max_seam_luma_step,
+        "max_overlap_mad": args.max_overlap_mad,
+    }
+    if args.baseline and not args.sequence:
+        parser.error("--baseline requires --sequence")
+    if any(v is not None for v in thresholds.values()) and not args.sequence:
+        parser.error("Threshold gate flags require --sequence")
+
+    report = evaluate_artifact(
+        args.config,
+        args.artifact,
+        dataset_path=args.dataset,
+        sequence_dir=args.sequence,
+        baseline_dir=args.baseline,
+        every=args.every,
+        plugins=args.plugin,
+        thresholds=thresholds,
+        runtime_overrides={
+            "hf_cache_dir": args.hf_cache,
+            "target": args.target,
+            "precision": args.precision,
+        },
+        dit_checkpoint=args.dit_checkpoint,
+        vae_checkpoint=args.vae_checkpoint,
+    )
     text = json.dumps(report, indent=2)
     if args.output:
         out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0
+    return 0 if report.get("passed", True) else 1
 
 
 if __name__ == "__main__":

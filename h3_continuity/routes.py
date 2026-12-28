@@ -1786,6 +1786,36 @@ async def project_export_dataset(request):
         return web.json_response({"error": str(error)}, status=400)
 
 
+async def datasets_export(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            body = {}
+        result = await _run(
+            _SEQUENCE_EXECUTOR,
+            dataset_export.export_corpus_dataset,
+            project_ids=body.get("project_ids"),
+            folder=body.get("folder"),
+            output_dir=body.get("output_dir"),
+            min_rating=body.get("min_rating", 0),
+            required_tags=body.get("required_tags"),
+            excluded_tags=body.get("excluded_tags"),
+            active_only=body.get("active_only", False),
+            continuation_only=body.get("continuation_only", False),
+            include_kinds=body.get("include_kinds"),
+            include_partial_patches=body.get("include_partial_patches", False),
+            include_video=body.get("include_video", True),
+            include_overlap=body.get("include_overlap", True),
+            link_mode=body.get("link_mode", "hardlink"),
+            overwrite=body.get("overwrite", False),
+            test_fraction=body.get("test_fraction", 0.25),
+            split_seed=body.get("split_seed", 42),
+        )
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
 async def project_import(request):
     try:
         body = await _object(request)
@@ -2014,6 +2044,7 @@ def register():
     routes.post("/h3c/projects/{id}/duplicate")(project_duplicate)
     routes.get("/h3c/projects/{id}/export")(project_export)
     routes.post("/h3c/projects/{id}/export-dataset")(project_export_dataset)
+    routes.post("/h3c/datasets/export")(datasets_export)
     routes.get("/h3c/library/projects")(library_projects_list)
     routes.post("/h3c/library/projects/{id}/meta")(library_project_meta)
     routes.post("/h3c/library/projects/{id}/trash")(library_project_trash)
