@@ -191,19 +191,21 @@ test('AudioLanes: plain ArrowLeft/ArrowRight does not hijack playhead; Alt+Arrow
 
   const clipEl = findAll(lanes.lanes, (n) => n.classList?.contains?.('h3ct-audio-clip'))[0];
   assert.ok(clipEl, 'audio clip element should be rendered');
+  const selectBtn = findAll(clipEl, (n) => n.classList?.contains?.('h3ct-audio-select'))[0];
+  assert.ok(selectBtn, 'audio clip select trigger should be rendered');
 
   const initialStart = state.audio_clips[0].start;
   // Plain ArrowRight: must NOT move clip.start and must NOT preventDefault/stopPropagation
-  const plainRight = keyEvent(clipEl, {key: 'ArrowRight'});
-  clipEl.dispatchEvent({type: 'keydown', ...plainRight, preventDefault: plainRight.preventDefault, stopPropagation: plainRight.stopPropagation});
+  const plainRight = keyEvent(selectBtn, {key: 'ArrowRight'});
+  selectBtn.dispatchEvent({type: 'keydown', ...plainRight, preventDefault: plainRight.preventDefault, stopPropagation: plainRight.stopPropagation});
   assert.equal(state.audio_clips[0].start, initialStart);
   assert.equal(plainRight.defaultPrevented, false);
   assert.equal(plainRight.stopped, false);
   assert.deepEqual(undoSteps, []);
 
   // Alt+ArrowRight: nudges clip.start by +1/24s and wraps commit with undoStep
-  const altRight = keyEvent(clipEl, {key: 'ArrowRight', altKey: true});
-  clipEl.dispatchEvent({type: 'keydown', ...altRight, preventDefault: altRight.preventDefault, stopPropagation: altRight.stopPropagation});
+  const altRight = keyEvent(selectBtn, {key: 'ArrowRight', altKey: true});
+  selectBtn.dispatchEvent({type: 'keydown', ...altRight, preventDefault: altRight.preventDefault, stopPropagation: altRight.stopPropagation});
   assert.ok(Math.abs(state.audio_clips[0].start - (initialStart + 1 / 24)) < 1e-6);
   assert.equal(altRight.defaultPrevented, true);
   assert.equal(altRight.stopped, true);

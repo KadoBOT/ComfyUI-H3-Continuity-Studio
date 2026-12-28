@@ -9,7 +9,7 @@ import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=cc5fff00a652';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=9cb6d9c92b67';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=06a787ec04ac';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
