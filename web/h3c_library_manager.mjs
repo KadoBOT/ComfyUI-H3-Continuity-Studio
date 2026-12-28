@@ -2,9 +2,10 @@
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
 import {icon} from './h3c_icons.mjs?v=1f3366d94644';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {bindTablist} from './h3c_a11y.mjs?v=2aee169d3785';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=5dedbf5b1a81';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=81322a7ad32d';
 
 let nextLibraryId = 0;
 
@@ -33,49 +34,52 @@ const CSS = `
   width: min(780px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
   height: min(680px, 82dvh); max-height: 82dvh;
   display: flex; flex-direction: column; overflow: hidden;
-  background: #1d2027; color: #dfe3ea;
-  border: 1px solid #2c313c; border-radius: 8px;
+  background: var(--h3c-surface, #1d2027); color: var(--h3c-text, #dfe3ea);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-dialog-radius, 12px);
   font: 14px/1.45 system-ui, sans-serif;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--h3c-dialog-shadow, 0 20px 60px rgba(0, 0, 0, 0.6));
   z-index: 1600;
 }
-.h3cl-dialog::backdrop { background: rgba(8, 10, 14, 0.68); }
+.h3cl-dialog::backdrop {
+  background: var(--h3c-backdrop, rgba(10, 14, 21, 0.75));
+  backdrop-filter: var(--h3c-backdrop-blur, blur(2px));
+}
 .h3cl-dialog * { box-sizing: border-box; }
 .h3cl-dialog [hidden] { display: none !important; }
 
 .h3cl-head {
   flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
-  padding: 12px 14px; background: #1d2027; border-bottom: 1px solid #2c313c;
+  padding: 12px 14px; background: var(--h3c-surface, #1d2027); border-bottom: 1px solid var(--h3c-border-strong, #414754);
 }
 .h3cl-search-wrap {
   position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
 }
 .h3cl-search-icon {
-  position: absolute; left: 10px; pointer-events: none; color: #aab1bd;
+  position: absolute; left: 10px; pointer-events: none; color: var(--h3b-muted, #aab1bd);
   display: inline-flex; align-items: center;
 }
 .h3cl-search-icon svg { width: 15px; height: 15px; }
 .h3cl-search {
   width: 100%; min-width: 0; min-height: 34px; padding: 6px 10px 6px 32px;
-  background: #15171c; color: #dfe3ea; border: 1px solid #2c313c; border-radius: 6px;
+  background: var(--h3c-surface-recessed, #12151b); color: var(--h3c-text, #dfe3ea); border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-control-radius, 6px);
   font: inherit;
 }
-.h3cl-search:focus { border-color: #3d6bb8; }
+.h3cl-search:focus { border-color: var(--h3b-accent, #3d6bb8); }
 
 .h3cl-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 30px; padding: 4px 10px; border-radius: 5px;
-  border: 1px solid #2c313c; background: #252a33; color: #dfe3ea;
+  min-height: 30px; padding: 4px 10px; border-radius: var(--h3c-control-radius, 6px);
+  border: 1px solid var(--h3b-line, #3a414d); background: var(--h3b-bg, #252a33); color: var(--h3b-text, #dfe3ea);
   font: 500 13px/1.25 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
 }
-.h3cl-btn:hover:not(:disabled) { background: #2e343f; border-color: #3f4756; }
-.h3cl-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cl-btn:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); border-color: var(--h3b-hover-line, #4b5363); }
+.h3cl-btn:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cl-btn:disabled { opacity: 0.45; cursor: default; }
 .h3cl-btn svg { width: 15px; height: 15px; flex: 0 0 15px; }
-.h3cl-btn-primary { background: #3d6bb8; border-color: #5283d6; color: #fff; }
-.h3cl-btn-primary:hover:not(:disabled) { background: #4777c6; border-color: #6b97e0; }
-.h3cl-btn-quiet { background: transparent; border-color: transparent; color: #aab1bd; padding: 4px 8px; }
-.h3cl-btn-quiet:hover:not(:disabled) { background: #252a33; color: #dfe3ea; border-color: transparent; }
+.h3cl-btn-primary { background: var(--h3b-accent, #3d6bb8); border-color: var(--h3b-accent-line, #5283d6); color: #fff; }
+.h3cl-btn-primary:hover:not(:disabled) { background: var(--h3b-accent-hover, #335ea6); border-color: var(--h3b-accent-hover-line, #6b97e0); }
+.h3cl-btn-quiet { background: transparent; border-color: transparent; color: var(--h3b-muted, #aab1bd); padding: 4px 8px; }
+.h3cl-btn-quiet:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); color: var(--h3c-text-strong, #f0f3f8); border-color: transparent; }
 .h3cl-btn-danger { background: #b83b3b; border-color: #c94c4c; color: #fff; }
 .h3cl-btn-danger:hover:not(:disabled) { background: #a33232; border-color: #b84242; }
 .h3cl-btn-danger-quiet { background: transparent; border-color: transparent; color: #e28b8b; padding: 4px 8px; }
@@ -109,11 +113,11 @@ const CSS = `
 }
 .h3cl-control-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3cl-select {
-  min-height: 28px; padding: 3px 8px; border-radius: 5px;
-  border: 1px solid #2c313c; background: #15171c; color: #dfe3ea;
-  font: 12px/1.3 system-ui, sans-serif; max-width: 220px;
+  min-height: 28px; padding: 3px 8px; border-radius: var(--h3c-control-radius, 6px);
+  border: 1px solid var(--h3c-border-strong, #414754); background: var(--h3c-surface-recessed, #12151b); color: var(--h3c-text, #dfe3ea);
+  font: 12px/1.3 system-ui, sans-serif; max-width: 220px; color-scheme: dark;
 }
-.h3cl-select:focus { outline: 2px solid #3d6bb8; outline-offset: 0; }
+.h3cl-select:focus { outline: var(--h3c-focus-width, 2px) solid var(--h3b-accent, #3d6bb8); outline-offset: 0; }
 .h3cl-control-label { font-size: 12px; color: #aab1bd; }
 
 .h3cl-banner {
@@ -204,10 +208,11 @@ const CSS = `
   background: transparent; transition: background-color 0.1s;
 }
 .h3cl-row:hover, .h3cl-row[data-focused="true"] { background: #252a33; }
+.h3cl-row[data-focused="true"] { transition: none; }
 .h3cl-row[data-current="true"] { box-shadow: inset 3px 0 0 #3d6bb8; }
 
 .h3cl-check {
-  flex: 0 0 auto; width: 15px; height: 15px; margin: 0; accent-color: #3d6bb8; cursor: pointer;
+  flex: 0 0 auto; width: 15px; height: 15px; margin: 0; accent-color: var(--h3b-accent); cursor: pointer;
 }
 .h3cl-pin {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
@@ -279,6 +284,7 @@ const CSS = `
 .h3cl-row:focus-within .h3cl-actions .h3cl-btn-quiet,
 .h3cl-row[data-focused="true"] .h3cl-actions .h3cl-btn-quiet,
 .h3cl-row[data-menu-open="true"] .h3cl-actions .h3cl-btn-quiet { color: #dfe3ea; }
+.h3cl-row[data-focused="true"] .h3cl-actions .h3cl-btn-quiet { transition: none; }
 .h3cl-actions .h3cl-btn { min-height: 26px; padding: 2px 7px; font-size: 12px; }
 .h3cl-menu {
   display: inline-flex; align-items: center; gap: 2px;
@@ -311,6 +317,7 @@ const CSS = `
 
 function ensureStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;

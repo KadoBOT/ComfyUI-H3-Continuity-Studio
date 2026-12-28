@@ -102,7 +102,7 @@ const CSS = `
 .h3cp-note.problem { color: #ff8a80; }
 .h3cp-duck-row { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; }
 .h3cx-inspector .h3cp-root input.h3cp-duck-slider,
-.h3cp-root input.h3cp-duck-slider { width: auto; flex: 1 1 96px; min-width: 68px; padding: 0; min-height: 24px; accent-color: #8fbcff; }
+.h3cp-root input.h3cp-duck-slider { width: auto; flex: 1 1 96px; min-width: 68px; padding: 0; min-height: 24px; accent-color: var(--h3b-accent); }
 .h3cp-duck-readout { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: #d6e5ff;
   min-width: 50px; text-align: right; white-space: nowrap; }
 .h3cp-ticks-readout { margin: 0; font-size: 11px; color: #c9b5f2; font-variant-numeric: tabular-nums; }

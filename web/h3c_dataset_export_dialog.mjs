@@ -1,6 +1,7 @@
 // Shared Studio training dataset & multi-project corpus export dialog (<dialog class="h3cd-dialog">).
 // Used by both Studio's Project panel (single project) and the Library Manager (multi-project & folder corpora).
 import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=2aee169d3785';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 
@@ -14,26 +15,29 @@ const CSS = `
   width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
   max-height: 86dvh;
   display: flex; flex-direction: column; overflow: hidden;
-  background: #1d2027; color: #dfe3ea;
-  border: 1px solid #2c313c; border-radius: 8px;
+  background: var(--h3c-surface, #1d2027); color: var(--h3c-text, #dfe3ea);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-dialog-radius, 12px);
   font: 14px/1.45 system-ui, sans-serif;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--h3c-dialog-shadow, 0 20px 60px rgba(0, 0, 0, 0.6));
   z-index: 1700;
 }
-.h3cd-dialog::backdrop { background: rgba(8, 10, 14, 0.68); }
+.h3cd-dialog::backdrop {
+  background: var(--h3c-backdrop, rgba(10, 14, 21, 0.75));
+  backdrop-filter: var(--h3c-backdrop-blur, blur(2px));
+}
 .h3cd-dialog * { box-sizing: border-box; }
 .h3cd-dialog [hidden] { display: none !important; }
 
 .h3cd-head {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 12px 16px; background: #1d2027; border-bottom: 1px solid #2c313c;
+  padding: 14px 18px; background: var(--h3c-surface, #1d2027); border-bottom: 1px solid var(--h3c-border-strong, #414754);
 }
 .h3cd-title-wrap { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.h3cd-title { margin: 0; font-size: 16px; font-weight: 600; color: #f0f3f8; }
-.h3cd-subtitle { font-size: 12px; color: #aab1bd; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cd-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--h3c-text-strong, #f0f3f8); }
+.h3cd-subtitle { font-size: 12px; color: var(--h3b-muted, #aab1bd); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .h3cd-body {
-  flex: 1 1 auto; overflow-y: auto; padding: 14px 16px;
+  flex: 1 1 auto; overflow-y: auto; padding: 16px 18px;
   display: flex; flex-direction: column; gap: 12px;
 }
 .h3cd-grid {
@@ -46,18 +50,20 @@ const CSS = `
 .h3cd-field input[type="text"],
 .h3cd-field input[type="number"],
 .h3cd-field select {
-  width: 100%; min-height: 32px; padding: 6px 8px;
-  background: #15171c; color: #dfe3ea;
-  border: 1px solid #2c313c; border-radius: 6px; font: 13px/1.3 system-ui, sans-serif;
+  width: 100%; min-height: 32px; padding: 6px 10px;
+  background: var(--h3c-surface-recessed, #12151b); color: var(--h3c-text, #dfe3ea);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-control-radius, 6px);
+  font: 13px/1.3 system-ui, sans-serif; color-scheme: dark;
 }
 .h3cd-checks {
   display: flex; flex-direction: column; gap: 6px;
-  padding: 8px 10px; background: #15171c; border: 1px solid #2c313c; border-radius: 6px;
+  padding: 10px 12px; background: var(--h3c-surface-recessed, #12151b);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-control-radius, 6px);
 }
 .h3cd-check {
-  display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe3ea; cursor: pointer;
+  display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--h3c-text, #dfe3ea); cursor: pointer;
 }
-.h3cd-check input[type="checkbox"] { width: 15px; height: 15px; accent-color: #4d88ff; }
+.h3cd-check input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--h3b-accent); }
 
 .h3cd-section-title {
   margin: 4px 0 0; font-size: 12px; font-weight: 600; text-transform: uppercase;
@@ -80,21 +86,24 @@ const CSS = `
 
 .h3cd-foot {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
-  padding: 10px 16px; background: #1d2027; border-top: 1px solid #2c313c;
+  padding: 12px 18px; background: var(--h3c-surface-low, #181c23); border-top: 1px solid var(--h3c-border-strong, #414754);
 }
 .h3cd-btn {
-  min-height: 32px; padding: 6px 12px; border-radius: 6px; cursor: pointer;
-  border: 1px solid #343a47; background: #262a33; color: #dfe3ea; font: 13px/1.2 system-ui, sans-serif;
+  min-height: 32px; padding: 6px 12px; border-radius: var(--h3c-control-radius, 6px); cursor: pointer;
+  border: 1px solid var(--h3b-line, #3a414d); background: var(--h3b-bg, #252a33); color: var(--h3b-text, #dfe3ea);
+  font: 500 13px/1.2 system-ui, sans-serif;
 }
-.h3cd-btn:hover:not(:disabled) { background: #303643; }
+.h3cd-btn:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); border-color: var(--h3b-hover-line, #4b5363); }
 .h3cd-btn:disabled { opacity: 0.55; cursor: default; }
 .h3cd-btn-primary {
-  background: #2f6fe4; border-color: #4d88ff; color: #ffffff; font-weight: 600;
+  background: var(--h3b-accent, #3d6bb8); border-color: var(--h3b-accent-line, #5283d6); color: #ffffff; font-weight: 600;
 }
-.h3cd-btn-primary:hover:not(:disabled) { background: #2660cc; }
+.h3cd-btn-primary:hover:not(:disabled) { background: var(--h3b-accent-hover, #335ea6); border-color: var(--h3b-accent-hover-line, #6b97e0); }
 .h3cd-btn-close {
   min-width: 30px; min-height: 30px; padding: 0; font-size: 18px; line-height: 1;
+  border-color: transparent; background: transparent; color: var(--h3b-muted, #aab1bd);
 }
+.h3cd-btn-close:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); border-color: transparent; color: var(--h3c-text-strong, #f0f3f8); }
 
 @media (max-width: 520px) {
   .h3cd-grid { grid-template-columns: 1fr; }
@@ -110,6 +119,7 @@ function el(tag, className, text) {
 
 function ensureStyles() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById?.(STYLE_ID)) return;
   const style = document.createElement('style');

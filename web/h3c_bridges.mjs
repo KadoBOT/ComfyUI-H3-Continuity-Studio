@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {decorateIcon} from './h3c_icons.mjs?v=1f3366d94644';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=bf9f79387ac9';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=a87e16c5fc85';
 import {setText} from './h3c_dom.mjs?v=7a0ce54141c4';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=9cb6d9c92b67';
 
@@ -31,7 +31,7 @@ const CSS = `
 .h3cb-migration { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding: 6px 8px; border-radius: 5px; border: 1px solid #8a6d3b; background: rgba(196,154,58,.14); color: #f6d586; font-size: 12px; }
 .h3cb-split-wrap { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 140px; }
-.h3cb-slider { flex: 1 1 120px; min-width: 90px; accent-color: #6ea5ff; cursor: pointer; }
+.h3cb-slider { flex: 1 1 120px; min-width: 90px; accent-color: var(--h3b-accent); cursor: pointer; }
 .h3cb-cam-pill { font-size: 12px; padding: 2px 8px; border-radius: 4px; border: 1px solid #486492; background: rgba(35,48,70,.75); color: #e6f0ff; }
 .h3cb-cam-pill.muted { border-color: #3a4252; background: rgba(255,255,255,.04); color: #9aa6b8; }
 .h3cb-pill-btn { padding: 3px 9px; border-radius: 999px; border: 1px solid #3c4558; background: #1c212c; color: #c3cddc; font: 12px/1.3 inherit; cursor: pointer; }

@@ -4,6 +4,7 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {bindTablist} from './h3c_a11y.mjs?v=2aee169d3785';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 
 let nextCameraPickerId = 0;
 
@@ -288,16 +289,20 @@ export function matchCameraSelection(cues = {}) {
 
 function injectStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (document.getElementById('h3cam-style')) return;
   const node = el('style');
   node.id = 'h3cam-style';
   node.textContent = `
-.h3cam{position:fixed;inset:0;z-index:10060;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(7,9,14,.72);color:#e6ecf5;font:13px/1.45 system-ui,-apple-system,sans-serif}
+.h3cam{position:fixed;inset:0;z-index:10060;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--h3c-backdrop,rgba(10,14,21,.75));backdrop-filter:var(--h3c-backdrop-blur,blur(2px));color:var(--h3c-text,#dfe3ea);font:13px/1.45 system-ui,-apple-system,sans-serif}
 .h3cam [hidden]{display:none!important}.h3cam *{box-sizing:border-box}
-.h3cam-dialog{width:min(960px,100%);max-height:min(88vh,860px);background:#161920;border:1px solid #323948;border-radius:10px;box-shadow:0 22px 54px rgba(0,0,0,.6);display:flex;flex-direction:column;overflow:hidden}
-.h3cam-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid #272d39;background:#181c24;flex:none}
-.h3cam-title{margin:0;font-size:15px;font-weight:600;color:#eef3fc}.h3cam-sub{margin:2px 0 0;font-size:12px;color:#93a0b4}
+.h3cam-dialog{width:min(960px,100%);max-height:min(88vh,860px);background:var(--h3c-surface,#1d2027);border:1px solid var(--h3c-border-strong,#414754);border-radius:var(--h3c-dialog-radius,12px);box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6));display:flex;flex-direction:column;overflow:hidden}
+.h3cam-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--h3c-border-strong,#414754);background:var(--h3c-surface,#1d2027);flex:none}
+.h3cam-title{margin:0;font-size:15px;font-weight:600;color:var(--h3c-text-strong,#f0f3f8)}.h3cam-sub{margin:2px 0 0;font-size:12px;color:var(--h3b-muted,#aab1bd)}
 .h3cam-head-actions{display:flex;align-items:center;gap:6px;flex:none}
+.h3cam-close{min-width:30px;min-height:30px;padding:0 6px;border:1px solid transparent;border-radius:var(--h3c-control-radius,6px);background:transparent;color:var(--h3b-muted,#aab1bd);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.h3cam-close:hover:not(:disabled){background:var(--h3b-hover,#2e343f);border-color:transparent;color:var(--h3c-text-strong,#f0f3f8)}
+.h3cam-close svg{width:16px;height:16px}
 .h3cam-toolbar{padding:10px 16px;border-bottom:1px solid #272d39;background:#14171e;display:flex;flex-direction:column;gap:9px;flex:none}
 .h3cam-mode-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .h3cam-mode-controls{display:flex;align-items:center;gap:8px;flex:1 1 260px;justify-content:flex-end;min-width:0}
@@ -362,12 +367,12 @@ function injectStyle() {
 .h3cam-recipe[aria-pressed=true]{border-color:#6ea5ff;background:#263c5e;color:#f3f8ff}
 .h3cam-craft{padding:7px 16px;border-top:1px solid #262c38;background:#13161d;display:flex;align-items:baseline;gap:8px;min-height:34px;font-size:12px;color:#9aa6b8;flex:none}
 .h3cam-craft strong{color:#e6ecf5;white-space:nowrap}.h3cam-craft span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3cam-footer{padding:10px 16px 12px;border-top:1px solid #2b3240;background:#181c24;display:flex;flex-direction:column;gap:8px;flex:none}
+.h3cam-footer{padding:12px 18px;border-top:1px solid var(--h3c-border-strong,#414754);background:var(--h3c-surface-low,#181c23);display:flex;flex-direction:column;gap:8px;flex:none}
 .h3cam-vrow{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.h3cam-vlabel{font-size:12px;font-weight:600;color:#aab6c9;margin-right:4px}
 .h3cam-vchip{padding:4px 10px;border-radius:999px;border:1px solid #384152;background:#1e232e;color:#cdd7e6;font:12px/1.3 inherit;font-weight:500;cursor:pointer}
 .h3cam-vchip:hover{background:#272e3d;color:#f3f7ff}.h3cam-vchip[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#f3f8ff}
 .h3cam-overlap{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;background:#1e2330;border:1px solid #343d50;font-size:12px;color:#cdd7e6}
-.h3cam-overlap input{width:15px;height:15px;margin:0;accent-color:#5b8fe8}.h3cam-overlap-hint{color:#8f9db3}
+.h3cam-overlap input{width:15px;height:15px;margin:0;accent-color:var(--h3b-accent)}.h3cam-overlap-hint{color:#8f9db3}
 .h3cam-cue-details{background:#11141b;border:1px solid #2a3140;border-radius:6px;font-size:12px}
 .h3cam-cue-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;cursor:pointer;list-style:none;color:#c5d3e8}
 .h3cam-cue-summary::-webkit-details-marker{display:none}.h3cam-cue-toggle{color:#7da6e8;font-weight:500;white-space:nowrap}
@@ -381,6 +386,11 @@ function injectStyle() {
 .h3cam-pill button{border:0;background:transparent;color:#a9c4ee;cursor:pointer;padding:0 2px;font:inherit}
 .h3cam-pill button:hover{color:#fff}
 .h3cam-actions{display:flex;align-items:center;gap:8px;margin-left:auto}
+.h3cam .h3ct-button{background:var(--h3c-btn-bg,#252a33);border:1px solid var(--h3c-btn-border,#414754);border-radius:var(--h3c-control-radius,6px);color:var(--h3c-text,#dfe3ea);padding:6px 12px;font:inherit;font-weight:500;cursor:pointer}
+.h3cam .h3ct-button:hover:not(:disabled){background:var(--h3c-btn-hover,#2e343f)}
+.h3cam .h3ct-button.h3ct-primary{background:var(--h3b-accent,#3d6bb8);border-color:var(--h3b-accent-line,#5283d6);color:#fff;font-weight:600}
+.h3cam .h3ct-button.h3ct-primary:hover:not(:disabled){background:var(--h3b-accent-hover,#335ea6)}
+.h3cam .h3ct-button:disabled{opacity:.45;cursor:not-allowed}
 .h3cam-empty{padding:32px 16px;text-align:center;color:#8f9cb0;border:1px dashed #2e3646;border-radius:8px}
 .h3cam :is(button,input):focus-visible{outline:2px solid #8fbcff;outline-offset:2px}
 `;
@@ -1470,7 +1480,7 @@ export class CameraPickerModal {
       });
       headActions.append(clearBtn);
     }
-    const closeBtn = el('button', 'h3ct-button');
+    const closeBtn = el('button', 'h3c-dialog-close h3cam-close');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Close camera picker');
     closeBtn.append(icon('close'));

@@ -5,6 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
 import {visibleLength} from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=9d075bc9044f';
 import {setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;
@@ -244,7 +245,7 @@ export function cueStatusLine(item) {
     + (item.cut ? ' · cut by the clip window: extend the clip or edit the words.' : '.');
 }
 
-const STYLE_ID = 'h3cd-style';
+const STYLE_ID = 'h3cd-dialogue-style';
 const CSS = `
 .h3cd-list { display: flex; flex-direction: column; gap: 6px; }
 .h3cd-cue { display: flex; flex-direction: column; gap: 3px; padding: 5px 6px; border: 1px solid #465066; border-radius: 4px; }
@@ -275,6 +276,7 @@ function labelled(label, control) {
 }
 
 function injectStyle() {
+  ensureThemeStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;

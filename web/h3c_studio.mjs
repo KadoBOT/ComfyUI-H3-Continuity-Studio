@@ -1,13 +1,13 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f3366d94644';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=5dedbf5b1a81';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a401fa2fe328';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=81322a7ad32d';
+import {LibraryManager} from './h3c_library_manager.mjs?v=d6c327107aae';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=e48e1702b657';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=63103e18df68';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=79b05de56ae6';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=0c23de18da67';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -15,15 +15,16 @@ import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankT
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c65a54c0db10';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=3bda84a4f81c';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=0ed8044707d9';
 import {historyShortcut} from './h3c_history.mjs?v=9cb6d9c92b67';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=2aee169d3785';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=0f254e33cfad';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=effbd90b1779';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5c566a0e0677';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=435bd418f438';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -158,7 +159,7 @@ const CSS = `
 .h3cx-studio :is(.h3ct-button,.h3cs-button):disabled{opacity:.45;cursor:default}
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab])[aria-pressed=true]{background:var(--h3b-pressed);border-color:var(--h3b-pressed-line);color:#e3edff}
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)){background:var(--h3b-accent);border-color:var(--h3b-accent-line);color:#fff}
-.h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:#4777c6;border-color:#6b97e0}
+.h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:var(--h3b-accent-hover,#335ea6);border-color:var(--h3b-accent-hover-line,#6b97e0)}
 .h3cx-studio .h3ci-button svg{width:16px;height:16px;flex:0 0 16px}
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -186,7 +187,7 @@ const CSS = `
 .h3cx-story-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .h3cx-story-progress-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px}
 .h3cx-story-progress-row>.h3cx-note:empty{display:none}
-.h3cx-story-progress-row progress{width:120px;flex:0 0 120px;accent-color:#5283d6}
+.h3cx-story-progress-row progress{width:120px;flex:0 0 120px;accent-color:var(--h3b-accent)}
 .h3cx-story-cast-summary{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;border:1px solid #3f6b56;background:#1a2b23;color:#a8e5c3;font-size:12px}
 .h3cx-story-results{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid #343a46;border-radius:6px;background:#181b22;font-size:12px}
 .h3cx-story-results-title{font-weight:600;color:#c9d1dd;font-size:12px}
@@ -265,8 +266,8 @@ const CSS = `
   overflow: hidden; overflow: clip; background: #15171c; color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
 .h3cx-studio * { box-sizing: border-box; }
 .h3cx-studio[hidden], .h3cx-studio [hidden] { display: none !important; }
-.h3cx-new-project { max-width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow:auto; padding:20px; background:#1d2027; color:var(--input-text, #ddd); font:14px/1.45 system-ui,sans-serif; border:1px solid #535b6c; }
-.h3cx-new-project::backdrop { background:#0009; }
+.h3cx-new-project { max-width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow:auto; padding:20px; background:var(--h3c-surface,#1d2027); color:var(--h3c-text,#dfe3ea); font:14px/1.45 system-ui,sans-serif; border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-dialog-radius,12px); box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6)); }
+.h3cx-new-project::backdrop { background:var(--h3c-backdrop,rgba(10,14,21,.75)); backdrop-filter:var(--h3c-backdrop-blur,blur(2px)); }
 .h3cx-new-project button { margin-right:8px; margin-top:8px; }
 .h3cx-new-project .h3cx-field { margin:10px 0 6px; }
 .h3cx-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
@@ -315,7 +316,7 @@ const CSS = `
 .h3cx-studio .h3cx-switch-track .h3ct-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cx-studio .h3cx-bridge-view { min-height: 28px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
-.h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:#729cdd; }
+.h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:var(--h3b-accent); }
 .h3cx-export-menu-wrap { position:relative; display:inline-flex; align-items:center; }
 .h3cx-studio .h3cx-export-menu-btn { min-height:28px; padding:2px 10px; font-size:12px; white-space:nowrap; }
 .h3cx-studio .h3cx-export-menu-btn.is-busy { border-color:#5b84c9; color:#e3edff; }
@@ -327,32 +328,36 @@ const CSS = `
   background:transparent; color:#e6eaf2; font-size:12px; white-space:nowrap; }
 .h3cx-studio .h3cx-export-menu-item:hover:not(:disabled) { background:#272d3a; border-color:#3a4457; }
 .h3cx-studio .h3cx-export-menu-item:focus-visible { outline:2px solid #8fbcff; outline-offset:-2px; }
-.h3cx-export-dialog { background:#1d2025; color:#e1e2e9; border:1px solid #424754; border-radius:12px;
-  padding:0; max-width:640px; width:min(640px, 92vw); box-shadow:0 12px 32px rgba(0,0,0,.55); overflow:hidden; }
-.h3cx-export-dialog::backdrop { background:rgba(11,14,19,.75); backdrop-filter:blur(2px); }
+.h3cx-export-dialog { background:var(--h3c-surface,#1d2027); color:var(--h3c-text,#dfe3ea); border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-dialog-radius,12px);
+  padding:0; max-width:640px; width:min(640px, 92vw); box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6)); overflow:hidden; }
+.h3cx-export-dialog::backdrop { background:var(--h3c-backdrop,rgba(10,14,21,.75)); backdrop-filter:var(--h3c-backdrop-blur,blur(2px)); }
 .h3cx-export-header { display:flex; align-items:center; justify-content:space-between; gap:12px;
-  padding:14px 20px; border-bottom:1px solid #424754; }
-.h3cx-export-dialog h2, .h3cx-export-dialog h3 { margin:0; font-size:15px; font-weight:600; color:#e1e2e9; }
+  padding:14px 18px; background:var(--h3c-surface,#1d2027); border-bottom:1px solid var(--h3c-border-strong,#414754); }
+.h3cx-export-dialog h2, .h3cx-export-dialog h3 { margin:0; font-size:16px; font-weight:600; color:var(--h3c-text-strong,#f0f3f8); }
 .h3cx-export-section h3 { font-size:13px; margin-bottom:10px; }
-.h3cx-export-body { padding:18px 20px; display:flex; flex-direction:column; gap:14px; }
-.h3cx-studio .h3cx-export-close { min-width:28px; min-height:28px; padding:0; border:1px solid transparent;
-  background:transparent; color:#c2c6d6; font-size:16px; line-height:1; border-radius:6px; }
-.h3cx-studio .h3cx-export-close:hover { background:#32353a; color:#e1e2e9; }
+.h3cx-export-body { padding:16px 18px; display:flex; flex-direction:column; gap:14px; }
+.h3cx-export-dialog .h3ct-button.h3cx-export-close,
+.h3cx-studio .h3cx-export-dialog .h3ct-button.h3cx-export-close,
+.h3cx-studio .h3cx-export-close { min-width:30px; min-height:30px; padding:0 6px; border:1px solid transparent;
+  background:transparent; color:var(--h3b-muted,#aab1bd); font-size:18px; line-height:1; border-radius:var(--h3c-control-radius,6px); }
+.h3cx-export-dialog .h3ct-button.h3cx-export-close:hover:not(:disabled),
+.h3cx-studio .h3cx-export-dialog .h3ct-button.h3cx-export-close:hover:not(:disabled),
+.h3cx-studio .h3cx-export-close:hover { background:var(--h3b-hover,#2e343f); border-color:transparent; color:var(--h3c-text-strong,#f0f3f8); }
 .h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin:0; }
 .h3cx-export-field { display:flex; flex-direction:column; gap:4px; font-size:11px; font-weight:500; color:#c2c6d6; }
 .h3cx-export-field-wide { grid-column:1 / -1; }
 .h3cx-export-field.is-disabled { opacity:.55; }
-.h3cx-export-field select, .h3cx-export-field input { height:32px; background:#0b0e13; color:#e1e2e9;
-  border:1px solid #424754; border-radius:6px; padding:0 10px; font-size:12px; }
+.h3cx-export-field select, .h3cx-export-field input { height:32px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
+  border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:12px; color-scheme:dark; }
 .h3cx-export-field select:disabled, .h3cx-export-field input:disabled { cursor:not-allowed; color:#8c909f; }
-.h3cx-export-section { border-top:1px solid #424754; padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
+.h3cx-export-section { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; align-items:center; padding-top:4px; }
-.h3cx-export-footer { border-top:1px solid #424754; padding-top:12px; display:flex; flex-direction:column; gap:10px; }
+.h3cx-export-footer { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-status-line { margin:0; font-size:12px; color:#c2c6d6; }
 .h3cx-export-status-line.is-error { color:#ffb4ab; }
-.h3cx-export-progress { width:100%; height:6px; accent-color:#4d8eff; border-radius:999px; }
+.h3cx-export-progress { width:100%; height:6px; accent-color:var(--h3b-accent); border-radius:999px; }
 .h3cx-export-results { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px;
-  padding:10px 12px; border-radius:8px; background:#0b0e13; border:1px solid #424754; font-size:12px; }
+  padding:10px 12px; border-radius:8px; background:var(--h3c-surface-recessed,#12151b); border:1px solid var(--h3c-border-strong,#414754); font-size:12px; }
 .h3cx-export-results:empty { display:none; }
 .h3cx-export-results a { color:#adc6ff; text-decoration:none; }
 .h3cx-export-results a:hover { text-decoration:underline; }
@@ -694,6 +699,7 @@ const CSS = `
 
 function ensureStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -3714,6 +3720,7 @@ export class Studio {
     };
 
     const dialog = el('dialog', 'h3cx-export-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'h3cx-export-modal-title');
     dialog.setAttribute('aria-label', 'Export delivery and audio stems');

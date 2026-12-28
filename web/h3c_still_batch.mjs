@@ -7,6 +7,7 @@ import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=5043f061cb9d';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=1f3366d94644';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=2aee169d3785';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
@@ -48,7 +49,7 @@ const CSS = `
 .h3csb-option-wrap{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
 .h3csb-option-wrap small{color:#aab1bd;font-size:11px;padding-left:20px}
 .h3csb-progress{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
-.h3csb-progress progress{width:100%;height:7px;accent-color:#4d8eff}
+.h3csb-progress progress{width:100%;height:7px;accent-color:var(--h3b-accent)}
 .h3csb-progress-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .h3csb-status{margin:0;font-size:12px;color:#dfe3ea;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .h3csb-status.error{color:#ff9e96}
@@ -861,6 +862,7 @@ function el(tag, className, text) {
 
 function ensureStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;

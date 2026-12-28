@@ -3,6 +3,7 @@
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
 import { createLiveAnnouncer } from './h3c_a11y.mjs?v=2aee169d3785';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
@@ -16,15 +17,16 @@ const CSS = `
   width: min(640px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
   max-height: min(680px, 84dvh);
   display: flex; flex-direction: column; overflow: hidden;
-  background: #1d2027; color: #dfe3ea;
-  border: 1px solid #2c313c; border-radius: 8px;
+  background: var(--h3c-surface, #1d2027); color: var(--h3c-text, #dfe3ea);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-dialog-radius, 12px);
   font: 14px/1.45 system-ui, sans-serif;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--h3c-dialog-shadow, 0 20px 60px rgba(0, 0, 0, 0.6));
   z-index: 1600;
 }
 .h3cb-batch-dialog:modal { overscroll-behavior: contain; }
 .h3cb-batch-dialog::backdrop {
-  background: rgba(8, 10, 14, 0.68);
+  background: var(--h3c-backdrop, rgba(10, 14, 21, 0.75));
+  backdrop-filter: var(--h3c-backdrop-blur, blur(2px));
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -33,17 +35,17 @@ const CSS = `
 
 .h3cb-head {
   flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  padding: 14px 16px 12px; border-bottom: 1px solid #2c313c; background: #1d2027;
+  padding: 14px 18px; border-bottom: 1px solid var(--h3c-border-strong, #414754); background: var(--h3c-surface, #1d2027);
 }
-.h3cb-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.3; color: #dfe3ea; }
-.h3cb-subtitle { margin: 3px 0 0; font-size: 12px; color: #aab1bd; }
+.h3cb-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--h3c-text-strong, #f0f3f8); }
+.h3cb-subtitle { margin: 3px 0 0; font-size: 12px; color: var(--h3b-muted, #aab1bd); }
 .h3cb-close {
-  flex: 0 0 auto; min-width: 28px; min-height: 28px; padding: 0 6px;
-  border: 1px solid transparent; border-radius: 5px;
-  background: transparent; color: #aab1bd; font-size: 18px; line-height: 1; cursor: pointer;
+  flex: 0 0 auto; min-width: 30px; min-height: 30px; padding: 0 6px;
+  border: 1px solid transparent; border-radius: var(--h3c-control-radius, 6px);
+  background: transparent; color: var(--h3b-muted, #aab1bd); font-size: 18px; line-height: 1; cursor: pointer;
 }
-.h3cb-close:hover { background: #252a33; color: #dfe3ea; }
-.h3cb-close:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cb-close:hover { background: var(--h3b-hover, #2e343f); border-color: transparent; color: var(--h3c-text-strong, #f0f3f8); }
+.h3cb-close:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
 
 .h3cb-selbar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
@@ -66,7 +68,7 @@ const CSS = `
   padding: 8px 10px; border: 1px solid #2c313c; border-radius: 6px; background: #15171c;
 }
 .h3cb-item-row { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
-.h3cb-item-row input[type="checkbox"] { margin: 3px 0 0; accent-color: #3d6bb8; flex: 0 0 auto; }
+.h3cb-item-row input[type="checkbox"] { margin: 3px 0 0; accent-color: var(--h3b-accent); flex: 0 0 auto; }
 .h3cb-item-row input[type="checkbox"]:disabled { cursor: default; }
 .h3cb-item-row:has(input:disabled) { cursor: default; }
 .h3cb-item-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -135,24 +137,24 @@ const CSS = `
 .h3cb-option {
   display: inline-flex; align-items: center; gap: 7px; cursor: pointer; color: #dfe3ea;
 }
-.h3cb-option input[type="checkbox"] { margin: 0; accent-color: #3d6bb8; flex: 0 0 auto; }
-.h3cb-option-hint { color: #aab1bd; }
+.h3cb-option input[type="checkbox"] { margin: 0; accent-color: var(--h3b-accent); flex: 0 0 auto; }
+.h3cb-option-hint { color: var(--h3b-muted, #aab1bd); }
 
 .h3cb-foot {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
-  padding: 12px 16px; border-top: 1px solid #2c313c; background: #1d2027;
+  padding: 12px 18px; border-top: 1px solid var(--h3c-border-strong, #414754); background: var(--h3c-surface-low, #181c23);
 }
 .h3cb-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: 32px; padding: 5px 12px; border-radius: 5px;
-  border: 1px solid #2c313c; background: #252a33; color: #dfe3ea;
+  min-height: 32px; padding: 5px 12px; border-radius: var(--h3c-control-radius, 6px);
+  border: 1px solid var(--h3b-line, #3a414d); background: var(--h3b-bg, #252a33); color: var(--h3b-text, #dfe3ea);
   font: 500 13px/1.25 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
 }
-.h3cb-btn:hover:not(:disabled) { background: #2e343f; border-color: #3f4756; }
-.h3cb-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cb-btn:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); border-color: var(--h3b-hover-line, #4b5363); }
+.h3cb-btn:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cb-btn:disabled { opacity: 0.45; cursor: default; }
-.h3cb-btn-primary { background: #3d6bb8; border-color: #5283d6; color: #fff; }
-.h3cb-btn-primary:hover:not(:disabled) { background: #4777c6; border-color: #6b97e0; }
+.h3cb-btn-primary { background: var(--h3b-accent, #3d6bb8); border-color: var(--h3b-accent-line, #5283d6); color: #fff; }
+.h3cb-btn-primary:hover:not(:disabled) { background: var(--h3b-accent-hover, #335ea6); border-color: var(--h3b-accent-hover-line, #6b97e0); }
 `;
 
 const DEFAULT_FPS = 24;
@@ -219,6 +221,7 @@ function formatItemCost(frames, fps) {
 
 function ensureStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
