@@ -6,6 +6,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=faf455b657f0';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=e103248978af';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=fbd2587e5cdb';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
@@ -725,9 +726,20 @@ function link(className, text, title) {
 
 function syncProgressControls(studio, host, watch, {batch, batchActive, batchPaused, batchPausedError = false, batchWarn, managed}) {
   const status = watchStatus(watch);
-  const progressCopy = host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id), null, {
-    nodeTypeOf: (id) => host.nodeTypeOf?.(id) ?? '',
-  });
+  const stillBatch = host?.stillBatch?.() ?? host?.editor?.host?.stillBatch?.() ?? null;
+  const stillBatchRunning = Boolean(stillBatch && stillBatch.state !== 'paused');
+  const isStillPrompt = Boolean(
+    stillBatchRunning &&
+    stillBatch.currentPromptId &&
+    watch?.promptId &&
+    watch.promptId === stillBatch.currentPromptId,
+  );
+  const hideDirectForStill = Boolean(isStillPrompt && !batchActive && !batchPaused);
+  const progressCopy = hideDirectForStill
+    ? ''
+    : (host.progress?.() ?? progressText(watch, host.runningBox(), (id) => host.titleOf(id), null, {
+      nodeTypeOf: (id) => host.nodeTypeOf?.(id) ?? '',
+    }));
   setText(studio.progressEl, progressCopy);
   studio.progressEl.title = progressCopy || '';
   studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn));
@@ -738,32 +750,44 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
     studio.connectionPill.classList.toggle('is-reconnecting', status.state === 'reconnecting');
     studio.connectionPill.classList.toggle('is-stalled', status.state === 'stalled');
   }
-  const directRunning = Boolean(watch.running && !watch.turn);
+  const directRunning = Boolean(watch.running && !watch.turn && !hideDirectForStill);
   if (studio.progressBar) {
-    const showBar = Boolean(directRunning || batchActive);
+    const showBar = Boolean(directRunning || batchActive || stillBatchRunning);
     studio.progressBar.hidden = !showBar;
     if (showBar) {
-      const determinate = Boolean(directRunning && watch.total > 0);
-      studio.progressBar.classList.toggle('is-indeterminate', !determinate);
-      studio.progressBar.classList.toggle('is-warn', status.warn);
-      if (determinate) {
-        const pct = Math.max(0, Math.min(100, Math.round((watch.step / watch.total) * 100)));
+      if (hideDirectForStill || (stillBatchRunning && !directRunning && !batchActive)) {
+        const total = Math.max(1, Number(stillBatch.total) || 1);
+        const val = stillBatchProgressValue(stillBatch, watch);
+        const pct = Math.max(0, Math.min(100, Math.round((val / total) * 100)));
+        studio.progressBar.classList.remove('is-indeterminate');
+        studio.progressBar.classList.toggle('is-warn', status.warn);
         if (studio.progressBarFill) studio.progressBarFill.style.width = `${pct}%`;
         studio.progressBar.setAttribute('aria-valuemin', '0');
         studio.progressBar.setAttribute('aria-valuemax', '100');
         studio.progressBar.setAttribute('aria-valuenow', String(pct));
       } else {
-        if (studio.progressBarFill) studio.progressBarFill.style.width = '';
-        studio.progressBar.removeAttribute('aria-valuenow');
-        studio.progressBar.removeAttribute('aria-valuemin');
-        studio.progressBar.removeAttribute('aria-valuemax');
+        const determinate = Boolean(directRunning && watch.total > 0);
+        studio.progressBar.classList.toggle('is-indeterminate', !determinate);
+        studio.progressBar.classList.toggle('is-warn', status.warn);
+        if (determinate) {
+          const pct = Math.max(0, Math.min(100, Math.round((watch.step / watch.total) * 100)));
+          if (studio.progressBarFill) studio.progressBarFill.style.width = `${pct}%`;
+          studio.progressBar.setAttribute('aria-valuemin', '0');
+          studio.progressBar.setAttribute('aria-valuemax', '100');
+          studio.progressBar.setAttribute('aria-valuenow', String(pct));
+        } else {
+          if (studio.progressBarFill) studio.progressBarFill.style.width = '';
+          studio.progressBar.removeAttribute('aria-valuenow');
+          studio.progressBar.removeAttribute('aria-valuemin');
+          studio.progressBar.removeAttribute('aria-valuemax');
+        }
       }
     } else {
       studio.progressBar.classList.remove('is-indeterminate', 'is-warn');
       if (studio.progressBarFill) studio.progressBarFill.style.width = '0%';
     }
   }
-  studio._syncProgressTick?.(Boolean(directRunning || batchActive || status.state === 'reconnecting'));
+  studio._syncProgressTick?.(Boolean(directRunning || batchActive || stillBatchRunning || status.state === 'reconnecting'));
   studio.stopButton.hidden = managed || !(batchActive || directRunning);
   studio.stopButton.title = (batchPaused && directRunning)
     ? 'Stop the active single-clip render without cancelling the paused batch'
@@ -804,7 +828,7 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
   if (studio.continueBatchButton) studio.continueBatchButton.hidden = !batchRecoverable;
   if (studio.dismissBatchButton) studio.dismissBatchButton.hidden = !batchRecoverable;
   studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || studio._activityOverride?.error));
-  studio._syncStillBatchActivity?.(host);
+  studio._syncStillBatchActivity?.(host, watch);
   studio._syncActivityVisibility?.();
 }
 
@@ -1165,6 +1189,21 @@ export class Studio {
       this._activityOverride?.onStop?.();
     });
     this.activityStopBtn.hidden = true;
+    this.stillBatchRetryBtn = button('Retry', 'Retry the failed still and resume batch generation', () => {
+      const target = this.host?.retryStillBatch ? this.host : this.host?.editor?.host;
+      target?.retryStillBatch?.()?.catch?.(() => {});
+    }, 'h3ct-primary h3cx-still-retry');
+    this.stillBatchRetryBtn.hidden = true;
+    this.stillBatchSkipBtn = button('Skip', 'Skip the failed still and continue to the next queued still', () => {
+      const target = this.host?.skipStillBatchItem ? this.host : this.host?.editor?.host;
+      target?.skipStillBatchItem?.()?.catch?.(() => {});
+    }, 'h3cx-still-skip');
+    this.stillBatchSkipBtn.hidden = true;
+    this.stillBatchCancelBtn = button('Cancel', 'Cancel the paused still batch and keep completed candidates', () => {
+      const target = this.host?.cancelStillBatch ? this.host : this.host?.editor?.host;
+      target?.cancelStillBatch?.();
+    }, 'h3cx-still-cancel');
+    this.stillBatchCancelBtn.hidden = true;
     this.activityActionBtn = button('', '', () => {
       this._activityOverride?.onAction?.();
     });
@@ -1174,7 +1213,7 @@ export class Studio {
     }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
     this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
     this.activityDismissBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.activityActionBtn, this.activityDismissBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
     this._activityHover = false;
     this._activityFocus = false;
     activity.addEventListener('pointerenter', () => {
@@ -2205,24 +2244,64 @@ export class Studio {
     this._activityOverride = null;
     if (this.writerMessage) setText(this.writerMessage, '');
     if (this.activityStopBtn) this.activityStopBtn.hidden = true;
+    if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
+    if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
+    if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
     if (this.activityActionBtn) this.activityActionBtn.hidden = true;
     if (this.activityDismissBtn) this.activityDismissBtn.hidden = true;
     this.activity?.classList?.remove?.('is-error');
     this._syncActivityVisibility?.();
   }
 
-  _syncStillBatchActivity(host) {
+  _syncStillBatchActivity(host, watch = null) {
     const batch = host?.stillBatch?.() ?? host?.editor?.host?.stillBatch?.() ?? null;
     if (batch) {
       if (this._activityOverride && !this._stillBatchActivity) return;
-      const text = `Generating stills (${batch.completed}/${batch.total})`
-        + (batch.current?.label ? ` · ${batch.current.label}` : '')
-        + (batch.stop ? ' · stopping after current…' : '');
-      const stop = host?.stopStillBatch ? () => host.stopStillBatch()
-        : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
-        : null;
-      this.showActivity({text, onStop: batch.stop ? null : stop});
-      this._stillBatchActivity = true;
+      const scopedWatch = watch ?? host?.watch?.() ?? host?.editor?.host?.watch?.() ?? null;
+      const titleOf = (id) => host?.titleOf?.(id) ?? host?.editor?.host?.titleOf?.(id) ?? '';
+      const nodeTypeOf = (id) => host?.nodeTypeOf?.(id) ?? host?.editor?.host?.nodeTypeOf?.(id) ?? '';
+      const isPaused = batch.state === 'paused';
+      const status = isPaused ? {state: 'ok', warn: false, label: '', title: ''} : watchStatus(scopedWatch);
+      if (this.connectionPill) {
+        if (status.warn) {
+          this.connectionPill.hidden = false;
+          setText(this.connectionPill, status.label);
+          this.connectionPill.title = status.title;
+          this.connectionPill.classList.toggle('is-reconnecting', status.state === 'reconnecting');
+          this.connectionPill.classList.toggle('is-stalled', status.state === 'stalled');
+          this._stillBatchWarnActive = true;
+        } else if (this._stillBatchWarnActive) {
+          this.connectionPill.hidden = true;
+          setText(this.connectionPill, '');
+          this.connectionPill.title = '';
+          this.connectionPill.classList.remove('is-reconnecting', 'is-stalled');
+          this._stillBatchWarnActive = false;
+        }
+      }
+      if (isPaused) {
+        const text = stillBatchProgressText(batch, scopedWatch, {titleOf, nodeTypeOf, includeError: true});
+        this.showActivity({text, error: true});
+        if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = false;
+        if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = false;
+        if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = false;
+        this._stillBatchActivity = true;
+        this._syncActivityVisibility?.();
+      } else {
+        const text = stillBatchProgressText(batch, scopedWatch, {
+          titleOf,
+          nodeTypeOf,
+          includeStatus: !this.connectionPill,
+        });
+        const stop = host?.stopStillBatch ? () => host.stopStillBatch()
+          : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
+          : null;
+        this.showActivity({text, onStop: batch.stop ? null : stop});
+        if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
+        if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
+        if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
+        this._stillBatchActivity = true;
+        this._syncActivityVisibility?.();
+      }
     } else if (this._stillBatchActivity) {
       this._stillBatchActivity = false;
       this.hideActivity();
@@ -2236,7 +2315,10 @@ export class Studio {
       || !(this.resumeButton?.hidden ?? true)
       || !(this.skipStepButton?.hidden ?? true)
       || !(this.cancelBatchButton?.hidden ?? true)
-      || !(this.activityStopBtn?.hidden ?? true);
+      || !(this.activityStopBtn?.hidden ?? true)
+      || !(this.stillBatchRetryBtn?.hidden ?? true)
+      || !(this.stillBatchSkipBtn?.hidden ?? true)
+      || !(this.stillBatchCancelBtn?.hidden ?? true);
     if (this.activityDismissBtn) {
       this.activityDismissBtn.hidden = hasLiveJob
         || !this._activityOverride?.text
