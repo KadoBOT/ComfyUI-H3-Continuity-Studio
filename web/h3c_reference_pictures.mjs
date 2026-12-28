@@ -1,7 +1,7 @@
 // Reference chips, shared image lightbox, and picture pickers.
-import { decorateIcon, icon } from './h3c_icons.mjs?v=f8df3e8723b9';
-import { ensureFocusStyle } from './h3c_dom.mjs?v=7a0ce54141c4';
-import { wireRadioGroup } from './h3c_a11y.mjs?v=a33e4bac1945';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { ensureFocusStyle, setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { wireRadioGroup } from './h3c_a11y.mjs?v=86429c164546';
 
 const STYLE_ID = 'h3cp-style';
 const CSS = `
@@ -433,7 +433,7 @@ export function referenceChip(ref, { onClick, title, interactive = true, audioUr
     chip.setAttribute('role', 'button');
     chip.tabIndex = 0;
     chip.setAttribute('aria-haspopup', 'dialog');
-    chip.setAttribute('aria-label', label ? `Preview @${name} (${label})` : `Preview @${name}`);
+    setAccessibleLabel(chip, { description: 'Preview image in lightbox' });
     chip.title = title ?? (label ? `@${name} · ${label} · Click to preview` : `@${name} · Click to preview`);
     const openPreview = (event) => {
       if (insideButton(chip)) return;

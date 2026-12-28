@@ -1,6 +1,6 @@
 // Shared, dependency-free WAI-ARIA widget contracts for Studio tablists, pane splitters, menu popovers, and live regions.
 // Writes attributes with minimal diffs and never inserts or removes wrapper DOM nodes on updates.
-import { ensureSrOnlyStyle } from './h3c_dom.mjs?v=7a0ce54141c4';
+import { ensureSrOnlyStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 
 let nextUid = 0;
 
