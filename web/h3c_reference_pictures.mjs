@@ -1,5 +1,5 @@
 // Reference chips, shared image lightbox, and picture pickers.
-import { decorateIcon, icon } from './h3c_icons.mjs?v=25a0c476d0fe';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureFocusStyle, setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=86429c164546';
 

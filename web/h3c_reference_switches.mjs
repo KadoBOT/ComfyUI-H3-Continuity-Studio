@@ -1,5 +1,5 @@
 // Shared controls; the linked Timeline owns the saved reference selection.
-import { decorateIcon, icon } from './h3c_icons.mjs?v=25a0c476d0fe';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 
 const CSS = `
 .h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }
@@ -25,7 +25,7 @@ const CSS = `
 .h3cr-enable { position:absolute; top:4px; left:4px; z-index:2; display:inline-flex; align-items:center; justify-content:center;
   padding:3px; border-radius:999px; background:rgba(13,15,20,.82); border:1px solid rgba(255,255,255,.16);
   color:#dfe3ea; font-size:10px; line-height:1; cursor:pointer; }
-.h3cr-enable input { width:13px; height:13px; margin:0; color-scheme:dark; accent-color:#3d6bb8; cursor:pointer; }
+.h3cr-enable input { width:13px; height:13px; margin:0; color-scheme:dark; accent-color:var(--h3b-accent); cursor:pointer; }
 .h3cr-card-actions { position:absolute; top:4px; right:4px; z-index:2; display:inline-flex; gap:3px;
   opacity:0; pointer-events:none; transition:opacity 120ms ease; }
 .h3cr-card:hover .h3cr-card-actions,

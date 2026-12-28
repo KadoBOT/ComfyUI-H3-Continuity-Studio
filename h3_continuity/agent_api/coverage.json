@@ -1157,6 +1157,19 @@
       ],
       "source": "docs/TIMELINE-FULL-VIDEO.md"
     },
+    "audio_clip_mixing": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-sound",
+        "h3-continuity-api"
+      ],
+      "tools": [
+        "h3_timeline_edit",
+        "h3_timeline_build_video",
+        "h3_export_stems"
+      ],
+      "source": "docs/MCP.md"
+    },
     "layout_playback": {
       "exposure": "browser",
       "skills": [

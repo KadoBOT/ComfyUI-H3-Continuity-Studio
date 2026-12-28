@@ -156,23 +156,28 @@ test('dragging a swap snaps to a beat', () => {
   assert.equal(byClass(byClass(editor.stackEl, 'h3ct-swap')[0], 'h3ct-swap-chip')[0].textContent, '30 · fade 6');
 });
 
-test('+ Video asks before turning a Continue into a Cut', () => {
+test('+ Video turns a following Continue into a Cut immediately and shows an Undo toast', () => {
   const doc = {version: 1, prompt: '', boxes: [{id: 'a', frames: 49, exact: true, prompt: 'Wide.', seed: 3, cut: false},
     {id: 'b', frames: 49, exact: true, prompt: 'On.', seed: 4, cut: false}]};
   const editor = open(doc);
-  const before = editor.host.text;
-  let asked = '';
-  globalThis.confirm = (question) => { asked = question; return false; };
-  editor.addVideo();
-  assert.match(asked, /Clip 2 continues from clip 1\..*Change it\?/);
-  assert.equal(editor.host.text, before, 'No changes nothing');
-  assert.equal(editor.state.boxes[0].layers, undefined);
-  globalThis.confirm = () => true;
-  editor.addVideo();
+  const toasts = [];
+  let undoSteps = 0;
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.host.showUndoToast = (msg) => { toasts.push(msg); };
+  let confirmCalled = false;
+  globalThis.confirm = () => { confirmCalled = true; return false; };
+  try {
+    editor.addVideo();
+  } finally {
+    delete globalThis.confirm;
+  }
+  assert.equal(confirmCalled, false, 'addVideo must not invoke globalThis.confirm');
   assert.equal(editor.state.boxes[1].cut, true);
   assert.equal(editor.state.boxes[0].layers.length, 1);
   assert.deepEqual(JSON.parse(editor.host.text).requires, ['video-layers-1']);
-  delete globalThis.confirm;
+  assert.equal(undoSteps, 2, 'addVideo must bracket commit with undoStep()');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /Added video to clip 1 and switched clip 2 to Cut/);
 });
 
 test('+ Video is disabled at four videos', () => {
@@ -318,32 +323,45 @@ test("a picked video's empty prompt is a problem of the clip", () => {
   assert.match(editor.promptProblemEl.textContent, /The prompt is empty\./);
 });
 
-test('Delete asks before removing a clip with several videos', () => {
+test('Delete removes a clip with several videos immediately and shows an Undo toast', () => {
   const editor = panel();
-  let asked = '';
-  globalThis.confirm = (question) => { asked = question; return false; };
-  editor.remove();
-  assert.equal(asked, 'Delete clip 1 and its 2 videos?');
-  assert.equal(saved(editor).boxes.length, 2);
-  globalThis.confirm = () => true;
-  editor.remove();
+  const toasts = [];
+  let undoSteps = 0;
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.host.showUndoToast = (msg) => { toasts.push(msg); };
+  let confirmCalled = false;
+  globalThis.confirm = () => { confirmCalled = true; return false; };
+  try {
+    editor.remove();
+  } finally {
+    delete globalThis.confirm;
+  }
+  assert.equal(confirmCalled, false, 'deleteSelected must not invoke globalThis.confirm');
   assert.deepEqual(saved(editor).boxes.map((box) => box.id), ['c3']);
-  delete globalThis.confirm;
+  assert.equal(undoSteps, 2, 'deleteSelected must bracket commit with undoStep()');
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0], 'Deleted clip 1 and its 2 videos');
 });
 
-test('moving a Continue clip after a stack asks to make it a Cut', () => {
+test('moving a Continue clip after a stack makes it a Cut immediately and shows an Undo toast', () => {
   const doc = withClips();
   doc.boxes.push({id: 'd4', frames: 48, exact: true, prompt: 'On.', seed: 3, cut: false});
   const editor = panel(doc);
   editor.select(1);
-  const before = editor.host.text;
-  let asked = '';
-  globalThis.confirm = (question) => { asked = question; return false; };
-  editor.move(1);
-  assert.match(asked, /Clip 2 continues from clip 1\..*Change it\?/);
-  assert.equal(editor.host.text, before, 'No leaves the order');
-  globalThis.confirm = () => true;
-  editor.move(1);
+  const toasts = [];
+  let undoSteps = 0;
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.host.showUndoToast = (msg) => { toasts.push(msg); };
+  let confirmCalled = false;
+  globalThis.confirm = () => { confirmCalled = true; return false; };
+  try {
+    editor.move(1);
+  } finally {
+    delete globalThis.confirm;
+  }
+  assert.equal(confirmCalled, false, 'move must not invoke globalThis.confirm');
   assert.deepEqual(saved(editor).boxes.map((box) => [box.id, !!box.cut]), [['b2', false], ['d4', true], ['c3', true]]);
-  delete globalThis.confirm;
+  assert.equal(undoSteps, 2, 'single-clip move must bracket commit with undoStep()');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /Switched clip 2 to Cut after reorder/);
 });

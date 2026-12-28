@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=aa8b65df02fc';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=81b3a7921313';
 import {hasCheckIssue} from './h3c_check.mjs?v=0ce2b765017c';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import * as model from './h3c_timeline_model.mjs?v=868359bd8821';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=868359bd8821';
-import {icon,iconButton} from './h3c_icons.mjs?v=25a0c476d0fe';
+import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=9130e14dff74';
+import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=04f1e81a637f';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=a9c4320cf507';
+import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=77fbb327b39c';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=cf039971c218';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -169,8 +169,9 @@ export class TrackEditor {
  removeLane(id) {
   if(this.editor.readOnly.length)return;
   const state=this.editor.state,track=state.tracks.find(t=>t.id===id),contents=tracks.trackContents(state,id);
-  if(Object.values(contents).some(Boolean)&&!globalThis.confirm?.(`Delete ${track.name} and its contents? ${contents.clips} video clips, ${contents.audio} audio sources, ${contents.text} text attachments. Media files will be kept.`))return;
-  this.mutate(state=>{const gone=state.boxes.filter(b=>b.track===id).map(b=>b.id);tracks.removeTrack(state,id);model.forgetBoxes(state,gone);});
+  const hadContents=Object.values(contents).some(Boolean);
+  const ok=this.mutate(state=>{const gone=state.boxes.filter(b=>b.track===id).map(b=>b.id);tracks.removeTrack(state,id);model.forgetBoxes(state,gone);});
+  if(ok&&track)this.editor.host?.showUndoToast?.(hadContents?`Deleted ${track.name} and its contents`:`Deleted ${track.name}`);
  }
  addClip() {
   this.mutate(state=>{
@@ -283,8 +284,9 @@ export class TrackEditor {
    const header=el('div','h3ct-lane-header');
    header.append(laneLabel({type:'audio',name:track?.name??`Audio ${index+1}`}));
    const remove=laneAction('trash',`Delete ${track?.name??'audio lane'}`,()=>{
-    if(!globalThis.confirm?.(`Delete this audio lane and its recording? Media files will be kept.`))return;
-    this.mutate(state=>{tracks.enableTracks(state);const clip=state.audio_clips.find(c=>c.slot===recording.slot);if(clip)tracks.removeTrack(state,clip.track);});
+    if(this.editor.readOnly.length)return;
+    const ok=this.mutate(state=>{tracks.enableTracks(state);const clip=state.audio_clips.find(c=>c.slot===recording.slot);if(clip)tracks.removeTrack(state,clip.track);});
+    if(ok)this.editor.host?.showUndoToast?.(`Deleted ${track?.name??'audio lane'}`);
    });
    remove.classList.add('h3ct-lane-delete');header.append(remove);
    if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}
