@@ -3,8 +3,9 @@
 import * as model from './h3c_timeline_model.mjs?v=25d5b8d51e61';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=25d5b8d51e61';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=50730b4dd9c0';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=734cd59c5840';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=b10688d653fd';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=d1d141b28b40';
@@ -12,7 +13,7 @@ import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarize
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=bb3f86183d83';
 import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=3674cfc74770';
-import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
+import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=064c7fd982f8';
 import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
@@ -35,8 +36,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=ae59ffce040d';
-import { placeClip } from './h3c_track_editor.mjs?v=b326b0e5fedc';
+} from './h3c_timeline_interactions.mjs?v=cd62a9322120';
+import { placeClip } from './h3c_track_editor.mjs?v=3276a5b0f613';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -1244,6 +1245,12 @@ const CSS = `
 .h3cet-root .h3cet-join-pill.kind-new_scene { border-color: rgba(111,163,239,0.82); color: #9bc0f7; }
 .h3cet-root .h3cet-join-pill.kind-transition { border-color: rgba(224,168,58,0.72); border-style: dotted; color: #f0c265; }
 .h3cet-root .h3cet-join-pill.has-bridge { box-shadow: 0 3px 10px rgba(0,0,0,0.52), inset 0 -2px 0 rgba(127,148,240,0.75); }
+.h3cet-root .h3cet-join-pill.has-cut-transition { box-shadow: 0 3px 10px rgba(0,0,0,0.52), inset 0 -2px 0 rgba(110,165,255,0.85); }
+.h3cet-root .h3cet-cut-badge { position: absolute; top: 86px; left: 50%; transform: translate(-50%, -50%); z-index: 10; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); box-sizing: border-box; max-width: 144px; padding: 0 7px; border-radius: 999px; font-family: inherit; font-weight: 600; font-size: 9.5px; line-height: 1; background: rgba(24,44,74,0.95); border: 1px solid #6ea5ff; color: #e2eeff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 3px 10px rgba(0,0,0,0.52); white-space: nowrap; overflow: hidden; }
+.h3cet-root .h3cet-cut-badge > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.h3cet-root .h3cet-cut-badge:hover, .h3cet-root .h3cet-cut-badge:focus-visible { border-color: #93c4ff; background: rgba(34,62,102,0.98); transform: translate(-50%, -50%) scale(1.04); z-index: 11; }
+.h3cet-root .h3cet-cut-badge.bypassed { opacity: 0.58; border-style: dashed; border-color: #8290a6; background: rgba(26,30,40,0.92); color: #b7c2d4; }
+.h3cet-root .h3cet-cut-badge.problem { border-color: #e0605a; background: rgba(74,24,26,0.95); color: #ffc6c2; }
 .h3cet-join-br-dot { width: 4px; height: 4px; border-radius: 50%; background: #8da2ff; flex-shrink: 0; }
 .h3cet-join-br-dot.is-off { background: #6b7488; }
 .h3cet-join-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
@@ -1392,8 +1399,8 @@ const CSS = `
 .h3cet-audio-handle.left { left: 0; }
 .h3cet-audio-handle.right { right: 0; }
 .h3cet-audio-handle::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 14px; transform: translate(-50%,-50%); border-radius: 2px; background: #9fe6ff; opacity: 0; pointer-events: none; }
-.h3cet-audio-clip:hover .h3cet-audio-handle::after, .h3cet-audio-handle:hover::after { opacity: 0.85; }
-.h3cet-audio-handle:hover { background: rgba(124,208,236,0.26); }
+.h3cet-audio-clip:hover .h3cet-audio-handle::after, .h3cet-audio-handle:hover::after, .h3cet-audio-handle:focus-visible::after { opacity: 0.85; }
+.h3cet-audio-handle:hover, .h3cet-audio-handle:focus-visible { background: rgba(124,208,236,0.26); }
 .h3cet-audio-wave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .h3cet-audio-meta { position: absolute; top: 3px; left: 6px; z-index: 3; display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; color: #c4e9f6; background: rgba(12,26,33,0.84); border: 1px solid rgba(79,167,196,0.38); border-radius: 4px; padding: 1px 6px; pointer-events: none; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cet-audio-slice { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.28); border-left: 2px solid #7cd0ec; border-right: 2px solid #7cd0ec; z-index: 2; pointer-events: none; }
@@ -1407,8 +1414,8 @@ const CSS = `
 .h3cet-text-cue { position: absolute; top: 2px; bottom: 2px; background: rgba(132,114,151,0.28); border: 1px solid rgba(176,148,206,0.52); border-radius: 4px; padding: 2px 6px; font-size: 10.5px; line-height: 20px; color: #f0e7fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .h3cet-text-cue:hover { border-color: #d6baf8; }
 /* Addable Empty Timeline Lanes + Sticky Add-Lane Footer (matching regular Timeline) */
-.h3cet-empty-lanes { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 120px; background: #0f131a; --h3cet-grid-step: 96px; }
-.h3cet-empty-lane { display: flex; height: 40px; min-height: 40px; flex-shrink: 0; border-bottom: 1px solid #1e2330; position: relative; transition: background-color 120ms ease; }
+.h3cet-empty-lanes { position: relative; z-index: 15; flex: 1 1 auto; display: flex; flex-direction: column; min-height: 96px; padding-bottom: 12px; box-sizing: border-box; background: #0f131a; --h3cet-grid-step: 96px; }
+.h3cet-empty-lane { display: flex; height: 32px; min-height: 32px; flex-shrink: 0; border-bottom: 1px solid #1e2330; position: relative; transition: background-color 120ms ease; }
 .h3cet-empty-lane:hover { background: rgba(111,163,239,0.045); }
 .h3cet-empty-lane.is-drop-over { background: rgba(111,163,239,0.12); outline: 1.5px dashed #6fa3ef; outline-offset: -2px; }
 .h3cet-empty-rail { flex-direction: row; align-items: center; justify-content: flex-start; gap: 4px; background: #141820; color: var(--h3c-text-subtle, #8e98ab); font-size: 10px; font-weight: 600; transition: color 120ms ease, background-color 120ms ease; }
@@ -1422,7 +1429,7 @@ const CSS = `
 .h3cet-root .h3cet-empty-lane-btn:disabled { opacity: 0.4; cursor: default; }
 .h3cet-empty-lane-hint { margin-left: 8px; font-size: 10.5px; color: var(--h3c-text-subtle, #8e98ab); white-space: nowrap; pointer-events: none; transition: color 120ms ease; }
 .h3cet-empty-lane:hover .h3cet-empty-lane-hint { color: #b7c2d6; }
-.h3cet-empty-fill { flex: 1 1 auto; display: flex; min-height: 40px; }
+.h3cet-empty-fill { flex: 1 1 auto; display: flex; min-height: 12px; }
 .h3cet-empty-rail-fill { justify-content: flex-start; padding: 0; background-color: #13171f; background-image: repeating-linear-gradient(to bottom, transparent 0 39px, rgba(35,41,56,0.72) 39px 40px); }
 .h3cet-empty-fill-body { flex: 1 1 auto; min-width: 0; background-color: #0f131a; background-image: repeating-linear-gradient(to bottom, transparent 0 39px, rgba(32,37,50,0.72) 39px 40px), repeating-linear-gradient(to right, rgba(68,78,98,0.14) 0 1px, transparent 1px var(--h3cet-grid-step, 96px)); background-position: 0 0, 10px 0; }
 .h3cet-footer { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 10px; background: #1d2027; border-top: 1px solid #343a46; font-size: 11.5px; color: var(--h3c-text-muted, #9ca5b5); overflow: hidden; }
@@ -1581,6 +1588,13 @@ const CSS = `
 .h3cet-root .h3cet-pop-opt.is-active { border-color: #6fa3ef; background: #22324c; color: #eef5ff; }
 .h3cet-root .h3cet-pop-opt:disabled { opacity: 0.45; cursor: default; }
 .h3cet-pop-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 6px; border-top: 1px solid #2e3444; }
+.h3cet-pop-cut-section { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid #2e3444; }
+.h3cet-pop-cut-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.h3cet-pop-cut-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid #6ea5ff; background: rgba(24,44,74,0.85); color: #e2eeff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.h3cet-pop-cut-pill.bypassed { border-style: dashed; border-color: #8290a6; background: rgba(26,30,40,0.86); color: #b7c2d4; }
+.h3cet-pop-cut-pill.problem { border-color: #e0605a; background: rgba(74,24,26,0.92); color: #ffc6c2; }
+.h3cet-pop-cut-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.h3cet-pop-cut-problem { font-size: 11px; line-height: 1.3; color: #ffb3ad; background: rgba(74,24,26,0.55); border: 1px solid rgba(224,96,90,0.55); border-radius: 6px; padding: 5px 7px; }
 .h3cet-pop-list { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; }
 .h3cet-root .h3cet-pop-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #d5dce9; font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1.2; cursor: pointer; text-align: left; }
 .h3cet-root .h3cet-pop-item:hover:not(:disabled) { background: #2a303d; color: #fff; }
@@ -3775,15 +3789,23 @@ export class ExpandedTimeline {
       spans.items.map((it) => {
         if (it.kind === 'bridge') {
           const targetBox = state.boxes[it.boxIndex];
+          const cutTr = model.cutTransitionOf(state, it.boxIndex);
           return [
             'b', it.beforeBoxId, it.boxIndex, it.frames, it.mode, it.cameraLabel,
             it.track ?? '',
             targetBox ? model.joinKind(targetBox) : 'cut',
+            model.cutTransitionBadgeLabel(cutTr),
+            cutTr?.bypass === true,
+            Boolean(cutTr && model.cutTransitionProblem(state, it.boxIndex)),
           ];
         }
         const st = editor.statusOf?.(it.box) ?? null;
+        const cutTr = model.cutTransitionOf(state, it.index);
         return [
           'c', it.id, it.index, it.frames, it.joinKind, it.bridge?.bypass ?? null, Boolean(it.bridge),
+          model.cutTransitionBadgeLabel(cutTr),
+          cutTr?.bypass === true,
+          Boolean(cutTr && model.cutTransitionProblem(state, it.index)),
           it.track ?? '',
           st?.status ?? '', Boolean(st?.thumb), Boolean(st?.video?.file),
           this._resolveThumbUrl(st?.thumb, it.box.first, connected) ?? '',
@@ -4221,12 +4243,15 @@ export class ExpandedTimeline {
               const meta = JOIN_META[it.joinKind] ?? JOIN_META.cut;
               const br = it.bridge ?? null;
               const brModeLbl = br ? (br.bypass ? 'Bridge bypassed below' : `${br.mode === 'edit' ? 'Edit' : (br.mode === 'flf2va' ? 'FLF2VA' : 'Insert')} bridge below`) : '';
-              const pill = el('button', `h3cet-join-pill kind-${it.joinKind}${br ? ' has-bridge' : ''}`);
+              const cutTr = model.cutTransitionOf(state, it.index);
+              const cutTrLabel = model.cutTransitionBadgeLabel(cutTr);
+              const cutTrProb = cutTr ? model.cutTransitionProblem(state, it.index) : '';
+              const pill = el('button', `h3cet-join-pill kind-${it.joinKind}${br ? ' has-bridge' : ''}${cutTrLabel ? ' has-cut-transition' : ''}`);
               pill.type = 'button';
               pill.dataset.joinFor = targetBox.id;
               pill.dataset.joinIndex = String(it.index);
               pill.style.left = `${Math.max(8, g.x)}px`;
-              pill.title = `Join into Clip ${it.index + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''} — click to change join or manage bridge`;
+              pill.title = `Join into Clip ${it.index + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''}${cutTrLabel ? ` · ${cutTrLabel}` : ''} — click to change join or manage transition`;
               pill.append(el('span', 'h3cet-join-dot'), el('span', null, meta.label));
               if (br) pill.append(el('span', `h3cet-join-br-dot${br.bypass ? ' is-off' : ''}`));
               pill.addEventListener('click', (event) => {
@@ -4235,6 +4260,26 @@ export class ExpandedTimeline {
               });
               tBody.append(pill);
               this._seamJoinPills.set(targetBox.id, pill);
+              if (cutTr && cutTrLabel) {
+                const cutBadge = el('button', 'h3cet-cut-badge');
+                cutBadge.append(el('span', null, cutTrLabel));
+                cutBadge.type = 'button';
+                cutBadge.classList.toggle('bypassed', cutTr.bypass === true);
+                cutBadge.classList.toggle('problem', Boolean(cutTrProb));
+                cutBadge.dataset.cutTransitionFor = targetBox.id;
+                cutBadge.dataset.cutTransitionIndex = String(it.index);
+                cutBadge.dataset.bypass = cutTr.bypass === true ? '1' : '0';
+                cutBadge.style.left = `${Math.max(8, g.x)}px`;
+                cutBadge.setAttribute('aria-label', `Cut transition before clip ${it.index + 1}: ${cutTrLabel}`);
+                cutBadge.title = cutTrProb
+                  ? `Cut transition before clip ${it.index + 1}: ${cutTrLabel}\n${cutTrProb}`
+                  : `Cut transition before clip ${it.index + 1}: ${cutTrLabel} (CPU, 0s) — click to edit`;
+                cutBadge.addEventListener('click', (event) => {
+                  event.stopPropagation();
+                  this._toggleJoinPopover(it.index, pill);
+                });
+                tBody.append(cutBadge);
+              }
             }
             tBody.append(col);
           }
@@ -4300,11 +4345,14 @@ export class ExpandedTimeline {
             const meta = JOIN_META[seamKind] ?? JOIN_META.cut;
             const br = it.kind === 'bridge' ? it.bridge : (it.kind === 'clip' ? it.bridge : null);
             const brModeLbl = br ? (br.bypass ? 'Bridge bypassed below' : `${br.mode === 'edit' ? 'Edit' : (br.mode === 'flf2va' ? 'FLF2VA' : 'Insert')} bridge below`) : '';
-            const pill = el('button', `h3cet-join-pill kind-${seamKind}${br ? ' has-bridge' : ''}`);
+            const cutTr = model.cutTransitionOf(state, joinTargetIdx);
+            const cutTrLabel = model.cutTransitionBadgeLabel(cutTr);
+            const cutTrProb = cutTr ? model.cutTransitionProblem(state, joinTargetIdx) : '';
+            const pill = el('button', `h3cet-join-pill kind-${seamKind}${br ? ' has-bridge' : ''}${cutTrLabel ? ' has-cut-transition' : ''}`);
             pill.type = 'button';
             pill.dataset.joinFor = targetBox.id;
             pill.dataset.joinIndex = String(joinTargetIdx);
-            pill.title = `Join into Clip ${joinTargetIdx + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''} — click to change join or manage bridge`;
+            pill.title = `Join into Clip ${joinTargetIdx + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''}${cutTrLabel ? ` · ${cutTrLabel}` : ''} — click to change join or manage transition`;
             pill.append(el('span', 'h3cet-join-dot'), el('span', null, meta.label));
             if (br) pill.append(el('span', `h3cet-join-br-dot${br.bypass ? ' is-off' : ''}`));
             pill.addEventListener('click', (event) => {
@@ -4313,6 +4361,25 @@ export class ExpandedTimeline {
             });
             seamCol.append(pill);
             this._seamJoinPills.set(targetBox.id, pill);
+            if (cutTr && cutTrLabel) {
+              const cutBadge = el('button', 'h3cet-cut-badge');
+              cutBadge.append(el('span', null, cutTrLabel));
+              cutBadge.type = 'button';
+              cutBadge.classList.toggle('bypassed', cutTr.bypass === true);
+              cutBadge.classList.toggle('problem', Boolean(cutTrProb));
+              cutBadge.dataset.cutTransitionFor = targetBox.id;
+              cutBadge.dataset.cutTransitionIndex = String(joinTargetIdx);
+              cutBadge.dataset.bypass = cutTr.bypass === true ? '1' : '0';
+              cutBadge.setAttribute('aria-label', `Cut transition before clip ${joinTargetIdx + 1}: ${cutTrLabel}`);
+              cutBadge.title = cutTrProb
+                ? `Cut transition before clip ${joinTargetIdx + 1}: ${cutTrLabel}\n${cutTrProb}`
+                : `Cut transition before clip ${joinTargetIdx + 1}: ${cutTrLabel} (CPU, 0s) — click to edit`;
+              cutBadge.addEventListener('click', (event) => {
+                event.stopPropagation();
+                this._toggleJoinPopover(joinTargetIdx, pill);
+              });
+              seamCol.append(cutBadge);
+            }
           }
           gridNodes.push(seamCol);
         }
@@ -5944,10 +6011,11 @@ export class ExpandedTimeline {
       };
     });
 
-    const structKey = JSON.stringify(clipModels.map((m) => [
+    const readOnlyAudio = (this.editor?.readOnly?.length ?? 0) > 0;
+    const structKey = JSON.stringify([readOnlyAudio, clipModels.map((m) => [
       m.clip.slot, m.title, m.isBoxLocked, m.disabled, Boolean(m.clip.in_full_video),
       m.peaks?.length ?? 0, m.srcDur, m.segments,
-    ]));
+    ])]);
 
     if (structKey !== this._audioStructKey) {
       this._audioStructKey = structKey;
@@ -5957,9 +6025,15 @@ export class ExpandedTimeline {
         const lane = el('div', 'h3cet-audio-lane');
         lane.dataset.audioSlot = m.clip.slot;
         const barEntries = [];
-        for (const seg of m.segments) {
+        for (let segIdx = 0; segIdx < m.segments.length; segIdx += 1) {
+          const seg = m.segments[segIdx];
           const bar = el('div', 'h3cet-audio-clip');
           bar.dataset.audioSlot = m.clip.slot;
+          bar.dataset.handleKey = seg.boxId
+            ? `expanded-audio-clip-${m.clip.slot}-${seg.boxId}`
+            : (m.segments.length > 1
+              ? `expanded-audio-clip-${m.clip.slot}-${segIdx}`
+              : `expanded-audio-clip-${m.clip.slot}`);
           if (seg.boxId) bar.dataset.audioBox = seg.boxId;
           bar.setAttribute('role', 'button');
           bar.tabIndex = 0;
@@ -5976,15 +6050,50 @@ export class ExpandedTimeline {
           const readOnlyAudio = (editorRef?.readOnly?.length ?? 0) > 0;
           if (!readOnlyAudio && !m.isBoxLocked) {
             if (model.audioSourceDuration(m.clip) !== null) {
+              const slot = m.clip.slot;
               for (const edge of ['left', 'right']) {
                 const handle = el('div', `h3cet-audio-handle ${edge}`);
                 handle.dataset.audioEdge = edge;
-                handle.title = `Drag to trim @${m.clip.slot} ${edge} edge`;
+                handle.title = `Drag or use Arrow keys to trim @${slot} ${edge} edge`;
                 handle.addEventListener('pointerdown', (event) => {
                   event.stopPropagation();
                   this._audioDragStart(event, m.clip, edge, bar);
                 });
-                handle.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); });
+                attachAccessibleSlider(handle, {
+                  handleKey: m.segments.length > 1
+                    ? `expanded-audio-trim-${edge}-${slot}-${segIdx}`
+                    : `expanded-audio-trim-${edge}-${slot}`,
+                  label: `Audio @${slot} trim ${edge}`,
+                  hintKind: 'audio',
+                  isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || editorRef?.promptDraftsReady?.() === false,
+                  getMin: () => {
+                    const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
+                    if (!live) return 0;
+                    if (edge === 'left') {
+                      const maxBack = Math.min(live.start, live.source_start);
+                      return Math.max(0, Math.round((live.start - maxBack) * model.FPS));
+                    }
+                    return Math.round((live.start + Math.min(1 / model.FPS, live.source_duration)) * model.FPS);
+                  },
+                  getMax: () => {
+                    const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
+                    if (!live) return 0;
+                    if (edge === 'left') {
+                      const minDur = Math.min(1 / model.FPS, live.source_duration);
+                      return Math.max(0, Math.round((live.start + live.duration - minDur) * model.FPS));
+                    }
+                    return Math.round((live.start + Math.max(0, live.source_duration - live.source_start)) * model.FPS);
+                  },
+                  getValue: () => {
+                    const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
+                    if (!live) return 0;
+                    return Math.round((edge === 'left' ? live.start : live.start + live.duration) * model.FPS);
+                  },
+                  step: 1,
+                  coarseStep: 10,
+                  formatValue: (v) => `${edge === 'left' ? 'Start' : 'End'} ${formatFrameTime(v, model.FPS)}`,
+                  onStep: (deltaFrames) => this._nudgeAudioTrim(slot, edge, deltaFrames),
+                });
                 bar.append(handle);
               }
             }
@@ -6001,7 +6110,34 @@ export class ExpandedTimeline {
           };
           bar.addEventListener('click', onSelectAudio);
           bar.addEventListener('keydown', (event) => {
+            if (event.defaultPrevented) return;
+            if (event.target && event.target !== bar && event.target.getAttribute?.('role') === 'slider') {
+              if (event.key === 'Delete' || event.key === 'Backspace') {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+              return;
+            }
             if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectAudio(event); return; }
+            if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (readOnlyAudio || editorRef?.promptDraftsReady?.() === false) return;
+              const prevBars = this.audioTrack.querySelectorAll?.('.h3cet-audio-clip') ?? [];
+              const prevIndex = Math.max(0, [...prevBars].indexOf(bar));
+              this._closeSubPopover();
+              if (!removeAudioClip(editorRef, m.clip.slot)) return;
+              if (this.active) this.render();
+              const remaining = [...(this.audioTrack.querySelectorAll?.('.h3cet-audio-clip') ?? [])];
+              const nextFocus = remaining[Math.min(prevIndex, remaining.length - 1)] ?? null;
+              if (nextFocus) {
+                nextFocus.focus?.({ preventScroll: true });
+              } else {
+                if (this.audioTrack.tabIndex < 0 && this.audioTrack.getAttribute?.('tabindex') == null) this.audioTrack.tabIndex = -1;
+                this.audioTrack.focus?.({ preventScroll: true });
+              }
+              return;
+            }
             if (!m.isBoxLocked && !readOnlyAudio && editorRef?.promptDraftsReady?.() !== false && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
               event.preventDefault();
               event.stopPropagation();
@@ -6021,13 +6157,28 @@ export class ExpandedTimeline {
         laneRecords.push({ slot: m.clip.slot, lane, barEntries, sliceHost, slicePool: [] });
       }
       this._audioLayoutState = { totalSec, laneRecords };
-      this.audioTrack.replaceChildren(...lanes);
+      preserveHandleFocus(this.audioTrack, () => {
+        this.audioTrack.replaceChildren(...lanes);
+      });
     } else if (this._audioLayoutState) {
       this._audioLayoutState.totalSec = totalSec;
     }
 
     this._positionAudioBars();
     this._updateAudioSlices(state, selIdx, renderIndex);
+  }
+
+  _nudgeAudioTrim(slot, edge, deltaFrames) {
+    const editor = this.editor;
+    if (!editor || (editor.readOnly?.length ?? 0) > 0 || editor.promptDraftsReady?.() === false || !deltaFrames) return;
+    const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
+    if (!live || live.box_windows || model.audioSourceDuration(live) === null) return;
+    const next = model.editAudioClip(live, edge, deltaFrames / model.FPS);
+    if (next.start === live.start && next.duration === live.duration && next.source_start === live.source_start) return;
+    editor.host?.undoStep?.();
+    Object.assign(live, next);
+    editor.commit();
+    editor.host?.undoStep?.();
   }
 
   _positionAudioBars() {
@@ -8702,6 +8853,206 @@ export class ExpandedTimeline {
       }
     }
     pop.append(actions);
+
+    if (prevIdx !== null && box.cut) {
+      const cutSection = el('div', 'h3cet-pop-cut-section');
+      cutSection.dataset.section = 'cut-transition';
+
+      const cutHead = el('div', 'h3cet-pop-cut-head');
+      cutHead.append(el('div', 'h3cet-pop-sub', 'Cut transition (CPU, 0s)'));
+      const cutPill = el('span', 'h3cet-pop-cut-pill');
+      cutPill.hidden = true;
+      cutHead.append(cutPill);
+      cutSection.append(cutHead);
+
+      const typeField = el('div', 'h3cet-pop-field');
+      typeField.append(el('span', 'h3cet-pop-lbl', 'Type'));
+      const typeSelect = el('select', 'h3cet-pop-select');
+      typeSelect.dataset.cutField = 'type';
+      typeSelect.setAttribute('aria-label', 'Cut transition type');
+      for (const opt of CUT_TRANSITION_TYPE_OPTIONS) {
+        const o = el('option', null, opt.label);
+        o.value = opt.value;
+        typeSelect.append(o);
+      }
+      typeField.append(typeSelect);
+      cutSection.append(typeField);
+
+      const dirField = el('div', 'h3cet-pop-field');
+      dirField.append(el('span', 'h3cet-pop-lbl', 'Wipe direction'));
+      const dirSelect = el('select', 'h3cet-pop-select');
+      dirSelect.dataset.cutField = 'direction';
+      dirSelect.setAttribute('aria-label', 'Wipe direction');
+      for (const opt of WIPE_DIRECTION_OPTIONS) {
+        const o = el('option', null, opt.label);
+        o.value = opt.value;
+        dirSelect.append(o);
+      }
+      dirField.append(dirSelect);
+      cutSection.append(dirField);
+
+      const numGrid = el('div', 'h3cet-pop-cut-grid');
+      const framesField = el('div', 'h3cet-pop-field');
+      framesField.append(el('span', 'h3cet-pop-lbl', 'Frames'));
+      const framesIn = el('input', 'h3cet-pop-input');
+      framesIn.type = 'number';
+      framesIn.min = '0';
+      framesIn.max = String(model.CUT_TRANSITION_MAX_FRAMES);
+      framesIn.step = '1';
+      framesIn.dataset.cutField = 'frames';
+      framesIn.setAttribute('aria-label', 'Transition frames');
+      framesField.append(framesIn);
+
+      const audioOffField = el('div', 'h3cet-pop-field');
+      audioOffField.append(el('span', 'h3cet-pop-lbl', 'Audio J/L (f)'));
+      const audioOffIn = el('input', 'h3cet-pop-input');
+      audioOffIn.type = 'number';
+      audioOffIn.min = String(-model.CUT_TRANSITION_MAX_FRAMES);
+      audioOffIn.max = String(model.CUT_TRANSITION_MAX_FRAMES);
+      audioOffIn.step = '1';
+      audioOffIn.dataset.cutField = 'audio_offset';
+      audioOffIn.setAttribute('aria-label', 'Audio J/L offset frames');
+      audioOffIn.title = 'Negative = J-cut (incoming audio starts early), Positive = L-cut (outgoing audio trails past cut)';
+      audioOffField.append(audioOffIn);
+
+      numGrid.append(framesField, audioOffField);
+      cutSection.append(numGrid);
+
+      const problemEl = el('div', 'h3cet-pop-cut-problem');
+      problemEl.dataset.cutProblem = '1';
+      problemEl.hidden = true;
+      cutSection.append(problemEl);
+
+      const cutActions = el('div', 'h3cet-pop-row');
+      const bypassBtn = el('button', 'h3cet-btn', 'Bypass');
+      bypassBtn.type = 'button';
+      bypassBtn.dataset.action = 'bypass-cut-transition';
+      const clearBtn = el('button', 'h3cet-btn is-danger', 'Clear');
+      clearBtn.type = 'button';
+      clearBtn.dataset.action = 'clear-cut-transition';
+      const bypassBridgeBtn = el('button', 'h3cet-btn', 'Bypass AI bridge');
+      bypassBridgeBtn.type = 'button';
+      bypassBridgeBtn.dataset.action = 'bypass-ai-bridge';
+      bypassBridgeBtn.hidden = true;
+      const classicBtn = el('button', 'h3cet-btn', 'Classic Settings');
+      classicBtn.type = 'button';
+      classicBtn.dataset.action = 'open-cut-transition-classic';
+      classicBtn.title = 'Open Cut transition controls in Classic Settings';
+      cutActions.append(bypassBtn, clearBtn, bypassBridgeBtn, classicBtn);
+      cutSection.append(cutActions);
+
+      const syncCutSection = () => {
+        const curRo = (editor.readOnly?.length ?? 0) > 0;
+        const curTr = model.cutTransitionOf(state, idx);
+        const curBr = model.bridgeOf(state, idx);
+        const curType = curTr?.type ?? 'none';
+        const curFrames = curTr?.frames ?? 0;
+        const curDir = curTr?.direction ?? 'left';
+        const curOffset = curTr?.audio_offset ?? 0;
+        const curBypassed = curTr?.bypass === true;
+        const curLabel = model.cutTransitionBadgeLabel(curTr);
+        const curProblem = model.cutTransitionProblem(state, idx);
+        const hasConflict = Boolean(curTr && model.isCutTransitionVisualActive(curTr) && curBr && curBr.bypass !== true);
+
+        setText(cutPill, curLabel);
+        cutPill.hidden = !curLabel;
+        cutPill.classList.toggle('bypassed', curBypassed);
+        cutPill.classList.toggle('problem', Boolean(curProblem));
+
+        typeSelect.value = curType;
+        typeSelect.disabled = curRo;
+        dirSelect.value = curDir;
+        dirSelect.disabled = curRo;
+        dirField.hidden = curType !== 'wipe';
+        framesIn.value = String(curFrames);
+        framesIn.disabled = curRo || curType === 'none';
+        markCommittedNumberInput(framesIn, String(curFrames));
+        audioOffIn.value = String(curOffset);
+        audioOffIn.disabled = curRo;
+        markCommittedNumberInput(audioOffIn, String(curOffset));
+
+        setText(problemEl, curProblem);
+        problemEl.hidden = !curProblem;
+        bypassBridgeBtn.hidden = !hasConflict || curRo;
+        bypassBridgeBtn.disabled = curRo || !hasConflict;
+
+        bypassBtn.hidden = !curTr;
+        bypassBtn.disabled = curRo || !curTr;
+        bypassBtn.setAttribute('aria-pressed', String(curBypassed));
+        setText(bypassBtn, curBypassed ? 'Bypassed' : 'Bypass');
+
+        clearBtn.hidden = !curTr;
+        clearBtn.disabled = curRo || !curTr;
+      };
+
+      const mutateCut = (fn) => {
+        if (editor.readOnly?.length || editor.promptDraftsReady?.() === false) return;
+        editor.host?.undoStep?.();
+        fn();
+        editor.commit();
+        editor.host?.undoStep?.();
+        syncCutSection();
+      };
+
+      typeSelect.addEventListener('change', () => {
+        const nextType = typeSelect.value;
+        mutateCut(() => {
+          const existing = model.cutTransitionOf(state, idx);
+          const nextFrames = nextType === 'none' ? 0 : (existing?.frames > 0 ? existing.frames : 12);
+          model.setCutTransition(state, idx, { type: nextType, frames: nextFrames });
+        });
+      });
+
+      dirSelect.addEventListener('change', () => {
+        mutateCut(() => {
+          model.setCutTransition(state, idx, { direction: dirSelect.value });
+        });
+      });
+
+      framesIn.addEventListener('change', () => {
+        const val = Math.max(0, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(framesIn.value) || 0)));
+        mutateCut(() => {
+          model.setCutTransition(state, idx, { frames: val });
+        });
+      });
+
+      audioOffIn.addEventListener('change', () => {
+        const val = Math.max(-model.CUT_TRANSITION_MAX_FRAMES, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(audioOffIn.value) || 0)));
+        mutateCut(() => {
+          model.setCutTransition(state, idx, { audio_offset: val });
+        });
+      });
+
+      bypassBtn.addEventListener('click', () => {
+        mutateCut(() => {
+          const existing = model.cutTransitionOf(state, idx);
+          if (!existing) return;
+          model.setCutTransition(state, idx, { bypass: existing.bypass !== true });
+        });
+      });
+
+      clearBtn.addEventListener('click', () => {
+        mutateCut(() => {
+          model.removeCutTransition(state, idx);
+        });
+      });
+
+      bypassBridgeBtn.addEventListener('click', () => {
+        mutateCut(() => {
+          const curBr = model.bridgeOf(state, idx);
+          if (curBr) curBr.bypass = true;
+        });
+      });
+
+      classicBtn.addEventListener('click', () => {
+        this._closeSubPopover();
+        this._minimizeTo({ tab: 'box', page: 'box' });
+        editor.openCutTransitionFor?.(idx);
+      });
+
+      syncCutSection();
+      pop.append(cutSection);
+    }
 
     this.root.append(pop);
     this._positionPopover(pop, anchorEl);

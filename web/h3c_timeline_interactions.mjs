@@ -208,7 +208,7 @@ export function resolveSnapFrame(
     id,
     excludeIds,
     start: clamped,
-    end: clamped + 1,
+    end: clamped + Math.max(1, Math.ceil(Number(tolerance) || 0)) + 1,
     tolerance,
     bypass: false,
     playhead,

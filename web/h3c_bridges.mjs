@@ -6,6 +6,7 @@ import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import {decorateIcon} from './h3c_icons.mjs?v=064c7fd982f8';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=585c237bde2c';
 import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=beac86864965';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -1185,10 +1186,13 @@ export class CutTransitionPanel {
     this.framesInput.max = String(model.CUT_TRANSITION_MAX_FRAMES);
     this.framesInput.step = '1';
     this.framesInput.setAttribute('aria-label', 'Transition frames');
+    markCommittedNumberInput(this.framesInput);
     this.framesInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.framesInput.value) || 0)));
       model.setCutTransition(editor.state, editor.selected, { frames: val });
       editor.commit();
+      this.framesInput.value = String(val);
+      markCommittedNumberInput(this.framesInput, String(val));
     });
 
     this.presetButtons = new Map();
@@ -1234,10 +1238,13 @@ export class CutTransitionPanel {
     this.audioOffsetInput.step = '1';
     this.audioOffsetInput.setAttribute('aria-label', 'Audio offset frames');
     this.audioOffsetInput.title = 'Negative = J-cut (incoming audio starts early), Positive = L-cut (outgoing audio trails past cut)';
+    markCommittedNumberInput(this.audioOffsetInput);
     this.audioOffsetInput.addEventListener('change', () => {
       const val = Math.max(-model.CUT_TRANSITION_MAX_FRAMES, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.audioOffsetInput.value) || 0)));
       model.setCutTransition(editor.state, editor.selected, { audio_offset: val });
       editor.commit();
+      this.audioOffsetInput.value = String(val);
+      markCommittedNumberInput(this.audioOffsetInput, String(val));
     });
 
     this.audioCrossfadeInput = el('input', 'h3ct-number');
@@ -1247,10 +1254,13 @@ export class CutTransitionPanel {
     this.audioCrossfadeInput.step = '1';
     this.audioCrossfadeInput.setAttribute('aria-label', 'Audio crossfade frames');
     this.audioCrossfadeInput.title = 'Raised-cosine audio crossfade duration across the audio cut (0 = 3 ms de-click)';
+    markCommittedNumberInput(this.audioCrossfadeInput);
     this.audioCrossfadeInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(this.audioCrossfadeInput.value) || 0)));
       model.setCutTransition(editor.state, editor.selected, { audio_crossfade: val });
       editor.commit();
+      this.audioCrossfadeInput.value = String(val);
+      markCommittedNumberInput(this.audioCrossfadeInput, String(val));
     });
 
     this.splitTag = el('span', 'h3cb-badge muted');
@@ -1302,6 +1312,7 @@ export class CutTransitionPanel {
     this.typeSelect.value = trType;
     this.typeSelect.disabled = readOnly;
     this.framesInput.value = String(frames);
+    markCommittedNumberInput(this.framesInput, String(frames));
     this.framesInput.disabled = readOnly || trType === 'none';
     this.framesField.hidden = trType === 'none';
     this.presetsRow.hidden = trType === 'none';
@@ -1314,8 +1325,10 @@ export class CutTransitionPanel {
     this.directionField.hidden = trType !== 'wipe';
 
     this.audioOffsetInput.value = String(offset);
+    markCommittedNumberInput(this.audioOffsetInput, String(offset));
     this.audioOffsetInput.disabled = readOnly;
     this.audioCrossfadeInput.value = String(fade);
+    markCommittedNumberInput(this.audioCrossfadeInput, String(fade));
     this.audioCrossfadeInput.disabled = readOnly;
 
     if (offset < 0) {
