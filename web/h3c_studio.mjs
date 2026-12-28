@@ -16,14 +16,14 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=e0eb4d52b7b3';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=8c04a5efc0dc';
-import {historyShortcut} from './h3c_history.mjs?v=1b13a3d82a1f';
+import {historyShortcut} from './h3c_history.mjs?v=c985e45eb9d9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist} from './h3c_a11y.mjs?v=9e0986319b88';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=7881b9e9d955';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=9df01297a0ba';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6f8ce2f7feb9';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=6b2787a76c17';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
