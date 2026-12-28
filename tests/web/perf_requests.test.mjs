@@ -337,6 +337,59 @@ test('TakesClient deduplicates concurrent list requests and only aborts underlyi
   assert.equal(posts[1].aborted, true, 'underlying fetch aborted when last waiter aborts');
 });
 
+test('TakesClient serializes overlapping mutating actions (use, clear, delete, reconcile) and recovers after errors or aborts', async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const started = [];
+  const gates = [];
+  const client = new TakesClient((url, body) => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    started.push({url, body});
+    const d = deferred();
+    gates.push({
+      resolve: (val) => { inFlight -= 1; d.resolve(val); },
+      reject: (err) => { inFlight -= 1; d.reject(err); },
+    });
+    return d.promise;
+  });
+
+  const acAborted = new AbortController();
+  const pUse = client.send('use', {box: 'a', take: 't1'});
+  const pClear = client.send('clear', {box: 'a'}, {signal: acAborted.signal});
+  const pDelete = client.send('delete', {box: 'a', scope: 'other'});
+  const pReconcile = client.send('reconcile', {active_takes: {a: 't2'}});
+
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(started.length, 1, 'only first mutating action should start immediately');
+  assert.equal(started[0].url, '/h3c/timeline/takes/use');
+  assert.equal(client.pending, 4);
+
+  // Abort queued second action before first finishes.
+  acAborted.abort();
+  gates.shift().resolve({ok: true});
+  assert.equal((await pUse).ok, true);
+  assert.equal((await pClear).aborted, true);
+
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(started.length, 2, 'aborted queued action must not call post; delete runs next');
+  assert.equal(started[1].url, '/h3c/timeline/takes/delete');
+
+  // Reject third action; fourth action must still run without deadlocking.
+  gates.shift().reject(new Error('network blip'));
+  const delRes = await pDelete;
+  assert.equal(delRes.ok, false);
+  assert.match(delRes.error, /network blip/);
+
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(started.length, 3);
+  assert.equal(started[2].url, '/h3c/timeline/takes/reconcile');
+  gates.shift().resolve({ok: true, reconciled: true});
+  assert.equal((await pReconcile).ok, true);
+  assert.equal(maxInFlight, 1, 'mutating actions must never overlap');
+  assert.equal(client.pending, 0);
+});
+
 // 4. FrameImages tab-gating, onTabActivated, showEnding fast-path & abort, EL4 freshness invalidation
 test('FrameImages gates showEnding & loadSources to active Still tab, fast-paths unrendered predecessor, aborts on move, and invalidates on EL4 changes', async () => {
   const sourceCalls = [], boundaryCalls = [];
