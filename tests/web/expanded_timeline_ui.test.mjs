@@ -1492,17 +1492,19 @@ test('Live denoising preview (clips, inserting & edit bridges, video/mp4, Stop -
   et.stopInlinePlayback();
   assert.equal(et._inlineVideoEl, null, 'stopInlinePlayback stops active inline video');
 
-  // 2. Spacebar on focused clip card, focused bridge card (switching from Clip 1!), and sublayer card triggers playback
+  // 2. Spacebar on focused clip select button, focused bridge select button (switching from Clip 1!), and sublayer select button triggers playback
   editor.select(0);
   const brCardKey = findAll(et.bridgesGrid, (n) => n.dataset?.bridgeBefore === 'c3')[0];
-  brCardKey.dispatchEvent({ type: 'keydown', key: ' ', target: brCardKey, preventDefault() {}, stopPropagation() {} });
+  const brSelectKey = findAll(brCardKey, (n) => n.classList?.contains('h3cet-bridge-select'))[0];
+  brSelectKey.dispatchEvent({ type: 'keydown', key: ' ', target: brSelectKey, preventDefault() {}, stopPropagation() {} });
   assert.equal(et.selectedBridgeBefore(), 'c3', 'Spacebar on bridge card selects bridge before playing');
   assert.ok(et._inlineVideoEl?.src?.includes('br_c3.mp4'), 'Spacebar on bridge card starts inline bridge playback');
-  brCardKey.dispatchEvent({ type: 'keydown', key: ' ', target: brCardKey, preventDefault() {}, stopPropagation() {} });
+  brSelectKey.dispatchEvent({ type: 'keydown', key: ' ', target: brSelectKey, preventDefault() {}, stopPropagation() {} });
   assert.equal(et._inlineVideoEl, null, 'Second Spacebar toggles bridge playback off');
 
   const c1Card = findAll(et.videoGrid, (n) => n.dataset?.clipId === 'c1')[0];
-  c1Card.dispatchEvent({ type: 'keydown', key: ' ', target: c1Card, preventDefault() {}, stopPropagation() {} });
+  const c1Select = findAll(c1Card, (n) => n.classList?.contains('h3cet-clip-select'))[0];
+  c1Select.dispatchEvent({ type: 'keydown', key: ' ', target: c1Select, preventDefault() {}, stopPropagation() {} });
   assert.ok(et._inlineVideoEl?.src?.includes('c1.mp4'), 'Spacebar on clip card plays clip inline');
   et.stopInlinePlayback();
 
@@ -1515,7 +1517,8 @@ test('Live denoising preview (clips, inserting & edit bridges, video/mp4, Stop -
   et._videoStructKey = '';
   et.render();
   const subCardReady = findAll(et.videoGrid, (n) => n.dataset?.layerId === 'c3v2')[0];
-  subCardReady.dispatchEvent({ type: 'keydown', key: ' ', target: subCardReady, preventDefault() {}, stopPropagation() {} });
+  const subSelectReady = findAll(subCardReady, (n) => n.classList?.contains('h3cet-sublayer-select'))[0];
+  subSelectReady.dispatchEvent({ type: 'keydown', key: ' ', target: subSelectReady, preventDefault() {}, stopPropagation() {} });
   assert.ok(et._inlineVideoEl?.src?.includes('c3v2.mp4'), 'Spacebar on sublayer card plays alternate layer video');
   et.stopInlinePlayback();
 
@@ -2058,7 +2061,8 @@ test('Features 1-4: pill ellipsis & clickable wire pills, live hover-enlarge + P
   const editOv = findAll(editCard, (n) => n.dataset?.liveOverlay === 'bridge:c3')[0];
   assert.ok(editOv, 'Zero-time edit bridge card in nested Bridges lane receives live denoising preview overlay');
   et.setLivePreview(null);
-  editCard.dispatchEvent({ type: 'keydown', key: ' ', target: editCard, preventDefault() {}, stopPropagation() {} });
+  const editSelect = findAll(editCard, (n) => n.classList?.contains('h3cet-bridge-select'))[0];
+  editSelect.dispatchEvent({ type: 'keydown', key: ' ', target: editSelect, preventDefault() {}, stopPropagation() {} });
   assert.ok(et._inlineVideoEl?.src?.includes('br_c3.mp4'), 'Spacebar plays zero-time edit bridge inline inside nested Bridges lane');
   et.stopInlinePlayback();
 

@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {findAll, installDom} from './fake_dom.mjs';
 import {ProjectStoreClient} from '../../web/h3c_project_store.mjs';
 import {DatasetExportDialog, parseTagList} from '../../web/h3c_dataset_export_dialog.mjs';
+import {DialoguePanel} from '../../web/h3c_dialogue.mjs';
 import {LibraryManager} from '../../web/h3c_library_manager.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
 
@@ -326,4 +330,89 @@ test('Studio.close() closes datasetExportDialog and document keydown guard ignor
   }
   assert.equal(focused, 1, 'document keydown listener focuses root once datasetExportDialog closes');
   assert.equal(keyHandled, 1);
+});
+
+test('DatasetExportDialog mounts its own stylesheet alongside DialoguePanel and stays idempotent', () => {
+  const removeStyle = (id) => {
+    for (const node of [...document.head.children]) {
+      if (node.id === id) node.remove();
+    }
+  };
+  const countStyles = (id) => document.head.children.filter((node) => node.tagName === 'STYLE' && node.id === id).length;
+
+  // Studio load order: DialoguePanel mounts #h3cd-style first, then DatasetExportDialog opens.
+  removeStyle('h3cd-style');
+  removeStyle('h3c-dataset-export-dialog-style');
+
+  new DialoguePanel({});
+  assert.equal(countStyles('h3cd-style'), 1, 'DialoguePanel mounts #h3cd-style');
+  assert.equal(countStyles('h3c-dataset-export-dialog-style'), 0);
+
+  const dialogCtrl = new DatasetExportDialog();
+  dialogCtrl.open({onExport: async () => ({ok: true})});
+  assert.equal(countStyles('h3cd-style'), 1, '#h3cd-style remains mounted');
+  assert.equal(countStyles('h3c-dataset-export-dialog-style'), 1, 'DatasetExportDialog mounts #h3c-dataset-export-dialog-style');
+  assert.match(document.getElementById('h3c-dataset-export-dialog-style').textContent, /\.h3cd-dialog\[open\]/);
+
+  // Re-opening multiple times must keep ensureStyles() idempotent.
+  dialogCtrl.open({onExport: async () => ({ok: true})});
+  dialogCtrl.close();
+  dialogCtrl.open({onExport: async () => ({ok: true})});
+  assert.equal(countStyles('h3c-dataset-export-dialog-style'), 1, 'ensureStyles() is idempotent across repeated opens');
+  dialogCtrl.destroy();
+
+  // Library Manager load order: DatasetExportDialog opens before DialoguePanel initializes.
+  removeStyle('h3cd-style');
+  removeStyle('h3c-dataset-export-dialog-style');
+
+  const earlyDialog = new DatasetExportDialog();
+  earlyDialog.open({onExport: async () => ({ok: true})});
+  assert.equal(countStyles('h3c-dataset-export-dialog-style'), 1, 'DatasetExportDialog mounts styles before DialoguePanel');
+  assert.equal(countStyles('h3cd-style'), 0);
+  new DialoguePanel({});
+  assert.equal(countStyles('h3cd-style'), 1, 'DialoguePanel still mounts #h3cd-style afterward');
+  assert.equal(countStyles('h3c-dataset-export-dialog-style'), 1);
+  earlyDialog.destroy();
+});
+
+test('all web/*.mjs modules declare unique stylesheet element IDs', () => {
+  const webDir = fileURLToPath(new URL('../../web', import.meta.url));
+  const files = fs.readdirSync(webDir).filter((name) => name.endsWith('.mjs')).sort();
+  const idToFiles = new Map();
+  const fileToIds = new Map();
+
+  for (const file of files) {
+    const src = fs.readFileSync(path.join(webDir, file), 'utf8');
+    const ids = new Set();
+    for (const match of src.matchAll(/\b(?:[A-Z0-9_]*STYLE_ID)\s*=\s*['"]([^'"]+)['"]/g)) {
+      ids.add(match[1]);
+    }
+    for (const match of src.matchAll(/\b(?:style|node)\.id\s*=\s*['"]([^'"]+)['"]/g)) {
+      ids.add(match[1]);
+    }
+    for (const match of src.matchAll(/\b(?:el|element|createEl)\s*\(\s*['"]style['"]\s*,\s*\{[^}]*\bid\s*:\s*['"]([^'"]+)['"]/g)) {
+      ids.add(match[1]);
+    }
+    if (ids.size) {
+      fileToIds.set(file, [...ids]);
+      for (const id of ids) {
+        const owners = idToFiles.get(id) ?? [];
+        owners.push(file);
+        idToFiles.set(id, owners);
+      }
+    }
+  }
+
+  // Spot-check that both STYLE_ID constants and inline <style> ID assignments are scanned.
+  assert.deepEqual(fileToIds.get('h3c_dialogue.mjs'), ['h3cd-style']);
+  assert.deepEqual(fileToIds.get('h3c_dataset_export_dialog.mjs'), ['h3c-dataset-export-dialog-style']);
+  assert.deepEqual(fileToIds.get('h3c_scene_map_editor.mjs'), ['h3csm-style']);
+  assert.deepEqual(fileToIds.get('h3c_prompt_form.mjs'), ['h3pf-style']);
+  assert.deepEqual(fileToIds.get('h3c_field_assist.mjs'), ['h3fa-style']);
+  assert.deepEqual(fileToIds.get('h3c_camera_picker.mjs'), ['h3cam-style']);
+
+  const collisions = [...idToFiles.entries()]
+    .filter(([, owners]) => owners.length > 1)
+    .map(([id, owners]) => `${id}: ${owners.join(', ')}`);
+  assert.deepEqual(collisions, [], `Duplicate stylesheet IDs detected across web/*.mjs: ${collisions.join('; ')}`);
 });
