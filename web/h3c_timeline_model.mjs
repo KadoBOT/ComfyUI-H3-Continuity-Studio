@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6fe0103688ad';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=9130e14dff74';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=767f832d1666';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6fe0103688ad';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=9130e14dff74';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -1545,9 +1545,76 @@ export const CUT_TRANSITION_TYPES = ['none', 'cross_dissolve', 'dip_to_black', '
 export const WIPE_DIRECTIONS = ['left', 'right', 'up', 'down'];
 export const CUT_TRANSITION_MAX_FRAMES = 72;
 export const CLIP_LORAS_FEATURE = 'clip-loras-1';
+export const AUDIO_MIX_FEATURE = 'audio-mix-1';
+export const AUDIO_GAIN_MIN_DB = -60;
+export const AUDIO_GAIN_MAX_DB = 24;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
-  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE];
+  SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE, AUDIO_MIX_FEATURE];
+
+export function hasAudioClipMix(clip) {
+  if (!record(clip)) return false;
+  const gainDb = typeof clip.gain_db === 'number' && Number.isFinite(clip.gain_db) ? clip.gain_db : 0;
+  const fadeIn = typeof clip.fade_in_sec === 'number' && Number.isFinite(clip.fade_in_sec) ? clip.fade_in_sec : 0;
+  const fadeOut = typeof clip.fade_out_sec === 'number' && Number.isFinite(clip.fade_out_sec) ? clip.fade_out_sec : 0;
+  return gainDb !== 0 || fadeIn > 0 || fadeOut > 0 || clip.muted === true || clip.solo === true;
+}
+
+export function clampAudioFades(fadeInSec, fadeOutSec, durationSec, changed = null) {
+  const dur = Number.isFinite(Number(durationSec)) && Number(durationSec) > 0 ? Number(durationSec) : 0;
+  let fin = Number.isFinite(Number(fadeInSec)) && Number(fadeInSec) > 0 ? Number(fadeInSec) : 0;
+  let fout = Number.isFinite(Number(fadeOutSec)) && Number(fadeOutSec) > 0 ? Number(fadeOutSec) : 0;
+  if (dur <= 0) return { fade_in_sec: 0, fade_out_sec: 0 };
+  if (changed === 'fade_in_sec') {
+    fout = Math.min(fout, dur);
+    fin = Math.min(fin, Math.max(0, dur - fout));
+  } else if (changed === 'fade_out_sec') {
+    fin = Math.min(fin, dur);
+    fout = Math.min(fout, Math.max(0, dur - fin));
+  } else if (fin + fout > dur && fin + fout > 0) {
+    const scale = dur / (fin + fout);
+    fin *= scale;
+    fout *= scale;
+  }
+  return {
+    fade_in_sec: Number(fin.toFixed(4)),
+    fade_out_sec: Number(fout.toFixed(4)),
+  };
+}
+
+export function setAudioClipMix(clip, patch = {}) {
+  if (!record(clip)) return clip;
+  const dur = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0 ? Number(clip.duration) : 0;
+  if (Object.hasOwn(patch, 'gain_db')) {
+    const raw = Number(patch.gain_db);
+    if (Number.isFinite(raw)) {
+      const clamped = Number(Math.max(AUDIO_GAIN_MIN_DB, Math.min(AUDIO_GAIN_MAX_DB, raw)).toFixed(3));
+      if (clamped === 0) delete clip.gain_db;
+      else clip.gain_db = clamped;
+    }
+  }
+  const hasIn = Object.hasOwn(patch, 'fade_in_sec');
+  const hasOut = Object.hasOwn(patch, 'fade_out_sec');
+  if (hasIn || hasOut) {
+    const nextIn = hasIn ? Number(patch.fade_in_sec) : (Number(clip.fade_in_sec) || 0);
+    const nextOut = hasOut ? Number(patch.fade_out_sec) : (Number(clip.fade_out_sec) || 0);
+    const changed = hasIn && !hasOut ? 'fade_in_sec' : (!hasIn && hasOut ? 'fade_out_sec' : null);
+    const clamped = clampAudioFades(nextIn, nextOut, dur, changed);
+    if (clamped.fade_in_sec > 0) clip.fade_in_sec = clamped.fade_in_sec;
+    else delete clip.fade_in_sec;
+    if (clamped.fade_out_sec > 0) clip.fade_out_sec = clamped.fade_out_sec;
+    else delete clip.fade_out_sec;
+  }
+  if (Object.hasOwn(patch, 'muted')) {
+    if (patch.muted === true) clip.muted = true;
+    else delete clip.muted;
+  }
+  if (Object.hasOwn(patch, 'solo')) {
+    if (patch.solo === true) clip.solo = true;
+    else delete clip.solo;
+  }
+  return clip;
+}
 
 export function normalizeLoraOverrides(raw) {
   if (!Array.isArray(raw)) return [];
@@ -1596,6 +1663,7 @@ export function requiredFeatures(state) {
   if (tracks.enabled(state)) own.push(tracks.FEATURE);
   if ((state.audio_clips ?? []).some(clip => Object.hasOwn(clip, 'box_windows'))) own.push(AUDIO_WINDOWS_FEATURE);
   if ((state.audio_clips ?? []).some(clip => clip.through_bridges === true)) own.push(THROUGH_BRIDGES_FEATURE);
+  if ((state.audio_clips ?? []).some(hasAudioClipMix)) own.push(AUDIO_MIX_FEATURE);
   if (state.dialogue?.cues?.length || state.dialogue?.observed?.length
     || (state.audio_clips ?? []).some((clip) => clip.locked === true)) own.push('dialogue-cues-1');
   if (keptBridges(state).some(isReplacement)) own.push('replacement-bridges-1');
@@ -2400,6 +2468,13 @@ export function editAudioClip(clip, mode, delta) {
     result.start += trim; result.source_start += trim; result.duration -= trim;
   } else {
     result.duration = Math.max(Math.min(minimum, clip.source_duration - clip.source_start), Math.min(clip.duration + delta, clip.source_duration - clip.source_start));
+  }
+  if ((Number(result.fade_in_sec) || 0) + (Number(result.fade_out_sec) || 0) > result.duration + 1e-9) {
+    const clamped = clampAudioFades(result.fade_in_sec, result.fade_out_sec, result.duration);
+    if (clamped.fade_in_sec > 0) result.fade_in_sec = clamped.fade_in_sec;
+    else delete result.fade_in_sec;
+    if (clamped.fade_out_sec > 0) result.fade_out_sec = clamped.fade_out_sec;
+    else delete result.fade_out_sec;
   }
   return result;
 }

@@ -14,9 +14,30 @@ from comfy_api.latest import io, ui
 from . import timeline as rules
 from . import reference_replacements
 from . import audio_windows
+from . import delivery
 from .timing import FPS, sample_at_frame
 
-SOUNDTRACK_KEYS = ("slot", "file", "start", "source_start", "duration")
+MIX_KEYS = ("gain_db", "fade_in_sec", "fade_out_sec", "muted", "solo")
+SOUNDTRACK_KEYS = ("slot", "file", "start", "source_start", "duration", *MIX_KEYS)
+
+
+def _mix_fields(clip):
+    """Extract only non-default per-clip mixing fields so unmodified timelines keep identical dicts."""
+    out = {}
+    gain_db = clip.get("gain_db", 0.0)
+    if isinstance(gain_db, (int, float)) and type(gain_db) is not bool and float(gain_db) != 0.0:
+        out["gain_db"] = float(gain_db)
+    fade_in = clip.get("fade_in_sec", 0.0)
+    if isinstance(fade_in, (int, float)) and type(fade_in) is not bool and float(fade_in) > 0.0:
+        out["fade_in_sec"] = float(fade_in)
+    fade_out = clip.get("fade_out_sec", 0.0)
+    if isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0:
+        out["fade_out_sec"] = float(fade_out)
+    if clip.get("muted") is True:
+        out["muted"] = True
+    if clip.get("solo") is True:
+        out["solo"] = True
+    return out
 
 
 def _heard(clip, windows):
@@ -137,7 +158,9 @@ def marked(timeline, snapshots=None):
                 file = record['file']
         if file is None:
             raise ValueError(f"H3 Timeline: {clip['slot']}'s full-video soundtrack replacement needs an uploaded audio file")
-        clips.append({**{key: clip[key] for key in SOUNDTRACK_KEYS if key != 'file'}, 'file': file,
+        base_keys = ("slot", "start", "source_start", "duration")
+        clips.append({**{key: clip[key] for key in base_keys}, 'file': file,
+                      **_mix_fields(clip),
                       **_heard(clip, audio_windows.resolve(clip, rules.audio_box_spans(timeline)))})
     return clips
 
@@ -209,11 +232,28 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0):
     out = torch.zeros(channels, total_samples)
     played = []
     for clip in clips:
+        if not delivery.is_audio_clip_audible(clip, clips):
+            continue
         wave = waves[clip["slot"]]
         wave = wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1)
-        windows = audio_windows.on_output(clip,clip.get('windows',audio_windows.resolve(clip,[])),parts,movie_offset=movie_offset)
+        windows = audio_windows.on_output(clip, clip.get('windows', audio_windows.resolve(clip, [])), parts, movie_offset=movie_offset)
+        if not windows:
+            continue
         played += windows
-        out += samples(dict(waveform=wave,sample_rate=rate),windows,0,out.shape[-1],clip.get('sample_clock'))
+        chunk = samples(dict(waveform=wave, sample_rate=rate), windows, 0, out.shape[-1], clip.get('sample_clock'))
+        span_start = min(float(w['start']) for w in windows)
+        span_end = max(float(w['start']) + float(w['duration']) for w in windows)
+        chunk = delivery.apply_clip_mix_envelope(
+            chunk,
+            rate,
+            window_start_sec=0.0,
+            clip_start_sec=span_start,
+            clip_end_sec=span_end,
+            gain_db=float(clip.get('gain_db', 0.0) or 0.0),
+            fade_in_sec=float(clip.get('fade_in_sec', 0.0) or 0.0),
+            fade_out_sec=float(clip.get('fade_out_sec', 0.0) or 0.0),
+        )
+        out += chunk
     joins, position = [], 0
     for part in parts:
         begin, end = position / FPS, (position + part['frames']) / FPS
@@ -232,7 +272,7 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0):
         wave = (wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1))[:, :last - first]
         out[:, first:first + wave.shape[-1]] += wave
         joins += [(first, last), (last, total_samples)]
-    out = out.clamp_(-1, 1)
+    out = delivery._apply_clip_protection_tensor(out)
     if joins:
         from . import media
         for cut, end in joins:
@@ -254,14 +294,29 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0):
             has_tail_coverage = False
             boundary_sec = total_frames / FPS
             for clip in clips:
+                if not delivery.is_audio_clip_audible(clip, clips):
+                    continue
                 wave = waves[clip["slot"]]
                 wave = wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1)
                 ext_windows = audio_windows.on_output(clip, clip.get('windows', audio_windows.resolve(clip, [])), extended_parts, movie_offset=movie_offset)
                 if any(w['start'] + w['duration'] > boundary_sec + 1e-9 for w in ext_windows):
                     has_tail_coverage = True
-                    tail += samples(dict(waveform=wave, sample_rate=rate), ext_windows, total_samples, tail_end, clip.get('sample_clock'))
+                    tail_chunk = samples(dict(waveform=wave, sample_rate=rate), ext_windows, total_samples, tail_end, clip.get('sample_clock'))
+                    span_start = min(float(w['start']) for w in ext_windows)
+                    span_end = max(float(w['start']) + float(w['duration']) for w in ext_windows)
+                    tail_chunk = delivery.apply_clip_mix_envelope(
+                        tail_chunk,
+                        rate,
+                        window_start_sec=total_samples / float(rate),
+                        clip_start_sec=span_start,
+                        clip_end_sec=span_end,
+                        gain_db=float(clip.get('gain_db', 0.0) or 0.0),
+                        fade_in_sec=float(clip.get('fade_in_sec', 0.0) or 0.0),
+                        fade_out_sec=float(clip.get('fade_out_sec', 0.0) or 0.0),
+                    )
+                    tail += tail_chunk
             if has_tail_coverage:
-                extra_tail = tail.clamp_(-1, 1)
+                extra_tail = delivery._apply_clip_protection_tensor(tail)
         out = media.apply_loop_audio_crossfade(out, rate, extra_tail=extra_tail).clamp_(-1, 1)
     return out, rate
 
@@ -280,7 +335,8 @@ def soundtrack_slot_audios(clips, parts, *, loop_wrap=False, movie_offset=0):
         slot = clip["slot"]
         # Strip bridge `own` audio when rendering isolated soundtrack slot stems.
         slot_parts = [{k: v for k, v in p.items() if k != "own"} for p in parts]
-        result[slot] = place([clip], {slot: sources[slot]}, slot_parts, loop_wrap=loop_wrap, movie_offset=movie_offset)
+        slot_clip = clip if delivery.is_audio_clip_audible(clip, clips) else {**clip, "muted": True}
+        result[slot] = place([slot_clip], {slot: sources[slot]}, slot_parts, loop_wrap=loop_wrap, movie_offset=movie_offset)
     return result
 
 
