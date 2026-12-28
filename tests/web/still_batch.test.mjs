@@ -11,6 +11,8 @@ const {
   collectStillBatchEntries,
   selectBatchKeys,
   defaultMissingCount,
+  stillBatchProgressText,
+  stillBatchProgressValue,
   StillBatchClient,
   StillBatchControl,
 } = await import('../../web/h3c_still_batch.mjs');
@@ -260,19 +262,29 @@ test('StillBatchClient preflight blocks cleanly on unapproved required reference
   assert.equal(client.busy, false);
 });
 
-test('StillBatchClient fail-fast retains earlier candidates on execution failure', async () => {
+test('StillBatchClient pauses on execution failure, retains queue, and supports retry, skip, and cancel', async () => {
   const state = makeTimeline([
     {id: 'b1', frames: 48, cut: true, prompt: 'Shot 1.'},
     {id: 'b2', frames: 48, cut: true, prompt: 'Shot 2.'},
   ]);
   let calls = 0;
+  let failSecond = true;
+  let failThird = true;
   const client = new StillBatchClient({
     readState: () => state,
     context: () => 'ctx-1',
+    contextFrames: () => 17,
     stillControls: async () => ({adapter: 'pixels'}),
     generateStill: async (req) => {
       calls++;
-      if (calls === 2) return {prompt_id: 'p2', request_id: 'r2', state: 'failed', error: 'OOM'};
+      if (req.box === 'b1' && req.target.kind === 'last' && failSecond) {
+        failSecond = false;
+        return {prompt_id: 'p2', request_id: 'r2', state: 'failed', error: 'OOM'};
+      }
+      if (req.box === 'b2' && req.target.kind === 'first' && failThird) {
+        failThird = false;
+        return {prompt_id: 'p3', request_id: 'r3', state: 'failed', error: 'Prompt rejected'};
+      }
       return {
         prompt_id: `p${calls}`,
         request_id: `r${calls}`,
@@ -281,13 +293,136 @@ test('StillBatchClient fail-fast retains earlier candidates on execution failure
       };
     },
   });
-  await assert.rejects(
-    () => client.run(collectStillBatchEntries(state, {context: 17})),
-    /Clip 1 · Last generation failed: OOM.*1 of 4/,
-  );
-  assert.equal(calls, 2);
-  assert.equal(client.lastOutcome.state, 'failed');
-  assert.equal(client.lastOutcome.completed, 1);
+
+  // 1. Fails on item 2 (Clip 1 · Last) -> enters paused state without clearing batch.
+  const paused1 = await client.run(collectStillBatchEntries(state, {context: 17}));
+  assert.equal(paused1.state, 'paused');
+  assert.equal(paused1.completed, 1);
+  assert.equal(paused1.failedLabel, 'Clip 1 · Last');
+  assert.match(paused1.error, /OOM/);
+  assert.equal(client.busy, true);
+  assert.equal(client.paused, true);
+  assert.equal(client.batch.state, 'paused');
+  assert.equal(client.batch.index, 1);
+  assert.equal(client.batch.items.length, 4);
+
+  // 2. Retry re-runs Clip 1 · Last (succeeds), then pauses on Clip 2 · First.
+  const paused2 = await client.retry();
+  assert.equal(paused2.state, 'paused');
+  assert.equal(paused2.completed, 2);
+  assert.equal(paused2.failedLabel, 'Clip 2 · First');
+  assert.match(paused2.error, /Prompt rejected/);
+  assert.equal(client.batch.index, 2);
+
+  // 3. Skip increments skipped count and finishes remaining item (Clip 2 · Last).
+  const done = await client.skip();
+  assert.equal(done.state, 'done');
+  assert.equal(done.completed, 3);
+  assert.equal(done.skipped, 1);
+  assert.equal(done.total, 4);
+  assert.equal(client.busy, false);
+  assert.equal(client.batch, null);
+  assert.equal(client.lastOutcome.completed, 3);
+  assert.equal(client.lastOutcome.skipped, 1);
+
+  // 4. Pause on unknown receipt and Cancel records summary outcome cleanly.
+  const unknownClient = new StillBatchClient({
+    readState: () => state,
+    context: () => 'ctx-1',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    generateStill: async (req) => {
+      if (req.box === 'b1' && req.target.kind === 'last') {
+        return {prompt_id: 'pu2', request_id: 'ru2', state: 'unknown'};
+      }
+      return {
+        prompt_id: 'pu1',
+        request_id: 'ru1',
+        state: 'complete',
+        images: [{file: {filename: 'u1.png', subfolder: 'h3_previews', type: 'output'}}],
+      };
+    },
+  });
+  const pausedUnknown = await unknownClient.run(collectStillBatchEntries(state, {context: 17}));
+  assert.equal(pausedUnknown.state, 'paused');
+  assert.equal(unknownClient.batch.errorState, 'unknown');
+  assert.match(unknownClient.batch.error, /acknowledgement is unknown/);
+  const cancelled = unknownClient.cancel();
+  assert.equal(cancelled.state, 'cancelled');
+  assert.equal(cancelled.completed, 1);
+  assert.equal(cancelled.skipped, 0);
+  assert.equal(cancelled.total, 4);
+  assert.equal(unknownClient.batch, null);
+  assert.equal(unknownClient.lastOutcome.state, 'cancelled');
+});
+
+test('stillBatchProgressText and stillBatchProgressValue format live telemetry, stall/reconnect warnings, and paused states', () => {
+  const batch = {
+    state: 'running',
+    completed: 2,
+    total: 8,
+    accepted: 0,
+    skipped: 0,
+    current: {label: 'Clip 3 · First'},
+    currentPromptId: 'still-p3',
+    stop: false,
+  };
+  const watch = {
+    running: true,
+    promptId: 'still-p3',
+    nodeId: '12',
+    step: 14,
+    total: 28,
+    startedAt: 1000,
+    lastEventAt: 19000,
+    stepMs: 1250,
+    connection: 'connected',
+  };
+  const value = stillBatchProgressValue(batch, watch);
+  assert.equal(value, 2.5);
+
+  const text = stillBatchProgressText(batch, watch, {
+    nowMs: 19000,
+    titleOf: (id) => (id === '12' ? 'KSampler' : ''),
+    nodeTypeOf: () => 'KSampler',
+  });
+  assert.match(text, /Generating stills \(2\/8\)/);
+  assert.match(text, /Clip 3 · First/);
+  assert.match(text, /Sampling/);
+  assert.match(text, /step 14 of 28/);
+  assert.match(text, /18s/);
+  assert.match(text, /~18s left/);
+
+  // Stalled watch surfaces warning when includeStatus is set.
+  const stalledText = stillBatchProgressText(batch, watch, {
+    nowMs: 85000,
+    stallMs: 30000,
+    includeStatus: true,
+  });
+  assert.match(stalledText, /No progress \(1m 06s\)/);
+
+  // Reconnecting watch surfaces Reconnecting…
+  const reconnectingText = stillBatchProgressText(batch, {...watch, connection: 'reconnecting'}, {
+    nowMs: 20000,
+    includeStatus: true,
+  });
+  assert.match(reconnectingText, /Reconnecting…/);
+
+  // Paused batch text includes failed item, done count, and optional error.
+  const pausedBatch = {
+    state: 'paused',
+    completed: 2,
+    total: 8,
+    skipped: 1,
+    failedItem: {label: 'Clip 3 · First'},
+    error: 'CUDA out of memory',
+  };
+  assert.equal(stillBatchProgressValue(pausedBatch, watch), 2);
+  const pausedText = stillBatchProgressText(pausedBatch, watch, {includeError: true});
+  assert.match(pausedText, /Paused on Clip 3 · First \(2 of 8 done\)/);
+  assert.match(pausedText, /1 skipped/);
+  assert.match(pausedText, /Earlier candidates kept/);
+  assert.match(pausedText, /CUDA out of memory/);
 });
 
 test('StillBatchClient auto-accept chains scene anchor on fresh First and refuses to flip rendered continuous First to Cut', async () => {
@@ -714,9 +849,222 @@ test('TimelineHost stillBatchClient onChange guards FrameImages.renderGenerateCo
     assert.doesNotThrow(() => host.stillBatchClient.onChange());
     assert.equal(renderCalls, 2);
     assert.equal(progressCalls, 4);
+
+    // 5. ownedPromptIds includes stillBatchClient.batch.currentPromptId while directOnlyPromptIds stays isolated.
+    host.serverBatch = {current_prompt_id: 'server-batch-pid'};
+    host.directPromptIds.add('direct-pid');
+    host.stillBatchClient.batch = {
+      state: 'running',
+      items: [{key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'}],
+      index: 0,
+      total: 1,
+      completed: 0,
+      accepted: 0,
+      skipped: 0,
+      current: {key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+      currentPromptId: 'still-batch-pid',
+      stop: false,
+      warnings: [],
+    };
+    const owned = host.ownedPromptIds();
+    assert.equal(owned.has('still-batch-pid'), true);
+    assert.equal(owned.has('server-batch-pid'), true);
+    assert.equal(owned.has('direct-pid'), true);
+    const directOnly = host.directOnlyPromptIds();
+    assert.equal(directOnly.has('direct-pid'), true);
+    assert.equal(directOnly.has('server-batch-pid'), false);
+
+    // 6. showProgress({progressOnly: true}) refreshes StillBatchControl while a still batch is active.
+    let stillRenderCalls = 0;
+    const origStillRender = host.editor.stillBatch.render.bind(host.editor.stillBatch);
+    host.editor.stillBatch.render = () => { stillRenderCalls++; origStillRender(); };
+    origShowProgress({progressOnly: true});
+    assert.equal(stillRenderCalls, 1);
+
+    // 7. TimelineHost and editor.host expose retryStillBatch, skipStillBatchItem, cancelStillBatch.
+    assert.equal(typeof host.retryStillBatch, 'function');
+    assert.equal(typeof host.skipStillBatchItem, 'function');
+    assert.equal(typeof host.cancelStillBatch, 'function');
+    assert.equal(typeof host.editor.host.retryStillBatch, 'function');
+    assert.equal(typeof host.editor.host.skipStillBatchItem, 'function');
+    assert.equal(typeof host.editor.host.cancelStillBatch, 'function');
+    host.stillBatchClient.batch.state = 'paused';
+    const cancelOutcome = host.cancelStillBatch();
+    assert.equal(cancelOutcome.state, 'cancelled');
+    assert.equal(host.stillBatch(), null);
   } finally {
     node.onRemoved?.();
   }
+});
+
+test('StillBatchControl renders live telemetry, fractional progress, warning pills, and inline Retry/Skip/Cancel when paused', async () => {
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'First clip.'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Second clip.'},
+  ]);
+  let activeBatch = {
+    state: 'running',
+    items: [
+      {key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+      {key: 'b1:last', boxId: 'b1', target: {kind: 'last'}, label: 'Clip 1 · Last'},
+      {key: 'b2:first', boxId: 'b2', target: {kind: 'first'}, label: 'Clip 2 · First'},
+    ],
+    index: 1,
+    total: 3,
+    completed: 1,
+    accepted: 0,
+    skipped: 0,
+    current: {key: 'b1:last', boxId: 'b1', target: {kind: 'last'}, label: 'Clip 1 · Last'},
+    currentPromptId: 'still-live-1',
+    stop: false,
+    warnings: [],
+  };
+  let liveWatch = {
+    running: true,
+    promptId: 'still-live-1',
+    nodeId: '7',
+    step: 10,
+    total: 20,
+    startedAt: Date.now() - 12000,
+    lastEventAt: Date.now(),
+    stepMs: 1000,
+    connection: 'connected',
+  };
+  let retried = 0;
+  let skipped = 0;
+  let cancelled = 0;
+  const host = {
+    context: () => 17,
+    connected: () => ({images: []}),
+    referenceContext: () => 'g-ui',
+    stillBatch: () => activeBatch,
+    stillBatchOutcome: () => null,
+    watch: () => liveWatch,
+    titleOf: (id) => (id === '7' ? 'KSampler' : ''),
+    nodeTypeOf: () => 'KSampler',
+    startStillBatch: async () => null,
+    stopStillBatch: () => {},
+    retryStillBatch: async () => { retried++; return {state: 'done', completed: 3, total: 3, accepted: 0, skipped: 0, warnings: []}; },
+    skipStillBatchItem: async () => { skipped++; return {state: 'done', completed: 2, total: 3, accepted: 0, skipped: 1, warnings: []}; },
+    cancelStillBatch: () => { cancelled++; activeBatch = null; return {state: 'cancelled', completed: 1, total: 3, accepted: 0, skipped: 0, warnings: []}; },
+  };
+  const editor = {host, state, selected: 0, readOnly: [], status: null};
+  const control = new StillBatchControl(editor);
+  control.open();
+
+  // Running state: fractional progress 1 + 10/20 = 1.5, live stage & step telemetry.
+  assert.equal(control.progressEl.max, 3);
+  assert.equal(control.progressEl.value, 1.5);
+  assert.match(control.progressTextEl.textContent, /Sampling/);
+  assert.match(control.progressTextEl.textContent, /step 10 of 20/);
+  assert.match(control.statusEl.textContent, /step 10 of 20/);
+  assert.equal(control.progressWarnEl.hidden, true);
+  assert.equal(control.dialogRetryButton.hidden, true);
+
+  // Reconnecting state surfaces warning pill in dialog and toolbar.
+  liveWatch = {...liveWatch, connection: 'reconnecting'};
+  control.render();
+  assert.equal(control.progressWarnEl.hidden, false);
+  assert.match(control.progressWarnEl.textContent, /Reconnecting…/);
+  assert.equal(control.toolbarWarnEl.hidden, false);
+
+  // Paused state highlights failed row and exposes Retry, Skip, Cancel controls.
+  activeBatch = {
+    ...activeBatch,
+    state: 'paused',
+    currentPromptId: null,
+    failedItem: {key: 'b1:last', boxId: 'b1', target: {kind: 'last'}, label: 'Clip 1 · Last'},
+    error: 'CUDA out of memory',
+  };
+  control.render();
+  const failedRow = findAll(control.listEl, (n) => n.dataset?.key === 'b1:last')[0];
+  assert.ok(failedRow.classList.contains('is-failed'));
+  assert.equal(control.progressAlertEl.hidden, false);
+  assert.match(control.progressAlertEl.textContent, /Clip 1 · Last failed: CUDA out of memory/);
+  assert.match(control.progressAlertEl.textContent, /skip to Clip 2 · First/);
+  assert.equal(control.dialogRetryButton.hidden, false);
+  assert.equal(control.dialogSkipButton.hidden, false);
+  assert.equal(control.dialogCancelButton.hidden, false);
+  assert.equal(control.retryButton.hidden, false);
+  assert.equal(control.skipButton.hidden, false);
+  assert.equal(control.cancelButton.hidden, false);
+
+  await control.retry();
+  assert.equal(retried, 1);
+  await control.skip();
+  assert.equal(skipped, 1);
+  control.cancel();
+  assert.equal(cancelled, 1);
+  assert.match(control.statusEl.textContent, /Cancelled after 1 of 3 stills/);
+  control.destroy();
+});
+
+test('Studio._syncStillBatchActivity displays live telemetry, stall/reconnect pill, and inline Retry/Skip/Cancel when paused', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const studio = Object.create(Studio.prototype);
+  studio._activityOverride = null;
+  studio._stillBatchActivity = false;
+  studio.activity = document.createElement('div');
+  studio.connectionPill = Object.assign(document.createElement('span'), {hidden: true});
+  studio.progressEl = document.createElement('span');
+  studio.stopButton = Object.assign(document.createElement('button'), {hidden: true});
+  studio.writerCancel = document.createElement('span');
+  studio.writerMessage = document.createElement('span');
+  studio.activityStopBtn = Object.assign(document.createElement('button'), {hidden: true});
+  studio.stillBatchRetryBtn = Object.assign(document.createElement('button'), {hidden: true});
+  studio.stillBatchSkipBtn = Object.assign(document.createElement('button'), {hidden: true});
+  studio.stillBatchCancelBtn = Object.assign(document.createElement('button'), {hidden: true});
+  studio.activityActionBtn = Object.assign(document.createElement('button'), {hidden: true});
+
+  let activeBatch = {
+    state: 'running',
+    completed: 2,
+    total: 6,
+    current: {label: 'Clip 3 · First'},
+    currentPromptId: 'sb-1',
+    stop: false,
+  };
+  let watch = {
+    running: true,
+    promptId: 'sb-1',
+    nodeId: '9',
+    step: 5,
+    total: 20,
+    startedAt: Date.now() - 8000,
+    lastEventAt: Date.now(),
+    stepMs: 1000,
+    connection: 'reconnecting',
+  };
+  const host = {
+    stillBatch: () => activeBatch,
+    watch: () => watch,
+    titleOf: () => 'KSampler',
+    nodeTypeOf: () => 'KSampler',
+    stopStillBatch: () => {},
+  };
+
+  studio._syncStillBatchActivity(host, watch);
+  assert.match(studio.writerMessage.textContent, /Generating stills \(2\/6\) · Clip 3 · First · Sampling · step 5 of 20/);
+  assert.equal(studio.connectionPill.hidden, false);
+  assert.match(studio.connectionPill.textContent, /Reconnecting…/);
+  assert.equal(studio.stillBatchRetryBtn.hidden, true);
+
+  activeBatch = {
+    state: 'paused',
+    completed: 2,
+    total: 6,
+    skipped: 0,
+    failedItem: {label: 'Clip 3 · First'},
+    error: 'CUDA out of memory',
+  };
+  studio._syncStillBatchActivity(host, watch);
+  assert.match(studio.writerMessage.textContent, /Paused on Clip 3 · First \(2 of 6 done\)/);
+  assert.match(studio.writerMessage.textContent, /CUDA out of memory/);
+  assert.equal(studio.activity.classList.contains('is-error'), true);
+  assert.equal(studio.stillBatchRetryBtn.hidden, false);
+  assert.equal(studio.stillBatchSkipBtn.hidden, false);
+  assert.equal(studio.stillBatchCancelBtn.hidden, false);
+  assert.equal(studio.activityStopBtn.hidden, true);
 });
 
 test('still batch skips looped last clip Last target in collection, run(), and auto-accept', async () => {
