@@ -728,6 +728,155 @@ class LibraryServiceTest(unittest.TestCase):
             agent_projects.save(target, saved_view["revision"], doc, folder="")
         self.assertEqual(err_ctx.exception.status, 400)
 
+    def test_bulk_metadata_actions_use_single_transaction_and_skip_get_item_and_rendered(self):
+        p1 = self._save_project("bt1", "Batch One", "Seq-BT1", rendered_count=1, updated=1001.0)
+        p2 = self._save_project("bt2", "Batch Two", "Seq-BT2", rendered_count=1, updated=1002.0)
+        p3 = self._save_project("bt3", "Batch Three", "Seq-BT3", rendered_count=1, updated=1003.0)
+        ids = [p1, p2, p3]
+
+        real_tx = studio_db.transaction
+        for action, kwargs in (
+            ("move", {"folder": "Batch Target"}),
+            ("archive", {}),
+            ("unarchive", {}),
+            ("trash", {}),
+            ("restore", {}),
+        ):
+            tx_calls = 0
+
+            def counting_tx(*args, **kw):
+                nonlocal tx_calls
+                tx_calls += 1
+                return real_tx(*args, **kw)
+
+            with mock.patch.object(studio_db, "transaction", side_effect=counting_tx), mock.patch.object(
+                library_service,
+                "_get_item",
+                side_effect=AssertionError(f"bulk_action({action!r}) must not call _get_item"),
+            ), mock.patch.object(
+                library_service,
+                "_rendered",
+                side_effect=AssertionError(f"bulk_action({action!r}) must not call _rendered"),
+            ):
+                res = library_service.bulk_action(ids, action, **kwargs)
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["succeeded"], ids)
+            self.assertEqual(res["failed"], [])
+            self.assertEqual(tx_calls, 1, f"Expected 1 transaction for bulk {action}, got {tx_calls}")
+
+        # Verify final persisted state after move -> archive -> unarchive -> trash -> restore
+        for pid in ids:
+            meta = studio_db.meta_get(pid)
+            self.assertEqual(meta["folder"], "Batch Target")
+            self.assertFalse(meta["archived"])
+            self.assertIsNone(meta["trashed_at"])
+        self.assertEqual(set(studio_db.fts_search("Batch Target")), set(ids))
+
+    def test_bulk_action_mixed_valid_invalid_duplicate_missing_and_fts_folder_search(self):
+        p1 = self._save_project("bm1", "Mixed One", "Seq-BM1", updated=1001.0)
+        p2 = self._save_project("bm2", "Mixed Two", "Seq-BM2", updated=1002.0)
+        p3 = self._save_project("bm3", "No Meta Yet", "Seq-BM3", updated=1003.0)
+        # Remove p3's metadata and FTS rows to verify newly created metadata rows sync FTS in the same tx.
+        with studio_db.transaction() as db:
+            db.execute("DELETE FROM library_meta WHERE project_key = ?", (p3,))
+            studio_db.fts_delete_in_tx(db, p3)
+
+        mixed_ids = [p2, "bad!", "missing-1", p1, p2, "bad!", p3, "missing-2"]
+        real_tx = studio_db.transaction
+        tx_calls = 0
+
+        def counting_tx(*args, **kw):
+            nonlocal tx_calls
+            tx_calls += 1
+            return real_tx(*args, **kw)
+
+        with mock.patch.object(studio_db, "transaction", side_effect=counting_tx), mock.patch.object(
+            library_service,
+            "_get_item",
+            side_effect=AssertionError("bulk_action must not call _get_item"),
+        ):
+            res = library_service.bulk_action(mixed_ids, "move", folder="  Client   Deliverables  ")
+
+        self.assertEqual(tx_calls, 1)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["succeeded"], [p2, p1, p3])
+        self.assertEqual(
+            res["failed"],
+            [
+                {"id": "bad!", "error": "Invalid project_id: 'bad!'"},
+                {"id": "missing-1", "error": "Project 'missing-1' not found."},
+                {"id": "missing-2", "error": "Project 'missing-2' not found."},
+            ],
+        )
+
+        # FTS folder search matches both previously indexed and newly synced projects.
+        fts_hits = set(studio_db.fts_search("Client Deliverables"))
+        self.assertTrue({p1, p2, p3}.issubset(fts_hits))
+        self.assertIn(p3, studio_db.fts_search("No Meta Yet"))
+
+        # Overlong folder preserves exact per-item validation error ordering without opening a transaction.
+        tx_calls = 0
+        with mock.patch.object(studio_db, "transaction", side_effect=counting_tx):
+            too_long = library_service.bulk_action([p1, "bad!"], "move", folder="X" * 100)
+        self.assertEqual(tx_calls, 0)
+        self.assertEqual(too_long["succeeded"], [])
+        self.assertEqual(
+            too_long["failed"],
+            [
+                {"id": p1, "error": f"A folder name can have at most {studio_db.MAX_FOLDER_NAME} characters."},
+                {"id": "bad!", "error": "Invalid project_id: 'bad!'"},
+            ],
+        )
+
+    def test_bulk_action_chunks_over_400_ids_in_one_transaction(self):
+        pids = [f"chunk-{i:04d}" for i in range(420)]
+        now = 2000.0
+        with studio_db.transaction() as db:
+            for i, pid in enumerate(pids):
+                db.execute(
+                    """
+                    INSERT INTO projects (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                                          checkpoint_name, timeline_json, story_settings_json, created, updated)
+                    VALUES (?, ?, ?, 1, ?, 0, 0.0, '', '{}', '{}', ?, ?)
+                    """,
+                    (pid, f"Chunk Project {i}", f"Seq-Chunk-{i}", f"sig-{i}", now + i, now + i),
+                )
+                db.execute(
+                    """
+                    INSERT INTO library_meta (project_key, folder, pinned, archived, trashed_at,
+                                              custom_title, origin, content_hash, created, updated)
+                    VALUES (?, 'General', 0, 0, NULL, '', 'studio', ?, ?, ?)
+                    """,
+                    (pid, f"hash-{i}", now + i, now + i),
+                )
+                studio_db.fts_upsert_in_tx(db, pid, title=f"Chunk Project {i}", sequence=f"Seq-Chunk-{i}", folder="General", body="")
+
+        real_tx = studio_db.transaction
+        tx_calls = 0
+
+        def counting_tx(*args, **kw):
+            nonlocal tx_calls
+            tx_calls += 1
+            return real_tx(*args, **kw)
+
+        with mock.patch.object(studio_db, "transaction", side_effect=counting_tx), mock.patch.object(
+            library_service,
+            "_get_item",
+            side_effect=AssertionError("bulk_action must not call _get_item"),
+        ):
+            res = library_service.bulk_action(pids, "move", folder="MegaBatch")
+
+        self.assertEqual(tx_calls, 1)
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["succeeded"]), 420)
+        self.assertEqual(res["failed"], [])
+        self.assertEqual(studio_db.meta_get(pids[0])["folder"], "MegaBatch")
+        self.assertEqual(studio_db.meta_get(pids[-1])["folder"], "MegaBatch")
+        fts_hits = set(studio_db.fts_search("MegaBatch"))
+        self.assertIn(pids[0], fts_hits)
+        self.assertIn(pids[-1], fts_hits)
+
 
 if __name__ == "__main__":
     unittest.main()

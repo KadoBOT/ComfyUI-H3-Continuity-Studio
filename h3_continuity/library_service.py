@@ -611,6 +611,23 @@ def duplicate_project(project_id: str) -> dict[str, Any]:
     return {"ok": True, "project": _get_item(created["id"])}
 
 
+def _existing_project_ids_in_tx(db: Any, project_ids: list[str]) -> set[str]:
+    if not project_ids:
+        return set()
+    existing: set[str] = set()
+    chunk_size = 400
+    for idx in range(0, len(project_ids), chunk_size):
+        chunk = project_ids[idx : idx + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = db.execute(
+            f"SELECT id FROM projects WHERE revision > 0 AND id IN ({placeholders})",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            existing.add(row["id"])
+    return existing
+
+
 def bulk_action(
     ids: list[str],
     action: str,
@@ -631,28 +648,85 @@ def bulk_action(
             seen.add(pid)
             ordered_ids.append(pid)
 
-    succeeded: list[str] = []
-    failed: list[dict[str, str]] = []
+    if not ordered_ids:
+        return {"ok": True, "succeeded": [], "failed": []}
+
+    if action == "delete":
+        succeeded: list[str] = []
+        failed: list[dict[str, str]] = []
+        for pid in ordered_ids:
+            try:
+                delete_project(pid, delete_media=delete_media)
+                succeeded.append(pid)
+            except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+                failed.append({"id": pid, "error": str(error)})
+        return {"ok": True, "succeeded": succeeded, "failed": failed}
+
+    norm_folder: str | None = None
+    if action == "move":
+        if not isinstance(folder, str) or not folder.strip():
+            err_msg = "Every project must belong to a folder."
+            return {
+                "ok": True,
+                "succeeded": [],
+                "failed": [{"id": pid, "error": err_msg} for pid in ordered_ids],
+            }
+        try:
+            norm_folder = studio_db._validate_mandatory_folder(folder)
+        except ValueError as folder_error:
+            failed = []
+            for pid in ordered_ids:
+                try:
+                    project_store._validate_id(pid, "project_id")
+                except ValueError as id_error:
+                    failed.append({"id": pid, "error": str(id_error)})
+                else:
+                    failed.append({"id": pid, "error": str(folder_error)})
+            return {"ok": True, "succeeded": [], "failed": failed}
+
+    error_by_id: dict[str, str] = {}
+    valid_ids: list[str] = []
     for pid in ordered_ids:
         try:
-            if action == "archive":
-                update_meta(pid, archived=True)
-            elif action == "unarchive":
-                update_meta(pid, archived=False)
-            elif action == "trash":
-                trash_project(pid)
-            elif action == "restore":
-                restore_project(pid)
-            elif action == "move":
-                if not isinstance(folder, str) or not folder.strip():
-                    raise ValueError("Every project must belong to a folder.")
-                update_meta(pid, folder=folder)
-            elif action == "delete":
-                delete_project(pid, delete_media=delete_media)
-            succeeded.append(pid)
-        except (ValueError, OSError, KeyError, TypeError, APIError) as error:
-            failed.append({"id": pid, "error": str(error)})
+            project_store._validate_id(pid, "project_id")
+        except ValueError as error:
+            error_by_id[pid] = str(error)
+        else:
+            valid_ids.append(pid)
 
+    if valid_ids:
+        with project_store.LOCK, studio_db.transaction() as db:
+            existing_ids = _existing_project_ids_in_tx(db, valid_ids)
+            target_ids: list[str] = []
+            for pid in valid_ids:
+                if pid in existing_ids:
+                    target_ids.append(pid)
+                else:
+                    error_by_id[pid] = f"Project {pid!r} not found."
+
+            if target_ids:
+                upsert_kwargs: dict[str, Any] = {}
+                if action == "archive":
+                    upsert_kwargs["archived"] = True
+                elif action == "unarchive":
+                    upsert_kwargs["archived"] = False
+                elif action == "trash":
+                    upsert_kwargs["trashed_at"] = time.time()
+                elif action == "restore":
+                    upsert_kwargs["trashed_at"] = None
+                    upsert_kwargs["archived"] = False
+                elif action == "move":
+                    upsert_kwargs["folder"] = norm_folder
+
+                created_keys = studio_db.meta_upsert_many(
+                    target_ids, **upsert_kwargs, db=db
+                )
+                for pid in target_ids:
+                    if pid in created_keys:
+                        project_store.sync_project_index(pid, db=db)
+
+    succeeded = [pid for pid in ordered_ids if pid not in error_by_id]
+    failed = [{"id": pid, "error": error_by_id[pid]} for pid in ordered_ids if pid in error_by_id]
     return {"ok": True, "succeeded": succeeded, "failed": failed}
 
 

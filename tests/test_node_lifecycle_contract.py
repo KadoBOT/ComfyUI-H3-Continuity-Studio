@@ -676,9 +676,13 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_invalid(story_node.H3C_ReleaseLocalAI, release_id="")
 
         # Windows / JoinChain
-        self._assert_valid(windows.H3C_ContextWindows, context_length=124, context_overlap=39, fuse_method="pyramid")
+        self._assert_valid(windows.H3C_ContextWindows, context_length=124, context_overlap=39, fuse_method="pyramid",
+                           min_frames=0)
+        self._assert_valid(windows.H3C_ContextWindows, context_length=124, context_overlap=39, fuse_method="pyramid",
+                           min_frames=362)
         self._assert_invalid(windows.H3C_ContextWindows, context_length=5)
         self._assert_invalid(windows.H3C_ContextWindows, fuse_method="bad")
+        self._assert_invalid(windows.H3C_ContextWindows, min_frames=-1)
 
         self._assert_valid(windows.H3C_JoinChain, name="timeline", first_segment=1, last_segment=0)
         self._assert_invalid(windows.H3C_JoinChain, name=".bad")
@@ -693,12 +697,14 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_valid(
             protection.H3C_ContinuityProtection,
             strength=0.7, mode="full", attention_balance=1.0, attention_blocks="31-33, 47",
-            feature_guard=0.55, tail_noise_aug=0.0,
+            feature_guard=0.55, tail_noise_aug=0.0, on_context_windows="auto",
         )
+        self._assert_valid(protection.H3C_ContinuityProtection, on_context_windows="error")
         self._assert_invalid(protection.H3C_ContinuityProtection, strength=2.0)
         self._assert_invalid(protection.H3C_ContinuityProtection, mode="invalid")
         self._assert_invalid(protection.H3C_ContinuityProtection, attention_blocks="not-a-block")
         self._assert_invalid(protection.H3C_ContinuityProtection, tail_noise_aug=0.9)
+        self._assert_invalid(protection.H3C_ContinuityProtection, on_context_windows="ignore")
 
         # SceneMap
         self._assert_valid(scene_map.H3C_SceneMap, image="", layout=scene_map.DEFAULT_LAYOUT, megapixels=1.0)
