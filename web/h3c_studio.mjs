@@ -1354,11 +1354,15 @@ export class Studio {
     this.starterCta = el('div', 'h3cx-starter-cta');
     this.starterCta.hidden = true;
     const starterText = el('span', 'h3cx-starter-cta-text',
-      'Start from a premise and duration — generate timed clips, Cast, and clip prompts in one pass.');
+      'Build your first continuing sequence clip by clip — no AI setup required.');
     const starterActions = el('span', 'h3cx-starter-cta-actions');
-    const starterStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'), 'h3ct-primary');
-    const starterCastBtn = button('Open Cast', 'Open the Cast workspace to build characters, places, and visual style', () => this.openFocus('cast'));
-    starterActions.append(starterStoryBtn, starterCastBtn);
+    this.starterClipBtn = button('Start writing Clip 1', 'Create or select Clip 1 and focus its prompt', () => this.startWritingClip1(), 'h3ct-primary');
+    this.starterSecondClipBtn = button('+ Add second clip', 'Ensure Clip 1 exists and append a continuing Clip 2', () => this.addSecondClip());
+    this.starterStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
+    this.starterStoryBtn.hidden = true;
+    this.starterCastBtn = button('Open Cast', 'Open the Cast workspace to build characters, places, and visual style', () => this.openFocus('cast'));
+    this.starterCastBtn.hidden = true;
+    starterActions.append(this.starterClipBtn, this.starterSecondClipBtn, this.starterStoryBtn, this.starterCastBtn);
     this.starterCta.append(starterText, starterActions);
     this.player = player;
     player.append(views, this.continuousExportNote, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
@@ -1451,9 +1455,14 @@ export class Studio {
     });
     this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
     this.emptyInspector = el('div', 'h3cx-note h3cx-empty-inspector');
+    const emptyInspectorActions = el('span', 'h3cx-starter-cta-actions');
+    this.emptyInspectorClipBtn = button('+ Add Clip 1', 'Create Clip 1 and open its prompt in the Clip Inspector', () => this.startWritingClip1(), 'h3ct-primary');
+    this.emptyInspectorStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
+    this.emptyInspectorStoryBtn.hidden = true;
+    emptyInspectorActions.append(this.emptyInspectorClipBtn, this.emptyInspectorStoryBtn);
     this.emptyInspector.append(
-      el('span', null, 'Start with + Clip, click or drop video files onto a Timeline lane, or write a full story with AI.'),
-      button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'), 'h3ct-primary'),
+      el('span', null, 'Start with Clip 1 or drop a video file onto the Timeline lane.'),
+      emptyInspectorActions,
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -3103,6 +3112,7 @@ export class Studio {
     this.clipPromptButton.hidden = target === 'clip' || target === 'patch' || !editor?.box();
     this.inspectorTitle.hidden = false;
     this.emptyInspector.hidden = target !== 'clip' || !!editor?.box();
+    this.syncStarterCta();
     const patchBoxIdx = target === 'patch'
       ? (editor?.state?.boxes?.findIndex((b) => b.id === this.inspectorTarget.boxId) ?? -1)
       : -1;
@@ -5213,6 +5223,7 @@ export class Studio {
       if (host !== this.host || !res?.settings) return;
       const s = res.settings;
       host.setAiHttpReady?.(Boolean(s.base_url?.trim() && s.model?.trim()));
+      this.syncStarterCta();
       backendSelect.value = this._userToggledBackend ?? (s.preferred_backend || 'auto');
       if (document.activeElement !== urlInput) urlInput.value = s.base_url || '';
       if (document.activeElement !== modelInput) modelInput.value = s.model || '';
@@ -5268,6 +5279,7 @@ export class Studio {
           applyAiResponse(fresh);
         } else {
           host.setAiHttpReady?.(Boolean((saved?.settings?.base_url ?? urlInput.value).trim() && (saved?.settings?.model ?? modelInput.value).trim()));
+          this.syncStarterCta();
           syncKeyStatus();
         }
         backendNote.textContent = 'AI settings saved.';
@@ -6690,7 +6702,60 @@ export class Studio {
         && isStarterBlankTimeline(editor?.state, (item) => editor?.statusOf?.(item));
       this.starterCta.hidden = !showStarter;
     }
+    this.syncStarterCta();
     this.syncTransport?.();
+  }
+
+  _hasStarterAi() {
+    const host = this.host;
+    if (!host) return false;
+    return Boolean(host.story?.() || host.hasTextGenerator?.() || host.hasTextAi?.());
+  }
+
+  _hasStarterCastContext() {
+    const state = this.host?.editor?.state;
+    if (Array.isArray(state?.bible?.entities) && state.bible.entities.length > 0) return true;
+    const connected = this.host?.connected?.();
+    if (!connected || typeof connected !== 'object') return false;
+    return ['images', 'audios', 'videos', 'video_audios'].some(
+      (key) => Array.isArray(connected[key]) && connected[key].length > 0
+    );
+  }
+
+  syncStarterCta() {
+    const aiReady = this._hasStarterAi();
+    const hasCast = this._hasStarterCastContext();
+    if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
+    if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
+    if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+  }
+
+  startWritingClip1() {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    if ((editor.state?.boxes?.length ?? 0) === 0) {
+      editor.addBox();
+    } else if (editor.selected !== 0 && typeof editor.select === 'function') {
+      editor.select(0);
+    }
+    const boxId = editor.box()?.id ?? editor.state?.boxes?.[0]?.id ?? null;
+    this.inspect({ kind: 'clip', box: boxId, reveal: true });
+    editor.focusClipPrompt?.();
+  }
+
+  addSecondClip() {
+    const editor = this.host?.editor;
+    if (!editor) return;
+    if ((editor.state?.boxes?.length ?? 0) === 0) {
+      editor.addBox();
+    }
+    if ((editor.state?.boxes?.length ?? 0) === 1) {
+      editor.addBox();
+    } else if ((editor.state?.boxes?.length ?? 0) >= 2 && editor.selected !== 1 && typeof editor.select === 'function') {
+      editor.select(1);
+    }
+    const boxId = editor.box()?.id ?? editor.state?.boxes?.[1]?.id ?? null;
+    this.inspect({ kind: 'clip', box: boxId, reveal: true });
   }
 
   chosenLabel(chosen) {
