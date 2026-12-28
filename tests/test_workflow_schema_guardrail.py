@@ -27,6 +27,7 @@ REFERENCE_WORKFLOW_NAME = "h3c_reference_all_nodes_studio.json"
 WIDGET_INPUT_KINDS = {"String", "Int", "Float", "Boolean", "Combo"}
 CONTROL_AFTER_GENERATE_OPTIONS = ("fixed", "increment", "decrement", "randomize")
 SEED_WIDGET_NAMES = {"seed", "noise_seed"}
+MODEL_LOADER_NODE_TYPES = ("UNETLoader", "CLIPLoader", "VAELoader", "LoraLoaderModelOnly")
 
 _UNRESOLVED = object()
 
@@ -559,6 +560,33 @@ def validate_workflow_against_schemas(
     return errors
 
 
+def find_backslash_model_loader_paths(workflow_name: str, data: dict[str, Any]) -> list[str]:
+    """Return errors for any backslash inside model-loader widget values (ignoring prompt strings)."""
+    errors: list[str] = []
+    for node in data.get("nodes", []):
+        if not isinstance(node, dict):
+            continue
+        ntype = str(node.get("type", ""))
+        if ntype not in MODEL_LOADER_NODE_TYPES:
+            continue
+        nid = node.get("id")
+        raw_wv = node.get("widgets_values")
+        if isinstance(raw_wv, list):
+            for idx, val in enumerate(raw_wv):
+                if isinstance(val, str) and "\\" in val:
+                    errors.append(
+                        f"{workflow_name} node id={nid} ({ntype}) widgets_values[{idx}] contains backslash: {val!r}"
+                    )
+        wvn = node.get("widgets_values_named")
+        if isinstance(wvn, dict):
+            for key, val in wvn.items():
+                if isinstance(val, str) and "\\" in val:
+                    errors.append(
+                        f"{workflow_name} node id={nid} ({ntype}) widgets_values_named[{key!r}] contains backslash: {val!r}"
+                    )
+    return errors
+
+
 class WorkflowSchemaGuardrailTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -623,11 +651,54 @@ class WorkflowSchemaGuardrailTest(unittest.TestCase):
                         )
 
     def test_litegraph_discovery_excludes_non_workflow_json_by_structure(self) -> None:
+        top_level_json = sorted(EXAMPLES_DIR.glob("*.json"))
+        for path in top_level_json:
+            with self.subTest(example=path.name):
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.assertIsInstance(
+                    data.get("nodes"),
+                    list,
+                    f"Top-level examples/{path.name} must be a LiteGraph workflow with a 'nodes' list "
+                    "(move non-workflow project JSON files into examples/projects/)",
+                )
         names = [path.name for path, _ in self.workflows]
         self.assertEqual(len(names), 14, f"Expected 14 LiteGraph workflows in examples/, found: {names}")
+        self.assertEqual(len(top_level_json), 14, f"Expected all 14 top-level examples/*.json to be workflows")
         self.assertIn("h3c_first_sequence_starter.json", names)
         self.assertNotIn("memory_demo.json", names)
         self.assertNotIn("whisper-source30.json", names)
+        self.assertTrue((EXAMPLES_DIR / "projects" / "memory_demo.json").is_file())
+        self.assertTrue((EXAMPLES_DIR / "projects" / "whisper-source30.json").is_file())
+
+    def test_model_loader_widgets_use_forward_slashes(self) -> None:
+        for path, data in self.workflows:
+            with self.subTest(workflow=path.name):
+                errors = find_backslash_model_loader_paths(path.name, data)
+                self.assertEqual(
+                    errors,
+                    [],
+                    f"Windows backslash model path detected in examples/{path.name}:\n  - " + "\n  - ".join(errors),
+                )
+
+        # Negative check: loader widget with backslash fails, while H3C_Timeline prompt text is ignored
+        starter_data = next(data for path, data in self.workflows if path.name == "h3c_first_sequence_starter.json")
+        bad_loader = copy.deepcopy(starter_data)
+        unet = next(n for n in bad_loader["nodes"] if n["type"] == "UNETLoader")
+        unet["widgets_values"][0] = r"minimax-h3\model.safetensors"
+        bad_errors = find_backslash_model_loader_paths("h3c_first_sequence_starter.json", bad_loader)
+        self.assertTrue(
+            any("UNETLoader" in err and "widgets_values[0]" in err for err in bad_errors),
+            f"Expected backslash error on UNETLoader, got: {bad_errors}",
+        )
+
+        prompt_with_backslash = copy.deepcopy(starter_data)
+        tl = next(n for n in prompt_with_backslash["nodes"] if n["type"] == "H3C_Timeline")
+        tl["widgets_values"][6] = r'{"version":1,"boxes":[{"prompt":"line1\nline2"}]}'
+        self.assertEqual(
+            find_backslash_model_loader_paths("h3c_first_sequence_starter.json", prompt_with_backslash),
+            [],
+            "Free-text prompt strings on H3C_Timeline must not trigger loader backslash check",
+        )
 
     def test_all_bundled_litegraph_workflows_match_h3c_schemas(self) -> None:
         for path, data in self.workflows:

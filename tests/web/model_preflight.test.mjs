@@ -63,7 +63,7 @@ function setupStudioDom() {
   globalThis.localStorage = { getItem: () => null, setItem() {} };
 }
 
-function loadStarterWorkflowPrompt() {
+function loadStarterWorkflowPrompt({ mismatchLoaders = false } = {}) {
   const wf = JSON.parse(fs.readFileSync('examples/h3c_first_sequence_starter.json', 'utf8'));
   const output = {};
   const byId = new Map(wf.nodes.map((n) => [n.id, n]));
@@ -81,6 +81,13 @@ function loadStarterWorkflowPrompt() {
       inputs,
       _meta: { title: node.title || node.type },
     };
+  }
+  if (mismatchLoaders) {
+    // Simulate Windows-exported backslash paths that do not match POSIX installed paths in /object_info.
+    for (const [nodeId, key] of [['1', 'unet_name'], ['2', 'clip_name'], ['3', 'vae_name'], ['4', 'vae_name']]) {
+      const val = output[nodeId]?.inputs?.[key];
+      if (typeof val === 'string') output[nodeId].inputs[key] = val.replaceAll('/', '\\');
+    }
   }
   const timelineNode = wf.nodes.find((n) => n.type === 'H3C_Timeline');
   return { workflow: wf, output, timelineId: String(timelineNode.id), byId };
@@ -139,7 +146,7 @@ test('extractObjectInfoMetadata keeps output_node flags and model loader combos 
 });
 
 test('runModelPreflight catches all four missing starter workflow loaders and ranks compatible installed suggestions', () => {
-  const { workflow, output, timelineId } = loadStarterWorkflowPrompt();
+  const { workflow, output, timelineId } = loadStarterWorkflowPrompt({ mismatchLoaders: true });
   const meta = extractObjectInfoMetadata(STARTER_OBJECT_INFO_INSTALLED);
   const outputs = videoOutputs({ output, workflow }, timelineId, meta.outputNodes);
   const isolated = isolateVideoPrompt({ output, workflow }, timelineId, outputs);
@@ -291,7 +298,7 @@ test('Studio displays inline preflight banner, single-clip Retry/Dismiss control
   };
 
   // 1) Missing models preflight banner shows all 4 starter entries + Jump to node + Re-check & Render.
-  const { workflow, output, timelineId } = loadStarterWorkflowPrompt();
+  const { workflow, output, timelineId } = loadStarterWorkflowPrompt({ mismatchLoaders: true });
   const meta = extractObjectInfoMetadata(STARTER_OBJECT_INFO_INSTALLED);
   const isolated = isolateVideoPrompt({ output, workflow }, timelineId, videoOutputs({ output, workflow }, timelineId, meta.outputNodes));
   currentPreflight = runModelPreflight({ promptOutput: isolated.output, workflow: isolated.workflow, objectInfoMeta: meta });
@@ -396,7 +403,7 @@ test('TimelineHost end-to-end preflight blocks missing starter models, refreshes
       for (const fn of this.listeners.get(type) ?? []) fn({ detail });
     },
   };
-  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: true });
   const liveOutput = structuredClone(starterOutput);
   const graphNodes = new Map(workflow.nodes.map((n) => [n.id, { id: n.id, type: n.type, title: n.title }]));
   const rootGraph = {
