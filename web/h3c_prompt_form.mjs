@@ -1,10 +1,10 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {MentionLayer} from './h3c_mentions.mjs?v=3e1323c0dbef';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=bbce3eedd07f';
+import {MentionLayer} from './h3c_mentions.mjs?v=16d779e2a827';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=b0cf4d3e86f3';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=970973c35e9d';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=93a7f51cecd6';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=939390983770';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -258,21 +258,42 @@ export class PromptFormPanel {
       this.render();return;
     }
     if(!this.canLeave())return;
+    let removedNames='';
+    let stashedKept=null;
     if(cues.length) {
-      const names=[...new Set(cues.map(({entry})=>SHOT_FIELDS.find(f=>f.key===entry.value.key).prefix.replace(' N','')))].join(', ');
-      if(!globalThis.confirm?.(`Remove ${names} from this clip's prompt? Turning Advanced on again brings them back.`)){this.render();return;}
+      removedNames=[...new Set(cues.map(({entry})=>SHOT_FIELDS.find(f=>f.key===entry.value.key).prefix.replace(' N','')))].join(', ');
       const source=video.prompt;
       const next=replacePromptRanges(source,cues.map(({entry})=>{
         const start=entry.range.start-(source[entry.range.start-1]==='\n'?1:0);
         return {start,end:entry.range.end,before:source.slice(start,entry.range.end),text:''};
       }));
       if(this.editor.applyPrompt(source,next,{structural:true})===false){this.message='This prompt is read-only or changed.';this.render();return;}
-      this.advancedKept.set(id,{before:source,after:next,cues:cues.map(({section,entry})=>({section,shot:entry.shot,value:entry.value}))});
+      stashedKept={before:source,after:next,cues:cues.map(({section,entry})=>({section,shot:entry.shot,value:entry.value}))};
+      this.advancedKept.set(id,stashedKept);
       this.source=next;
     }
     this.advancedPins.delete(id);
     for(const slots of [this.effectSlots,this.actionSlots])for(const key of slots.keys())if(key.startsWith(id+':'))slots.delete(key);
     this.render();
+    if(removedNames&&stashedKept) {
+      this.editor.host?.showUndoToast?.(`Removed ${removedNames} from this clip's prompt`,{
+        onUndo:()=>{
+          this.advancedPins.set(id,true);
+          this.advancedKept.set(id,stashedKept);
+          if(typeof this.editor.host?.undo==='function') {
+            this.editor.host.undo();
+            const current=this.editor.video?.();
+            if(current&&current.id===id)this.source=current.prompt;
+          } else {
+            const current=this.editor.video?.();
+            if(current&&current.id===id)this.restoreAdvanced(current,stashedKept);
+          }
+          this.advancedPins.set(id,true);
+          this.advancedKept.set(id,stashedKept);
+          this.render();
+        },
+      });
+    }
   }
   restoreAdvanced(video,kept) {
     const source=video.prompt;let next=kept.before,lost=0;

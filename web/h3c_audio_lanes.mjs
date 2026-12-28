@@ -1,14 +1,14 @@
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import * as model from './h3c_timeline_model.mjs?v=6fe0103688ad';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=bf0f108d0860';
+import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=57529983e42f';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=767f832d1666';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
-import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
-import {freeAudioSlot} from './h3c_voices.mjs?v=3d2cc270350d';
+import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import {freeAudioSlot} from './h3c_voices.mjs?v=91f458aa5d19';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=b15ea56fe9b4';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=8e786f7233c0';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=cf039971c218';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -26,6 +26,56 @@ const CONNECTED_SLOTS = Array.from({length: model.MAX_REF_AUDIOS}, (_, i) => `au
 const SNAP_KEY = 'h3c-snap-to-beats';
 const MAX_CANVAS = 8192;
 const DEFAULT_TRACK_HEAD = 68;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+export function gainDbToPercent(gainDb) {
+  const num = Number.isFinite(Number(gainDb)) ? Number(gainDb) : 0;
+  const clamped = Math.max(model.AUDIO_GAIN_MIN_DB, Math.min(model.AUDIO_GAIN_MAX_DB, num));
+  return ((model.AUDIO_GAIN_MAX_DB - clamped) / (model.AUDIO_GAIN_MAX_DB - model.AUDIO_GAIN_MIN_DB)) * 100;
+}
+
+export function percentToGainDb(pct) {
+  const num = Number.isFinite(Number(pct)) ? Number(pct) : gainDbToPercent(0);
+  const clamped = Math.max(0, Math.min(100, num));
+  return model.AUDIO_GAIN_MAX_DB - (clamped / 100) * (model.AUDIO_GAIN_MAX_DB - model.AUDIO_GAIN_MIN_DB);
+}
+
+function updateMixOverlay(clipEl, clipDuration, gainDb, fadeInSec, fadeOutSec) {
+  if (!clipEl) return;
+  const dur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0 ? Number(clipDuration) : 0;
+  const { fade_in_sec: fin, fade_out_sec: fout } = model.clampAudioFades(fadeInSec, fadeOutSec, dur);
+  const yPct = gainDbToPercent(gainDb);
+  const inPct = dur > 0 ? Math.max(0, Math.min(100, (fin / dur) * 100)) : 0;
+  const outPct = dur > 0 ? Math.max(0, Math.min(100, (fout / dur) * 100)) : 0;
+  const outX = Math.max(inPct, 100 - outPct);
+
+  const refs = clipEl._mixOverlay;
+  if (refs) {
+    if (refs.fadeInPoly) {
+      refs.fadeInPoly.setAttribute('points', inPct > 0 ? `0,0 ${inPct.toFixed(2)},0 0,100` : '0,0 0,0 0,0');
+    }
+    if (refs.fadeOutPoly) {
+      refs.fadeOutPoly.setAttribute('points', outPct > 0 ? `${outX.toFixed(2)},0 100,0 100,100` : '100,0 100,0 100,0');
+    }
+    if (refs.gainCurve) {
+      const startY = inPct > 0 ? 100 : yPct;
+      const endY = outPct > 0 ? 100 : yPct;
+      refs.gainCurve.setAttribute(
+        'points',
+        `0,${startY.toFixed(2)} ${inPct.toFixed(2)},${yPct.toFixed(2)} ${outX.toFixed(2)},${yPct.toFixed(2)} 100,${endY.toFixed(2)}`,
+      );
+    }
+    if (refs.gainBar?.style) {
+      refs.gainBar.style.top = `${yPct.toFixed(2)}%`;
+    }
+    if (refs.fadeInHandle?.style) {
+      refs.fadeInHandle.style.left = `calc(${inPct.toFixed(2)}% - ${inPct > 0 ? 6 : 0}px)`;
+    }
+    if (refs.fadeOutHandle?.style) {
+      refs.fadeOutHandle.style.right = `calc(${outPct.toFixed(2)}% - ${outPct > 0 ? 6 : 0}px)`;
+    }
+  }
+}
 
 export function parseTrackHeadOffset(value, fallback = DEFAULT_TRACK_HEAD) {
   if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : fallback;
@@ -506,15 +556,51 @@ export class AudioLanes {
     if (!this.clips.length) {
       this.lanes.append(this.header);
     }
+    const anySolo = this.clips.some(c => c.solo === true);
+    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
     for (const recording of this.clips) {
       const clip=recording;
       const reference = this.editor.host.connected().audios.find(ref => ref.name === clip.slot);
       const title = reference?.replaced ? reference.title || 'Replacement unavailable' : clip.title || 'Audio';
       const lane = node('div', 'h3ct-audio-lane');
+      lane.dataset.audioSlot = clip.slot;
+      lane.classList.toggle('is-muted', recording.muted === true);
+      lane.classList.toggle('is-solo', recording.solo === true);
+      lane.classList.toggle('is-dimmed', anySolo && recording.solo !== true);
       lane.setAttribute('aria-label', `Audio lane @${clip.slot}`);
+      const laneControls = node('div', 'h3ct-audio-lane-controls');
+      const muteBtn = node('button', 'h3ct-audio-lane-btn h3ct-audio-mute', 'M');
+      muteBtn.type = 'button';
+      muteBtn.disabled = isReadOnly;
+      muteBtn.dataset.audioSlot = clip.slot;
+      muteBtn.dataset.handleKey = `audio-mute-${clip.slot}`;
+      muteBtn.classList.toggle('is-active', recording.muted === true);
+      muteBtn.setAttribute('aria-pressed', String(recording.muted === true));
+      muteBtn.setAttribute('aria-label', `Mute @${clip.slot} audio lane`);
+      muteBtn.title = recording.muted === true ? `Unmute @${clip.slot}` : `Mute @${clip.slot}`;
+      muteBtn.addEventListener('pointerdown', event => event.stopPropagation?.());
+      muteBtn.addEventListener('click', event => {
+        event.stopPropagation?.();
+        this.toggleLaneMute(recording.slot);
+      });
+      const soloBtn = node('button', 'h3ct-audio-lane-btn h3ct-audio-solo', 'S');
+      soloBtn.type = 'button';
+      soloBtn.disabled = isReadOnly;
+      soloBtn.dataset.audioSlot = clip.slot;
+      soloBtn.dataset.handleKey = `audio-solo-${clip.slot}`;
+      soloBtn.classList.toggle('is-active', recording.solo === true);
+      soloBtn.setAttribute('aria-pressed', String(recording.solo === true));
+      soloBtn.setAttribute('aria-label', `Solo @${clip.slot} audio lane`);
+      soloBtn.title = recording.solo === true ? `Unsolo @${clip.slot}` : `Solo @${clip.slot}`;
+      soloBtn.addEventListener('pointerdown', event => event.stopPropagation?.());
+      soloBtn.addEventListener('click', event => {
+        event.stopPropagation?.();
+        this.toggleLaneSolo(recording.slot);
+      });
+      laneControls.append(muteBtn, soloBtn);
       const video = node('div', 'h3ct-audio-video');
       video.style.width = `${100 * model.totalFrames(this.editor.state) / this.span}%`;
-      lane.append(video);
+      lane.append(video, laneControls);
       const spans=model.audioBoxSpans(this.editor.state),windows=resolveWindows(recording,spans);
       if(recording.box_windows)for(const [index,span] of spans.entries()) {
         const window=windows.find(w=>w.box===span.id);
@@ -588,7 +674,103 @@ export class AudioLanes {
         item.append(svg);
         if (pending) pending.fallback = svg;
       }
-      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
+      const gainDb = Number.isFinite(Number(recording.gain_db)) ? Number(recording.gain_db) : 0;
+      const fadeInSec = Number.isFinite(Number(recording.fade_in_sec)) && Number(recording.fade_in_sec) > 0 ? Number(recording.fade_in_sec) : 0;
+      const fadeOutSec = Number.isFinite(Number(recording.fade_out_sec)) && Number(recording.fade_out_sec) > 0 ? Number(recording.fade_out_sec) : 0;
+      const mixSvg = document.createElementNS(SVG_NS, 'svg');
+      mixSvg.setAttribute('class', 'h3ct-audio-mix-overlay');
+      mixSvg.setAttribute('viewBox', '0 0 100 100');
+      mixSvg.setAttribute('preserveAspectRatio', 'none');
+      mixSvg.setAttribute('aria-hidden', 'true');
+      const fadeInPoly = document.createElementNS(SVG_NS, 'polygon');
+      fadeInPoly.setAttribute('class', 'h3ct-audio-fade-mask fade-in');
+      const fadeOutPoly = document.createElementNS(SVG_NS, 'polygon');
+      fadeOutPoly.setAttribute('class', 'h3ct-audio-fade-mask fade-out');
+      const gainCurve = document.createElementNS(SVG_NS, 'polyline');
+      gainCurve.setAttribute('class', 'h3ct-audio-gain-curve');
+      mixSvg.append(fadeInPoly, fadeOutPoly, gainCurve);
+      item.append(mixSvg);
+      const gainText = gainDb !== 0 ? ` · ${gainDb > 0 ? '+' : ''}${gainDb.toFixed(1)} dB` : '';
+      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${gainText}${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
+      const slot = clip.slot;
+      const gainBar = node('div', 'h3ct-audio-gain-bar');
+      gainBar.dataset.audioSlot = slot;
+      gainBar.dataset.mixHandle = 'gain';
+      gainBar.title = `Drag vertically or use Arrow keys to adjust @${slot} gain (${gainDb >= 0 ? '+' : ''}${gainDb.toFixed(1)} dB)`;
+      gainBar.addEventListener('pointerdown', event => this.dragMix(event, recording, 'gain', item, clipDuration));
+      attachAccessibleSlider(gainBar, {
+        handleKey: `audio-gain-${slot}`,
+        label: `Audio @${slot} gain`,
+        hintKind: 'audioGain',
+        isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
+        getMin: () => model.AUDIO_GAIN_MIN_DB,
+        getMax: () => model.AUDIO_GAIN_MAX_DB,
+        getValue: () => {
+          const live = this.clips.find(c => c.slot === slot);
+          return Number.isFinite(Number(live?.gain_db)) ? Number(live.gain_db) : 0;
+        },
+        step: 1,
+        coarseStep: 6,
+        formatValue: (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(1)} dB`,
+        onStep: (deltaDb) => this.nudgeAudioGain(slot, deltaDb),
+      });
+      const fadeInHandle = node('div', 'h3ct-audio-fade-handle fade-in');
+      fadeInHandle.dataset.audioSlot = slot;
+      fadeInHandle.dataset.mixHandle = 'fade-in';
+      fadeInHandle.title = `Drag or use Arrow keys to adjust @${slot} fade-in (${fadeInSec.toFixed(2)} s)`;
+      fadeInHandle.addEventListener('pointerdown', event => this.dragMix(event, recording, 'fade-in', item, clipDuration));
+      attachAccessibleSlider(fadeInHandle, {
+        handleKey: `audio-fade-in-${slot}`,
+        label: `Audio @${slot} fade in`,
+        hintKind: 'audioFade',
+        isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
+        getMin: () => 0,
+        getMax: () => {
+          const live = this.clips.find(c => c.slot === slot);
+          if (!live) return 0;
+          const dur = Number(live.duration) || 0;
+          const fout = Number(live.fade_out_sec) || 0;
+          return Math.max(0, Math.round(Math.max(0, dur - fout) * 10));
+        },
+        getValue: () => {
+          const live = this.clips.find(c => c.slot === slot);
+          return Math.max(0, Math.round((Number(live?.fade_in_sec) || 0) * 10));
+        },
+        step: 1,
+        coarseStep: 10,
+        formatValue: (v) => `Fade in ${(Number(v) / 10).toFixed(1)}s`,
+        onStep: (deltaTenths) => this.nudgeAudioFade(slot, 'fade_in_sec', deltaTenths / 10),
+      });
+      const fadeOutHandle = node('div', 'h3ct-audio-fade-handle fade-out');
+      fadeOutHandle.dataset.audioSlot = slot;
+      fadeOutHandle.dataset.mixHandle = 'fade-out';
+      fadeOutHandle.title = `Drag or use Arrow keys to adjust @${slot} fade-out (${fadeOutSec.toFixed(2)} s)`;
+      fadeOutHandle.addEventListener('pointerdown', event => this.dragMix(event, recording, 'fade-out', item, clipDuration));
+      attachAccessibleSlider(fadeOutHandle, {
+        handleKey: `audio-fade-out-${slot}`,
+        label: `Audio @${slot} fade out`,
+        hintKind: 'audioFade',
+        isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
+        getMin: () => 0,
+        getMax: () => {
+          const live = this.clips.find(c => c.slot === slot);
+          if (!live) return 0;
+          const dur = Number(live.duration) || 0;
+          const fin = Number(live.fade_in_sec) || 0;
+          return Math.max(0, Math.round(Math.max(0, dur - fin) * 10));
+        },
+        getValue: () => {
+          const live = this.clips.find(c => c.slot === slot);
+          return Math.max(0, Math.round((Number(live?.fade_out_sec) || 0) * 10));
+        },
+        step: 1,
+        coarseStep: 10,
+        formatValue: (v) => `Fade out ${(Number(v) / 10).toFixed(1)}s`,
+        onStep: (deltaTenths) => this.nudgeAudioFade(slot, 'fade_out_sec', deltaTenths / 10),
+      });
+      item._mixOverlay = { svg: mixSvg, fadeInPoly, fadeOutPoly, gainCurve, gainBar, fadeInHandle, fadeOutHandle };
+      updateMixOverlay(item, clipDuration, gainDb, fadeInSec, fadeOutSec);
+      item.append(gainBar, fadeInHandle, fadeOutHandle);
       for (const edge of recording.box_windows || model.audioSourceDuration(clip) === null ? [] : ['left', 'right']) {
         const slot = clip.slot;
         const handle = node('div', `h3ct-audio-handle ${edge}`);
@@ -696,8 +878,143 @@ export class AudioLanes {
     if (next.start === live.start && next.duration === live.duration && next.source_start === live.source_start) return;
     this.editor.host?.undoStep?.();
     Object.assign(live, next);
+    if (!Object.hasOwn(next, 'fade_in_sec')) delete live.fade_in_sec;
+    if (!Object.hasOwn(next, 'fade_out_sec')) delete live.fade_out_sec;
     this.editor.commit();
     this.editor.host?.undoStep?.();
+  }
+
+  toggleLaneMute(slot) {
+    if (this.editor.readOnly?.length || this.editor.promptDraftsReady?.() === false) return;
+    const live = this.clips.find(c => c.slot === slot);
+    if (!live) return;
+    model.setAudioClipMix(live, { muted: live.muted !== true });
+    this.commitUndoStep();
+  }
+
+  toggleLaneSolo(slot) {
+    if (this.editor.readOnly?.length || this.editor.promptDraftsReady?.() === false) return;
+    const live = this.clips.find(c => c.slot === slot);
+    if (!live) return;
+    model.setAudioClipMix(live, { solo: live.solo !== true });
+    this.commitUndoStep();
+  }
+
+  nudgeAudioGain(slot, deltaDb) {
+    if (this.editor.readOnly?.length || this.editor.promptDraftsReady?.() === false || !deltaDb) return;
+    const live = this.clips.find(c => c.slot === slot);
+    if (!live) return;
+    const prev = Number.isFinite(Number(live.gain_db)) ? Number(live.gain_db) : 0;
+    const next = Math.max(model.AUDIO_GAIN_MIN_DB, Math.min(model.AUDIO_GAIN_MAX_DB, Number((prev + deltaDb).toFixed(3))));
+    if (Math.abs(next - prev) < 1e-6) return;
+    model.setAudioClipMix(live, { gain_db: next });
+    this.commitUndoStep();
+  }
+
+  nudgeAudioFade(slot, field, deltaSec) {
+    if (this.editor.readOnly?.length || this.editor.promptDraftsReady?.() === false || !deltaSec) return;
+    const live = this.clips.find(c => c.slot === slot);
+    if (!live) return;
+    const prev = Number.isFinite(Number(live[field])) ? Number(live[field]) : 0;
+    const dur = Number.isFinite(Number(live.duration)) ? Number(live.duration) : 0;
+    const otherField = field === 'fade_in_sec' ? 'fade_out_sec' : 'fade_in_sec';
+    const other = Number.isFinite(Number(live[otherField])) ? Number(live[otherField]) : 0;
+    const next = Math.max(0, Math.min(Math.max(0, dur - other), Number((prev + deltaSec).toFixed(4))));
+    if (Math.abs(next - prev) < 1e-6) return;
+    model.setAudioClipMix(live, { [field]: next });
+    this.commitUndoStep();
+  }
+
+  _syncInspectorMixInput(slot, key, value) {
+    if (this.settingsClip?.slot !== slot || !this.settings) return;
+    const inputs = this.settings.querySelectorAll?.(`[data-mix-input="${key}"]`) ?? [];
+    for (const input of inputs) {
+      input.value = String(Number(Number(value).toFixed(4)));
+    }
+  }
+
+  dragMix(event, clip, kind, clipEl, clipDuration) {
+    if (this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const dur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0
+      ? Number(clipDuration)
+      : (Number(clip.duration) || 0);
+    const beforeGain = Number.isFinite(Number(clip.gain_db)) ? Number(clip.gain_db) : 0;
+    const beforeFadeIn = Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0;
+    const beforeFadeOut = Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0;
+    let nextGain = beforeGain;
+    let nextFadeIn = beforeFadeIn;
+    let nextFadeOut = beforeFadeOut;
+
+    const rect = clipEl?.getBoundingClientRect?.() ?? {};
+    const clipHeight = Number.isFinite(rect.height) && rect.height > 4 ? rect.height : 36;
+    const fallbackWidth = ((this.laneTrackWidth() || 800) * dur * model.FPS) / Math.max(1, Number(this.span) || 1);
+    const clipWidth = Number.isFinite(rect.width) && rect.width > 4 ? rect.width : Math.max(20, fallbackWidth);
+
+    const restore = () => {
+      updateMixOverlay(clipEl, dur, beforeGain, beforeFadeIn, beforeFadeOut);
+      this._syncInspectorMixInput(clip.slot, 'gain_db', beforeGain);
+      this._syncInspectorMixInput(clip.slot, 'fade_in_sec', beforeFadeIn);
+      this._syncInspectorMixInput(clip.slot, 'fade_out_sec', beforeFadeOut);
+    };
+
+    bindPointerDrag({
+      target: this.root,
+      listenerTarget: this.root,
+      event,
+      dragThresholdPx: 0,
+      onStart: (e) => {
+        e?.preventDefault?.();
+        this.selectAudio(clip.slot);
+      },
+      onMove: (_e, { dx, dy }) => {
+        if (kind === 'gain') {
+          const deltaDb = -(dy / clipHeight) * (model.AUDIO_GAIN_MAX_DB - model.AUDIO_GAIN_MIN_DB);
+          const raw = Math.max(model.AUDIO_GAIN_MIN_DB, Math.min(model.AUDIO_GAIN_MAX_DB, beforeGain + deltaDb));
+          nextGain = Math.round(raw * 2) / 2;
+          updateMixOverlay(clipEl, dur, nextGain, beforeFadeIn, beforeFadeOut);
+          this._syncInspectorMixInput(clip.slot, 'gain_db', nextGain);
+        } else if (kind === 'fade-in') {
+          const deltaSec = (dx / clipWidth) * dur;
+          const maxIn = Math.max(0, dur - beforeFadeOut);
+          nextFadeIn = Math.max(0, Math.min(maxIn, Number((beforeFadeIn + deltaSec).toFixed(3))));
+          updateMixOverlay(clipEl, dur, beforeGain, nextFadeIn, beforeFadeOut);
+          this._syncInspectorMixInput(clip.slot, 'fade_in_sec', nextFadeIn);
+        } else if (kind === 'fade-out') {
+          const deltaSec = (-dx / clipWidth) * dur;
+          const maxOut = Math.max(0, dur - beforeFadeIn);
+          nextFadeOut = Math.max(0, Math.min(maxOut, Number((beforeFadeOut + deltaSec).toFixed(3))));
+          updateMixOverlay(clipEl, dur, beforeGain, beforeFadeIn, nextFadeOut);
+          this._syncInspectorMixInput(clip.slot, 'fade_out_sec', nextFadeOut);
+        }
+      },
+      onEnd: (_e, { dragged }) => {
+        if (!dragged) return;
+        const patch = {};
+        let changed = false;
+        if (kind === 'gain' && Math.abs(nextGain - beforeGain) > 1e-6) {
+          patch.gain_db = nextGain;
+          changed = true;
+        } else if (kind === 'fade-in' && Math.abs(nextFadeIn - beforeFadeIn) > 1e-6) {
+          patch.fade_in_sec = nextFadeIn;
+          changed = true;
+        } else if (kind === 'fade-out' && Math.abs(nextFadeOut - beforeFadeOut) > 1e-6) {
+          patch.fade_out_sec = nextFadeOut;
+          changed = true;
+        }
+        if (changed) {
+          model.setAudioClipMix(clip, patch);
+          this.commitUndoStep();
+        } else {
+          restore();
+        }
+      },
+      onCancel: () => {
+        restore();
+      },
+    });
   }
 
   drag(event, clip, mode, itemEl = null) {
@@ -909,7 +1226,12 @@ export class AudioLanes {
           return;
         }
         if (key === 'source_start') { clip.source_start = Math.min(value, Math.max(0, clip.source_duration - clip.duration)); }
-        else if (key === 'duration') clip.duration = Math.min(value, clip.source_duration - clip.source_start);
+        else if (key === 'duration') {
+          clip.duration = Math.min(value, clip.source_duration - clip.source_start);
+          if ((Number(clip.fade_in_sec) || 0) + (Number(clip.fade_out_sec) || 0) > clip.duration + 1e-9) {
+            model.setAudioClipMix(clip, { fade_in_sec: clip.fade_in_sec ?? 0, fade_out_sec: clip.fade_out_sec ?? 0 });
+          }
+        }
         else clip.start = value;
         input.value = String(Number(Number(clip[key]).toFixed(6)));
         this.commitUndoStep();
@@ -923,6 +1245,69 @@ export class AudioLanes {
     }
     layer.value = clip.layer ?? 'music'; layer.addEventListener('change', () => { clip.layer = layer.value; this.commitUndoStep(); });
     timing.append(layer); this.settings.append(timing);
+    const mixRow = node('div', 'h3ct-row h3ct-audio-mix-row');
+    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
+    const clipDur = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0 ? Number(clip.duration) : 0;
+    const mixSpecs = [
+      ['gain_db', 'Gain (dB)', model.AUDIO_GAIN_MIN_DB, model.AUDIO_GAIN_MAX_DB, '0.5', Number.isFinite(Number(clip.gain_db)) ? Number(clip.gain_db) : 0],
+      ['fade_in_sec', 'Fade in (s)', 0, Math.max(0, clipDur - (Number(clip.fade_out_sec) || 0)), '0.05', Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0],
+      ['fade_out_sec', 'Fade out (s)', 0, Math.max(0, clipDur - (Number(clip.fade_in_sec) || 0)), '0.05', Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0],
+    ];
+    for (const [key, label, min, max, step, currentVal] of mixSpecs) {
+      const field = node('label', 'h3ct-field', label);
+      const input = node('input', 'h3ct-number');
+      input.type = 'number';
+      input.min = String(min);
+      input.max = String(Number(max.toFixed(4)));
+      input.step = step;
+      input.value = String(Number(currentVal.toFixed(4)));
+      input.dataset.mixInput = key;
+      input.setAttribute('aria-label', label);
+      input.disabled = isReadOnly;
+      markCommittedNumberInput(input);
+      input.addEventListener('change', () => {
+        if (isReadOnly) return;
+        const raw = Number(input.value);
+        if (!Number.isFinite(raw)) {
+          input.value = String(Number((Number(clip[key]) || 0).toFixed(4)));
+          markCommittedNumberInput(input);
+          return;
+        }
+        model.setAudioClipMix(clip, { [key]: raw });
+        const applied = Number.isFinite(Number(clip[key])) ? Number(clip[key]) : 0;
+        input.value = String(Number(applied.toFixed(4)));
+        this.commitUndoStep();
+        markCommittedNumberInput(input);
+      });
+      field.append(input);
+      mixRow.append(field);
+    }
+    const muteField = node('label', 'h3ct-field', 'Mute');
+    const muteInput = node('input');
+    muteInput.type = 'checkbox';
+    muteInput.checked = clip.muted === true;
+    muteInput.disabled = isReadOnly;
+    muteInput.setAttribute('aria-label', 'Mute clip');
+    muteInput.addEventListener('change', () => {
+      if (isReadOnly) return;
+      model.setAudioClipMix(clip, { muted: muteInput.checked });
+      this.commitUndoStep();
+    });
+    muteField.append(muteInput);
+    const soloField = node('label', 'h3ct-field', 'Solo');
+    const soloInput = node('input');
+    soloInput.type = 'checkbox';
+    soloInput.checked = clip.solo === true;
+    soloInput.disabled = isReadOnly;
+    soloInput.setAttribute('aria-label', 'Solo clip');
+    soloInput.addEventListener('change', () => {
+      if (isReadOnly) return;
+      model.setAudioClipMix(clip, { solo: soloInput.checked });
+      this.commitUndoStep();
+    });
+    soloField.append(soloInput);
+    mixRow.append(muteField, soloField);
+    this.settings.append(mixRow);
     const description = node('textarea', 'h3ct-text'); description.rows = 2;
     description.setAttribute('aria-label', `Audio description for @${clip.slot}`);
     description.placeholder = `Describe @${clip.slot} for H3 Story: instruments, mood, rhythm, ambience or voice. Story Text descriptions can override this.`;

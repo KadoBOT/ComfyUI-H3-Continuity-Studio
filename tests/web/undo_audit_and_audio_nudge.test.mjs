@@ -218,9 +218,9 @@ test('AudioLanes: timing inputs, fit, lock, drag, and timed-text edits track com
   lanes.selected = 'audio4';
   lanes.render(240, 900);
 
-  // Audio timing number inputs are marked committed and allow Ctrl+Z after change
+  // Audio timing + mixing number inputs are marked committed and allow Ctrl+Z after change
   const audioNumInputs = findAll(lanes.settings, (n) => n.tagName === 'INPUT' && n.type === 'number');
-  assert.equal(audioNumInputs.length, 3);
+  assert.equal(audioNumInputs.length, 6);
   for (const inp of audioNumInputs) {
     assert.equal(historyShortcut(keyEvent(inp, {key: 'z', ctrlKey: true})), 'undo');
   }

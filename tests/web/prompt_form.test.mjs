@@ -99,22 +99,28 @@ test('every advanced shot detail has a category tab',()=>{
   }
   assert.deepEqual(SHOT_FIELDS.filter(f=>f.advanced).map(f=>f.prefix).filter(p=>!shown.has(p)),[]);
 });
-test('Advanced is on while the clip has advanced details; off removes them after confirming until it is on again',()=>{
+test('Advanced is on while the clip has advanced details; off removes them immediately with an Undo toast until it is on again',()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nStyle: Live-action\nLighting: Warm window light\nGaze: Down at the floor';
   const h=formHarness({prompt}),advanced=()=>advancedSwitch(h),field=label=>formField(h,label);
+  const toasts=[];
+  h.editor.host.showUndoToast=(message,opts)=>{toasts.push({message,opts});};
   const legend=advanced().parentNode.parentNode;
   assert.equal(legend.tagName,'LEGEND');assert.equal(h.panel.root.childNodes.find(n=>n.tagName==='LEGEND'),legend);
   assert.equal(advanced().getAttribute('aria-checked'),'true');
   openTab(h,'Lighting');assert.equal(field('Shot 1 Lighting').value,'Warm window light');
   openTab(h,'Acting');assert.equal(field('Shot 1 Gaze').value,'Down at the floor');
-  const asked=[];globalThis.confirm=message=>{asked.push(message);return false;};
-  advanced().click();
-  assert.equal(advanced().getAttribute('aria-checked'),'true');assert.equal(h.stored().boxes[0].prompt,prompt);
-  assert.match(asked[0],/Lighting, Gaze/);
-  globalThis.confirm=()=>true;
-  advanced().click();
+  let confirmCalled=false;
+  globalThis.confirm=()=>{confirmCalled=true;return false;};
+  try {
+    advanced().click();
+  } finally {
+    delete globalThis.confirm;
+  }
+  assert.equal(confirmCalled,false,'Advanced OFF must not invoke globalThis.confirm');
   assert.equal(advanced().getAttribute('aria-checked'),'false');
   assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nStyle: Live-action');
+  assert.equal(toasts.length,1);
+  assert.match(toasts[0].message,/Lighting, Gaze/);
   assert.deepEqual(tabNames(h).filter(n=>['Lighting','Acting'].includes(n)),[]);
   assert.equal(field('Shot 1 Gaze'),undefined);assert.equal(field('Shot 1 Style').value,'Live-action');
   assert.equal(field('Shot 1 add detail'),undefined);
@@ -122,15 +128,12 @@ test('Advanced is on while the clip has advanced details; off removes them after
   assert.equal(h.stored().boxes[0].prompt,prompt);
   openTab(h,'Lighting');assert.equal(field('Shot 1 Lighting').value,'Warm window light');
   assert.equal(h.history.entries.length,3);
-  delete globalThis.confirm;
 });
 test('Advanced brings removed details back into their shot after other edits, and an empty clip turns it on without changing text',()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] A room.\nStyle: Live-action\nLighting: Warm window light';
   const h=formHarness({prompt}),advanced=()=>advancedSwitch(h),field=label=>formField(h,label);
-  globalThis.confirm=()=>true;
   advanced().click();h.input('Shot 1 Style','3D CG');advanced().click();
   assert.equal(h.stored().boxes[0].prompt,'integrated_multimodal_description:\n[Shot 1] A room.\nStyle: 3D CG\nLighting: Warm window light');
-  delete globalThis.confirm;
   const basic=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] A room.'});
   assert.equal(advancedSwitch(basic).getAttribute('aria-checked'),'false');
   advancedSwitch(basic).click();

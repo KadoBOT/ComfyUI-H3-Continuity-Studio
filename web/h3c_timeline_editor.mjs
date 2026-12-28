@@ -1,41 +1,41 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
-import {TrackEditor} from './h3c_track_editor.mjs?v=498352aaa337';
+import {TrackEditor} from './h3c_track_editor.mjs?v=cbddc6687bf4';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=3e1323c0dbef';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=16d779e2a827';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=7549cdafe8e8';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=4c8cf453fda8';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=6fe0103688ad';
-import * as videoLayers from './h3c_layers.mjs?v=6fe0103688ad';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=ccee57a58f0e';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=6fe0103688ad';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=c4b0731e99b1';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=4a8e637c8387';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=af1a976eb852';
+import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
+import * as videoLayers from './h3c_layers.mjs?v=9130e14dff74';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=5b23960a158f';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=9130e14dff74';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=ed9f6c926759';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=4302600a4f18';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=b0b4042dab4d';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=d63226c7d6bc';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0ee7a5a15bed';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=d14614940ec1';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
-import { CastPage } from './h3c_cast.mjs?v=abee24556b25';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b6c0d3e4bad8';
+import { CastPage } from './h3c_cast.mjs?v=0282e8157dd9';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=0bcf2cf33722';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=8189851d0e60';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=14a003c28483';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=f8c9765b0aa2';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=b44e8c8c520d';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=41c81387ebb4';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=db31c8e66003';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4a6215097572';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=37397cb14b9d';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=8743c0c6f9ea';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
+import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=27012eb71a6d';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=77fbb327b39c';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=388886aa4a31';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=112cdad4a2a8';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=8e786f7233c0';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=25ac357d2935';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=cf039971c218';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 import {
@@ -408,6 +408,28 @@ const CSS = `
 .h3ct-audio-handle.left { left: 0; } .h3ct-audio-handle.left::after { left: 0; }
 .h3ct-audio-handle.right { right: 0; } .h3ct-audio-handle.right::after { right: 0; }
 .h3ct-audio-handle:hover::after { background: #72b8adaa; }
+.h3ct-audio-lane.is-muted .h3ct-audio-clip, .h3ct-audio-lane.is-dimmed .h3ct-audio-clip { opacity: .38; filter: grayscale(.55); }
+.h3ct-audio-lane-controls { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; gap: 3px; z-index: 6; }
+.h3ct-audio-lane-btn { width: 20px; height: 20px; padding: 0; border-radius: 3px; border: 1px solid #486064; background: rgba(18, 24, 28, 0.88);
+  color: #cfe0e2; font: 700 10px/1 system-ui, sans-serif; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.h3ct-audio-lane-btn:hover:not(:disabled) { border-color: #7ec8bc; color: #fff; }
+.h3ct-audio-lane-btn:focus-visible { outline: 2px solid #ffd166; outline-offset: 1px; }
+.h3ct-audio-lane-btn.h3ct-audio-mute.is-active { background: #b83b3b; border-color: #f08a8a; color: #fff; }
+.h3ct-audio-lane-btn.h3ct-audio-solo.is-active { background: #c28e1c; border-color: #ffd166; color: #111; }
+.h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+.h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
+.h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: .92; }
+.h3ct-audio-gain-bar { position: absolute; left: 8px; right: 8px; height: 10px; transform: translateY(-50%); cursor: ns-resize; z-index: 3; touch-action: none; }
+.h3ct-audio-gain-bar::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%);
+  background: rgba(255, 209, 102, 0.82); border-radius: 1px; pointer-events: none; transition: background-color .12s ease, height .12s ease; }
+.h3ct-audio-gain-bar:hover::after, .h3ct-audio-gain-bar:active::after { height: 3px; background: #ffe08a; }
+.h3ct-audio-fade-handle { position: absolute; top: 0; width: 12px; height: 12px; cursor: ew-resize; z-index: 5; touch-action: none; }
+.h3ct-audio-fade-handle::after { content: ''; position: absolute; top: 1px; width: 8px; height: 8px; border-radius: 2px;
+  background: #ffd166; border: 1px solid #101218; pointer-events: none; transition: transform .12s ease, background-color .12s ease; }
+.h3ct-audio-fade-handle.fade-in::after { left: 1px; }
+.h3ct-audio-fade-handle.fade-out::after { right: 1px; }
+.h3ct-audio-fade-handle:hover::after, .h3ct-audio-fade-handle:active::after { background: #fff0b3; transform: scale(1.15); }
+.h3ct-audio-mix-badge { font-size: 10px; opacity: .9; color: #ffe08a; }
 .h3ct-audio-settings { padding: 3px; } .h3ct-audio-settings > * { margin-bottom: 4px; }
 .h3ct-audio-settings audio { width: min(100%, 340px); height: 30px; }
 .h3ct-box { position: absolute; top: 6px; bottom: 6px; overflow: hidden; cursor: pointer;
@@ -2232,20 +2254,17 @@ export class TimelineEditor {
     return true;
   }
 
-  detachPromptSpec({ skipConfirm = false } = {}) {
+  detachPromptSpec({ skipConfirm: _skipConfirm = false } = {}) {
     const video = this.video?.();
     if (this.readOnly.length || !video?.prompt_spec) return false;
     if (this.promptDraftsReady?.() === false) return false;
-    if (!skipConfirm && typeof globalThis.confirm === 'function'
-        && !globalThis.confirm(PROMPT_MODE_LABELS.detachConfirm)) {
-      return false;
-    }
     video.prompt = compilePromptSpec(video.prompt_spec, { carryMs: this.promptCarryMs() });
     delete video.prompt_spec;
     this.host?.undoStep?.();
     this.commit();
     this.host?.undoStep?.();
     this.renderPrompt();
+    this.host?.showUndoToast?.(`Detached clip from ${PROMPT_MODE_LABELS.structured}`);
     return true;
   }
 
@@ -2706,6 +2725,7 @@ export class TimelineEditor {
   // is asked first.
   move(delta) {
     if(this.promptDraftsReady?.()===false)return;
+    if(this.readOnly.length)return;
     if(tracks.enabled(this.state))return this.trackEditor.move(delta);
     this.syncSelectedIds();
     const context = this.host.context();
@@ -2717,7 +2737,6 @@ export class TimelineEditor {
       const order = step < 0 ? indices : [...indices].reverse();
       for (const idx of order) model.moveBox(trial, idx, step, context);
       const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
-      if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
       this.host.undoStep?.();
       for (const idx of order) model.moveBox(this.state, idx, step, context);
       if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
@@ -2726,17 +2745,22 @@ export class TimelineEditor {
       this.commit();
       this.host.undoStep?.();
       this.inspectClip();
+      if (stacked >= 0) this.host.showUndoToast?.(`Switched clip ${stacked + 2} to Cut after reorder`);
       return;
     }
+    const target = this.selected + delta;
+    if (target < 0 || target >= this.state.boxes.length) return;
     const trial = model.parseState(model.serialize(this.state));
     model.moveBox(trial, this.selected, delta, context);
     const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
-    if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
+    this.host.undoStep?.();
     this.selected = model.moveBox(this.state, this.selected, delta, context);
     this.selectionAnchor = this.selected;
     if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
     this.commit();
+    this.host.undoStep?.();
     this.inspectClip();
+    if (stacked >= 0) this.host.showUndoToast?.(`Switched clip ${stacked + 2} to Cut after reorder`);
   }
 
   duplicate() {
@@ -2764,13 +2788,16 @@ export class TimelineEditor {
     const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
     if (!targets.length) return false;
     const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
-    if (multiVideo.length) {
-      const msg = targets.length === 1
-        ? `Delete clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos?`
-        : `Delete ${targets.length} selected clips (including ${multiVideo.length} with multiple videos)?`;
-      if (!globalThis.confirm?.(msg)) return false;
+    const undoMsg = multiVideo.length
+      ? (targets.length === 1
+        ? `Deleted clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos`
+        : `Deleted ${targets.length} clips (${multiVideo.length} with multiple videos)`)
+      : '';
+    if (tracks.enabled(this.state)) {
+      const ok = this.trackEditor.deleteSelected({ lift, ids: targetIds });
+      if (ok && undoMsg) this.host.showUndoToast?.(undoMsg);
+      return ok;
     }
-    if (tracks.enabled(this.state)) return this.trackEditor.deleteSelected({ lift, ids: targetIds });
     this.picked = null;
     this.host.undoStep?.();
     const descending = [...targets].sort((a, b) => b - a);
@@ -2784,6 +2811,7 @@ export class TimelineEditor {
     this.commit();
     this.host.undoStep?.();
     this.inspectClip();
+    if (undoMsg) this.host.showUndoToast?.(undoMsg);
     return true;
   }
 
@@ -6301,29 +6329,36 @@ export class TimelineEditor {
     return videoLayers.clampSwitch(trial, index) ? '' : 'This clip is too short for another swap with this fade.';
   }
 
-  // Adds a video to the selected clip. A Continue clip after it must become a Cut first, so that is asked.
+  // Adds a video to the selected clip. A Continue clip after it becomes a Cut and can be undone in one step.
   addVideo() {
     const index = this.selected;
     if (this.addVideoBlocked(index) || this.readOnly.length) return;
-    const question = videoLayers.continueAfterStack(this.state, index, true);
-    if (question) {
-      if (!globalThis.confirm?.(question)) return;
-      this.state.boxes[index + 1].cut = true;
-    }
+    const switchedContinue = Boolean(videoLayers.continueAfterStack(this.state, index, true));
+    this.host.undoStep?.();
+    if (switchedContinue) this.state.boxes[index + 1].cut = true;
     delete this.state.boxes[index].loop_to_start;
     this.picked = videoLayers.addVideo(this.state, index);
     this.commit();
+    this.host.undoStep?.();
+    if (switchedContinue) {
+      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${index + 2} to Cut`);
+    }
   }
 
   // Off keeps only the main video; the removed videos' prompts come back with Undo.
   toggleVideos(on) {
     if (on) return this.addVideo();
+    if (this.readOnly.length) return;
     const box = this.box(), others = box?.layers ?? [];
     if (!others.length) return;
-    if (!globalThis.confirm?.(`Remove ${others.length === 1 ? 'the other video' : `the other ${others.length} videos`} of clip ${this.selected + 1} and its switch?`)) return;
+    const count = others.length;
+    const clipNum = this.selected + 1;
+    this.host.undoStep?.();
     for (const layer of [...others]) videoLayers.removeVideo(this.state, this.selected, layer.id);
     this.picked = null;
     this.commit();
+    this.host.undoStep?.();
+    this.host.showUndoToast?.(`Removed ${count === 1 ? '1 other video' : `${count} other videos`} from clip ${clipNum}`);
   }
 
   // Off clears both frames, kept until the switch comes back on; on with nothing kept shows the empty pickers.

@@ -7,26 +7,27 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=173172434044';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=4a8e637c8387';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=4302600a4f18';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6fe0103688ad';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=9130e14dff74';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=db31c8e66003';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=a64f27ab69ee';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=37397cb14b9d';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=e1047eeb86b2';
 import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bb8a94ec935b';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=27012eb71a6d';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5010ef967188';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=77fbb327b39c';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
@@ -524,6 +525,13 @@ const CSS = `
 .h3cx-export-status.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
 .h3cx-toast-dismiss { margin-left:auto; min-height:22px !important; min-width:22px !important; padding:0 6px !important; background:transparent !important; border-color:transparent !important; color:inherit !important; opacity:.82; }
 .h3cx-toast-dismiss:hover:not(:disabled) { background:#ffffff18 !important; opacity:1; }
+.h3cx-undo-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:rgba(30,32,36,.97); color:#e2e2e8; border:1px solid #424754; font-size:12px; }
+.h3cx-undo-toast[hidden] { display:none !important; }
+.h3cx-undo-toast-text { flex:1 1 auto; min-width:0; color:#e2e2e8; }
+.h3cx-studio .h3cx-undo-toast-action { min-height:24px; padding:2px 8px; border:1px solid transparent; border-radius:4px; background:transparent; color:#adc6ff; font-size:12px; font-weight:600; }
+.h3cx-studio .h3cx-undo-toast-action:hover:not(:disabled) { background:#282a2e; color:#d8e2ff; border-color:#424754; }
+.h3cx-studio .h3cx-undo-toast-action:focus-visible { outline:2px solid #8fbcff; outline-offset:1px; }
+.h3cx-undo-toast-dismiss { margin-left:0; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
 .h3cx-continuous-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; font-size:12px; color:#dfe6f2; }
@@ -1014,7 +1022,7 @@ export class Studio {
     // Selecting an edge also updates the inspector; keep the visible track available to measure and finish the trim.
     root.addEventListener('pointerdown', (event) => {
       if (event.button === 0 && this.mobileMedia.matches && this.mobilePage === 'timeline'
-        && event.target.closest('.h3ct-handle, .h3ct-audio-handle')) this.trimmingPointer = event.pointerId;
+        && event.target.closest('.h3ct-handle, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) this.trimmingPointer = event.pointerId;
     }, true);
     for (const name of ['pointerup', 'pointercancel']) root.addEventListener(name, (event) => {
       if (event.pointerId === this.trimmingPointer) this.trimmingPointer = null;
@@ -1298,6 +1306,48 @@ export class Studio {
       if (event?.relatedTarget && this.syncNoticeBanner.contains?.(event.relatedTarget)) return;
       this._syncNoticeFocus = false;
       this._resumeSyncNoticeTimer();
+    });
+
+    this.undoToast = el('div', 'h3cx-undo-toast');
+    this.undoToast.setAttribute('role', 'status');
+    this.undoToast.setAttribute('aria-live', 'polite');
+    this.undoToast.hidden = true;
+    this.undoToastText = el('span', 'h3cx-undo-toast-text', '');
+    this.undoToastActionBtn = button('Undo', 'Undo the last edit', () => {
+      const cb = this._undoToastOnUndo;
+      this.hideUndoToast();
+      if (typeof cb === 'function') cb();
+      else this.host?.undo?.();
+    }, 'h3cx-undo-toast-action');
+    this.undoToastDismissBtn = button('×', 'Dismiss notification', () => {
+      const cb = this._undoToastOnDismiss;
+      this.hideUndoToast();
+      cb?.();
+    }, 'h3cx-toast-dismiss h3cx-undo-toast-dismiss');
+    this.undoToastDismissBtn.setAttribute('aria-label', 'Dismiss notification');
+    this.undoToast.append(this.undoToastText, this.undoToastActionBtn, this.undoToastDismissBtn);
+    this._undoToastHover = false;
+    this._undoToastFocus = false;
+    this._undoToastTimer = null;
+    this._undoToastAutoMs = 0;
+    this._undoToastOnUndo = null;
+    this._undoToastOnDismiss = null;
+    this.undoToast.addEventListener('pointerenter', () => {
+      this._undoToastHover = true;
+      this._pauseUndoToastTimer();
+    });
+    this.undoToast.addEventListener('focusin', () => {
+      this._undoToastFocus = true;
+      this._pauseUndoToastTimer();
+    });
+    this.undoToast.addEventListener('pointerleave', () => {
+      this._undoToastHover = false;
+      this._resumeUndoToastTimer();
+    });
+    this.undoToast.addEventListener('focusout', (event) => {
+      if (event?.relatedTarget && this.undoToast.contains?.(event.relatedTarget)) return;
+      this._undoToastFocus = false;
+      this._resumeUndoToastTimer();
     });
 
     const activity = el('div', 'h3cx-activity');
@@ -1758,7 +1808,7 @@ export class Studio {
     this.toasts = el('div', 'h3cx-toasts');
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
-    this.toasts.append(this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
+    this.toasts.append(this.undoToast, this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
     root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
@@ -2350,6 +2400,58 @@ export class Studio {
     if (this.syncNoticeBanner) this.syncNoticeBanner.hidden = true;
   }
 
+  _isUndoToastHeld() {
+    return Boolean(this._undoToastHover || this._undoToastFocus
+      || this.undoToast?.matches?.(':hover')
+      || (typeof document !== 'undefined' && document.activeElement && this.undoToast?.contains?.(document.activeElement)));
+  }
+
+  _pauseUndoToastTimer() {
+    if (this._undoToastTimer) {
+      clearTimeout(this._undoToastTimer);
+      this._undoToastTimer = null;
+    }
+  }
+
+  _resumeUndoToastTimer() {
+    if (this.undoToast?.hidden || !(this._undoToastAutoMs > 0) || this._isUndoToastHeld()) return;
+    this._pauseUndoToastTimer();
+    const timer = setTimeout(() => {
+      this._undoToastTimer = null;
+      const cb = this._undoToastOnDismiss;
+      this.hideUndoToast();
+      cb?.();
+    }, this._undoToastAutoMs);
+    timer?.unref?.();
+    this._undoToastTimer = timer;
+  }
+
+  showUndoToast(message, {onUndo = null, onDismiss = null, autoHideMs = 6000} = {}) {
+    const text = String(message ?? '').trim();
+    if (!text) {
+      this.hideUndoToast();
+      return;
+    }
+    this._pauseUndoToastTimer();
+    setText(this.undoToastText, text);
+    this._undoToastOnUndo = typeof onUndo === 'function' ? onUndo : null;
+    this._undoToastOnDismiss = typeof onDismiss === 'function' ? onDismiss : null;
+    this._undoToastAutoMs = Number.isFinite(autoHideMs) && autoHideMs > 0 ? autoHideMs : 0;
+    if (this.undoToast) this.undoToast.hidden = false;
+    this._resumeUndoToastTimer();
+  }
+
+  hideUndoToast() {
+    this._pauseUndoToastTimer();
+    this._undoToastAutoMs = 0;
+    this._undoToastHover = false;
+    this._undoToastFocus = false;
+    this._undoToastOnUndo = null;
+    this._undoToastOnDismiss = null;
+    if (this.undoToastText) setText(this.undoToastText, '');
+    if (this.undoToast) this.undoToast.hidden = true;
+  }
+
   _isActivityHeld() {
     return Boolean(this._activityHover || this._activityFocus
       || this.activity?.matches?.(':hover')
@@ -2890,7 +2992,7 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
       });
     });
-    const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', () => {
+    const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
       if (projectLock.busy) return;
       if (host.project) return;
       const busy = host.newProjectBusy?.();
@@ -2898,7 +3000,16 @@ export class Studio {
       const currentId = host.projectStore.projectId;
       if (!currentId) return;
       const title = host.title?.() || currentId;
-      if (globalThis.confirm && !globalThis.confirm(`Delete saved story “${title}”? Rendered media files on disk are kept.`)) return;
+      const confirmed = await openConfirmDialog({
+        title: 'Delete saved story?',
+        message: `Delete saved story "${title}"? This removes the story from Studio. Rendered media files on disk are kept.`,
+        confirmLabel: 'Delete story',
+        cancelLabel: 'Cancel',
+        danger: true,
+        container: this.root,
+        fallbackFocus: () => deleteStoryBtn,
+      });
+      if (!confirmed || projectLock.busy) return;
       return runAsyncAction({button: deleteStoryBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
         try {
           host.saved?.cancelPending?.();
@@ -3825,92 +3936,39 @@ export class Studio {
   }
 
   closeExportConfirmDialog(result = false) {
-    const resolver = this._resolveExportConfirm;
-    this._resolveExportConfirm = null;
-    const focus = this._exportConfirmFocus;
-    this._exportConfirmFocus = null;
-    const dlg = this.exportConfirmDialog;
+    const closer = this._closeExportConfirm;
+    this._closeExportConfirm = null;
     this.exportConfirmDialog = null;
-    if (dlg) {
-      try { dlg.close?.(); } catch {}
-      dlg.open = false;
-      dlg.remove?.();
-    }
-    focus?.deactivate?.({restoreFocus: true});
-    if (typeof resolver === 'function') resolver(Boolean(result));
+    if (typeof closer === 'function') closer(Boolean(result));
   }
 
   openContinuousExportConfirmDialog(msg, preflight = null) {
     this.closeExportConfirmDialog(false);
-    return new Promise((resolve) => {
-      const dialog = el('dialog', 'h3cx-export-dialog h3cx-confirm-dialog');
-      dialog.setAttribute('role', 'alertdialog');
-      dialog.setAttribute('aria-modal', 'true');
-      const titleId = 'h3cx-cont-confirm-title';
-      const descId = 'h3cx-cont-confirm-desc';
-      dialog.setAttribute('aria-labelledby', titleId);
-      dialog.setAttribute('aria-describedby', descId);
-
-      const header = el('div', 'h3cx-export-header');
-      const title = el('h2', null, 'Continuous Export Warning');
-      title.id = titleId;
-      const closeX = button('×', 'Cancel Continuous Export', () => this.closeExportConfirmDialog(false), 'h3cx-export-close');
-      closeX.setAttribute('aria-label', 'Close modal');
-      header.append(title, closeX);
-
-      const body = el('div', 'h3cx-export-body');
-      const lead = el('p', 'h3cx-confirm-message', CONTINUOUS_EXPORT_COPY.warningLead);
-      lead.id = descId;
-      body.append(lead);
-
-      const warnings = Array.isArray(preflight?.warnings) ? preflight.warnings : [];
-      if (warnings.length > 0) {
-        const list = el('ul', 'h3cx-confirm-list');
-        for (const item of warnings) list.append(el('li', null, String(item)));
-        body.append(list);
-      } else if (msg) {
-        lead.textContent = msg;
-      }
-
-      const hint = el('p', 'h3cx-confirm-hint', CONTINUOUS_EXPORT_COPY.warningHint);
-      body.append(hint);
-
-      const actions = el('div', 'h3cx-export-actions');
-      const cancelBtn = button('Cancel', 'Cancel Continuous Export', () => this.closeExportConfirmDialog(false));
-      const proceedBtn = button('Proceed', 'Continue with Continuous Export', () => this.closeExportConfirmDialog(true), 'h3ct-primary');
-      actions.append(cancelBtn, proceedBtn);
-      body.append(actions);
-
-      dialog.append(header, body);
-      dialog.addEventListener?.('cancel', (event) => {
-        event.preventDefault?.();
-        this.closeExportConfirmDialog(false);
-      });
-      dialog.addEventListener?.('keydown', (event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          this.closeExportConfirmDialog(false);
+    const warnings = Array.isArray(preflight?.warnings) ? preflight.warnings : [];
+    const leadMessage = warnings.length > 0 || !msg
+      ? CONTINUOUS_EXPORT_COPY.warningLead
+      : String(msg);
+    const handle = createConfirmDialog({
+      title: 'Continuous Export Warning',
+      message: leadMessage,
+      warnings,
+      hint: CONTINUOUS_EXPORT_COPY.warningHint,
+      confirmLabel: 'Proceed',
+      cancelLabel: 'Cancel',
+      closeLabel: 'Close modal',
+      danger: false,
+      container: this.root,
+      fallbackFocus: () => this.exportMenuButton ?? this.continuousExportButton ?? this.root,
+      onClose: () => {
+        if (this.exportConfirmDialog === handle.dialog) {
+          this.exportConfirmDialog = null;
+          this._closeExportConfirm = null;
         }
-      });
-      dialog.addEventListener?.('click', (event) => {
-        if (event.target === dialog) this.closeExportConfirmDialog(false);
-      });
-
-      this._resolveExportConfirm = resolve;
-      this.exportConfirmDialog = dialog;
-      const focusManager = createModalFocusManager({
-        container: dialog,
-        inertSiblingsOf: dialog,
-        initialFocus: cancelBtn,
-        fallbackFocus: () => this.exportMenuButton ?? this.continuousExportButton ?? this.root,
-      });
-      this._exportConfirmFocus = focusManager;
-      this.root?.append?.(dialog);
-      if (typeof dialog.showModal === 'function') dialog.showModal();
-      else dialog.open = true;
-      focusManager.activate({initialFocus: cancelBtn});
+      },
     });
+    this.exportConfirmDialog = handle.dialog;
+    this._closeExportConfirm = handle.close;
+    return handle.promise;
   }
 
   _continuousExportScope() {
