@@ -4,9 +4,10 @@ import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedT
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=9d075bc9044f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {bindSelectableGroup} from './h3c_a11y.mjs?v=a33e4bac1945';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import {freeAudioSlot} from './h3c_voices.mjs?v=0ec4dc4ae8b2';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=9cb6d9c92b67';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=06a787ec04ac';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=17b1a598fd61';
 
 const node = (tag, cls, text) => {
@@ -527,7 +528,7 @@ export class AudioLanes {
       for(const clip of recording.box_windows?windows.map(window=>({...recording,...window})):[recording]) {
       const item = node('div', 'h3ct-audio-clip');
       item.dataset.audioSlot = clip.slot;
-      item.dataset.handleKey = clip.box ? `audio-clip-${clip.slot}-${clip.box}` : `audio-clip-${clip.slot}`;
+      const audioHandleKey = clip.box ? `audio-clip-${clip.slot}-${clip.box}` : `audio-clip-${clip.slot}`;
       item.classList.toggle('box-bound',!!recording.box_windows);
       if(clip.box)item.dataset.box=clip.box;
       const clipStart = Number.isFinite(Number(clip.start)) ? Number(clip.start) : 0;
@@ -536,9 +537,20 @@ export class AudioLanes {
       item.style.left = `${100 * clipStart * model.FPS / this.span}%`;
       item.style.width = `${100 * clipDuration * model.FPS / this.span}%`;
       item.classList.toggle('disabled', !model.referenceEnabled(this.editor.state, clip.slot));
-      item.tabIndex = 0; item.setAttribute('role', 'button');
       const inFullVideo = clip.in_full_video === true && !!clip.file;
-      item.setAttribute('aria-label', `Edit @${clip.slot} audio clip${inFullVideo ? ', in the full video' : ''}`);
+      const selectBtn = node('button', 'h3ct-audio-select');
+      selectBtn.type = 'button';
+      selectBtn.dataset.audioSlot = clip.slot;
+      selectBtn.dataset.handleKey = audioHandleKey;
+      if (clip.box) selectBtn.dataset.box = clip.box;
+      bindSelectableGroup({
+        container: item,
+        selectButton: selectBtn,
+        label: `Audio clip @${clip.slot}${inFullVideo ? ', in the full video' : ''}`,
+        buttonLabel: `Edit @${clip.slot} audio clip${inFullVideo ? ', in the full video' : ''}`,
+        selected: this.selected === clip.slot,
+      });
+      item.append(selectBtn);
       item.title = `${title} · ${clipDuration.toFixed(3)} s · original speed\n`+(recording.box_windows?`Box ${this.editor.state.boxes.findIndex(b=>b.id===clip.box)+1} · source ${clipSourceStart.toFixed(3)}–${(clipSourceStart+clipDuration).toFixed(3)} s · follows box`:'Drag to move · edges trim · Shift-drag selects a different source window')
         + (inFullVideo ? '\nIn the full video' : '');
       const url = reference?.replaced ? null : this.sourceUrl(clip);
@@ -618,26 +630,29 @@ export class AudioLanes {
         });
         item.append(handle);
       }
-      item.addEventListener('pointerdown', event => this.drag(event, clip, event.shiftKey ? 'source' : 'move', item));
-      item.addEventListener('click', () => this.selectAudio(clip.slot,clip.box??null));
-      item.addEventListener('keydown', event => {
+      item.addEventListener('pointerdown', event => {
+        if (event.target?.closest?.('.h3ct-audio-handle')) return;
+        this.drag(event, clip, event.shiftKey ? 'source' : 'move', item);
+      });
+      selectBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        this.selectAudio(clip.slot, clip.box ?? null);
+      });
+      item.addEventListener('click', (event) => {
+        if (event.target?.closest?.('button, .h3ct-audio-handle')) return;
+        this.selectAudio(clip.slot, clip.box ?? null);
+      });
+      selectBtn.addEventListener('keydown', event => {
         if (event.defaultPrevented) return;
-        if (event.target && event.target !== item && event.target.getAttribute?.('role') === 'slider') {
-          if (event.key === 'Delete' || event.key === 'Backspace') {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-          return;
-        }
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); item.click(); return; }
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.selectAudio(clip.slot, clip.box ?? null); return; }
         if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
           event.preventDefault();
           event.stopPropagation();
           if ((this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false) return;
-          const prevBars = this.lanes.querySelectorAll?.('.h3ct-audio-clip') ?? [];
-          const prevIndex = Math.max(0, [...prevBars].indexOf(item));
+          const prevBtns = this.lanes.querySelectorAll?.('.h3ct-audio-select') ?? [];
+          const prevIndex = Math.max(0, [...prevBtns].indexOf(selectBtn));
           if (!removeAudioClip(this.editor, clip.slot, this)) return;
-          const remaining = [...(this.lanes.querySelectorAll?.('.h3ct-audio-clip') ?? [])];
+          const remaining = [...(this.lanes.querySelectorAll?.('.h3ct-audio-select') ?? [])];
           const nextFocus = remaining[Math.min(prevIndex, remaining.length - 1)] ?? null;
           if (nextFocus) {
             nextFocus.focus?.({ preventScroll: true });
@@ -655,6 +670,14 @@ export class AudioLanes {
           const live = this.clips.find(c => c.slot === recording.slot) ?? clip;
           Object.assign(live, model.editAudioClip(live, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
           this.commitUndoStep();
+        }
+      });
+      item.addEventListener('keydown', event => {
+        if (event.target?.getAttribute?.('role') === 'slider') {
+          if (event.key === 'Delete' || event.key === 'Backspace') {
+            event.preventDefault();
+            event.stopPropagation();
+          }
         }
       });
       lane.append(item);
