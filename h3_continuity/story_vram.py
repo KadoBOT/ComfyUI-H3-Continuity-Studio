@@ -29,6 +29,7 @@ LLM_KVCACHE_HEADROOM_BYTES = 2 * 1024 ** 3
 TARGET_APPEAR_GRACE_SECONDS = 3.0
 TARGET_POLL_SECONDS = 0.05
 RELEASE_WAIT_POLL_SECONDS = 0.05
+IN_PROCESS_INTERRUPT_GRACE_SECONDS = 30.0
 _RELEASES_TTL_SECONDS = 3600.0
 TURN = "H3C_StoryTurn"
 RELEASE = "H3C_ReleaseLocalAI"
@@ -272,6 +273,10 @@ class Turn:
     def __init__(self):
         self.prompt_id = None
         self.ready, self.over = threading.Event(), threading.Event()
+        self.interrupted = threading.Event()
+        self.in_process_gpu = threading.Event()
+        self.owns_gpu = threading.Event()
+        self._lock = threading.Lock()
 
 
 async def hold(write_id):
@@ -283,10 +288,39 @@ async def hold(write_id):
         return
     model_management.unload_all_models()
     model_management.soft_empty_cache()
-    turn.ready.set()
-    while not turn.over.is_set():
-        model_management.throw_exception_if_processing_interrupted()
-        await asyncio.sleep(TURN_POLL_SECONDS)
+    with turn._lock:
+        turn.owns_gpu.set()
+        turn.ready.set()
+    interrupt_exc = getattr(model_management, "InterruptProcessingException", ())
+    try:
+        while not turn.over.is_set():
+            try:
+                model_management.throw_exception_if_processing_interrupted()
+            except interrupt_exc:
+                with turn._lock:
+                    turn.interrupted.set()
+                    wait_for_worker = turn.in_process_gpu.is_set()
+                    if not wait_for_worker:
+                        turn.owns_gpu.clear()
+                if wait_for_worker:
+                    deadline = time.monotonic() + IN_PROCESS_INTERRUPT_GRACE_SECONDS
+                    while not turn.over.is_set() and turn.in_process_gpu.is_set():
+                        if time.monotonic() >= deadline:
+                            _log.warning(
+                                "[H3C VRAM] H3C_StoryTurn %s interrupt grace period (%.1fs) expired while "
+                                "in-process GPU worker was still active.",
+                                write_id,
+                                IN_PROCESS_INTERRUPT_GRACE_SECONDS,
+                            )
+                            break
+                        await asyncio.sleep(TURN_POLL_SECONDS)
+                    with turn._lock:
+                        turn.owns_gpu.clear()
+                raise
+            await asyncio.sleep(TURN_POLL_SECONDS)
+    finally:
+        with turn._lock:
+            turn.owns_gpu.clear()
 
 
 async def take_turn(comfy, write_id, report):
