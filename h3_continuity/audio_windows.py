@@ -89,16 +89,17 @@ def coalesce(windows):
     return result
 
 
-def on_output(clip, windows, parts):
+def on_output(clip, windows, parts, *, movie_offset=0):
     """Where `clip` plays in the full video, whose `parts` ({frames, coverage[, inserted]}) are its boxes and inserted
     bridges in order. A part with no coverage is an inserted bridge, unless `inserted` says it is Timeline time with
     no picture. A clip plays over the Timeline time it lies over: it stops where an inserted bridge plays and goes on
     after it from where it stopped, and it is cut at the last frame. A clip that plays through bridges plays on over a
-    part with no coverage it plays on both sides of, with the source that leads into what it plays next."""
+    part with no coverage it plays on both sides of, with the source that leads into what it plays next.
+    `movie_offset` is the count of non-inserted Timeline frames strictly preceding `parts[0]` (for In/Out range exports)."""
     if 'box_windows' not in clip and 'windows' not in clip and all(window['box'] is None for window in windows):
         # `movie` counts the Timeline's frames, `output` the bridges' as well. `began` is where in the clip the window
         # still playing started, None once a bridge has stopped it.
-        result, movie, output, began = [], 0, 0, None
+        result, movie, output, began = [], movie_offset, 0, None
         for part in parts:
             frames = part['frames']
             if not part.get('inserted', not part['coverage']):
