@@ -3,6 +3,7 @@ import math
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import av
 import torch
@@ -14,11 +15,9 @@ from h3_continuity import store, timing
 
 
 class _MockPatcher:
-    def __init__(self, free_memory=16 * 1024**3):
-        self._free = free_memory
+    """Minimal ModelPatcher stub (real ComfyUI ModelPatcher does not define get_free_memory)."""
 
-    def get_free_memory(self, device=None):
-        return self._free
+    pass
 
 
 class _MockTemporalVideoFSM:
@@ -185,11 +184,11 @@ class _MockNonCausalFSM:
 
 
 class _MockNonCausalVAE:
-    def __init__(self, *, free_vram=16 * 1024**3, bytes_per_token=10 * 1024**2):
+    def __init__(self, *, bytes_per_token=10 * 1024**2):
         self.first_stage_model = _MockNonCausalFSM()
         self.device = torch.device("cpu")
         self.vae_dtype = torch.float32
-        self.patcher = _MockPatcher(free_memory=free_vram)
+        self.patcher = _MockPatcher()
         self.disable_offload = False
         self.bytes_per_token = bytes_per_token
         self.prepare_calls = []
@@ -307,8 +306,15 @@ class ContinuousLatentExportTest(unittest.TestCase):
         z = torch.randn((1, 24, 52, 3, 4), generator=gen)  # 5*10 + 2 = 52 tokens -> 175 frames
 
         # Normal VRAM -> direct noncausal_stream
-        vae_big = _MockNonCausalVAE(free_vram=16 * 1024**3, bytes_per_token=10 * 1024**2)
-        mode, chunks_iter = continuous_decode.iter_video_vae_chunks(vae_big, z)
+        vae_big = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        with mock.patch.object(
+            continuous_decode.comfy.model_management,
+            "get_free_memory",
+            return_value=16 * 1024**3,
+            create=True,
+        ) as mock_free:
+            mode, chunks_iter = continuous_decode.iter_video_vae_chunks(vae_big, z)
+        mock_free.assert_called_once_with(vae_big.device)
         self.assertEqual(mode, "noncausal_stream")
         chunks = list(chunks_iter)
         self.assertLessEqual(max(c.shape[0] for c in chunks), 17)
@@ -318,8 +324,15 @@ class ContinuousLatentExportTest(unittest.TestCase):
         self.assertEqual(vae_big.prepare_calls[0][0][2], 5)
 
         # Tight VRAM (free = 400 MB, 10 MB/token -> 52 tokens = 520 MB > 0.85*400 = 340 MB -> super-window ~25 tokens)
-        vae_tight = _MockNonCausalVAE(free_vram=400 * 1024**2, bytes_per_token=10 * 1024**2)
-        mode_w, chunks_w_iter = continuous_decode.iter_video_vae_chunks(vae_tight, z)
+        vae_tight = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        with mock.patch.object(
+            continuous_decode.comfy.model_management,
+            "get_free_memory",
+            return_value=400 * 1024**2,
+            create=True,
+        ) as mock_free_tight:
+            mode_w, chunks_w_iter = continuous_decode.iter_video_vae_chunks(vae_tight, z)
+        mock_free_tight.assert_called_once_with(vae_tight.device)
         self.assertEqual(mode_w, "noncausal_windowed")
         chunks_w = list(chunks_w_iter)
         win_out = torch.cat(chunks_w, dim=0)
@@ -330,6 +343,43 @@ class ContinuousLatentExportTest(unittest.TestCase):
         self.assertTrue(all(t < 52 for t in vae_tight.first_stage_model.decoder.calls))
         # Deterministic identity matches full_out identically in this block-local mock!
         self.assertLess(float((win_out - full_out).abs().max()), 1e-5)
+
+        # Fallback to 16 GiB when comfy.model_management.get_free_memory raises or returns non-positive values
+        fallback_bytes = 16 * 1024**3
+        with mock.patch.object(
+            continuous_decode.comfy.model_management,
+            "get_free_memory",
+            side_effect=RuntimeError("no cuda device"),
+            create=True,
+        ):
+            self.assertEqual(continuous_decode._get_free_vram_bytes(torch.device("cpu")), fallback_bytes)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(None), fallback_bytes)
+            vae_err = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+            mode_err, chunks_err_iter = continuous_decode.iter_video_vae_chunks(vae_err, z)
+            self.assertEqual(mode_err, "noncausal_stream")
+            self.assertEqual(torch.cat(list(chunks_err_iter), dim=0).shape[0], timing.frames_for_tokens(52))
+            # Estimate exceeding 0.85 * 16 GiB still triggers windowed mode under fallback
+            vae_huge = _MockNonCausalVAE(bytes_per_token=300 * 1024**2)
+            mode_huge, _ = continuous_decode.iter_video_vae_chunks(vae_huge, z)
+            self.assertEqual(mode_huge, "noncausal_windowed")
+
+        for bad_value in (0, -1, None, True, float("nan"), float("inf")):
+            with mock.patch.object(
+                continuous_decode.comfy.model_management,
+                "get_free_memory",
+                return_value=bad_value,
+                create=True,
+            ):
+                self.assertEqual(continuous_decode._get_free_vram_bytes(torch.device("cpu")), fallback_bytes)
+        with mock.patch.object(
+            continuous_decode.comfy.model_management,
+            "get_free_memory",
+            return_value=0,
+            create=True,
+        ):
+            vae_zero = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+            mode_zero, _ = continuous_decode.iter_video_vae_chunks(vae_zero, z)
+            self.assertEqual(mode_zero, "noncausal_stream")
 
     def test_iter_video_vae_chunks_path_c_generic_vae_fallback(self):
         from h3_continuity import continuous_decode
@@ -450,11 +500,17 @@ class ContinuousLatentExportTest(unittest.TestCase):
 
         gen = torch.Generator().manual_seed(88)
         z = torch.randn((1, 24, 52, 3, 4), generator=gen)  # 52 tokens = 10 full blocks + 2 tail tokens
-        vae_tight = _MockNonCausalVAE(free_vram=500 * 1024**2, bytes_per_token=10 * 1024**2)
+        vae_tight = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
         tracker = _TrackingNonCausalDecoder()
         vae_tight.first_stage_model.decoder = tracker
 
-        mode, chunks_iter = continuous_decode.iter_video_vae_chunks(vae_tight, z)
+        with mock.patch.object(
+            continuous_decode.comfy.model_management,
+            "get_free_memory",
+            return_value=500 * 1024**2,
+            create=True,
+        ):
+            mode, chunks_iter = continuous_decode.iter_video_vae_chunks(vae_tight, z)
         self.assertEqual(mode, "noncausal_windowed")
         first_chunk = next(chunks_iter)
         self.assertEqual(first_chunk.shape[0], 17)
