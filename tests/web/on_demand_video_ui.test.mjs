@@ -934,4 +934,99 @@ test('syncTransport short-circuits playlist builds when media or inline playable
   assert.equal(transportUpdates.at(-1).hasVideo, false);
 });
 
+test('compact ruler scrub across multiple clips avoids playlist rebuilds and defers cross-clip video loads until release', () => {
+  const boxes = Array.from({length: 6}, (_, i) => ({id: `c${i + 1}`, frames: 48, exact: true, cut: i > 0}));
+  const statusBoxes = boxes.map((b) => ({id: b.id, status: 'done', video: {file: {filename: `${b.id}.mp4`}}}));
+  const {studio, editor} = makeStudio({
+    ok: true,
+    full_video: null,
+    boxes: statusBoxes,
+    video_export: {mode: 'full', can_build: true, boxes: 6, total: 6, ready: false, quality: null, master_ready: false, needs_master: true, building: false, building_quality: null, error: ''},
+  }, {boxes});
+
+  const rafQueue = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+  globalThis.cancelAnimationFrame = (id) => { rafQueue[id - 1] = null; };
+  globalThis.setTimeout = (cb, ms) => { const id = nextTimerId++; timers.set(id, {cb, ms}); return id; };
+  globalThis.clearTimeout = (id) => { timers.delete(id); };
+
+  try {
+    studio.openFullView();
+    const seq = studio.sequencePlayer;
+    assert.ok(seq, 'SequencePlayer must be mounted');
+
+    // Track playlist rebuilds and <video> src loads during ruler drag.
+    let playlistCalls = 0;
+    const origPlaylist = studio.currentSequencePlaylist.bind(studio);
+    studio.currentSequencePlaylist = () => {
+      playlistCalls += 1;
+      return origPlaylist();
+    };
+    let segmentLoads = 0;
+    const origLoadSeg = seq._loadSegmentIntoActive.bind(seq);
+    seq._loadSegmentIntoActive = (...args) => {
+      segmentLoads += 1;
+      return origLoadSeg(...args);
+    };
+
+    const flushRafs = () => {
+      const batch = rafQueue.splice(0, rafQueue.length);
+      for (const fn of batch) {
+        if (fn) fn();
+      }
+    };
+
+    // Start at clip 1 (frame 12)
+    studio.seekTimeline(12, {scrubbing: true});
+    flushRafs();
+    assert.equal(playlistCalls, 0, 'mounted SequencePlayer reuses active playlist on drag start');
+    assert.equal(segmentLoads, 0, 'same-clip scrub does not reload video');
+
+    // Drag across clips 2..6 (10 moves)
+    for (let i = 1; i <= 10; i += 1) {
+      studio.seekTimeline(Math.min(280, i * 28), {scrubbing: true});
+      flushRafs();
+    }
+    assert.equal(playlistCalls, 0, 'zero buildSequencePlaylist() calls during active scrubbing');
+    assert.equal(segmentLoads, 0, 'zero intermediate <video> segment loads during rapid cross-clip drag');
+    assert.equal(timers.size, 1, '120ms settle timer pending');
+
+    // Release pointer at clip 6 (frame 264 -> 11.0s)
+    studio.seekTimeline(264, {scrubbing: false});
+    assert.equal(timers.size, 0, 'release cancels pending settle timer');
+    assert.equal(segmentLoads, 1, 'release loads only the final target segment once');
+    assert.equal(seq._activeIndex, 5);
+    assert.equal(playlistCalls, 0, 'release reuses mounted playlist without unnecessary rebuild');
+
+    // Verify unmounted scrub-session playlist cache: at most 1 currentSequencePlaylist() call on start, 0 on moves
+    studio.setScreen();
+    assert.equal(studio.sequencePlayer, null);
+    editor.status = {
+      ok: true,
+      full_video: null,
+      boxes: [{id: 'c1', status: 'pending'}],
+    };
+    playlistCalls = 0;
+    studio.seekTimeline(10, {scrubbing: true});
+    studio.seekTimeline(20, {scrubbing: true});
+    studio.seekTimeline(30, {scrubbing: true});
+    assert.equal(playlistCalls, 1, 'unmounted scrub caches playlist on drag start and reuses across moves');
+    studio.seekTimeline(30, {scrubbing: false});
+    assert.equal(studio._scrubPlaylist, null, 'scrub-session playlist cache cleared on scrubbing: false');
+  } finally {
+    studio.setScreen();
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+
 

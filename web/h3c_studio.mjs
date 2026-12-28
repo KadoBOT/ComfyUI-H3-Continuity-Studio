@@ -6,15 +6,15 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=faf455b657f0';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=e103248978af';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=7e81332d5b93';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=fbd2587e5cdb';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=a3b724de26d3';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=ef0f1ef1fb1b';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=77d367ac8131';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=aed66cac597d';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=3728ad682acc';
 import {historyShortcut} from './h3c_history.mjs?v=beac86864965';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
@@ -22,8 +22,8 @@ import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=2cc635dff022';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b4d40ff9f7cd';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=22be48a881f2';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c3b96551638c';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2e91c1f92a68';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -990,7 +990,7 @@ export class Studio {
       this.setView('candidate', {autoplay: event.detail?.autoplay !== false});
     });
     root.addEventListener('h3c-play-region', (event) => this.playRegion(event.detail));
-    root.addEventListener('h3c-seek', (event) => this.seekTimeline(event.detail?.frame));
+    root.addEventListener('h3c-seek', (event) => this.seekTimeline(event.detail?.frame, {scrubbing: Boolean(event.detail?.scrubbing)}));
     root.addEventListener('h3c-transport-play', () => this.togglePlayback());
     root.addEventListener('h3c-transport-step', (event) => this.stepFrames(event.detail?.frames ?? 1));
     root.addEventListener('h3c-transport-shuttle', (event) => this.shuttle(event.detail?.dir ?? 0));
@@ -6939,6 +6939,7 @@ export class Studio {
   setScreen(...nodes) {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
+    this._scrubPlaylist = null;
     const prevPlayer = this.sequencePlayer;
     const keepSequence = Boolean(prevPlayer?.root && nodes.length === 1 && nodes[0] === prevPlayer.root);
     if (prevPlayer && !keepSequence) {
@@ -7003,7 +7004,10 @@ export class Studio {
 
   // The ruler moved the playhead to Timeline `frame`: the selected clip's take seeks there while the moment is inside
   // that clip's visible span; otherwise the video so far (or the full video) plays from there, or from its end.
-  seekTimeline(frame) {
+  seekTimeline(frame, options = {}) {
+    const scrubbing = Boolean(options?.scrubbing);
+    const cachedScrubPlaylist = !scrubbing ? this._scrubPlaylist : null;
+    if (!scrubbing) this._scrubPlaylist = null;
     const editor = this.host?.editor;
     if (!editor || !Number.isFinite(frame)) return;
     if (this.isTimelineExpanded?.()) {
@@ -7030,7 +7034,19 @@ export class Studio {
     const fullUrl = editor.fullLink?.hidden ? null : editor.fullLink?.getAttribute?.('href');
     const exportState = videoExport(editor.status);
     const hasCurrentMp4 = Boolean(fullUrl && exportState?.ready !== false);
-    const playlist = hasCurrentMp4 ? null : this.currentSequencePlaylist();
+    let playlist = null;
+    if (!hasCurrentMp4) {
+      if (active?.kind === 'sequence' && active.player?.playlist) {
+        playlist = active.player.playlist;
+      } else if (scrubbing) {
+        if (!this._scrubPlaylist) this._scrubPlaylist = this.currentSequencePlaylist();
+        playlist = this._scrubPlaylist;
+      } else if (cachedScrubPlaylist) {
+        playlist = cachedScrubPlaylist;
+      } else {
+        playlist = this.currentSequencePlaylist();
+      }
+    }
     const hasSequence = Boolean(playlist?.segments?.length);
     if (!fullUrl && !hasSequence) {
       editor.setPlayhead(frame);
@@ -7049,7 +7065,7 @@ export class Studio {
     if (!alreadyFull) this.setView('full');
     const current = this.activePlayer();
     if (current?.kind === 'sequence') {
-      current.player.seek(seconds);
+      current.player.seek(seconds, {scrubbing});
       this.syncPlayhead(current.player);
     } else if (current?.kind === 'video' && current.video.dataset.view === 'full') {
       current.video.currentTime = seconds;

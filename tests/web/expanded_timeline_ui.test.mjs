@@ -2225,3 +2225,106 @@ test('ExpandedTimeline stacks multiple text lanes separately, ignores duplicate 
 
   editor.destroy();
 });
+
+test('ExpandedTimeline._scrubStart caches rulerTrack bounds, coalesces pointermove via rAF, preserves bridge metadata, and commits scrubbing: false', () => {
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  assert.ok(et._layout, 'expanded timeline layout must be ready');
+
+  // Track window pointer listeners manually in fake_dom environment
+  const winListeners = new Map();
+  const origAdd = globalThis.window.addEventListener;
+  const origRemove = globalThis.window.removeEventListener;
+  globalThis.window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  const fireWin = (type, evt) => {
+    for (const fn of [...(winListeners.get(type) ?? [])]) fn(evt);
+  };
+
+  let rectCalls = 0;
+  et.rulerTrack.getBoundingClientRect = () => {
+    rectCalls += 1;
+    return { left: 80, top: 0, right: 880, bottom: 24, width: 800, height: 24 };
+  };
+
+  const rafQueue = [];
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+  globalThis.cancelAnimationFrame = (id) => { rafQueue[id - 1] = null; };
+
+  const events = [];
+  et.root.addEventListener('h3c-seek', (e) => events.push({ ...e.detail }));
+
+  try {
+    // 1. pointerdown reads rulerTrack bounds once and dispatches scrubbing: true
+    et._scrubStart({ button: 0, clientX: 120, preventDefault() {} });
+    assert.equal(rectCalls, 1, 'pointerdown reads rulerTrack.getBoundingClientRect() once');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].scrubbing, true);
+
+    // 2. 10 rapid pointermove events: zero getBoundingClientRect() calls, 1 coalesced rAF
+    for (let i = 1; i <= 10; i += 1) {
+      fireWin('pointermove', { clientX: 120 + i * 25 });
+    }
+    assert.equal(rectCalls, 1, '10 pointermoves must call rulerTrack.getBoundingClientRect() zero times');
+    assert.equal(events.length, 1, 'pointermoves before rAF must not dispatch synchronous h3c-seek');
+    assert.equal(rafQueue.length, 1, '10 pointermoves coalesce into 1 scheduled rAF');
+
+    rafQueue.shift()();
+    assert.equal(events.length, 2);
+    assert.equal(events[1].scrubbing, true);
+
+    // 3. Releasing via pointerup emits scrubbing: false commit and cleans up listeners
+    fireWin('pointerup', { clientX: 400 });
+    assert.equal(events.length, 3);
+    assert.equal(events[2].scrubbing, false);
+    assert.equal(rectCalls, 1);
+    assert.equal(winListeners.get('pointermove')?.size ?? 0, 0, 'pointermove listener removed on pointerup');
+
+    // 4. Bridge scrub metadata (sec, bridgeBefore, bridgeFrac) preserved on both move and commit
+    const origTrackXToSeekInfo = et._trackXToSeekInfo.bind(et);
+    et._trackXToSeekInfo = (x) => ({
+      frame: 48,
+      sec: 2.5,
+      bridgeBefore: 'c2',
+      bridgeFrac: Math.min(1, Math.max(0, x / 500)),
+    });
+    events.length = 0;
+    et._scrubStart({ button: 0, clientX: 180, preventDefault() {} });
+    fireWin('pointermove', { clientX: 280 });
+    assert.equal(rafQueue.length, 1);
+    rafQueue.shift()();
+    fireWin('pointercancel', {});
+    assert.equal(events.length, 3);
+    assert.equal(events[1].scrubbing, true);
+    assert.equal(events[1].bridgeBefore, 'c2');
+    assert.equal(events[1].sec, 2.5);
+    assert.ok(Number.isFinite(events[1].bridgeFrac));
+    assert.equal(events[2].scrubbing, false);
+    assert.equal(events[2].bridgeBefore, 'c2');
+    assert.equal(events[2].sec, 2.5);
+    assert.equal(events[2].bridgeFrac, events[1].bridgeFrac);
+    et._trackXToSeekInfo = origTrackXToSeekInfo;
+  } finally {
+    et._endScrub?.({ commit: false });
+    globalThis.window.addEventListener = origAdd;
+    globalThis.window.removeEventListener = origRemove;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+    editor.destroy();
+  }
+});
+

@@ -1461,6 +1461,115 @@ class H3CTimelineTriggerWordsWiringTest(unittest.TestCase):
             bp = batch_plan.inspect(folder, flf_tl, {**poll_known, "context_frames": 39})
             self.assertEqual(bp["outdated_items"], [])
             self.assertEqual([b["status"] for b in bp["bridges_meta"]], ["done"])
+            # _status exposes last-rendered trigger_words on box items for read-only Studio visibility
+            self.assertEqual(status["boxes"][0].get("trigger_words"), "watercolor_fx")
+
+    def test_stale_take_reasons_name_trigger_words_for_boxes_layers_and_insert_bridges(self):
+        from h3_continuity import timeline_node
+
+        saved = rules.box_settings(True, "t2va", 960, 544, 39, True, "match", trigger_words="watercolor_fx")
+        wanted_tw = rules.box_settings(True, "t2va", 960, 544, 39, True, "match", trigger_words="oil_paint")
+        wanted_both = rules.box_settings(True, "t2va", 1024, 544, 39, True, "match", trigger_words="oil_paint")
+        self.assertTrue(rules.trigger_words_mismatch_only(saved, wanted_tw))
+        self.assertFalse(rules.trigger_words_mismatch_only(saved, saved))
+        self.assertFalse(rules.trigger_words_mismatch_only(saved, wanted_both))
+
+        with tempfile.TemporaryDirectory() as folder:
+            _touch_segment_files(folder, "seg_a", "seg_a.mp4")
+            _touch_segment_files(folder, "seg_b", "seg_b.mp4")
+            _touch_segment_files(folder, "layer_la", "layer_la.mp4")
+            _touch_segment_files(folder, "br_b", "br_b.mp4")
+
+            doc = {
+                "version": 1,
+                "requires": ["video-layers-1"],
+                "boxes": [
+                    {
+                        "id": "a", "frames": 124, "seed": 1, "prompt": "p",
+                        "layers": [{"id": "la", "seed": 11, "prompt": "q"}],
+                        "switch": {"fade": 0, "cuts": [{"at": 60, "to": "la"}]},
+                    },
+                    {"id": "b", "frames": 124, "seed": 2, "cut": True, "prompt": "r"},
+                ],
+                "bridges": [
+                    {"before": "b", "frames": 29, "seed": 3, "prompt": "Smooth pan."},
+                ],
+            }
+            tl = rules.parse(json.dumps(doc))
+            box_entry = {
+                "index": 1, "stem": "seg_a", "frames": 124,
+                "video": {"file": "seg_a.mp4", "frames": 124, "fps": 24},
+                "timeline": {
+                    "box": "a",
+                    "layout": rules.layout_key(tl, 0, 39),
+                    "settings": saved,
+                    "memories": [],
+                },
+            }
+            entries = {1: box_entry}
+            manifest = {"segments": [box_entry], "layers": [], "bridges": []}
+
+            # Box: trigger-words-only mismatch names trigger words; width mismatch keeps generic message
+            known_tw = {
+                "width": 960, "height": 544, "carry_audio": True,
+                "ref_image_size": "match", "audio_context_frames": 0, "trigger_words": "oil_paint",
+            }
+            kind, msg = timeline_node.box_problem(
+                tl, 0, box_entry, folder, entries, known_tw, 39, lambda i, e: True, manifest=manifest,
+            )
+            self.assertEqual(kind, "settings")
+            self.assertEqual(msg, "The node's trigger words changed since it was rendered.")
+
+            known_width = {**known_tw, "width": 1024}
+            _, width_msg = timeline_node.box_problem(
+                tl, 0, box_entry, folder, entries, known_width, 39, lambda i, e: True, manifest=manifest,
+            )
+            self.assertIn("width, height", width_msg)
+
+            # Layer: trigger-words-only mismatch names trigger words; width mismatch keeps generic message
+            layer_spec = tl.layers["a"][0]
+            layer_layout = rules._digest({"layer": rules.layout_key(layers.view(tl, 0, layer_spec), 0, 39)})
+            layer_entry = {
+                "stem": "layer_la",
+                "video": {"file": "layer_la.mp4"},
+                "timeline": {
+                    "layer": "la",
+                    "layout": layer_layout,
+                    "settings": layers.settings(tl, 0, layer_spec, {**known_tw, "trigger_words": "watercolor_fx"}, 39),
+                },
+            }
+            self.assertEqual(
+                layers.reason(folder, tl, 0, layer_spec, layer_entry, known_tw, 39),
+                "The node's trigger words changed since it was rendered.",
+            )
+            self.assertIn(
+                "width, height",
+                layers.reason(folder, tl, 0, layer_spec, layer_entry, known_width, 39),
+            )
+
+            # Insert bridge: trigger-words-only mismatch names trigger words; width mismatch keeps generic message
+            br = tl.bridges[0]
+            before_entry = {"index": 1, "stem": "seg_a", "frames": 124, "video": {"file": "seg_a.mp4"}, "timeline": {"box": "a"}}
+            after_entry = {"index": 2, "stem": "seg_b", "frames": 124, "video": {"file": "seg_b.mp4"}, "timeline": {"box": "b"}}
+            br_entry = {
+                "box": "b", "stem": "br_b", "video": {"file": "br_b.mp4"},
+                "timeline": {
+                    "bridge": "b", "mode": "insert", "layout": bridges.layout(tl, br),
+                    "settings": bridges.settings(960, 544, 39, True, trigger_words="watercolor_fx"),
+                    "from": bridges.link(folder, before_entry),
+                    "to": bridges.link(folder, after_entry),
+                },
+            }
+            wanted_br_tw = bridges.key(tl, br, bridges.settings(960, 544, 39, True, trigger_words="oil_paint"))
+            self.assertEqual(
+                bridges.reason(folder, br_entry, wanted_br_tw, before_entry, after_entry),
+                "the node's trigger words changed",
+            )
+            wanted_br_width = bridges.key(tl, br, bridges.settings(1024, 544, 39, True, trigger_words="oil_paint"))
+            self.assertEqual(
+                bridges.reason(folder, br_entry, wanted_br_width, before_entry, after_entry),
+                "the node's width, height, context or audio changed",
+            )
 
 
 if __name__ == "__main__":

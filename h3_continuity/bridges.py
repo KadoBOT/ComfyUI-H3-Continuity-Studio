@@ -935,6 +935,8 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
                     != rules.normalize_trigger_words(wanted["settings"].get("trigger_words")).casefold()):
                 return "the node's trigger words changed"
     elif not rules.settings_match(_source_settings(recorded, before), _source_settings(wanted['settings'], before)):
+        if rules.trigger_words_mismatch_only(_source_settings(recorded, before), _source_settings(wanted['settings'], before)):
+            return "the node's trigger words changed"
         return "the node's width, height, context or audio changed"
     if wanted.get("pinned_audio_digest") != rec.get("pinned_audio_digest"):
         if wanted.get("pinned_audio_digest") is not None or rec.get("pinned_audio_digest") is not None:
