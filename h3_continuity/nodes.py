@@ -1753,7 +1753,7 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
     if run is not None and run.generation is not None:
         entry["generation"] = run.generation
     overlap_record = None
-    if context > 0 and trim > 0:
+    if context > 0 and trim_start == 0 and trim > 0:
         overlap_count = min(trim, max(4, round(float(fps) / 24.0) * 4))
         overlap_images = images[trim - overlap_count:trim]
         if overlap_images.shape[0] > 0:
@@ -2080,7 +2080,7 @@ def _video_seams(folder, parts):
         entry, first, _, inserted = parts[idx]
         if inserted or prev_inserted or first != 0:
             continue
-        if int(entry.get("context_frames") or 0) <= 0:
+        if not media.continuation_seam_eligible(prev_entry, entry):
             continue
         if prev_first + prev_count != store.played_frames(prev_entry):
             continue

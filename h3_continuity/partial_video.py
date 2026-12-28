@@ -213,7 +213,9 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
             entry, first, _ = found[idx]
             if prev_entry is None or entry is None or first != 0:
                 continue
-            if int(entry.get("context_frames") or 0) <= 0 or prev_first + prev_count != store.played_frames(prev_entry):
+            if not media.continuation_seam_eligible(prev_entry, entry):
+                continue
+            if prev_first + prev_count != store.played_frames(prev_entry):
                 continue
             if not store.has_overlap_video(folder, entry):
                 continue

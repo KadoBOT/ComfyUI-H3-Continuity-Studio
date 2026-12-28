@@ -342,6 +342,32 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
                + round(target_start * sample_rate / AUDIO_TICKS_PER_SECOND))
 
 
+def continuation_seam_eligible(prev_entry, entry):
+    """True when `entry`'s incoming overlap sidecar is lineage-valid and untrimmed for blending after `prev_entry`.
+
+    Enforces the same predecessor lineage rule as `carried_local_sample`: a stack predecessor must have
+    `base_created` (tail intact), otherwise `created` is used, and any recorded `carried_from` on `entry` must match.
+    Legacy entries without `carried_from` remain eligible when structural checks pass. Rejects positive
+    `trim_start_frames`, since dropped opening frames break temporal adjacency with the predecessor tail.
+    """
+    if not prev_entry or not entry:
+        return False
+    if int(entry.get("context_frames") or 0) <= 0:
+        return False
+    if int(entry.get("trim_start_frames") or 0) > 0:
+        return False
+    if prev_entry.get("stack"):
+        prev_created = prev_entry.get("base_created")
+        if not prev_created:
+            return False
+    else:
+        prev_created = prev_entry.get("created")
+    carried_from = entry.get("carried_from")
+    if carried_from and carried_from != prev_created:
+        return False
+    return True
+
+
 def entry_audio_window(entry, first, count, waveform, sample_rate):
     """(`count` frames of `entry`'s saved `waveform` from its played frame `first`, `sample_rate`), or None without
     a waveform. The saved audio starts with the entry's carried frames, which it does not play."""
