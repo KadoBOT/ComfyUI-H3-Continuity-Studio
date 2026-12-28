@@ -30,9 +30,9 @@ import {
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
 import { studio } from './h3c_studio.mjs?v=33f41bfc77eb';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=60c5215d2603';
-import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=2f3981a35109';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2f534358f32a';
+import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=992eaec97813';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=1074229308d0';
 import { pictureRefs } from './h3c_pictures.mjs?v=04a89ca57c21';
@@ -401,6 +401,7 @@ export class TimelineHost {
       loaded: () => this.history.capture(true),
       story: () => this.story(),
       hasTextGenerator: () => this.hasTextGenerator(),
+      triggerWordsInfo: () => this.triggerWordsInfo(),
       hasTextAi: () => this.hasTextAi(),
       refreshTextAiStatus: () => this.refreshTextAiStatus(),
       aiSettingsChecked: () => this._aiSettingsChecked,
@@ -2511,6 +2512,13 @@ export class TimelineHost {
     if (input?.link == null) return false;
     const link = linkOf(this.node.graph, input.link);
     return Boolean(link && delivers(this.node.graph, link));
+  }
+
+  triggerWordsInfo() {
+    return resolveTriggerWords(this.node, {
+      status: this.editor?.status ?? null,
+      boxId: this.editor?.box?.()?.id ?? null,
+    });
   }
 
   hasTextAi() {

@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=1f0fd24e28d2';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b72a591cdfd6';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=198b4e7f801d';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import * as videoLayers from './h3c_layers.mjs?v=6e8c0a0c201d';
@@ -35,6 +35,7 @@ import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0a41bb9b9ec';
 import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=7f5da513615e';
 import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=beac86864965';
+import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 
 export { MAX_TAKES };
 
@@ -2202,16 +2203,74 @@ export class TimelineEditor {
     return result;
   }
 
+  _ensureTriggerWordsNotice() {
+    if (this._triggerNoticeSlot) return this._triggerNoticeSlot;
+    const root = el('div', 'h3ct-trigger-notice');
+    root.setAttribute('role', 'note');
+    root.setAttribute('aria-label', 'Trigger words');
+    root.style.cssText = 'position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;padding:6px 9px;border:1px solid #354155;border-left:2px solid #4fdbc8;border-radius:6px;background:#1a1b21;font-size:11px;line-height:1.4;color:#bbcac6';
+    const badge = el('span', 'h3ct-trigger-badge', 'Trigger words');
+    badge.style.cssText = 'display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:rgba(79,219,200,0.14);border:1px solid rgba(79,219,200,0.35);color:#4fdbc8;font-size:10px;font-weight:600;letter-spacing:0.03em;white-space:nowrap';
+    const text = el('span', 'h3ct-trigger-text');
+    const lead = el('span', 'h3ct-trigger-lead');
+    const source = el('strong', 'h3ct-trigger-source');
+    source.style.cssText = 'color:#e2e2e9;font-weight:500';
+    const tokensPrefix = el('span', 'h3ct-trigger-tokens-prefix');
+    const tokens = el('code', 'h3ct-trigger-tokens');
+    tokens.style.cssText = 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#4fdbc8';
+    const tokensSuffix = el('span', 'h3ct-trigger-tokens-suffix');
+    const tail = el('span', 'h3ct-trigger-tail');
+    text.append(lead, source, tokensPrefix, tokens, tokensSuffix, tail);
+    root.append(badge, text);
+    root.hidden = true;
+    this._triggerNoticeSlot = { root, lead, source, tokensPrefix, tokens, tokensSuffix, tail, sig: '' };
+    return this._triggerNoticeSlot;
+  }
+
+  _syncTriggerWordsNotice({ structured = !this.rawPrompt } = {}) {
+    if (this.promptMarks?.root) {
+      const slot = this._ensureTriggerWordsNotice();
+      if (slot.root.parentNode !== this.promptMarks.root) {
+        if (this._rawBannerEl && this._rawBannerEl.parentNode === this.promptMarks.root) {
+          this._rawBannerEl.after(slot.root);
+        } else {
+          this.promptMarks.root.prepend(slot.root);
+        }
+      }
+      const info = structured ? null : this.host?.triggerWordsInfo?.();
+      const formatted = formatTriggerWordsNotice(info);
+      if (!formatted.visible) {
+        slot.root.hidden = true;
+        slot.sig = 'hidden';
+      } else {
+        slot.root.hidden = false;
+        if (slot.sig !== formatted.signature) {
+          slot.sig = formatted.signature;
+          setText(slot.lead, formatted.lead);
+          setText(slot.source, formatted.sourceTitle);
+          slot.source.hidden = !formatted.sourceTitle;
+          setText(slot.tokensPrefix, formatted.tokensPrefix);
+          setText(slot.tokens, formatted.tokens);
+          slot.tokens.hidden = !formatted.tokens;
+          setText(slot.tokensSuffix, formatted.tokensSuffix);
+          setText(slot.tail, formatted.tail);
+        }
+      }
+    }
+    this.promptForm?.syncTriggerWords?.();
+  }
+
   _syncRawBanner(box, structured) {
     if (!this.promptMarks?.root) return;
     if (!this._rawBannerEl) {
       this._rawBannerEl = el('div', 'h3ct-raw-banner');
-      this._rawBannerEl.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;padding:6px 8px;border:1px solid #354155;border-radius:6px;background:#19202b;font-size:12px;color:#cdd6e5';
+      this._rawBannerEl.style.cssText = 'position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;padding:6px 8px;border:1px solid #354155;border-radius:6px;background:#19202b;font-size:12px;color:#cdd6e5';
       this.promptMarks.root.prepend(this._rawBannerEl);
     }
     const banner = this._rawBannerEl;
     if (structured) {
       banner.hidden = true;
+      this._syncTriggerWordsNotice({ structured: true });
       return;
     }
     const hasSpec = Boolean(box?.prompt_spec && typeof box.prompt_spec === 'object');
@@ -2219,6 +2278,7 @@ export class TimelineEditor {
     if (!hasSpec && !hasRawText) {
       banner.hidden = true;
       banner.replaceChildren();
+      this._syncTriggerWordsNotice({ structured: false });
       return;
     }
     banner.hidden = false;
@@ -2265,6 +2325,7 @@ export class TimelineEditor {
         banner.append(aiBtn);
       }
     }
+    this._syncTriggerWordsNotice({ structured: false });
   }
 
   // A key typed into a text field: the Timeline text follows every key, and the rest of commit(), with the edit's
@@ -7780,6 +7841,7 @@ export class TimelineEditor {
   renderPanelInfo(cache = null) {
     const box = this.box();
     if (!box) return;
+    this._syncTriggerWordsNotice();
     const context = this.host.context();
     const renderIndex = cache?.renderIndex ?? model.buildAudioIndex(this.state);
     const trackIndex = renderIndex.trackIndex;
