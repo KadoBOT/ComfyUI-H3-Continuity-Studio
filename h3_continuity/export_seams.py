@@ -10,7 +10,7 @@ import os
 import av
 import numpy as np
 
-from . import box_checks, check_frames, seam_checks, timing
+from . import box_checks, check_frames, cut_transitions, seam_checks, timing
 from . import timeline as rules
 
 VIDEO_WINDOW_BEFORE = 8
@@ -436,7 +436,7 @@ def boundaries_from_ordered_parts(ordered, *, timeline=None, transitions=None):
                 same_scene = False
                 continuous = False
             tr = transitions[idx] if transitions and idx < len(transitions) else None
-            tr_type = tr.get("type") if isinstance(tr, dict) else None
+            tr_type = (tr.get("type") or None) if cut_transitions.is_visual_active(tr) else None
             boundaries.append({
                 "box_id": box_id,
                 "box_index": (curr_idx + 1) if curr_idx is not None else entry.get("index"),
@@ -475,7 +475,7 @@ def boundaries_from_track_rows(rows, row_out_counts, parsed, *, out_fps=None, tr
             same_scene = not (bool(box_obj.cut) and bool(box_obj.new_scene))
             continuous = (rules.previous_index(parsed, cidx) == pidx) and not rules.is_fresh(parsed, cidx)
             tr = (tr_by_box or {}).get(curr_id)
-            tr_type = tr.get("type") if isinstance(tr, dict) and tr.get("type") not in (None, "", "none") else None
+            tr_type = (tr.get("type") or None) if cut_transitions.is_visual_active(tr) else None
             boundaries.append({
                 "box_id": curr_id,
                 "box_index": cidx + 1,

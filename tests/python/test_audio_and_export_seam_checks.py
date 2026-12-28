@@ -504,6 +504,120 @@ class PostExportVerificationTest(unittest.TestCase):
             self.assertIn("audio_click", kinds)
             self.assertGreater(results["b2"]["audio_join"]["sample_jump"], seam_checks.AUDIO_SAMPLE_JUMP)
 
+    def test_verify_current_export_seam_resolves_cut_transitions_list_and_gates_visual_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sr = 24000
+            frames = [_solid(100, 100, 100) for _ in range(24)] + [_solid(195, 195, 195) for _ in range(24)]
+            audio = _sine_wave(2 * sr, sr, freq=220.0, amp=0.15)
+            mp4 = os.path.join(tmp, "seq_full.mp4")
+            _write_test_mp4(mp4, frames, fps=24, audio=audio, sample_rate=sr)
+            with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as handle:
+                json.dump({"segments": [], "full_video": {"file": "seq_full.mp4"}}, handle)
+
+            b1 = rules.Box(id="b1", frames=24, prompt="", cut=False, seed=1, first="", last="", new_scene=False)
+            b2 = rules.Box(id="b2", frames=24, prompt="", cut=True, seed=2, first="", last="", new_scene=False)
+            entries = {
+                "b1": {"video": {"file": "b1.mp4", "fps": 24, "frames": 24}, "played": 24, "context_frames": 0},
+                "b2": {"video": {"file": "b2.mp4", "fps": 24, "frames": 24}, "played": 24, "context_frames": 0},
+            }
+
+            # Active visual transition in Timeline.cut_transitions list suppresses video seam warnings.
+            tl_active = rules.Timeline(
+                prompt="",
+                boxes=[b1, b2],
+                cut_transitions=[{"before": "b2", "type": "cross_dissolve", "frames": 12}],
+            )
+            ctx_active = SimpleNamespace(folder=tmp, timeline=tl_active, rendered=entries)
+            res_active = story_check._verify_current_export_seam(ctx_active, 1, 0, same_scene=True, continuous=False)
+            self.assertIsNotNone(res_active)
+            self.assertEqual(res_active.get("transition"), "cross_dissolve")
+            self.assertNotIn("exposure_jump", {i["kind"] for i in res_active["issues"]})
+
+            # Bypassed transition must NOT suppress video seam checks.
+            tl_bypass = rules.Timeline(
+                prompt="",
+                boxes=[b1, b2],
+                cut_transitions=[{"before": "b2", "type": "cross_dissolve", "frames": 12, "bypass": True}],
+            )
+            ctx_bypass = SimpleNamespace(folder=tmp, timeline=tl_bypass, rendered=entries)
+            res_bypass = story_check._verify_current_export_seam(ctx_bypass, 1, 0, same_scene=True, continuous=False)
+            self.assertIsNotNone(res_bypass)
+            self.assertNotIn("transition", res_bypass)
+            self.assertIn("exposure_jump", {i["kind"] for i in res_bypass["issues"]})
+
+            # 0-frame transition must NOT suppress video seam checks.
+            tl_zero = rules.Timeline(
+                prompt="",
+                boxes=[b1, b2],
+                cut_transitions=[{"before": "b2", "type": "cross_dissolve", "frames": 0}],
+            )
+            ctx_zero = SimpleNamespace(folder=tmp, timeline=tl_zero, rendered=entries)
+            res_zero = story_check._verify_current_export_seam(ctx_zero, 1, 0, same_scene=True, continuous=False)
+            self.assertIsNotNone(res_zero)
+            self.assertNotIn("transition", res_zero)
+            self.assertIn("exposure_jump", {i["kind"] for i in res_zero["issues"]})
+
+    def test_bypassed_and_zero_frame_transitions_do_not_suppress_export_video_seam_checks(self):
+        b1 = rules.Box(id="b1", frames=24, prompt="", cut=False, seed=1, first="", last="", new_scene=False)
+        b2 = rules.Box(id="b2", frames=24, prompt="", cut=True, seed=2, first="", last="", new_scene=False)
+        b3 = rules.Box(id="b3", frames=24, prompt="", cut=True, seed=3, first="", last="", new_scene=False)
+        b4 = rules.Box(id="b4", frames=24, prompt="", cut=True, seed=4, first="", last="", new_scene=False)
+        b5 = rules.Box(id="b5", frames=24, prompt="", cut=True, seed=5, first="", last="", new_scene=False)
+        tl = rules.Timeline(prompt="", boxes=[b1, b2, b3, b4, b5])
+
+        tr_active = {"before": "b2", "type": "cross_dissolve", "frames": 12}
+        tr_bypass = {"before": "b3", "type": "cross_dissolve", "frames": 12, "bypass": True}
+        tr_zero = {"before": "b4", "type": "cross_dissolve", "frames": 0}
+        tr_audio_only = {"before": "b5", "type": "none", "frames": 0, "audio_crossfade": 12}
+
+        ordered = [
+            ({"index": 1, "timeline": {"box": "b1"}, "context_frames": 0}, 0, 24, 24),
+            ({"index": 2, "timeline": {"box": "b2"}, "context_frames": 0}, 0, 24, 24),
+            ({"index": 3, "timeline": {"box": "b3"}, "context_frames": 0}, 0, 24, 24),
+            ({"index": 4, "timeline": {"box": "b4"}, "context_frames": 0}, 0, 24, 24),
+            ({"index": 5, "timeline": {"box": "b5"}, "context_frames": 0}, 0, 24, 24),
+        ]
+        ob = export_seams.boundaries_from_ordered_parts(
+            ordered,
+            timeline=tl,
+            transitions=[None, tr_active, tr_bypass, tr_zero, tr_audio_only],
+        )
+        self.assertEqual([b["transition"] for b in ob], ["cross_dissolve", None, None, None])
+
+        rows = [
+            {"bridgeId": None, "sources": [{"id": "b1", "weight": 1}]},
+            {"bridgeId": None, "sources": [{"id": "b2", "weight": 1}]},
+            {"bridgeId": None, "sources": [{"id": "b3", "weight": 1}]},
+            {"bridgeId": None, "sources": [{"id": "b4", "weight": 1}]},
+            {"bridgeId": None, "sources": [{"id": "b5", "weight": 1}]},
+        ]
+        tb = export_seams.boundaries_from_track_rows(
+            rows,
+            [24, 24, 24, 24, 24],
+            tl,
+            out_fps=24.0,
+            tr_by_box={"b2": tr_active, "b3": tr_bypass, "b4": tr_zero, "b5": tr_audio_only},
+        )
+        self.assertEqual([b["transition"] for b in tb], ["cross_dissolve", None, None, None])
+
+        # Verify end-to-end against a real stitched export with exposure jumps at every boundary.
+        with tempfile.TemporaryDirectory() as tmp:
+            sr = 24000
+            colors = [_solid(80, 80, 80), _solid(180, 180, 180), _solid(80, 80, 80), _solid(180, 180, 180), _solid(80, 80, 80)]
+            frames = [c for c in colors for _ in range(24)]
+            audio = _sine_wave(5 * sr, sr, freq=220.0, amp=0.15)
+            mp4 = os.path.join(tmp, "tr_gate.mp4")
+            _write_test_mp4(mp4, frames, fps=24, audio=audio, sample_rate=sr)
+
+            for built in (ob, tb):
+                results, meta = export_seams.verify_export_seams(mp4, built, export_kind="full_video")
+                self.assertEqual(meta["status"], "ok")
+                # Active visual transition suppresses video seam checks.
+                self.assertNotIn("exposure_jump", {i["kind"] for i in results["b2"]["issues"]})
+                # Bypassed, 0-frame, and audio-only transitions must NOT suppress video seam checks.
+                for box_id in ("b3", "b4", "b5"):
+                    self.assertIn("exposure_jump", {i["kind"] for i in results[box_id]["issues"]}, box_id)
+
 
 if __name__ == "__main__":
     unittest.main()

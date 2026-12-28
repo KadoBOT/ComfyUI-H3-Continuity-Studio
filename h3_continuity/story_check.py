@@ -20,7 +20,7 @@ import folder_paths
 import numpy as np
 from PIL import Image
 
-from . import box_checks, check_frames, export_seams, llm, media, seam_checks, store, story_backend, story_bible, story_keys, timing
+from . import box_checks, check_frames, cut_transitions, export_seams, llm, media, seam_checks, store, story_backend, story_bible, story_keys, timing
 from . import studio_pictures, reference_replacements
 from . import h3_prompt_schema as prompt_schema
 from . import nodes as continuity
@@ -666,9 +666,8 @@ def _verify_current_export_seam(ctx, index, prev_index, *, same_scene, continuou
         return None
     box_id = ctx.timeline.boxes[index].id
     prev_id = ctx.timeline.boxes[prev_index].id
-    tr_map = getattr(ctx.timeline, "cut_transitions", None) or {}
-    tr = tr_map.get(box_id) if isinstance(tr_map, dict) else None
-    tr_type = tr.get("type") if isinstance(tr, dict) and tr.get("type") not in (None, "", "none") else None
+    tr = cut_transitions.by_before(getattr(ctx.timeline, "cut_transitions", None)).get(box_id)
+    tr_type = (tr.get("type") or None) if cut_transitions.is_visual_active(tr) else None
     boundary = {
         "box_id": box_id,
         "box_index": index + 1,
