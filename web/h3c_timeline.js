@@ -29,16 +29,16 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
-import { studio } from './h3c_studio.mjs?v=33f41bfc77eb';
+import { studio } from './h3c_studio.mjs?v=2a5a23c27127';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=60c5215d2603';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=2f3981a35109';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=4c3cd61ec6af';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=1074229308d0';
 import { pictureRefs } from './h3c_pictures.mjs?v=04a89ca57c21';
 import { voiceRefs } from './h3c_voices.mjs?v=f36ddc786744';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=da413db05d2a';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=e103248978af';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=3d8b91c885ad';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=12fc0b1aa2a9';
@@ -368,6 +368,12 @@ export class TimelineHost {
       stillBatchBusy: () => this.stillBatchBusy(),
       startStillBatch: (items, options) => this.startStillBatch(items, options),
       stopStillBatch: () => this.stopStillBatch(),
+      retryStillBatch: () => this.retryStillBatch(),
+      skipStillBatchItem: () => this.skipStillBatchItem(),
+      cancelStillBatch: () => this.cancelStillBatch(),
+      watch: () => this.watch(),
+      titleOf: (id) => this.titleOf(id),
+      nodeTypeOf: (id) => this.nodeTypeOf(id),
       openStillGenerator: () => this.openStillGenerator(),
       hasVideo: () => this.hasVideoOutput(),
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
@@ -657,6 +663,7 @@ export class TimelineHost {
     const ids = new Set(this.directPromptIds);
     for (const id of this.sequencePromptIds ?? []) ids.add(id);
     if (this.serverBatch?.current_prompt_id) ids.add(this.serverBatch.current_prompt_id);
+    if (this.stillBatchClient?.batch?.currentPromptId) ids.add(this.stillBatchClient.batch.currentPromptId);
     if (this.lastEndedPromptId) ids.add(this.lastEndedPromptId);
     return ids;
   }
@@ -2454,6 +2461,9 @@ export class TimelineHost {
       warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch) || watchStatus(scopedWatch).warn,
       managed: Boolean(this.project),
     });
+    if (this.stillBatchClient?.batch) {
+      this.editor?.stillBatch?.render?.();
+    }
     const shown = studio();
     if (shown.host === this) {
       if (progressOnly && typeof shown.refreshProgress === 'function') shown.refreshProgress();
@@ -2973,6 +2983,9 @@ export class TimelineHost {
   stillBatchBusy() { return Boolean(this.stillBatchClient?.busy); }
   startStillBatch(items, options) { return this.stillBatchClient.run(items, options); }
   stopStillBatch() { this.stillBatchClient?.stopAfterCurrent(); }
+  retryStillBatch() { return this.stillBatchClient?.retry(); }
+  skipStillBatchItem() { return this.stillBatchClient?.skip(); }
+  cancelStillBatch() { return this.stillBatchClient?.cancel(); }
 
   async generateStill(request) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
