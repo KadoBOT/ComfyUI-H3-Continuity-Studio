@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=56a4c61b14e8';
+import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=00432df373ba';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a3b724de26d3';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=aa78fbe39019';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a3b724de26d3';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=aa78fbe39019';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -3681,10 +3681,9 @@ function setTrimFields(box, trimIn, trimOut, rendered) {
   else delete box.trim_out;
 }
 
-function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
+function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null, allocated = new Set()) {
   const left = [];
   const right = [];
-  const allocated = new Set();
   for (const raw of patches ?? []) {
     const patch = structuredClone(raw);
     delete patch.active_take;
@@ -4375,12 +4374,50 @@ export function removePatch(state, boxIndex, patchId) {
   return true;
 }
 
+// Evaluate whether a patch can be promoted into a standalone clip.
+export function patchPromotionEligibility(patch, { patchCreated = null, patchCreatedById = null } = {}) {
+  if (!patch || typeof patch !== 'object') {
+    return { eligible: false, code: 'missing', reason: 'Select a patch before promoting it to a standalone clip.', take: null };
+  }
+  if (patch.kind === 'audio_patch') {
+    return {
+      eligible: false,
+      code: 'audio_patch',
+      reason: 'Audio-only patches cannot be promoted to a standalone video clip.',
+      take: null,
+    };
+  }
+  if (patch.spatial_mask != null) {
+    return {
+      eligible: false,
+      code: 'spatial_mask',
+      reason: 'Patches with a spatial mask cannot be promoted directly. Flatten the clip first or clear the spatial mask.',
+      take: null,
+    };
+  }
+  const take = (typeof patch.source_take === 'string' && patch.source_take.trim() ? patch.source_take : null)
+    || (typeof patchCreated === 'string' && patchCreated.trim() ? patchCreated : null)
+    || lookupPatchCreated(patchCreatedById, patch.id);
+  if (!take) {
+    return {
+      eligible: false,
+      code: 'unrendered',
+      reason: 'Render the patch first before promoting it to a standalone clip.',
+      take: null,
+    };
+  }
+  return { eligible: true, code: null, reason: '', take };
+}
+
 // Promote a rendered/take patch to a standalone clip, splitting host clip cleanly around [in_frame, out_frame).
 export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null, patchCreated = null, patchCreatedById = null) {
   const box = state?.boxes?.[boxIndex];
   if (!box) throw new Error(`Clip ${boxIndex + 1} not found.`);
   const patch = (box.patches ?? []).find((p) => p.id === patchId);
   if (!patch) throw new Error(`Patch '${patchId}' not found on clip ${boxIndex + 1}.`);
+  const eligibility = patchPromotionEligibility(patch, { patchCreated, patchCreatedById });
+  if (!eligibility.eligible) throw new Error(eligibility.reason);
+
   const rendered = renderedFrames(state, boxIndex);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
@@ -4388,10 +4425,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   const sOut = Math.min(tOut, patch.out_frame);
   if (sIn >= sOut) throw new Error(`Patch '${patchId}' lies outside the visible span of clip ${boxIndex + 1}.`);
 
-  const middleTake = patch.source_take
-    || (typeof patchCreated === 'string' && patchCreated.trim() ? patchCreated : null)
-    || lookupPatchCreated(patchCreatedById, patchId);
-  if (!middleTake) throw new Error('Render the patch before promoting it to a standalone clip.');
+  const middleTake = eligibility.take;
   const baseTake = (typeof baseCreated === 'string' && baseCreated.trim())
     ? baseCreated
     : (typeof box.source_take === 'string' && box.source_take.trim() ? box.source_take : null);
@@ -4424,7 +4458,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   const rootSourceBox = box.source_box ?? box.id;
   const freshExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, true));
 
-  const makeMiddle = (cutFlag) => {
+  const makeMiddle = (cutFlag, middlePatches = []) => {
     const midFresh = cutFlag || isFresh(state, boxIndex);
     const midExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, midFresh));
     const mid = {
@@ -4439,6 +4473,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
       source_take: middleTake,
       ...(keepOriginalAudio ? { audio_source_take: originalAudioTake } : {}),
       source_box: rootSourceBox,
+      ...(middlePatches.length ? { patches: middlePatches } : {}),
     };
     delete mid.prompt_spec;
     setTrimFields(mid, sIn, sOut, rendered);
@@ -4447,9 +4482,10 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
 
   if (hasBefore && hasAfter) {
     if (!baseTake) throw new Error('Base clip take id is required to split the trailing half on promotion.');
-    const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById);
-    const splitOut = splitPatchesAt(state, splitIn.right, sOut, patchCreatedById);
-    const middleBox = makeMiddle(true);
+    const allocated = new Set();
+    const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById, allocated);
+    const splitOut = splitPatchesAt(state, splitIn.right, sOut, patchCreatedById, allocated);
+    const middleBox = makeMiddle(true, splitOut.left);
     const afterId = newId({ ...state, boxes: [...state.boxes, middleBox] });
     const afterBox = {
       ...(tracks.enabled(state) ? { track: box.track, start: origStart + (sOut - tIn) } : {}),
@@ -4470,13 +4506,17 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     if (splitIn.left.length) box.patches = splitIn.left;
     else delete box.patches;
     state.boxes.splice(boxIndex + 1, 0, middleBox, afterBox);
+    if (tracks.enabled(state)) {
+      tracks.retargetSplitOverlapSwitches(state, box.id, [box.id, middleBox.id, afterBox.id], { duration: (_, i) => visibleFrames(state, i) });
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
     clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1, boxIndex + 2] };
   }
 
   if (hasBefore) {
     const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById);
-    const middleBox = makeMiddle(true);
+    const middleBox = makeMiddle(true, splitIn.right);
     if (wasLoopedLast) {
       delete box.loop_to_start;
       middleBox.loop_to_start = true;
@@ -4485,13 +4525,17 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     if (splitIn.left.length) box.patches = splitIn.left;
     else delete box.patches;
     state.boxes.splice(boxIndex + 1, 0, middleBox);
+    if (tracks.enabled(state)) {
+      tracks.retargetSplitOverlapSwitches(state, box.id, [box.id, middleBox.id], { duration: (_, i) => visibleFrames(state, i) });
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
     clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
   }
 
   // Only after exists: insert Middle at boxIndex and keep original box as After at boxIndex + 1.
   const splitOut = splitPatchesAt(state, others, sOut, patchCreatedById);
-  const middleBox = makeMiddle(!!box.cut);
+  const middleBox = makeMiddle(!!box.cut, splitOut.left);
   if (box.cut && box.new_scene) middleBox.new_scene = true;
   box.frames = rendered;
   box.cut = true;
@@ -4501,7 +4545,17 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   if (tracks.enabled(state)) box.start = origStart + (sOut - tIn);
   if (splitOut.right.length) box.patches = splitOut.right;
   else delete box.patches;
+  for (const bridge of state.bridges ?? []) {
+    if (bridge?.before === box.id) bridge.before = middleBox.id;
+  }
+  for (const tr of state.cut_transitions ?? []) {
+    if (tr?.before === box.id) tr.before = middleBox.id;
+  }
   state.boxes.splice(boxIndex, 0, middleBox);
+  if (tracks.enabled(state)) {
+    tracks.retargetSplitOverlapSwitches(state, box.id, [middleBox.id, box.id], { duration: (_, i) => visibleFrames(state, i) });
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
   clearNonLastLoop(state);
   return { promotedIndex: boxIndex, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
 }
