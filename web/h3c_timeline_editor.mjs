@@ -612,6 +612,24 @@ const CSS = `
 .h3ct-settings-group > .h3ct-section-heading { margin: 0 0 2px; }
 .h3ct-settings-advanced { margin-top: 8px; padding-top: 6px; border-top: 1px solid #343a46; }
 .h3ct-settings-advanced > summary { font-size: 12px; font-weight: 600; color: #b7c0ce; padding: 4px 0; }
+.h3ct-core-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 8px;
+  border: 1px solid #2e3440; border-radius: 6px; background: #171a21; min-width: 0; }
+.h3ct-core-strip > .h3sw-section { border-top: 0; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.h3ct-core-strip > .h3sw-section[hidden] { display: none; }
+.h3ct-core-strip > .h3sw-section > .h3sw-head { width: auto; min-height: 28px; padding: 2px 4px; gap: 6px; font-size: 12px; }
+.h3ct-core-strip > .h3sw-section > .h3sw-head .h3sw-state { flex: 0 1 auto; text-align: left; }
+.h3ct-core-strip > .h3sw-section > .h3sw-body { display: inline-flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0; }
+.h3ct-core-strip > .h3sw-section:not(.on) > .h3sw-body { display: none; }
+.h3ct-core-strip .h3ct-number { width: 76px; font-variant-numeric: tabular-nums; }
+.h3ct-core-strip .h3ct-note { width: 120px; }
+.h3ct-grid-badge { font-size: 11px; color: #8c95a6; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.h3ct-cast-section[hidden], .h3ct-more-tools[hidden], .h3ct-structure-btn[hidden], .h3ct-prompt-mode[hidden], .h3ct-stills[hidden] { display: none !important; }
+.h3ct-structure-btn { font-size: 12px; min-height: 26px; padding: 2px 9px; border-color: #3a4458; background: #1b202b; color: #c7d1e0; }
+.h3ct-structure-btn:hover:not(:disabled) { border-color: #5b8fe8; color: #eef3fb; }
+.h3ct-more-tools { margin-top: 2px; border-top: 1px solid #262b36; padding-top: 4px; }
+.h3ct-more-tools > summary { font-size: 12px; font-weight: 500; color: #9aa3b2; cursor: pointer; padding: 3px 0; }
+.h3ct-more-tools-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0 2px; }
+.h3ct-stills-toggle[aria-pressed="true"] { border-color: #5b8fe8; background: #22324d; color: #e3edff; }
 .h3ct-refmod-problem { margin: 0 0 8px 34px; }
 .h3ct-refmod-problem[hidden] { display: none; }
 .h3ct-panel { display: flex; flex-direction: column; gap: 6px; padding: 6px; background: rgba(0,0,0,.18);
@@ -965,7 +983,11 @@ export class TimelineEditor {
     this.span = null;
     this.draft = null;
     this.sectionMarks = [];
-    this.rawPrompt = false;
+    this.rawPrompt = true;
+    this._structuredOptIn = new Set();
+    this._beatOptIn = new Set();
+    this._lastPromptVideoId = null;
+    this.stillsManual = null;
     this.activeTab = 'prompt';
     this.root = el('div', 'h3ct-root');
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -1002,8 +1024,14 @@ export class TimelineEditor {
     });
     this.renderNextButton = button('Render next', '', () => this.queueNext());
     this.renderButton = button('▶ Render', '', () => this.queue(), 'h3ct-primary');
+    this.stillsToggleButton = button('Stills', 'Show or hide the stills strip above the timeline', () => {
+      const visible = !this.stillsEl.hidden;
+      this.stillsManual = !visible;
+      this.renderStills();
+    }, 'h3ct-stills-toggle');
+    this.stillsToggleButton.setAttribute('aria-pressed', 'false');
     head.append(this.summaryEl, el('span', 'h3ct-grow'), this.fullLink, this.fullDownloadLink, this.addButton,
-      this.renderNextButton, this.renderButton);
+      this.renderNextButton, this.renderButton, this.stillsToggleButton);
     this.pins = new Pins();
     // What a switch turned off cleared, by pin key, so turning it back on brings it back.
     this.stash = new Map();
@@ -1159,7 +1187,7 @@ export class TimelineEditor {
     this.panelTabsEl.setAttribute('role', 'tablist');
     this.tabButtons = {};
     this.tabPanels = {};
-    for (const [key, label] of [['prompt', 'Prompt'], ['still', 'Still shots'], ['takes', 'Takes'], ['box', 'Settings']]) {
+    for (const [key, label] of [['prompt', 'Clip'], ['box', 'Continuity'], ['takes', 'Takes'], ['still', 'Still shots']]) {
       const tab = button(label, `${label} settings`, () => {
         this.setTab(key);
         this.renderPrompt();
@@ -1168,10 +1196,10 @@ export class TimelineEditor {
       tab.setAttribute('role', 'tab');
       tab.id = `h3ct-tab-${key}-${this.instanceId}`;
       this.tabButtons[key] = tab;
-      decorateIcon(tab,{prompt:'prompt',still:'shots',takes:'takes',box:'settings'}[key],label,{text:true});
+      decorateIcon(tab,{prompt:'prompt',box:'settings',takes:'takes',still:'shots'}[key],label,{text:true});
       tab.addEventListener('keydown',event=>{
         if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-        event.preventDefault();const keys=['prompt','still','takes','box'],at=keys.indexOf(key);
+        event.preventDefault();const keys=['prompt','box','takes','still'],at=keys.indexOf(key);
         const next=event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
         this.tabButtons[keys[next]].click();this.tabButtons[keys[next]].focus();
       });
@@ -1204,6 +1232,8 @@ export class TimelineEditor {
     const promptTabs = el('div', 'h3ct-prompt-tabs');
     this.sectionsButton = button('Sections', 'Sections — Edit optional subjects, shots and sound fields', () => {
       if(this.promptDraftsReady?.()===false)return;
+      const vid = this.video()?.id;
+      if (vid) this._structuredOptIn.add(vid);
       this.rawPrompt = false;
       this.renderPrompt();
     });
@@ -1212,15 +1242,22 @@ export class TimelineEditor {
       this.rawPrompt = true;
       this.renderPrompt();
     });
+    this.structurePromptButton = button('Structure prompt', 'Switch to structured Sections mode with subjects, shots, camera, and sound fields', () => {
+      if (this.promptDraftsReady?.() === false) return;
+      const vid = this.video()?.id;
+      if (vid) this._structuredOptIn.add(vid);
+      this.rawPrompt = false;
+      this.renderPrompt();
+    }, 'h3ct-structure-btn');
     decorateIcon(this.sectionsButton, 'sections', 'Sections');
     decorateIcon(this.rawButton, 'rawText', 'Raw text');
     this.sectionsButton.title = 'Sections — Edit optional subjects, shots and sound fields';
     this.rawButton.title = 'Raw text — Edit the complete H3 prompt';
-    const promptMode = el('div', 'h3ct-prompt-mode');
+    const promptMode = this.promptModeEl = el('div', 'h3ct-prompt-mode');
     promptMode.setAttribute('role', 'group');
     promptMode.setAttribute('aria-label', 'Clip prompt view');
     promptMode.append(this.sectionsButton, this.rawButton);
-    promptTabs.append(el('span', 'h3ct-label', 'Clip prompt'), promptMode);
+    promptTabs.append(el('span', 'h3ct-label', 'Clip prompt'), this.structurePromptButton, promptMode);
     this.promptRefsEl = el('div', 'h3cp-strip');
     this.promptRefsEl.setAttribute('aria-label', 'References in this prompt');
     this.structureEl = el('div', 'h3ct-structure');
@@ -1384,10 +1421,11 @@ export class TimelineEditor {
       else model.setCut(this.state, this.selected, on, this.host.context());
       this.commit();
     }, joins);
+    this.lengthGridBadge = el('span', 'h3ct-grid-badge');
     this.lengthSettings = section('Exact length', (on) => {
       model.setExact(this.state, this.selected, on, this.host.context());
       this.commit();
-    }, this.framesField);
+    }, this.framesField, this.lengthGridBadge);
     this.seedSettings = section('Fixed seed', (on) => {
       if (on) { delete this.box().seed_mode; this.video().seed = 42; }
       else this.box().seed_mode = 'randomize';
@@ -1522,7 +1560,28 @@ export class TimelineEditor {
     this.clipShotsEl = el('div');
     this.clipShotsEl.append(this.previewsEl, this.platesDetails);
     this.tabPanels.still.append(this.layerShotsNote, this.clipShotsEl);
-    this.tabPanels.prompt.append(this.beatWrap, promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, this.reviseDetails, shared);
+    this.coreStrip = el('section', 'h3ct-core-strip');
+    this.coreStrip.dataset.settingsGroup = 'core';
+    this.coreStrip.setAttribute('aria-label', 'Core clip settings');
+    this.coreStrip.append(
+      this.joinSettings.root,
+      this.lengthSettings.root,
+      this.seedSettings.root,
+    );
+    this.coreSettingsGroup = this.coreStrip;
+    this.moreToolsDetails = el('details', 'h3ct-more-tools');
+    this.addBeatButton = button('Story beat', 'Add a story beat note for this clip', () => {
+      const box = this.box();
+      if (!box || this.readOnly.length) return;
+      this._beatOptIn.add(box.id);
+      this.moreToolsDetails.open = false;
+      this.syncStoryBeat();
+      this.beatInput.focus?.();
+    });
+    const moreToolsBody = el('div', 'h3ct-more-tools-body');
+    moreToolsBody.append(this.addBeatButton);
+    this.moreToolsDetails.append(el('summary', null, '+ More tools'), moreToolsBody);
+    this.tabPanels.prompt.append(this.coreStrip, this.beatWrap, promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, this.reviseDetails, shared, this.moreToolsDetails);
     this.effectivePromptEl = el('details');
     this.promptReferencesDetails = disclosure('References mentioned in this clip', this.tabPanels.references);
     this.tabPanels.references.append(this.referenceOverviewEl, this.chipsEl,
@@ -1576,40 +1635,31 @@ export class TimelineEditor {
       this.commit();
     }, this.memoryEl);
     this.sceneMap = new SceneMapSection(this);
-    this.coreSettingsGroup = el('section', 'h3ct-settings-group');
-    this.coreSettingsGroup.dataset.settingsGroup = 'core';
-    this.coreSettingsGroup.append(
-      el('div', 'h3ct-section-heading', 'Core clip settings'),
-      this.joinSettings.root,
-      this.lengthSettings.root,
-      this.seedSettings.root,
-      this.frameSettings.root,
-      this.uploadNote,
-    );
     this.continuitySettingsGroup = el('section', 'h3ct-settings-group');
     this.continuitySettingsGroup.dataset.settingsGroup = 'continuity';
     this.continuitySettingsGroup.append(
       el('div', 'h3ct-section-heading', 'Continuity and memory'),
+      this.frameSettings.root,
+      this.uploadNote,
       this.memoryDetails.root,
       this.cutTransitionDetails.root,
       this.bridgeDetails.root,
       this.loopSection.root,
-      this.sceneMap.root,
     );
-    this.advancedSettingsDetails = disclosure('Advanced and experimental', this.videoSettings, this.loraSection.root, this.refmodSection.root);
+    this.advancedSettingsDetails = disclosure('Advanced and experimental', this.videoSettings, this.loraSection.root, this.refmodSection.root, this.sceneMap.root);
     this.advancedSettingsDetails.classList.add('h3ct-settings-advanced');
     this.advancedSettingsDetails.dataset.settingsGroup = 'advanced';
     this.tabPanels.box.append(
       this.modeEl,
-      this.coreSettingsGroup,
       this.continuitySettingsGroup,
       this.advancedSettingsDetails,
     );
     this.castChipsEl = el('div', 'h3cc-chips');
     this.castChipsEl.setAttribute('aria-label', 'Characters, places and props in this clip');
-    const cast = el('section');
-    cast.append(el('div', 'h3ct-section-heading', 'In this clip'), this.castChipsEl);
-    this.tabPanels.prompt.prepend(cast, this.promptProblemEl, this.dialogueField);
+    this.castSection = el('section', 'h3ct-cast-section');
+    this.castSection.hidden = true;
+    this.castSection.append(el('div', 'h3ct-section-heading', 'In this clip'), this.castChipsEl);
+    this.tabPanels.prompt.prepend(this.promptProblemEl, this.castSection, this.dialogueField);
     this.checks = new CheckPanel(this);
     this.continuityDetails = new SwitchSection('Continuity check', {auto: true});
     this.continuityDetails.body.append(this.checks.root);
@@ -1628,7 +1678,7 @@ export class TimelineEditor {
     this.importMetaEl = el('div', 'h3ct-clip-import-bar');
     this.importMetaEl.hidden = true;
     this.panelEl.append(panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
-      ...['prompt', 'still', 'takes', 'box'].map(key => this.tabPanels[key]));
+      ...['prompt', 'box', 'takes', 'still'].map(key => this.tabPanels[key]));
     this.setTab(this.activeTab);
 
     this.refmodsEl = el('details', 'h3ct-advanced');
@@ -1647,7 +1697,7 @@ export class TimelineEditor {
     if (!this.tabButtons[key]) return;
     const wasStill = this.activeTab === 'still';
     this.activeTab = key;
-    for (const name of ['prompt', 'still', 'takes', 'box']) {
+    for (const name of ['prompt', 'box', 'takes', 'still']) {
       const selected = name === key, tab = this.tabButtons[name];
       tab.setAttribute('aria-selected', String(selected));
       tab.tabIndex = selected?0:-1;
@@ -1975,7 +2025,7 @@ export class TimelineEditor {
 
   // The parts the Studio places in its own layout.
   regions() {
-    return {summary: this.summaryEl, add: this.addButton, next: this.renderNextButton, all: this.renderButton,
+    return {summary: this.summaryEl, add: this.addButton, next: this.renderNextButton, all: this.renderButton, stillsToggle: this.stillsToggleButton,
       open: this.fullLink, download: this.fullDownloadLink, feedback: this.feedbackEl, references: this.referencesEl,
       pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, expandedLane: this.expandedTimeline.root, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
       cast: this.castEl, sharedPrompt: this.sharedRoot, clipTakes: this.takes.root, videoPicker: this.videoPickerEl,
@@ -2043,6 +2093,8 @@ export class TimelineEditor {
       return;
     }
     this.frameImages.open(box.id, target, {active: this.activeTab === 'still'});
+    this.stillsManual = true;
+    this.renderStills();
     this.frameImages.upload(file, box.id, target).catch(error => this.frameImages.note(error.message));
   }
 
@@ -2348,8 +2400,7 @@ export class TimelineEditor {
       return;
     }
     const hasSpec = Boolean(box?.prompt_spec && typeof box.prompt_spec === 'object');
-    const hasRawText = !hasSpec && Boolean(String(box?.prompt ?? '').trim());
-    if (!hasSpec && !hasRawText) {
+    if (!hasSpec) {
       banner.hidden = true;
       banner.replaceChildren();
       this._syncTriggerWordsNotice({ structured: false });
@@ -2358,47 +2409,27 @@ export class TimelineEditor {
     banner.hidden = false;
     banner.replaceChildren();
     const ro = Boolean(this.readOnly?.length);
-    if (hasSpec) {
-      const carryMs = this.promptCarryMs();
-      const labelText = carryMs > 0
-        ? `Compiled MiniMax-H3 Prompt (Read-Only · Generated from JSON · +${(carryMs / 1000).toFixed(3)} s replay clock)`
-        : 'Compiled MiniMax-H3 Prompt (Read-Only · Generated from JSON)';
-      const title = el('span', 'h3ct-raw-banner-title', labelText);
-      title.style.marginRight = 'auto';
-      const copyBtn = button('Copy', 'Copy compiled MiniMax-H3 prompt', () => {
-        const text = this.promptEl?.value ?? '';
-        globalThis.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
-      });
-      const editBtn = button('Edit in Sections', 'Switch back to structured Sections editor', () => {
-        this.rawPrompt = false;
-        this.renderPrompt();
-      });
-      const detachBtn = button('Detach to raw text', 'Unlock raw text editing and drop structured JSON backing', () => {
-        this.detachPromptSpec();
-      });
-      detachBtn.disabled = ro;
-      banner.append(title, copyBtn, editBtn, detachBtn);
-    } else {
-      const title = el('span', 'h3ct-raw-banner-title', 'Legacy raw text prompt');
-      title.style.marginRight = 'auto';
-      const convertBtn = button('Convert to Structured JSON', 'Convert legacy raw text into structured prompt JSON', () => {
-        this.convertPromptToStructured({ useAi: false }).catch((err) => {
-          this.promptForm?.draftMessage?.(err?.message ?? String(err));
-        });
-      });
-      convertBtn.disabled = ro;
-      banner.append(title, convertBtn);
-      if (this.host?.hasTextAi?.() && this.host?.convertPrompt) {
-        const aiBtn = button('Decompose with AI', 'Decompose raw prose into structured prompt JSON with AI', () => {
-          aiBtn.disabled = true;
-          this.convertPromptToStructured({ useAi: true })
-            .catch((err) => { this.promptForm?.draftMessage?.(err?.message ?? String(err)); })
-            .finally(() => { aiBtn.disabled = Boolean(this.readOnly?.length); });
-        });
-        aiBtn.disabled = ro;
-        banner.append(aiBtn);
-      }
-    }
+    const carryMs = this.promptCarryMs();
+    const labelText = carryMs > 0
+      ? `Compiled MiniMax-H3 Prompt (Read-Only · Generated from JSON · +${(carryMs / 1000).toFixed(3)} s replay clock)`
+      : 'Compiled MiniMax-H3 Prompt (Read-Only · Generated from JSON)';
+    const title = el('span', 'h3ct-raw-banner-title', labelText);
+    title.style.marginRight = 'auto';
+    const copyBtn = button('Copy', 'Copy compiled MiniMax-H3 prompt', () => {
+      const text = this.promptEl?.value ?? '';
+      globalThis.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
+    });
+    const editBtn = button('Edit in Sections', 'Switch back to structured Sections editor', () => {
+      const vid = box?.id;
+      if (vid) this._structuredOptIn?.add(vid);
+      this.rawPrompt = false;
+      this.renderPrompt();
+    });
+    const detachBtn = button('Detach to raw text', 'Unlock raw text editing and drop structured JSON backing', () => {
+      this.detachPromptSpec();
+    });
+    detachBtn.disabled = ro;
+    banner.append(title, copyBtn, editBtn, detachBtn);
     this._syncTriggerWordsNotice({ structured: false });
   }
 
@@ -6953,23 +6984,32 @@ export class TimelineEditor {
       ].filter(Boolean).join(' · ')});
     this.cutField.hidden = true;
     this.cutInput.checked = !!box.cut;
+    this.cutInput.disabled = locked;
     this.sceneField.hidden = !box.cut || bible;
     this.sceneInput.checked = !!box.new_scene;
+    this.sceneInput.disabled = locked;
     this.joinField.hidden = !bible;
     this.joinSelect.value = kind;
+    this.joinSelect.disabled = locked;
     this.joinNote.value = box.join?.note ?? '';
+    this.joinNote.disabled = locked;
     this.joinSettings.hidden = this.selected === 0;
     setText(this.joinSettings.titleEl, bible ? 'Transition or cut' : 'Cut');
     this.joinSettings.set(kind !== 'continue', {disabled: locked,
       state: kind === 'continue' ? `Continues clip ${this.selected}` : bible ? JOIN_LABELS[kind] : ''});
     this.refmodFramesInput.checked = !!box.flf_refmods;
     const isImportedBox = model.isImported(this.state, this.selected);
+    const isFreshBox = model.isFresh(this.state, this.selected, trackIndex);
+    const gridLabel = isFreshBox ? '17k+5' : '17k';
     const renderedLen = model.renderedFrames(this.state, this.selected);
     const visibleLen = model.visibleFrames(this.state, this.selected);
     const isTrimmedLen = !box.freeze && visibleLen < renderedLen;
     this.exactInput.checked = !!box.exact;
     this.exactInput.disabled = locked || isImportedBox;
     this.framesField.hidden = false;
+    if (this.lengthGridBadge) {
+      setText(this.lengthGridBadge, isImportedBox ? 'imported' : box.freeze ? 'freeze' : `24 fps · ${gridLabel}`);
+    }
     this.lengthSettings.set(!!box.exact || isImportedBox, {disabled: locked || isImportedBox,
       state: isImportedBox
         ? (isTrimmedLen ? `${visibleLen} frames (trimmed from ${renderedLen}) · imported` : `${visibleLen} frames · imported`)
@@ -6977,10 +7017,10 @@ export class TimelineEditor {
           ? `${visibleLen} frames · freeze`
           : isTrimmedLen
             ? `${visibleLen} frames (trimmed from ${renderedLen})`
-            : box.exact ? `${box.frames} frames` : `${model.seconds(box.frames)} s on H3’s frame grid`});
+            : box.exact ? `${box.frames} frames` : `${box.frames}f · ${model.seconds(box.frames)} s · ${gridLabel}`});
     this.framesInput.max = String(isImportedBox
       ? model.IMPORTED_MAX_FRAMES
-      : model.limits(model.isFresh(this.state, this.selected, trackIndex), this.host.context(), model.maxFrames(this.state)).max);
+      : model.limits(isFreshBox, this.host.context(), model.maxFrames(this.state)).max);
     this.framesInput.readOnly = isImportedBox;
     this.framesInput.disabled = locked || isImportedBox;
     this.framesInput.title = isImportedBox
@@ -6990,12 +7030,15 @@ export class TimelineEditor {
     this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
     this.seedInput.setCustomValidity('');
     this.seedInput.value = video.seed ?? '';
+    this.seedInput.disabled = locked;
     this.seedMode.value = box.seed_mode ?? 'fixed';
+    this.seedMode.disabled = locked;
     const randomSeed = box.seed_mode === 'randomize';
     this.seedSettings.set(!randomSeed, {disabled: locked, state: randomSeed ? 'Random each render' : String(video.seed ?? 'auto')});
     const memory = video.memory ?? 'off';
     this.memoryDetails.set(memory !== 'off', {disabled: locked,
       state: {off: 'Off', scene: 'Same scene', scene_tail: 'Scene tail (latest)', selected: 'Selected moments', cast: 'Cast'}[memory] ?? memory});
+    this.syncSceneMapPlacement();
     this.sceneMap.render();
     this.renderBridgeSwitch();
     this.renderFeedback();
@@ -7015,11 +7058,39 @@ export class TimelineEditor {
     if (this.expandedTimeline?.active) this.expandedTimeline.render();
   }
 
+  hasSceneMapData() {
+    return (this.state?.boxes ?? []).some((b) => {
+      const m = b?.scene_map;
+      if (!m || typeof m !== 'object') return false;
+      return Boolean(m.on || m.markers?.length || m.camera || m.picture);
+    });
+  }
+
+  syncSceneMapPlacement() {
+    if (!this.sceneMap?.root || !this.continuitySettingsGroup || !this.advancedSettingsDetails) return;
+    const target = this.hasSceneMapData() ? this.continuitySettingsGroup : this.advancedSettingsDetails;
+    if (this.sceneMap.root.parentNode !== target) target.append(this.sceneMap.root);
+  }
+
   syncStoryBeat() {
     if (!this.beatWrap || !this.beatInput || !this.beatOutdatedBadge) return;
     const box = this.box(), layer = this.pickedLayer();
     const locked = this.readOnly.length > 0;
-    this.beatWrap.hidden = !box || Boolean(layer);
+    const hasBeat = Boolean(box && String(box.beat ?? '').trim());
+    const hasStory = Boolean(this.state?.story && typeof this.state.story === 'object' && Object.keys(this.state.story).length > 0);
+    const hasTextAi = Boolean(this.host?.hasTextAi?.());
+    const hasStoryContext = hasBeat || hasStory || hasTextAi;
+    const beatOptIn = Boolean(box && this._beatOptIn?.has(box.id));
+    const showBeat = Boolean(box) && !layer && (hasStoryContext || beatOptIn);
+    const showRevise = Boolean(box) && !layer && hasStoryContext;
+    this.beatWrap.hidden = !showBeat;
+    if (this.reviseDetails) this.reviseDetails.hidden = !showRevise;
+    if (this.moreToolsDetails && this.addBeatButton) {
+      const showMoreBeat = Boolean(box) && !layer && !showBeat;
+      this.addBeatButton.hidden = !showMoreBeat;
+      this.addBeatButton.disabled = locked;
+      this.moreToolsDetails.hidden = !showMoreBeat;
+    }
     if (!box || layer) return;
     const beatVal = box.beat ?? '';
     if (document.activeElement !== this.beatInput && this.beatInput.value !== beatVal) {
@@ -7610,6 +7681,10 @@ export class TimelineEditor {
     }
     const box = this.video();
     const hasSpec = Boolean(box?.prompt_spec && typeof box.prompt_spec === 'object');
+    if (this._structuredOptIn && box?.id !== this._lastPromptVideoId) {
+      this._lastPromptVideoId = box?.id ?? null;
+      this.rawPrompt = !hasSpec && !this._structuredOptIn.has(box?.id);
+    }
     const source = hasSpec
       ? compilePromptSpec(box.prompt_spec, { carryMs: this.promptCarryMs() })
       : box.prompt;
@@ -7618,9 +7693,11 @@ export class TimelineEditor {
     this.sectionsButton.title = 'Sections — Edit optional subjects, shots and sound fields';
     this.sectionsButton.setAttribute('aria-pressed', String(structured));
     this.rawButton.setAttribute('aria-pressed', String(!structured));
+    if (this.structurePromptButton) this.structurePromptButton.hidden = structured || hasSpec;
+    if (this.promptModeEl) this.promptModeEl.hidden = !structured && !hasSpec;
     this.structureEl.hidden = !structured;
     this.promptMarks.root.hidden = structured;
-    this.promptEl.readOnly = hasSpec;
+    this.promptEl.readOnly = hasSpec || Boolean(this.readOnly.length);
     this._syncRawBanner(box, structured);
     if (this.promptEl.value !== source) this.promptEl.value = source;
     this.activePromptEl = this.promptEl;
@@ -7677,6 +7754,7 @@ export class TimelineEditor {
     const box = this.box();
     const focused = this.castChipsEl.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const chips = box ? this.cast.chips(box.id) : [];
+    if (this.castSection) this.castSection.hidden = !chips.length;
     if (!chips.length && !this.castChipsEl.firstChild) return;
     // The chips' listeners hold the clip and Cast view they were drawn from; while those are the same, equal markup keeps them.
     const from = [this.state, this.state.bible, this.cast.view, box];
@@ -7962,7 +8040,19 @@ export class TimelineEditor {
     if (this.stillsHead) this.stillsHead.hidden = !tracks.enabled(this.state);
     replaceChanged(this.stillsBody ?? this.stillsEl,marks,mark=>[mark.dataset.box,mark.dataset.target].join('|'));
     this.stillsEl.style.height=`${clips.some(clip=>clip.shots.length)?146:74}px`;
-    this.stillsEl.hidden=!this.state.boxes.length;
+    const hasStills = clips.some(({box, shots}) => Boolean(
+      shots.length
+      || box.previews?.length
+      || box.first
+      || box.last
+      || (box.layers ?? []).some((l) => Boolean(l.previews?.length || l.first || l.last)),
+    ));
+    const showStills = Boolean(this.state.boxes.length) && (this.stillsManual !== null ? this.stillsManual : hasStills);
+    this.stillsEl.hidden = !showStills;
+    if (this.stillsToggleButton) {
+      this.stillsToggleButton.hidden = !this.state.boxes.length;
+      this.stillsToggleButton.setAttribute('aria-pressed', String(showStills));
+    }
   }
 
   // The main video's Last still guides its generation, but another video can be on screen when the clip ends.
