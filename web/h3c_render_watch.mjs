@@ -459,7 +459,7 @@ export function watchStatus(watch, { nowMs, stallMs = DEFAULT_STALL_MS } = {}) {
 const steps = (step, total) => (total > 0 ? ` · step ${step} of ${total}` : '');
 
 const CUDA_OOM_RE = /out of memory|cuda.*oom|\boom\b|cudaErrorMemoryAllocation|allocat(?:e|ing).*memory|\bvram\b|mps.*out of memory|hip.*out of memory/i;
-const MISSING_MODEL_RE = /file not found|no such file|not in list|value not in list|could not find.*(?:model|checkpoint|vae|clip|lora|unet|file)|missing.*(?:model|checkpoint|vae|clip|lora|unet|safetensors)|model.*not found|invalid.*(?:unet_name|clip_name|vae_name|ckpt_name|lora_name)|\.(?:safetensors|ckpt|gguf)\b/i;
+const MISSING_MODEL_RE = /file not found|no such file|not in list|value not in list|could not find.*(?:model|checkpoint|vae|clip|lora|unet|file)|missing.*(?:model|checkpoint|vae|clip|lora|unet|safetensors)|model.*not found|invalid.*(?:unet_name|clip_name|vae_name|ckpt_name|lora_name)/i;
 
 export function classifyRenderFailure(failure) {
   if (!failure || typeof failure !== 'object') {

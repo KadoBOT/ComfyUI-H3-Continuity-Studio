@@ -249,9 +249,21 @@ test('classifyRenderFailure and progressText classify CUDA OOM, missing model, a
   assert.equal(generalClass.category, 'node_error');
   const generalText = progressText(generalWatch, 1, () => 'CustomNode');
   assert.match(generalText, /^Render failed: CustomNode: RuntimeError: shape mismatch — Check the failing node/i);
+
+  const shapeMismatchWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-shape',
+    node_id: '1',
+    node_type: 'UNETLoader',
+    exception_message: 'RuntimeError: Error(s) in loading state_dict from fastvideo_fasth3_8step_v2.safetensors: size mismatch for conv_in.weight',
+  });
+  const shapeMismatchClass = classifyRenderFailure(shapeMismatchWatch.failure);
+  assert.equal(shapeMismatchClass.category, 'node_error');
+  const shapeMismatchText = progressText(shapeMismatchWatch, 1, () => '1. Load H3 Diffusion Model');
+  assert.doesNotMatch(shapeMismatchText, /Missing model file/);
+  assert.match(shapeMismatchText, /^Render failed: 1\. Load H3 Diffusion Model:/);
 });
 
-test('Studio displays inline preflight banner, single-clip Retry/Dismiss controls, and preserves server batch recovery exclusivity', () => {
+test('Studio displays inline preflight banner, single-clip Retry/Dismiss controls, and preserves server batch recovery exclusivity', async () => {
   setupStudioDom();
   const studio = new Studio();
   studio.root.hidden = false;
@@ -314,6 +326,7 @@ test('Studio displays inline preflight banner, single-clip Retry/Dismiss control
   assert.deepEqual(actions.focus, ['1']);
   studio.preflightRetryBtn.click();
   assert.deepEqual(actions.recheck, [{ retry: true }]);
+  await new Promise((r) => setTimeout(r, 0));
 
   // 2) Unavailable /object_info warning shows Proceed anyway and Dismiss.
   currentPreflight = createUnavailablePreflight('503 Service Unavailable');
@@ -324,6 +337,7 @@ test('Studio displays inline preflight banner, single-clip Retry/Dismiss control
   assert.equal(studio.preflightRetryBtn.hidden, true);
   studio.preflightProceedBtn.click();
   assert.equal(actions.proceed, 1);
+  await new Promise((r) => setTimeout(r, 0));
   studio.preflightDismissBtn.click();
   assert.equal(actions.dismissPreflight, 1);
   assert.equal(studio.preflightBanner.hidden, true);
@@ -385,6 +399,85 @@ test('Studio displays inline preflight banner, single-clip Retry/Dismiss control
   assert.equal(studio.dismissBatchButton.hidden, false);
   assert.equal(studio.retryClipButton.hidden, true);
   assert.equal(studio.dismissClipButton.hidden, true);
+
+  studio.close();
+});
+
+test('Studio preflight action buttons guard against rapid double-clicks and overlapping calls', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const pending = [];
+  const calls = [];
+  const deferred = (label) => new Promise((resolve) => {
+    calls.push(label);
+    pending.push(resolve);
+  });
+
+  studio.host = {
+    feedNote: null,
+    feedMessage: null,
+    watch: () => idleWatch(),
+    batchState: () => null,
+    batchActive: () => false,
+    runningBox: () => null,
+    titleOf: () => '',
+    nodeTypeOf: () => '',
+    history: { endGroup() {} },
+    modelPreflightState: () => createUnavailablePreflight('503 Service Unavailable'),
+    recheckModelPreflight: (opts) => deferred(`recheck:${Boolean(opts?.retry)}`),
+    proceedWithoutModelPreflight: () => deferred('proceed'),
+    dismissModelPreflight: () => {},
+    editor: {
+      host: { projectAttached: false },
+      box: () => null,
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+
+  studio.refresh();
+
+  // Rapid clicks across Re-check & Render, Refresh models, and Proceed anyway must only fire once while locked.
+  studio.preflightRetryBtn.click();
+  studio.preflightRetryBtn.click();
+  studio.preflightRefreshBtn.click();
+  studio.preflightProceedBtn.click();
+  assert.deepEqual(calls, ['recheck:true']);
+  assert.equal(studio.preflightRetryBtn.disabled, true);
+  assert.equal(studio.preflightRefreshBtn.disabled, true);
+  assert.equal(studio.preflightProceedBtn.disabled, true);
+
+  pending.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(studio.preflightRetryBtn.disabled, false);
+  assert.equal(studio.preflightRefreshBtn.disabled, false);
+  assert.equal(studio.preflightProceedBtn.disabled, false);
+
+  // Rapid double-click on Proceed anyway fires only once.
+  studio.preflightProceedBtn.click();
+  studio.preflightProceedBtn.click();
+  assert.deepEqual(calls, ['recheck:true', 'proceed']);
+  pending.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Rapid double-click on Refresh models fires only once.
+  studio.preflightRefreshBtn.click();
+  studio.preflightRefreshBtn.click();
+  assert.deepEqual(calls, ['recheck:true', 'proceed', 'recheck:false']);
+  pending.shift()();
+  await new Promise((r) => setTimeout(r, 0));
 
   studio.close();
 });

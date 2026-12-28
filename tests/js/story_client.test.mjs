@@ -393,3 +393,159 @@ test('timeline model parses, clamps, defaults, and round-trips expanded story fi
   );
   assert.equal(isStarterBlankTimeline({boxes: [{id: 'b1', prompt: ''}, {id: 'b2', prompt: ''}]}), false);
 });
+
+test('request attaches HTTP err.status on non-2xx responses', async () => {
+  const {fetchImpl} = mockFetch(() => ({status: 503, data: {error: 'Service unavailable'}}));
+  await assert.rejects(
+    () => getTemplates({fetchImpl}),
+    (err) => err instanceof Error && err.status === 503 && /Service unavailable/.test(err.message),
+  );
+});
+
+test('pollJob recovers from consecutive 502, 503, 504, 429 and network errors with exponential backoff and cap', async () => {
+  let attempt = 0;
+  const delays = [];
+  const progress = [];
+  const fetchImpl = async () => {
+    attempt += 1;
+    if (attempt === 1) return {ok: false, status: 502, text: async () => JSON.stringify({error: 'Bad gateway'})};
+    if (attempt === 2) return {ok: false, status: 503, text: async () => JSON.stringify({error: 'Unavailable'})};
+    if (attempt === 3) throw new TypeError('Failed to fetch');
+    if (attempt === 4) return {ok: false, status: 504, text: async () => JSON.stringify({error: 'Gateway timeout'})};
+    if (attempt === 5) return {ok: false, status: 429, text: async () => JSON.stringify({error: 'Too many requests'})};
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({id: 'j-recover', state: 'done', progress: 'Done.'}),
+    };
+  };
+
+  const view = await pollJob('j-recover', (v) => progress.push(v), {
+    fetchImpl,
+    intervalMs: 250,
+    maxTransientRetries: 5,
+    maxBackoffMs: 5000,
+    sleepImpl: async (ms) => { delays.push(ms); },
+  });
+
+  assert.equal(view.state, 'done');
+  assert.equal(attempt, 6);
+  // Exponential backoff: 250*2, 250*4, 250*8, 250*16, capped at 5000
+  assert.deepEqual(delays, [500, 1000, 2000, 4000, 5000]);
+  assert.equal(progress.length, 6);
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(progress[i].reconnecting, true);
+    assert.equal(progress[i].retry, i + 1);
+    assert.equal(progress[i].max_retries, 5);
+    assert.match(progress[i].progress, /reconnecting/i);
+  }
+  assert.equal(progress[5].state, 'done');
+});
+
+test('pollJob resets consecutive error counter after any successful poll', async () => {
+  const sequence = [
+    {ok: false, status: 502, error: 'Bad gateway'},
+    {ok: false, status: 503, error: 'Unavailable'},
+    {ok: true, status: 200, data: {id: 'j-reset', state: 'running', progress: 'Halfway'}},
+    {ok: false, status: 502, error: 'Bad gateway again'},
+    {ok: false, status: 503, error: 'Unavailable again'},
+    {ok: true, status: 200, data: {id: 'j-reset', state: 'done', progress: 'Finished'}},
+  ];
+  let idx = 0;
+  const delays = [];
+  const fetchImpl = async () => {
+    const step = sequence[idx++];
+    return {
+      ok: step.ok,
+      status: step.status,
+      text: async () => JSON.stringify(step.ok ? step.data : {error: step.error}),
+    };
+  };
+
+  const view = await pollJob('j-reset', null, {
+    fetchImpl,
+    intervalMs: 100,
+    maxTransientRetries: 2,
+    sleepImpl: async (ms) => { delays.push(ms); },
+  });
+
+  assert.equal(view.state, 'done');
+  // 2 errors (200, 400) -> 1 running poll (100) -> 2 errors (200, 400) -> done
+  assert.deepEqual(delays, [200, 400, 100, 200, 400]);
+});
+
+test('pollJob fails fast on permanent 404 error without retrying', async () => {
+  let calls = 0;
+  const delays = [];
+  const {fetchImpl} = mockFetch(() => {
+    calls += 1;
+    return {status: 404, data: {error: 'Job not found'}};
+  });
+
+  await assert.rejects(
+    () => pollJob('j-missing', null, {
+      fetchImpl,
+      intervalMs: 10,
+      maxTransientRetries: 5,
+      sleepImpl: async (ms) => { delays.push(ms); },
+    }),
+    (err) => err.status === 404 && /Job not found/.test(err.message),
+  );
+  assert.equal(calls, 1);
+  assert.deepEqual(delays, []);
+});
+
+test('pollJob aborts immediately on AbortSignal during poll or retry backoff', async () => {
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('User cancelled'));
+  let preCalls = 0;
+  const {fetchImpl: preFetch} = mockFetch(() => {
+    preCalls += 1;
+    return {data: {id: 'j-abort', state: 'running'}};
+  });
+  await assert.rejects(
+    () => pollJob('j-abort', null, {fetchImpl: preFetch, signal: preAborted.signal}),
+    /User cancelled/,
+  );
+  assert.equal(preCalls, 0);
+
+  // Abort mid-backoff after a transient 503
+  const midController = new AbortController();
+  let midCalls = 0;
+  const fetchImpl = async () => {
+    midCalls += 1;
+    return {ok: false, status: 503, text: async () => JSON.stringify({error: 'Unavailable'})};
+  };
+  const pending = pollJob('j-abort-mid', () => {
+    midController.abort(new Error('Cancelled mid-retry'));
+  }, {
+    fetchImpl,
+    intervalMs: 5000,
+    signal: midController.signal,
+  });
+  await assert.rejects(() => pending, /Cancelled mid-retry/);
+  assert.equal(midCalls, 1);
+});
+
+test('pollJob throws after exceeding maxTransientRetries', async () => {
+  let calls = 0;
+  const delays = [];
+  const fetchImpl = async () => {
+    calls += 1;
+    return {ok: false, status: 503, text: async () => JSON.stringify({error: 'Still unavailable'})};
+  };
+
+  await assert.rejects(
+    () => pollJob('j-exhaust', null, {
+      fetchImpl,
+      intervalMs: 50,
+      maxTransientRetries: 3,
+      sleepImpl: async (ms) => { delays.push(ms); },
+    }),
+    (err) => err.status === 503 && /Still unavailable/.test(err.message),
+  );
+  // 1 initial attempt + 3 retries = 4 calls, 3 sleeps before the 4th failure throws
+  assert.equal(calls, 4);
+  assert.deepEqual(delays, [100, 200, 400]);
+});
+

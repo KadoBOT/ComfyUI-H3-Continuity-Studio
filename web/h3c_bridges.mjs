@@ -1,12 +1,12 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=868359bd8821';
+import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {decorateIcon} from './h3c_icons.mjs?v=25a0c476d0fe';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=9d4e63ef0794';
+import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=939390983770';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=efae2d75c974';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=b15ea56fe9b4';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -31,7 +31,7 @@ const CSS = `
 .h3cb-migration { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding: 6px 8px; border-radius: 5px; border: 1px solid #8a6d3b; background: rgba(196,154,58,.14); color: #f6d586; font-size: 12px; }
 .h3cb-split-wrap { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 140px; }
-.h3cb-slider { flex: 1 1 120px; min-width: 90px; accent-color: #6ea5ff; cursor: pointer; }
+.h3cb-slider { flex: 1 1 120px; min-width: 90px; accent-color: var(--h3b-accent); cursor: pointer; }
 .h3cb-cam-pill { font-size: 12px; padding: 2px 8px; border-radius: 4px; border: 1px solid #486492; background: rgba(35,48,70,.75); color: #e6f0ff; }
 .h3cb-cam-pill.muted { border-color: #3a4252; background: rgba(255,255,255,.04); color: #9aa6b8; }
 .h3cb-pill-btn { padding: 3px 9px; border-radius: 999px; border: 1px solid #3c4558; background: #1c212c; color: #c3cddc; font: 12px/1.3 inherit; cursor: pointer; }

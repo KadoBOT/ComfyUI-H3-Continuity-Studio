@@ -5,6 +5,18 @@ import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 const DEFAULT_BASE = '/h3c/story';
 const DEFAULT_PROMPT_BASE = '/h3c/prompt';
 const DEFAULT_POLL_MS = 250;
+const DEFAULT_MAX_TRANSIENT_RETRIES = 5;
+const DEFAULT_MAX_BACKOFF_MS = 5000;
+const TRANSIENT_POLL_STATUSES = new Set([429, 502, 503, 504]);
+
+function isTransientPollError(err, signal) {
+  if (signal?.aborted) return false;
+  if (err?.name === 'AbortError') return false;
+  if (typeof err?.status === 'number') {
+    return TRANSIENT_POLL_STATUSES.has(err.status);
+  }
+  return true;
+}
 
 function resolvePromptBase(baseUrl) {
   if (!baseUrl) return DEFAULT_PROMPT_BASE;
@@ -61,7 +73,9 @@ async function request(path, {
     data = await response.json();
   }
   if (!response.ok) {
-    throw new Error(data?.error || rawText || `HTTP ${response.status}`);
+    const err = new Error(data?.error || rawText || `HTTP ${response.status}`);
+    err.status = response.status;
+    throw err;
   }
   if (checkOkField && data && data.ok === false) {
     throw new Error(data.error || 'Story request failed.');
@@ -144,16 +158,43 @@ export async function assistPromptBlock(payload = {}, opts = {}) {
 export async function pollJob(id, onProgress = null, opts = {}) {
   if (!id) throw new Error('pollJob requires a job id.');
   const intervalMs = opts.intervalMs ?? DEFAULT_POLL_MS;
+  const maxTransientRetries = opts.maxTransientRetries ?? DEFAULT_MAX_TRANSIENT_RETRIES;
+  const maxBackoffMs = opts.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+  const sleepImpl = opts.sleepImpl ?? sleep;
+  let consecutiveErrors = 0;
   while (true) {
     if (opts.signal?.aborted) {
       throw opts.signal.reason ?? new Error('Polling aborted.');
     }
-    const view = await request(`/job?id=${encodeURIComponent(id)}`, {...opts, method: 'GET'});
-    if (typeof onProgress === 'function') onProgress(view);
-    if (!view || view.state !== 'running') {
-      return view;
+    try {
+      const view = await request(`/job?id=${encodeURIComponent(id)}`, {...opts, method: 'GET'});
+      consecutiveErrors = 0;
+      if (typeof onProgress === 'function') onProgress(view);
+      if (!view || view.state !== 'running') {
+        return view;
+      }
+      await sleepImpl(intervalMs, opts.signal);
+    } catch (err) {
+      if (!isTransientPollError(err, opts.signal)) {
+        throw err;
+      }
+      consecutiveErrors += 1;
+      if (consecutiveErrors > maxTransientRetries) {
+        throw err;
+      }
+      const backoffMs = Math.min(maxBackoffMs, intervalMs * (2 ** consecutiveErrors));
+      if (typeof onProgress === 'function') {
+        onProgress({
+          id,
+          state: 'running',
+          reconnecting: true,
+          retry: consecutiveErrors,
+          max_retries: maxTransientRetries,
+          progress: `Connection interrupted — reconnecting (${consecutiveErrors}/${maxTransientRetries})…`,
+        });
+      }
+      await sleepImpl(backoffMs, opts.signal);
     }
-    await sleep(intervalMs, opts.signal);
   }
 }
 

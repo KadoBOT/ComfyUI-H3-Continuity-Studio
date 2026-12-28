@@ -25,7 +25,7 @@ function checkbox(onChange) {
 }
 
 function select(options, onChange) {
-  const input = el('select');
+  const input = el('select', 'h3ct-select');
   for (const [value, label] of options) {
     const option = el('option', null, label);
     option.value = value;

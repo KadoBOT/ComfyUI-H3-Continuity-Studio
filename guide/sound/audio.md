@@ -15,9 +15,10 @@ In the Studio's Timeline, press **+ Audio** or drop an audio file on the AUDIO l
 
 - **Move** the clip to align it; **trim** either edge; **Fit to video** snaps it to the video. Playback speed never changes.
 - **Shift-drag** selects a different source window without moving the clip.
-- The clip shows the file's waveform. It is decoded in the browser once per file and session; until then the coarse saved outline shows.
+- **Mix directly on the timeline:** Drag the horizontal **volume bar** vertically to adjust per-clip gain (`-60` to `+24 dB`), drag the top-left or top-right **fade handles** inward to add linear fade-in/fade-out ramps (clamped so `fade_in_sec + fade_out_sec` never exceeds the active clip duration), and click **M** (Mute) or **S** (Solo) on any lane header to isolate or silence tracks. Every handle is keyboard-accessible with arrow keys and records a single undo step.
+- The clip shows the file's waveform and a live gain/fade envelope overlay. It is decoded in the browser once per file and session; until then the coarse saved outline shows.
 - Select an audio lane, then use **Detect beats · @audio1** (or the selected lane's slot) in its **Audio settings** in the right-hand inspector. It analyses only that lane's file and draws beat ticks under its waveform. **Snap to beats**, beside it, lets a video clip's right edge land on the nearest detected beat within a few pixels; hold **Shift** to drag freely. A clip without [Exact length](../build/exact-lengths.md) still keeps a length on H3's frame grid, so it lands on the grid length nearest the beat. Beats are kept for the session only; detect another lane explicitly if you want its beats too, and detect again after reloading.
-- The settings give exact **Video start (s)**, **Source in (s)** and **Length (s)**, and an audition player.
+- The settings give exact **Video start (s)**, **Source in (s)** and **Length (s)**, synchronized **Gain (dB)**, **Fade in (s)**, **Fade out (s)**, **Mute**, and **Solo** controls, and an audition player.
 - Choose **Music**, **Overall soundscape** or **Shot audio / voice**, then describe the sound for the Story writer.
 
 Studio's **Story** writer reads each lane's description directly when writing H3's matching audio sections and keeps the reference binding.
@@ -40,10 +41,10 @@ H3 *generates* from the reference and prompt. To hear the uploaded file itself i
 With at least one clip ticked, the full video plays **only** the ticked clips:
 
 - each plays the source window its lane shows, from its video start, at original speed;
-- overlapping clips add up, held within full scale;
-- the video is silent where no ticked clip plays, except over an [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer), which plays its own audio; a clip past the last frame is cut there;
+- overlapping clips add up with each clip's `gain_db`, linear fade-in/fade-out ramps, and lane Mute/Solo rules applied before global export bus mixing and soft-knee clip protection (when any lane is soloed, non-soloed lanes are silenced while individual Mute flags are still respected);
+- the video is silent where no ticked audible clip plays, except over an [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer), which plays its own audio; a clip past the last frame is cut there;
 - the sample rate is the first ticked clip's (in slot order) and the audio is stereo if any ticked clip is;
-- there are no fades. Where a bridge's audio meets a ticked clip, 3 ms on each side are smoothed so the join doesn't click.
+- live preview playback (`SequencePlayer`) applies the same per-clip gain, fades, and Mute/Solo rules through Web Audio `GainNode` chains (falling back automatically to `<audio>` volume attenuation if Web Audio is unavailable), and isolated audio stems respect the same mix. Where a bridge's audio meets a ticked clip, 3 ms on each side are smoothed so the join doesn't click.
 
 The full video rebuilds on its own a moment after a ticked clip changes, with nothing re-rendered, and the Full video view names the clips it plays. Ticking never puts a rendered clip out of date. If a ticked clip's file is missing the full video isn't rebuilt and the Studio names the file. Clip and bridge takes keep H3's audio, and unticking every clip brings H3's audio back. An [inserted bridge](../continuity/joins-and-bridges.md#only-the-full-video-gets-longer) (`Latent Insert` or `FLF2VA Insert`) pushes a ticked clip: the recording stops where the bridge plays and goes on after it from where it stopped, so every clip keeps the part of the recording it has on the Timeline, and none of it is cut off the end. To keep the recording running under the bridge instead, turn on [Plays through bridges](#plays-through-bridges). **In-Place Replace (0s)** [Join Bridges](../continuity/joins-and-bridges.md#replacement-bridges) add no time, so a ticked clip plays at its exact place across them.
 
