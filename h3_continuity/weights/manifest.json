@@ -88,6 +88,8 @@
       "kind": "dit_lora",
       "version": "v1",
       "storage": "external",
+      "external_status": "unpublished",
+      "download_url": null,
       "storage_note": "Exceeds the 5 MB bundled git budget; train with `python -m tools.training train --config configs/training/antiburn_universal_lora.yaml` and package into ComfyUI/models/loras/ or sync from external release storage.",
       "recipe": "configs/training/antiburn_universal_lora.yaml",
       "base_checkpoints": {

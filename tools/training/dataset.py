@@ -220,6 +220,8 @@ def extract_bundle(
     }
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    # Keep bundle contents limited to built-in primitives, containers, and torch.Tensor
+    # so tools/training/train.py can safely load bundles with weights_only=True.
     torch.save(bundle, str(out))
     return bundle["meta"]
 

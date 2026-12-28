@@ -38,19 +38,59 @@ DEFAULT_GRAPH = ROOT / "examples" / "prefixstream_scenes" / "smoke" / "graphs" /
 
 
 def extract_weight_references(spec):
-    """Return sorted unique ``.safetensors`` filenames referenced across all arm graph inputs."""
+    """Return sorted unique ``.safetensors`` filenames referenced across all expanded arms."""
     found = set()
-    for arm in (spec.get("arms") or {}).values():
+
+    def _add_weight(value):
+        if isinstance(value, str) and value.endswith(".safetensors"):
+            found.add(Path(value).name)
+
+    for arm in expand_arms(spec).values():
+        if not isinstance(arm, dict):
+            continue
         for node in (arm.get("graph") or {}).values():
             if not isinstance(node, dict):
                 continue
-            for value in (node.get("inputs") or {}).values():
-                if isinstance(value, str) and value.endswith(".safetensors"):
-                    found.add(Path(value).name)
+            inputs = node.get("inputs")
+            if isinstance(inputs, dict):
+                for value in inputs.values():
+                    _add_weight(value)
+        for op in arm.get("graph_patches") or ():
+            if not isinstance(op, dict):
+                continue
+            inputs = op.get("inputs")
+            if isinstance(inputs, dict):
+                for value in inputs.values():
+                    _add_weight(value)
+        for field in ("checkpoint", "unet"):
+            _add_weight(arm.get(field))
+        lora = arm.get("lora")
+        if isinstance(lora, str):
+            _add_weight(lora)
+        elif isinstance(lora, dict):
+            _add_weight(lora.get("lora_name"))
     return sorted(found)
 
 
-def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT):
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _find_local_external_weight(filename, *, manifest_path, external_dir=None):
+    if external_dir is not None:
+        candidate = Path(external_dir) / filename
+        return candidate if candidate.is_file() else None
+    candidates = []
+    comfy_root = os.environ.get("COMFY_ROOT")
+    if comfy_root:
+        candidates.append(Path(comfy_root) / "models" / "loras" / filename)
+    candidates.append(Path(manifest_path).parent / filename)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT, external_dir=None):
     """Verify every ``.safetensors`` referenced by ``spec`` exists in ``manifest.json`` with a valid recipe."""
     refs = extract_weight_references(spec)
     if not refs:
@@ -69,14 +109,61 @@ def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT):
         recipe_rel = entry.get("recipe")
         if not recipe_rel or not (root_path / recipe_rel).is_file():
             raise FileNotFoundError(f"Manifest entry for {filename!r} points to missing recipe {recipe_rel!r}")
-        if entry.get("storage") == "bundled":
+        storage = entry.get("storage")
+        if storage == "bundled":
             wpath = mpath.parent / filename
             if not wpath.is_file():
                 raise FileNotFoundError(f"Bundled weight {filename!r} missing at {wpath}")
             actual_sha = hashlib.sha256(wpath.read_bytes()).hexdigest()
             if actual_sha != entry.get("sha256"):
                 raise ValueError(f"SHA-256 mismatch for bundled weight {filename!r}")
-        checked.append({"filename": filename, "recipe": recipe_rel, "storage": entry.get("storage")})
+            checked.append({
+                "filename": filename,
+                "recipe": recipe_rel,
+                "storage": storage,
+                "status": "verified",
+            })
+        elif storage == "external":
+            ext_status = entry.get("external_status") or "unpublished"
+            expected_sha = entry.get("sha256")
+            expected_size = entry.get("size_bytes")
+            download_url = entry.get("download_url")
+            if ext_status == "published":
+                if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
+                    raise ValueError(f"Published external weight {filename!r} has invalid size_bytes: {expected_size!r}")
+                if not isinstance(expected_sha, str) or not _SHA256_HEX_RE.match(expected_sha):
+                    raise ValueError(f"Published external weight {filename!r} has invalid sha256: {expected_sha!r}")
+                if not isinstance(download_url, str) or not download_url.strip():
+                    raise ValueError(f"Published external weight {filename!r} is missing download_url")
+            local_path = _find_local_external_weight(filename, manifest_path=mpath, external_dir=external_dir)
+            local_verified = False
+            if local_path is not None and isinstance(expected_sha, str) and expected_sha:
+                actual_sha = hashlib.sha256(local_path.read_bytes()).hexdigest()
+                if actual_sha.lower() != expected_sha.lower():
+                    raise ValueError(
+                        f"SHA-256 mismatch for local external weight {filename!r}: "
+                        f"expected {expected_sha}, got {actual_sha}"
+                    )
+                if expected_size is not None and local_path.stat().st_size != int(expected_size):
+                    raise ValueError(
+                        f"Size mismatch for local external weight {filename!r}: "
+                        f"expected {expected_size}, got {local_path.stat().st_size}"
+                    )
+                local_verified = True
+            item = {
+                "filename": filename,
+                "recipe": recipe_rel,
+                "storage": storage,
+                "external_status": ext_status,
+                "local_verified": local_verified,
+            }
+            if download_url:
+                item["download_url"] = download_url
+            if local_path is not None:
+                item["local_path"] = str(local_path)
+            checked.append(item)
+        else:
+            checked.append({"filename": filename, "recipe": recipe_rel, "storage": storage})
     return {"ok": True, "weights": checked}
 
 
@@ -322,6 +409,26 @@ def validate_graph(graph):
                     f"Dangling link in node {node_id!r} ({class_type}) input {inp_name!r}: "
                     f"target node {inp_val[0]!r} does not exist"
                 )
+    for node_id, node in graph.items():
+        if node.get("class_type") != "SplitSigmas":
+            continue
+        inputs = node["inputs"]
+        sigmas_link = inputs.get("sigmas")
+        if not _is_link(sigmas_link):
+            continue
+        sched_id = sigmas_link[0]
+        sched_node = graph[sched_id]
+        if sched_node.get("class_type") not in _SCHEDULER_CLASSES:
+            continue
+        steps = sched_node["inputs"].get("steps")
+        if not isinstance(steps, int) or isinstance(steps, bool):
+            continue
+        step = inputs.get("step")
+        if isinstance(step, int) and not isinstance(step, bool) and not (1 <= step < steps):
+            raise GraphPatchError(
+                f"SplitSigmas node {node_id!r} has step={step} outside valid range 1 <= step < {steps} "
+                f"for linked {sched_node['class_type']} node {sched_id!r}"
+            )
     return graph
 
 
@@ -427,12 +534,25 @@ def _apply_declarative_model_patches(base_graph, out, arm):
                 inputs["strength_model"] = strength
         elif lora_name is not None:
             guider_id = resolve_selector(base_graph, {"role": "guider"})
-            upstream_model = resolve_link(base_graph, {"role": "guider", "input": "model"})
+            guider_node = out.get(guider_id)
+            if not isinstance(guider_node, dict):
+                raise GraphPatchError(f"Guider node {guider_id!r} was removed from patched graph")
+            guider_inputs = guider_node.get("inputs")
+            if not isinstance(guider_inputs, dict):
+                raise GraphPatchError(f"Guider node {guider_id!r} must have a dict 'inputs'")
+            upstream_model = guider_inputs.get("model")
+            if not _is_link(upstream_model):
+                raise GraphPatchError(f"Node {guider_id!r} input 'model' is not a link: {upstream_model!r}")
+            if upstream_model[0] not in out:
+                raise GraphPatchError(
+                    f"Node {guider_id!r} input 'model' links to missing node {upstream_model[0]!r}"
+                )
+            upstream_model = copy.deepcopy(upstream_model)
             lora_node_id = lora_cfg.get("node_id") or "ps_sweep_lora"
             out[lora_node_id] = {
                 "class_type": "LoraLoaderModelOnly",
                 "inputs": {
-                    "model": upstream_model,
+                    "model": copy.deepcopy(upstream_model),
                     "lora_name": lora_name,
                     "strength_model": 1.0 if strength is None else strength,
                 },
@@ -448,9 +568,9 @@ def _apply_declarative_model_patches(base_graph, out, arm):
                         "continuation_model": [lora_node_id, 0],
                     },
                 }
-                out[guider_id]["inputs"]["model"] = [cm_node_id, 0]
+                guider_inputs["model"] = [cm_node_id, 0]
             else:
-                out[guider_id]["inputs"]["model"] = [lora_node_id, 0]
+                guider_inputs["model"] = [lora_node_id, 0]
         elif strength is not None:
             lora_id = resolve_selector(base_graph, {"role": "lora"})
             out[lora_id].setdefault("inputs", {})["strength_model"] = strength
@@ -781,6 +901,8 @@ def main(argv=None):
     parser.add_argument("--arm", action="append", help="render only these arms")
     parser.add_argument("--check-weights", action="store_true",
                         help="Validate referenced .safetensors weights against manifest and configs/training/ then exit")
+    parser.add_argument("--external-dir", default=None,
+                        help="Optional local directory containing external .safetensors weights to verify")
     parser.add_argument("--no-measure", action="store_true", help="skip temporal stability benchmarking and report.md")
     parser.add_argument("--plugin", action="append", help="optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
     parser.add_argument("--max-delta-e", type=float, default=None, help="threshold gate: max ΔE76")
@@ -792,7 +914,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     spec_path = Path(args.spec)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    weight_report = validate_spec_weights(spec)
+    weight_report = validate_spec_weights(spec, external_dir=args.external_dir)
     if args.check_weights:
         print(json.dumps({"spec": str(spec_path), **weight_report}, indent=2))
         return

@@ -18,6 +18,8 @@ from tools.training.config import MAX_BUNDLED_BYTES, TrainingRecipe, load_recipe
 COMFY_LORA_KEY_RE = re.compile(
     r"^diffusion_model\.blocks\.(\d+)\.attn\.([A-Za-z0-9_]+)\.(lora_down\.weight|lora_up\.weight|alpha)$"
 )
+SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+VALID_EXTERNAL_STATUS = frozenset({"published", "unpublished"})
 
 
 def sha256_file(path: str | Path) -> str:
@@ -138,6 +140,118 @@ def extract_metrics_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     return dict(payload)
 
 
+def _validate_state_dict_shapes(
+    actual_sd: dict[str, Any],
+    expected_sd: dict[str, Any],
+    label: str,
+) -> None:
+    actual_keys = set(actual_sd.keys())
+    expected_keys = set(expected_sd.keys())
+    missing = sorted(expected_keys - actual_keys)
+    unexpected = sorted(actual_keys - expected_keys)
+    if missing or unexpected:
+        parts = []
+        if missing:
+            parts.append(f"missing keys {missing[:5]}")
+        if unexpected:
+            parts.append(f"unexpected keys {unexpected[:5]}")
+        raise ValueError(f"{label} state dict key mismatch: {'; '.join(parts)}")
+    for key in sorted(expected_keys):
+        actual_shape = tuple(actual_sd[key].shape)
+        expected_shape = tuple(expected_sd[key].shape)
+        if actual_shape != expected_shape:
+            raise ValueError(
+                f"{label} tensor shape mismatch for {key!r}: expected {expected_shape}, got {actual_shape}"
+            )
+
+
+def _validate_artifact_before_packaging(recipe: TrainingRecipe, src: Path) -> None:
+    """Validate artifact loading, shapes, finiteness, and CPU invariants before copying or updating manifest."""
+    import torch
+    from safetensors.torch import load_file
+
+    try:
+        sd = load_file(str(src), device="cpu")
+    except Exception as exc:
+        raise ValueError(f"Failed to load safetensors artifact {src}: {exc}") from exc
+
+    if not sd:
+        raise ValueError(f"Artifact {src} contains no tensors")
+
+    non_finite = [k for k, t in sd.items() if not bool(torch.isfinite(t).all())]
+    if non_finite:
+        raise ValueError(f"Non-finite values in {recipe.kind} tensors: {non_finite[:5]}")
+
+    if recipe.kind == "dit_lora":
+        validate_comfyui_lora_keys(
+            sd,
+            expected_blocks=recipe.model.get("target_blocks"),
+            expected_projections=recipe.model.get("target_projections"),
+            expected_rank=recipe.model.get("lora_rank"),
+        )
+        return
+
+    if recipe.kind == "vae_calibrator":
+        from h3_continuity.learned_continuity import H3LatentRoundtripCalibrator, PhasePhotometricProjector
+        from tools.training.evaluate import evaluate_artifact_cpu_invariants
+
+        expected_proj_dim = int(recipe.model.get("projector_hidden_dim", 48))
+        expected_cal_ch = int(recipe.model.get("calibrator_hidden_channels", 64))
+        expected_sd: dict[str, Any] = {}
+        for k, v in PhasePhotometricProjector(hidden_dim=expected_proj_dim).state_dict().items():
+            expected_sd[f"photometric.{k}"] = v
+        for k, v in H3LatentRoundtripCalibrator(hidden_channels=expected_cal_ch).state_dict().items():
+            expected_sd[f"calibrator.{k}"] = v
+        _validate_state_dict_shapes(sd, expected_sd, "vae_calibrator")
+
+        try:
+            report = evaluate_artifact_cpu_invariants(recipe, src)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"vae_calibrator CPU invariant check failed: {exc}") from exc
+        if not report.get("all_finite"):
+            raise ValueError("vae_calibrator artifact failed CPU finiteness invariant")
+        if not report.get("prefix_preserved"):
+            raise ValueError("vae_calibrator artifact failed prefix preservation invariant")
+        return
+
+    if recipe.kind == "seam_adapter":
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter, SEAM_WINDOW_TOKENS
+        from tools.training.evaluate import evaluate_artifact_cpu_invariants
+
+        expected_window = int(recipe.model.get("window_tokens", SEAM_WINDOW_TOKENS))
+        expected_rank = int(recipe.model.get("rank_channels", 32))
+        expected_sd = {
+            f"seam_adapter.{k}": v
+            for k, v in H3SeamTransitionAdapter(
+                window_tokens=expected_window,
+                rank_channels=expected_rank,
+            ).state_dict().items()
+        }
+        _validate_state_dict_shapes(sd, expected_sd, "seam_adapter")
+
+        try:
+            report = evaluate_artifact_cpu_invariants(recipe, src)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"seam_adapter CPU invariant check failed: {exc}") from exc
+        if not report.get("all_finite"):
+            raise ValueError("seam_adapter artifact failed CPU finiteness invariant")
+        if float(report.get("max_carry_err", 1.0)) != 0.0:
+            raise ValueError(
+                f"seam_adapter artifact failed zero carry error invariant: max_carry_err={report.get('max_carry_err')}"
+            )
+        if float(report.get("max_ending_err", 1.0)) != 0.0:
+            raise ValueError(
+                f"seam_adapter artifact failed zero ending error invariant: max_ending_err={report.get('max_ending_err')}"
+            )
+        return
+
+    raise ValueError(f"Unsupported recipe kind: {recipe.kind!r}")
+
+
 def package_artifact(
     recipe: TrainingRecipe,
     artifact_path: str | Path,
@@ -148,6 +262,8 @@ def package_artifact(
     copy_to_weights_dir: bool = False,
     root: str | Path = REPO_ROOT,
     require_metrics: bool = False,
+    download_url: str | None = None,
+    external_status: str | None = None,
 ) -> dict[str, Any]:
     """Validate a trained ``.safetensors`` artifact and record its SHA-256 + recipe metadata in ``manifest.json``."""
     src = Path(artifact_path)
@@ -166,27 +282,10 @@ def package_artifact(
             raise ValueError(msg)
         warnings.warn(msg, UserWarning, stacklevel=2)
 
-    # Validate tensors if safetensors + torch are available
-    if recipe.kind == "dit_lora":
-        from safetensors.torch import load_file
+    _validate_artifact_before_packaging(recipe, src)
 
-        sd = load_file(str(src), device="cpu")
-        validate_comfyui_lora_keys(
-            sd,
-            expected_blocks=recipe.model.get("target_blocks"),
-            expected_projections=recipe.model.get("target_projections"),
-            expected_rank=recipe.model.get("lora_rank"),
-        )
-
-    dst = src
-    if copy_to_weights_dir and recipe.storage == "bundled":
-        dst = Path(weights_dir) / recipe.artifact_filename
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if src.resolve() != dst.resolve():
-            shutil.copy2(src, dst)
-
-    size_bytes = dst.stat().st_size
-    digest = sha256_file(dst)
+    size_bytes = src.stat().st_size
+    digest = sha256_file(src)
 
     manifest = load_manifest(manifest_path)
     artifacts = manifest.setdefault("artifacts", {})
@@ -203,6 +302,12 @@ def package_artifact(
                 f"Bundled weights budget exceeded: {other_bundled + size_bytes} bytes > {budget} bytes. "
                 "Set artifact.storage: external for large custom LoRAs."
             )
+
+    if copy_to_weights_dir and recipe.storage == "bundled":
+        dst = Path(weights_dir) / recipe.artifact_filename
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
 
     recipe_rel = (
         str(recipe.source_path.resolve().relative_to(Path(root).resolve())).replace("\\", "/")
@@ -223,6 +328,17 @@ def package_artifact(
         "compatible_nodes": list(recipe.artifact.get("compatible_nodes", [])),
         "metrics": resolved_metrics,
     }
+    if recipe.storage == "external":
+        resolved_url = download_url if download_url is not None else recipe.artifact.get("download_url")
+        if resolved_url is not None:
+            resolved_url = str(resolved_url).strip() or None
+        resolved_status = external_status if external_status is not None else ("published" if resolved_url else "unpublished")
+        if resolved_status not in VALID_EXTERNAL_STATUS:
+            raise ValueError(
+                f"Invalid external_status {resolved_status!r}; expected one of {sorted(VALID_EXTERNAL_STATUS)}"
+            )
+        entry["external_status"] = resolved_status
+        entry["download_url"] = resolved_url
     if recipe.artifact.get("storage_note"):
         entry["storage_note"] = str(recipe.artifact["storage_note"])
     if recipe.kind == "dit_lora":
@@ -243,11 +359,14 @@ def verify_manifest(
     *,
     root: str | Path = REPO_ROOT,
     weights_dir: str | Path | None = None,
+    external_dir: str | Path | None = None,
+    strict_external: bool = False,
 ) -> dict[str, Any]:
-    """Verify manifest integrity: recipe files exist, bundled SHA-256 hashes match, and total size <= budget."""
+    """Verify manifest integrity: recipe files exist, bundled SHA-256 hashes match, external status is valid, and total size <= budget."""
     root_path = Path(root)
     m_path = Path(manifest_path)
     w_dir = Path(weights_dir) if weights_dir is not None else m_path.parent
+    ext_dir = Path(external_dir) if external_dir is not None else None
     if not m_path.is_file():
         raise FileNotFoundError(f"Weight manifest not found: {m_path}")
 
@@ -261,7 +380,10 @@ def verify_manifest(
         raise ValueError("Manifest contains no artifacts")
 
     bundled_total = 0
-    verified: list[str] = []
+    bundled_verified: list[str] = []
+    external_verified: list[str] = []
+    external_unpublished: list[str] = []
+
     for filename, entry in artifacts.items():
         if entry.get("filename") != filename:
             raise ValueError(f"Manifest key mismatch for {filename!r}: entry.filename={entry.get('filename')!r}")
@@ -271,7 +393,8 @@ def verify_manifest(
         if not isinstance(entry.get("base_checkpoints"), dict) or not entry["base_checkpoints"]:
             raise ValueError(f"Manifest entry {filename!r} missing base_checkpoints")
 
-        if entry.get("storage") == "bundled":
+        storage = entry.get("storage")
+        if storage == "bundled":
             fp = w_dir / filename
             if not fp.is_file():
                 raise FileNotFoundError(f"Bundled artifact missing on disk: {fp}")
@@ -284,7 +407,61 @@ def verify_manifest(
             if actual_sha != expected_sha:
                 raise ValueError(f"SHA-256 mismatch for {filename}: expected {expected_sha}, got {actual_sha}")
             bundled_total += actual_size
-        verified.append(filename)
+            bundled_verified.append(filename)
+        elif storage == "external":
+            ext_status = entry.get("external_status")
+            if ext_status not in VALID_EXTERNAL_STATUS:
+                raise ValueError(
+                    f"External artifact {filename!r} has invalid or missing external_status: {ext_status!r}"
+                )
+            expected_size = entry.get("size_bytes")
+            expected_sha = entry.get("sha256")
+            download_url = entry.get("download_url")
+
+            if ext_status == "published":
+                if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
+                    raise ValueError(
+                        f"Published external artifact {filename!r} requires positive integer size_bytes, got {expected_size!r}"
+                    )
+                if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
+                    raise ValueError(
+                        f"Published external artifact {filename!r} requires 64-char hex sha256, got {expected_sha!r}"
+                    )
+                if not isinstance(download_url, str) or not download_url.strip():
+                    raise ValueError(
+                        f"Published external artifact {filename!r} requires a non-empty download_url"
+                    )
+            elif strict_external:
+                raise ValueError(f"External artifact {filename!r} is unpublished (strict external verification enabled)")
+
+            if ext_dir is not None:
+                ext_fp = ext_dir / filename
+                if ext_fp.is_file():
+                    if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
+                        raise ValueError(
+                            f"Local external artifact {filename!r} cannot be verified: manifest size_bytes is missing"
+                        )
+                    if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
+                        raise ValueError(
+                            f"Local external artifact {filename!r} cannot be verified: manifest sha256 is missing or invalid"
+                        )
+                    actual_size = ext_fp.stat().st_size
+                    if actual_size != expected_size:
+                        raise ValueError(
+                            f"Size mismatch for external artifact {filename}: expected {expected_size}, got {actual_size}"
+                        )
+                    actual_sha = sha256_file(ext_fp)
+                    if actual_sha.lower() != expected_sha.lower():
+                        raise ValueError(
+                            f"SHA-256 mismatch for external artifact {filename}: expected {expected_sha}, got {actual_sha}"
+                        )
+
+            if ext_status == "published":
+                external_verified.append(filename)
+            else:
+                external_unpublished.append(filename)
+        else:
+            raise ValueError(f"Manifest entry {filename!r} has unsupported storage: {storage!r}")
 
     if bundled_total > budget:
         raise ValueError(f"Total bundled weights ({bundled_total} bytes) exceed budget ({budget} bytes)")
@@ -292,7 +469,13 @@ def verify_manifest(
     return {
         "ok": True,
         "manifest": str(m_path),
-        "artifacts_verified": len(verified),
+        "bundled_verified": bundled_verified,
+        "external_verified": external_verified,
+        "external_unpublished": external_unpublished,
+        "bundled_verified_count": len(bundled_verified),
+        "external_verified_count": len(external_verified),
+        "external_unpublished_count": len(external_unpublished),
+        "artifacts_verified": len(bundled_verified) + len(external_verified),
         "bundled_total_bytes": bundled_total,
         "bundled_budget_bytes": budget,
     }
@@ -301,6 +484,12 @@ def verify_manifest(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Package trained H3 weights and manage h3_continuity/weights/manifest.json.")
     parser.add_argument("--verify", action="store_true", help="Verify manifest hashes, recipes, and size budget")
+    parser.add_argument("--external-dir", help="Optional local directory containing external weight files to verify")
+    parser.add_argument(
+        "--strict-external",
+        action="store_true",
+        help="Fail manifest verification if any external artifact is unpublished",
+    )
     parser.add_argument("--config", help="YAML recipe path in configs/training/ for packaging an artifact")
     parser.add_argument("--artifact", help="Path to trained .safetensors file to package")
     parser.add_argument(
@@ -316,13 +505,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail with a non-zero exit code if the resolved metrics object is empty",
     )
+    parser.add_argument("--download-url", help="Optional download URL for external artifacts")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.verify:
-        result = verify_manifest(args.manifest)
+        result = verify_manifest(
+            args.manifest,
+            external_dir=args.external_dir,
+            strict_external=bool(args.strict_external),
+        )
         print(json.dumps(result, indent=2))
         return 0
 
@@ -345,6 +539,7 @@ def main(argv: list[str] | None = None) -> int:
         metrics=metrics,
         copy_to_weights_dir=bool(args.copy_bundled),
         require_metrics=bool(args.require_metrics),
+        download_url=args.download_url,
     )
     print(json.dumps(entry, indent=2))
     return 0

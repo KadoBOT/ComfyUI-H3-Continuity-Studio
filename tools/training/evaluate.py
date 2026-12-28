@@ -7,6 +7,7 @@ import dataclasses
 import json
 import math
 import os
+import pickle
 from pathlib import Path
 from typing import Any
 
@@ -160,12 +161,14 @@ def evaluate_photometric_pairs(
     }
 
 
-def evaluate_artifact_cpu_invariants(recipe_path: str | Path, artifact_path: str | Path) -> dict[str, Any]:
+def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path) -> dict[str, Any]:
     """Run fast CPU structural & invariant checks on a trained artifact without downloading checkpoints."""
-    from tools.training.config import load_recipe
+    from safetensors.torch import load_file
+
+    from tools.training.config import TrainingRecipe, load_recipe
     from tools.training.package import sha256_file, validate_comfyui_lora_keys
 
-    recipe = load_recipe(recipe_path)
+    recipe = recipe_path if isinstance(recipe_path, TrainingRecipe) else load_recipe(recipe_path)
     src = Path(artifact_path)
     if not src.is_file():
         raise FileNotFoundError(f"Artifact not found: {src}")
@@ -180,8 +183,6 @@ def evaluate_artifact_cpu_invariants(recipe_path: str | Path, artifact_path: str
 
     invariants_passed = True
     if recipe.kind == "dit_lora":
-        from safetensors.torch import load_file
-
         sd = load_file(str(src), device="cpu")
         lora_info = validate_comfyui_lora_keys(
             sd,
@@ -193,10 +194,15 @@ def evaluate_artifact_cpu_invariants(recipe_path: str | Path, artifact_path: str
         invariants_passed = bool(all_finite)
         report.update({"all_finite": all_finite, "lora": lora_info})
     elif recipe.kind == "vae_calibrator":
+        sd = load_file(str(src), device="cpu")
+        tensors_finite = all(bool(torch.isfinite(t).all()) for t in sd.values())
         projector, calibrator = load_vae_roundtrip_calibrator(src, use_cache=False)
         z = torch.randn(1, 24, 12, 8, 8)
+        proj_out = projector.project_srgb01(z)
         out = calibrator(z, preserve_prefix_tokens=5)
-        all_finite = bool(torch.isfinite(out).all())
+        all_finite = bool(
+            tensors_finite and bool(torch.isfinite(proj_out).all()) and bool(torch.isfinite(out).all())
+        )
         prefix_preserved = bool(torch.equal(out[:, :, :5], z[:, :, :5]))
         invariants_passed = bool(all_finite and prefix_preserved)
         report.update(
@@ -207,10 +213,12 @@ def evaluate_artifact_cpu_invariants(recipe_path: str | Path, artifact_path: str
             }
         )
     elif recipe.kind == "seam_adapter":
+        sd = load_file(str(src), device="cpu")
+        tensors_finite = all(bool(torch.isfinite(t).all()) for t in sd.values())
         adapter = load_seam_transition_adapter(src, use_cache=False)
         z = torch.randn(1, 24, 17, 8, 8)
         out = adapter(z, ctx_tok=7, ending_tokens=2)
-        all_finite = bool(torch.isfinite(out).all())
+        all_finite = bool(tensors_finite and bool(torch.isfinite(out).all()))
         carry_err = float((out[:, :, :7] - z[:, :, :7]).abs().max().item())
         end_err = float((out[:, :, -2:] - z[:, :, -2:]).abs().max().item())
         invariants_passed = bool(all_finite and carry_err == 0.0 and end_err == 0.0)
@@ -254,8 +262,19 @@ def _load_eval_splits(
     path = Path(dataset_path)
     if not path.is_file():
         raise FileNotFoundError(f"Dataset bundle not found: {path}")
-    bundle = torch.load(str(path), map_location="cpu", weights_only=False)
-    clips = bundle.get("clips", [])
+    try:
+        bundle = torch.load(str(path), map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as exc:
+        raise pickle.UnpicklingError(
+            f"Failed to safely load dataset bundle '{path}' with weights_only=True. "
+            "Re-extract the dataset with tools/training/dataset.py so it contains only plain Python primitives, "
+            "containers, and torch.Tensor objects."
+        ) from exc
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("clips"), list):
+        raise ValueError(
+            f"Malformed dataset bundle '{path}': expected a dict containing a 'clips' list."
+        )
+    clips = bundle["clips"]
     cont_pairs = bundle.get("continuation_pairs", [])
 
     test_latents = [c["video"].float() for c in clips if c.get("split") == "test"]
