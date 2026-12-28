@@ -656,6 +656,15 @@ const CSS = `
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
   padding:6px 12px; font-size:12px; border:1px solid #2c313c; }
 .h3cx-conflict-banner { border-width:0 0 1px 0; background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
+.h3cx-persistence-banner { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  padding:6px 14px; font-size:12px; background:#2c1216; color:#fecdd3; border-bottom:1px solid #6e242d; }
+.h3cx-persistence-banner-main { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 240px; }
+.h3cx-persistence-banner-icon { display:inline-flex; align-items:center; flex:0 0 auto; color:#fb7185; }
+.h3cx-persistence-banner-icon svg { width:16px; height:16px; }
+.h3cx-persistence-banner-text { min-width:0; overflow-wrap:anywhere; line-height:1.4; }
+.h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry { flex:0 0 auto; min-height:26px; padding:3px 10px; font-size:12px; font-weight:500;
+  background:#e11d48; border-color:#e11d48; color:#fff; }
+.h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry:hover:not(:disabled) { background:#be123c; border-color:#be123c; color:#fff; }
 .h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
@@ -1151,6 +1160,31 @@ export class Studio {
     });
     this.conflictBanner.append(this.conflictText, this.keepSavedBtn, this.loadWorkflowBtn);
 
+    this.persistenceErrorBanner = el('div', 'h3cx-persistence-banner');
+    this.persistenceErrorBanner.setAttribute('role', 'alert');
+    this.persistenceErrorBanner.hidden = true;
+    const persistenceErrorMain = el('div', 'h3cx-persistence-banner-main');
+    this.persistenceErrorIcon = el('span', 'h3cx-persistence-banner-icon');
+    const warnSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [k, v] of Object.entries({viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false'})) {
+      warnSvg.setAttribute(k, v);
+    }
+    const warnPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    warnPath.setAttribute('d', 'M12 9v3.5 M12 16h.01 M10.3 4.8L2.9 17.5a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.8a2 2 0 0 0-3.4 0z');
+    warnSvg.append(warnPath);
+    this.persistenceErrorIcon.append(warnSvg);
+    this.persistenceErrorText = el('span', 'h3cx-persistence-banner-text', '');
+    persistenceErrorMain.append(this.persistenceErrorIcon, this.persistenceErrorText);
+    this.persistenceRetryBtn = button('Retry save', 'Retry persistence operation', () => {
+      const cb = this._persistenceErrorCallback;
+      if (!cb || this.persistenceRetryBtn.disabled) return;
+      this.persistenceRetryBtn.disabled = true;
+      Promise.resolve().then(() => cb()).catch(() => {}).finally(() => {
+        if (this.persistenceRetryBtn) this.persistenceRetryBtn.disabled = false;
+      });
+    }, 'h3cx-persistence-retry');
+    this.persistenceErrorBanner.append(persistenceErrorMain, this.persistenceRetryBtn);
+
     this.syncNoticeBanner = el('div', 'h3cx-sync-notice');
     this.syncNoticeBanner.setAttribute('role', 'status');
     this.syncNoticeBanner.setAttribute('aria-live', 'polite');
@@ -1631,7 +1665,7 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
-    root.append(bar, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -2135,6 +2169,31 @@ export class Studio {
     if (this.conflictBanner) this.conflictBanner.hidden = true;
   }
 
+  showPersistenceErrorBanner({
+    message = 'Autosave failed. Your unsaved changes are still in memory.',
+    retryLabel = 'Retry save',
+    onRetry = null,
+    kind = 'save',
+  } = {}) {
+    this._persistenceErrorCallback = typeof onRetry === 'function' ? onRetry : null;
+    if (this.persistenceErrorText) setText(this.persistenceErrorText, message);
+    if (this.persistenceRetryBtn) {
+      setText(this.persistenceRetryBtn, retryLabel);
+      this.persistenceRetryBtn.disabled = false;
+      this.persistenceRetryBtn.hidden = !this._persistenceErrorCallback;
+    }
+    if (this.persistenceErrorBanner) {
+      this.persistenceErrorBanner.dataset.kind = kind;
+      this.persistenceErrorBanner.hidden = false;
+    }
+  }
+
+  hidePersistenceErrorBanner() {
+    this._persistenceErrorCallback = null;
+    if (this.persistenceRetryBtn) this.persistenceRetryBtn.disabled = false;
+    if (this.persistenceErrorBanner) this.persistenceErrorBanner.hidden = true;
+  }
+
   _isSyncNoticeHeld() {
     return Boolean(this._syncNoticeHover || this._syncNoticeFocus
       || this.syncNoticeBanner?.matches?.(':hover')
@@ -2503,6 +2562,7 @@ export class Studio {
     const host = this.host;
     if (!host) return;
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
     this.hideActivity();
     this._resetLivePip?.();
@@ -2528,6 +2588,7 @@ export class Studio {
     const host = this.host;
     if (!host || this.root.hidden) return;
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     const activeBoxId = host.editor?.box?.()?.id ?? null;
     if (this.inspectorTarget?.kind === 'clip') {
       this.inspectorTarget = {kind: 'clip', box: activeBoxId};
@@ -2847,6 +2908,7 @@ export class Studio {
       this.pinNoteBox = null;
       this._userToggledBackend = null;
       this.hideConflictBanner();
+      this.hidePersistenceErrorBanner();
       this.hideSyncNotice();
       this.hideActivity();
       this.borrow();
@@ -2858,6 +2920,7 @@ export class Studio {
       this.host.editor.cast?.refresh({link:page == null && remembered ? false : link});
     }
     this.syncSaveStatus();
+    this.host?.saved?.syncErrorBanner?.();
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
@@ -2999,6 +3062,7 @@ export class Studio {
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
     this.hideActivity();
     this.announcer?.clear?.();
