@@ -55,6 +55,40 @@ def _input_call_info(call_node):
     return name, kwargs
 
 
+SEEDED_STUDIO_WORKFLOWS = (
+    "h3_story_studio.json",
+    "h3_story_studio_qwen_references.json",
+    "minimax_h3_image_story_studio.json",
+    "ph3_image_story_studio.json",
+    "qwen_story_studio.json",
+    "qwen_story_studio_turbo.json",
+)
+
+OPTIONAL_SINGLE_SOCKETS = {"still_recipe", "still_image", "story", "text_generator"}
+OPTIONAL_AUTOGROW_RE = re.compile(
+    r"^(images(\.image\d+)?|audios(\.audio\d+)?|videos(\.video\d+)?|video_audios(\.video_audio\d+)?)$"
+)
+
+
+def _extract_timeline_doc(tl_node):
+    wvn = tl_node.get("widgets_values_named")
+    if isinstance(wvn, dict) and isinstance(wvn.get("timeline"), str):
+        return json.loads(wvn["timeline"])
+    wv = tl_node.get("widgets_values")
+    if isinstance(wv, list):
+        for val in wv:
+            if isinstance(val, str) and val.strip().startswith("{"):
+                return json.loads(val)
+    raise AssertionError("Could not locate timeline JSON widget on H3C_Timeline node")
+
+
+def _is_optional_canvas_socket(inp):
+    if inp.get("widget") is not None:
+        return False
+    name = inp.get("name", "")
+    return name in OPTIONAL_SINGLE_SOCKETS or bool(OPTIONAL_AUTOGROW_RE.match(name))
+
+
 class StarterWorkflowGuardrailTest(unittest.TestCase):
     def test_starter_workflow_has_two_continuing_clips_and_only_core_nodes(self):
         self.assertTrue(STARTER_WORKFLOW.is_file(), "examples/h3c_first_sequence_starter.json must exist")
@@ -78,6 +112,68 @@ class StarterWorkflowGuardrailTest(unittest.TestCase):
         self.assertFalse(boxes[0].get("cut", False))
         self.assertFalse(boxes[1].get("cut", False))
         self.assertEqual((boxes[1].get("join") or {}).get("kind", "continue"), "continue")
+
+    def test_all_timeline_examples_ship_non_empty_starter_sequences(self):
+        examples_dir = ROOT / "examples"
+        timeline_files = []
+        for path in sorted(examples_dir.glob("*.json")):
+            wf = json.loads(path.read_text(encoding="utf-8"))
+            tls = [n for n in wf.get("nodes", []) if n.get("type") == "H3C_Timeline"]
+            if not tls:
+                continue
+            timeline_files.append(path.name)
+            for tl in tls:
+                doc = _extract_timeline_doc(tl)
+                boxes = doc.get("boxes", [])
+                self.assertGreaterEqual(
+                    len(boxes),
+                    1,
+                    f"{path.name} ships an empty H3C_Timeline (0 clips)",
+                )
+        self.assertGreaterEqual(len(timeline_files), 11)
+
+    def test_seeded_studio_workflows_have_two_continuing_clips_and_collapsed_optional_sockets(self):
+        examples_dir = ROOT / "examples"
+        for filename in SEEDED_STUDIO_WORKFLOWS:
+            path = examples_dir / filename
+            self.assertTrue(path.is_file(), f"Missing expected Studio workflow: {filename}")
+            wf = json.loads(path.read_text(encoding="utf-8"))
+            tl = next(n for n in wf.get("nodes", []) if n.get("type") == "H3C_Timeline")
+            doc = _extract_timeline_doc(tl)
+            boxes = doc.get("boxes", [])
+            self.assertGreaterEqual(len(boxes), 2, f"{filename} must have at least 2 starter clips")
+            self.assertFalse(boxes[0].get("cut", False), f"{filename} Clip 1 must not be a cut")
+            self.assertFalse(boxes[1].get("cut", False), f"{filename} Clip 2 must continue from Clip 1")
+            self.assertEqual(
+                (boxes[1].get("join") or {}).get("kind"),
+                "continue",
+                f"{filename} Clip 2 must declare join.kind == 'continue'",
+            )
+            self.assertTrue(str(boxes[0].get("prompt", "")).strip(), f"{filename} Clip 1 must have a prompt")
+            self.assertTrue(str(boxes[1].get("prompt", "")).strip(), f"{filename} Clip 2 must have a prompt")
+
+            inputs = tl.get("inputs", [])
+            unconnected_optional = [
+                inp["name"]
+                for inp in inputs
+                if _is_optional_canvas_socket(inp) and inp.get("link") is None
+            ]
+            self.assertEqual(
+                unconnected_optional,
+                [],
+                f"{filename} has unconnected optional sockets that should be collapsed: {unconnected_optional}",
+            )
+
+            # Verify connected still_recipe and all incoming LiteGraph link slots match
+            for link in wf.get("links", []):
+                if link[3] == tl["id"]:
+                    slot = link[4]
+                    self.assertLess(slot, len(inputs), f"{filename} link {link[0]} targets out-of-range slot {slot}")
+                    self.assertEqual(
+                        inputs[slot].get("link"),
+                        link[0],
+                        f"{filename} link {link[0]} slot {slot} does not match input link {inputs[slot].get('link')}",
+                    )
 
     def test_timeline_schema_progressive_disclosure_and_plain_tooltips(self):
         elts = _extract_timeline_schema_inputs()
