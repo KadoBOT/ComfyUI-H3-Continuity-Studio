@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=064c7fd982f8';
-import * as model from './h3c_timeline_model.mjs?v=2522b999e38d';
+import * as model from './h3c_timeline_model.mjs?v=55063fcdbf77';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=9c7df497442a';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=2789e3c844ad';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {setText} from './h3c_dom.mjs?v=3674cfc74770';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=beac86864965';
@@ -1196,11 +1196,15 @@ export class PatchInspector {
       const extracted = await this._extractFrame(ctx.editor, reqBoxId, k);
       const live = this._resolveTarget(reqBoxId, reqPatchId);
       if (!live) return null;
+      const resolvedSpatialMask = live.patch.spatial_mask
+        ? model.resolveSpatialMaskAtFrame(live.patch.spatial_mask, k)
+        : null;
       const target = {
         kind: 'patch_frame',
         patch: reqPatchId,
         frame: k,
         source_file: structuredClone(extracted.file),
+        ...(resolvedSpatialMask ? { spatial_mask: resolvedSpatialMask } : {}),
       };
       const request = {
         box: reqBoxId,

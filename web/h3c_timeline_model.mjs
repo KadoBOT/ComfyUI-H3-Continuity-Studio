@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=2522b999e38d';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=55063fcdbf77';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=2522b999e38d';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=55063fcdbf77';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -17,6 +17,7 @@ export const GRID = 17;
 export const GRID_BASE = 5;
 export const MAX_PATCH_FADE = 12;
 export const MAX_MASK_FEATHER_PX = 128;
+export const MAX_MASK_DILATION_PX = 128;
 export const DEFAULT_GENERATED = 192;
 export const MAX_REF_IMAGES = 9;
 export const MAX_REF_AUDIOS = 3;
@@ -314,6 +315,93 @@ function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgrade
   }
 }
 
+function sameSpatialMaskFile(a, b) {
+  if (!record(a) || !record(b)) return false;
+  return a.filename === b.filename
+    && (a.subfolder ?? '') === (b.subfolder ?? '')
+    && (a.type ?? 'output') === (b.type ?? 'output');
+}
+
+export function rebaseSpatialMaskKeyframes(patchCopy, keepIn, keepOut, shift = 0) {
+  if (!record(patchCopy?.spatial_mask)) return;
+  const mask = patchCopy.spatial_mask;
+  if (!Array.isArray(mask.keyframes) || !mask.keyframes.length) return;
+  if (!Number.isInteger(keepIn) || !Number.isInteger(keepOut) || keepOut <= keepIn) return;
+
+  const origKfs = mask.keyframes
+    .filter((kf) => record(kf) && Number.isInteger(kf.frame))
+    .sort((a, b) => a.frame - b.frame);
+  const nextMask = structuredClone(mask);
+  if (!origKfs.length) {
+    delete nextMask.keyframes;
+    patchCopy.spatial_mask = nextMask;
+    return;
+  }
+
+  const lastKeepFrame = keepOut - 1;
+  const hasBefore = origKfs.some((kf) => kf.frame < keepIn);
+  const hasAfter = origKfs.some((kf) => kf.frame >= keepOut);
+
+  const keptByFrame = new Map();
+  for (const kf of origKfs) {
+    if (kf.frame >= keepIn && kf.frame < keepOut && !keptByFrame.has(kf.frame)) {
+      keptByFrame.set(kf.frame, structuredClone(kf));
+    }
+  }
+
+  if (hasBefore) {
+    const resolvedStart = resolveSpatialMaskAtFrame(mask, keepIn);
+    const startKf = resolvedStart?.keyframes?.[0];
+    if (startKf) {
+      const existing = keptByFrame.get(keepIn);
+      if (existing) {
+        if (!record(existing.file) && record(resolvedStart.file) && !sameSpatialMaskFile(resolvedStart.file, mask.file)) {
+          existing.file = structuredClone(resolvedStart.file);
+        }
+      } else {
+        keptByFrame.set(keepIn, {
+          frame: keepIn,
+          tx: startKf.tx,
+          ty: startKf.ty,
+          sx: startKf.sx,
+          sy: startKf.sy,
+          rot_deg: startKf.rot_deg,
+          ...(record(resolvedStart.file) && !sameSpatialMaskFile(resolvedStart.file, mask.file)
+            ? { file: structuredClone(resolvedStart.file) }
+            : {}),
+        });
+      }
+    }
+  }
+
+  if (hasAfter && !keptByFrame.has(lastKeepFrame)) {
+    const resolvedEnd = resolveSpatialMaskAtFrame(mask, lastKeepFrame);
+    const endKf = resolvedEnd?.keyframes?.[0];
+    if (endKf) {
+      const hadEarlier = keptByFrame.size > 0;
+      keptByFrame.set(lastKeepFrame, {
+        frame: lastKeepFrame,
+        tx: endKf.tx,
+        ty: endKf.ty,
+        sx: endKf.sx,
+        sy: endKf.sy,
+        rot_deg: endKf.rot_deg,
+        ...(!hadEarlier && record(resolvedEnd.file) && !sameSpatialMaskFile(resolvedEnd.file, mask.file)
+          ? { file: structuredClone(resolvedEnd.file) }
+          : {}),
+      });
+    }
+  }
+
+  const rebased = [...keptByFrame.values()]
+    .sort((a, b) => a.frame - b.frame)
+    .map((kf) => ({ ...kf, frame: kf.frame - shift }));
+
+  if (rebased.length) nextMask.keyframes = rebased;
+  else delete nextMask.keyframes;
+  patchCopy.spatial_mask = nextMask;
+}
+
 function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
   const maxLocal = Math.max(0, newFrames - (fresh ? 1 : 0));
   if (Array.isArray(box.patches)) {
@@ -325,6 +413,7 @@ function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
       if (inF >= outF) continue;
       const copy = { ...raw, in_frame: inF, out_frame: outF, snapped_start: null, snapped_end: null };
       rebaseKeyframeGuides(copy, inF + tIn, outF + tIn, tIn);
+      rebaseSpatialMaskKeyframes(copy, inF + tIn, outF + tIn, tIn);
       kept.push(copy);
     }
     if (kept.length) box.patches = kept;
@@ -874,7 +963,7 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
 
   let spatialMask = null;
   if (isVisual && item.spatial_mask != null) {
-    spatialMask = normalizeSpatialMask(item.spatial_mask, { id, strict });
+    spatialMask = normalizeSpatialMask(item.spatial_mask, { id, strict, inFrame, outFrame });
   }
 
   const parsedSeed = item.seed != null ? (seedValue(item.seed) ?? null) : null;
@@ -907,14 +996,9 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
   };
 }
 
-function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
-  if (!record(raw)) {
-    if (strict) throw new Error(`Patch ${id} spatial_mask must be an object.`);
-    return null;
-  }
-  const rawFile = raw.file;
+function normalizeSpatialMaskFile(rawFile, { id = '', strict = false, label = 'spatial_mask.file' } = {}) {
   if (!record(rawFile) || typeof rawFile.filename !== 'string' || !rawFile.filename.trim()) {
-    if (strict) throw new Error(`Patch ${id} spatial_mask.file must be a PNG file descriptor.`);
+    if (strict) throw new Error(`Patch ${id} ${label} must be a PNG file descriptor.`);
     return null;
   }
   const filename = rawFile.filename.trim();
@@ -926,13 +1010,22 @@ function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
     || !filename.toLowerCase().endsWith('.png')
     || !['output', 'input', 'temp'].includes(fileType);
   if (hasBadPath) {
-    if (strict) throw new Error(`Patch ${id} spatial_mask.file must be a safe PNG inside a ComfyUI folder.`);
+    if (strict) throw new Error(`Patch ${id} ${label} must be a safe PNG inside a ComfyUI folder.`);
     return null;
   }
   const normalizedSub = fileType === 'output' && rawSub.replace(/^[/\\]+|[/\\]+$/g, '') === 'h3_previews'
     ? 'h3_previews'
     : rawSub;
-  const file = { ...structuredClone(rawFile), filename, subfolder: normalizedSub, type: fileType };
+  return { ...structuredClone(rawFile), filename, subfolder: normalizedSub, type: fileType };
+}
+
+export function normalizeSpatialMask(raw, { id = '', strict = false, inFrame = null, outFrame = null } = {}) {
+  if (!record(raw)) {
+    if (strict) throw new Error(`Patch ${id} spatial_mask must be an object.`);
+    return null;
+  }
+  const file = normalizeSpatialMaskFile(raw.file, { id, strict, label: 'spatial_mask.file' });
+  if (!file) return null;
 
   let featherPx = 0;
   if (raw.feather_px != null) {
@@ -942,6 +1035,17 @@ function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
       featherPx = Number.isFinite(num) ? Math.max(0, Math.min(MAX_MASK_FEATHER_PX, num)) : 0;
     } else {
       featherPx = Number.isInteger(num) ? num : num;
+    }
+  }
+
+  let dilationPx;
+  if (raw.dilation_px != null) {
+    const num = typeof raw.dilation_px === 'boolean' ? NaN : Number(raw.dilation_px);
+    if (!Number.isFinite(num) || num < 0 || num > MAX_MASK_DILATION_PX) {
+      if (strict) throw new Error(`Patch ${id} spatial_mask.dilation_px must be between 0 and ${MAX_MASK_DILATION_PX}.`);
+      if (Number.isFinite(num)) dilationPx = Math.max(0, Math.min(MAX_MASK_DILATION_PX, num));
+    } else {
+      dilationPx = Number.isInteger(num) ? num : num;
     }
   }
 
@@ -971,11 +1075,169 @@ function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
     }
   }
 
+  let keyframes;
+  if (raw.keyframes != null) {
+    if (!Array.isArray(raw.keyframes)) {
+      if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes must be a list.`);
+    } else {
+      const normalizedKfs = [];
+      const seenFrames = new Set();
+      const hasBounds = Number.isInteger(inFrame) && Number.isInteger(outFrame) && outFrame > inFrame;
+      for (let idx = 0; idx < raw.keyframes.length; idx++) {
+        const entry = raw.keyframes[idx];
+        if (!record(entry)) {
+          if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}] must be an object.`);
+          continue;
+        }
+        const rawF = entry.frame;
+        if (typeof rawF === 'boolean' || rawF == null || String(rawF).trim() === '' || !Number.isFinite(Number(rawF))) {
+          if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].frame must be a whole number.`);
+          continue;
+        }
+        const numF = Number(rawF);
+        if (strict && !Number.isInteger(numF)) {
+          throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].frame must be a whole number.`);
+        }
+        let frame = Math.round(numF);
+        if (frame < 0) {
+          if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].frame (${frame}) must be >= 0.`);
+          frame = 0;
+        }
+        if (hasBounds && (frame < inFrame || frame >= outFrame)) {
+          if (strict) {
+            throw new Error(
+              `Patch ${id} spatial_mask.keyframes[${idx}].frame (${frame}) must be within [${inFrame}, ${outFrame}).`
+            );
+          }
+          frame = Math.max(inFrame, Math.min(outFrame - 1, frame));
+        }
+        if (seenFrames.has(frame)) {
+          if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes contains duplicate frame ${frame}.`);
+          continue;
+        }
+        seenFrames.add(frame);
+
+        const kfNorm = { frame };
+        let badTransform = false;
+        for (const [field, fallback, positiveOnly] of [
+          ['tx', 0, false],
+          ['ty', 0, false],
+          ['sx', 1, true],
+          ['sy', 1, true],
+          ['rot_deg', 0, false],
+        ]) {
+          const rawVal = entry[field];
+          if (rawVal == null) {
+            kfNorm[field] = fallback;
+          } else {
+            const num = typeof rawVal === 'boolean' || String(rawVal).trim() === '' ? NaN : Number(rawVal);
+            if (!Number.isFinite(num)) {
+              if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].${field} must be a finite number.`);
+              badTransform = true;
+              break;
+            }
+            if (positiveOnly && num <= 0) {
+              if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].${field} must be > 0.`);
+              badTransform = true;
+              break;
+            }
+            kfNorm[field] = num;
+          }
+        }
+        if (badTransform) continue;
+
+        if (entry.file != null) {
+          const kfFile = normalizeSpatialMaskFile(entry.file, {
+            id,
+            strict,
+            label: `spatial_mask.keyframes[${idx}].file`,
+          });
+          if (kfFile) kfNorm.file = kfFile;
+        }
+        normalizedKfs.push(kfNorm);
+      }
+      normalizedKfs.sort((a, b) => a.frame - b.frame);
+      if (normalizedKfs.length) keyframes = normalizedKfs;
+    }
+  }
+
   return {
     file,
     feather_px: featherPx,
     invert,
+    ...(dilationPx !== undefined ? { dilation_px: dilationPx } : {}),
     ...(bbox ? { bbox } : {}),
+    ...(keyframes ? { keyframes } : {}),
+  };
+}
+
+export function resolveSpatialMaskAtFrame(spatialMask, frame) {
+  if (!record(spatialMask) || !record(spatialMask.file)) return null;
+  const base = structuredClone(spatialMask);
+  const kfs = Array.isArray(base.keyframes) && base.keyframes.length
+    ? [...base.keyframes].sort((a, b) => a.frame - b.frame)
+    : null;
+  if (!kfs) return base;
+
+  const f = Number.isFinite(Number(frame)) ? Number(frame) : kfs[0].frame;
+  const activeFileUpTo = (idx) => {
+    for (let i = idx; i >= 0; i--) {
+      if (record(kfs[i].file)) return structuredClone(kfs[i].file);
+    }
+    return structuredClone(base.file);
+  };
+
+  let resolvedFile;
+  let tx = 0, ty = 0, sx = 1, sy = 1, rotDeg = 0;
+  if (f <= kfs[0].frame) {
+    const kf = kfs[0];
+    resolvedFile = activeFileUpTo(0);
+    tx = Number(kf.tx ?? 0);
+    ty = Number(kf.ty ?? 0);
+    sx = Number(kf.sx ?? 1);
+    sy = Number(kf.sy ?? 1);
+    rotDeg = Number(kf.rot_deg ?? 0);
+  } else if (f >= kfs[kfs.length - 1].frame) {
+    const lastIdx = kfs.length - 1;
+    const kf = kfs[lastIdx];
+    resolvedFile = activeFileUpTo(lastIdx);
+    tx = Number(kf.tx ?? 0);
+    ty = Number(kf.ty ?? 0);
+    sx = Number(kf.sx ?? 1);
+    sy = Number(kf.sy ?? 1);
+    rotDeg = Number(kf.rot_deg ?? 0);
+  } else {
+    resolvedFile = structuredClone(base.file);
+    for (let i = 0; i < kfs.length - 1; i++) {
+      const a = kfs[i];
+      const b = kfs[i + 1];
+      if (f >= a.frame && f <= b.frame) {
+        if (f === b.frame) {
+          resolvedFile = activeFileUpTo(i + 1);
+          tx = Number(b.tx ?? 0);
+          ty = Number(b.ty ?? 0);
+          sx = Number(b.sx ?? 1);
+          sy = Number(b.sy ?? 1);
+          rotDeg = Number(b.rot_deg ?? 0);
+        } else {
+          const span = b.frame - a.frame;
+          const t = span > 0 ? (f - a.frame) / span : 0;
+          resolvedFile = activeFileUpTo(i);
+          tx = Number(a.tx ?? 0) + t * (Number(b.tx ?? 0) - Number(a.tx ?? 0));
+          ty = Number(a.ty ?? 0) + t * (Number(b.ty ?? 0) - Number(a.ty ?? 0));
+          sx = Number(a.sx ?? 1) + t * (Number(b.sx ?? 1) - Number(a.sx ?? 1));
+          sy = Number(a.sy ?? 1) + t * (Number(b.sy ?? 1) - Number(a.sy ?? 1));
+          rotDeg = Number(a.rot_deg ?? 0) + t * (Number(b.rot_deg ?? 0) - Number(a.rot_deg ?? 0));
+        }
+        break;
+      }
+    }
+  }
+
+  return {
+    ...base,
+    file: resolvedFile,
+    keyframes: [{ frame: Math.round(f), tx, ty, sx, sy, rot_deg: rotDeg }],
   };
 }
 
@@ -3698,6 +3960,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null, alloc
       leftCopy.out_frame = cutFrame;
       leftCopy.fade_out = 0;
       rebaseKeyframeGuides(leftCopy, leftCopy.in_frame, cutFrame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
+      rebaseSpatialMaskKeyframes(leftCopy, leftCopy.in_frame, cutFrame, 0);
       delete leftCopy.active_take;
       left.push(leftCopy);
 
@@ -3709,6 +3972,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null, alloc
       rightCopy.fade_in = 0;
       rightCopy.source_take = patch.source_take ?? lookupPatchCreated(patchCreatedById, patch.id) ?? null;
       rebaseKeyframeGuides(rightCopy, cutFrame, rightCopy.out_frame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
+      rebaseSpatialMaskKeyframes(rightCopy, cutFrame, rightCopy.out_frame, 0);
       delete rightCopy.active_take;
       right.push(rightCopy);
     }
@@ -3962,6 +4226,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       leftCopy.snapped_end = null;
       if (hasRight) leftCopy.fade_out = 0;
       rebaseKeyframeGuides(leftCopy, lIn, lOut, tIn, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
+      rebaseSpatialMaskKeyframes(leftCopy, lIn, lOut, tIn);
       leftPatches.push(leftCopy);
     }
     if (hasRight) {
@@ -3978,6 +4243,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       rightCopy.snapped_start = null;
       rightCopy.snapped_end = null;
       rebaseKeyframeGuides(rightCopy, rIn, rOut, f, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
+      rebaseSpatialMaskKeyframes(rightCopy, rIn, rOut, f);
       rightPatches.push(rightCopy);
     }
   }
@@ -4309,6 +4575,20 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
         nextGuides = nextGuides.filter((g) => record(g) && Number.isInteger(g.frame) && g.frame >= nextIn && g.frame < nextOut);
       }
       merged.keyframe_guides = nextGuides;
+    }
+  }
+  // When trimming/moving a patch span without explicitly replacing spatial_mask, rebase keyframes to [in_frame, out_frame).
+  if ((Object.hasOwn(rest, 'in_frame') || Object.hasOwn(rest, 'out_frame'))
+      && !Object.hasOwn(rest, 'spatial_mask')
+      && record(merged.spatial_mask)
+      && Array.isArray(merged.spatial_mask.keyframes)
+      && merged.spatial_mask.keyframes.length) {
+    const rawIn = merged.in_frame;
+    const rawOut = merged.out_frame;
+    const nextIn = typeof rawIn === 'boolean' || rawIn == null ? NaN : Number(rawIn);
+    const nextOut = typeof rawOut === 'boolean' || rawOut == null ? NaN : Number(rawOut);
+    if (Number.isInteger(nextIn) && Number.isInteger(nextOut) && nextIn >= 0 && nextOut > nextIn) {
+      rebaseSpatialMaskKeyframes(merged, nextIn, nextOut, 0);
     }
   }
   // If switching kind without specifying audio_mode, preserve valid modes for the target kind (e.g. ai_chunk <-> keyframe_chunk).
