@@ -32,7 +32,7 @@ import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, qu
 import { studio } from './h3c_studio.mjs?v=4a9d057fd2c1';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=95946457ee1f';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=820c4fff166e';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=d1b273b5a041';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a3b724de26d3';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=3fb92ba79839';
 import { pictureRefs } from './h3c_pictures.mjs?v=946097491469';
