@@ -5824,6 +5824,15 @@ export class Studio {
       event.stopPropagation();
       return;
     }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (lower === 'c' || lower === 'v')) {
+      if (!editable && !inModal && this.host?.editor) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (lower === 'c') this.host.editor.copyAttributes?.();
+        else this.host.editor.pasteAttributes?.();
+        return;
+      }
+    }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
       if (!this.focusPage) {

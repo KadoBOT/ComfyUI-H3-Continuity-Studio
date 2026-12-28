@@ -220,6 +220,56 @@ export class TrackEditor {
   });
  }
  duplicate() {
+  this.editor.syncSelectedIds?.();
+  const targetIds=this.editor.selectedIds?.size>1?[...this.editor.selectedIds]:null;
+  if(targetIds){
+   let createdIds=[];
+   const ok=this.mutate(state=>{
+    const targetSet=new Set(targetIds);
+    const chosen=state.boxes
+     .map((b,i)=>({box:b,index:i}))
+     .filter(({box})=>targetSet.has(box.id))
+     .sort((a,b)=>a.box.start-b.box.start||a.index-b.index);
+    if(!chosen.length)return;
+    const context=this.editor.host.context();
+    const byTrack=new Map();
+    for(const item of chosen){
+     const list=byTrack.get(item.box.track)??[];
+     list.push(item.box);
+     byTrack.set(item.box.track,list);
+    }
+    const trackBounds=new Map();
+    for(const [trackId,list] of byTrack.entries()){
+     const minStart=Math.min(...list.map(b=>b.start));
+     const maxEnd=Math.max(...list.map(b=>b.start+tracks.visibleLength(b)));
+     trackBounds.set(trackId,{minStart,maxEnd});
+    }
+    createdIds=[];
+    for(const {box:orig} of chosen){
+     const origIdx=state.boxes.indexOf(orig);
+     const copyIdx=model.duplicateBox(state,origIdx,context);
+     const copy=state.boxes[copyIdx];
+     copy.cut=true;
+     copy.frames=model.playedFrames(copy.frames,copy.exact||copy.imported===true,true);
+     const bounds=trackBounds.get(orig.track);
+     copy.start=bounds.maxEnd+(orig.start-bounds.minStart);
+     const copyLen=tracks.visibleLength(copy);
+     for(const p of tracks.placements(state,(_,i)=>model.visibleFrames(state,i)).filter(p=>p.track===copy.track&&p.id!==copy.id).sort((a,b)=>a.start-b.start)){
+      if(p.end>copy.start&&p.start<copy.start+copyLen)copy.start=p.end;
+     }
+     createdIds.push(copy.id);
+    }
+    return createdIds[0];
+   });
+   if(ok&&createdIds.length){
+    this.editor.selectedIds=new Set(createdIds);
+    this.editor.selectionAnchor=this.editor.selected;
+    this.editor.renderTrack();
+    this.editor.renderPanel();
+    this.editor.inspectClip();
+   }
+   return;
+  }
   this.mutate(state=>{
    const original=state.boxes[this.editor.selected],index=model.duplicateBox(state,this.editor.selected,this.editor.host.context()),copy=state.boxes[index];
    copy.cut=true;

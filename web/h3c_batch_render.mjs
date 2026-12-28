@@ -638,19 +638,48 @@ function formatStepText(step, boxMeta, bridgePrevById) {
 export function openBatchRenderDialog({
   plan,
   mode = 'outdated',
+  initialSelectedIds = null,
   mount = typeof document !== 'undefined' ? document.body : null,
   opener = null,
 } = {}) {
   ensureStyle();
   const isRerenderAll = mode === 'rerender_all';
-  const resolveOpts = isRerenderAll ? {selectableDone: true, selectableBridges: true} : {};
+  const isSelectedMode = mode === 'selected';
+  const includeDone = isRerenderAll || isSelectedMode;
+  const resolveOpts = includeDone ? {selectableDone: true, selectableBridges: true} : {};
   const order = plan?.order ?? [];
   const boxMeta = plan?.box_meta ?? {};
   const bridgePrevById = new Map((plan?.bridges_meta ?? []).map((b) => [b.id, b.prev_id ?? null]));
-  const baseListedItems = isRerenderAll ? (plan?.rendered_items ?? []) : (plan?.outdated_items ?? []);
-  const listedItems = [...baseListedItems];
-  if (isRerenderAll) {
-    const seenKeys = new Set(listedItems.map((item) => item.key));
+  const listedItems = [];
+  const seenKeys = new Set();
+  if (isSelectedMode) {
+    const byKey = new Map();
+    for (const item of [...(plan?.outdated_items ?? []), ...(plan?.rendered_items ?? [])]) {
+      if (item?.key && !byKey.has(item.key)) byKey.set(item.key, item);
+    }
+    const orderIndex = new Map(order.map((id, idx) => [id, idx]));
+    const sorted = [...byKey.values()].sort((a, b) => {
+      const aId = a.kind === 'layer' ? a.box_id : a.id;
+      const bId = b.kind === 'layer' ? b.box_id : b.id;
+      const ai = orderIndex.get(aId) ?? Number.MAX_SAFE_INTEGER;
+      const bi = orderIndex.get(bId) ?? Number.MAX_SAFE_INTEGER;
+      if (ai !== bi) return ai - bi;
+      if (a.kind === 'box' && b.kind !== 'box') return -1;
+      if (b.kind === 'box' && a.kind !== 'box') return 1;
+      return 0;
+    });
+    for (const item of sorted) {
+      seenKeys.add(item.key);
+      listedItems.push(item);
+    }
+  } else {
+    const baseListedItems = isRerenderAll ? (plan?.rendered_items ?? []) : (plan?.outdated_items ?? []);
+    for (const item of baseListedItems) {
+      seenKeys.add(item.key);
+      listedItems.push(item);
+    }
+  }
+  if (includeDone) {
     for (const bridge of plan?.bridges_meta ?? []) {
       if (!bridge || bridge.is_replacement || bridge.status !== 'done') continue;
       const key = `bridge:${bridge.id}`;
@@ -669,7 +698,21 @@ export function openBatchRenderDialog({
       });
     }
   }
-  const selectedKeys = new Set(listedItems.map((item) => item.key));
+  const initialSet = initialSelectedIds != null ? new Set(initialSelectedIds) : null;
+  const selectedKeys = new Set();
+  if (initialSet) {
+    for (const item of listedItems) {
+      if (item.kind === 'box' && (initialSet.has(item.id) || initialSet.has(item.key))) {
+        selectedKeys.add(item.key);
+      } else if (item.kind === 'layer' && (initialSet.has(item.box_id) || initialSet.has(item.id) || initialSet.has(item.key))) {
+        selectedKeys.add(item.key);
+      } else if (item.kind === 'bridge' && initialSet.has(item.key)) {
+        selectedKeys.add(item.key);
+      }
+    }
+  } else {
+    for (const item of listedItems) selectedKeys.add(item.key);
+  }
   let keepSeeds = isRerenderAll;
   let orderExpanded = false;
   let currentResolved = resolveBatchSteps(plan, selectedKeys, resolveOpts);
@@ -683,19 +726,23 @@ export function openBatchRenderDialog({
 
   const head = el('div', 'h3cb-head');
   const titleWrap = el('div');
-  const titleText = isRerenderAll
-    ? 'Re-render all clips?'
-    : (plan?.unrendered_count ?? 0) > 0
-      ? 'Include outdated clips in this batch?'
-      : 'Re-render outdated clips?';
+  const titleText = isSelectedMode
+    ? 'Render selected clips?'
+    : isRerenderAll
+      ? 'Re-render all clips?'
+      : (plan?.unrendered_count ?? 0) > 0
+        ? 'Include outdated clips in this batch?'
+        : 'Re-render outdated clips?';
   const titleEl = el('h1', 'h3cb-title', titleText);
   titleEl.id = titleId;
   const subtitleEl = el(
     'p',
     'h3cb-subtitle',
-    isRerenderAll
-      ? 'Re-run rendered clips and video layers in order (for example, to apply a second pass). Uncheck any you want to skip.'
-      : 'Choose which outdated clips and video layers to rebuild in render order.',
+    isSelectedMode
+      ? 'Selected clips are pre-checked along with any required continuity dependencies. Adjust checkboxes before rendering.'
+      : isRerenderAll
+        ? 'Re-run rendered clips and video layers in order (for example, to apply a second pass). Uncheck any you want to skip.'
+        : 'Choose which outdated clips and video layers to rebuild in render order.',
   );
   titleWrap.append(titleEl, subtitleEl);
   const closeBtn = el('button', 'h3cb-close', '×');
