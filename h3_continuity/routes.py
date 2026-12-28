@@ -158,6 +158,7 @@ STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
+EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -490,6 +491,16 @@ async def timeline_export_stems(request):
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
+async def timeline_export_interchange(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the interchange export request is not JSON"}, status=400)
+    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_interchange, body)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
 async def timeline_regeneration(request):
     from . import regeneration
     body = await _object(request)
@@ -663,6 +674,14 @@ def _continuous_export_preflight_sync(body: dict) -> dict:
         first_segment=first_segment,
         last_segment=last_segment,
         output_suffix=str(body.get("output_suffix") or "_continuous"),
+        timeline=body.get("timeline"),
+        profile=body.get("profile"),
+        codec=body.get("codec") if body.get("codec") is not None else body.get("video_codec"),
+        container=body.get("container"),
+        crf=body.get("crf"),
+        video_bitrate=body.get("video_bitrate"),
+        audio_format=body.get("audio_format"),
+        audio_bitrate=body.get("audio_bitrate"),
     )
 
 
@@ -1921,6 +1940,7 @@ def register():
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
+    routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)

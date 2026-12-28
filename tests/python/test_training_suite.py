@@ -439,6 +439,7 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertTrue(all(p["carried_from"] == p["prev_created"] for p in bundle["continuation_pairs"]))
 
     def test_train_seam_adapter_cli_consumes_h3c_bundles_pairs_and_records_results(self) -> None:
+        from tools.training import h3_standalone_models
         from tools.training import train as train_mod
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -486,17 +487,25 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
 
             out_dir = Path(tmp) / "out"
-            rc = training_cli.main(
-                [
-                    "train",
-                    "--config",
-                    str(cfg_path),
-                    "--dataset",
-                    str(bundles_root),
-                    "--output-dir",
-                    str(out_dir),
-                ]
-            )
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+            ):
+                rc = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(cfg_path),
+                        "--dataset",
+                        str(bundles_root),
+                        "--output-dir",
+                        str(out_dir),
+                    ]
+                )
             self.assertEqual(rc, 0)
             results_path = out_dir / f"{base_recipe.name}_results.json"
             self.assertTrue(results_path.is_file())
@@ -1076,6 +1085,506 @@ class OptInContinuationModelCompatibilityTests(unittest.TestCase):
         nodes_src = (REPO_ROOT / "h3_continuity" / "nodes.py").read_text(encoding="utf-8")
         self.assertIn('io.Float.Input("seam_lora_strength", default=0.0', nodes_src)
         self.assertIn('io.Boolean.Input("seam_lora_scoped", default=False', nodes_src)
+
+
+class _MockVideoVAE:
+    """Fast deterministic CPU mock of StandaloneMiniMaxH3VideoVAE with H3's (1,4,4,4,4) frame cadence."""
+
+    def __init__(self, *, drift_scale: float = 0.96, spatial_scale: int = 16):
+        self.drift_scale = float(drift_scale)
+        self.spatial_scale = int(spatial_scale)
+        self.decode_calls = 0
+        self.encode_calls = 0
+
+    @staticmethod
+    def _frames_for_tokens(t_tokens: int) -> int:
+        return sum(1 if (k % 5 == 0) else 4 for k in range(t_tokens))
+
+    def decode_01(self, z: torch.Tensor) -> torch.Tensor:
+        self.decode_calls += 1
+        b, _, t_tok, h, w = z.shape
+        rgb_tok = torch.sigmoid(z[:, :3].float())
+        frames = []
+        for k in range(t_tok):
+            span = 1 if (k % 5 == 0) else 4
+            frames.append(rgb_tok[:, :, k : k + 1].expand(b, 3, span, h, w))
+        px = torch.cat(frames, dim=2)
+        s = self.spatial_scale
+        return px.repeat_interleave(s, dim=3).repeat_interleave(s, dim=4).clamp(0.0, 1.0)
+
+    def encode_01(self, px01: torch.Tensor) -> torch.Tensor:
+        self.encode_calls += 1
+        b, _, f_total, hp, wp = px01.shape
+        s = self.spatial_scale
+        pooled = torch.nn.functional.avg_pool2d(
+            px01[0].permute(1, 0, 2, 3),
+            kernel_size=s,
+            stride=s,
+        )
+        toks = []
+        cursor = 0
+        k = 0
+        while cursor < f_total:
+            span = 1 if (k % 5 == 0) else 4
+            hi = min(f_total, cursor + span)
+            toks.append(pooled[cursor:hi].mean(dim=0))
+            cursor = hi
+            k += 1
+        rgb_tok = torch.stack(toks, dim=1).unsqueeze(0)  # [1, 3, T, H, W]
+        rgb_logit = torch.logit(rgb_tok.clamp(1e-4, 1.0 - 1e-4)) * self.drift_scale
+        z = torch.zeros((b, 24, rgb_tok.shape[2], hp // s, wp // s), device=px01.device, dtype=torch.float32)
+        z[:, :3] = rgb_logit
+        return z
+
+
+class SharedCalibrationAndEvaluationTests(unittest.TestCase):
+    EXPECTED_SEAM_METRIC_KEYS = (
+        "max_carry_err",
+        "perturbed_seam_psnr_db_before",
+        "perturbed_seam_psnr_db_after",
+        "real_pairs_seam_pop_ratio_before",
+        "real_pairs_seam_pop_ratio_after",
+        "real_pairs_luma_step_u8_before",
+        "real_pairs_luma_step_u8_after",
+    )
+
+    def _make_dataset_bundle(
+        self,
+        path: Path,
+        *,
+        num_train: int = 4,
+        num_test: int = 4,
+        tokens: int = 17,
+        num_pairs: int = 3,
+    ) -> Path:
+        torch.manual_seed(123)
+        clips = []
+        for i in range(num_train):
+            clips.append({"seq": f"train_seq_{i}", "split": "train", "video": torch.randn(1, 24, tokens, 4, 4)})
+        for i in range(num_test):
+            clips.append({"seq": f"test_seq_{i}", "split": "test", "video": torch.randn(1, 24, tokens, 4, 4)})
+        cont_pairs = []
+        for i in range(num_pairs):
+            cont_pairs.append(
+                {
+                    "seq": f"test_seq_{i}",
+                    "split": "test",
+                    "ctx_tok": 7,
+                    "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                    "curr_window": torch.randn(1, 24, 17, 4, 4),
+                }
+            )
+        torch.save({"clips": clips, "continuation_pairs": cont_pairs, "meta": {}}, str(path))
+        return path
+
+    def test_select_calibrator_strength_evaluates_all_candidates_and_updates_buffer(self) -> None:
+        from h3_continuity.learned_continuity import H3LatentRoundtripCalibrator
+
+        calibrator = H3LatentRoundtripCalibrator(hidden_channels=16)
+        # Configure a simple non-zero residual so different strengths produce distinct rollouts
+        with torch.no_grad():
+            calibrator.phase_bias.fill_(0.05)
+        self.assertAlmostEqual(float(calibrator.calibrated_strength.item()), 1.0, places=5)
+
+        vae = _MockVideoVAE(drift_scale=0.92)
+        torch.manual_seed(7)
+        cal_latents = [torch.randn(1, 24, 7, 4, 4) for _ in range(2)]
+        candidates = (0.0, 0.35, 0.50, 0.65, 0.80, 0.95)
+
+        observed_strengths: list[float] = []
+        orig_forward = calibrator.forward
+
+        def _spy_forward(z: torch.Tensor, **kwargs):
+            observed_strengths.append(round(float(calibrator.calibrated_strength.item()), 4))
+            return orig_forward(z, **kwargs)
+
+        with mock.patch.object(calibrator, "forward", side_effect=_spy_forward):
+            result = train_eval.select_calibrator_strength(
+                calibrator,
+                vae,
+                cal_latents,
+                candidate_strengths=candidates,
+                sweep_hops=(1, 3),
+                max_clips=2,
+                device="cpu",
+            )
+
+        self.assertEqual([c["strength"] for c in result["candidates"]], list(candidates))
+        self.assertIn(result["calibrated_strength"], [c for c in candidates if c > 0.0])
+        self.assertAlmostEqual(float(calibrator.calibrated_strength.item()), result["calibrated_strength"], places=4)
+        # Every positive candidate must have been invoked through calibrator.forward
+        for pos_cand in (0.35, 0.50, 0.65, 0.80, 0.95):
+            self.assertIn(pos_cand, observed_strengths)
+
+    def test_train_vae_calibrator_sweeps_strength_and_saves_calibrated_scalar(self) -> None:
+        from h3_continuity.learned_continuity import load_vae_roundtrip_calibrator
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        fast_recipe = train_cfg.TrainingRecipe(
+            schema_version=base_recipe.schema_version,
+            name=base_recipe.name,
+            description=base_recipe.description,
+            kind=base_recipe.kind,
+            artifact=dict(base_recipe.artifact),
+            base_checkpoints=dict(base_recipe.base_checkpoints),
+            dataset=dict(base_recipe.dataset),
+            runtime=dict(base_recipe.runtime),
+            model={"projector_hidden_dim": 16, "calibrator_hidden_channels": 16, "ridge_lambda": 0.015},
+            training={
+                "stage_a1_steps": 2,
+                "stage_a1_max_train_clips": 2,
+                "stage_a2_round1_steps": 2,
+                "stage_a2_round2_steps": 2,
+                "stage_a2_max_rollout_clips": 2,
+                "stage_a2_closed_loop_clips": 2,
+                "candidate_strengths": [0.0, 0.35, 0.70],
+            },
+            evaluation={"eval_hops": [1, 2], "max_eval_clips": 2},
+        )
+        plan = train_cfg.resolve_runtime_plan(fast_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        mock_vae = _MockVideoVAE(drift_scale=0.95)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=4, num_test=2, tokens=12, num_pairs=0)
+            out_dir = Path(tmp) / "out"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=mock_vae,
+                ),
+            ):
+                out_path, metrics = train_mod.train_vae_calibrator(fast_recipe, plan, ds_path, out_dir)
+
+            self.assertTrue(out_path.is_file())
+            self.assertIn("calibrated_strength", metrics)
+            self.assertIn(metrics["calibrated_strength"], (0.35, 0.70))
+            _, loaded_cal = load_vae_roundtrip_calibrator(out_path, use_cache=False)
+            self.assertAlmostEqual(float(loaded_cal.calibrated_strength.item()), metrics["calibrated_strength"], places=4)
+
+    def test_train_seam_adapter_raises_clear_value_error_on_short_clips(self) -> None:
+        from tools.training import train as train_mod
+
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        plan = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "short.pt", num_train=3, num_test=2, tokens=12, num_pairs=0)
+            with self.assertRaises(ValueError) as ctx:
+                train_mod.train_seam_adapter(recipe, plan, ds_path, Path(tmp) / "out")
+            self.assertIn("14", str(ctx.exception))
+
+    def test_evaluate_seam_adapter_and_train_seam_adapter_emit_manifest_metrics_and_respect_caps(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        torch.manual_seed(99)
+        test_latents = [torch.randn(1, 24, 17, 4, 4) for _ in range(5)]
+        cont_pairs = [
+            {"seq": f"test_seq_{i}", "split": "test", "ctx_tok": 7, "curr_window": torch.randn(1, 24, 17, 4, 4)}
+            for i in range(4)
+        ]
+
+        # 1) Direct evaluate_seam_adapter respects max_eval_clips=2 and max_real_pairs=1
+        vae_capped = _MockVideoVAE()
+        metrics_capped = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_capped,
+            test_latents,
+            cont_pairs,
+            max_eval_clips=2,
+            max_real_pairs=1,
+            device="cpu",
+        )
+        for key in self.EXPECTED_SEAM_METRIC_KEYS:
+            self.assertIn(key, metrics_capped)
+            self.assertIsNotNone(metrics_capped[key], f"Expected numeric metric for {key}")
+        self.assertEqual(metrics_capped["max_carry_err"], 0.0)
+        # 2 perturbed clips * 3 decodes + 1 real pair * 2 decodes = 8 decode_01 calls
+        self.assertEqual(vae_capped.decode_calls, 8)
+
+        # 2) Zero continuation pairs -> perturbed metrics computed, real-pair metrics are None (JSON null)
+        vae_no_pairs = _MockVideoVAE()
+        metrics_no_pairs = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_no_pairs,
+            test_latents,
+            [],
+            max_eval_clips=2,
+            max_real_pairs=4,
+            device="cpu",
+        )
+        self.assertEqual(metrics_no_pairs["max_carry_err"], 0.0)
+        self.assertIsNotNone(metrics_no_pairs["perturbed_seam_psnr_db_before"])
+        self.assertIsNotNone(metrics_no_pairs["perturbed_seam_psnr_db_after"])
+        for real_key in (
+            "real_pairs_seam_pop_ratio_before",
+            "real_pairs_seam_pop_ratio_after",
+            "real_pairs_luma_step_u8_before",
+            "real_pairs_luma_step_u8_after",
+        ):
+            self.assertIsNone(metrics_no_pairs[real_key])
+
+        # 3) train_seam_adapter returns all 7 manifest metrics and respects recipe caps
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        fast_recipe = train_cfg.TrainingRecipe(
+            schema_version=base_recipe.schema_version,
+            name=base_recipe.name,
+            description=base_recipe.description,
+            kind=base_recipe.kind,
+            artifact=dict(base_recipe.artifact),
+            base_checkpoints=dict(base_recipe.base_checkpoints),
+            dataset=dict(base_recipe.dataset),
+            runtime=dict(base_recipe.runtime),
+            model={"window_tokens": 6, "rank_channels": 16},
+            training={"steps": 2, "batch_size": 2},
+            evaluation={"max_eval_clips": 2, "max_real_pairs": 1},
+        )
+        plan = train_cfg.resolve_runtime_plan(fast_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        vae_train = _MockVideoVAE()
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=3, num_test=4, tokens=17, num_pairs=3)
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=vae_train,
+                ),
+            ):
+                out_path, train_metrics = train_mod.train_seam_adapter(fast_recipe, plan, ds_path, Path(tmp) / "out")
+
+            self.assertTrue(out_path.is_file())
+            self.assertIn("elapsed_sec", train_metrics)
+            for key in self.EXPECTED_SEAM_METRIC_KEYS:
+                self.assertIn(key, train_metrics)
+                self.assertIsNotNone(train_metrics[key])
+            self.assertEqual(vae_train.decode_calls, 8)
+
+    def test_calibrator_path_cli_flag_routes_to_seam_adapter_and_dit_lora(self) -> None:
+        from h3_continuity import learned_continuity as lc
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        custom_cal = str(WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors")
+
+        # 1) Verify CLI parser forwards --calibrator-path to train_seam_adapter and train_dit_lora
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=2, num_test=2, tokens=17, num_pairs=1)
+            out_dir = Path(tmp) / "cli_out"
+            with mock.patch.object(
+                train_mod,
+                "train_seam_adapter",
+                return_value=(out_dir / "adapter.safetensors", {"max_carry_err": 0.0}),
+            ) as mock_seam:
+                rc = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(CONFIGS_DIR / "seam_transition_adapter.yaml"),
+                        "--dataset",
+                        str(ds_path),
+                        "--output-dir",
+                        str(out_dir),
+                        "--calibrator-path",
+                        custom_cal,
+                    ]
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(mock_seam.call_args.kwargs["calibrator_path"], custom_cal)
+
+            with mock.patch.object(
+                train_mod,
+                "train_dit_lora",
+                return_value=(out_dir / "lora.safetensors", {"val_rf_velocity_mse_after": 1.0}),
+            ) as mock_lora:
+                rc = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                        "--dataset",
+                        str(ds_path),
+                        "--output-dir",
+                        str(out_dir),
+                        "--calibrator-path",
+                        custom_cal,
+                    ]
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(mock_lora.call_args.kwargs["calibrator_path"], custom_cal)
+
+            # 2) Verify train_seam_adapter calls load_vae_roundtrip_calibrator(path=custom_cal)
+            base_seam = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+            fast_seam = train_cfg.TrainingRecipe(
+                schema_version=base_seam.schema_version,
+                name=base_seam.name,
+                description=base_seam.description,
+                kind=base_seam.kind,
+                artifact=dict(base_seam.artifact),
+                base_checkpoints=dict(base_seam.base_checkpoints),
+                dataset=dict(base_seam.dataset),
+                runtime=dict(base_seam.runtime),
+                model={"window_tokens": 6, "rank_channels": 16},
+                training={"steps": 1, "batch_size": 1},
+                evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
+            )
+            plan_seam = train_cfg.resolve_runtime_plan(fast_seam, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            orig_loader = lc.load_vae_roundtrip_calibrator
+            with (
+                mock.patch.object(lc, "load_vae_roundtrip_calibrator", wraps=orig_loader) as spy_cal,
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+            ):
+                train_mod.train_seam_adapter(
+                    fast_seam,
+                    plan_seam,
+                    ds_path,
+                    Path(tmp) / "seam_out",
+                    calibrator_path=custom_cal,
+                )
+                spy_cal.assert_called_once_with(path=custom_cal)
+
+            # 3) Verify train_dit_lora calls load_vae_roundtrip_calibrator(path=custom_cal)
+            class _TinyAttn(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.qkv_proj = torch.nn.Linear(24, 24)
+                    self.out_proj = torch.nn.Linear(24, 24)
+
+            class _TinyBlock(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.attn = _TinyAttn()
+
+            class _TinyDiT(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.blocks = torch.nn.ModuleList([_TinyBlock()])
+                    self.grad_from_block = 0
+                    self.use_checkpointing = False
+
+                def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                    x = z_noisy.permute(0, 2, 3, 4, 1)
+                    x = self.blocks[0].attn.out_proj(self.blocks[0].attn.qkv_proj(x))
+                    return x.permute(0, 4, 1, 2, 3)
+
+            dit_recipe = train_cfg.TrainingRecipe(
+                schema_version=1,
+                name="tiny_lora",
+                description="tiny test lora",
+                kind="dit_lora",
+                artifact={"filename": "tiny_lora.safetensors", "storage": "external"},
+                base_checkpoints={"dit": "org/repo:dit.safetensors", "vae": "org/repo:vae.safetensors"},
+                dataset={},
+                runtime={"precision": "fp32"},
+                model={
+                    "lora_rank": 2,
+                    "lora_alpha": 2.0,
+                    "target_blocks": [0],
+                    "target_projections": ["qkv_proj", "out_proj"],
+                },
+                training={"steps": 1, "steps_16gb": 1, "ctx_tokens": [7]},
+                evaluation={"eval_sigmas": [0.5], "max_eval_windows": 1, "max_eval_windows_16gb": 1},
+            )
+            plan_dit = train_cfg.resolve_runtime_plan(dit_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            ds_dit = Path(tmp) / "ds_dit.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "tr", "split": "train", "video": torch.randn(1, 24, 12, 12, 12)},
+                        {"seq": "te", "split": "test", "video": torch.randn(1, 24, 12, 12, 12)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(ds_dit),
+            )
+            with (
+                mock.patch.object(lc, "load_vae_roundtrip_calibrator", wraps=orig_loader) as spy_cal_dit,
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/dit.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    return_value=_TinyDiT(),
+                ),
+            ):
+                train_mod.train_dit_lora(
+                    dit_recipe,
+                    plan_dit,
+                    ds_dit,
+                    Path(tmp) / "dit_out",
+                    calibrator_path=custom_cal,
+                )
+                spy_cal_dit.assert_called_once_with(path=custom_cal)
+
+    def test_evaluate_cli_cpu_default_and_optional_dataset_mode(self) -> None:
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Default evaluate CLI without --dataset must stay CPU-only with zero checkpoint downloads
+            out_cpu = Path(tmp) / "cpu_report.json"
+            with mock.patch.object(train_mod, "_download_checkpoint") as mock_dl:
+                rc = training_cli.main(
+                    [
+                        "evaluate",
+                        "--config",
+                        str(CONFIGS_DIR / "seam_transition_adapter.yaml"),
+                        "--artifact",
+                        str(WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"),
+                        "--output",
+                        str(out_cpu),
+                    ]
+                )
+                self.assertEqual(rc, 0)
+                mock_dl.assert_not_called()
+            cpu_report = json.loads(out_cpu.read_text(encoding="utf-8"))
+            self.assertTrue(cpu_report["all_finite"])
+            self.assertNotIn("metrics", cpu_report)
+
+            # 2) Dataset-backed evaluate CLI emits full manifest metrics on demand
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=2, num_test=2, tokens=17, num_pairs=2)
+            out_ds = Path(tmp) / "ds_report.json"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+            ):
+                rc = training_cli.main(
+                    [
+                        "evaluate",
+                        "--config",
+                        str(CONFIGS_DIR / "seam_transition_adapter.yaml"),
+                        "--artifact",
+                        str(WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"),
+                        "--dataset",
+                        str(ds_path),
+                        "--hf-cache",
+                        str(Path(tmp) / "hf_cache"),
+                        "--precision",
+                        "fp32",
+                        "--output",
+                        str(out_ds),
+                    ]
+                )
+                self.assertEqual(rc, 0)
+            ds_report = json.loads(out_ds.read_text(encoding="utf-8"))
+            self.assertEqual(ds_report["dataset"], str(ds_path))
+            for key in self.EXPECTED_SEAM_METRIC_KEYS:
+                self.assertIn(key, ds_report["metrics"])
+                self.assertIsNotNone(ds_report["metrics"][key])
 
 
 class DiTLoRARuntimePlanAndFullHorizonTests(unittest.TestCase):

@@ -482,6 +482,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     from .timeline_api.service import authorize_sequence
                     authorize_sequence(name, managed_owner, 'full_video')
                 active_bridge_ids = {e['box'] for e in spliced}
+                _check_cancelled(cancelled)
                 if mode == 'full':
                     master_rec, master_bld, master_note = track_output.ensure(
                         folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=do_video, quality='master',
@@ -3111,6 +3112,88 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
         return {"ok": False, "error": str(error)}
 
 
+def request_export_interchange(body, *, managed_owner=None, cancelled=None):
+    """Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) without re-encoding video."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the interchange export request must be a JSON object"}
+    try:
+        from . import nle_interchange
+        fmt = nle_interchange.normalize_format(body.get("format"))
+        media_path_mode = str(body.get("media_path_mode") or "absolute").strip().lower()
+        if media_path_mode not in ("absolute", "relative"):
+            raise ValueError(f"H3 Interchange: media_path_mode must be 'absolute' or 'relative', got {media_path_mode!r}.")
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0),
+                                    trigger_words=known.get("trigger_words"))
+    try:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = copy.deepcopy(store.load_manifest(folder))
+            store.align(manifest, [box.id for box in parsed.boxes])
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+            soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
+        _check_cancelled(cancelled)
+        soundtrack_clips = []
+        for sc in soundtrack or ():
+            sc_file = sc.get("file")
+            if sc_file is not None:
+                sc_path = audio_tracks.file_path(sc_file)
+                soundtrack_clips.append({
+                    "slot": sc.get("slot"),
+                    "path": sc_path,
+                    "start": sc.get("start", 0.0),
+                    "source_start": sc.get("source_start", 0.0),
+                    "duration": sc.get("duration"),
+                    "role": "music",
+                })
+        stems_list = None
+        if body.get("include_stems") and fmt == "fcpxml":
+            stem_res = request_export_stems(body, managed_owner=managed_owner, cancelled=cancelled)
+            if not stem_res.get("ok"):
+                return {"ok": False, "error": stem_res.get("error", "Stem export failed.")}
+            stems_list = stem_res.get("stems") or []
+        result = nle_interchange.export_interchange(
+            folder,
+            name,
+            parsed,
+            manifest,
+            fmt=fmt,
+            output_fps=body.get("output_fps"),
+            width=known.get("width"),
+            height=known.get("height"),
+            active_bridges={e["box"] for e in spliced} if spliced else set(),
+            soundtrack_clips=soundtrack_clips,
+            stems=stems_list,
+            start_tc_frames=int(body.get("start_tc_frames") or 0),
+            media_path_mode=media_path_mode,
+        )
+        return {
+            "ok": True,
+            "format": result["format"],
+            "version": result["version"],
+            "filename": result["filename"],
+            "extension": result["extension"],
+            "mime_type": result["mime_type"],
+            "fps": result["fps"],
+            "clips": result["clips"],
+            "tracks": result["tracks"],
+            "transitions": result["transitions"],
+            "size": result["size"],
+            "view": _view(name, result["filename"], str(result["size"])),
+        }
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
 def describe(plan, count, saved, preserve_following=False):
     """Info text for the box about to render; `saved` is the number of saved segments."""
     n = plan.index + 1
@@ -3440,18 +3523,44 @@ class H3C_Timeline(io.ComfyNode):
             opts = render_continuous_export if isinstance(render_continuous_export, dict) else {}
             folder = store.sequence_dir(continuity.sequences_root(), name)
             seq_name = os.path.basename(folder)
+
+            def _opt_delivery_str(key: str):
+                val = opts.get(key)
+                if val is None:
+                    return None
+                text = str(val).strip()
+                return None if text.lower() in ("", "auto") else text
+
+            def _opt_delivery_int(key: str):
+                val = opts.get(key)
+                if val is None or val == "":
+                    return None
+                if isinstance(val, str) and val.strip().lower() == "auto":
+                    return None
+                if isinstance(val, bool):
+                    raise ValueError(f"H3 Export Continuous Latent: {key} must be a positive integer.")
+                return int(val)
+
+            opt_profile = _opt_delivery_str("profile")
+            opt_codec = _opt_delivery_str("codec") or _opt_delivery_str("video_codec")
             video_path, info = continuous_decode.export_continuous_latent(
                 folder,
                 seq_name,
                 vae,
                 audio_vae=audio_vae,
-                crf=int(opts.get("crf", 16)),
-                codec=str(opts.get("codec", "H.264")),
-                audio_normalize=str(opts.get("audio_normalize", "raw")),
-                first_segment=int(opts.get("first_segment", 1)),
-                last_segment=int(opts.get("last_segment", 0)),
-                output_suffix=str(opts.get("output_suffix", "_continuous")),
+                crf=int(opts["crf"]) if opts.get("crf") is not None else 16,
+                codec=opt_codec,
+                profile=opt_profile,
+                audio_normalize=str(opts["audio_normalize"]) if opts.get("audio_normalize") is not None else "raw",
+                first_segment=int(opts["first_segment"]) if opts.get("first_segment") is not None else 1,
+                last_segment=int(opts["last_segment"]) if opts.get("last_segment") is not None else 0,
+                output_suffix=str(opts["output_suffix"]) if opts.get("output_suffix") not in (None, "") else "_continuous",
                 loop_trim=bool(opts.get("loop_trim", rules.is_loop_trim_active(parsed))),
+                container=_opt_delivery_str("container"),
+                audio_format=_opt_delivery_str("audio_format"),
+                video_bitrate=_opt_delivery_int("video_bitrate"),
+                audio_bitrate=_opt_delivery_int("audio_bitrate"),
+                timeline=parsed,
                 check_cancel=check_interrupted,
             )
             filename = os.path.basename(video_path)
