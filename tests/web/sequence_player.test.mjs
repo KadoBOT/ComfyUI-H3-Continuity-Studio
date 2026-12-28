@@ -1634,3 +1634,95 @@ test('hasPlayableSequence matches buildSequencePlaylist().segments.length > 0 ac
     false,
   );
 });
+
+test('SequencePlayer.seek(sec, {scrubbing}) coalesces via rAF, defers cross-segment loads for 120ms, and commits immediately on scrubbing: false', () => {
+  const boxes = Array.from({length: 6}, (_, i) => ({id: `c${i + 1}`, frames: 48, exact: true, cut: i > 0}));
+  const statusBoxes = boxes.map((b) => makeStatusBox(b.id, `${b.id}.mp4`, {frames: 48}));
+  const pl = buildSequencePlaylist({version: 1, boxes}, {ok: true, boxes: statusBoxes}, viewUrl);
+
+  const rafQueue = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.setTimeout = (cb, ms) => { const id = nextTimerId++; timers.set(id, {cb, ms}); return id; };
+  globalThis.clearTimeout = (id) => { timers.delete(id); };
+
+  const player = new SequencePlayer(pl);
+  try {
+    let segmentLoads = 0;
+    const origLoadSeg = player._loadSegmentIntoActive.bind(player);
+    player._loadSegmentIntoActive = (...args) => {
+      segmentLoads += 1;
+      return origLoadSeg(...args);
+    };
+    let audioSyncs = 0;
+    const origSyncAudio = player._syncAudio.bind(player);
+    player._syncAudio = (force) => {
+      if (force) audioSyncs += 1;
+      return origSyncAudio(force);
+    };
+
+    // 1. Same-segment scrubbing coalesces multiple seeks into 1 rAF and updates readout immediately.
+    player.seek(0.4, {scrubbing: true});
+    player.seek(1.1, {scrubbing: true});
+    assert.equal(rafQueue.length, 1, 'multiple seek({scrubbing: true}) calls coalesce to 1 rAF');
+    assert.ok(Math.abs(player.currentTime - 1.1) < 1e-6, 'currentTime/readout updates immediately before rAF');
+    assert.match(player._timeEl.textContent, /0:01 \/ 0:12/);
+    rafQueue.shift()();
+    assert.ok(Math.abs(player._slots[player._activeSlotIdx].currentTime - 1.1) < 0.05);
+    assert.equal(segmentLoads, 0, 'same-segment scrub does not reload video src');
+
+    // 2. Rapid cross-segment scrubbing defers _loadSegmentIntoActive() and _syncAudio(true) for 120ms.
+    audioSyncs = 0;
+    for (let seg = 1; seg < 6; seg += 1) {
+      player.seek(seg * 2 + 0.5, {scrubbing: true});
+      if (rafQueue.length) rafQueue.shift()();
+    }
+    assert.equal(segmentLoads, 0, 'cross-segment seek({scrubbing: true}) must defer _loadSegmentIntoActive()');
+    assert.equal(audioSyncs, 0, 'cross-segment seek({scrubbing: true}) must defer _syncAudio(true)');
+    assert.match(player._clipEl.textContent, /Clip 6/, 'clip readout updates immediately');
+    assert.equal(timers.size, 1, 'single 120ms settle timer pending');
+    const [pendingTimer] = [...timers.values()];
+    assert.equal(pendingTimer.ms, 120);
+
+    // 3. Releasing (seek with scrubbing: false) cancels settle timer and loads only final segment once.
+    player.seek(10.5, {scrubbing: false});
+    assert.equal(timers.size, 0, 'seek({scrubbing: false}) cancels pending settle timer');
+    assert.equal(segmentLoads, 1, 'seek({scrubbing: false}) loads only the final target segment once');
+    assert.equal(audioSyncs, 1, 'seek({scrubbing: false}) syncs audio once on commit');
+    assert.equal(player._activeIndex, 5);
+    assert.match(player._activeSlot().getAttribute('src'), /c6\.mp4/);
+
+    // 4. Pausing during scrub lets 120ms settle timer commit deferred segment automatically.
+    segmentLoads = 0;
+    player.seek(4.5, {scrubbing: true});
+    if (rafQueue.length) rafQueue.shift()();
+    assert.equal(segmentLoads, 0);
+    assert.equal(timers.size, 1);
+    const [settleEntry] = [...timers.values()];
+    timers.clear();
+    settleEntry.cb();
+    assert.equal(segmentLoads, 1, '120ms settle timer commits deferred cross-segment load');
+    assert.equal(player._activeIndex, 2);
+    assert.match(player._activeSlot().getAttribute('src'), /c3\.mp4/);
+
+    // 5. Direct seek(sec) without options commits immediately (backward compatibility).
+    segmentLoads = 0;
+    player.seek(0.5);
+    assert.equal(segmentLoads, 1, 'direct seek(sec) without options commits immediately');
+    assert.equal(player._activeIndex, 0);
+    assert.match(player._activeSlot().getAttribute('src'), /c1\.mp4/);
+  } finally {
+    player.destroy();
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
