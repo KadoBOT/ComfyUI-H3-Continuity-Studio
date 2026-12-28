@@ -1,9 +1,9 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=c67b65b5c6d0';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=29d050c85e54';
+import {icon,iconButton} from './h3c_icons.mjs?v=af280d14e5b3';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=9f1b219e1986';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
-import {setAccessibleLabel} from './h3c_dom.mjs?v=3191e9d928b5';
+import {setAccessibleLabel} from './h3c_dom.mjs?v=2bcf86d0521f';
 import {bindTablist,wireRadioGroup} from './h3c_a11y.mjs?v=e312a91c22cf';
 
 let nextRefPrepId = 0;

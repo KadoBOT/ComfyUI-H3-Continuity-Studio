@@ -1,6 +1,6 @@
 // Reference chips, shared image lightbox, and picture pickers.
-import { decorateIcon, icon } from './h3c_icons.mjs?v=c67b65b5c6d0';
-import { ensureFocusStyle } from './h3c_dom.mjs?v=3191e9d928b5';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=af280d14e5b3';
+import { ensureFocusStyle } from './h3c_dom.mjs?v=2bcf86d0521f';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=e312a91c22cf';
 
 const STYLE_ID = 'h3cp-style';

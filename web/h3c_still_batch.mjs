@@ -1,12 +1,12 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=877abdcd69c5';
+import * as model from './h3c_timeline_model.mjs?v=2f710f59fab3';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=877abdcd69c5';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=0ee444489282';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=2f710f59fab3';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=03533aa2df17';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=aa9d9333e044';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=c67b65b5c6d0';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=3191e9d928b5';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=3fcd0de63a3d';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=af280d14e5b3';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=2bcf86d0521f';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
@@ -41,7 +41,7 @@ const CSS = `
 .h3csb-badge{padding:1px 6px;border-radius:9px;background:#ffffff12;color:#c9d1dd;font-size:11px;white-space:nowrap}
 .h3csb-badge.guide{background:#244838;color:#9de2be}
 .h3csb-badge.candidate{background:#2a3a55;color:#c5dcff}
-.h3csb-badge.disabled{background:#343a46;color:#9aa3b2}
+.h3csb-badge.disabled{background:#343a46;color:#b8c0ce}
 .h3csb-badge.missing{background:#3d2f1e;color:#f0c47a}
 .h3csb-badge.failed{background:#522026;color:#ffb4ab;border:1px solid rgba(255,180,171,.3)}
 .h3csb-option-wrap{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
