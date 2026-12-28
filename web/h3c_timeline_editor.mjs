@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=064c7fd982f8';
-import {TrackEditor} from './h3c_track_editor.mjs?v=f850edbe7c43';
+import {TrackEditor} from './h3c_track_editor.mjs?v=f1493f6af57c';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=faf455b657f0';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=a81009fa57e3';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
@@ -11,7 +11,7 @@ import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=0be81578
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import * as videoLayers from './h3c_layers.mjs?v=6e8c0a0c201d';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=2774e8fce279';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=abc916bfb35a';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=6e8c0a0c201d';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=3d8b91c885ad';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=e103248978af';
@@ -32,8 +32,8 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=22be48a881f2';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0a41bb9b9ec';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bb0a05f6eeaf';
-import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=455cd8b9798a';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=795be32e0615';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=beac86864965';
 
 export { MAX_TAKES };
@@ -3457,13 +3457,15 @@ export class TimelineEditor {
     return best;
   }
 
-  nearestSnapPoint(frame, reach) {
-    const candidates = [
-      this.audioLanes?.snapping ? this.nearestBeat(frame, reach) : null,
-      this.nearestMarker(frame, reach),
-    ].filter((v) => v != null);
-    if (!candidates.length) return null;
-    return candidates.reduce((best, item) => (Math.abs(item - frame) < Math.abs(best - frame) ? item : best));
+  nearestSnapPoint(frame, reach, options = {}) {
+    const res = resolveSnapFrame(this.state, frame, {
+      tolerance: reach,
+      playhead: this.playheadFrame,
+      audioLanes: this.audioLanes,
+      includeClipEdges: false,
+      ...options,
+    });
+    return res.guide !== null ? res.frame : null;
   }
 
   addOrEditMarkerAt(frame = this.playheadFrame ?? 0, { label, color, promptFn } = {}) {
@@ -4106,35 +4108,64 @@ export class TimelineEditor {
 
   // Dragging
 
-  capture(event, onMove, onEnd, track = this.trackEl, onCancel = null) {
-    const id = event.pointerId;
-    try {
-      track.setPointerCapture(id);
-    } catch {
-      // synthetic events have no active pointer to capture
-    }
-    const move = (e) => {
-      if (e.pointerId === id) onMove(e);
+  capture(event, onMove, onEnd, track = this.trackEl, onCancel = null, options = {}) {
+    return bindPointerDrag({
+      target: track,
+      listenerTarget: track,
+      event,
+      dragThresholdPx: options.dragThresholdPx ?? 0,
+      onStart: options.onStart ?? null,
+      onMove: (e, metrics) => onMove?.(e, metrics),
+      onEnd: (e, meta) => onEnd?.(e, meta),
+      onCancel: (e) => {
+        if (typeof onCancel === 'function') onCancel(e);
+        else onEnd?.(e, { dragged: false, canceled: true });
+      },
+    });
+  }
+
+  _compactGeometryController(span) {
+    const state = this.state;
+    const children = [...(this.trackEl?.children ?? [])];
+    const boxEls = children.filter((n) => n.classList?.contains?.('h3ct-box'));
+    const seamEls = children.filter((n) => n.classList?.contains?.('h3ct-seam-handle'));
+    const origBoxes = boxEls.map((node) => ({ node, left: node.style.left, width: node.style.width }));
+    const origSeams = seamEls.map((node) => ({ node, left: node.style.left }));
+    const safeSpan = Math.max(1, Number(span) || 1);
+    const independent = tracks.enabled(state);
+    return {
+      apply(lengths) {
+        const ends = new Array(lengths.length);
+        let cursor = 0;
+        for (let i = 0; i < lengths.length; i += 1) {
+          const box = state.boxes[i];
+          const start = independent && box ? tracks.startFrame(state, box.id) : cursor;
+          const visible = Math.max(0, Number(lengths[i]) || 0);
+          const node = boxEls[i];
+          if (node?.style) {
+            node.style.left = percent(start / safeSpan);
+            node.style.width = percent(visible / safeSpan);
+          }
+          ends[i] = start + visible;
+          cursor = ends[i];
+        }
+        for (const seam of seamEls) {
+          const leftIdx = Number(seam.dataset?.seamLeft);
+          if (Number.isInteger(leftIdx) && ends[leftIdx] != null && seam.style) {
+            seam.style.left = percent(ends[leftIdx] / safeSpan);
+          }
+        }
+      },
+      restore() {
+        for (const entry of origBoxes) {
+          entry.node.style.left = entry.left;
+          entry.node.style.width = entry.width;
+        }
+        for (const entry of origSeams) {
+          entry.node.style.left = entry.left;
+        }
+      },
     };
-    const detach = () => {
-      track.removeEventListener('pointermove', move);
-      track.removeEventListener('pointerup', end);
-      track.removeEventListener('pointercancel', cancel);
-    };
-    const end = (e) => {
-      if (e.pointerId !== id) return;
-      detach();
-      onEnd(e);
-    };
-    const cancel = (e) => {
-      if (e.pointerId !== id) return;
-      detach();
-      if (typeof onCancel === 'function') onCancel(e);
-      else onEnd(e);
-    };
-    track.addEventListener('pointermove', move);
-    track.addEventListener('pointerup', end);
-    track.addEventListener('pointercancel', cancel);
   }
 
   resizeStart(event, index) {
@@ -4153,45 +4184,65 @@ export class TimelineEditor {
     const snapIn = box.trim_in;
     const snapOut = box.trim_out;
     const startVisible = model.visibleFrames(this.state, index);
-    this.span = this.defaultSpan();
-    const perPixel = this.span / (this.trackEl.getBoundingClientRect().width || 1);
+    const span = this.defaultSpan();
+    this.span = span;
+    const perPixel = span / (this.trackEl.getBoundingClientRect().width || 1);
     this.renderTrack();
-    const fit = box.exact ? model.fitExact : model.snapFrames;
+    const geom = this._compactGeometryController(span);
+    const baseLengths = this.state.boxes.map((_, i) => model.visibleFrames(this.state, i));
+    const maxF = model.maxFrames(this.state);
     const start = tracks.startFrame(this.state, box.id);
-    this.host.undoStep?.();
+    const initEnd = start + startVisible;
+    let playheadCleared = !Number.isFinite(this.playheadFrame) || Math.round(this.playheadFrame) !== Math.round(initEnd);
+    let pendingFrames = startFrames;
+    let pendingTrimCleared = false;
+    let mutatedStyle = false;
     this.capture(event, (move) => {
-      let wanted = startVisible + (move.clientX - startX) * perPixel;
-      // Snap to beats and markers: the edge lands on the nearest snap target within 12 pixels (Alt drags freely).
-      const snap = !isSnapBypass(move) ? this.nearestSnapPoint(start + wanted, 12 * perPixel) : null;
-      if (snap != null) wanted = snap - start;
-      const frames = fit(wanted, fresh, context, model.maxFrames(this.state));
-      if (frames === box.frames && box.trim_in == null && box.trim_out == null) return;
-      box.frames = frames;
-      delete box.trim_in;
-      delete box.trim_out;
-      this.renderTrack();
-      this.renderPanelInfo();
-      this.renderHead();
+      const wanted = startVisible + (move.clientX - startX) * perPixel;
+      const tol = 12 * perPixel;
+      if (!playheadCleared && Math.abs(start + wanted - initEnd) > tol) playheadCleared = true;
+      // Snap to playhead, beats, and markers: the edge lands on the nearest snap target within 12 pixels (Alt drags freely).
+      const snapped = resolveSnap(this.state, {
+        id: box.id,
+        start,
+        end: Math.max(start + 1, start + wanted),
+        tolerance: tol,
+        bypass: isSnapBypass(move),
+        playhead: this.playheadFrame,
+        audioLanes: this.audioLanes,
+        edge: 'end',
+        includeClipEdges: false,
+        includePlayhead: playheadCleared,
+        grid: { exact: Boolean(box.exact), fresh, context, maxFrames: maxF },
+      });
+      const frames = snapped.end - snapped.start;
+      if (frames === pendingFrames && (pendingTrimCleared || (box.trim_in == null && box.trim_out == null))) return;
+      pendingFrames = frames;
+      pendingTrimCleared = true;
+      const nextLengths = [...baseLengths];
+      nextLengths[index] = frames;
+      geom.apply(nextLengths);
+      mutatedStyle = true;
     }, () => {
       this.span = null;
-      const changed = box.frames !== startFrames || box.trim_in !== snapIn || box.trim_out !== snapOut;
+      const changed = pendingFrames !== startFrames || (pendingTrimCleared && (snapIn != null || snapOut != null));
       if (changed) {
+        this.host.undoStep?.();
+        box.frames = pendingFrames;
+        delete box.trim_in;
+        delete box.trim_out;
         if (tracks.enabled(this.state) && model.visibleFrames(this.state, index) > startVisible) {
           tracks.resolveOverlaps(this.state, { trackId: box.track, duration: (_, i) => model.visibleFrames(this.state, i) });
         }
         this.commit();
         this.host.undoStep?.();
       } else {
+        if (mutatedStyle) geom.restore();
         this.renderTrack();
       }
     }, this.trackEl, () => {
-      box.frames = startFrames;
-      if (snapIn != null) box.trim_in = snapIn; else delete box.trim_in;
-      if (snapOut != null) box.trim_out = snapOut; else delete box.trim_out;
       this.span = null;
-      this.renderTrack();
-      this.renderPanelInfo();
-      this.renderHead();
+      if (mutatedStyle) geom.restore();
     });
   }
 
@@ -4215,51 +4266,58 @@ export class TimelineEditor {
     this.renderPanel();
     this.inspectClip();
     const rendered = model.renderedFrames(this.state, index);
-    const snapIn = box.trim_in;
-    const snapOut = box.trim_out;
     const initIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const initOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     const initStart = tracks.startFrame(this.state, box.id);
     const startX = event.clientX;
-    this.span = this.defaultSpan();
-    const perPixel = this.span / (this.trackEl.getBoundingClientRect().width || 1);
-    let changed = false;
-    this.host.undoStep?.();
+    const span = this.defaultSpan();
+    this.span = span;
+    const perPixel = span / (this.trackEl.getBoundingClientRect().width || 1);
+    const geom = this._compactGeometryController(span);
+    const baseLengths = this.state.boxes.map((_, i) => model.visibleFrames(this.state, i));
+    const initEdge = edge === 'left' ? initStart : initStart + (initOut - initIn);
+    let playheadCleared = !Number.isFinite(this.playheadFrame) || Math.round(this.playheadFrame) !== Math.round(initEdge);
+    let pendingTrim = null;
+    let mutatedStyle = false;
     this.capture(event, (move) => {
       let delta = Math.round((move.clientX - startX) * perPixel);
+      const tol = 10 * perPixel;
+      if (!playheadCleared && Math.abs(delta) > tol) playheadCleared = true;
       if (!isSnapBypass(move)) {
-        const edgeGlobal = edge === 'left' ? initStart + delta : initStart + (initOut - initIn) + delta;
-        const snap = this.nearestSnapPoint(edgeGlobal, 10 * perPixel);
-        if (snap != null) delta += Math.round(snap - edgeGlobal);
+        const edgeGlobal = initEdge + delta;
+        const snap = resolveSnapFrame(this.state, edgeGlobal, {
+          id: box.id,
+          tolerance: tol,
+          bypass: false,
+          playhead: this.playheadFrame,
+          audioLanes: this.audioLanes,
+          includeClipEdges: false,
+          includePlayhead: playheadCleared,
+        });
+        if (snap.guide !== null) delta += Math.round(snap.frame - edgeGlobal);
       }
-      const beforeIn = box.trim_in ?? 0;
-      const beforeOut = box.trim_out ?? rendered;
-      if (edge === 'left') {
-        model.trimClip(this.state, index, { trim_in: initIn + delta });
-      } else {
-        model.trimClip(this.state, index, { trim_out: initOut + delta });
-      }
-      if ((box.trim_in ?? 0) !== beforeIn || (box.trim_out ?? rendered) !== beforeOut) {
-        changed = true;
-        this.renderTrack();
-        this.renderPanelInfo();
-        this.renderHead();
-      }
+      const trial = structuredClone(this.state);
+      const res = model.trimClip(trial, index, edge === 'left' ? { trim_in: initIn + delta } : { trim_out: initOut + delta });
+      pendingTrim = edge === 'left' ? { trim_in: res.trim_in } : { trim_out: res.trim_out };
+      const nextLengths = [...baseLengths];
+      nextLengths[index] = res.visible;
+      geom.apply(nextLengths);
+      mutatedStyle = true;
     }, () => {
       this.span = null;
+      const changed = pendingTrim && (edge === 'left' ? pendingTrim.trim_in !== initIn : pendingTrim.trim_out !== initOut);
       if (changed) {
+        this.host.undoStep?.();
+        model.trimClip(this.state, index, pendingTrim);
         this.commit();
         this.host.undoStep?.();
       } else {
+        if (mutatedStyle) geom.restore();
         this.renderTrack();
       }
     }, this.trackEl, () => {
-      if (snapIn != null) box.trim_in = snapIn; else delete box.trim_in;
-      if (snapOut != null) box.trim_out = snapOut; else delete box.trim_out;
       this.span = null;
-      this.renderTrack();
-      this.renderPanelInfo();
-      this.renderHead();
+      if (mutatedStyle) geom.restore();
     });
   }
 
@@ -4270,42 +4328,36 @@ export class TimelineEditor {
     const box = this.state.boxes[index];
     if (!box) return;
     const rendered = model.renderedFrames(this.state, index);
-    const snapIn = box.trim_in;
-    const snapOut = box.trim_out;
     const initIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const initOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     if (initIn === 0 && initOut === rendered) return;
     event.preventDefault();
     event.stopPropagation();
     const startX = event.clientX;
-    this.span = this.defaultSpan();
-    const perPixel = this.span / (this.trackEl.getBoundingClientRect().width || 1);
-    let changed = false;
-    this.host.undoStep?.();
+    const span = this.defaultSpan();
+    this.span = span;
+    const perPixel = span / (this.trackEl.getBoundingClientRect().width || 1);
+    const boxEls = [...(this.trackEl?.children ?? [])].filter((n) => n.classList?.contains?.('h3ct-box'));
+    const boxEl = boxEls[index] ?? null;
+    let pendingDelta = 0;
     this.capture(event, (move) => {
       const delta = Math.round((move.clientX - startX) * perPixel);
-      // Re-apply from initial snapshot so dragging back and forth never accumulates clamping drift.
-      if (initIn > 0) box.trim_in = initIn; else delete box.trim_in;
-      if (initOut < rendered) box.trim_out = initOut; else delete box.trim_out;
-      const res = model.slipClip(this.state, index, delta);
-      if (res.trim_in !== initIn || res.trim_out !== initOut) changed = true;
-      this.renderTrack();
-      this.renderPanelInfo();
+      pendingDelta = Math.max(-initIn, Math.min(rendered - initOut, delta));
+      boxEl?.classList?.add('is-slipping');
     }, () => {
       this.span = null;
-      if (changed) {
+      boxEl?.classList?.remove('is-slipping');
+      if (pendingDelta !== 0) {
+        this.host.undoStep?.();
+        model.slipClip(this.state, index, pendingDelta);
         this.commit();
         this.host.undoStep?.();
       } else {
         this.renderTrack();
       }
     }, this.trackEl, () => {
-      if (snapIn != null) box.trim_in = snapIn; else delete box.trim_in;
-      if (snapOut != null) box.trim_out = snapOut; else delete box.trim_out;
       this.span = null;
-      this.renderTrack();
-      this.renderPanelInfo();
-      this.renderHead();
+      boxEl?.classList?.remove('is-slipping');
     });
   }
 
@@ -4318,46 +4370,58 @@ export class TimelineEditor {
     if (!left || !right) return;
     event.preventDefault();
     event.stopPropagation();
-    const snapLeftIn = left.trim_in;
-    const snapLeftOut = left.trim_out;
-    const snapRightIn = right.trim_in;
-    const snapRightOut = right.trim_out;
     const startX = event.clientX;
-    this.span = this.defaultSpan();
-    const perPixel = this.span / (this.trackEl.getBoundingClientRect().width || 1);
-    let changed = false;
-    this.host.undoStep?.();
+    const span = this.defaultSpan();
+    this.span = span;
+    const perPixel = span / (this.trackEl.getBoundingClientRect().width || 1);
+    const geom = this._compactGeometryController(span);
+    const baseLengths = this.state.boxes.map((_, i) => model.visibleFrames(this.state, i));
+    const initSeamFrame = tracks.endFrame(this.state, left.id, (_, i) => model.visibleFrames(this.state, i));
+    let playheadCleared = !Number.isFinite(this.playheadFrame) || Math.round(this.playheadFrame) !== Math.round(initSeamFrame);
+    let pendingDelta = 0;
+    let mutatedStyle = false;
     this.capture(event, (move) => {
-      const delta = Math.round((move.clientX - startX) * perPixel);
-      if (snapLeftIn != null) left.trim_in = snapLeftIn; else delete left.trim_in;
-      if (snapLeftOut != null) left.trim_out = snapLeftOut; else delete left.trim_out;
-      if (snapRightIn != null) right.trim_in = snapRightIn; else delete right.trim_in;
-      if (snapRightOut != null) right.trim_out = snapRightOut; else delete right.trim_out;
+      let delta = Math.round((move.clientX - startX) * perPixel);
+      const tol = 10 * perPixel;
+      if (!playheadCleared && Math.abs(delta) > tol) playheadCleared = true;
+      if (!isSnapBypass(move)) {
+        const snap = resolveSnapFrame(this.state, initSeamFrame + delta, {
+          excludeIds: [left.id, right.id],
+          tolerance: tol,
+          bypass: false,
+          playhead: this.playheadFrame,
+          audioLanes: this.audioLanes,
+          includeClipEdges: false,
+          includePlayhead: playheadCleared,
+        });
+        if (snap.guide !== null) delta = Math.round(snap.frame - initSeamFrame);
+      }
+      const trial = structuredClone(this.state);
       try {
-        const res = model.slideSeam(this.state, leftIndex, rightIndex, delta);
-        if (res.delta !== 0) changed = true;
-        this.renderTrack();
-        this.renderPanelInfo();
+        const res = model.slideSeam(trial, leftIndex, rightIndex, delta);
+        pendingDelta = res.delta;
+        const nextLengths = [...baseLengths];
+        nextLengths[leftIndex] = model.visibleFrames(trial, leftIndex);
+        nextLengths[rightIndex] = model.visibleFrames(trial, rightIndex);
+        geom.apply(nextLengths);
+        mutatedStyle = true;
       } catch {
         // restore on invalid boundary
       }
     }, () => {
       this.span = null;
-      if (changed) {
+      if (pendingDelta !== 0) {
+        this.host.undoStep?.();
+        model.slideSeam(this.state, leftIndex, rightIndex, pendingDelta);
         this.commit();
         this.host.undoStep?.();
       } else {
+        if (mutatedStyle) geom.restore();
         this.renderTrack();
       }
     }, this.trackEl, () => {
-      if (snapLeftIn != null) left.trim_in = snapLeftIn; else delete left.trim_in;
-      if (snapLeftOut != null) left.trim_out = snapLeftOut; else delete left.trim_out;
-      if (snapRightIn != null) right.trim_in = snapRightIn; else delete right.trim_in;
-      if (snapRightOut != null) right.trim_out = snapRightOut; else delete right.trim_out;
       this.span = null;
-      this.renderTrack();
-      this.renderPanelInfo();
-      this.renderHead();
+      if (mutatedStyle) geom.restore();
     });
   }
 
@@ -4672,6 +4736,10 @@ export class TimelineEditor {
       this.selected = model.addBox(this.state, context, frames);
       this.commit();
       this.inspectClip();
+    }, this.trackEl, () => {
+      this.draft = null;
+      this.span = null;
+      this.renderTrack();
     });
   }
 
