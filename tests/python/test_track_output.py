@@ -529,3 +529,71 @@ class TrackOutputTest(unittest.TestCase):
    slate_mean = float(frames[50].mean())
    self.assertGreater(slate_mean, 0.05)
    self.assertLess(slate_mean, 0.85)
+
+ def test_discard_superseded_removes_stale_track_stems_and_keeps_active_stems(self):
+  with tempfile.TemporaryDirectory() as folder:
+   for name in [
+    'tracks@old.mp4', 'tracks@full.mp4',
+    'test_tracks_deadbeef_stem_mix.wav', 'test_tracks_deadbeef_stem_generated.flac',
+    'test_tracks_12345678_stem_mix.wav', 'test_stem_mix.wav', 'other.wav',
+   ]:
+    Path(folder, name).write_bytes(b'x')
+   manifest = dict(
+    track_full=dict(file='tracks@full.mp4', stems=[dict(file='test_tracks_12345678_stem_mix.wav')]),
+    segments=[],
+   )
+   track_output.discard_superseded(folder, manifest)
+   self.assertEqual(
+    sorted(os.listdir(folder)),
+    ['other.wav', 'test_stem_mix.wav', 'test_tracks_12345678_stem_mix.wav', 'tracks@full.mp4'],
+   )
+
+ def test_standalone_multitrack_stems_match_build_audio_and_prune_on_format_switch(self):
+  from unittest import mock
+  from h3_continuity import store, timeline_node
+  p = parsed()
+  p.placements['A'].update(start=6, end=96)
+  p.placements['B'].update(start=33, end=66)
+  p.overlap_switches = [dict(id='sw', **{'from': 'A', 'to': 'B', 'at': 45, 'fade': 6, 'sound': 'screen'})]
+  with tempfile.TemporaryDirectory() as tmp:
+   folder = os.path.join(tmp, 'demo_mt')
+   os.makedirs(folder, exist_ok=True)
+   entries = []
+   for index, (name, count, value) in enumerate([('A', 90, 0.15), ('B', 33, 0.55)], 1):
+    media.write_segment_video(os.path.join(folder, name + '.mp4'), torch.zeros(count, 32, 48, 3), 24, 16)
+    entry = dict(index=index, stem=name, frames=count, context_frames=0, audio_sample_rate=8000,
+                 timeline=dict(box=name), video=dict(file=name + '.mp4', fps=24, frames=count))
+    store.save_segment(folder, entry, torch.zeros(1, 24, 1, 1, 1), torch.zeros(1, 1),
+                       torch.full((2, round(count / 24 * 8000)), value))
+    entries.append(entry)
+   store.write_manifest(folder, dict(segments=entries))
+   spec_wav = media.resolve_delivery_spec({'export_stems': True, 'stem_format': 'wav'}, default_crf=16, check_available=False)
+   record, note = track_output.build(folder, 'demo_mt', p, store.load_manifest(folder), 16, 'full', delivery=spec_wav)
+   self.assertTrue(record, note)
+   build_mix_stem = next(s for s in record['stems'] if s['role'] == 'mix')
+   with av.open(os.path.join(folder, build_mix_stem['file'])) as c:
+    build_samples = sum(f.samples for f in c.decode(audio=0))
+    resampler = av.AudioResampler(format='fltp', layout='stereo', rate=8000)
+   with av.open(os.path.join(folder, build_mix_stem['file'])) as c:
+    build_wave = np.concatenate([r.to_ndarray() for f in c.decode(audio=0) for r in resampler.resample(f)], axis=1)
+
+   with mock.patch.object(timeline_node, 'read_request', return_value=(p, folder, {}, 5)), \
+        mock.patch('h3_continuity.timeline_api.service.authorize_sequence', lambda *a, **k: None), \
+        mock.patch.object(track_output, '_track_frames', side_effect=AssertionError('must not decode video')):
+    res_wav = timeline_node.request_export_stems({'name': 'demo_mt', 'stem_format': 'wav'})
+    self.assertTrue(res_wav['ok'], res_wav)
+    mix_item = next(s for s in res_wav['stems'] if s['role'] == 'mix')
+    self.assertEqual(mix_item['samples'], build_samples)
+    resampler2 = av.AudioResampler(format='fltp', layout='stereo', rate=8000)
+    with av.open(os.path.join(folder, mix_item['file'])) as c:
+     standalone_wave = np.concatenate([r.to_ndarray() for f in c.decode(audio=0) for r in resampler2.resample(f)], axis=1)
+    self.assertEqual(standalone_wave.shape, build_wave.shape)
+    self.assertLess(float(np.max(np.abs(standalone_wave - build_wave))), 1e-4)
+
+    # Switching to FLAC removes old standalone WAV stems while keeping track video stems
+    res_flac = timeline_node.request_export_stems({'name': 'demo_mt', 'stem_format': 'flac'})
+    self.assertTrue(res_flac['ok'], res_flac)
+    self.assertFalse(os.path.exists(os.path.join(folder, 'demo_mt_stem_mix.wav')))
+    self.assertTrue(os.path.exists(os.path.join(folder, 'demo_mt_stem_mix.flac')))
+    self.assertTrue(os.path.exists(os.path.join(folder, build_mix_stem['file'])))
+

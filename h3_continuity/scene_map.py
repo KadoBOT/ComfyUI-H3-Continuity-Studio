@@ -501,9 +501,9 @@ def input_images():
 def image_path(name):
     if not isinstance(name, str) or not name.strip():
         raise ValueError('H3 Scene Map: choose a map image or connect a background image')
-    path = folder_paths.get_annotated_filepath(name.strip())
-    root = os.path.realpath(folder_paths.get_input_directory())
-    if os.path.commonpath([root, os.path.realpath(path)]) != root or not os.path.isfile(path):
+    from . import studio_pictures
+    path = studio_pictures.resolve_annotated_image_path(name, allowed_types=('input',))
+    if path is None:
         raise ValueError(f'H3 Scene Map: the map image {name!r} is not in the input folder')
     return path
 

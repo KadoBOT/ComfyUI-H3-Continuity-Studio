@@ -512,12 +512,14 @@ def evaluate_artifact_on_dataset(
     )
 
 
-def evaluate_artifact_cpu_invariants(recipe_path: str | Path, artifact_path: str | Path) -> dict[str, Any]:
+def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path) -> dict[str, Any]:
     """Run fast CPU structural & invariant checks on a trained artifact without downloading checkpoints."""
-    from tools.training.config import load_recipe
+    from safetensors.torch import load_file
+
+    from tools.training.config import TrainingRecipe, load_recipe
     from tools.training.package import sha256_file, validate_comfyui_lora_keys
 
-    recipe = load_recipe(recipe_path)
+    recipe = recipe_path if isinstance(recipe_path, TrainingRecipe) else load_recipe(recipe_path)
     src = Path(artifact_path)
     if not src.is_file():
         raise FileNotFoundError(f"Artifact not found: {src}")
@@ -531,8 +533,6 @@ def evaluate_artifact_cpu_invariants(recipe_path: str | Path, artifact_path: str
     }
 
     if recipe.kind == "dit_lora":
-        from safetensors.torch import load_file
-
         sd = load_file(str(src), device="cpu")
         lora_info = validate_comfyui_lora_keys(
             sd,
@@ -543,17 +543,24 @@ def evaluate_artifact_cpu_invariants(recipe_path: str | Path, artifact_path: str
         all_finite = all(bool(torch.isfinite(t).all()) for t in sd.values())
         report.update({"all_finite": all_finite, "lora": lora_info})
     elif recipe.kind == "vae_calibrator":
+        sd = load_file(str(src), device="cpu")
+        tensors_finite = all(bool(torch.isfinite(t).all()) for t in sd.values())
         projector, calibrator = load_vae_roundtrip_calibrator(src, use_cache=False)
         z = torch.randn(1, 24, 12, 8, 8)
+        proj_out = projector.project_srgb01(z)
         out = calibrator(z, preserve_prefix_tokens=5)
         report.update(
             {
-                "all_finite": bool(torch.isfinite(out).all()),
+                "all_finite": bool(
+                    tensors_finite and bool(torch.isfinite(proj_out).all()) and bool(torch.isfinite(out).all())
+                ),
                 "prefix_preserved": bool(torch.equal(out[:, :, :5], z[:, :, :5])),
                 "calibrated_strength": round(float(calibrator.calibrated_strength.item()), 4),
             }
         )
     elif recipe.kind == "seam_adapter":
+        sd = load_file(str(src), device="cpu")
+        tensors_finite = all(bool(torch.isfinite(t).all()) for t in sd.values())
         adapter = load_seam_transition_adapter(src, use_cache=False)
         z = torch.randn(1, 24, 17, 8, 8)
         out = adapter(z, ctx_tok=7, ending_tokens=2)
@@ -561,7 +568,7 @@ def evaluate_artifact_cpu_invariants(recipe_path: str | Path, artifact_path: str
         end_err = float((out[:, :, -2:] - z[:, :, -2:]).abs().max().item())
         report.update(
             {
-                "all_finite": bool(torch.isfinite(out).all()),
+                "all_finite": bool(tensors_finite and bool(torch.isfinite(out).all())),
                 "max_carry_err": carry_err,
                 "max_ending_err": end_err,
             }

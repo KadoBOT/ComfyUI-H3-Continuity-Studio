@@ -13,6 +13,7 @@ import gc
 import json
 import math
 import os
+import pickle
 import platform
 import random
 import subprocess
@@ -75,7 +76,18 @@ def _download_checkpoint(spec: str, cache_dir: str) -> str:
 def _load_dataset_splits(dataset_path: str | Path) -> tuple[list[Any], list[Any], list[dict[str, Any]], dict[str, Any]]:
     import torch
 
-    bundle = torch.load(str(dataset_path), map_location="cpu", weights_only=False)
+    try:
+        bundle = torch.load(str(dataset_path), map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as exc:
+        raise pickle.UnpicklingError(
+            f"Failed to safely load dataset bundle '{dataset_path}' with weights_only=True. "
+            "Re-extract the dataset with tools/training/dataset.py so it contains only plain Python primitives, "
+            "containers, and torch.Tensor objects."
+        ) from exc
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("clips"), list):
+        raise ValueError(
+            f"Malformed dataset bundle '{dataset_path}': expected a dict containing a 'clips' list."
+        )
     clips = bundle["clips"]
     cont_pairs = bundle.get("continuation_pairs", [])
     train_latents = [c["video"].float() for c in clips if c.get("split", "train") == "train"]
