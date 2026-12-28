@@ -49,6 +49,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "feature_guard": "protection_only",
         "tail_noise_aug": "protection_only",
         "seam_adapter_strength": "protection_only",
+        "on_context_windows": "protection_only",
     },
 }
 
