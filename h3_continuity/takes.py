@@ -990,7 +990,7 @@ def _active_manifest_items(manifest):
 
 
 def active_takes_map(manifest, parsed=None):
-    """Map each box, bridge, and non-take patch target to its active immutable `created` ID or None when vacated."""
+    """Map each box, bridge, layer, and non-take patch target to its active immutable `created` ID or None when vacated."""
     result = {}
     if parsed is not None:
         for box in getattr(parsed, "boxes", ()):
@@ -998,6 +998,12 @@ def active_takes_map(manifest, parsed=None):
         for bridge in getattr(parsed, "all_bridges", ()):
             if isinstance(bridge, dict) and bridge.get("before") and bridges.bridge_mode(bridge) != "replace":
                 result[f"bridge:{bridge['before']}"] = None
+        raw_layers = getattr(parsed, "layers", None) or {}
+        layer_groups = raw_layers.values() if isinstance(raw_layers, dict) else raw_layers
+        for box_layers in layer_groups:
+            for layer in box_layers or ():
+                if isinstance(layer, dict) and layer.get("id"):
+                    result[f"layer:{layer['id']}"] = None
         for box_patches in getattr(parsed, "patches", ()):
             for patch in box_patches or ():
                 if isinstance(patch, dict) and patch.get("kind") != "take" and patch.get("id"):
@@ -1222,6 +1228,8 @@ def reconcile(body):
                             entry["patch"] = target_id
                         elif kind == "bridge" and entry.get("box") != target_id:
                             entry["box"] = target_id
+                        elif kind == "layer" and entry.get("layer") != target_id:
+                            entry["layer"] = target_id
                         archived, moves = store.put_back_take(folder, stem, take["folder"], now)
                         all_moves.extend(moves)
                         if archived:
@@ -1267,8 +1275,10 @@ def reconcile(body):
                     if parsed.boxes:
                         store.align(new_manifest, [box.id for box in parsed.boxes])
 
-                    for video_key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                    for video_key in ("full_video", "draft_video", "preview_video", "partial_video", "delivery_video"):
                         new_manifest.pop(video_key, None)
+                    for track_key in [k for k in new_manifest if isinstance(k, str) and k.startswith("track_")]:
+                        new_manifest.pop(track_key, None)
                     store.write_manifest(folder, new_manifest)
                     manifest = new_manifest
                 except Exception:

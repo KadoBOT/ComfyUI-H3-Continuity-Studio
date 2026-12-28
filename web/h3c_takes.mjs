@@ -10,6 +10,7 @@ import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=2e91c1f92a68';
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
   reconcile: '/h3c/timeline/takes/reconcile', delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
+const MUTATING_ACTIONS = new Set(['use', 'clear', 'delete', 'reconcile']);
 const STYLE_ID = 'h3ctk-style';
 const CSS = `
 .h3ctk-root { display: flex; flex-direction: column; gap: 7px; padding: 8px; min-width: 0;
@@ -217,14 +218,20 @@ export function reconcileMissingNote(state, missing) {
   if (!items.length) return '';
   const boxes = state?.boxes ?? [];
   const describe = (item) => {
-    const kind = item?.kind ?? (String(item?.key ?? '').startsWith('bridge:') ? 'bridge'
-      : String(item?.key ?? '').startsWith('patch:') ? 'patch' : 'box');
-    const id = item?.id ?? String(item?.key ?? '').replace(/^(bridge|patch|layer):/, '');
+    const rawKey = String(item?.key ?? '');
+    const kind = item?.kind ?? (rawKey.startsWith('bridge:') ? 'bridge'
+      : rawKey.startsWith('patch:') ? 'patch'
+      : rawKey.startsWith('layer:') ? 'layer' : 'box');
+    const id = item?.id ?? rawKey.replace(/^(bridge|patch|layer):/, '');
     const created = typeof item?.created === 'string' && item.created ? item.created : '';
     const stamp = created ? `${when(created)} (${created})` : 'unknown take';
     if (kind === 'bridge') {
       const idx = boxes.findIndex((box) => box.id === id);
       return `${idx >= 0 ? `bridge before clip ${idx + 1}` : `bridge ${id}`} take ${stamp}`;
+    }
+    if (kind === 'layer') {
+      const idx = boxes.findIndex((box) => (box?.layers ?? []).some((layer) => layer?.id === id));
+      return `${idx >= 0 ? `clip ${idx + 1} layer ${id}` : `layer ${id}`} take ${stamp}`;
     }
     if (kind === 'patch') return `patch ${id} take ${stamp}`;
     const idx = boxes.findIndex((box) => box.id === id);
@@ -245,6 +252,7 @@ export class TakesClient {
     this.pending = 0;
     this.inFlight = new Set();
     this.listInFlight = new Map();
+    this.mutationQueue = Promise.resolve();
   }
 
   statusBody(body) {
@@ -261,8 +269,16 @@ export class TakesClient {
   async send(action, body, {signal} = {}) {
     if (signal?.aborted) return {ok: false, aborted: true, error: 'Takes request cancelled.'};
     if (action === 'list') return this.sendList(body, signal);
+    const serialize = MUTATING_ACTIONS.has(action);
     this.pending += 1;
+    let release = null;
+    const previous = serialize ? this.mutationQueue : null;
+    if (serialize) {
+      this.mutationQueue = new Promise((resolve) => { release = resolve; });
+    }
     try {
+      if (previous) await previous;
+      if (signal?.aborted) return {ok: false, aborted: true, error: 'Takes request cancelled.'};
       await Promise.allSettled([...this.inFlight]);
       if (signal?.aborted) return {ok: false, aborted: true, error: 'Takes request cancelled.'};
       return await (signal ? this.post(TAKES_URLS[action], body, {signal}) : this.post(TAKES_URLS[action], body));
@@ -271,6 +287,7 @@ export class TakesClient {
       return {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
     } finally {
       this.pending -= 1;
+      release?.();
     }
   }
 
