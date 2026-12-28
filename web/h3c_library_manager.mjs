@@ -2,9 +2,9 @@
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
 import {icon} from './h3c_icons.mjs?v=1f3366d94644';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
-import {bindTablist} from './h3c_a11y.mjs?v=2aee169d3785';
+import {bindTablist} from './h3c_a11y.mjs?v=a33e4bac1945';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=5dedbf5b1a81';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f07f46edb5a7';
 
 let nextLibraryId = 0;
 
@@ -149,23 +149,28 @@ const CSS = `
   background: #15171c;
 }
 .h3cl-folder-summary {
-  list-style: none;
   display: flex; align-items: center; gap: 8px;
-  padding: 10px 14px;
+  padding: 6px 14px;
   background: #1a1c22; color: #dfe3ea;
-  cursor: pointer; user-select: none;
+  user-select: none;
   transition: background-color 0.1s;
 }
-.h3cl-folder-summary::-webkit-details-marker { display: none; }
 .h3cl-folder-summary:hover { background: #222630; }
-.h3cl-folder-summary:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cl-folder-toggle {
+  flex: 1 1 auto; min-width: 0; min-height: 28px;
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 0; border: 0; border-radius: 4px;
+  background: transparent; color: inherit; font: inherit; text-align: left;
+  cursor: pointer;
+}
+.h3cl-folder-toggle:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
 .h3cl-folder-chevron {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   width: 16px; height: 16px; color: #aab1bd;
   rotate: -90deg;
 }
 .h3cl-folder-summary:dir(rtl) .h3cl-folder-chevron { rotate: 90deg; }
-.h3cl-folder-group[open] > .h3cl-folder-summary .h3cl-folder-chevron { rotate: 0deg; }
+.h3cl-folder-group[data-expanded="true"] > .h3cl-folder-summary .h3cl-folder-chevron { rotate: 0deg; }
 @media (prefers-reduced-motion: no-preference) {
   .h3cl-folder-chevron { transition: rotate 0.18s ease; }
 }
@@ -223,6 +228,11 @@ const CSS = `
   flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px;
   cursor: pointer; padding: 2px 0;
 }
+button.h3cl-main {
+  width: 100%; border: 0; border-radius: 4px; background: transparent;
+  color: inherit; font: inherit; text-align: left;
+}
+button.h3cl-main:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
 .h3cl-main[aria-disabled="true"] { cursor: default; }
 .h3cl-title-line {
   display: flex; align-items: center; gap: 6px; min-width: 0;
@@ -304,7 +314,8 @@ const CSS = `
   .h3cl-pin { width: 44px; height: 44px; }
   .h3cl-row { flex-wrap: wrap; padding: 10px 12px; min-height: 52px; }
   .h3cl-actions { width: 100%; justify-content: flex-end; }
-  .h3cl-folder-summary { min-height: 44px; padding: 10px 12px; flex-wrap: wrap; }
+  .h3cl-folder-summary { min-height: 44px; padding: 6px 12px; flex-wrap: wrap; }
+  .h3cl-folder-toggle { min-height: 44px; }
   .h3cl-folder-body .h3cl-row { padding-left: 16px; }
 }
 `;
@@ -1121,7 +1132,7 @@ export class LibraryManager {
       return;
     }
     this.listEl.replaceChildren();
-    this.listEl.setAttribute('role', 'listbox');
+    this.listEl.setAttribute('role', 'list');
     this.listEl.setAttribute('aria-label', 'Projects');
     const currentId = this.adapter.currentId?.() ?? null;
     const canOpen = this.canOpen();
@@ -1142,19 +1153,18 @@ export class LibraryManager {
     if (typeof document === 'undefined' || !this.listEl) return null;
     const active = document.activeElement;
     if (!active || !this.listEl.contains(active)) return null;
-    if (active.closest?.('button')) return null;
-    const summary = active.closest?.('.h3cl-folder-summary')
-      ?? (active.classList?.contains?.('h3cl-folder-summary') ? active : null);
-    if (!summary) return null;
-    const details = summary.closest?.('.h3cl-folder-group') ?? summary.parentNode;
-    return details?.dataset?.folder ?? null;
+    const toggle = active.closest?.('.h3cl-folder-toggle')
+      ?? (active.classList?.contains?.('h3cl-folder-toggle') ? active : null);
+    if (!toggle) return null;
+    const group = toggle.closest?.('.h3cl-folder-group') ?? toggle.parentNode?.parentNode;
+    return group?.dataset?.folder ?? null;
   }
 
   _findFolderSummary(folderName) {
     if (!this.listEl || !folderName) return null;
     for (const group of this.listEl.querySelectorAll?.('.h3cl-folder-group') ?? []) {
       if (group?.dataset?.folder === folderName) {
-        return group.querySelector?.('.h3cl-folder-summary') ?? null;
+        return group.querySelector?.('.h3cl-folder-toggle') ?? null;
       }
     }
     return null;
@@ -1177,31 +1187,38 @@ export class LibraryManager {
       return;
     }
 
-    for (const folder of visibleFolders) {
+    for (let folderIdx = 0; folderIdx < visibleFolders.length; folderIdx += 1) {
+      const folder = visibleFolders[folderIdx];
       const isDefault = folder.name === this.defaultFolder;
       const isExpanded = this.expandedFolder === folder.name;
-      const details = el('details', 'h3cl-folder-group');
-      details.dataset.folder = folder.name;
-      if (isExpanded) {
-        details.open = true;
-        details.setAttribute('open', '');
-      } else {
-        details.open = false;
-        details.removeAttribute('open');
-      }
+      const group = el('div', 'h3cl-folder-group');
+      group.dataset.folder = folder.name;
+      group.dataset.expanded = String(isExpanded);
 
-      const summary = el('summary', 'h3cl-folder-summary');
+      const safeFolderId = String(folder.name ?? '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || `folder-${folderIdx}`;
+      const bodyId = `${this.idPrefix}-folder-body-${folderIdx}-${safeFolderId}`;
+
+      const header = el('div', 'h3cl-folder-summary');
+      const toggleBtn = el('button', 'h3cl-folder-toggle');
+      toggleBtn.type = 'button';
+      toggleBtn.setAttribute('aria-expanded', String(isExpanded));
+      toggleBtn.setAttribute('aria-controls', bodyId);
+
       const chevron = el('span', 'h3cl-folder-chevron');
       chevron.append(icon('chevron'));
       const folderIcon = el('span', 'h3cl-folder-icon');
       folderIcon.append(icon('folder'));
       const folderName = el('span', 'h3cl-folder-name', folder.name);
-      summary.append(chevron, folderIcon, folderName);
+      toggleBtn.append(chevron, folderIcon, folderName);
 
       if (folder.count != null) {
         const countLabel = `${folder.count} ${folder.count === 1 ? 'project' : 'projects'}`;
-        summary.append(el('span', 'h3cl-folder-count', countLabel));
+        toggleBtn.append(el('span', 'h3cl-folder-count', countLabel));
       }
+      toggleBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        this.toggleFolder(folder.name);
+      });
 
       const folderActions = el('span', 'h3cl-folder-actions');
       if (isDefault) {
@@ -1219,19 +1236,15 @@ export class LibraryManager {
           }, {title: `Delete folder ${folder.name}`, ariaLabel: `Delete folder ${folder.name}`}),
         );
       }
-      summary.append(folderActions);
-      summary.addEventListener('click', (event) => {
-        if (event.target?.closest?.('button')) return;
-        event.preventDefault();
-        this.toggleFolder(folder.name);
-      });
+      header.append(toggleBtn, folderActions);
+      group.append(header);
 
-      details.append(summary);
-
+      const body = el('div', 'h3cl-folder-body');
+      body.id = bodyId;
+      body.setAttribute('role', 'list');
+      body.setAttribute('aria-label', `${folder.name} projects`);
+      body.hidden = !isExpanded;
       if (isExpanded) {
-        const body = el('div', 'h3cl-folder-body');
-        body.setAttribute('role', 'listbox');
-        body.setAttribute('aria-label', `${folder.name} projects`);
         if (this.folderLoading === folder.name) {
           body.append(el('div', 'h3cl-folder-loading', 'Loading…'));
         } else if (!this.projects.length) {
@@ -1243,10 +1256,10 @@ export class LibraryManager {
             body.append(row);
           }
         }
-        details.append(body);
       }
+      group.append(body);
 
-      this.listEl.append(details);
+      this.listEl.append(group);
     }
     if (focusedSummaryFolder && !this.renamingId) {
       this._findFolderSummary(focusedSummaryFolder)?.focus?.();
@@ -1267,8 +1280,8 @@ export class LibraryManager {
     row.dataset.focused = String(index === this.focusedIndex);
     if (isCurrent) row.dataset.current = 'true';
     if (isMenuOpen || isMoveOpen) row.dataset.menuOpen = 'true';
-    row.setAttribute('role', 'option');
-    row.setAttribute('aria-selected', String(this.selected.has(project.id)));
+    row.setAttribute('role', 'listitem');
+    row.dataset.selected = String(this.selected.has(project.id));
 
     const checkbox = el('input', 'h3cl-check');
     checkbox.type = 'checkbox';
@@ -1279,7 +1292,7 @@ export class LibraryManager {
     checkbox.addEventListener('change', () => {
       if (checkbox.checked) this.selected.add(project.id);
       else this.selected.delete(project.id);
-      row.setAttribute('aria-selected', String(checkbox.checked));
+      row.dataset.selected = String(checkbox.checked);
       this.renderBulkBar();
     });
 
@@ -1295,7 +1308,8 @@ export class LibraryManager {
       this.togglePin(project);
     });
 
-    const main = el('div', 'h3cl-main');
+    const main = el(isRenaming ? 'div' : 'button', 'h3cl-main');
+    if (!isRenaming) main.type = 'button';
     if (!canOpen || isTrashed) {
       main.setAttribute('aria-disabled', 'true');
       if (!canOpen) main.title = this.openDisabledReason();
@@ -1308,7 +1322,7 @@ export class LibraryManager {
       this.openRow(project);
     });
 
-    const titleLine = el('div', 'h3cl-title-line');
+    const titleLine = el(isRenaming ? 'div' : 'span', 'h3cl-title-line');
     if (isRenaming) {
       const renameWrap = el('div', 'h3cl-rename-wrap');
       const renameInput = el('input', 'h3cl-rename-input');
@@ -1351,7 +1365,7 @@ export class LibraryManager {
       }
     }
 
-    const sub = el('div', 'h3cl-sub');
+    const sub = el('span', 'h3cl-sub');
     if (project.folder) {
       const pill = el('span', 'h3cl-folder-pill');
       pill.append(icon('folder'), el('span', null, project.folder));
