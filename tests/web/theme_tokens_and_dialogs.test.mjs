@@ -113,13 +113,13 @@ test('DialoguePanel and DatasetExportDialog use unique STYLE_IDs and both inject
     host: {connected: () => ({audios: []})},
     commit() {},
   });
-  assert.ok(document.getElementById('h3cd-dialogue-style'), 'DialoguePanel should inject #h3cd-dialogue-style');
+  assert.ok(document.getElementById('h3cd-style'), 'DialoguePanel should inject #h3cd-style');
   assert.ok(document.getElementById(THEME_STYLE_ID), 'DialoguePanel should inject #h3c-theme-style');
 
   // Opening DatasetExportDialog afterwards must still inject its own stylesheet
   const dlg = new DatasetExportDialog();
   dlg.open({onExport: async () => ({ok: true})});
-  assert.ok(document.getElementById('h3cd-dataset-export-style'), 'DatasetExportDialog should inject #h3cd-dataset-export-style');
+  assert.ok(document.getElementById('h3c-dataset-export-dialog-style'), 'DatasetExportDialog should inject #h3c-dataset-export-dialog-style');
   dlg.close();
 });
 

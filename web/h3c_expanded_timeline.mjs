@@ -1,26 +1,26 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
+import * as model from './h3c_timeline_model.mjs?v=0c549fb90c70';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=368cf386ba7a';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=f517b6c315d7';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0c549fb90c70';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=8076f3886cf3';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=01c89660bf23';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=967f389cd883';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=55e15a142694';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=a87e16c5fc85';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=cd3a9256e82c';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=93e2ab2dcc5a';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=5d023b95a576';
-import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=7a0ce54141c4';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=2b5cf248241a';
+import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=1f3366d94644';
-import { bindMenuPopover } from './h3c_a11y.mjs?v=2aee169d3785';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=368cf386ba7a';
+import { icon } from './h3c_icons.mjs?v=25a0c476d0fe';
+import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0c549fb90c70';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=435bd418f438';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=9cb6d9c92b67';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=a7f3e6ee9e61';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=efae2d75c974';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -36,8 +36,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=17b1a598fd61';
-import { placeClip } from './h3c_track_editor.mjs?v=9f72706f464a';
+} from './h3c_timeline_interactions.mjs?v=590541abafbc';
+import { placeClip } from './h3c_track_editor.mjs?v=331c57703e3b';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1176,7 +1176,7 @@ const CSS = `
 .h3cet-comp-video { width: 100%; max-height: 220px; border-radius: 8px; background: #000; display: block; border: 1px solid #343d52; }
 .h3cet-bridge-card:hover .h3cet-hover-play, .h3cet-bridge-card:focus-within .h3cet-hover-play, .h3cet-bridge-card.is-playing .h3cet-hover-play { opacity: 1; }
 .h3cet-bridge-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
-.h3cet-sublayer-play { margin-left: auto; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border-radius: 50%; padding: 0; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(18,22,30,0.9); border: 1px solid rgba(255,255,255,0.24); color: #f7db94; cursor: pointer; }
+.h3cet-sublayer-play { position: relative; z-index: 3; margin-left: auto; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border-radius: 50%; padding: 0; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(18,22,30,0.9); border: 1px solid rgba(255,255,255,0.24); color: #f7db94; cursor: pointer; }
 .h3cet-sublayer-play:hover { background: #3b6bb8; border-color: #6ea5ff; color: #fff; }
 .h3cet-sublayer-play svg { width: 10px; height: 10px; }
 .h3cet-video-grid.is-multitrack { flex-direction: column; align-items: stretch; gap: 6px; }
@@ -1281,6 +1281,8 @@ const CSS = `
 .kind-new_scene .h3cet-join-dot { background: #6fa3ef; }
 .h3cet-clip-col, .h3cet-bridge-col { display: flex; flex-direction: column; position: relative; flex-shrink: 0; min-width: 0; }
 .h3cet-clip-card { background: #1b2029; border: 1.5px solid #303747; border-radius: 8px; overflow: visible; display: flex; flex-direction: column; cursor: pointer; position: relative; }
+.h3cet-clip-select, .h3cet-sublayer-select, .h3cet-bridge-select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: inherit; z-index: 1; }
+.h3cet-clip-select:focus-visible, .h3cet-sublayer-select:focus-visible, .h3cet-bridge-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cet-clip-card > .h3cet-clip-head { border-radius: 6.5px 6.5px 0 0; }
 .h3cet-clip-card > .h3cet-clip-thumb { border-radius: 0 0 6.5px 6.5px; }
 .h3cet-clip-card.is-mem-drag-source { border-color: #9be282; box-shadow: 0 0 0 2px rgba(155,226,130,0.45); }
@@ -1414,6 +1416,9 @@ const CSS = `
 .h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 38px; width: 100%; }
 .h3cet-audio-clip { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.14); border: 1px solid rgba(79,167,196,0.45); border-radius: 5px; overflow: hidden; cursor: grab; contain: layout style; touch-action: none; }
+.h3cet-audio-select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: inherit; z-index: 2; }
+.h3cet-audio-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cet-audio-clip svg, .h3cet-audio-meta { pointer-events: none; }
 .h3cet-audio-clip:hover { border-color: #7cd0ec; }
 .h3cet-audio-clip.is-disabled { opacity: 0.42; border-style: dashed; }
 .h3cet-audio-clip.is-dragging { border-color: #9fe6ff; box-shadow: 0 0 0 1.5px rgba(124,208,236,0.65); cursor: grabbing; z-index: 6; }
@@ -3911,12 +3916,12 @@ export class ExpandedTimeline {
       const box = el('button', 'h3cet-bridge-spacer-box');
       box.type = 'button';
       box.dataset.bridgeSpacerFor = br.before;
-      box.setAttribute('aria-label', `Bridge spacer before Clip ${it.boxIndex + 1} (${model.seconds(it.frames)} s)`);
       box.title = `Inserted bridge before Clip ${it.boxIndex + 1} (+${model.seconds(it.frames)} s) — click to inspect in Bridges lane`;
       const pill = el('span', 'h3cet-bridge-spacer-pill', `+${model.seconds(it.frames)}s bridge`);
       const arrow = el('span', 'h3cet-bridge-spacer-arrow', '↓');
       arrow.setAttribute('aria-hidden', 'true');
       box.append(pill, arrow);
+      setAccessibleLabel(box, { description: `Bridge spacer before Clip ${it.boxIndex + 1} (${model.seconds(it.frames)} s)` });
       const selectSpacer = (event) => {
         event.stopPropagation();
         this._closeSubPopover();
@@ -3954,9 +3959,15 @@ export class ExpandedTimeline {
       const card = el('div', 'h3cet-clip-card');
       card.dataset.clipId = box.id;
       card.dataset.clipIndex = String(idx);
-      card.setAttribute('role', 'button');
-      card.tabIndex = 0;
-      card.setAttribute('aria-label', `Clip ${idx + 1}`);
+      const selectBtn = el('button', 'h3cet-clip-select');
+      selectBtn.type = 'button';
+      const selectGroup = bindSelectableGroup({
+        container: card,
+        selectButton: selectBtn,
+        label: `Clip ${idx + 1}`,
+        buttonLabel: `Select Clip ${idx + 1}`,
+        selected: false,
+      });
       card.classList.toggle('is-trimmed-left', isTrimmedLeft);
       card.classList.toggle('is-trimmed-right', isTrimmedRight);
 
@@ -4034,7 +4045,7 @@ export class ExpandedTimeline {
       }
       if (tags.childNodes.length) thumb.append(tags);
 
-      card.append(head, thumb);
+      card.append(selectBtn, head, thumb);
 
       // Excalidraw-style drag-to-connect visual memory connector port (hover/focus/selection revealed)
       if (!readOnly && state.boxes.length > 1) {
@@ -4131,7 +4142,9 @@ export class ExpandedTimeline {
       if (!readOnly) {
         card.addEventListener('pointerdown', (event) => {
           if (event.button !== 0) return;
-          if (event.target?.closest?.('.h3cet-edge-handle, .h3cet-mem-port, button')) return;
+          if (event.target?.closest?.('.h3cet-edge-handle, .h3cet-mem-port')) return;
+          const hitBtn = event.target?.closest?.('button');
+          if (hitBtn && !hitBtn.classList?.contains('h3cet-clip-select')) return;
           this._clipDragStart(event, idx, col, card);
         });
       }
@@ -4156,8 +4169,12 @@ export class ExpandedTimeline {
           else this.openClipComposer(idx, null, this._promptNodes.get(box.id)?.cell ?? card);
         }
       };
-      card.addEventListener('click', onSelectMain);
-      card.addEventListener('keydown', (event) => triggerCardSpace(event, onSelectMain));
+      selectBtn.addEventListener('click', onSelectMain);
+      selectBtn.addEventListener('keydown', (event) => triggerCardSpace(event, onSelectMain));
+      card.addEventListener('click', (event) => {
+        if (event.target?.closest?.('button, .h3cet-edge-handle, .h3cet-mem-port')) return;
+        onSelectMain(event);
+      });
       col.append(card);
 
       const sublayers = [];
@@ -4186,10 +4203,16 @@ export class ExpandedTimeline {
           const sub = el('div', 'h3cet-sublayer');
           sub.dataset.layerClip = box.id;
           sub.dataset.layerId = video.id;
-          sub.setAttribute('role', 'button');
-          sub.tabIndex = 0;
-          sub.setAttribute('aria-label', `${video.label}`);
-          sub.append(renderOnScreenBars(box, video.id, played));
+          const subSelectBtn = el('button', 'h3cet-sublayer-select');
+          subSelectBtn.type = 'button';
+          const subSelectGroup = bindSelectableGroup({
+            container: sub,
+            selectButton: subSelectBtn,
+            label: `${video.label}`,
+            buttonLabel: `Select ${video.label}`,
+            selected: false,
+          });
+          sub.append(subSelectBtn, renderOnScreenBars(box, video.id, played));
 
           const lThumb = el('div', 'h3cet-sublayer-thumb');
           const lUrl = this._resolveThumbUrl(layStatus?.thumb ?? layStatus?.first_thumb, lay.first, connected);
@@ -4236,15 +4259,19 @@ export class ExpandedTimeline {
               this.openClipComposer(idx, video.id, this._promptNodes.get(box.id)?.cell ?? sub);
             }
           };
-          sub.addEventListener('click', pickLayer);
-          sub.addEventListener('keydown', (event) => triggerCardSpace(event, pickLayer));
+          subSelectBtn.addEventListener('click', pickLayer);
+          subSelectBtn.addEventListener('keydown', (event) => triggerCardSpace(event, pickLayer));
+          sub.addEventListener('click', (event) => {
+            if (event.target?.closest?.('button')) return;
+            pickLayer(event);
+          });
           stack.append(sub);
-          sublayers.push({ id: video.id, el: sub, playBtn: layPlayBtn });
+          sublayers.push({ id: video.id, el: sub, selectBtn: subSelectBtn, selectGroup: subSelectGroup, playBtn: layPlayBtn });
         }
         col.append(stack);
       }
 
-      this._videoNodes.set(it.id, { kind: 'clip', idx, col, card, memBadge, thumb, playBtn, sublayers });
+      this._videoNodes.set(it.id, { kind: 'clip', idx, col, card, selectBtn, selectGroup, memBadge, thumb, playBtn, sublayers });
       return col;
     };
 
@@ -4475,6 +4502,7 @@ export class ExpandedTimeline {
 
       entry.card.classList.toggle('is-selected', isSel && !pickedLayerId);
       entry.card.classList.toggle('is-multi-selected', isMulti);
+      entry.selectGroup?.sync((isSel && !pickedLayerId) || isMulti);
       entry.card.classList.toggle('is-remembered', Boolean(memWire));
       entry.card.classList.toggle('is-mem-scene', memWire?.memKind === 'scene');
       entry.card.classList.toggle('is-mem-scene_tail', memWire?.memKind === 'scene_tail');
@@ -4492,12 +4520,16 @@ export class ExpandedTimeline {
       }
 
       for (const sub of entry.sublayers) {
-        sub.el.classList.toggle('is-active-layer', isSel && pickedLayerId === sub.id);
+        const activeLayer = isSel && pickedLayerId === sub.id;
+        sub.el.classList.toggle('is-active-layer', activeLayer);
+        sub.selectGroup?.sync(activeLayer);
       }
     }
 
     for (const [, bEntry] of this._bridgeNodes) {
-      bEntry.card.classList.toggle('is-selected', this._selectedBridgeBefore === bEntry.before);
+      const bridgeSel = this._selectedBridgeBefore === bEntry.before;
+      bEntry.card.classList.toggle('is-selected', bridgeSel);
+      bEntry.selectGroup?.sync(bridgeSel);
     }
 
     for (const [boxId, pill] of this._seamJoinPills) {
@@ -4609,9 +4641,15 @@ export class ExpandedTimeline {
       card.dataset.bridgeBefore = p.before;
       card.dataset.bridgeMode = p.mode;
       card.dataset.bridgeRow = String(p.row);
-      card.setAttribute('role', 'button');
-      card.tabIndex = 0;
-      card.setAttribute('aria-label', `Bridge before Clip ${p.boxIndex + 1}`);
+      const bridgeSelectBtn = el('button', 'h3cet-bridge-select');
+      bridgeSelectBtn.type = 'button';
+      const bridgeSelectGroup = bindSelectableGroup({
+        container: card,
+        selectButton: bridgeSelectBtn,
+        label: `Bridge before Clip ${p.boxIndex + 1}`,
+        buttonLabel: `Select Bridge before Clip ${p.boxIndex + 1}`,
+        selected: false,
+      });
       card.title = `${p.isEdit ? 'Zero-time Edit' : (p.mode === 'flf2va' ? 'FLF2VA' : 'Insert')} bridge before Clip ${p.boxIndex + 1}${p.isBypassed ? ' (Bypassed)' : ''}`;
 
       const head = el('div', 'h3cet-bridge-head');
@@ -4691,7 +4729,7 @@ export class ExpandedTimeline {
       const tag = el('div', 'h3cet-bridge-tag');
       tag.append(el('span', null, camLbl), el('span', null, modeBadge));
       thumb.append(tag);
-      card.append(head, thumb);
+      card.append(bridgeSelectBtn, head, thumb);
 
       const selectBridgeOnly = (event) => {
         event.stopPropagation();
@@ -4705,8 +4743,12 @@ export class ExpandedTimeline {
         selectBridgeOnly(event);
         this.openBridgeComposer(p.before, p.boxIndex, card);
       };
-      card.addEventListener('click', openBridge);
-      card.addEventListener('keydown', (event) => triggerBridgeKey(event, event.key === 'Enter' ? openBridge : selectBridgeOnly));
+      bridgeSelectBtn.addEventListener('click', openBridge);
+      bridgeSelectBtn.addEventListener('keydown', (event) => triggerBridgeKey(event, event.key === 'Enter' ? openBridge : selectBridgeOnly));
+      card.addEventListener('click', (event) => {
+        if (event.target?.closest?.('button')) return;
+        openBridge(event);
+      });
 
       nodes.push(card);
       this._bridgeNodes.set(p.before, {
@@ -4716,6 +4758,8 @@ export class ExpandedTimeline {
         bridge: br,
         descriptor: bridgeDescriptor,
         card,
+        selectBtn: bridgeSelectBtn,
+        selectGroup: bridgeSelectGroup,
         thumb,
         playBtn,
         tickEl: tick,
@@ -4726,7 +4770,9 @@ export class ExpandedTimeline {
     showImages(this.bridgesGrid);
     this._positionBridgesLane(state, spans, layout);
     for (const [, bEntry] of this._bridgeNodes) {
-      bEntry.card.classList.toggle('is-selected', this._selectedBridgeBefore === bEntry.before);
+      const bridgeSel = this._selectedBridgeBefore === bEntry.before;
+      bEntry.card.classList.toggle('is-selected', bridgeSel);
+      bEntry.selectGroup?.sync(bridgeSel);
     }
   }
 
@@ -5579,7 +5625,6 @@ export class ExpandedTimeline {
         cell.type = 'button';
         cell.style.width = `${w}px`;
         cell.dataset.promptBridge = br.before;
-        cell.setAttribute('aria-label', `Edit Bridge before Clip ${it.boxIndex + 1} prompt`);
 
         const head = el('div', 'h3cet-p-head');
         const camPill = el('span', 'h3cet-p-pill', it.cameraLabel || 'Bridge');
@@ -5592,6 +5637,7 @@ export class ExpandedTimeline {
         const meta = el('span', 'h3cet-p-foot-meta', `${model.seconds(it.frames)} s · ${it.mode === 'flf2va' ? 'FLF' : 'INS'}`);
         foot.append(meta);
         cell.append(head, preview, foot);
+        setAccessibleLabel(cell, { description: `Edit Bridge before Clip ${it.boxIndex + 1} prompt` });
         cell.addEventListener('click', (event) => {
           event.stopPropagation();
           this._closeSubPopover();
@@ -5612,7 +5658,6 @@ export class ExpandedTimeline {
       cell.style.width = `${w}px`;
       cell.dataset.promptClip = box.id;
       cell.dataset.widthTier = cardWidthTier(w);
-      cell.setAttribute('aria-label', `Edit Clip ${idx + 1} prompt and settings`);
 
       const head = el('div', 'h3cet-p-head');
       const pillsWrap = el('span', 'h3cet-group');
@@ -5638,6 +5683,7 @@ export class ExpandedTimeline {
       footMem.hidden = true;
       foot.append(footMeta, footMem);
       cell.append(head, preview, foot);
+      setAccessibleLabel(cell, { description: `Edit Clip ${idx + 1} prompt and settings` });
 
       cell.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -5706,6 +5752,7 @@ export class ExpandedTimeline {
         setText(entry.camPill, it.cameraLabel || 'Bridge');
         setText(entry.preview, txt || 'Click to write bridge prompt…');
         entry.preview.classList.toggle('is-placeholder', !txt);
+        setAccessibleLabel(entry.cell, { description: `Edit Bridge before Clip ${it.boxIndex + 1} prompt` });
         continue;
       }
       const box = it.box;
@@ -5754,6 +5801,7 @@ export class ExpandedTimeline {
       entry.cell.classList.toggle('is-layer-b', Boolean(layerId));
       if (layerId) entry.cell.dataset.promptLayer = layerId;
       else delete entry.cell.dataset.promptLayer;
+      setAccessibleLabel(entry.cell, { description: `Edit Clip ${idx + 1} prompt and settings` });
     }
   }
 
@@ -6091,17 +6139,26 @@ export class ExpandedTimeline {
           const seg = m.segments[segIdx];
           const bar = el('div', 'h3cet-audio-clip');
           bar.dataset.audioSlot = m.clip.slot;
-          bar.dataset.handleKey = seg.boxId
+          const audioHandleKey = seg.boxId
             ? `expanded-audio-clip-${m.clip.slot}-${seg.boxId}`
             : (m.segments.length > 1
               ? `expanded-audio-clip-${m.clip.slot}-${segIdx}`
               : `expanded-audio-clip-${m.clip.slot}`);
           if (seg.boxId) bar.dataset.audioBox = seg.boxId;
-          bar.setAttribute('role', 'button');
-          bar.tabIndex = 0;
-          bar.setAttribute('aria-label', `Audio clip @${m.clip.slot} ${m.title}`);
+          const audioSelectBtn = el('button', 'h3cet-audio-select');
+          audioSelectBtn.type = 'button';
+          audioSelectBtn.dataset.audioSlot = m.clip.slot;
+          audioSelectBtn.dataset.handleKey = audioHandleKey;
+          if (seg.boxId) audioSelectBtn.dataset.audioBox = seg.boxId;
+          bindSelectableGroup({
+            container: bar,
+            selectButton: audioSelectBtn,
+            label: `Audio clip @${m.clip.slot} ${m.title}`,
+            buttonLabel: `Select audio clip @${m.clip.slot} ${m.title}`,
+            selected: false,
+          });
           bar.classList.toggle('is-disabled', m.disabled);
-          bar.append(buildAudioWaveSvg(m.peaks, seg.sourceStart, seg.duration, m.srcDur));
+          bar.append(audioSelectBtn, buildAudioWaveSvg(m.peaks, seg.sourceStart, seg.duration, m.srcDur));
           const flags = [];
           if (m.clip.in_full_video === true) flags.push('In full video');
           if (m.isBoxLocked) flags.push('Clip-locked');
@@ -6170,10 +6227,9 @@ export class ExpandedTimeline {
             if (bar._suppressNextAudioClick || event.target?.closest?.('.h3cet-audio-handle')) return;
             this._openAudioPopover(m.clip, m.title, seg, bar);
           };
-          bar.addEventListener('click', onSelectAudio);
-          bar.addEventListener('keydown', (event) => {
+          const onAudioKeyDown = (event) => {
             if (event.defaultPrevented) return;
-            if (event.target && event.target !== bar && event.target.getAttribute?.('role') === 'slider') {
+            if (event.target && event.target !== audioSelectBtn && event.target.getAttribute?.('role') === 'slider') {
               if (event.key === 'Delete' || event.key === 'Backspace') {
                 event.preventDefault();
                 event.stopPropagation();
@@ -6185,12 +6241,12 @@ export class ExpandedTimeline {
               event.preventDefault();
               event.stopPropagation();
               if (readOnlyAudio || editorRef?.promptDraftsReady?.() === false) return;
-              const prevBars = this.audioTrack.querySelectorAll?.('.h3cet-audio-clip') ?? [];
-              const prevIndex = Math.max(0, [...prevBars].indexOf(bar));
+              const prevBtns = this.audioTrack.querySelectorAll?.('.h3cet-audio-select') ?? [];
+              const prevIndex = Math.max(0, [...prevBtns].indexOf(audioSelectBtn));
               this._closeSubPopover();
               if (!removeAudioClip(editorRef, m.clip.slot)) return;
               if (this.active) this.render();
-              const remaining = [...(this.audioTrack.querySelectorAll?.('.h3cet-audio-clip') ?? [])];
+              const remaining = [...(this.audioTrack.querySelectorAll?.('.h3cet-audio-select') ?? [])];
               const nextFocus = remaining[Math.min(prevIndex, remaining.length - 1)] ?? null;
               if (nextFocus) {
                 nextFocus.focus?.({ preventScroll: true });
@@ -6208,6 +6264,20 @@ export class ExpandedTimeline {
               Object.assign(liveClip, model.editAudioClip(liveClip, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
               editorRef.commit();
               editorRef.host?.undoStep?.();
+            }
+          };
+          audioSelectBtn.addEventListener('click', onSelectAudio);
+          audioSelectBtn.addEventListener('keydown', onAudioKeyDown);
+          bar.addEventListener('click', (event) => {
+            if (event.target?.closest?.('button, .h3cet-audio-handle')) return;
+            onSelectAudio(event);
+          });
+          bar.addEventListener('keydown', (event) => {
+            if (event.target?.getAttribute?.('role') === 'slider') {
+              if (event.key === 'Delete' || event.key === 'Backspace') {
+                event.preventDefault();
+                event.stopPropagation();
+              }
             }
           });
           lane.append(bar);

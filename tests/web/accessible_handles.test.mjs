@@ -458,11 +458,15 @@ test('Expanded Timeline: repeated ArrowRight nudges on audio clip retain focus a
 
   const initialBar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
   assert.ok(initialBar, 'expanded audio clip bar should be rendered');
-  assert.ok(initialBar.dataset.handleKey, 'expanded audio clip bar should expose data-handle-key');
-  const expectedKey = initialBar.dataset.handleKey;
+  assert.equal(initialBar.getAttribute('role'), 'group', 'audio clip bar should be a non-interactive group container');
+  assert.equal(initialBar.getAttribute('tabindex'), null, 'audio clip bar should not be focusable');
+  const initialSelect = findAll(initialBar, (n) => n.classList?.contains('h3cet-audio-select'))[0];
+  assert.ok(initialSelect && initialSelect.tagName === 'BUTTON', 'audio clip bar should have sibling select button');
+  assert.ok(initialSelect.dataset.handleKey, 'audio clip select button should expose data-handle-key');
+  const expectedKey = initialSelect.dataset.handleKey;
 
-  initialBar.focus();
-  assert.equal(document.activeElement, initialBar);
+  initialSelect.focus();
+  assert.equal(document.activeElement, initialSelect);
 
   for (let i = 1; i <= 3; i += 1) {
     const active = document.activeElement;
@@ -491,11 +495,14 @@ test('Compact Timeline (AudioLanes): repeated Alt+ArrowRight nudges retain focus
 
   const initialBar = findAll(editor.audioLanes.lanes, (n) => n.classList?.contains('h3ct-audio-clip'))[0];
   assert.ok(initialBar, 'compact audio clip bar should be rendered');
-  assert.ok(initialBar.dataset.handleKey, 'compact audio clip bar should expose data-handle-key');
-  const expectedKey = initialBar.dataset.handleKey;
+  assert.equal(initialBar.getAttribute('role'), 'group');
+  const initialSelect = findAll(initialBar, (n) => n.classList?.contains('h3ct-audio-select'))[0];
+  assert.ok(initialSelect && initialSelect.tagName === 'BUTTON', 'compact audio clip should expose sibling select button');
+  assert.ok(initialSelect.dataset.handleKey, 'compact audio clip select button should expose data-handle-key');
+  const expectedKey = initialSelect.dataset.handleKey;
 
-  initialBar.focus();
-  assert.equal(document.activeElement, initialBar);
+  initialSelect.focus();
+  assert.equal(document.activeElement, initialSelect);
 
   for (let i = 1; i <= 3; i += 1) {
     const active = document.activeElement;
@@ -629,12 +636,14 @@ test('Expanded and Compact timelines: Delete/Backspace on focused audio clip rem
   expanded.render();
 
   const bars = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'));
+  const selects = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-select'));
   assert.equal(bars.length, 2);
-  bars[0].focus();
+  assert.equal(selects.length, 2);
+  selects[0].focus();
 
   const undoBefore = host.getUndoCount();
-  const del1 = keydown(bars[0], 'Delete');
-  assert.equal(del1.prevented, true, 'Delete prevented on expanded audio bar');
+  const del1 = keydown(selects[0], 'Delete');
+  assert.equal(del1.prevented, true, 'Delete prevented on expanded audio select button');
   assert.equal(del1.stopped, true, 'Delete propagation stopped so Studio.key() never deletes video clip');
   assert.equal(editor.state.boxes.length, 2, 'video boxes remain untouched');
   assert.deepEqual(editor.state.audio_clips.map((c) => c.slot), ['audio2']);
@@ -642,11 +651,12 @@ test('Expanded and Compact timelines: Delete/Backspace on focused audio clip rem
   assert.equal(editor.state.reference_replacements?.audio1, undefined, 'reference_replacements entry cleaned up');
   assert.ok(editor.state.reference_replacements?.audio2, 'other reference_replacements preserved');
   assert.ok(host.getUndoCount() >= undoBefore + 2, 'undoStep recorded before and after commit');
-  assert.equal(document.activeElement?.dataset?.audioSlot, 'audio2', 'focus moves cleanly to remaining audio clip');
+  assert.equal(document.activeElement?.dataset?.audioSlot, 'audio2', 'focus moves cleanly to remaining audio clip select button');
+  assert.equal(document.activeElement?.tagName, 'BUTTON');
 
   // Backspace on the last remaining audio clip moves focus cleanly to audioTrack container
-  const lastBar = document.activeElement;
-  const del2 = keydown(lastBar, 'Backspace');
+  const lastSelect = document.activeElement;
+  const del2 = keydown(lastSelect, 'Backspace');
   assert.equal(del2.prevented, true);
   assert.equal(del2.stopped, true);
   assert.equal(editor.state.boxes.length, 2, 'video boxes still untouched');
@@ -660,10 +670,10 @@ test('Expanded and Compact timelines: Delete/Backspace on focused audio clip rem
     { slot: 'audio3', file: { filename: 'a3.wav' }, title: 'Track 3', start: 0, duration: 2, source_start: 0, source_duration: 4 },
   ];
   editor.commit();
-  const compactBar = findAll(editor.audioLanes.lanes, (n) => n.classList?.contains('h3ct-audio-clip'))[0];
-  assert.ok(compactBar);
-  compactBar.focus();
-  const compactDel = keydown(compactBar, 'Delete');
+  const compactSelect = findAll(editor.audioLanes.lanes, (n) => n.classList?.contains('h3ct-audio-select'))[0];
+  assert.ok(compactSelect);
+  compactSelect.focus();
+  const compactDel = keydown(compactSelect, 'Delete');
   assert.equal(compactDel.prevented, true);
   assert.equal(compactDel.stopped, true);
   assert.equal(editor.state.audio_clips.length, 0);
@@ -690,13 +700,13 @@ test('Read-only mode and unready prompt drafts disable audio keyboard nudging, t
 
   // Unready prompt drafts block nudge, trim, and delete
   editor.promptDraftsReady = () => false;
-  const bar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  const audioSelect = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-select'))[0];
   const leftH = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle') && n.classList?.contains('left'))[0];
-  keydown(bar, 'ArrowRight');
+  keydown(audioSelect, 'ArrowRight');
   assert.equal(editor.state.audio_clips[0].start, 1.0, 'nudge blocked when prompt drafts unready');
   keydown(leftH, 'ArrowRight');
   assert.equal(editor.state.audio_clips[0].start, 1.0, 'trim blocked when prompt drafts unready');
-  const blockedDel = keydown(bar, 'Delete');
+  const blockedDel = keydown(audioSelect, 'Delete');
   assert.equal(blockedDel.prevented, true, 'Delete still intercepted so video clip is not deleted');
   assert.equal(blockedDel.stopped, true);
   assert.equal(editor.state.audio_clips.length, 1, 'audio clip not deleted when prompt drafts unready');
@@ -705,13 +715,37 @@ test('Read-only mode and unready prompt drafts disable audio keyboard nudging, t
   editor.promptDraftsReady = () => true;
   Object.defineProperty(editor, 'readOnly', { value: ['Rendering'], configurable: true });
   expanded.render();
-  const roBar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  const roSelect = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-select'))[0];
   const roHandles = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle'));
   assert.equal(roHandles.length, 0, 'trim handles omitted in read-only mode');
-  const roDel = keydown(roBar, 'Delete');
+  const roDel = keydown(roSelect, 'Delete');
   assert.equal(roDel.prevented, true);
   assert.equal(roDel.stopped, true);
   assert.equal(editor.state.audio_clips.length, 1, 'audio clip not deleted in read-only mode');
+
+  // Verify non-nested structure on Classic Timeline .h3ct-box and Expanded Timeline .h3cet-clip-card
+  Object.defineProperty(editor, 'readOnly', { value: [], configurable: true });
+  expanded.active = false;
+  editor.renderTrack();
+  const classicBox = findAll(editor.trackEl, (n) => n.classList?.contains('h3ct-box'))[0];
+  assert.equal(classicBox.getAttribute('role'), 'group');
+  assert.equal(classicBox.getAttribute('tabindex'), null);
+  const classicSelect = findAll(classicBox, (n) => n.classList?.contains('h3ct-box-select'))[0];
+  assert.equal(classicSelect?.tagName, 'BUTTON');
+  assert.equal(classicSelect?.getAttribute('aria-pressed'), 'true');
+  const classicSlider = findAll(classicBox, (n) => n.getAttribute?.('role') === 'slider')[0];
+  assert.ok(classicSlider && classicSlider.parentNode === classicBox, 'classic slider is sibling of select button');
+
+  expanded.active = true;
+  expanded.render();
+  const expCard = findAll(expanded.videoGrid, (n) => n.classList?.contains('h3cet-clip-card'))[0];
+  assert.equal(expCard.getAttribute('role'), 'group');
+  assert.equal(expCard.getAttribute('tabindex'), null);
+  const expSelect = findAll(expCard, (n) => n.classList?.contains('h3cet-clip-select'))[0];
+  assert.equal(expSelect?.tagName, 'BUTTON');
+  assert.equal(expSelect?.getAttribute('aria-pressed'), 'true');
+  const expHandle = findAll(expCard, (n) => n.classList?.contains('h3cet-edge-handle'))[0];
+  assert.ok(expHandle && expHandle.parentNode === expCard, 'expanded edge handle is sibling of select button');
 });
 
 test('Expanded Timeline: range handles and ruler edges expose accessible sliders, clamp bounds, preserve focus, open steppers, and honor guards', () => {
