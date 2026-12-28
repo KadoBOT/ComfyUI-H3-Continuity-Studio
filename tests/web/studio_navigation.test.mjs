@@ -706,3 +706,61 @@ test('Final review fix #4: toast hover and focus hold coordinate both states and
     globalThis.clearTimeout = origClearTimeout;
   }
 });
+
+test('addBox and trackEditor.addClip reveal a closed inspector while select keeps it closed', async () => {
+  setupStudioDom();
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  let stored = JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'a1', frames: 48, exact: true, prompt: 'First', seed: 1, cut: true}],
+  });
+  const host = {
+    read: () => stored,
+    write: (text) => { stored = text; },
+    context: () => 39,
+    settings: () => ({width: 512, height: 512, context_frames: 39}),
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (f) => `/view?filename=${f?.filename ?? ''}`,
+    watch: () => ({running: false}),
+    runningBox: () => null,
+    title: () => 'Test',
+    titleOf: (id) => id,
+    changed() {},
+    story: () => null,
+    node: {id: 1, widgets: [], inputs: []},
+    hasVideo: () => true,
+    sequenceName: () => 'test',
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  document.body.append(editor.root);
+  const studio = new Studio();
+  studio.open(host);
+
+  // Closing the inspector and selecting an existing clip keeps it closed
+  studio.setInspectorVisible(false);
+  editor.select(0);
+  assert.equal(studio.inspectorVisible, false, 'plain select() must not reopen a manually closed inspector');
+
+  // Single-track + Clip reopens the closed inspector
+  editor.addBox();
+  assert.equal(studio.inspectorVisible, true, 'addBox() must reopen a closed inspector');
+  assert.equal(studio.inspectorTarget.kind, 'clip');
+  assert.equal(studio.inspectorTarget.box, editor.box().id);
+
+  // Multi-track + Clip also reopens a closed inspector
+  editor.trackEditor.addLane('video');
+  studio.setInspectorVisible(false);
+  editor.addBox();
+  assert.equal(studio.inspectorVisible, true, 'trackEditor.addClip() must reopen a closed inspector');
+  assert.equal(studio.inspectorTarget.box, editor.box().id);
+
+  // Adding a clip while Expanded Timeline is active keeps Expanded Timeline open
+  studio.setTimelineExpanded(true);
+  assert.equal(studio.isTimelineExpanded(), true);
+  editor.addBox();
+  assert.equal(studio.isTimelineExpanded(), true, '+ Clip in Expanded Timeline must not exit Expanded Timeline');
+
+  editor.destroy();
+});

@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=064c7fd982f8';
-import {TrackEditor} from './h3c_track_editor.mjs?v=655520749bf0';
+import {TrackEditor} from './h3c_track_editor.mjs?v=76267a3e7fe4';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=faf455b657f0';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=a81009fa57e3';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=1f0fd24e28d2';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b72a591cdfd6';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=0be81578d87d';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import * as videoLayers from './h3c_layers.mjs?v=6e8c0a0c201d';
@@ -32,7 +32,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=22be48a881f2';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0a41bb9b9ec';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=7f5da513615e';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bd6b9489df5e';
 import { isSnapBypass } from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=beac86864965';
 
@@ -245,7 +245,7 @@ const CSS = `
 .h3ct-stack-header-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .h3ct-stack-header-actions .h3ct-button { min-height: 24px; padding: 2px 8px; font-size: 11px; }
 .h3ct-stack-collapse { min-width: 24px !important; padding: 2px 4px !important; }
-.h3ct-stack-title { position: absolute; left: 6px; top: 6px; font-size: 10px; letter-spacing: .04em; text-transform: uppercase;
+.h3ct-stack-title { position: sticky; left: 6px; display: block; width: fit-content; padding: 0 6px 4px; font-size: 10px; letter-spacing: .04em; text-transform: uppercase;
   color: #aab1bd; pointer-events: none; }
 .h3ct-stack-rows { display: flex; flex-direction: column; gap: 6px; min-width: 150px; }
 .h3ct-stack.h3ct-stack-tray .h3ct-stack-rows { width: 100%; min-width: 0; gap: 5px; }
@@ -1628,8 +1628,8 @@ export class TimelineEditor {
     this.trackEl.dispatchEvent(new CustomEvent('h3c-inspect', {bubbles: true, detail: target}));
   }
 
-  inspectClip() {
-    this.inspect({kind: 'clip', box: this.box()?.id ?? null});
+  inspectClip({reveal = false} = {}) {
+    this.inspect({kind: 'clip', box: this.box()?.id ?? null, ...(reveal ? {reveal: true} : {})});
   }
 
   _runExpandedBatch(fn, renderOpts = undefined) {
@@ -2558,7 +2558,7 @@ export class TimelineEditor {
     this.selectionAnchor = this.selected;
     this.selectedIds = this.box() ? new Set([this.box().id]) : new Set();
     this.commit();
-    this.inspectClip();
+    this.inspectClip({reveal: !this.expandedTimeline?.active});
   }
 
   // Moves the selected clip (or multi-selected group). A Continue clip that lands after a clip with several videos must become a Cut, so that

@@ -36,7 +36,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
-import { placeClip } from './h3c_track_editor.mjs?v=655520749bf0';
+import { placeClip } from './h3c_track_editor.mjs?v=76267a3e7fe4';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -1407,8 +1407,8 @@ const CSS = `
 .h3cet-text-cue { position: absolute; top: 2px; bottom: 2px; background: rgba(132,114,151,0.28); border: 1px solid rgba(176,148,206,0.52); border-radius: 4px; padding: 2px 6px; font-size: 10.5px; line-height: 20px; color: #f0e7fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .h3cet-text-cue:hover { border-color: #d6baf8; }
 /* Addable Empty Timeline Lanes + Sticky Add-Lane Footer (matching regular Timeline) */
-.h3cet-empty-lanes { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 120px; background: #0f131a; --h3cet-grid-step: 96px; }
-.h3cet-empty-lane { display: flex; height: 40px; min-height: 40px; flex-shrink: 0; border-bottom: 1px solid #1e2330; position: relative; transition: background-color 120ms ease; }
+.h3cet-empty-lanes { position: relative; z-index: 15; flex: 1 1 auto; display: flex; flex-direction: column; min-height: 96px; padding-bottom: 12px; box-sizing: border-box; background: #0f131a; --h3cet-grid-step: 96px; }
+.h3cet-empty-lane { display: flex; height: 32px; min-height: 32px; flex-shrink: 0; border-bottom: 1px solid #1e2330; position: relative; transition: background-color 120ms ease; }
 .h3cet-empty-lane:hover { background: rgba(111,163,239,0.045); }
 .h3cet-empty-lane.is-drop-over { background: rgba(111,163,239,0.12); outline: 1.5px dashed #6fa3ef; outline-offset: -2px; }
 .h3cet-empty-rail { flex-direction: row; align-items: center; justify-content: flex-start; gap: 4px; background: #141820; color: var(--h3c-text-subtle, #8e98ab); font-size: 10px; font-weight: 600; transition: color 120ms ease, background-color 120ms ease; }
@@ -1422,7 +1422,7 @@ const CSS = `
 .h3cet-root .h3cet-empty-lane-btn:disabled { opacity: 0.4; cursor: default; }
 .h3cet-empty-lane-hint { margin-left: 8px; font-size: 10.5px; color: var(--h3c-text-subtle, #8e98ab); white-space: nowrap; pointer-events: none; transition: color 120ms ease; }
 .h3cet-empty-lane:hover .h3cet-empty-lane-hint { color: #b7c2d6; }
-.h3cet-empty-fill { flex: 1 1 auto; display: flex; min-height: 40px; }
+.h3cet-empty-fill { flex: 1 1 auto; display: flex; min-height: 12px; }
 .h3cet-empty-rail-fill { justify-content: flex-start; padding: 0; background-color: #13171f; background-image: repeating-linear-gradient(to bottom, transparent 0 39px, rgba(35,41,56,0.72) 39px 40px); }
 .h3cet-empty-fill-body { flex: 1 1 auto; min-width: 0; background-color: #0f131a; background-image: repeating-linear-gradient(to bottom, transparent 0 39px, rgba(32,37,50,0.72) 39px 40px), repeating-linear-gradient(to right, rgba(68,78,98,0.14) 0 1px, transparent 1px var(--h3cet-grid-step, 96px)); background-position: 0 0, 10px 0; }
 .h3cet-footer { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 10px; background: #1d2027; border-top: 1px solid #343a46; font-size: 11.5px; color: var(--h3c-text-muted, #9ca5b5); overflow: hidden; }

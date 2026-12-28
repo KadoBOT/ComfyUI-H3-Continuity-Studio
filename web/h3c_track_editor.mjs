@@ -192,7 +192,7 @@ export class TrackEditor {
    const {continues,frames}=resolveAt(start);
    const box={id:model.newId(state),track:id,start,frames,cut:!continues,memory:state.bible?'cast':'scene',prompt:'',seed:model.newSeed(),first:'',last:''};
    state.boxes.push(box);return box.id;
-  });this.editor.inspectClip();
+  });this.editor.inspectClip({reveal: !this.editor.expandedTimeline?.active});
  }
  move(delta) {
   this.mutate(state=>{
