@@ -28,7 +28,7 @@ import {
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
+import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { studio } from './h3c_studio.mjs?v=33f41bfc77eb';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=60c5215d2603';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
@@ -3425,6 +3425,7 @@ export class TimelineHost {
         cancel: ids => api.fetchApi('/queue', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({delete: ids})}),
         lookup: id => this.runState(id),
+        lookupBatch: ids => this.runStates(ids),
         listen: (type, handler) => {
           const listener = event => handler(event.detail);
           api.addEventListener(type, listener);
@@ -3552,6 +3553,10 @@ export class TimelineHost {
   // Where ComfyUI has a run: still in its queue, or finished in its history.
   async runState(id) {
     return lookupRunState(id, (...args) => api.fetchApi(...args));
+  }
+
+  async runStates(ids) {
+    return lookupRunStates(ids, (...args) => api.fetchApi(...args));
   }
 
   settingChanged(name) {
