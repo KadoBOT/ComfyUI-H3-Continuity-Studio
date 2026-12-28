@@ -333,8 +333,9 @@ const CSS = `
 .h3cx-export-header { display:flex; align-items:center; justify-content:space-between; gap:12px;
   padding:14px 20px; border-bottom:1px solid #424754; }
 .h3cx-export-dialog h2, .h3cx-export-dialog h3 { margin:0; font-size:15px; font-weight:600; color:#e1e2e9; }
-.h3cx-export-section h3 { font-size:13px; margin-bottom:10px; }
-.h3cx-export-body { padding:18px 20px; display:flex; flex-direction:column; gap:14px; }
+.h3cx-export-section h3 { font-size:13px; margin-bottom:6px; }
+.h3cx-export-body { padding:14px 20px; display:flex; flex-direction:column; gap:11px; max-height:calc(92vh - 56px); overflow-y:auto; }
+.h3cx-export-section .h3cx-autosave-row.is-disabled { opacity:.55; cursor:not-allowed; }
 .h3cx-studio .h3cx-export-close { min-width:28px; min-height:28px; padding:0; border:1px solid transparent;
   background:transparent; color:#c2c6d6; font-size:16px; line-height:1; border-radius:6px; }
 .h3cx-studio .h3cx-export-close:hover { background:#32353a; color:#e1e2e9; }
@@ -1265,10 +1266,18 @@ export class Studio {
       }, 'h3cx-export-dialog-btn h3cx-export-menu-item');
     this.exportDialogButton.setAttribute('role', 'menuitem');
     this.exportDialogButton.hidden = true;
+    this.exportInterchangeButton = button('Export FCPXML / EDL…',
+      'Export editable Final Cut Pro XML (FCPXML 1.11) or CMX 3600 EDL timeline',
+      () => {
+        this.closeExportMenu();
+        this.openExportDialog({focusSection: 'interchange'});
+      }, 'h3cx-export-interchange-btn h3cx-export-menu-item');
+    this.exportInterchangeButton.setAttribute('role', 'menuitem');
+    this.exportInterchangeButton.hidden = true;
     this.exportMenuWrap = el('div', 'h3cx-export-menu-wrap');
     this.exportMenuWrap.hidden = true;
     this.exportMenuButton = button('Export ▾',
-      'Export master MP4, Continuous Export, or delivery presets & audio stems',
+      'Export master MP4, Continuous Export, delivery presets, audio stems, or FCPXML / EDL interchange',
       () => this.toggleExportMenu(), 'h3cx-export-menu-btn');
     this.exportMenuButton.setAttribute('aria-haspopup', 'menu');
     this.exportMenuButton.setAttribute('aria-expanded', 'false');
@@ -1285,7 +1294,7 @@ export class Studio {
         return;
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton]
+      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton]
         .filter((item) => item && !item.hidden && !item.disabled);
       if (!items.length) return;
       event.preventDefault();
@@ -1295,7 +1304,7 @@ export class Studio {
         : items[(idx - 1 + items.length) % items.length];
       next?.focus?.();
     });
-    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton);
+    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton);
     this.exportMenuWrap.append(this.exportMenuButton, this.exportMenu);
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
@@ -3491,7 +3500,7 @@ export class Studio {
       };
       document.addEventListener?.('pointerdown', this._onExportMenuOutside, true);
     }
-    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton]
+    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton]
       .find((item) => item && !item.hidden && !item.disabled);
     firstItem?.focus?.();
   }
@@ -3666,7 +3675,7 @@ export class Studio {
     this._exportDialogSync(status);
   }
 
-  openExportDialog() {
+  openExportDialog(options = {}) {
     const host = this.host;
     const editor = host?.editor;
     if (!editor || editor.host?.projectAttached === true) return null;
@@ -3689,6 +3698,10 @@ export class Studio {
       'DNxHR': {id: 'DNxHR', label: 'DNxHR', supports_crf: false, available: true},
       'FFV1': {id: 'FFV1', label: 'FFV1', supports_crf: false, available: true},
     };
+    const defaultInterchangeFormats = {
+      fcpxml: {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', mime_type: 'application/xml', version: '1.11', available: true},
+      edl: {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', mime_type: 'text/plain', version: 'CMX 3600', available: true},
+    };
     const normalizeById = raw => {
       const map = {};
       if (Array.isArray(raw)) {
@@ -3706,6 +3719,8 @@ export class Studio {
     const profiles = Object.keys(parsedProfiles).length ? parsedProfiles : defaultProfiles;
     const parsedCodecs = normalizeById(caps?.video_codecs);
     const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
+    const parsedInterchangeFormats = normalizeById(caps?.interchange_formats);
+    const interchangeFormats = Object.keys(parsedInterchangeFormats).length ? parsedInterchangeFormats : defaultInterchangeFormats;
     const resolveCodecKey = raw => {
       if (!raw) return null;
       if (Object.prototype.hasOwnProperty.call(codecs, raw)) return raw;
@@ -3840,6 +3855,45 @@ export class Studio {
     );
     audioSection.append(audioGrid, stemsRow);
 
+    const interchangeFormatSelect = el('select');
+    interchangeFormatSelect.setAttribute('data-export-field', 'format');
+    addOptions(interchangeFormatSelect, Object.entries(interchangeFormats).map(([key, f]) => [
+      key,
+      f.available === false ? `${f.label || key} (unavailable)` : (f.label || key),
+      f.available === false,
+    ]));
+    const firstAvailableInterchangeKey = Object.entries(interchangeFormats)
+      .find(([, f]) => f.available !== false)?.[0]
+      || Object.keys(interchangeFormats)[0]
+      || 'fcpxml';
+    interchangeFormatSelect.value = firstAvailableInterchangeKey;
+
+    const mediaPathModeSelect = el('select');
+    mediaPathModeSelect.setAttribute('data-export-field', 'media_path_mode');
+    addOptions(mediaPathModeSelect, [
+      ['absolute', 'Absolute paths (local NLE)'],
+      ['relative', 'Relative paths (portable)'],
+    ]);
+    mediaPathModeSelect.value = 'absolute';
+
+    const startTcFramesInput = Object.assign(el('input'), {type: 'number', min: '0', step: '1', value: '0'});
+    startTcFramesInput.setAttribute('data-export-field', 'start_tc_frames');
+
+    const includeStemsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    includeStemsCheckbox.setAttribute('data-export-field', 'include_stems');
+    const includeStemsRow = el('label', 'h3cx-autosave-row');
+    includeStemsRow.append(includeStemsCheckbox, el('span', null, 'Include lossless audio stems (FCPXML only)'));
+
+    const interchangeSection = el('div', 'h3cx-export-section');
+    interchangeSection.append(el('h3', null, 'NLE Timeline Interchange (FCPXML / EDL)'));
+    const interchangeGrid = el('div', 'h3cx-export-grid');
+    interchangeGrid.append(
+      makeField('Interchange format', interchangeFormatSelect, 'h3cx-export-field-wide'),
+      makeField('Media path mode', mediaPathModeSelect),
+      makeField('Start timecode (frames)', startTcFramesInput),
+    );
+    interchangeSection.append(interchangeGrid, includeStemsRow);
+
     const footer = el('div', 'h3cx-export-footer');
     const statusLine = el('p', 'h3cx-note h3cx-export-status-line');
     statusLine.setAttribute('role', 'status');
@@ -3898,6 +3952,7 @@ export class Studio {
     let requestActive = false;
     let pendingDelivery = false;
     let hasStemsOnlyResult = false;
+    let hasInterchangeResult = false;
     let lastRenderedDeliverySig = '';
 
     const deliverySignature = (dv) => {
@@ -3908,6 +3963,12 @@ export class Studio {
 
     let exportVideoBtn;
     let exportStemsBtn;
+    let exportInterchangeBtn;
+
+    const isSelectedInterchangeAvailable = () => {
+      const spec = interchangeFormats[interchangeFormatSelect.value];
+      return spec ? spec.available !== false : false;
+    };
 
     const updateBusyState = () => {
       const locked = Boolean(requestActive || pendingDelivery);
@@ -3919,8 +3980,20 @@ export class Studio {
         exportStemsBtn.disabled = locked;
         exportStemsBtn.setAttribute('aria-busy', String(locked));
       }
+      if (exportInterchangeBtn) {
+        exportInterchangeBtn.disabled = locked || !isSelectedInterchangeAvailable();
+        exportInterchangeBtn.setAttribute('aria-busy', String(locked));
+      }
       progressEl.hidden = !locked;
     };
+
+    const syncInterchangeState = () => {
+      const stemsAllowed = interchangeFormatSelect.value === 'fcpxml';
+      includeStemsCheckbox.disabled = !stemsAllowed;
+      includeStemsRow.classList.toggle('is-disabled', !stemsAllowed);
+      updateBusyState();
+    };
+    interchangeFormatSelect.addEventListener('change', syncInterchangeState);
 
     const syncFromStatus = (status, {initial = false} = {}) => {
       if (requestActive) return;
@@ -3929,6 +4002,7 @@ export class Studio {
       if (dv?.building) {
         pendingDelivery = true;
         hasStemsOnlyResult = false;
+        hasInterchangeResult = false;
         lastRenderedDeliverySig = sig;
         setStatusText('Encoding delivery video in background…');
         if (dv.file) renderDeliveryResults(dv);
@@ -3946,7 +4020,7 @@ export class Studio {
         return;
       }
       if (dv?.file) {
-        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && sig !== lastRenderedDeliverySig);
+        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && !hasInterchangeResult && sig !== lastRenderedDeliverySig);
         pendingDelivery = false;
         if (shouldRender) {
           lastRenderedDeliverySig = sig;
@@ -3980,6 +4054,7 @@ export class Studio {
       const opts = collectOptions();
       requestActive = true;
       hasStemsOnlyResult = false;
+      hasInterchangeResult = false;
       setStatusText('Starting delivery export…');
       resultsBox.textContent = '';
       updateBusyState();
@@ -4044,6 +4119,7 @@ export class Studio {
           return;
         }
         hasStemsOnlyResult = true;
+        hasInterchangeResult = false;
         const stems = res.stems || [];
         setStatusText(stems.length ? `Exported ${stems.length} audio stem${stems.length === 1 ? '' : 's'}.` : 'No audio stems available.');
         for (const s of stems) {
@@ -4060,11 +4136,59 @@ export class Studio {
       }
     });
 
+    exportInterchangeBtn = button('Export FCPXML / EDL', 'Export editable FCPXML 1.11 or CMX 3600 EDL timeline for NLE round-trip', async () => {
+      if (requestActive || pendingDelivery || !isSelectedInterchangeAvailable()) return;
+      requestActive = true;
+      setStatusText('Exporting NLE timeline interchange…');
+      resultsBox.textContent = '';
+      updateBusyState();
+      try {
+        const fmt = interchangeFormatSelect.value;
+        const includeStems = Boolean(includeStemsCheckbox.checked && fmt === 'fcpxml');
+        const payload = {
+          format: fmt,
+          media_path_mode: mediaPathModeSelect.value,
+          include_stems: includeStems,
+          start_tc_frames: Math.max(0, Math.floor(Number(startTcFramesInput.value) || 0)),
+        };
+        if (includeStems) {
+          payload.stem_format = stemFormatSelect.value;
+          payload.audio_routing = routingSelect.value;
+          payload.generated_gain_db = Number(genGainInput.value) || 0;
+          payload.soundtrack_gain_db = Number(stGainInput.value) || 0;
+        }
+        const res = await host.exportInterchange?.(payload);
+        if (!res || res.ok === false) {
+          setStatusText(res?.error || 'Interchange export failed.', {error: true});
+          return;
+        }
+        hasInterchangeResult = true;
+        hasStemsOnlyResult = false;
+        const clipCount = Number(res.clips ?? 0);
+        const trackCount = Number(res.tracks ?? 0);
+        const formatLabel = String(res.format || fmt).toUpperCase();
+        setStatusText(
+          `Exported ${formatLabel}: ${clipCount} clip${clipCount === 1 ? '' : 's'} across ${trackCount} track${trackCount === 1 ? '' : 's'}.`,
+        );
+        if (res.view) {
+          const filename = res.filename || res.view.filename || `timeline.${fmt}`;
+          const a = renderLink(`Download ${filename}`, res.view, filename);
+          if (a) resultsBox.append(a);
+        }
+        footer.scrollIntoView?.({block: 'nearest'});
+      } catch (error) {
+        setStatusText(error?.message || String(error) || 'Interchange export failed.', {error: true});
+      } finally {
+        requestActive = false;
+        updateBusyState();
+      }
+    });
+
     const actions = el('div', 'h3cx-export-actions');
     const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
-    actions.append(closeBtn, exportStemsBtn, exportVideoBtn);
+    actions.append(closeBtn, exportStemsBtn, exportInterchangeBtn, exportVideoBtn);
 
-    body.append(videoGrid, audioSection, actions, footer);
+    body.append(videoGrid, audioSection, interchangeSection, actions, footer);
     dialog.append(header, body);
     dialog.addEventListener?.('cancel', (event) => {
       event.preventDefault?.();
@@ -4084,19 +4208,22 @@ export class Studio {
 
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
+    const initialFocusTarget = options?.focusSection === 'interchange' ? interchangeFormatSelect : profileSelect;
     const focusManager = createModalFocusManager({
       container: dialog,
       inertSiblingsOf: dialog,
-      initialFocus: profileSelect,
+      initialFocus: initialFocusTarget,
       fallbackFocus: () => this.exportMenuButton ?? this.exportDialogButton ?? this.root,
     });
     this._exportDialogFocus = focusManager;
     this.root?.append?.(dialog);
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
+    syncInterchangeState();
     syncFromStatus(editor.status, {initial: true});
     updateBusyState();
-    focusManager.activate({initialFocus: profileSelect});
+    if (options?.focusSection === 'interchange') interchangeSection.scrollIntoView?.({block: 'nearest'});
+    focusManager.activate({initialFocus: initialFocusTarget});
     return dialog;
   }
 
@@ -6688,10 +6815,16 @@ export class Studio {
       this.exportDialogButton.hidden = !showDialogBtn;
       this.exportDialogButton.disabled = !showDialogBtn;
     }
+    if (this.exportInterchangeButton) {
+      const showInterchangeBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
+      this.exportInterchangeButton.hidden = !showInterchangeBtn;
+      this.exportInterchangeButton.disabled = !showInterchangeBtn;
+    }
     const anyExportVisible = Boolean(
       (this.exportMasterButton && !this.exportMasterButton.hidden)
       || (this.continuousExportButton && !this.continuousExportButton.hidden)
-      || (this.exportDialogButton && !this.exportDialogButton.hidden),
+      || (this.exportDialogButton && !this.exportDialogButton.hidden)
+      || (this.exportInterchangeButton && !this.exportInterchangeButton.hidden),
     );
     const deliveryBuilding = Boolean(editor.status?.delivery_video?.building);
     const anyExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
