@@ -445,6 +445,36 @@ const CSS = `
 .h3ct-loop-status.ready { color: #7cd4a7; }
 .h3ct-loop-status.warn, .h3ct-loop-status.stale, .h3ct-loop-text-stale { color: #f0c47a; }
 .h3ct-loop-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.h3ct-lora-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.h3ct-lora-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.h3ct-lora-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px;
+  border: 1px solid #343a46; border-radius: 6px; background: #14171d; min-width: 0; }
+.h3ct-lora-toggle { width: 15px; height: 15px; margin: 0; accent-color: #4d8eff; cursor: pointer; flex: 0 0 auto; }
+.h3ct-lora-select { flex: 1 1 160px; min-width: 120px; max-width: 100%; height: 28px; padding: 2px 6px;
+  font: inherit; color: #e3e7ee; background: var(--comfy-input-bg, #101218);
+  border: 1px solid var(--border-color, #3a414d); border-radius: 4px; }
+.h3ct-lora-field { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; font-size: 11px; color: #aab1bd; }
+.h3ct-lora-field-label { font-size: 11px; font-weight: 500; color: #aab1bd; white-space: nowrap; }
+.h3ct-lora-strength { width: 66px; height: 28px; padding: 2px 6px; font: inherit; font-variant-numeric: tabular-nums;
+  text-align: right; color: #e3e7ee; background: var(--comfy-input-bg, #101218);
+  border: 1px solid var(--border-color, #3a414d); border-radius: 4px; }
+.h3ct-lora-select:focus-visible, .h3ct-lora-strength:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; border-color: #4d8eff; }
+.h3ct-lora-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3ct-lora-warning { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; border: 1px solid #8a6d3b; border-radius: 6px; background: #241e16; color: #f6ddb0; font-size: 12px; }
+.h3ct-lora-warning.connected { border-color: #2f6f52; background: #13231c; color: #cfeede; }
+.h3ct-lora-warning-copy { display: flex; flex-direction: column; gap: 2px; flex: 1 1 200px; min-width: 0; }
+.h3ct-lora-warning-title { font-size: 12px; font-weight: 600; color: #f3e5c8; }
+.h3ct-lora-warning.connected .h3ct-lora-warning-title { color: #7cd4a7; }
+.h3ct-lora-warning-detail { font-size: 11px; color: #d6c3a1; line-height: 1.4; overflow-wrap: anywhere; }
+.h3ct-lora-warning.connected .h3ct-lora-warning-detail { color: #b7d7c7; }
+.h3ct-lora-warning-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 0 0 auto; }
+.h3ct-lora-warning-actions[hidden] { display: none !important; }
+.h3ct-lora-wire-btn { min-height: 28px; padding: 4px 10px; border-radius: 5px; border: 1px solid #5b8fe8;
+  background: #3d6bb8; color: #ffffff; font-size: 11px; font-weight: 600; cursor: pointer; }
+.h3ct-lora-wire-btn:hover:not(:disabled) { background: #4d8eff; border-color: #8fbcff; filter: none; }
+.h3ct-lora-undo-badge { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
+  border: 1px solid rgba(255,255,255,.14); background: rgba(20,23,29,.65); color: #c2c6d6; font-size: 10px; font-weight: 500; }
 .h3cx-studio .h3ct-box .h3ct-tile-relink, .h3ct-tile-relink { position: relative; z-index: 3; margin: 2px 0 0 6px; padding: 2px 6px;
   min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); font-size: 10px; line-height: 14px; }
 .h3ct-clip-import-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 6px;
@@ -1487,6 +1517,30 @@ export class TimelineEditor {
     this.loraChoices = null;
     this.loraLoading = false;
     this.loraError = '';
+    this.loraRouterNotice = '';
+    this._loraRowPool = [];
+    this._loraErrorEl = el('p', 'h3ct-hint problem');
+    this._loraNoticeEl = el('p', 'h3ct-hint');
+    this._loraAddWrap = el('div', 'h3ct-lora-actions');
+    this._loraAddBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => this.addClipLoraOverride());
+    this._loraAddWrap.append(this._loraAddBtn);
+    this._loraWarningEl = el('div', 'h3ct-lora-warning');
+    this._loraWarningCopy = el('div', 'h3ct-lora-warning-copy');
+    this._loraWarningTitle = el('div', 'h3ct-lora-warning-title');
+    this._loraWarningDetail = el('div', 'h3ct-lora-warning-detail');
+    this._loraWarningCopy.append(this._loraWarningTitle, this._loraWarningDetail);
+    this._loraWireBtn = button(
+      'Insert H3 Clip LoRA Router',
+      'Insert and wire H3 Clip LoRA Router into this workflow (Undoable)',
+      () => this.wireClipLoraRouterFromUi(),
+      'h3ct-lora-wire-btn',
+    );
+    this._loraUndoBadge = el('span', 'h3ct-lora-undo-badge', 'Undoable');
+    this._loraUndoBadge.title = 'Action supports ComfyUI Undo (Ctrl+Z)';
+    this._loraWarningActions = el('div', 'h3ct-lora-warning-actions');
+    this._loraWarningActions.append(this._loraWireBtn, this._loraUndoBadge);
+    this._loraWarningEl.append(this._loraWarningCopy, this._loraWarningActions);
+    this._loraStaticHint = el('p', 'h3ct-hint', 'Connect H3 Clip LoRA Router in your graph to apply these per-clip LoRAs without affecting other clips.');
     this.loraBody = el('div', 'h3ct-lora-body');
     this.loraSection = section('Clip LoRAs', (on) => this.setClipLorasEnabled(on), this.loraBody);
     this.loraSection.root.classList.add('h3ct-lora-section');
@@ -6119,7 +6173,16 @@ export class TimelineEditor {
       .then((list) => {
         this.loraChoices = Array.isArray(list) ? list.filter((item) => typeof item === 'string' && item) : [];
         this.loraLoading = false;
-        this.renderClipLorasSection();
+        let seeded = false;
+        if (this._loraOpenForBox && this.loraChoices.length && !this.readOnly.length) {
+          const openBox = this.state.boxes.find((item) => item?.id === this._loraOpenForBox);
+          if (openBox && (!Array.isArray(openBox.lora_overrides) || !openBox.lora_overrides.length)) {
+            openBox.lora_overrides = [{ name: this.loraChoices[0], strength_model: 1.0, enabled: true }];
+            seeded = true;
+          }
+        }
+        if (seeded) this.commit();
+        else this.renderClipLorasSection();
       })
       .catch((error) => {
         this.loraLoading = false;
@@ -6147,6 +6210,119 @@ export class TimelineEditor {
     return true;
   }
 
+  addClipLoraOverride() {
+    if (this.readOnly.length) return;
+    const box = this.state.boxes[this.selected];
+    if (!box) return;
+    const choices = this.loraChoices ?? [];
+    const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
+    const picked = choices.find((name) => !overrides.some((o) => o.name === name)) ?? choices[0] ?? '';
+    if (!picked) {
+      this.loraError = 'No installed LoRAs found in models/loras.';
+      this.renderClipLorasSection();
+      return;
+    }
+    this.loraError = '';
+    if (!Array.isArray(box.lora_overrides)) box.lora_overrides = [];
+    box.lora_overrides.push({ name: picked, strength_model: 1.0, enabled: true });
+    this.commit();
+  }
+
+  wireClipLoraRouterFromUi() {
+    if (this.readOnly.length || typeof this.host?.wireClipLoraRouter !== 'function') return;
+    const result = this.host.wireClipLoraRouter();
+    if (result?.fallback && result?.message) {
+      this.loraRouterNotice = result.message;
+    } else if (result && result.ok === false && result.message) {
+      this.loraError = result.message;
+    } else {
+      this.loraRouterNotice = '';
+      this.loraError = '';
+    }
+    this.renderClipLorasSection();
+  }
+
+  _acquireLoraRow(index) {
+    while (this._loraRowPool.length <= index) {
+      const item = {
+        box: null,
+        entry: null,
+        index: -1,
+        optSig: null,
+        row: el('div', 'h3ct-lora-row'),
+        toggle: el('input', 'h3ct-lora-toggle'),
+        select: el('select', 'h3ct-lora-select'),
+        smWrap: el('label', 'h3ct-lora-field'),
+        smLabel: el('span', 'h3ct-lora-field-label', 'Model'),
+        smInput: el('input', 'h3ct-lora-strength'),
+        scWrap: el('label', 'h3ct-lora-field'),
+        scLabel: el('span', 'h3ct-lora-field-label', 'CLIP'),
+        scInput: el('input', 'h3ct-lora-strength'),
+        removeBtn: null,
+      };
+      item.toggle.type = 'checkbox';
+      item.toggle.title = 'Enable or disable this LoRA override for this clip';
+      item.toggle.addEventListener('change', () => {
+        if (this.readOnly.length || !item.entry) return;
+        item.entry.enabled = item.toggle.checked;
+        this.commit();
+      });
+
+      item.select.addEventListener('change', () => {
+        if (this.readOnly.length || !item.entry) return;
+        item.entry.name = item.select.value;
+        this.commit();
+      });
+
+      item.smInput.type = 'number';
+      item.smInput.step = '0.05';
+      item.smInput.min = '-5';
+      item.smInput.max = '5';
+      item.smInput.title = 'Model strength';
+      item.smInput.addEventListener('change', () => {
+        if (this.readOnly.length || !item.entry) return;
+        const val = Number(item.smInput.value);
+        if (!Number.isFinite(val)) return;
+        item.entry.strength_model = val;
+        this.commit();
+      });
+      item.smWrap.append(item.smLabel, item.smInput);
+
+      item.scInput.type = 'number';
+      item.scInput.step = '0.05';
+      item.scInput.min = '-5';
+      item.scInput.max = '5';
+      item.scInput.placeholder = 'Optional';
+      item.scInput.title = 'Optional CLIP strength (leave blank for model-only)';
+      item.scInput.addEventListener('change', () => {
+        if (this.readOnly.length || !item.entry) return;
+        if (item.scInput.value.trim() === '') {
+          delete item.entry.strength_clip;
+        } else {
+          const val = Number(item.scInput.value);
+          if (!Number.isFinite(val)) return;
+          item.entry.strength_clip = val;
+        }
+        this.commit();
+      });
+      item.scWrap.append(item.scLabel, item.scInput);
+
+      item.removeBtn = button('Remove', 'Remove LoRA', () => {
+        if (this.readOnly.length || !item.box || !Array.isArray(item.box.lora_overrides)) return;
+        item.box.lora_overrides.splice(item.index, 1);
+        if (!item.box.lora_overrides.length) {
+          delete item.box.lora_overrides;
+          if (this._loraOpenForBox === item.box.id) this._loraOpenForBox = null;
+        }
+        this.commit();
+      });
+
+      item.row.append(item.toggle, item.select, item.smWrap, item.scWrap, item.removeBtn);
+      this._loraRowPool.push(item);
+    }
+    return this._loraRowPool[index];
+  }
+
   renderClipLorasSection(layer = null) {
     if (!this.loraSection) return;
     const box = this.state.boxes[this.selected];
@@ -6163,124 +6339,104 @@ export class TimelineEditor {
       title: 'Apply per-clip LoRA overrides from models/loras.',
     });
     if (!on) {
-      if (this.loraBody.firstChild) this.loraBody.replaceChildren();
+      syncChildren(this.loraBody, []);
       return;
     }
-    this.loraBody.replaceChildren();
     this.ensureLorasLoaded();
+
+    const bodyChildren = [];
     if (this.loraError) {
-      this.loraBody.append(el('p', 'h3ct-hint problem', this.loraError));
+      setText(this._loraErrorEl, this.loraError);
+      bodyChildren.push(this._loraErrorEl);
     }
+
     const choices = this.loraChoices ?? [];
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     for (let i = 0; i < overrides.length; i++) {
       const entry = overrides[i];
-      const row = el('div', 'h3ct-lora-row');
-      const toggle = el('input');
-      toggle.type = 'checkbox';
-      toggle.checked = entry.enabled !== false;
-      toggle.disabled = locked;
-      toggle.title = 'Enable or disable this LoRA override for this clip';
-      toggle.setAttribute('aria-label', `Enable LoRA ${i + 1}`);
-      toggle.addEventListener('change', () => {
-        if (this.readOnly.length) return;
-        entry.enabled = toggle.checked;
-        this.commit();
-      });
+      const item = this._acquireLoraRow(i);
+      item.box = box;
+      item.entry = entry;
+      item.index = i;
 
-      const select = el('select', 'h3ct-lora-select');
-      select.disabled = locked;
-      select.setAttribute('aria-label', `LoRA ${i + 1}`);
+      item.toggle.checked = entry.enabled !== false;
+      item.toggle.disabled = locked;
+      item.toggle.setAttribute('aria-label', `Enable LoRA ${i + 1}`);
+
+      item.select.disabled = locked;
+      item.select.setAttribute('aria-label', `LoRA ${i + 1}`);
       const names = [...choices];
       if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
-      if (!names.length) {
-        const opt = el('option', null, this.loraLoading ? 'Loading LoRAs…' : 'No LoRAs found in models/loras');
-        opt.value = '';
-        select.append(opt);
-      } else {
-        for (const name of names) {
-          const opt = el('option', null, name);
-          opt.value = name;
-          select.append(opt);
-        }
-      }
-      select.value = entry.name || names[0] || '';
-      select.addEventListener('change', () => {
-        if (this.readOnly.length) return;
-        entry.name = select.value;
-        this.commit();
-      });
-
-      const smInput = el('input', 'h3ct-lora-strength');
-      smInput.type = 'number';
-      smInput.step = '0.05';
-      smInput.min = '-5';
-      smInput.max = '5';
-      smInput.value = String(entry.strength_model ?? 1.0);
-      smInput.disabled = locked;
-      smInput.title = 'Model strength';
-      smInput.setAttribute('aria-label', `Model strength ${i + 1}`);
-      smInput.addEventListener('change', () => {
-        if (this.readOnly.length) return;
-        const val = Number(smInput.value);
-        if (!Number.isFinite(val)) return;
-        entry.strength_model = val;
-        this.commit();
-      });
-
-      const scInput = el('input', 'h3ct-lora-strength');
-      scInput.type = 'number';
-      scInput.step = '0.05';
-      scInput.min = '-5';
-      scInput.max = '5';
-      scInput.placeholder = 'CLIP';
-      scInput.value = entry.strength_clip != null ? String(entry.strength_clip) : '';
-      scInput.disabled = locked;
-      scInput.title = 'Optional CLIP strength (leave blank for model-only)';
-      scInput.setAttribute('aria-label', `CLIP strength ${i + 1}`);
-      scInput.addEventListener('change', () => {
-        if (this.readOnly.length) return;
-        if (scInput.value.trim() === '') {
-          delete entry.strength_clip;
+      const optSig = `${this.loraLoading ? 'L' : 'R'}:${names.join('\0')}`;
+      if (item.optSig !== optSig) {
+        item.optSig = optSig;
+        const opts = [];
+        if (!names.length) {
+          const opt = el('option', null, this.loraLoading ? 'Loading LoRAs…' : 'No LoRAs found in models/loras');
+          opt.value = '';
+          opts.push(opt);
         } else {
-          const val = Number(scInput.value);
-          if (!Number.isFinite(val)) return;
-          entry.strength_clip = val;
+          for (const name of names) {
+            const opt = el('option', null, name);
+            opt.value = name;
+            opts.push(opt);
+          }
         }
-        this.commit();
-      });
+        item.select.replaceChildren(...opts);
+      }
+      const desiredSelect = entry.name || names[0] || '';
+      if (item.select.value !== desiredSelect) item.select.value = desiredSelect;
 
-      const removeBtn = button('Remove', `Remove LoRA ${i + 1}`, () => {
-        if (this.readOnly.length) return;
-        box.lora_overrides.splice(i, 1);
-        if (!box.lora_overrides.length) {
-          delete box.lora_overrides;
-          if (this._loraOpenForBox === box.id) this._loraOpenForBox = null;
-        }
-        this.commit();
-      });
-      removeBtn.disabled = locked;
+      const desiredSm = String(entry.strength_model ?? 1.0);
+      item.smInput.disabled = locked;
+      item.smInput.setAttribute('aria-label', `Model strength ${i + 1}`);
+      if (activeEl !== item.smInput && item.smInput.value !== desiredSm) item.smInput.value = desiredSm;
 
-      row.append(toggle, select, smInput, scInput, removeBtn);
-      this.loraBody.append(row);
+      const desiredSc = entry.strength_clip != null ? String(entry.strength_clip) : '';
+      item.scInput.disabled = locked;
+      item.scInput.setAttribute('aria-label', `CLIP strength ${i + 1}`);
+      if (activeEl !== item.scInput && item.scInput.value !== desiredSc) item.scInput.value = desiredSc;
+
+      item.removeBtn.disabled = locked;
+      item.removeBtn.title = `Remove LoRA ${i + 1}`;
+
+      bodyChildren.push(item.row);
     }
 
-    const addBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => {
-      if (this.readOnly.length) return;
-      const picked = choices.find((name) => !overrides.some((o) => o.name === name)) ?? choices[0] ?? '';
-      if (!picked) {
-        this.loraError = 'No installed LoRAs found in models/loras.';
-        this.renderClipLorasSection();
-        return;
+    this._loraAddBtn.disabled = locked || this.loraLoading;
+    bodyChildren.push(this._loraAddWrap);
+
+    const hasRouter = typeof this.host?.hasClipLoraRouter === 'function' ? Boolean(this.host.hasClipLoraRouter()) : null;
+    if (hasRouter === false) {
+      this._loraWarningEl.classList.remove('connected');
+      setText(this._loraWarningTitle, 'H3 Clip LoRA Router not connected');
+      setText(
+        this._loraWarningDetail,
+        'Per-clip LoRAs will not apply during render and will be omitted from saved take metadata until a router is wired.',
+      );
+      const canWire = typeof this.host?.wireClipLoraRouter === 'function';
+      this._loraWarningActions.hidden = !canWire;
+      this._loraWireBtn.disabled = locked;
+      bodyChildren.push(this._loraWarningEl);
+      if (this.loraRouterNotice) {
+        setText(this._loraNoticeEl, this.loraRouterNotice);
+        bodyChildren.push(this._loraNoticeEl);
       }
-      if (!Array.isArray(box.lora_overrides)) box.lora_overrides = [];
-      box.lora_overrides.push({ name: picked, strength_model: 1.0, enabled: true });
-      this.commit();
-    });
-    addBtn.disabled = locked || this.loraLoading;
-    this.loraBody.append(
-      addBtn,
-      el('p', 'h3ct-hint', 'Connect H3 Clip LoRA Router in your graph to apply these per-clip LoRAs without affecting other clips.'),
-    );
+    } else if (hasRouter === true) {
+      this.loraRouterNotice = '';
+      this._loraWarningEl.classList.add('connected');
+      setText(this._loraWarningTitle, 'H3 Clip LoRA Router connected');
+      setText(
+        this._loraWarningDetail,
+        'Per-clip LoRAs will apply during render and embed into take metadata.',
+      );
+      this._loraWarningActions.hidden = true;
+      bodyChildren.push(this._loraWarningEl);
+    } else {
+      bodyChildren.push(this._loraStaticHint);
+    }
+
+    syncChildren(this.loraBody, bodyChildren);
   }
 
   renderLoopSection(cache = null) {
