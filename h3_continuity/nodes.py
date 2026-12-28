@@ -634,6 +634,21 @@ class H3C_ContinuationModel(io.ComfyNode):
         )
 
     @classmethod
+    def validate_inputs(cls, seam_lora_strength=None, seam_lora_scoped=None, **kwargs):
+        scoped_err = (
+            f"H3 Continuation Model: seam_lora_scoped must be a boolean; got {seam_lora_scoped!r}."
+            if seam_lora_scoped is not None and not isinstance(seam_lora_scoped, bool)
+            else None
+        )
+        return validation.first_error(
+            validation.validate_float_range(
+                seam_lora_strength, label="seam_lora_strength", min_value=0.0, max_value=2.0,
+                node="H3 Continuation Model",
+            ),
+            scoped_err,
+        )
+
+    @classmethod
     def fingerprint_inputs(cls, seam_lora_strength=0.0, **kwargs):
         return validation.safe_fingerprint(_seam_lora_fingerprint, seam_lora_strength)
 
@@ -821,6 +836,21 @@ class H3C_ClipLoraRouter(io.ComfyNode):
                 io.Clip.Output(display_name="clip"),
             ],
             hidden=[io.Hidden.dynprompt, io.Hidden.unique_id],
+        )
+
+    @classmethod
+    def validate_inputs(cls, seam_lora_strength=None, seam_lora_scoped=None, **kwargs):
+        scoped_err = (
+            f"H3 Clip LoRA Router: seam_lora_scoped must be a boolean; got {seam_lora_scoped!r}."
+            if seam_lora_scoped is not None and not isinstance(seam_lora_scoped, bool)
+            else None
+        )
+        return validation.first_error(
+            validation.validate_float_range(
+                seam_lora_strength, label="seam_lora_strength", min_value=0.0, max_value=2.0,
+                node="H3 Clip LoRA Router",
+            ),
+            scoped_err,
         )
 
     @classmethod
