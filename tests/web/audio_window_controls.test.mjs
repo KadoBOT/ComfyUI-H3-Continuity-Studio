@@ -24,7 +24,7 @@ test('an inserted bridge does not stand in the way of locking a soundtrack; an e
 });
 test('lock captures one edit, disables placement edits and preserves shared controls',async()=>{
   const {editor,lanes,clip}=setup();lanes.renderSettings();
-  const toggle=()=>all(lanes.settings).find(n=>n.getAttribute('aria-label')==='Lock audio to boxes');
+  const toggle=()=>all(lanes.settings).find(n=>n.getAttribute('aria-label')==='Lock audio to clips');
   assert.equal(toggle().checked,false);
   assert.equal(await lanes.setBoxLock(true),true);assert.equal(editor.commits,1);
   lanes.renderSettings();assert.equal(toggle().checked,true);
