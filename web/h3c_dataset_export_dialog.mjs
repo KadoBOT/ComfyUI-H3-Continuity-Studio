@@ -4,6 +4,7 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 
 let nextDatasetDialogId = 0;
 const STYLE_ID = 'h3c-dataset-export-dialog-style';
@@ -198,7 +199,7 @@ export class DatasetExportDialog {
 
     const outputInput = Object.assign(el('input'), {
       type: 'text',
-      placeholder: isCorpus ? 'Optional folder name under h3_datasets/ (auto-named if blank)' : 'Optional folder name under h3_datasets/',
+      placeholder: isCorpus ? DATASET_EXPORT_COPY.outputDirPlaceholderCorpus : DATASET_EXPORT_COPY.outputDirPlaceholderProject,
     });
     outputInput.setAttribute('data-dataset-field', 'output_dir');
 
@@ -221,8 +222,8 @@ export class DatasetExportDialog {
     const linkModeSelect = el('select');
     linkModeSelect.setAttribute('data-dataset-field', 'link_mode');
     for (const [val, text] of [
-      ['hardlink', 'Hardlink (fast, copy fallback)'],
-      ['copy', 'Copy files'],
+      ['hardlink', DATASET_EXPORT_COPY.linkFastOption],
+      ['copy', DATASET_EXPORT_COPY.copyOption],
     ]) {
       const opt = el('option', null, text);
       opt.value = val;
@@ -237,9 +238,9 @@ export class DatasetExportDialog {
     excTagsInput.setAttribute('data-dataset-field', 'excluded_tags');
 
     grid.append(
-      makeField('Output directory (under output/h3_datasets)', outputInput, true),
+      makeField(DATASET_EXPORT_COPY.outputDirLabel, outputInput, true),
       makeField('Minimum rating', ratingSelect),
-      makeField('File link mode', linkModeSelect),
+      makeField(DATASET_EXPORT_COPY.fileLinkModeLabel, linkModeSelect),
       makeField('Required tags (comma-separated)', reqTagsInput),
       makeField('Excluded tags (comma-separated)', excTagsInput),
     );
@@ -254,11 +255,11 @@ export class DatasetExportDialog {
     };
 
     const checks = el('div', 'h3cd-checks');
-    const activeOnly = makeCheck('active_only', 'Active timeline segments only (skip archived takes)', false);
-    const continuationOnly = makeCheck('continuation_only', 'Continuation segments only (carried_from / context frames)', false);
-    const includeVideo = makeCheck('include_video', 'Include played .mp4 video clips', true);
-    const includeOverlap = makeCheck('include_overlap', 'Include _overlap.mp4 seam sidecars', true);
-    const overwrite = makeCheck('overwrite', 'Overwrite existing non-empty output directory', false);
+    const activeOnly = makeCheck('active_only', DATASET_EXPORT_COPY.activeOnlyLabel, false);
+    const continuationOnly = makeCheck('continuation_only', DATASET_EXPORT_COPY.continuationOnlyLabel, false);
+    const includeVideo = makeCheck('include_video', DATASET_EXPORT_COPY.includeVideoLabel, true);
+    const includeOverlap = makeCheck('include_overlap', DATASET_EXPORT_COPY.includeOverlapLabel, true);
+    const overwrite = makeCheck('overwrite', DATASET_EXPORT_COPY.overwriteLabel, false);
     checks.append(activeOnly.wrap, continuationOnly.wrap, includeVideo.wrap, includeOverlap.wrap, overwrite.wrap);
     body.append(checks);
 
@@ -358,7 +359,7 @@ export class DatasetExportDialog {
         this.announcer?.announce(summaryText, {politeness: 'polite'});
         onSuccess?.(res);
       } catch (err) {
-        const errorText = err?.message || String(err);
+        const errorText = formatUserError(err, DATASET_EXPORT_COPY.defaultError);
         resultBox.hidden = false;
         resultBox.setAttribute('data-error', 'true');
         resultBox.append(el('div', null, errorText));

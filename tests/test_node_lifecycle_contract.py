@@ -9,6 +9,7 @@ ComfyUI/torch installed by installing lightweight in-memory stubs when external 
 """
 
 import asyncio
+import inspect
 import json
 import math
 import os
@@ -364,7 +365,26 @@ def _install_comfy_stubs_if_needed() -> None:
 
 
 EXPECTED_DEPRECATED = frozenset({"H3C_Sequence", "H3C_Continue", "H3C_Story"})
-LINKED_ONLY_OR_SHIM = frozenset({"H3C_ContinuationModel", "H3C_ClipLoraRouter", "H3C_Story"})
+LINKED_ONLY_OR_SHIM = frozenset({"H3C_Story"})
+SCALAR_WIDGET_KINDS = frozenset({"INT", "FLOAT", "COMBO"})
+
+
+def _schema_input_kind(inp) -> str | None:
+    """Return the normalized ComfyUI input type name for both _Port stubs and real comfy_api.latest.io inputs."""
+    for attr in ("kind", "io_type"):
+        val = getattr(inp, attr, None)
+        if isinstance(val, str) and val:
+            return val.upper()
+        if hasattr(val, "value") and isinstance(val.value, str) and val.value:
+            return val.value.upper()
+    get_io_type = getattr(inp, "get_io_type", None)
+    if callable(get_io_type):
+        val = get_io_type()
+        if isinstance(val, str) and val:
+            return val.upper()
+        if hasattr(val, "value") and isinstance(val.value, str) and val.value:
+            return val.value.upper()
+    return None
 
 MINIMAX_FILES = {
     "diffusion_models": ["minimax_h3_image_pruned_w4a8.safetensors"],
@@ -510,6 +530,18 @@ class NodeLifecycleContractTest(unittest.TestCase):
             with self.subTest(node=name):
                 self.assertIn("validate_inputs", node_cls.__dict__, f"{name} must implement validate_inputs")
                 self.assertIs(node_cls.validate_inputs(), True, f"{name}.validate_inputs() must accept omitted/linked inputs")
+                schema = node_cls.define_schema()
+                params = set(inspect.signature(node_cls.validate_inputs).parameters)
+                missing = [
+                    inp.id
+                    for inp in schema.inputs
+                    if _schema_input_kind(inp) in SCALAR_WIDGET_KINDS and inp.id not in params
+                ]
+                self.assertEqual(
+                    missing,
+                    [],
+                    f"{name}.validate_inputs is missing INT/FLOAT/COMBO schema parameters: {missing}",
+                )
 
     def _assert_valid(self, node_cls, **kwargs):
         result = node_cls.validate_inputs(**kwargs)
@@ -659,6 +691,18 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_invalid(core_nodes.H3C_Continue, context_frames="7")
         self._assert_invalid(core_nodes.H3C_Continue, audio_continuation="invalid")
 
+        for router_cls in (core_nodes.H3C_ContinuationModel, core_nodes.H3C_ClipLoraRouter):
+            self._assert_valid(router_cls)
+            self._assert_valid(router_cls, seam_lora_strength=0.0, seam_lora_scoped=False)
+            self._assert_valid(router_cls, seam_lora_strength=1.25, seam_lora_scoped=True)
+            self._assert_valid(router_cls, seam_lora_strength=2.0, seam_lora_scoped=None)
+            self._assert_invalid(router_cls, seam_lora_strength=-0.1)
+            self._assert_invalid(router_cls, seam_lora_strength=2.1)
+            self._assert_invalid(router_cls, seam_lora_strength=float("nan"))
+            self._assert_invalid(router_cls, seam_lora_strength=True)
+            self._assert_invalid(router_cls, seam_lora_scoped="yes")
+            self._assert_invalid(router_cls, seam_lora_scoped=1)
+
         self._assert_valid(core_nodes.H3C_SigmasTail, tail_steps=3, strength=0.5)
         self._assert_invalid(core_nodes.H3C_SigmasTail, tail_steps=0)
         self._assert_invalid(core_nodes.H3C_SigmasTail, strength=5.0)
@@ -697,13 +741,18 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_valid(
             protection.H3C_ContinuityProtection,
             strength=0.7, mode="full", attention_balance=1.0, attention_blocks="31-33, 47",
-            feature_guard=0.55, tail_noise_aug=0.0, on_context_windows="auto",
+            feature_guard=0.55, tail_noise_aug=0.0, seam_adapter_strength=0.5, on_context_windows="auto",
         )
+        self._assert_valid(protection.H3C_ContinuityProtection, seam_adapter_strength=0.0)
+        self._assert_valid(protection.H3C_ContinuityProtection, seam_adapter_strength=1.0)
         self._assert_valid(protection.H3C_ContinuityProtection, on_context_windows="error")
         self._assert_invalid(protection.H3C_ContinuityProtection, strength=2.0)
         self._assert_invalid(protection.H3C_ContinuityProtection, mode="invalid")
         self._assert_invalid(protection.H3C_ContinuityProtection, attention_blocks="not-a-block")
         self._assert_invalid(protection.H3C_ContinuityProtection, tail_noise_aug=0.9)
+        self._assert_invalid(protection.H3C_ContinuityProtection, seam_adapter_strength=-0.1)
+        self._assert_invalid(protection.H3C_ContinuityProtection, seam_adapter_strength=1.1)
+        self._assert_invalid(protection.H3C_ContinuityProtection, seam_adapter_strength=float("nan"))
         self._assert_invalid(protection.H3C_ContinuityProtection, on_context_windows="ignore")
 
         # SceneMap
@@ -717,20 +766,50 @@ class NodeLifecycleContractTest(unittest.TestCase):
             continuous_decode.H3C_ExportContinuousLatent,
             name="timeline", crf=16, codec="H.264", audio_normalize="raw",
             first_segment=1, last_segment=0, output_suffix="_continuous",
-            audio_core_ticks=256, audio_halo_ticks=40,
+            audio_core_ticks=256, audio_halo_ticks=40, container="auto", audio_format="auto",
         )
+        self._assert_valid(
+            continuous_decode.H3C_ExportContinuousLatent,
+            codec="ProRes 422", container="mov", audio_format="pcm_s24le",
+        )
+        self._assert_valid(
+            continuous_decode.H3C_ExportContinuousLatent,
+            codec="FFV1", container="auto", audio_format="flac",
+        )
+        # Linked codec (None) must not be falsely matched against default H.264 container rules.
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, container="mov")
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, container="mkv", audio_format="flac")
+        # Linked container (None) must not falsely reject an audio_format valid in another container.
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, codec="H.264", audio_format="flac")
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, name="../bad")
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, crf=99)
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, output_suffix="_full")
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, first_segment=3, last_segment=1)
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, container="avi")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, audio_format="mp3")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, codec="ProRes 422", container="mp4")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, codec="H.264", container="mp4", audio_format="flac")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, codec="H.264", container="auto", audio_format="flac")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, container="mp4", audio_format="flac")
+        with mock.patch("h3_continuity.delivery.probe_capabilities", side_effect=AssertionError("must not probe FFmpeg")):
+            self._assert_valid(
+                continuous_decode.H3C_ExportContinuousLatent,
+                codec="DNxHR", container="mov", audio_format="pcm_s24le",
+            )
 
         self._assert_valid(
             continuous_decode.H3C_ContextAVDecode,
             audio_normalize="raw", halo_ticks=40, core_ticks=256, video_output="full_clip",
+            vae_calibrator_strength=0.5,
         )
+        self._assert_valid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=0.0)
+        self._assert_valid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=1.0)
         self._assert_invalid(continuous_decode.H3C_ContextAVDecode, audio_normalize="loud")
         self._assert_invalid(continuous_decode.H3C_ContextAVDecode, halo_ticks=999)
         self._assert_invalid(continuous_decode.H3C_ContextAVDecode, video_output="half")
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=-0.05)
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=1.2)
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=float("inf"))
 
 
 if __name__ == "__main__":

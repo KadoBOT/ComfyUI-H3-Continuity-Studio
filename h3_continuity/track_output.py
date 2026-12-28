@@ -31,7 +31,7 @@ def _trim_offset(parsed, entries, box_id):
     return 0
 
 
-def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridges=None):
+def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridges=None, in_frame=None, out_frame=None):
     data = tracks.document(parsed)
     placements = tracks.placements(data)
     placement_by_id = {p['id']: p for p in placements}
@@ -124,6 +124,31 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
                             frame_bridge = eb_after
                             break
             append(frame, frame+1, span['outputStart']+frame-span['start'], sources, sound, frame_bridge)
+    has_range = in_frame is not None and out_frame is not None
+    if has_range:
+        total_frames = result[-1]['outputEnd'] if result else 0
+        if out_frame > total_frames:
+            raise ValueError(
+                f'Export range out_frame ({out_frame}) exceeds timeline length ({total_frames} frames).'
+            )
+        sliced = []
+        for row in result:
+            lo = max(in_frame, row['outputStart'])
+            hi = min(out_frame, row['outputEnd'])
+            if hi <= lo:
+                continue
+            delta = lo - row['outputStart']
+            new_len = hi - lo
+            sliced.append(dict(
+                start=row['start'] + delta,
+                end=row['start'] + delta + new_len,
+                outputStart=lo - in_frame,
+                outputEnd=hi - in_frame,
+                sources=[{**s, 'first': s['first'] + delta} for s in row['sources']],
+                sound=row['sound'],
+                bridgeId=row['bridgeId'],
+            ))
+        return sliced
     if loop_trim and result:
         last = result[-1]
         span_len = last['outputEnd'] - last['outputStart']
@@ -226,20 +251,46 @@ def _track_frames(path, picks, size, source_space, target_space='sRGB', *, check
         yield last
 
 
-def _prepare_rows(folder, name, parsed, manifest, crf, mode='full', *, active_bridges=None):
+def _prepare_rows(folder, name, parsed, manifest, crf, mode='full', *, active_bridges=None, delivery=None):
     """Prepare substituted entries, edit-list rows, and loop-trim state without decoding any video frames."""
+    spec = delivery or {}
+    in_frame = spec.get('in_frame')
+    out_frame = spec.get('out_frame')
+    has_range = in_frame is not None and out_frame is not None
     view = manifest
+    waiting_all = []
     if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
-        view, waiting = stacks.substitute(folder, parsed, manifest, len(parsed.boxes), crf, partial=mode!='full')
-        if waiting and mode == 'full':
-            return None, None, None, False, ' '.join(waiting)
+        view, waiting_all = stacks.substitute(
+            folder, parsed, manifest, len(parsed.boxes), crf, partial=(mode != 'full' or has_range)
+        )
+        if waiting_all and mode == 'full' and not has_range:
+            return None, None, None, False, ' '.join(waiting_all)
     entries = _entries(view)
     source = manifest.get('source')
     if mode == 'partial' and source:
         entries['source'] = dict(stem=name+'_source', frames=source['frames'], context_frames=0,
                                  video=dict(file=source['file'], fps=24), audio_sample_rate=None)
-    loop_trim = (mode == 'full' and rules.is_loop_trim_active(parsed))
-    spans, rows = edit_list(parsed, view, loop_trim=loop_trim, active_bridges=active_bridges), []
+    loop_trim = (mode == 'full' and not has_range and rules.is_loop_trim_active(parsed))
+    try:
+        spans = edit_list(
+            parsed, view, loop_trim=loop_trim, active_bridges=active_bridges,
+            in_frame=in_frame, out_frame=out_frame,
+        )
+    except ValueError as error:
+        return None, None, None, False, str(error)
+    if has_range and mode == 'full' and waiting_all:
+        box_index = {box.id: idx for idx, box in enumerate(parsed.boxes)}
+        used_indices = set()
+        for row in spans:
+            for s in row['sources']:
+                if s['id'] in box_index:
+                    used_indices.add(box_index[s['id']])
+            if row['sound'] in box_index:
+                used_indices.add(box_index[row['sound']])
+        range_waiting = stacks.waiting(folder, parsed, manifest, len(parsed.boxes), indices=used_indices)
+        if range_waiting:
+            return None, None, None, False, ' '.join(range_waiting)
+    rows = []
     note = ''
     for row in spans:
         missing = _missing(folder, parsed, row, entries)
@@ -335,8 +386,15 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     soundtrack_sound = None
     coverage = []
+    in_frame = spec.get('in_frame')
+    out_frame = spec.get('out_frame')
+    has_range = in_frame is not None and out_frame is not None
+    movie_offset = 0
     if soundtrack:
-        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(tracks.document(parsed)) if s['bridgeId']}
+        doc = tracks.document(parsed)
+        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(doc) if s['bridgeId']}
+        if has_range:
+            movie_offset = tracks.timeline_frame(doc, in_frame)['frame']
         priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
         for row, own in zip(rows, own_sound):
             cnt = row['outputEnd'] - row['outputStart']
@@ -373,7 +431,9 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                 entry_cov['own'] = own
             coverage.append(entry_cov)
         if spec.get('audio_routing', 'replace') != 'generated_only':
-            soundtrack_sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
+            soundtrack_sound = audio_tracks.soundtrack_audio(
+                soundtrack, coverage, loop_wrap=loop_trim, movie_offset=movie_offset
+            )
     sound = media.mix_audio_buses(
         generated_sound,
         soundtrack_sound,
@@ -383,7 +443,7 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         clip_protect=bool(spec.get('audio_clip_protection', True)),
     )
     slot_audios = (
-        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim)
+        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim, movie_offset=movie_offset)
         if (soundtrack and spec.get('export_stems'))
         else {}
     )
@@ -394,7 +454,7 @@ def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_b
     """Assemble multi-track routed mix, generated bus, and soundtrack slot stems without decoding video frames."""
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     view, entries, rows, loop_trim, note = _prepare_rows(
-        folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges
+        folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges, delivery=spec
     )
     if rows is None:
         raise ValueError(note)
@@ -420,7 +480,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
                       active_bridges=active_bridges, delivery=spec)
     view, entries, rows, loop_trim, note = _prepare_rows(
-        folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges
+        folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges, delivery=spec
     )
     if rows is None:
         return None, note
@@ -702,8 +762,22 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             out_fps=out_fps,
         )
     frames = rows[-1]['outputEnd']
-    clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
-             for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
+    in_frame = spec.get('in_frame')
+    out_frame = spec.get('out_frame')
+    if in_frame is not None and out_frame is not None:
+        clock = [
+            [
+                max(in_frame, s['outputStart']) - in_frame,
+                min(out_frame, s['outputEnd']) - max(in_frame, s['outputStart']),
+                s['start'] + (0 if s['bridgeId'] else max(in_frame, s['outputStart']) - s['outputStart']),
+                0 if s['bridgeId'] else 1,
+            ]
+            for s in tracks.output_spans(tracks.document(parsed))
+            if s['outputEnd'] > in_frame and s['outputStart'] < out_frame
+        ]
+    else:
+        clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
+                 for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
     record = dict(file=filename,sources=key,frames=frames,output_frames=encoded_frames,
                   fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
                   clock=clock,mode=mode,note=note)
