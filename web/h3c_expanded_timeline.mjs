@@ -5,6 +5,7 @@ import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6e8c0a0c201d';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=0a5ecf46596f';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=2774e8fce279';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=21b5c0370e2a';
@@ -12,7 +13,7 @@ import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarize
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=53303947e963';
 import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=3674cfc74770';
-import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ab0a0276217e';
+import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=064c7fd982f8';
 import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
@@ -36,7 +37,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
-import { placeClip } from './h3c_track_editor.mjs?v=76267a3e7fe4';
+import { placeClip } from './h3c_track_editor.mjs?v=d63a1ca29968';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -1398,8 +1399,8 @@ const CSS = `
 .h3cet-audio-handle.left { left: 0; }
 .h3cet-audio-handle.right { right: 0; }
 .h3cet-audio-handle::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 14px; transform: translate(-50%,-50%); border-radius: 2px; background: #9fe6ff; opacity: 0; pointer-events: none; }
-.h3cet-audio-clip:hover .h3cet-audio-handle::after, .h3cet-audio-handle:hover::after { opacity: 0.85; }
-.h3cet-audio-handle:hover { background: rgba(124,208,236,0.26); }
+.h3cet-audio-clip:hover .h3cet-audio-handle::after, .h3cet-audio-handle:hover::after, .h3cet-audio-handle:focus-visible::after { opacity: 0.85; }
+.h3cet-audio-handle:hover, .h3cet-audio-handle:focus-visible { background: rgba(124,208,236,0.26); }
 .h3cet-audio-wave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .h3cet-audio-meta { position: absolute; top: 3px; left: 6px; z-index: 3; display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; color: #c4e9f6; background: rgba(12,26,33,0.84); border: 1px solid rgba(79,167,196,0.38); border-radius: 4px; padding: 1px 6px; pointer-events: none; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cet-audio-slice { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.28); border-left: 2px solid #7cd0ec; border-right: 2px solid #7cd0ec; z-index: 2; pointer-events: none; }
@@ -6010,10 +6011,11 @@ export class ExpandedTimeline {
       };
     });
 
-    const structKey = JSON.stringify(clipModels.map((m) => [
+    const readOnlyAudio = (this.editor?.readOnly?.length ?? 0) > 0;
+    const structKey = JSON.stringify([readOnlyAudio, clipModels.map((m) => [
       m.clip.slot, m.title, m.isBoxLocked, m.disabled, Boolean(m.clip.in_full_video),
       m.peaks?.length ?? 0, m.srcDur, m.segments,
-    ]));
+    ])]);
 
     if (structKey !== this._audioStructKey) {
       this._audioStructKey = structKey;
@@ -6023,9 +6025,15 @@ export class ExpandedTimeline {
         const lane = el('div', 'h3cet-audio-lane');
         lane.dataset.audioSlot = m.clip.slot;
         const barEntries = [];
-        for (const seg of m.segments) {
+        for (let segIdx = 0; segIdx < m.segments.length; segIdx += 1) {
+          const seg = m.segments[segIdx];
           const bar = el('div', 'h3cet-audio-clip');
           bar.dataset.audioSlot = m.clip.slot;
+          bar.dataset.handleKey = seg.boxId
+            ? `expanded-audio-clip-${m.clip.slot}-${seg.boxId}`
+            : (m.segments.length > 1
+              ? `expanded-audio-clip-${m.clip.slot}-${segIdx}`
+              : `expanded-audio-clip-${m.clip.slot}`);
           if (seg.boxId) bar.dataset.audioBox = seg.boxId;
           bar.setAttribute('role', 'button');
           bar.tabIndex = 0;
@@ -6042,15 +6050,50 @@ export class ExpandedTimeline {
           const readOnlyAudio = (editorRef?.readOnly?.length ?? 0) > 0;
           if (!readOnlyAudio && !m.isBoxLocked) {
             if (model.audioSourceDuration(m.clip) !== null) {
+              const slot = m.clip.slot;
               for (const edge of ['left', 'right']) {
                 const handle = el('div', `h3cet-audio-handle ${edge}`);
                 handle.dataset.audioEdge = edge;
-                handle.title = `Drag to trim @${m.clip.slot} ${edge} edge`;
+                handle.title = `Drag or use Arrow keys to trim @${slot} ${edge} edge`;
                 handle.addEventListener('pointerdown', (event) => {
                   event.stopPropagation();
                   this._audioDragStart(event, m.clip, edge, bar);
                 });
-                handle.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); });
+                attachAccessibleSlider(handle, {
+                  handleKey: m.segments.length > 1
+                    ? `expanded-audio-trim-${edge}-${slot}-${segIdx}`
+                    : `expanded-audio-trim-${edge}-${slot}`,
+                  label: `Audio @${slot} trim ${edge}`,
+                  hintKind: 'audio',
+                  isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || editorRef?.promptDraftsReady?.() === false,
+                  getMin: () => {
+                    const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
+                    if (!live) return 0;
+                    if (edge === 'left') {
+                      const maxBack = Math.min(live.start, live.source_start);
+                      return Math.max(0, Math.round((live.start - maxBack) * model.FPS));
+                    }
+                    return Math.round((live.start + Math.min(1 / model.FPS, live.source_duration)) * model.FPS);
+                  },
+                  getMax: () => {
+                    const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
+                    if (!live) return 0;
+                    if (edge === 'left') {
+                      const minDur = Math.min(1 / model.FPS, live.source_duration);
+                      return Math.max(0, Math.round((live.start + live.duration - minDur) * model.FPS));
+                    }
+                    return Math.round((live.start + Math.max(0, live.source_duration - live.source_start)) * model.FPS);
+                  },
+                  getValue: () => {
+                    const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
+                    if (!live) return 0;
+                    return Math.round((edge === 'left' ? live.start : live.start + live.duration) * model.FPS);
+                  },
+                  step: 1,
+                  coarseStep: 10,
+                  formatValue: (v) => `${edge === 'left' ? 'Start' : 'End'} ${formatFrameTime(v, model.FPS)}`,
+                  onStep: (deltaFrames) => this._nudgeAudioTrim(slot, edge, deltaFrames),
+                });
                 bar.append(handle);
               }
             }
@@ -6067,7 +6110,34 @@ export class ExpandedTimeline {
           };
           bar.addEventListener('click', onSelectAudio);
           bar.addEventListener('keydown', (event) => {
+            if (event.defaultPrevented) return;
+            if (event.target && event.target !== bar && event.target.getAttribute?.('role') === 'slider') {
+              if (event.key === 'Delete' || event.key === 'Backspace') {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+              return;
+            }
             if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectAudio(event); return; }
+            if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (readOnlyAudio || editorRef?.promptDraftsReady?.() === false) return;
+              const prevBars = this.audioTrack.querySelectorAll?.('.h3cet-audio-clip') ?? [];
+              const prevIndex = Math.max(0, [...prevBars].indexOf(bar));
+              this._closeSubPopover();
+              if (!removeAudioClip(editorRef, m.clip.slot)) return;
+              if (this.active) this.render();
+              const remaining = [...(this.audioTrack.querySelectorAll?.('.h3cet-audio-clip') ?? [])];
+              const nextFocus = remaining[Math.min(prevIndex, remaining.length - 1)] ?? null;
+              if (nextFocus) {
+                nextFocus.focus?.({ preventScroll: true });
+              } else {
+                if (this.audioTrack.tabIndex < 0 && this.audioTrack.getAttribute?.('tabindex') == null) this.audioTrack.tabIndex = -1;
+                this.audioTrack.focus?.({ preventScroll: true });
+              }
+              return;
+            }
             if (!m.isBoxLocked && !readOnlyAudio && editorRef?.promptDraftsReady?.() !== false && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
               event.preventDefault();
               event.stopPropagation();
@@ -6087,13 +6157,28 @@ export class ExpandedTimeline {
         laneRecords.push({ slot: m.clip.slot, lane, barEntries, sliceHost, slicePool: [] });
       }
       this._audioLayoutState = { totalSec, laneRecords };
-      this.audioTrack.replaceChildren(...lanes);
+      preserveHandleFocus(this.audioTrack, () => {
+        this.audioTrack.replaceChildren(...lanes);
+      });
     } else if (this._audioLayoutState) {
       this._audioLayoutState.totalSec = totalSec;
     }
 
     this._positionAudioBars();
     this._updateAudioSlices(state, selIdx, renderIndex);
+  }
+
+  _nudgeAudioTrim(slot, edge, deltaFrames) {
+    const editor = this.editor;
+    if (!editor || (editor.readOnly?.length ?? 0) > 0 || editor.promptDraftsReady?.() === false || !deltaFrames) return;
+    const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
+    if (!live || live.box_windows || model.audioSourceDuration(live) === null) return;
+    const next = model.editAudioClip(live, edge, deltaFrames / model.FPS);
+    if (next.start === live.start && next.duration === live.duration && next.source_start === live.source_start) return;
+    editor.host?.undoStep?.();
+    Object.assign(live, next);
+    editor.commit();
+    editor.host?.undoStep?.();
   }
 
   _positionAudioBars() {

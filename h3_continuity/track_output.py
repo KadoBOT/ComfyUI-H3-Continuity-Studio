@@ -609,6 +609,22 @@ def state(folder, mode, quality='master'):
         return {'building': bool(thread and thread.is_alive()), 'key': job.get('key'), 'error': job.get('error')}
 
 
+def delivery_state(folder):
+    """{"building": bool, "error": str or None} for any track delivery job in `folder`."""
+    norm = os.path.normcase(folder)
+    with _LOCK:
+        error = None
+        for (job_folder, _mode, quality), job in _JOBS.items():
+            if job_folder != norm or not isinstance(quality, str) or not quality.startswith('delivery:'):
+                continue
+            thread = job.get('thread')
+            if thread and thread.is_alive():
+                return {'building': True, 'error': None}
+            if job.get('error'):
+                error = job['error']
+        return {'building': False, 'error': error}
+
+
 def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None,
            delivery=None):
     """Nonblocking status/save integration, with immutable content-addressed movie files."""
