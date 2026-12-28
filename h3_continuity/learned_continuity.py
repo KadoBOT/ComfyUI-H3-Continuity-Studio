@@ -216,9 +216,196 @@ def _extract_leading_frozen_tokens(denoise_mask: torch.Tensor | None, t_tok: int
     if int(mask3d.shape[0]) != int(t_tok):
         return 0
     per_tok_active = mask3d.float().amax(dim=(-2, -1)) >= 0.5
-    if not bool(per_tok_active.any()):
-        return 0
-    return int(per_tok_active.to(torch.int64).argmax().item())
+    first_active = per_tok_active.to(torch.int64).argmax()
+    c_tok_tensor = torch.where(per_tok_active.any(), first_active, first_active.new_zeros(()))
+    return int(c_tok_tensor.item())
+
+
+def _build_seam_weights(
+    seq_len: int,
+    va: int,
+    vb: int,
+    t_tok: int,
+    frame_rows: int,
+    c_tok: int,
+    seam_window_tokens: int,
+    *,
+    device: torch.device,
+) -> torch.Tensor:
+    """Build vectorized FP32 temporal seam weights ``[seq_len, 1]`` with linear ramp and cosine decay."""
+    weights = torch.zeros(seq_len, 1, device=device, dtype=torch.float32)
+    t_weights = torch.zeros(t_tok, device=device, dtype=torch.float32)
+    win = max(1, int(seam_window_tokens))
+    lo = max(0, c_tok - 2)
+    hi = min(t_tok, c_tok + int(seam_window_tokens))
+    if lo < hi:
+        ramp_hi = min(c_tok, hi)
+        if lo < ramp_hi:
+            denom = float(max(1, c_tok - lo))
+            ti_ramp = torch.arange(lo, ramp_hi, device=device, dtype=torch.float32)
+            t_weights[lo:ramp_hi] = 0.5 * (ti_ramp - float(lo) + 1.0) / denom
+        decay_lo = max(lo, c_tok)
+        if decay_lo < hi:
+            ti_decay = torch.arange(decay_lo, hi, device=device, dtype=torch.float32)
+            u = ((ti_decay - float(c_tok)) / float(win)).clamp(max=1.0)
+            t_weights[decay_lo:hi] = 0.5 * (1.0 + torch.cos(math.pi * u))
+    weights[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
+    return weights
+
+
+class _SidecarLoRARunner:
+    """Wrapper-scoped sidecar LoRA hook runner with thread-safe device cache and hoisted seam mask."""
+
+    def __init__(
+        self,
+        dm: nn.Module,
+        parsed_pairs: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor, float]],
+        *,
+        seam_scoped: bool,
+        seam_window_tokens: int,
+    ) -> None:
+        self._seam_scoped = bool(seam_scoped)
+        self._seam_window_tokens = int(seam_window_tokens)
+        self._lock = threading.Lock()
+        self._dev_cache: dict[str, dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]]] = {}
+        self._active_calls = 0
+
+        blocks = getattr(dm, "blocks", None)
+        targets: list[tuple[nn.Module, int, str, torch.Tensor, torch.Tensor, float]] = []
+        if blocks is not None:
+            num_blocks = len(blocks)
+            for (b_idx, proj_name), (d_w, u_w, sc) in parsed_pairs.items():
+                if 0 <= b_idx < num_blocks:
+                    attn = getattr(blocks[b_idx], "attn", None)
+                    proj_mod = getattr(attn, proj_name, None) if attn is not None else None
+                    if proj_mod is not None:
+                        targets.append((proj_mod, b_idx, proj_name, d_w, u_w, sc))
+        self._targets: tuple[tuple[nn.Module, int, str, torch.Tensor, torch.Tensor, float], ...] = tuple(targets)
+
+    def _get_device_weights(
+        self,
+        b_idx: int,
+        proj_name: str,
+        down_cpu: torch.Tensor,
+        up_cpu: torch.Tensor,
+        device: torch.device,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        dev_key = str(device)
+        key = (b_idx, proj_name)
+        with self._lock:
+            per_dev = self._dev_cache.get(dev_key)
+            if per_dev is None:
+                per_dev = {}
+                self._dev_cache[dev_key] = per_dev
+            pair = per_dev.get(key)
+            if pair is None:
+                pair = (down_cpu.to(device=device), up_cpu.to(device=device))
+                per_dev[key] = pair
+            return pair
+
+    def run(
+        self,
+        run_fn: Any,
+        denoise_mask: torch.Tensor | None,
+        transformer_options: dict[str, Any] | None,
+    ) -> Any:
+        if not self._targets:
+            return run_fn()
+
+        c_tok = 0
+        mask_t = 0
+        if self._seam_scoped:
+            if self._seam_window_tokens <= 0 or transformer_options is None:
+                return run_fn()
+            if denoise_mask is None or not torch.is_tensor(denoise_mask) or denoise_mask.ndim not in (3, 4, 5):
+                return run_fn()
+            mask_t = int(denoise_mask.shape[-3])
+            if mask_t <= 0:
+                return run_fn()
+            c_tok = _extract_leading_frozen_tokens(denoise_mask, mask_t)
+            # Clip 1 (unmasked t2va / all-1s -> c_tok == 0) or fully frozen clips have no continuation seam:
+            # seam_scoped=True must be a strict no-op (0.0 weight) rather than applying full LoRA globally.
+            if c_tok <= 0:
+                return run_fn()
+
+        step_weights: dict[tuple[int, str], torch.Tensor | None] = {}
+        step_devices: set[str] = set()
+        owner_tid = threading.get_ident()
+
+        def _resolve_step_weights(seq_len: int, device: torch.device) -> torch.Tensor | None:
+            wk = (seq_len, str(device))
+            if wk in step_weights:
+                return step_weights[wk]
+            layout = transformer_options.get("minimax_h3_layout") if transformer_options is not None else None
+            v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
+            sig = getattr(layout, "signature", None)
+            if v_span is None or not sig or len(sig) < 4 or seq_len != getattr(layout, "seq_len", -1):
+                step_weights[wk] = None
+                return None
+            va, vb = v_span
+            t_tok = int(sig[1])
+            if t_tok != mask_t:
+                step_weights[wk] = None
+                return None
+            frame_rows = (vb - va) // max(1, t_tok)
+            if frame_rows <= 0 or va + t_tok * frame_rows != vb:
+                step_weights[wk] = None
+                return None
+            w = _build_seam_weights(
+                seq_len,
+                va,
+                vb,
+                t_tok,
+                frame_rows,
+                c_tok,
+                self._seam_window_tokens,
+                device=device,
+            )
+            step_weights[wk] = w
+            return w
+
+        def _make_hook(b_idx: int, proj_name: str, down_cpu: torch.Tensor, up_cpu: torch.Tensor, sc: float):
+            def _hook(_mod: nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> torch.Tensor:
+                if (
+                    threading.get_ident() != owner_tid
+                    or not inputs
+                    or not torch.is_tensor(inputs[0])
+                    or not torch.is_tensor(output)
+                ):
+                    return output
+                x_in = inputs[0]
+
+                weights: torch.Tensor | None = None
+                if self._seam_scoped:
+                    weights = _resolve_step_weights(int(x_in.shape[0]), x_in.device)
+                    if weights is None:
+                        return output
+
+                step_devices.add(str(x_in.device))
+                d_w, u_w = self._get_device_weights(b_idx, proj_name, down_cpu, up_cpu, x_in.device)
+                delta = ((x_in.float() @ d_w.T) @ u_w.T) * sc
+                if weights is not None:
+                    delta = delta * weights
+                return output + delta.to(dtype=output.dtype)
+
+            return _hook
+
+        handles = []
+        with self._lock:
+            self._active_calls += 1
+        try:
+            for proj_mod, b_idx, proj_name, d_w, u_w, sc in self._targets:
+                handles.append(proj_mod.register_forward_hook(_make_hook(b_idx, proj_name, d_w, u_w, sc)))
+            return run_fn()
+        finally:
+            for h in handles:
+                h.remove()
+            with self._lock:
+                self._active_calls -= 1
+                if self._active_calls == 0 and step_devices:
+                    stale = [k for k in self._dev_cache if k not in step_devices]
+                    for k in stale:
+                        del self._dev_cache[k]
 
 
 class PhasePhotometricProjector(nn.Module):
@@ -860,90 +1047,24 @@ def apply_seam_continuity_lora(
         if len(parts) == 5 and parts[0] == "diffusion_model" and parts[1] == "blocks" and parts[3] == "attn":
             b_idx = int(parts[2])
             proj_name = parts[4]
-            down_w = tensor.detach().float()
-            up_w = lora_sd[up_key].detach().float()
+            down_w = tensor.detach().to(device="cpu", dtype=torch.float32)
+            up_w = lora_sd[up_key].detach().to(device="cpu", dtype=torch.float32)
             rank = int(down_w.shape[0])
             alpha_val = float(lora_sd[alpha_key].item()) if alpha_key in lora_sd else float(rank)
             scale = eff_strength * (alpha_val / max(1, rank))
             parsed_pairs[(b_idx, proj_name)] = (down_w, up_w, scale)
-
-    def _run_with_sidecar_hooks(
-        dm: nn.Module,
-        run_fn: Any,
-        denoise_mask: torch.Tensor | None,
-        transformer_options: dict[str, Any] | None,
-    ) -> Any:
-        handles = []
-        blocks = getattr(dm, "blocks", None)
-        if blocks is None:
-            return run_fn()
-        dev_cache: dict[tuple[int, str, str], tuple[torch.Tensor, torch.Tensor]] = {}
-
-        def _make_hook(b_idx: int, proj_name: str, down_cpu: torch.Tensor, up_cpu: torch.Tensor, sc: float):
-            def _hook(_mod: nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> torch.Tensor:
-                if not inputs or not torch.is_tensor(inputs[0]) or not torch.is_tensor(output):
-                    return output
-                x_in = inputs[0]
-
-                weights: torch.Tensor | None = None
-                if seam_scoped:
-                    if seam_window_tokens <= 0 or transformer_options is None:
-                        return output
-                    layout = transformer_options.get("minimax_h3_layout")
-                    v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
-                    sig = getattr(layout, "signature", None)
-                    if v_span is None or not sig or len(sig) < 4 or x_in.shape[0] != getattr(layout, "seq_len", -1):
-                        return output
-                    va, vb = v_span
-                    t_tok = int(sig[1])
-                    frame_rows = (vb - va) // max(1, t_tok)
-                    if frame_rows <= 0 or va + t_tok * frame_rows != vb:
-                        return output
-                    c_tok = _extract_leading_frozen_tokens(denoise_mask, t_tok)
-                    # Clip 1 (unmasked t2va / all-1s -> c_tok == 0) or fully frozen clips have no continuation seam:
-                    # seam_scoped=True must be a strict no-op (0.0 weight) rather than applying full LoRA globally.
-                    if c_tok <= 0:
-                        return output
-                    weights = torch.zeros(x_in.shape[0], 1, device=x_in.device, dtype=torch.float32)
-                    t_weights = torch.zeros(t_tok, device=x_in.device, dtype=torch.float32)
-                    lo = max(0, c_tok - 2)
-                    hi = min(t_tok, c_tok + int(seam_window_tokens))
-                    for ti in range(lo, hi):
-                        if ti < c_tok:
-                            t_weights[ti] = 0.5 * (ti - lo + 1) / max(1, c_tok - lo)
-                        else:
-                            u = (ti - c_tok) / float(max(1, seam_window_tokens))
-                            t_weights[ti] = 0.5 * (1.0 + math.cos(math.pi * min(1.0, u)))
-                    weights[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
-
-                ck = (b_idx, proj_name, str(x_in.device))
-                if ck not in dev_cache:
-                    dev_cache[ck] = (down_cpu.to(device=x_in.device), up_cpu.to(device=x_in.device))
-                d_w, u_w = dev_cache[ck]
-                delta = ((x_in.float() @ d_w.T) @ u_w.T) * sc
-                if weights is not None:
-                    delta = delta * weights
-                return output + delta.to(dtype=output.dtype)
-
-            return _hook
-
-        try:
-            for (b_idx, proj_name), (d_w, u_w, sc) in parsed_pairs.items():
-                if 0 <= b_idx < len(blocks):
-                    attn = getattr(blocks[b_idx], "attn", None)
-                    proj_mod = getattr(attn, proj_name, None) if attn is not None else None
-                    if proj_mod is not None:
-                        handles.append(proj_mod.register_forward_hook(_make_hook(b_idx, proj_name, d_w, u_w, sc)))
-            return run_fn()
-        finally:
-            for h in handles:
-                h.remove()
 
     if hasattr(model, "clone") and hasattr(model, "model_options"):
         import comfy.patcher_extension as pe
 
         cloned = model.clone()
         dm = cloned.model.diffusion_model
+        runner = _SidecarLoRARunner(
+            dm,
+            parsed_pairs,
+            seam_scoped=seam_scoped,
+            seam_window_tokens=seam_window_tokens,
+        )
 
         def _wrapper(
             executor: Any,
@@ -956,8 +1077,7 @@ def apply_seam_continuity_lora(
             audio_denoise_mask: Any = None,
             **kwargs: Any,
         ) -> Any:
-            return _run_with_sidecar_hooks(
-                dm,
+            return runner.run(
                 lambda: executor(
                     x,
                     timestep,
@@ -987,12 +1107,17 @@ def apply_seam_continuity_lora(
             def __init__(self, inner: nn.Module):
                 super().__init__()
                 self.inner = inner
+                self._sidecar = _SidecarLoRARunner(
+                    inner,
+                    parsed_pairs,
+                    seam_scoped=seam_scoped,
+                    seam_window_tokens=seam_window_tokens,
+                )
 
             def forward(self, x: Any, timestep: Any, context: Any, transformer_options: dict[str, Any] | None = None, **kwargs: Any) -> Any:
                 t_opts = transformer_options if transformer_options is not None else {}
                 dmask = kwargs.get("denoise_mask")
-                return _run_with_sidecar_hooks(
-                    self.inner,
+                return self._sidecar.run(
                     lambda: self.inner(x, timestep, context, transformer_options=t_opts, **kwargs),
                     dmask,
                     t_opts,

@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import gc
+import math
 import os
 import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
+import weakref
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import torch
+import torch.nn as nn
+from safetensors.torch import save_file
 
 from h3_continuity import learned_continuity as lc
 
@@ -384,6 +392,484 @@ class LearnedContinuityTests(unittest.TestCase):
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, env=env)
         self.assertEqual(proc.returncode, 0, f"Subprocess MiniMaxH3Model LoRA test failed:\n{proc.stderr}\n{proc.stdout}")
+
+    @staticmethod
+    def _make_mock_16proj_model_and_lora(
+        tmp_dir: Path,
+        *,
+        hidden_dim: int = 32,
+        seed: int = 2026,
+    ) -> tuple[nn.Module, Path]:
+        """Build a compact 16-projection diffusion model matching ``SEAM_LORA_BLOCKS`` and a matching LoRA file."""
+
+        class _MockAttn(nn.Module):
+            def __init__(self, dim: int):
+                super().__init__()
+                self.qkv_proj = nn.Linear(dim, dim, bias=False)
+                self.out_proj = nn.Linear(dim, dim, bias=False)
+
+        class _MockBlock(nn.Module):
+            def __init__(self, dim: int):
+                super().__init__()
+                self.attn = _MockAttn(dim)
+
+        class _MockH3DiffusionModel(nn.Module):
+            def __init__(self, num_blocks: int, dim: int):
+                super().__init__()
+                self.blocks = nn.ModuleList([_MockBlock(dim) for _ in range(num_blocks)])
+
+            def forward(
+                self,
+                x: torch.Tensor,
+                timestep: torch.Tensor,
+                context: torch.Tensor,
+                transformer_options: dict | None = None,
+                **kwargs,
+            ) -> torch.Tensor:
+                t_tok = int(kwargs.get("t_tok", 10))
+                frame_rows = int(kwargs.get("frame_rows", 4))
+                va = 2
+                vb = va + t_tok * frame_rows
+                if transformer_options is not None and "minimax_h3_layout" not in transformer_options:
+                    transformer_options["minimax_h3_layout"] = SimpleNamespace(
+                        segments=((0, va, "text"), (va, vb, "video")),
+                        signature=(1, t_tok, 2, 2),
+                        seq_len=int(x.shape[0]),
+                    )
+                h = x
+                for b_idx in lc.SEAM_LORA_BLOCKS:
+                    blk = self.blocks[b_idx]
+                    h = blk.attn.out_proj(blk.attn.qkv_proj(h))
+                return h
+
+        torch.manual_seed(seed)
+        dm = _MockH3DiffusionModel(max(lc.SEAM_LORA_BLOCKS) + 1, hidden_dim)
+        for p in dm.parameters():
+            nn.init.normal_(p, mean=0.0, std=0.05)
+        dm.requires_grad_(False)
+        dm.eval()
+
+        lora_path = tmp_dir / "mock_16proj_lora.safetensors"
+        lora_sd: dict[str, torch.Tensor] = {}
+        for b_idx in lc.SEAM_LORA_BLOCKS:
+            for proj in ("qkv_proj", "out_proj"):
+                prefix = f"diffusion_model.blocks.{b_idx}.attn.{proj}"
+                lora_sd[f"{prefix}.lora_down.weight"] = torch.randn(lc.SEAM_LORA_RANK, hidden_dim) * 0.2
+                lora_sd[f"{prefix}.lora_up.weight"] = torch.randn(hidden_dim, lc.SEAM_LORA_RANK) * 0.2
+                lora_sd[f"{prefix}.alpha"] = torch.tensor(float(lc.SEAM_LORA_RANK))
+        save_file(lora_sd, str(lora_path))
+        return dm, lora_path
+
+    @staticmethod
+    def _run_legacy_sidecar_step(
+        dm: nn.Module,
+        parsed_pairs: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor, float]],
+        x: torch.Tensor,
+        t_step: torch.Tensor,
+        ctx: torch.Tensor,
+        *,
+        denoise_mask: torch.Tensor | None,
+        transformer_options: dict | None,
+        seam_scoped: bool,
+        seam_window_tokens: int,
+        counters: dict[str, int] | None = None,
+        **kwargs,
+    ) -> torch.Tensor:
+        """Exact pre-optimization sidecar hook implementation for parity and benchmark comparison."""
+        handles = []
+        blocks = getattr(dm, "blocks", None)
+        if blocks is None:
+            return dm(x, t_step, ctx, transformer_options=transformer_options, denoise_mask=denoise_mask, **kwargs)
+        dev_cache: dict[tuple[int, str, str], tuple[torch.Tensor, torch.Tensor]] = {}
+
+        def _make_hook(b_idx: int, proj_name: str, down_cpu: torch.Tensor, up_cpu: torch.Tensor, sc: float):
+            def _hook(_mod: nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> torch.Tensor:
+                if not inputs or not torch.is_tensor(inputs[0]) or not torch.is_tensor(output):
+                    return output
+                x_in = inputs[0]
+
+                weights: torch.Tensor | None = None
+                if seam_scoped:
+                    if seam_window_tokens <= 0 or transformer_options is None:
+                        return output
+                    layout = transformer_options.get("minimax_h3_layout")
+                    v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
+                    sig = getattr(layout, "signature", None)
+                    if v_span is None or not sig or len(sig) < 4 or x_in.shape[0] != getattr(layout, "seq_len", -1):
+                        return output
+                    va, vb = v_span
+                    t_tok = int(sig[1])
+                    frame_rows = (vb - va) // max(1, t_tok)
+                    if frame_rows <= 0 or va + t_tok * frame_rows != vb:
+                        return output
+                    c_tok = lc._extract_leading_frozen_tokens(denoise_mask, t_tok)
+                    if c_tok <= 0:
+                        return output
+                    if counters is not None:
+                        counters["mask_builds"] += 1
+                    weights = torch.zeros(x_in.shape[0], 1, device=x_in.device, dtype=torch.float32)
+                    t_weights = torch.zeros(t_tok, device=x_in.device, dtype=torch.float32)
+                    lo = max(0, c_tok - 2)
+                    hi = min(t_tok, c_tok + int(seam_window_tokens))
+                    for ti in range(lo, hi):
+                        if ti < c_tok:
+                            t_weights[ti] = 0.5 * (ti - lo + 1) / max(1, c_tok - lo)
+                        else:
+                            u = (ti - c_tok) / float(max(1, seam_window_tokens))
+                            t_weights[ti] = 0.5 * (1.0 + math.cos(math.pi * min(1.0, u)))
+                    weights[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
+
+                ck = (b_idx, proj_name, str(x_in.device))
+                if ck not in dev_cache:
+                    if counters is not None:
+                        counters["weight_transfers"] += 2
+                    dev_cache[ck] = (down_cpu.to(device=x_in.device), up_cpu.to(device=x_in.device))
+                d_w, u_w = dev_cache[ck]
+                delta = ((x_in.float() @ d_w.T) @ u_w.T) * sc
+                if weights is not None:
+                    delta = delta * weights
+                return output + delta.to(dtype=output.dtype)
+
+            return _hook
+
+        try:
+            for (b_idx, proj_name), (d_w, u_w, sc) in parsed_pairs.items():
+                if 0 <= b_idx < len(blocks):
+                    attn = getattr(blocks[b_idx], "attn", None)
+                    proj_mod = getattr(attn, proj_name, None) if attn is not None else None
+                    if proj_mod is not None:
+                        handles.append(proj_mod.register_forward_hook(_make_hook(b_idx, proj_name, d_w, u_w, sc)))
+            return dm(x, t_step, ctx, transformer_options=transformer_options, denoise_mask=denoise_mask, **kwargs)
+        finally:
+            for h in handles:
+                h.remove()
+
+    @staticmethod
+    def _parse_lora_pairs(lora_path: Path, strength: float) -> dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor, float]]:
+        lora_sd = lc.load_seam_continuity_lora_tensors(path=lora_path, use_cache=False)
+        parsed: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor, float]] = {}
+        for key, tensor in lora_sd.items():
+            if not key.endswith(".lora_down.weight"):
+                continue
+            base = key[: -len(".lora_down.weight")]
+            up_key = f"{base}.lora_up.weight"
+            alpha_key = f"{base}.alpha"
+            parts = base.split(".")
+            b_idx = int(parts[2])
+            proj_name = parts[4]
+            down_w = tensor.detach().to(device="cpu", dtype=torch.float32)
+            up_w = lora_sd[up_key].detach().to(device="cpu", dtype=torch.float32)
+            rank = int(down_w.shape[0])
+            alpha_val = float(lora_sd[alpha_key].item()) if alpha_key in lora_sd else float(rank)
+            parsed[(b_idx, proj_name)] = (down_w, up_w, float(strength) * (alpha_val / max(1, rank)))
+        return parsed
+
+    def test_sidecar_lora_parity_and_noop_exact_equality(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp))
+            parsed_pairs = self._parse_lora_pairs(lora_path, strength=1.0)
+            self.assertEqual(len(parsed_pairs), 16)
+
+            t_tok, frame_rows = 10, 4
+            seq_len = 2 + t_tok * frame_rows
+            torch.manual_seed(77)
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([500.0])
+            ctx = torch.randn(1, 2, 32)
+
+            with torch.no_grad():
+                clean_out = dm(x, t_step, ctx, transformer_options={}, t_tok=t_tok, frame_rows=frame_rows)
+
+                # Parity across multiple c_tok and seam_window_tokens configurations in FP32 (< 1e-6)
+                for c_tok in (1, 2, 3, 5):
+                    dmask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+                    dmask[:, :, :c_tok] = 0.0
+                    for win in (1, 4, 8):
+                        hooked = lc.apply_seam_continuity_lora(
+                            dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=win
+                        )
+                        ref = self._run_legacy_sidecar_step(
+                            dm,
+                            parsed_pairs,
+                            x,
+                            t_step,
+                            ctx,
+                            denoise_mask=dmask,
+                            transformer_options={},
+                            seam_scoped=True,
+                            seam_window_tokens=win,
+                            t_tok=t_tok,
+                            frame_rows=frame_rows,
+                        )
+                        got = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                        max_err = float((got - ref).abs().max().item())
+                        self.assertLess(max_err, 1e-6, f"FP32 parity drift for c_tok={c_tok}, win={win}: {max_err}")
+                        self.assertGreater(float((got - clean_out).abs().max().item()), 1e-5)
+
+                # Parity when seam_scoped=False
+                hooked_unscoped = lc.apply_seam_continuity_lora(dm, strength=1.0, path=lora_path, seam_scoped=False)
+                ref_unscoped = self._run_legacy_sidecar_step(
+                    dm,
+                    parsed_pairs,
+                    x,
+                    t_step,
+                    ctx,
+                    denoise_mask=None,
+                    transformer_options={},
+                    seam_scoped=False,
+                    seam_window_tokens=8,
+                    t_tok=t_tok,
+                    frame_rows=frame_rows,
+                )
+                got_unscoped = hooked_unscoped(x, t_step, ctx, transformer_options={}, t_tok=t_tok, frame_rows=frame_rows)
+                self.assertLess(float((got_unscoped - ref_unscoped).abs().max().item()), 1e-6)
+
+                # Exact equality on c_tok == 0 / no-op steps
+                hooked_scoped = lc.apply_seam_continuity_lora(
+                    dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=8
+                )
+                for noop_mask in (None, torch.ones(1, 1, t_tok, 2, 2), torch.zeros(1, 1, t_tok, 2, 2)):
+                    out_noop = hooked_scoped(
+                        x, t_step, ctx, transformer_options={}, denoise_mask=noop_mask, t_tok=t_tok, frame_rows=frame_rows
+                    )
+                    self.assertTrue(torch.equal(out_noop, clean_out))
+
+                hooked_zero_win = lc.apply_seam_continuity_lora(
+                    dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=0
+                )
+                dmask_active = torch.ones(1, 1, t_tok, 2, 2)
+                dmask_active[:, :, :3] = 0.0
+                out_zero_win = hooked_zero_win(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask_active, t_tok=t_tok, frame_rows=frame_rows
+                )
+                self.assertTrue(torch.equal(out_zero_win, clean_out))
+
+    def test_sidecar_lora_caches_weights_hoists_mask_skips_noop_and_evicts_stale_devices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp))
+            t_tok, frame_rows = 10, 4
+            seq_len = 2 + t_tok * frame_rows
+            torch.manual_seed(101)
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([500.0])
+            ctx = torch.randn(1, 2, 32)
+            dmask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            dmask[:, :, :3] = 0.0
+
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=8
+            )
+            runner = hooked._sidecar
+            self.assertEqual(len(runner._targets), 16)
+            tracked_ids = {id(t[3]) for t in runner._targets} | {id(t[4]) for t in runner._targets}
+
+            orig_to = torch.Tensor.to
+            orig_extract = lc._extract_leading_frozen_tokens
+            orig_build_weights = lc._build_seam_weights
+            orig_reg_hook = nn.Module.register_forward_hook
+            counts = {"transfers": 0, "extract": 0, "mask_builds": 0, "hook_regs": 0}
+
+            def _counting_to(tensor_self: torch.Tensor, *args, **kwargs):
+                if id(tensor_self) in tracked_ids:
+                    counts["transfers"] += 1
+                return orig_to(tensor_self, *args, **kwargs)
+
+            def _counting_extract(mask, t_len):
+                counts["extract"] += 1
+                return orig_extract(mask, t_len)
+
+            def _counting_build(*args, **kwargs):
+                counts["mask_builds"] += 1
+                return orig_build_weights(*args, **kwargs)
+
+            def _counting_reg_hook(mod_self, *args, **kwargs):
+                counts["hook_regs"] += 1
+                return orig_reg_hook(mod_self, *args, **kwargs)
+
+            num_steps = 10
+            with (
+                torch.no_grad(),
+                mock.patch.object(torch.Tensor, "to", _counting_to),
+                mock.patch.object(lc, "_extract_leading_frozen_tokens", _counting_extract),
+                mock.patch.object(lc, "_build_seam_weights", _counting_build),
+                mock.patch.object(nn.Module, "register_forward_hook", _counting_reg_hook),
+            ):
+                ref_out = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                for _ in range(num_steps - 1):
+                    out = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+                    self.assertTrue(torch.equal(out, ref_out))
+
+                # Weights transfer at most once per projection tensor per device (16 * 2 = 32)
+                self.assertEqual(counts["transfers"], 32)
+                # Frozen-token extraction and seam mask build run once per forward pass (not 16x per step)
+                self.assertEqual(counts["extract"], num_steps)
+                self.assertEqual(counts["mask_builds"], num_steps)
+                self.assertEqual(set(runner._dev_cache.keys()), {"cpu"})
+
+                # Strict no-op steps skip registering forward hooks completely
+                reg_before_noop = counts["hook_regs"]
+                for noop_mask in (None, torch.ones(1, 1, t_tok, 2, 2), torch.zeros(1, 1, t_tok, 2, 2)):
+                    _ = hooked(x, t_step, ctx, transformer_options={}, denoise_mask=noop_mask, t_tok=t_tok, frame_rows=frame_rows)
+                self.assertEqual(counts["hook_regs"], reg_before_noop)
+
+                # Device switch (cpu -> meta) transfers once for meta and evicts stale cpu cache entry
+                dm_meta = dm.to("meta")
+                hooked_meta = lc.apply_seam_continuity_lora(
+                    dm_meta, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=8
+                )
+                # Reuse the same runner against meta tensors via a meta-compatible forward pass
+                runner._dev_cache["stale_device_entry"] = runner._dev_cache["cpu"]
+                _ = hooked_meta(
+                    torch.empty(seq_len, 32, device="meta"),
+                    t_step,
+                    ctx,
+                    transformer_options={},
+                    denoise_mask=dmask,
+                    t_tok=t_tok,
+                    frame_rows=frame_rows,
+                )
+                self.assertEqual(set(hooked_meta._sidecar._dev_cache.keys()), {"meta"})
+
+                # Source CPU tensors remain immutable on CPU
+                for _, _, _, down_cpu, up_cpu, _ in hooked_meta._sidecar._targets:
+                    self.assertEqual(down_cpu.device, torch.device("cpu"))
+                    self.assertEqual(up_cpu.device, torch.device("cpu"))
+
+                # Eviction on same runner when device changes cpu -> meta -> meta
+                meta_tracked = {id(t[3]) for t in hooked_meta._sidecar._targets} | {id(t[4]) for t in hooked_meta._sidecar._targets}
+                tracked_ids.update(meta_tracked)
+                transfers_before_meta_repeat = counts["transfers"]
+                _ = hooked_meta(
+                    torch.empty(seq_len, 32, device="meta"),
+                    t_step,
+                    ctx,
+                    transformer_options={},
+                    denoise_mask=dmask,
+                    t_tok=t_tok,
+                    frame_rows=frame_rows,
+                )
+                self.assertEqual(counts["transfers"], transfers_before_meta_repeat)
+
+            # Verify stale device eviction on the original CPU runner when re-run on CPU
+            dm_cpu, lora_path_2 = self._make_mock_16proj_model_and_lora(Path(tmp), seed=2027)
+            hooked_evict = lc.apply_seam_continuity_lora(
+                dm_cpu, strength=1.0, path=lora_path_2, seam_scoped=True, seam_window_tokens=8
+            )
+            hooked_evict._sidecar._dev_cache["cuda:0"] = {}
+            with torch.no_grad():
+                _ = hooked_evict(x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows)
+            self.assertEqual(set(hooked_evict._sidecar._dev_cache.keys()), {"cpu"})
+
+            # Thread safety across 8 concurrent threads
+            errors: list[BaseException] = []
+            with torch.no_grad():
+                expected_thread_out = hooked_evict(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                )
+
+            def _worker() -> None:
+                try:
+                    with torch.no_grad():
+                        for _ in range(4):
+                            got = hooked_evict(
+                                x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                            )
+                            assert torch.allclose(got, expected_thread_out, atol=1e-6)
+                except BaseException as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=_worker) for _ in range(8)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            self.assertEqual(errors, [])
+
+            # GC frees wrapper-scoped device cache when patched model is deleted
+            runner_ref = weakref.ref(hooked_evict._sidecar)
+            del hooked_evict
+            gc.collect()
+            self.assertIsNone(runner_ref())
+
+    def test_sidecar_lora_80_step_16_projection_benchmark(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp))
+            parsed_pairs = self._parse_lora_pairs(lora_path, strength=1.0)
+            self.assertEqual(len(parsed_pairs), 16)
+
+            t_tok, frame_rows = 12, 8
+            seq_len = 2 + t_tok * frame_rows
+            num_steps = 80
+            torch.manual_seed(404)
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([500.0])
+            ctx = torch.randn(1, 2, 32)
+            dmask = torch.ones(1, 1, t_tok, 2, 4, dtype=torch.float32)
+            dmask[:, :, :3] = 0.0
+
+            before_counts = {"weight_transfers": 0, "mask_builds": 0}
+            with torch.no_grad():
+                t0 = time.perf_counter()
+                before_out = None
+                for _ in range(num_steps):
+                    before_out = self._run_legacy_sidecar_step(
+                        dm,
+                        parsed_pairs,
+                        x,
+                        t_step,
+                        ctx,
+                        denoise_mask=dmask,
+                        transformer_options={},
+                        seam_scoped=True,
+                        seam_window_tokens=8,
+                        counters=before_counts,
+                        t_tok=t_tok,
+                        frame_rows=frame_rows,
+                    )
+                before_elapsed = time.perf_counter() - t0
+
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=8
+            )
+            tracked_ids = {id(t[3]) for t in hooked._sidecar._targets} | {id(t[4]) for t in hooked._sidecar._targets}
+            orig_to = torch.Tensor.to
+            orig_build = lc._build_seam_weights
+            after_counts = {"weight_transfers": 0, "mask_builds": 0}
+
+            def _counting_to(tensor_self: torch.Tensor, *args, **kwargs):
+                if id(tensor_self) in tracked_ids:
+                    after_counts["weight_transfers"] += 1
+                return orig_to(tensor_self, *args, **kwargs)
+
+            def _counting_build(*args, **kwargs):
+                after_counts["mask_builds"] += 1
+                return orig_build(*args, **kwargs)
+
+            with (
+                torch.no_grad(),
+                mock.patch.object(torch.Tensor, "to", _counting_to),
+                mock.patch.object(lc, "_build_seam_weights", _counting_build),
+            ):
+                t1 = time.perf_counter()
+                after_out = None
+                for _ in range(num_steps):
+                    after_out = hooked(
+                        x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                    )
+                after_elapsed = time.perf_counter() - t1
+
+            assert before_out is not None and after_out is not None
+            max_err = float((after_out - before_out).abs().max().item())
+            self.assertLess(max_err, 1e-6, f"Benchmark numerical drift exceeded 1e-6: {max_err}")
+            self.assertEqual(before_counts["weight_transfers"], num_steps * 16 * 2)
+            self.assertEqual(after_counts["weight_transfers"], 16 * 2)
+            self.assertEqual(before_counts["mask_builds"], num_steps * 16)
+            self.assertEqual(after_counts["mask_builds"], num_steps)
+            self.assertLess(
+                after_elapsed,
+                before_elapsed,
+                f"Expected optimized 80-step runtime ({after_elapsed:.4f}s) < baseline ({before_elapsed:.4f}s)",
+            )
 
 
 if __name__ == "__main__":

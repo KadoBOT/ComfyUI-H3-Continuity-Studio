@@ -219,3 +219,65 @@ class CastPureRegistryTest(unittest.TestCase):
         labels = {(s['box'], s['label']): s['state'] for s in result['subjects']}
         self.assertEqual(labels[('a', '<Subject 1>')], 'unlinked')
         self.assertEqual(labels[('a', '<Subject 2>')], 'unlinked')
+
+    def test_cast_memory_new_scene_suppresses_place_and_cut_tail_even_at_same_place(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules
+
+        doc = {
+            'version': 1,
+            'prompt': '',
+            'bible': {
+                'entities': [
+                    {
+                        'id': 'e1', 'kind': 'character', 'name': 'Mara',
+                        'pictures': [], 'description': 'Mara in a blue coat',
+                        'looks': [],
+                        'pins': [{'box': 'a', 'frame': 12}],
+                    },
+                    {
+                        'id': 'e2', 'kind': 'place', 'name': 'Pier',
+                        'pictures': [], 'description': 'Wooden pier',
+                        'looks': [],
+                    },
+                ],
+            },
+            'boxes': [
+                {
+                    'id': 'a', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Mara on the pier at dusk.',
+                    'schedule': {'entities': ['e1'], 'place': 'e2'},
+                    'cast': {'<Subject 1>': 'e1'},
+                },
+                {
+                    'id': 'b', 'frames': 60, 'exact': True, 'seed': 2, 'cut': True, 'new_scene': False, 'memory': 'cast',
+                    'prompt': 'Same-scene cut on the pier.',
+                    'schedule': {'entities': ['e1'], 'place': 'e2'},
+                    'cast': {'<Subject 1>': 'e1'},
+                },
+                {
+                    'id': 'c', 'frames': 60, 'exact': True, 'seed': 3, 'cut': True, 'new_scene': True, 'memory': 'cast',
+                    'prompt': 'Next morning on the same pier.',
+                    'schedule': {'entities': ['e1'], 'place': 'e2'},
+                    'cast': {'<Subject 1>': 'e1'},
+                },
+                {
+                    'id': 'd', 'frames': 60, 'exact': True, 'seed': 4, 'cut': True, 'new_scene': True, 'memory': 'cast',
+                    'prompt': 'Empty pier at dawn.',
+                    'schedule': {'entities': [], 'place': 'e2'},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+
+        # Same-scene cut at the same place keeps character pin + place window (deduped with cut-tail at same frame)
+        wins_same = cast_memory.windows(parsed, 1)
+        self.assertEqual(wins_same, [(0, 12, 'showing <Subject 1>'), (0, 43, 'showing Pier')])
+
+        # New-scene cut at the SAME place returns ONLY the carried character window (never place or cut tail)
+        wins_new_same_place = cast_memory.windows(parsed, 2)
+        self.assertEqual(wins_new_same_place, [(0, 12, 'showing <Subject 1>')])
+
+        # New-scene cut at the SAME place with no characters returns empty
+        wins_new_empty = cast_memory.windows(parsed, 3)
+        self.assertEqual(wins_new_empty, [])
+
