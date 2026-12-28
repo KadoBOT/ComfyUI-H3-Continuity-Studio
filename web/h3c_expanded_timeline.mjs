@@ -5,7 +5,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=55063fcdbf77';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=efc46bf0bc66';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=ac621b37ac31';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=a8f353a17669';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=a2b68a5be292';
@@ -13,7 +13,7 @@ import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarize
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=6133d4e7754b';
 import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=3674cfc74770';
-import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
+import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=064c7fd982f8';
 import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
@@ -37,7 +37,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=1efff97cf582';
-import { placeClip } from './h3c_track_editor.mjs?v=721e0d7702fe';
+import { placeClip } from './h3c_track_editor.mjs?v=c2ab9c2d82e4';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1206,10 +1206,12 @@ const CSS = `
 .h3cet-ruler-bridge { position: absolute; top: 0; bottom: 0; background: rgba(127,148,240,0.18); border-left: 1px solid rgba(127,148,240,0.48); border-right: 1px solid rgba(127,148,240,0.48); pointer-events: none; }
 .h3cet-ruler-range { position: absolute; top: 0; bottom: 0; background: rgba(111,163,239,0.22); border-left: 1.5px solid #6fa3ef; border-right: 1.5px solid #6fa3ef; pointer-events: none; z-index: 4; }
 .h3cet-ruler-edge { position: absolute; top: 0; bottom: 0; width: 10px; transform: translateX(-50%); pointer-events: auto; cursor: ew-resize; z-index: 9; background: transparent; }
+.h3cet-ruler-edge::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: var(--h3c-target-min, 24px); transform: translateX(-50%); }
 .h3cet-ruler-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%); background: #6fa3ef; }
 .h3cet-ruler-edge.is-out::after { background: #f0c674; }
 .h3cet-ruler-edge:hover::after { width: 3px; box-shadow: 0 0 6px rgba(111,163,239,0.8); }
 .h3cet-range-handle { position: absolute; top: 0; bottom: 0; width: 10px; transform: translateX(-50%); pointer-events: auto; cursor: ew-resize; z-index: 9; background: transparent; }
+.h3cet-range-handle::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: var(--h3c-target-min, 24px); transform: translateX(-50%); }
 .h3cet-range-handle::after { content: ""; position: absolute; top: 3px; bottom: 3px; left: 50%; width: 3px; transform: translateX(-50%); border-radius: 2px; background: #9dbef1; opacity: 0.9; }
 .h3cet-range-handle.out::after { background: #f0c674; }
 .h3cet-range-handle:hover::after { opacity: 1; box-shadow: 0 0 6px rgba(157,190,241,0.85); }
@@ -1232,6 +1234,8 @@ const CSS = `
 .h3cet-mem-svg { display: block; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .h3cet-bus-pill { pointer-events: auto; cursor: pointer; }
 .h3cet-bus-pill:hover rect { filter: brightness(1.18); }
+.h3cet-bus-pill:focus-visible { outline: none; }
+.h3cet-bus-pill:focus-visible rect { stroke: #ffd166; stroke-width: 2; filter: drop-shadow(0 0 4px rgba(255,209,102,0.85)); }
 .h3cet-video-row { display: flex; background: #14171f; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
 .h3cet-bridges-row { display: flex; background: #121521; border-bottom: 1px solid #283049; position: relative; flex-shrink: 0; z-index: 6; }
 .h3cet-rail.is-nested { padding-left: 9px; background: #141825; border-left: 2px solid #596ec4; }
@@ -1416,6 +1420,9 @@ const CSS = `
 .h3cet-audio-handle { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 5; background: transparent; }
 .h3cet-audio-handle.left { left: 0; }
 .h3cet-audio-handle.right { right: 0; }
+.h3cet-audio-handle::before { content: ""; position: absolute; top: 0; bottom: 0; width: var(--h3c-target-min, 24px); }
+.h3cet-audio-handle.left::before { left: 0; }
+.h3cet-audio-handle.right::before { right: 0; }
 .h3cet-audio-handle::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 14px; transform: translate(-50%,-50%); border-radius: 2px; background: #9fe6ff; opacity: 0; pointer-events: none; }
 .h3cet-audio-clip:hover .h3cet-audio-handle::after, .h3cet-audio-handle:hover::after, .h3cet-audio-handle:focus-visible::after { opacity: 0.85; }
 .h3cet-audio-handle:hover, .h3cet-audio-handle:focus-visible { background: rgba(124,208,236,0.26); }
@@ -1960,7 +1967,7 @@ export class ExpandedTimeline {
     const topMemRail = el('div', 'h3cet-rail');
     topMemRail.append(el('span', 'h3cet-rail-name', 'Memory'));
     this.topMemTrack = el('div', 'h3cet-mem-track');
-    this.topMemSvg = svgEl('svg', { class: 'h3cet-mem-svg', 'aria-hidden': 'true' });
+    this.topMemSvg = svgEl('svg', { class: 'h3cet-mem-svg' });
     this._topMemPool = this._initMemoryBandSvg(this.topMemSvg, 'above');
     this.topMemTrack.append(this.topMemSvg);
     this.topMemRow.append(topMemRail, this.topMemTrack);
@@ -1993,7 +2000,7 @@ export class ExpandedTimeline {
     const botMemRail = el('div', 'h3cet-rail');
     botMemRail.append(el('span', 'h3cet-rail-name', 'Memory'));
     this.botMemTrack = el('div', 'h3cet-mem-track');
-    this.botMemSvg = svgEl('svg', { class: 'h3cet-mem-svg', 'aria-hidden': 'true' });
+    this.botMemSvg = svgEl('svg', { class: 'h3cet-mem-svg' });
     this._botMemPool = this._initMemoryBandSvg(this.botMemSvg, 'below');
     this.botMemTrack.append(this.botMemSvg);
     this.botMemRow.append(botMemRail, this.botMemTrack);
@@ -3617,6 +3624,30 @@ export class ExpandedTimeline {
     }
     const editor = this.editor;
     const readOnly = (editor?.readOnly?.length ?? 0) > 0;
+    const getTotalFrames = () => Math.max(0, this._spans?.baseFrames ?? model.totalFrames(editor?.state));
+    const bindRangeSlider = (node, bound) => attachAccessibleSlider(node, {
+      handleKey: bound === 'in' ? 'expanded-range-in' : 'expanded-range-out',
+      label: bound === 'in' ? 'Range In' : 'Range Out',
+      hintKind: 'range',
+      isDisabled: () => (editor?.readOnly?.length ?? 0) > 0 || editor?.promptDraftsReady?.() === false,
+      getMin: () => (bound === 'out' && Number.isFinite(editor?.rangeIn)
+        ? Math.min(getTotalFrames(), editor.rangeIn + 1)
+        : 0),
+      getMax: () => (bound === 'in' && Number.isFinite(editor?.rangeOut)
+        ? Math.max(0, editor.rangeOut - 1)
+        : getTotalFrames()),
+      getValue: () => (bound === 'in'
+        ? (Number.isFinite(editor?.rangeIn) ? editor.rangeIn : 0)
+        : (Number.isFinite(editor?.rangeOut) ? editor.rangeOut : getTotalFrames())),
+      step: 1,
+      coarseStep: 10,
+      formatValue: (v) => `${bound === 'in' ? 'In' : 'Out'} ${formatFrameTime(v, model.FPS)}`,
+      onChange: (next) => {
+        if (bound === 'in') editor?.setRangeIn?.(next);
+        else editor?.setRangeOut?.(next);
+        if (this.active && editor?.expandedTimeline !== this) this.render();
+      },
+    });
     const range = editor?.activeRange?.();
     if (range) {
       const leftX = this._baseFrameToTrackX(range.inFrame);
@@ -3682,14 +3713,12 @@ export class ExpandedTimeline {
           handle.dataset.rk = `range-handle-${bound}`;
           handle.dataset.rangeHandle = bound;
           handle.dataset.frame = String(frameVal);
-          handle.setAttribute('role', 'slider');
-          handle.setAttribute('aria-label', `Range ${bound === 'in' ? 'In' : 'Out'} handle at frame ${frameVal}`);
-          handle.title = `Drag to adjust Range ${bound === 'in' ? 'In' : 'Out'} (f${frameVal}; Alt drags freely)`;
+          handle.title = `Drag or use Arrow keys to adjust Range ${bound === 'in' ? 'In' : 'Out'} (f${frameVal}; Alt drags freely)`;
           handle.style.left = `${xPos}px`;
           if (!readOnly) {
             handle.addEventListener('pointerdown', (e) => this._rangeHandleDragStart(e, bound, band));
           }
-          handle.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+          bindRangeSlider(handle, bound);
           bgNodes.push(handle);
         }
       }
@@ -3698,29 +3727,29 @@ export class ExpandedTimeline {
       edge.dataset.rk = 'range-edge-in';
       edge.dataset.rangeEdge = 'in';
       edge.dataset.frame = String(editor.rangeIn);
-      edge.setAttribute('aria-label', `Range In at frame ${editor.rangeIn}`);
       edge.style.left = `${this._baseFrameToTrackX(editor.rangeIn)}px`;
-      edge.title = `In f${editor.rangeIn} — drag to adjust`;
+      edge.title = `In f${editor.rangeIn} — drag or use Arrow keys to adjust`;
       if (!readOnly) {
         edge.addEventListener('pointerdown', (e) => this._rangeHandleDragStart(e, 'in', edge));
       }
-      edge.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+      bindRangeSlider(edge, 'in');
       bgNodes.push(edge);
     } else if (Number.isFinite(editor?.rangeOut)) {
       const edge = el('div', 'h3cet-ruler-edge is-out');
       edge.dataset.rk = 'range-edge-out';
       edge.dataset.rangeEdge = 'out';
       edge.dataset.frame = String(editor.rangeOut);
-      edge.setAttribute('aria-label', `Range Out at frame ${editor.rangeOut}`);
       edge.style.left = `${this._baseFrameToTrackX(editor.rangeOut)}px`;
-      edge.title = `Out f${editor.rangeOut} — drag to adjust`;
+      edge.title = `Out f${editor.rangeOut} — drag or use Arrow keys to adjust`;
       if (!readOnly) {
         edge.addEventListener('pointerdown', (e) => this._rangeHandleDragStart(e, 'out', edge));
       }
-      edge.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+      bindRangeSlider(edge, 'out');
       bgNodes.push(edge);
     }
-    replaceChanged(this.rulerBgLayer, bgNodes, (node) => node.dataset?.rk ?? node.className);
+    preserveHandleFocus(this.rulerBgLayer, () => {
+      replaceChanged(this.rulerBgLayer, bgNodes, (node) => node.dataset?.rk ?? node.className);
+    });
 
     // 2. Timeline markers (M) — live lookup by marker.id so edited frames/labels never go stale!
     const markerNodes = [];
@@ -5760,7 +5789,7 @@ export class ExpandedTimeline {
     addArrow(`${pfx}-scene_tail`, '#56cc8a');
     addArrow(`${pfx}-cast`, '#b48ef0');
     addArrow(`${pfx}-selected`, '#8ee068');
-    const pathsLayer = svgEl('g');
+    const pathsLayer = svgEl('g', { 'aria-hidden': 'true' });
     const pillsLayer = svgEl('g');
     svg.append(defs, pathsLayer, pillsLayer);
     return { pfx, pathsLayer, pillsLayer, paths: [], pills: [] };
@@ -5778,7 +5807,9 @@ export class ExpandedTimeline {
     }
     for (let i = fromPillIdx; i < pool.pills.length; i += 1) {
       const item = pool.pills[i];
+      item.bus = null;
       item.g.style.display = 'none';
+      item.g.setAttribute('tabindex', '-1');
       item.g.removeAttribute('data-bus-pill');
       item.g.removeAttribute('data-side');
     }
@@ -5902,7 +5933,7 @@ export class ExpandedTimeline {
 
         let gEntry = pool.pills[pillCount];
         if (!gEntry) {
-          const g = svgEl('g', { class: 'h3cet-bus-pill' });
+          const g = svgEl('g', { class: 'h3cet-bus-pill', role: 'button', tabindex: '0' });
           const title = svgEl('title');
           const rect = svgEl('rect', { rx: '9.5', 'stroke-width': '1' });
           const pin = svgEl('circle', { r: '2.5' });
@@ -5910,8 +5941,7 @@ export class ExpandedTimeline {
           g.append(title, rect, pin, txt);
           pool.pillsLayer.append(g);
           gEntry = { g, title, rect, pin, txt, bus: null };
-          g.addEventListener('click', (event) => {
-            event.stopPropagation();
+          const activatePill = () => {
             const activeBus = gEntry.bus;
             if (!activeBus) return;
             this._calmDeselected = false;
@@ -5921,16 +5951,29 @@ export class ExpandedTimeline {
             this.openClipComposer(activeBus.fromIndex, null, anchor);
             const memBtn = this._composerEl?.querySelector?.(`[data-mem-clip="${activeBus.fromId}"]`);
             if (memBtn) this._openMemoryModePopover(activeBus.fromIndex, null, memBtn);
+          };
+          g.addEventListener('click', (event) => {
+            event.stopPropagation();
+            activatePill();
+          });
+          g.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+            event.preventDefault();
+            event.stopPropagation();
+            activatePill();
           });
           pool.pills.push(gEntry);
         }
         gEntry.bus = bus;
         gEntry.g.style.display = '';
+        gEntry.g.setAttribute('tabindex', '0');
         gEntry.g.setAttribute('data-bus-pill', bus.memKind);
         gEntry.g.setAttribute('data-side', side);
         gEntry.g.setAttribute('data-from', bus.fromId);
         gEntry.g.setAttribute('data-to', bus.toId);
-        setText(gEntry.title, bus.note && !bus.label.includes(bus.note) ? `${bus.label} — ${bus.note}` : bus.label);
+        const pillTitle = bus.note && !bus.label.includes(bus.note) ? `${bus.label} — ${bus.note}` : bus.label;
+        gEntry.g.setAttribute('aria-label', pillTitle);
+        setText(gEntry.title, pillTitle);
         gEntry.rect.setAttribute('x', px.toFixed(1));
         gEntry.rect.setAttribute('y', py.toFixed(1));
         gEntry.rect.setAttribute('width', String(pillW));
