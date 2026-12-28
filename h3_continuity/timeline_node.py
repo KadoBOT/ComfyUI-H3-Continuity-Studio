@@ -4157,6 +4157,30 @@ class H3C_Timeline(io.ComfyNode):
             positive, _ = latents.drop_guides_before(positive, 0, end_frame)
             negative, _ = latents.drop_guides_before(negative, 0, end_frame)
 
+        spatial_mask = patch.get("spatial_mask")
+        if spatial_mask is not None:
+            base_run_v, _ = latents.window(
+                base_video, base_audio, window.output_start_l - latents_origin_l, run_frames
+            )
+            edit_start_token = timing.tokens_for_frames(prefix_frames) if window.has_prefix_pin else 0
+            suffix_tokens = timing.tokens_for_frames(window.output_end_l - window.edit_end_l) if window.has_suffix_pin else 0
+            edit_end_token = int(base_run_v.shape[2]) - suffix_tokens
+            spatial_video_mask = latents.project_spatial_mask_to_latent(
+                spatial_mask,
+                width,
+                height,
+                run_frames,
+                start_clip_frame=window.output_start_l - base_ctx,
+            )
+            latent = latents.apply_spatial_mask(
+                latent,
+                base_run_v,
+                spatial_video_mask,
+                edit_start_token=edit_start_token,
+                edit_end_token=edit_end_token,
+                node="H3 Timeline",
+            )
+
         patch_window_dict = asdict(window)
         effective_seed = (
             render_seed if render_seed is not None

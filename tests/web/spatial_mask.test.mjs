@@ -655,3 +655,146 @@ test('PatchInspector loads existing spatial_mask.file as base canvas layer, pres
     globalThis.Image = origImage;
   }
 });
+
+test('normalizeSpatialMask validates sorted keyframes, dilation_px, and rejects invalid bounds or transforms', async () => {
+  const { normalizeSpatialMask, resolveSpatialMaskAtFrame, MAX_MASK_DILATION_PX } = await import('../../web/h3c_timeline_model.mjs');
+  const baseFile = { filename: 'mask_base.png', subfolder: 'h3_previews', type: 'output' };
+  const overrideFile = { filename: 'mask_mid.png', subfolder: 'h3_previews', type: 'output' };
+
+  const normalized = normalizeSpatialMask({
+    file: baseFile,
+    feather_px: 12,
+    dilation_px: 8,
+    invert: false,
+    keyframes: [
+      { frame: 30, tx: 20, ty: -10, sx: 1.5, sy: 0.75, rot_deg: 15 },
+      { frame: 10, tx: 0, ty: 0, file: overrideFile },
+    ],
+  }, { id: 'p1', strict: true, inFrame: 10, outFrame: 40 });
+
+  assert.equal(normalized.dilation_px, 8);
+  assert.deepEqual(normalized.keyframes, [
+    { frame: 10, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0, file: overrideFile },
+    { frame: 30, tx: 20, ty: -10, sx: 1.5, sy: 0.75, rot_deg: 15 },
+  ]);
+
+  // Interpolation at midpoint frame 20
+  const mid = resolveSpatialMaskAtFrame(normalized, 20);
+  assert.deepEqual(mid.file, overrideFile);
+  assert.deepEqual(mid.keyframes, [{ frame: 20, tx: 10, ty: -5, sx: 1.25, sy: 0.875, rot_deg: 7.5 }]);
+
+  // Strict errors on invalid frame bounds, duplicate frames, non-numeric transforms, non-positive scale, bad dilation
+  const invalidCases = [
+    { file: baseFile, dilation_px: -1 },
+    { file: baseFile, dilation_px: MAX_MASK_DILATION_PX + 1 },
+    { file: baseFile, dilation_px: true },
+    { file: baseFile, keyframes: 'bad' },
+    { file: baseFile, keyframes: [{ frame: 5, tx: 0 }] }, // below inFrame=10
+    { file: baseFile, keyframes: [{ frame: 40, tx: 0 }] }, // >= outFrame=40
+    { file: baseFile, keyframes: [{ frame: 10.5, tx: 0 }] },
+    { file: baseFile, keyframes: [{ frame: 10 }, { frame: 10 }] }, // duplicate
+    { file: baseFile, keyframes: [{ frame: 10, tx: 'nope' }] },
+    { file: baseFile, keyframes: [{ frame: 10, sx: 0 }] },
+    { file: baseFile, keyframes: [{ frame: 10, sy: -1 }] },
+    { file: baseFile, keyframes: [{ frame: 10, rot_deg: NaN }] },
+    { file: baseFile, keyframes: [{ frame: 10, file: { filename: '../evil.png', subfolder: 'h3_previews', type: 'output' } }] },
+  ];
+  for (const bad of invalidCases) {
+    assert.throws(() => normalizeSpatialMask(bad, { id: 'p1', strict: true, inFrame: 10, outFrame: 40 }));
+  }
+});
+
+test('PatchInspector.fixStillFrame forwards resolved frame k spatial_mask inside target.spatial_mask', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const baseFile = { filename: 'mask_base.png', subfolder: 'h3_previews', type: 'output' };
+  const extractedFile = { filename: 'frame_20.png', subfolder: 'h3_previews', type: 'output' };
+  const fixedFile = { filename: 'still_fixed.png', subfolder: 'h3_previews', type: 'output' };
+  const requests = [];
+
+  const clip = {
+    id: 'b1',
+    frames: 60,
+    prompt: 'base prompt',
+    patches: [
+      {
+        id: 'p_masked',
+        kind: 'keyframe_chunk',
+        in_frame: 10,
+        out_frame: 40,
+        guide_frame: 20,
+        keyframe_guides: [{ frame: 20, image: null, retouch_prompt: 'fix sign' }],
+        prompt: 'patch prompt',
+        seed: 123,
+        spatial_mask: {
+          file: baseFile,
+          feather_px: 10,
+          dilation_px: 6,
+          invert: false,
+          keyframes: [
+            { frame: 10, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+            { frame: 30, tx: 20, ty: -10, sx: 1.4, sy: 1.2, rot_deg: 10 },
+          ],
+        },
+      },
+      {
+        id: 'p_unmasked',
+        kind: 'keyframe_chunk',
+        in_frame: 10,
+        out_frame: 40,
+        guide_frame: 20,
+        keyframe_guides: [{ frame: 20, image: null, retouch_prompt: 'fix all' }],
+        prompt: 'patch prompt',
+        seed: 456,
+        spatial_mask: null,
+      },
+    ],
+  };
+
+  const editor = {
+    state: { boxes: [clip], settings: {} },
+    host: {
+      stillReceipts: () => [],
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+      generateStill: async (req) => {
+        requests.push(req);
+        return { state: 'complete', prompt_id: 'pid-1', images: [{ file: fixedFile }] };
+      },
+    },
+    readOnly: false,
+    commit: () => {},
+    sync: () => {},
+    _isPatchStale: () => false,
+    render: () => {},
+  };
+  const studio = { stage: document.createElement('div'), editor, refresh: () => {} };
+
+  const inspector = new PatchInspector({ editor, studio });
+  inspector._extractFrame = async () => ({ file: extractedFile });
+
+  // 1. Masked keyframe_chunk forwards resolved frame 20 spatial_mask
+  inspector.show('b1', 'p_masked');
+  await inspector.fixStillFrame();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].target.kind, 'patch_frame');
+  assert.equal(requests[0].target.frame, 20);
+  assert.deepEqual(requests[0].target.source_file, extractedFile);
+  assert.deepEqual(requests[0].target.spatial_mask, {
+    file: baseFile,
+    feather_px: 10,
+    dilation_px: 6,
+    invert: false,
+    keyframes: [{ frame: 20, tx: 10, ty: -5, sx: 1.2, sy: 1.1, rot_deg: 5 }],
+  });
+
+  // 2. Unmasked keyframe_chunk omits target.spatial_mask
+  inspector.show('b1', 'p_unmasked');
+  await inspector.fixStillFrame();
+  assert.equal(requests.length, 2);
+  assert.equal('spatial_mask' in requests[1].target, false);
+});
+

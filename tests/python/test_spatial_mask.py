@@ -24,6 +24,11 @@ if "folder_paths" not in sys.modules:
     _fp.get_output_directory = lambda: _fp._out
     _fp.get_input_directory = lambda: _fp._in
     _fp.get_temp_directory = lambda: _fp._tmp
+    _fp.get_directory_by_type = lambda t: {
+        "output": _fp.get_output_directory(),
+        "input": _fp.get_input_directory(),
+        "temp": _fp.get_temp_directory(),
+    }.get(t)
     _fp.is_within_directory = (
         lambda base, target: os.path.commonpath([os.path.realpath(base), os.path.realpath(target)])
         == os.path.realpath(base)
@@ -472,6 +477,137 @@ class MaskUploadAndCompositingTests(unittest.TestCase):
         self.assertIsNotNone(s0)
         self.assertNotEqual(s0, s12)
         self.assertNotEqual(s12, sinv)
+
+        # Changing dilation_px or keyframes must invalidate stacks.sources() fingerprint
+        tl_dil = _tl({"file": desc, "feather_px": 12, "dilation_px": 8, "invert": True})
+        tl_kf1 = _tl({
+            "file": desc,
+            "feather_px": 12,
+            "dilation_px": 8,
+            "invert": True,
+            "keyframes": [
+                {"frame": 0, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0},
+                {"frame": 50, "tx": 10, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0},
+            ],
+        })
+        tl_kf2 = _tl({
+            "file": desc,
+            "feather_px": 12,
+            "dilation_px": 8,
+            "invert": True,
+            "keyframes": [
+                {"frame": 0, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0},
+                {"frame": 50, "tx": 24, "ty": -6, "sx": 1.2, "sy": 1.0, "rot_deg": 5},
+            ],
+        })
+        sdil = stacks.sources(str(clip_dir), tl_dil, 0, main_entry, manifest=manifest)
+        skf1 = stacks.sources(str(clip_dir), tl_kf1, 0, main_entry, manifest=manifest)
+        skf2 = stacks.sources(str(clip_dir), tl_kf2, 0, main_entry, manifest=manifest)
+        self.assertNotEqual(sinv, sdil)
+        self.assertNotEqual(sdil, skf1)
+        self.assertNotEqual(skf1, skf2)
+
+    def test_keyframed_affine_mask_validation_and_per_frame_yuv_compositing(self):
+        w, h = 64, 64
+        mask = Image.new("L", (w, h), 0)
+        for y in range(24, 40):
+            for x in range(24, 40):
+                mask.putpixel((x, y), 255)
+        desc = stills.import_mask(_png_bytes(mask))
+
+        # Validation accepts unsorted keyframes + dilation_px and sorts them ascending
+        parsed = patches.parse_patches({
+            "frames": 60,
+            "patches": [{
+                "id": "p_anim",
+                "kind": "ai_chunk",
+                "in_frame": 10,
+                "out_frame": 50,
+                "spatial_mask": {
+                    "file": desc,
+                    "feather_px": 0,
+                    "dilation_px": 6,
+                    "invert": False,
+                    "keyframes": [
+                        {"frame": 30, "tx": 16, "ty": 0, "sx": 1.0, "sy": 1.0, "rot_deg": 0.0},
+                        {"frame": 10, "tx": 0, "ty": 0},
+                    ],
+                },
+            }],
+        })
+        sm = parsed[0]["spatial_mask"]
+        self.assertEqual(sm["dilation_px"], 6)
+        self.assertEqual([kf["frame"] for kf in sm["keyframes"]], [10, 30])
+
+        # Reject invalid keyframe bounds, duplicate frames, non-numeric transforms, non-positive scale, bad dilation
+        bad_cases = [
+            {"file": desc, "dilation_px": -1},
+            {"file": desc, "dilation_px": patches.MAX_MASK_DILATION_PX + 1},
+            {"file": desc, "dilation_px": True},
+            {"file": desc, "keyframes": "not-a-list"},
+            {"file": desc, "keyframes": [{"frame": 5}]},  # < in_frame=10
+            {"file": desc, "keyframes": [{"frame": 50}]},  # >= out_frame=50
+            {"file": desc, "keyframes": [{"frame": 10}, {"frame": 10}]},
+            {"file": desc, "keyframes": [{"frame": 10, "tx": "bad"}]},
+            {"file": desc, "keyframes": [{"frame": 10, "sx": 0}]},
+            {"file": desc, "keyframes": [{"frame": 10, "sy": -0.5}]},
+            {"file": desc, "keyframes": [{"frame": 10, "rot_deg": float("nan")}]},
+            {"file": desc, "keyframes": [{"frame": 10, "file": {"filename": "../evil.png", "subfolder": "h3_previews", "type": "output"}}]},
+        ]
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    patches.parse_patches({
+                        "frames": 60,
+                        "patches": [{"id": "p_bad", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "spatial_mask": bad}],
+                    })
+
+        # Per-frame affine evaluation shifts the active alpha region smoothly across frames
+        cache = {}
+        alpha_f10 = stacks._load_spatial_mask_yuv420(sm, w, h, frame=10, _image_cache=cache)
+        alpha_f20 = stacks._load_spatial_mask_yuv420(sm, w, h, frame=20, _image_cache=cache)
+        alpha_f30 = stacks._load_spatial_mask_yuv420(sm, w, h, frame=30, _image_cache=cache)
+        self.assertFalse(np.array_equal(alpha_f10, alpha_f20))
+        self.assertFalse(np.array_equal(alpha_f20, alpha_f30))
+        # At frame 10 (tx=0): center (32, 32) active, (32, 48) inactive
+        self.assertEqual(float(alpha_f10[32, 32]), 1.0)
+        self.assertEqual(float(alpha_f10[32, 48]), 0.0)
+        # At frame 20 (tx=8): center shifted to x=40 -> (32, 40) active, (32, 24) inactive
+        self.assertEqual(float(alpha_f20[32, 40]), 1.0)
+        self.assertEqual(float(alpha_f20[32, 24]), 0.0)
+        # At frame 30 (tx=16): center shifted to x=48 -> (32, 48) active, (32, 32) inactive
+        self.assertEqual(float(alpha_f30[32, 48]), 1.0)
+        self.assertEqual(float(alpha_f30[32, 32]), 0.0)
+
+    def test_composite_patch_still_preserves_unmasked_pixels_bit_identically(self):
+        w, h = 64, 64
+        source_img = Image.new("RGB", (w, h), (30, 60, 90))
+        source_desc = stills.import_image(_png_bytes(source_img))
+        gen_img = Image.new("RGB", (w, h), (220, 180, 40))
+
+        mask = Image.new("L", (w, h), 0)
+        for y in range(20, 44):
+            for x in range(20, 44):
+                mask.putpixel((x, y), 255)
+        mask_desc = stills.import_mask(_png_bytes(mask))
+
+        sm = {
+            "file": mask_desc,
+            "feather_px": 2,
+            "invert": False,
+            "keyframes": [
+                {"frame": 10, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0},
+                {"frame": 30, "tx": 12, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0},
+            ],
+        }
+        out_bytes = stills.composite_patch_still(_png_bytes(gen_img), source_desc, sm, frame=20)
+        with Image.open(io.BytesIO(out_bytes)) as out_img:
+            self.assertEqual(out_img.size, (w, h))
+            # Unmasked corner is bit-identical to source_img
+            self.assertEqual(out_img.getpixel((0, 0)), (30, 60, 90))
+            # Shifted center (tx=6 at frame 20 -> x=38, y=32) matches generated image
+            self.assertEqual(out_img.getpixel((38, 32)), (220, 180, 40))
+
 
 
 if __name__ == "__main__":

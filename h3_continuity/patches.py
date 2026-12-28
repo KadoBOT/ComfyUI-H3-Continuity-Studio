@@ -14,6 +14,7 @@ GRID_BASE = 5
 MAX_FRAMES = 362
 MAX_FADE = 12
 MAX_MASK_FEATHER_PX = 128
+MAX_MASK_DILATION_PX = 128
 MAX_SEED = 2**64 - 1
 
 PATCH_KINDS = ("ai_chunk", "take", "audio_patch", "keyframe_chunk")
@@ -407,12 +408,9 @@ def _parse_keyframe_guides(patch_id: str, item: dict, in_frame: int, out_frame: 
     return guides, guide_frame, keyframe_image
 
 
-def _validate_spatial_mask(patch_id: str, raw_mask) -> dict:
-    if not isinstance(raw_mask, dict):
-        raise ValueError(f"patch {patch_id!r} spatial_mask must be an object")
-    raw_file = raw_mask.get("file")
+def _validate_spatial_mask_file(patch_id: str, raw_file, label: str = "spatial_mask.file") -> dict:
     if not isinstance(raw_file, dict):
-        raise ValueError(f"patch {patch_id!r} spatial_mask.file must be an object")
+        raise ValueError(f"patch {patch_id!r} {label} must be an object")
     from . import timeline as rules
 
     raw_subfolder = raw_file.get("subfolder")
@@ -434,11 +432,25 @@ def _validate_spatial_mask(patch_id: str, raw_mask) -> dict:
             or "\x00" in subfolder
             or ".." in re.split(r"[\\/]", subfolder)
         ):
-            raise ValueError(f"patch {patch_id!r} spatial_mask.file subfolder must stay inside its ComfyUI folder")
+            raise ValueError(f"patch {patch_id!r} {label} subfolder must stay inside its ComfyUI folder")
         filename = str(raw_file.get("filename", ""))
         if not filename.lower().endswith(".png"):
-            raise ValueError(f"patch {patch_id!r} spatial_mask.file must be a PNG image")
+            raise ValueError(f"patch {patch_id!r} {label} must be a PNG image")
         normalized_file = copy.deepcopy(raw_file)
+    return normalized_file
+
+
+def _validate_spatial_mask(
+    patch_id: str,
+    raw_mask,
+    *,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
+    limit: int | None = None,
+) -> dict:
+    if not isinstance(raw_mask, dict):
+        raise ValueError(f"patch {patch_id!r} spatial_mask must be an object")
+    normalized_file = _validate_spatial_mask_file(patch_id, raw_mask.get("file"), "spatial_mask.file")
 
     raw_feather = raw_mask.get("feather_px", 0)
     if raw_feather is None:
@@ -450,6 +462,20 @@ def _validate_spatial_mask(patch_id: str, raw_mask) -> dict:
         if not 0.0 <= feather_val <= float(MAX_MASK_FEATHER_PX):
             raise ValueError(f"patch {patch_id!r} spatial_mask.feather_px must be between 0 and {MAX_MASK_FEATHER_PX}")
         feather_px = int(feather_val) if feather_val.is_integer() else feather_val
+
+    raw_dilation = raw_mask.get("dilation_px")
+    dilation_px = None
+    if raw_dilation is not None:
+        if not _is_number(raw_dilation):
+            raise ValueError(
+                f"patch {patch_id!r} spatial_mask.dilation_px must be a number from 0 to {MAX_MASK_DILATION_PX}"
+            )
+        dilation_val = float(raw_dilation)
+        if not 0.0 <= dilation_val <= float(MAX_MASK_DILATION_PX):
+            raise ValueError(
+                f"patch {patch_id!r} spatial_mask.dilation_px must be between 0 and {MAX_MASK_DILATION_PX}"
+            )
+        dilation_px = int(dilation_val) if dilation_val.is_integer() else dilation_val
 
     raw_invert = raw_mask.get("invert", False)
     if raw_invert is None:
@@ -472,14 +498,167 @@ def _validate_spatial_mask(patch_id: str, raw_mask) -> dict:
             raise ValueError(f"patch {patch_id!r} spatial_mask.bbox must be normalized within [0, 1]")
         bbox = [bx, by, bw, bh]
 
+    raw_keyframes = raw_mask.get("keyframes")
+    keyframes = None
+    if raw_keyframes is not None:
+        if not isinstance(raw_keyframes, list):
+            raise ValueError(f"patch {patch_id!r} spatial_mask.keyframes must be a list")
+        normalized_kfs: list[dict] = []
+        seen_frames: set[int] = set()
+        for idx, entry in enumerate(raw_keyframes):
+            if not isinstance(entry, dict):
+                raise ValueError(f"patch {patch_id!r} spatial_mask.keyframes[{idx}] must be an object")
+            kf_frame = entry.get("frame")
+            if not _is_int(kf_frame):
+                raise ValueError(f"patch {patch_id!r} spatial_mask.keyframes[{idx}].frame must be a whole number")
+            if kf_frame < 0:
+                raise ValueError(f"patch {patch_id!r} spatial_mask.keyframes[{idx}].frame ({kf_frame}) must be >= 0")
+            if in_frame is not None and out_frame is not None and not (in_frame <= kf_frame < out_frame):
+                raise ValueError(
+                    f"patch {patch_id!r} spatial_mask.keyframes[{idx}].frame ({kf_frame}) "
+                    f"must be within [{in_frame}, {out_frame})"
+                )
+            if limit is not None and kf_frame >= limit:
+                raise ValueError(
+                    f"patch {patch_id!r} spatial_mask.keyframes[{idx}].frame ({kf_frame}) "
+                    f"exceeds clip frames ({limit})"
+                )
+            if kf_frame in seen_frames:
+                raise ValueError(f"patch {patch_id!r} spatial_mask.keyframes contains duplicate frame {kf_frame}")
+            seen_frames.add(kf_frame)
+
+            kf_norm: dict = {"frame": kf_frame}
+            for field, default, positive_only in (
+                ("tx", 0.0, False),
+                ("ty", 0.0, False),
+                ("sx", 1.0, True),
+                ("sy", 1.0, True),
+                ("rot_deg", 0.0, False),
+            ):
+                raw_val = entry.get(field)
+                if raw_val is None:
+                    val = default
+                else:
+                    if not _is_number(raw_val):
+                        raise ValueError(
+                            f"patch {patch_id!r} spatial_mask.keyframes[{idx}].{field} must be a finite number"
+                        )
+                    val = float(raw_val)
+                    if positive_only and val <= 0.0:
+                        raise ValueError(
+                            f"patch {patch_id!r} spatial_mask.keyframes[{idx}].{field} must be > 0"
+                        )
+                kf_norm[field] = val
+
+            raw_kf_file = entry.get("file")
+            if raw_kf_file is not None:
+                kf_norm["file"] = _validate_spatial_mask_file(
+                    patch_id, raw_kf_file, f"spatial_mask.keyframes[{idx}].file"
+                )
+            normalized_kfs.append(kf_norm)
+
+        normalized_kfs.sort(key=lambda kf: kf["frame"])
+        if normalized_kfs:
+            keyframes = normalized_kfs
+
     result = {
         "file": normalized_file,
         "feather_px": feather_px,
         "invert": invert,
     }
+    if dilation_px is not None:
+        result["dilation_px"] = dilation_px
     if bbox is not None:
         result["bbox"] = bbox
+    if keyframes is not None:
+        result["keyframes"] = keyframes
     return result
+
+
+def resolve_spatial_mask_at_frame(spatial_mask: dict, frame: float | None = None) -> dict:
+    """Resolve the active mask file and interpolated affine transform at clip-local `frame`.
+
+    Returns `{file, tx, ty, sx, sy, rot_deg}`. Static masks (without `keyframes`) return the
+    base `file` with identity transform. Keyframed masks linearly interpolate `(tx, ty, sx, sy, rot_deg)`,
+    clamp outside `[first.frame, last.frame]`, and hold-forward any keyframe override `file`.
+    """
+    base_file = spatial_mask["file"]
+    keyframes = spatial_mask.get("keyframes")
+    if not keyframes:
+        return {
+            "file": base_file,
+            "tx": 0.0,
+            "ty": 0.0,
+            "sx": 1.0,
+            "sy": 1.0,
+            "rot_deg": 0.0,
+        }
+    ordered = sorted(keyframes, key=lambda kf: kf["frame"])
+    f = float(ordered[0]["frame"]) if frame is None else float(frame)
+
+    def _active_file_up_to(idx: int) -> dict:
+        for i in range(idx, -1, -1):
+            override = ordered[i].get("file")
+            if override is not None:
+                return override
+        return base_file
+
+    if f <= float(ordered[0]["frame"]):
+        kf = ordered[0]
+        return {
+            "file": _active_file_up_to(0),
+            "tx": float(kf.get("tx", 0.0)),
+            "ty": float(kf.get("ty", 0.0)),
+            "sx": float(kf.get("sx", 1.0)),
+            "sy": float(kf.get("sy", 1.0)),
+            "rot_deg": float(kf.get("rot_deg", 0.0)),
+        }
+    if f >= float(ordered[-1]["frame"]):
+        last_idx = len(ordered) - 1
+        kf = ordered[last_idx]
+        return {
+            "file": _active_file_up_to(last_idx),
+            "tx": float(kf.get("tx", 0.0)),
+            "ty": float(kf.get("ty", 0.0)),
+            "sx": float(kf.get("sx", 1.0)),
+            "sy": float(kf.get("sy", 1.0)),
+            "rot_deg": float(kf.get("rot_deg", 0.0)),
+        }
+
+    for i in range(len(ordered) - 1):
+        kf_a = ordered[i]
+        kf_b = ordered[i + 1]
+        fa = float(kf_a["frame"])
+        fb = float(kf_b["frame"])
+        if fa <= f <= fb:
+            if f == fb:
+                return {
+                    "file": _active_file_up_to(i + 1),
+                    "tx": float(kf_b.get("tx", 0.0)),
+                    "ty": float(kf_b.get("ty", 0.0)),
+                    "sx": float(kf_b.get("sx", 1.0)),
+                    "sy": float(kf_b.get("sy", 1.0)),
+                    "rot_deg": float(kf_b.get("rot_deg", 0.0)),
+                }
+            span = fb - fa
+            t = 0.0 if span <= 0.0 else (f - fa) / span
+            return {
+                "file": _active_file_up_to(i),
+                "tx": float(kf_a.get("tx", 0.0)) + t * (float(kf_b.get("tx", 0.0)) - float(kf_a.get("tx", 0.0))),
+                "ty": float(kf_a.get("ty", 0.0)) + t * (float(kf_b.get("ty", 0.0)) - float(kf_a.get("ty", 0.0))),
+                "sx": float(kf_a.get("sx", 1.0)) + t * (float(kf_b.get("sx", 1.0)) - float(kf_a.get("sx", 1.0))),
+                "sy": float(kf_a.get("sy", 1.0)) + t * (float(kf_b.get("sy", 1.0)) - float(kf_a.get("sy", 1.0))),
+                "rot_deg": float(kf_a.get("rot_deg", 0.0)) + t * (float(kf_b.get("rot_deg", 0.0)) - float(kf_a.get("rot_deg", 0.0))),
+            }
+
+    return {
+        "file": base_file,
+        "tx": 0.0,
+        "ty": 0.0,
+        "sx": 1.0,
+        "sy": 1.0,
+        "rot_deg": 0.0,
+    }
 
 
 def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[dict]:
@@ -649,7 +828,11 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
 
         if kind in ("ai_chunk", "keyframe_chunk"):
             raw_mask = item.get("spatial_mask")
-            spatial_mask = _validate_spatial_mask(patch_id, raw_mask) if raw_mask is not None else None
+            spatial_mask = (
+                _validate_spatial_mask(patch_id, raw_mask, in_frame=in_frame, out_frame=out_frame, limit=limit)
+                if raw_mask is not None
+                else None
+            )
         else:
             spatial_mask = None
 

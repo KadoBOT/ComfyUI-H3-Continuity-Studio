@@ -3,7 +3,7 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=7cc33d6be66b';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=171c91d743ef';
 import { api } from '../../scripts/api.js';
 import { ProjectStoreClient } from './h3c_project_store.mjs?v=f589c813cc47';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
@@ -29,21 +29,21 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
-import { studio } from './h3c_studio.mjs?v=4a9d057fd2c1';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=95946457ee1f';
+import { studio } from './h3c_studio.mjs?v=55523606171d';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=10b3e016f2fa';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=fea0640d5008';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a3b724de26d3';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=3fb92ba79839';
-import { pictureRefs } from './h3c_pictures.mjs?v=946097491469';
-import { voiceRefs } from './h3c_voices.mjs?v=054e1adaefce';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=71914cc45423';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=4b70e26b4ef1';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=5d437d6d7eab';
+import { pictureRefs } from './h3c_pictures.mjs?v=3c66e1b7ba7d';
+import { voiceRefs } from './h3c_voices.mjs?v=8abf90928249';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=7e81332d5b93';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=d1367a3f1e95';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=b031ba0e1c67';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=e478660cbb17';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=a6f1848b88e3';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=52e2a47c96ad';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=2e445ce74b84';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=1f647fce6b68';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=beac86864965';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=3993157125fa';
