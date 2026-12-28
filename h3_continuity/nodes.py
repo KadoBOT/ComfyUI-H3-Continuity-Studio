@@ -4,6 +4,7 @@ import copy
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -18,7 +19,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import atomic_io, audio_tracks, bridges, latents, media, run_record, store, timing, validation
+from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, latents, media, run_record, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -458,6 +459,155 @@ class H3C_Continue(io.ComfyNode):
         return io.NodeOutput(out, positive, negative, plan, info)
 
 
+_UNSET = object()
+_CLIP_STRENGTH_INPUTS = ("strength_clip", "clip_weight", "clip_str")
+
+
+def _seam_lora_fingerprint(seam_lora_strength=0.0):
+    """Return a deterministic off-sentinel when seam_lora_strength <= 0, or stamp the bundled seam LoRA file."""
+    if seam_lora_strength is None or continuity_resolution.is_link(seam_lora_strength):
+        fp = disk_cache.weight_fingerprint_for_path(continuity_resolution.seam_lora_path())
+        return ("seam_lora", continuity_resolution.seam_lora_filename(), fp)
+    if isinstance(seam_lora_strength, bool):
+        raise TypeError("seam_lora_strength must be a number")
+    strength = float(seam_lora_strength)
+    if not math.isfinite(strength):
+        return float("nan")
+    if strength <= 0.0:
+        return ("seam_lora", "off")
+    fp = disk_cache.weight_fingerprint_for_path(continuity_resolution.seam_lora_path())
+    return ("seam_lora", continuity_resolution.seam_lora_filename(), fp)
+
+
+def _is_lora_stack_link_key(key: str) -> bool:
+    if not isinstance(key, str):
+        return False
+    low = key.lower()
+    return "stack" in low and ("lora" in low or low in ("stack", "prev_stack", "optional_stack"))
+
+
+def _extract_static_lora_names_from_inputs(inputs: dict, class_type: str | None) -> tuple[bool, list[str]]:
+    """Extract LoRA filenames from a statically inspected node's inputs.
+
+    Returns `(recognized, names)` where `recognized` is True if the node declares at least one
+    recognized LoRA input slot (even if currently set to None/Off).
+    """
+    names: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_name):
+        if isinstance(raw_name, str):
+            cleaned = raw_name.strip()
+            if cleaned and cleaned != "None" and cleaned not in seen:
+                seen.add(cleaned)
+                names.append(cleaned)
+
+    for lora in run_record._loras(inputs, class_type):
+        _add(lora.get("name"))
+
+    recognized = False
+    for key, value in inputs.items():
+        if continuity_resolution.is_link(value):
+            continue
+        match = run_record._LORA_INPUT.fullmatch(key) if isinstance(key, str) else None
+        is_lora_key = run_record._is_lora_input(key) and not _is_lora_stack_link_key(key)
+        if match:
+            recognized = True
+            if isinstance(value, str) and inputs.get("switch" + (match.group(1) or "")) != "Off":
+                suffix = match.group(1) or ""
+                clip_strength = next(
+                    (inputs[ck + suffix] for ck in _CLIP_STRENGTH_INPUTS if ck + suffix in inputs),
+                    None,
+                )
+                clip_num = run_record._number(clip_strength)
+                if clip_num is not None and clip_num != 0.0:
+                    _add(value)
+        elif is_lora_key and isinstance(value, (dict, list, tuple, str)):
+            recognized = True
+            if isinstance(value, dict) and isinstance(value.get("__value__"), (list, tuple)):
+                rows = value["__value__"]
+            elif isinstance(value, (list, tuple)):
+                rows = value
+            elif isinstance(value, dict):
+                rows = [value]
+            else:
+                rows = ()
+            for row in rows:
+                if isinstance(row, dict):
+                    if any(not row.get(flag, True) or row.get(flag) == "Off" for flag in run_record._LORA_SWITCH_KEYS):
+                        continue
+                    clip_strength = next((row[ck] for ck in _CLIP_STRENGTH_INPUTS if ck in row), None)
+                    clip_num = run_record._number(clip_strength)
+                    if clip_num is not None and clip_num != 0.0:
+                        raw_name = next(
+                            (row[nk] for nk in run_record._LORA_NAME_KEYS if isinstance(row.get(nk), str)),
+                            None,
+                        )
+                        _add(raw_name)
+                elif isinstance(row, (list, tuple)) and len(row) >= 3 and isinstance(row[0], str):
+                    clip_num = run_record._number(row[2])
+                    if clip_num is not None and clip_num != 0.0:
+                        _add(row[0])
+    return recognized, names
+
+
+def _resolve_static_lora_stack_names(dynprompt, start_node_id: str) -> list[str] | None:
+    """Statically resolve LoRA filenames from an upstream `LORA_STACK` chain in `dynprompt`.
+
+    Returns an ordered deduplicated list of LoRA filenames, or `None` if any upstream node in
+    the stack chain cannot be statically resolved.
+    """
+    visited: set[str] = set()
+    stack = [str(start_node_id)]
+    names: list[str] = []
+    seen_names: set[str] = set()
+
+    while stack:
+        nid = stack.pop()
+        if nid in visited:
+            return None
+        visited.add(nid)
+        if not dynprompt.has_node(nid):
+            return None
+        node = dynprompt.get_node(nid)
+        if not isinstance(node, dict):
+            return None
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            return None
+
+        chained_links: list[str] = []
+        for key, value in inputs.items():
+            if continuity_resolution.is_link(value):
+                if _is_lora_stack_link_key(key):
+                    chained_links.append(str(value[0]))
+                else:
+                    return None
+
+        recognized, node_names = _extract_static_lora_names_from_inputs(inputs, node.get("class_type"))
+        if not recognized and not chained_links:
+            return None
+        for name in node_names:
+            if name not in seen_names:
+                seen_names.add(name)
+                names.append(name)
+        for linked_id in reversed(chained_links):
+            stack.append(linked_id)
+
+    return names
+
+
+def _lookup_dynprompt_node(dynprompt, unique_id):
+    if dynprompt is None or unique_id is None:
+        return None
+    str_id = str(unique_id)
+    if dynprompt.has_node(str_id):
+        return dynprompt.get_node(str_id)
+    if unique_id != str_id and dynprompt.has_node(unique_id):
+        return dynprompt.get_node(unique_id)
+    return None
+
+
 class H3C_ContinuationModel(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -497,6 +647,10 @@ class H3C_ContinuationModel(io.ComfyNode):
             ),
             scoped_err,
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, seam_lora_strength=0.0, **kwargs):
+        return validation.safe_fingerprint(_seam_lora_fingerprint, seam_lora_strength)
 
     @classmethod
     def execute(cls, model, segment, continuation_model=None,
@@ -681,6 +835,7 @@ class H3C_ClipLoraRouter(io.ComfyNode):
                 io.Model.Output(display_name="model"),
                 io.Clip.Output(display_name="clip"),
             ],
+            hidden=[io.Hidden.dynprompt, io.Hidden.unique_id],
         )
 
     @classmethod
@@ -697,6 +852,58 @@ class H3C_ClipLoraRouter(io.ComfyNode):
             ),
             scoped_err,
         )
+
+    @classmethod
+    def fingerprint_inputs(cls, lora_stack=_UNSET, seam_lora_strength=0.0, **kwargs):
+        def _compute():
+            seam_stamp = _seam_lora_fingerprint(seam_lora_strength)
+            if isinstance(seam_stamp, float) and math.isnan(seam_stamp):
+                return float("nan")
+
+            hidden = getattr(cls, "hidden", None)
+            dynprompt = kwargs.get("dynprompt") if kwargs.get("dynprompt") is not None else getattr(hidden, "dynprompt", None)
+            unique_id = kwargs.get("unique_id") if kwargs.get("unique_id") is not None else getattr(hidden, "unique_id", None)
+            node = _lookup_dynprompt_node(dynprompt, unique_id)
+
+            lora_names: list[str] = []
+            if node is not None and isinstance(node.get("inputs"), dict):
+                stack_input = node["inputs"].get("lora_stack")
+                if stack_input is None:
+                    lora_names = []
+                elif continuity_resolution.is_link(stack_input):
+                    resolved = _resolve_static_lora_stack_names(dynprompt, str(stack_input[0]))
+                    if resolved is None:
+                        return float("nan")
+                    lora_names = resolved
+                elif isinstance(stack_input, (list, tuple)):
+                    seen: set[str] = set()
+                    for name, _sm, _sc in _iter_router_loras(lora_stack=stack_input):
+                        if name not in seen:
+                            seen.add(name)
+                            lora_names.append(name)
+                else:
+                    return float("nan")
+            else:
+                if lora_stack is _UNSET:
+                    lora_names = []
+                elif lora_stack is None or continuity_resolution.is_link(lora_stack):
+                    return float("nan")
+                elif isinstance(lora_stack, (list, tuple)):
+                    seen = set()
+                    for name, _sm, _sc in _iter_router_loras(lora_stack=lora_stack):
+                        if name not in seen:
+                            seen.add(name)
+                            lora_names.append(name)
+                else:
+                    return float("nan")
+
+            stack_stamps = tuple(
+                (name, disk_cache.weight_fingerprint(name, ("loras",)))
+                for name in lora_names
+            )
+            return (seam_stamp, stack_stamps)
+
+        return validation.safe_fingerprint(_compute)
 
     @classmethod
     def execute(cls, model, segment, clip=None, continuation_model=None, lora_stack=None,

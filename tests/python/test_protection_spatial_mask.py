@@ -1,0 +1,463 @@
+"""Unit tests for spatial-mask-aware H3C_ContinuityProtection on chunk patches."""
+
+from __future__ import annotations
+
+import unittest
+from unittest import mock
+
+import torch
+from tests.continuity_support import enable_comfy_cpu
+
+enable_comfy_cpu()
+from comfy.nested_tensor import NestedTensor
+from h3_continuity import latents, nodes, protection, timing
+from tests.python.test_protection_latent import carried
+from tests.python.test_protection_sampling import patcher, run
+
+
+def make_spatial_patch(
+    *,
+    ending: bool = True,
+    patch_kind: str = "ai_chunk",
+    has_spatial_mask: bool = True,
+    mask_pattern: str = "half",
+    dtype: torch.dtype = torch.float32,
+):
+    """Build a native mid-clip or suffix chunk patch latent + SegmentPlan with a binary 5D spatial mask."""
+    torch.manual_seed(42)
+    latent, plan, front = carried(context=39, ending=ending, dtype=dtype)
+    video, audio = latent["samples"].tensors
+    ctx_tok = plan.carried_video.shape[2]
+    end_tok = plan.ending_video.shape[2] if plan.ending_video is not None else 0
+    total_tok = video.shape[2]
+    gen_end = total_tok - end_tok
+    h_lat, w_lat = video.shape[3], video.shape[4]
+
+    base_video = torch.randn_like(video) * 0.5 + 0.1
+    base_video[:, :, :ctx_tok] = plan.carried_video
+    if end_tok > 0:
+        base_video[:, :, gen_end:] = plan.ending_video
+
+    spatial_grid = torch.zeros((1, 1, total_tok, h_lat, w_lat), dtype=torch.float32)
+    if mask_pattern == "half":
+        spatial_grid[:, :, ctx_tok:gen_end, :, w_lat // 2 :] = 1.0
+    elif mask_pattern == "empty":
+        pass
+    elif mask_pattern == "partial_empty_tokens":
+        # Leave the first two edit tokens (covering phase-1 and phase-0) completely empty.
+        spatial_grid[:, :, ctx_tok + 2 : gen_end, :, w_lat // 2 :] = 1.0
+    elif mask_pattern == "phase0_empty":
+        for tok in range(ctx_tok, gen_end):
+            if tok % 5 != 0:
+                spatial_grid[:, :, tok, :, w_lat // 2 :] = 1.0
+    elif mask_pattern == "single_pixel":
+        spatial_grid[:, :, ctx_tok:gen_end, 0, 0] = 1.0
+    else:
+        raise ValueError(f"Unknown mask_pattern: {mask_pattern}")
+
+    latent = latents.apply_spatial_mask(
+        latent,
+        base_video,
+        spatial_grid,
+        edit_start_token=ctx_tok,
+        edit_end_token=gen_end,
+        node="H3 Timeline",
+    )
+
+    plan.timeline = {
+        "patch": "patch_spatial_1",
+        "box": "box_1",
+        "patch_kind": patch_kind,
+    }
+    if has_spatial_mask:
+        plan.timeline["has_spatial_mask"] = True
+        plan.protection_source["has_spatial_mask"] = True
+    return latent, plan, front, base_video, ctx_tok, gen_end
+
+
+class ProtectionSpatialMaskTest(unittest.TestCase):
+    def test_patch_source_info_propagates_has_spatial_mask(self):
+        base_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "created": "take1",
+            "frames": 90,
+            "context_frames": 0,
+            "latent_width": 64,
+            "latent_height": 64,
+            "timeline": {"box": "a", "layout": "l1"},
+        }
+        masked = protection.patch_source_info(
+            None, 0, base_entry, has_prefix_pin=True, has_suffix_pin=True, has_spatial_mask=True
+        )
+        self.assertEqual(masked["status"], "ready")
+        self.assertIs(masked["has_spatial_mask"], True)
+
+        unmasked = protection.patch_source_info(
+            None, 0, base_entry, has_prefix_pin=True, has_suffix_pin=False, has_spatial_mask=False
+        )
+        self.assertEqual(unmasked["status"], "ready")
+        self.assertNotIn("has_spatial_mask", unmasked)
+
+    def test_prepare_latent_accepts_binary_spatial_masks_on_midclip_and_suffix_patches(self):
+        for ending in (True, False):
+            for patch_kind in ("ai_chunk", "keyframe_chunk"):
+                with self.subTest(ending=ending, patch_kind=patch_kind):
+                    latent, plan, front, _, ctx_tok, gen_end = make_spatial_patch(
+                        ending=ending, patch_kind=patch_kind, has_spatial_mask=True
+                    )
+                    prepared, originals = protection.prepare_latent(latent, plan, front)
+                    self.assertTrue(torch.equal(originals, latent["samples"].tensors[0][:, :, :ctx_tok]))
+                    vm = prepared["noise_mask"].tensors[0]
+                    self.assertTrue(bool((vm[:, :, :ctx_tok] == 0).all()))
+                    if gen_end < vm.shape[2]:
+                        self.assertTrue(bool((vm[:, :, gen_end:] == 0).all()))
+                    edit_vm = vm[:, :, ctx_tok:gen_end]
+                    self.assertTrue(bool(((edit_vm == 0) | (edit_vm == 1)).all()))
+                    self.assertTrue(bool((edit_vm == 0).any()))
+                    self.assertTrue(bool((edit_vm == 1).any()))
+
+    def test_prepare_latent_accepts_spatial_mask_declared_only_on_timeline(self):
+        latent, plan, front, _, _, _ = make_spatial_patch(ending=True, has_spatial_mask=True)
+        plan.protection_source.pop("has_spatial_mask", None)
+        prepared, originals = protection.prepare_latent(latent, plan, front)
+        self.assertIsNotNone(originals)
+        self.assertIn("noise_mask", prepared)
+
+    def test_prepare_latent_rejects_fractional_invalid_and_unmasked_edit_zeros(self):
+        # 1. Unmasked segment with 0.0 inside edit span must still fail fast.
+        latent, plan, front, _, ctx_tok, gen_end = make_spatial_patch(ending=True, has_spatial_mask=False)
+        with self.assertRaisesRegex(ValueError, "video noise mask"):
+            protection.prepare_latent(latent, plan, front)
+
+        # 2. Fractional mask value inside edit span must fail even when has_spatial_mask=True.
+        latent, plan, front, _, ctx_tok, gen_end = make_spatial_patch(ending=True, has_spatial_mask=True)
+        vm, am = latent["noise_mask"].tensors
+        vm[:, :, ctx_tok, 0, 0] = 0.5
+        with self.assertRaisesRegex(ValueError, "video noise mask"):
+            protection.prepare_latent(latent, plan, front)
+
+        # 3. NaN or out-of-range values inside edit span must fail.
+        for bad_val in (float("nan"), -1.0, 2.0):
+            latent_b, plan_b, front_b, _, ctx_b, _ = make_spatial_patch(ending=True, has_spatial_mask=True)
+            latent_b["noise_mask"].tensors[0][:, :, ctx_b, 0, 0] = bad_val
+            with self.assertRaisesRegex(ValueError, "video noise mask"):
+                protection.prepare_latent(latent_b, plan_b, front_b)
+
+        # 4. Non-zero value in prefix or suffix pin must still fail even with has_spatial_mask=True.
+        latent_p, plan_p, front_p, _, ctx_p, gen_end_p = make_spatial_patch(ending=True, has_spatial_mask=True)
+        latent_p["noise_mask"].tensors[0][:, :, 0, 0, 0] = 1.0
+        with self.assertRaisesRegex(ValueError, "video noise mask"):
+            protection.prepare_latent(latent_p, plan_p, front_p)
+
+        latent_s, plan_s, front_s, _, _, gen_end_s = make_spatial_patch(ending=True, has_spatial_mask=True)
+        latent_s["noise_mask"].tensors[0][:, :, gen_end_s, 0, 0] = 1.0
+        with self.assertRaisesRegex(ValueError, "video noise mask"):
+            protection.prepare_latent(latent_s, plan_s, front_s)
+
+    def test_stabilize_video_preserves_frozen_pixels_and_stabilizes_active_pixels_all_modes(self):
+        torch.manual_seed(101)
+        anchor = torch.randn(1, 24, 15, 6, 6) * 0.4 + 0.3
+        carried_tail = torch.randn(1, 24, 12, 6, 6) * 0.4 + 0.25
+        ending_head = torch.randn(1, 24, 7, 6, 6) * 0.4 + 0.25
+        stats = protection.compute_phase_stats(anchor, abs_offset=0)
+        tail_stats = protection.compute_carried_tail_stats(carried_tail)
+        end_stats = protection.compute_ending_head_stats(ending_head, abs_offset=22)
+
+        for dtype in (torch.float32, torch.bfloat16):
+            for mode in protection.MODES:
+                with self.subTest(mode=mode, dtype=dtype):
+                    torch.manual_seed(202)
+                    gen = (torch.randn(1, 24, 10, 6, 6) * 1.5 - 0.6).to(dtype)
+                    gen[:, :12, :, ::2, ::2] += 1.2
+                    mask = torch.zeros((1, 1, 10, 6, 6), dtype=torch.float32)
+                    mask[:, :, :, :, 3:] = 1.0
+                    frozen = mask < 0.5
+                    active = mask > 0.5
+
+                    out = protection._stabilize_video(
+                        gen,
+                        stats,
+                        abs_offset=12,
+                        strength=0.85,
+                        mean_strength=0.85,
+                        match_mean=(mode == "full"),
+                        photometric=(mode == "photometric"),
+                        tail_stats=tail_stats,
+                        end_stats=end_stats,
+                        same_shot=True,
+                        seam_feather=protection.SEAM_FEATHER_TOKENS,
+                        end_feather=protection.SEAM_FEATHER_TOKENS,
+                        seam_ramp=protection.SEAM_RAMP_TOKENS,
+                        end_ramp=protection.SEAM_RAMP_TOKENS,
+                        local_mean=True,
+                        phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+                        spatial_mask=mask,
+                    )
+                    self.assertEqual(out.dtype, dtype)
+                    self.assertTrue(bool(torch.isfinite(out).all()))
+                    # Frozen 0.0 pixels are bit-exact.
+                    self.assertTrue(torch.equal(out.masked_select(frozen.expand_as(out)), gen.masked_select(frozen.expand_as(gen))))
+                    # Active 1.0 pixels are stabilized (changed and variance damped).
+                    active_in = gen.float().masked_select(active.expand_as(gen))
+                    active_out = out.float().masked_select(active.expand_as(out))
+                    self.assertFalse(torch.equal(active_out, active_in))
+                    self.assertLess(active_out.std().item(), active_in.std().item())
+
+    def test_stabilize_video_empty_tokens_empty_phase_single_pixel_and_all_empty_masks(self):
+        torch.manual_seed(303)
+        anchor = torch.randn(1, 24, 15, 6, 6) * 0.4 + 0.2
+        tail = torch.randn(1, 24, 12, 6, 6) * 0.4 + 0.2
+        stats = protection.compute_phase_stats(anchor, abs_offset=0)
+        tail_stats = protection.compute_carried_tail_stats(tail)
+        gen = torch.randn(1, 24, 10, 6, 6) * 1.4 - 0.5
+
+        masks = {
+            "all_empty": torch.zeros((1, 1, 10, 6, 6)),
+            "one_empty_token": torch.ones((1, 1, 10, 6, 6)),
+            "phase0_empty": torch.zeros((1, 1, 10, 6, 6)),
+            "single_pixel": torch.zeros((1, 1, 10, 6, 6)),
+        }
+        masks["one_empty_token"][:, :, 0] = 0.0
+        masks["one_empty_token"][:, :, 3] = 0.0
+        for k in range(10):
+            if (12 + k) % 5 != 0:
+                masks["phase0_empty"][:, :, k, :, 3:] = 1.0
+        masks["single_pixel"][:, :, 1, 0, 0] = 1.0
+
+        for name, mask in masks.items():
+            for mode in protection.MODES:
+                with self.subTest(mask=name, mode=mode):
+                    out = protection._stabilize_video(
+                        gen,
+                        stats,
+                        abs_offset=12,
+                        strength=0.80,
+                        mean_strength=0.80,
+                        match_mean=(mode == "full"),
+                        photometric=(mode == "photometric"),
+                        tail_stats=tail_stats,
+                        same_shot=True,
+                        seam_feather=protection.SEAM_FEATHER_TOKENS,
+                        seam_ramp=protection.SEAM_RAMP_TOKENS,
+                        local_mean=True,
+                        phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+                        spatial_mask=mask,
+                    )
+                    self.assertTrue(bool(torch.isfinite(out).all()))
+                    frozen = (mask < 0.5).expand_as(out)
+                    if bool(frozen.any()):
+                        self.assertTrue(torch.equal(out.masked_select(frozen), gen.masked_select(frozen)))
+                    if name == "all_empty":
+                        self.assertTrue(torch.equal(out, gen))
+
+    def test_execute_sampling_restoration_seam_adapter_and_descriptor_preserve_frozen_pixels(self):
+        for ending in (True, False):
+            for mode in protection.MODES:
+                with self.subTest(ending=ending, mode=mode):
+                    latent, plan, front, base_video, ctx_tok, gen_end = make_spatial_patch(
+                        ending=ending, has_spatial_mask=True, mask_pattern="partial_empty_tokens"
+                    )
+                    base = patcher()
+                    descriptor = dict(
+                        method=protection.METHOD,
+                        source_box="box_1",
+                        source_index=1,
+                        source_stamp=[1, 2],
+                    )
+                    anchor_clip = torch.randn(1, 24, 12, 4, 4) * 0.35 + 0.2
+                    with (
+                        mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+                        mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+                        mock.patch.object(protection, "_current_source"),
+                    ):
+                        model, prepared, owned, info = protection.H3C_ContinuityProtection.execute(
+                            base,
+                            latent,
+                            plan,
+                            enabled=True,
+                            strength=0.70,
+                            mode=mode,
+                            seam_adapter_strength=0.5,
+                        ).args
+                        self.assertIn("Spatial mask active", info)
+
+                        # Mock seam adapter to deliberately perturb every edit pixel so we verify frozen restoration.
+                        def fake_smooth(vid_s, prefix_tokens, ending_tokens=0, strength=0.0):
+                            perturbed = vid_s.clone()
+                            end_idx = perturbed.shape[2] - ending_tokens
+                            perturbed[:, :, prefix_tokens:end_idx] = perturbed[:, :, prefix_tokens:end_idx] + 3.0
+                            return perturbed
+
+                        with mock.patch("h3_continuity.learned_continuity.smooth_continuation_seam", side_effect=fake_smooth):
+                            (normal, denoised), guider = run(model, prepared, steps=3)
+
+                    receipt = owned.protection_receipt
+                    self.assertTrue(receipt.complete)
+                    self.assertIs(receipt.descriptor.get("spatial_mask"), True)
+                    self.assertNotIn("spatial_mask_empty", receipt.descriptor)
+
+                    vm = prepared["noise_mask"].tensors[0]
+                    frozen_edit = (vm[:, :, ctx_tok:gen_end] < 0.5).expand_as(base_video[:, :, ctx_tok:gen_end])
+                    expected_frozen = base_video[:, :, ctx_tok:gen_end].masked_select(frozen_edit)
+
+                    for output in (normal, denoised):
+                        out_v = output["samples"].tensors[0]
+                        self.assertTrue(bool(torch.isfinite(out_v).all()))
+                        # Prefix and suffix pins remain bit-exact.
+                        self.assertTrue(torch.equal(out_v[:, :, :ctx_tok], base_video[:, :, :ctx_tok]))
+                        if ending:
+                            self.assertTrue(torch.equal(out_v[:, :, gen_end:], base_video[:, :, gen_end:]))
+                        # Frozen 0.0 pixels in edit span remain bit-exact to base_video.
+                        actual_frozen = out_v[:, :, ctx_tok:gen_end].masked_select(frozen_edit)
+                        self.assertTrue(torch.equal(actual_frozen, expected_frozen))
+
+    def test_empty_spatial_mask_bypasses_stabilization_and_preserves_entire_edit_span(self):
+        latent, plan, front, base_video, ctx_tok, gen_end = make_spatial_patch(
+            ending=True, has_spatial_mask=True, mask_pattern="empty"
+        )
+        base = patcher()
+        descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+        anchor_clip = torch.randn(1, 24, 12, 4, 4) * 0.35 + 0.2
+        with (
+            mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+            mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+            mock.patch.object(protection, "_current_source"),
+            mock.patch.object(protection, "_stabilize_video", wraps=protection._stabilize_video) as spy_stab,
+        ):
+            model, prepared, owned, info = protection.H3C_ContinuityProtection.execute(
+                base, latent, plan, enabled=True, strength=0.70, mode="full"
+            ).args
+            self.assertIn("Spatial mask empty", info)
+            (normal, denoised), _ = run(model, prepared, steps=3)
+            self.assertEqual(spy_stab.call_count, 0)
+
+        receipt = owned.protection_receipt
+        self.assertTrue(receipt.complete)
+        self.assertIs(receipt.descriptor.get("spatial_mask"), True)
+        self.assertIs(receipt.descriptor.get("spatial_mask_empty"), True)
+        for output in (normal, denoised):
+            out_v = output["samples"].tensors[0]
+            self.assertTrue(torch.equal(out_v, base_video))
+
+    def test_timeline_ai_and_keyframe_chunk_patches_with_spatial_mask_pass_prepare_latent(self):
+        import io
+        import json
+        import tempfile
+        from PIL import Image
+        from h3_continuity import stills, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        mask_img = Image.new("L", (w, h), 0)
+        for y in range(16, 48):
+            for x in range(16, 48):
+                mask_img.putpixel((x, y), 255)
+        buf = io.BytesIO()
+        mask_img.save(buf, format="PNG")
+        mask_desc = stills.import_mask(buf.getvalue())
+
+        total_frames = 56
+        tokens = timing.tokens_for_frames(total_frames)
+        ticks = timing.ticks_for_frames(total_frames)
+        base_video = torch.randn((1, 24, tokens, h // 16, w // 16), dtype=torch.float32) * 0.5
+        base_audio = torch.randn((1, 32, 2, ticks), dtype=torch.float32) * 0.25
+
+        def _fake_encode_chunk(_prompt, run_frames, *_a, **_kw):
+            t = timing.tokens_for_frames(run_frames)
+            tk = timing.ticks_for_frames(run_frames)
+            v = torch.zeros((1, 24, t, h // 16, w // 16), dtype=torch.float32)
+            a = torch.zeros((1, 32, 2, tk), dtype=torch.float32)
+            return [[torch.zeros((1, 1)), {}]], {"samples": NestedTensor((v, a))}
+
+        base_entry = {
+            "stem": "seg_0001",
+            "index": 1,
+            "created": "2026-12-01T00:00:00",
+            "frames": total_frames,
+            "played": total_frames,
+            "context_frames": 0,
+            "latent_width": w,
+            "latent_height": h,
+            "video": {"file": "seg_0001.mp4", "fps": 24},
+        }
+        manifest = {"segments": [base_entry], "patches": []}
+        known = {"width": w, "height": h, "context_frames": 17, "carry_audio": True}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for patch_kind, exit_mode in (
+                ("ai_chunk", "keep_ending"),
+                ("ai_chunk", "continue_to_end"),
+                ("keyframe_chunk", "keep_ending"),
+            ):
+                with self.subTest(patch_kind=patch_kind, exit_mode=exit_mode):
+                    patch_def = {
+                        "id": "p_mask",
+                        "kind": patch_kind,
+                        "in_frame": 17,
+                        "out_frame": 34,
+                        "prompt": "edit masked area",
+                        "exit_mode": exit_mode,
+                        "ref_mode": "no_video_ref",
+                        "spatial_mask": {
+                            "file": mask_desc,
+                            "feather_px": 10,
+                            "invert": False,
+                        },
+                    }
+                    if patch_kind == "keyframe_chunk":
+                        patch_def["guide_frame"] = 20
+                        patch_def["keyframe_image"] = mask_desc
+                        patch_def["keyframe_guides"] = [{"frame": 20, "image": mask_desc}]
+                    parsed = rules.parse(json.dumps({
+                        "version": 1,
+                        "prompt": "base clip",
+                        "boxes": [{
+                            "id": "b1",
+                            "frames": total_frames,
+                            "patches": [patch_def],
+                        }],
+                    }))
+                    patch = parsed.patches[0][0]
+                    common_kw = dict(
+                        name="seq",
+                        folder=tmpdir,
+                        manifest=manifest,
+                        by_index={0: base_entry},
+                        is_done=set(),
+                        known=known,
+                        ref_image_size=768,
+                        complete=False,
+                        media=lambda _p, _i: ({}, {}),
+                        clip=None,
+                        vae=None,
+                        audio_vae=None,
+                        negative=[[torch.zeros((1, 1)), {}]],
+                    )
+                    fake_core = mock.MagicMock()
+                    fake_core.MiniMaxH3AddGuide.execute.side_effect = (
+                        lambda pos, *_a, **_kw: mock.MagicMock(args=(pos,))
+                    )
+                    with (
+                        mock.patch.object(timeline_node.stacks, "_resolve_base_entry", return_value=(tmpdir, base_entry)),
+                        mock.patch.object(timeline_node.store, "has_segment_latents", return_value=True),
+                        mock.patch.object(timeline_node.store, "load_segment_latents", return_value=(base_video, base_audio)),
+                        mock.patch.object(timeline_node.conditioning, "encode_chunk", side_effect=_fake_encode_chunk),
+                        mock.patch.object(timeline_node, "_status", return_value={}),
+                        mock.patch.object(timeline_node.shot_preview, "load_patch_guide_image", return_value=torch.zeros((1, h, w, 3))),
+                        mock.patch.object(timeline_node.conditioning, "_core", return_value=fake_core),
+                    ):
+                        if patch_kind == "keyframe_chunk":
+                            out = timeline_node.H3C_Timeline._render_keyframe_chunk_patch(0, patch, parsed, **common_kw)
+                        else:
+                            out = timeline_node.H3C_Timeline._render_ai_chunk_patch(0, patch, parsed, **common_kw)
+
+                    latent_out, segment_out = out.args[2], out.args[3]
+                    self.assertIs(segment_out.timeline.get("has_spatial_mask"), True)
+                    self.assertIs(segment_out.protection_source.get("has_spatial_mask"), True)
+                    prepared, originals = protection.prepare_latent(latent_out, segment_out, base_video[:, :, :1])
+                    self.assertIsNotNone(originals)
+                    self.assertIn("noise_mask", prepared)
+
+
+if __name__ == "__main__":
+    unittest.main()
