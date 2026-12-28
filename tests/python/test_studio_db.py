@@ -510,6 +510,35 @@ class StudioDbTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             studio_db.folder_delete("Client B", move_to="Client B")
 
+    def test_meta_upsert_many_batches_updates_and_returns_created_keys(self):
+        studio_db.meta_upsert("p1", folder="Initial", pinned=True)
+        studio_db.fts_upsert("p1", title="First", sequence="Seq1", folder="Initial", body="alpha")
+
+        real_tx = studio_db.transaction
+        tx_calls = 0
+
+        def counting_tx(*args, **kw):
+            nonlocal tx_calls
+            tx_calls += 1
+            return real_tx(*args, **kw)
+
+        with mock.patch.object(studio_db, "transaction", side_effect=counting_tx):
+            created = studio_db.meta_upsert_many(["p1", "p2", "p1"], folder="MovedBatch", archived=True)
+
+        self.assertEqual(tx_calls, 1)
+        self.assertEqual(created, {"p2"})
+        self.assertIn("MovedBatch", studio_db.folders_list())
+        m1 = studio_db.meta_get("p1")
+        m2 = studio_db.meta_get("p2")
+        self.assertEqual(m1["folder"], "MovedBatch")
+        self.assertTrue(m1["pinned"])
+        self.assertTrue(m1["archived"])
+        self.assertEqual(m2["folder"], "MovedBatch")
+        self.assertFalse(m2["pinned"])
+        self.assertTrue(m2["archived"])
+        self.assertIn("p1", studio_db.fts_search("MovedBatch"))
+        self.assertEqual(studio_db.fts_search("Initial"), [])
+
     def test_query_plans_use_take_refs_fts_rowid_and_sequence_indexes(self):
         studio_db.fts_upsert("p-plan", title="Plan Film", sequence="Seq_Plan", folder="General", body="bridge")
         with studio_db.connect() as db:

@@ -81,6 +81,8 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
             record["source_take"] = pinned_source
         if video != timeline.boxes[source].id:
             record["layer"] = video
+        if timeline.boxes[index].new_scene:
+            record["new_scene"] = True
         if whole:
             # Cap silent-cut replay to a trailing phase-aligned window of the source clip's own played frames
             # (never replaying prior carried context_frames or an entire 124-209f video through Qwen3-VL + Veda).
@@ -260,9 +262,11 @@ def with_note(prompt, records, first_video, cast=False):
     note = "\n".join(f"<Video {first_video + i}> is an earlier moment of this film "
                      + (item["label"] if cast and item["label"].startswith("showing ") else f"({item['label']})") + "."
                      for i, item in enumerate(records))
-    if any(item.get("whole") for item in records):
+    has_whole = any(item.get("whole") for item in records)
+    is_new_scene = any(item.get("new_scene") for item in records)
+    if has_whole:
         note += "\nUse these videos for reference generation of this new shot."
-        if any(item.get("new_scene") for item in records):
+        if is_new_scene:
             note += ("\nThe preceding video provides visual history for details and movement carried forward; "
                      "this description defines the new setting, time, appearance, lighting, camera, composition and action.")
         else:
@@ -271,6 +275,9 @@ def with_note(prompt, records, first_video, cast=False):
         note += (" Do not retain the reference camera, composition or shot progression. Begin the new shot "
                  "immediately: it starts already at the requested camera position and framing, without replaying, "
                  "moving or blending from the preceding shot.")
+    elif is_new_scene:
+        note += ("\nThis is a new scene: keep only the carried people, clothing and subject details shown in these videos; "
+                 "this description defines the new setting, time, lighting, style, camera, composition and action.")
     else:
         note += ("\nThe target video keeps the people, clothing, setting, lighting and style these videos show; "
                  "its camera, composition and action follow this description.")

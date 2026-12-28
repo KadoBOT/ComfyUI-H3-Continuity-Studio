@@ -5,6 +5,7 @@ from comfy_api.latest import io
 from . import latents, store, timing, validation
 
 CATEGORY = "H3 Continuity"
+SegmentType = io.Custom("H3C_SEGMENT")
 NEEDS_CORE = ("This ComfyUI has no MiniMax H3 context windows (Comfy-Org/ComfyUI pull request 17425); update ComfyUI "
               "to use H3 Context Windows.")
 
@@ -24,7 +25,15 @@ def apply(model, context_length, context_overlap, fuse_method, freenoise, split_
         raise RuntimeError(NEEDS_CORE)
     length, overlap = timing.window_settings(context_length, context_overlap)
     out = core.execute(model, length, overlap, fuse_method, freenoise, split_conds_to_windows=split_conds_to_windows)
-    return out.args[0], {"context_length": length, "context_overlap": overlap}
+    patched = out.args[0]
+    if patched is not model and isinstance(getattr(patched, "model_options", None), dict):
+        if patched.model_options is getattr(model, "model_options", None):
+            patched.model_options = dict(patched.model_options)
+        patched.model_options["h3c_context_windows"] = {
+            "context_length": length,
+            "context_overlap": overlap,
+        }
+    return patched, {"context_length": length, "context_overlap": overlap}
 
 
 class H3C_ContextWindows(io.ComfyNode):
@@ -36,7 +45,8 @@ class H3C_ContextWindows(io.ComfyNode):
             category=CATEGORY,
             description="Sample a box longer than one window in overlapping H3 context windows. Wraps ComfyUI's "
                         "MiniMax H3 Context Windows, which keeps video, audio, first/last-frame guides and "
-                        "references in step per window, and snaps length and overlap to H3's 17k+5 frame grid.",
+                        "references in step per window, and snaps length and overlap to H3's 17k+5 frame grid. "
+                        "Connect segment to automatically skip windowing on clips that fit in one window.",
             inputs=[
                 io.Model.Input("model"),
                 io.Int.Input("context_length", default=124, min=22, max=1000, step=17,
@@ -49,12 +59,18 @@ class H3C_ContextWindows(io.ComfyNode):
                 io.Boolean.Input("freenoise", default=True, advanced=True,
                                  tooltip="Shuffle noise per window so neighbors blend better."),
                 io.Boolean.Input("split_conds_to_windows", default=False, advanced=True),
+                SegmentType.Input("segment", optional=True,
+                                  tooltip="Optional H3 segment plan; when connected, skips context windows for "
+                                          "clips that fit inside one window or at most min_frames."),
+                io.Int.Input("min_frames", default=0, min=0, max=10000, step=1, optional=True, advanced=True,
+                             tooltip="Skip context windows when segment is connected and segment.frames <= min_frames "
+                                     "(0 = skip whenever the clip fits inside one context window)."),
             ],
             outputs=[io.Model.Output(), io.String.Output(display_name="info")],
         )
 
     @classmethod
-    def validate_inputs(cls, context_length=None, context_overlap=None, fuse_method=None, **kwargs):
+    def validate_inputs(cls, context_length=None, context_overlap=None, fuse_method=None, min_frames=None, **kwargs):
         return validation.first_error(
             validation.validate_int_range(context_length, label="context_length", min_value=22, max_value=1000,
                                           node="H3 Context Windows"),
@@ -64,10 +80,27 @@ class H3C_ContextWindows(io.ComfyNode):
                 fuse_method, ("pyramid", "relative", "flat", "overlap-linear"),
                 label="fuse_method", node="H3 Context Windows",
             ),
+            validation.validate_int_range(min_frames, label="min_frames", min_value=0, max_value=10000,
+                                          node="H3 Context Windows"),
         )
 
     @classmethod
-    def execute(cls, model, context_length, context_overlap, fuse_method, freenoise, split_conds_to_windows=False):
+    def execute(cls, model, context_length, context_overlap, fuse_method, freenoise,
+                split_conds_to_windows=False, segment=None, min_frames=0):
+        frames = getattr(segment, "frames", None) if segment is not None else None
+        if isinstance(frames, int) and not isinstance(frames, bool) and frames > 0:
+            threshold = int(min_frames or 0)
+            if threshold > 0 and frames <= threshold:
+                return io.NodeOutput(
+                    model,
+                    f"H3 context windows: skipped for {frames}-frame clip (<= min_frames {threshold}).",
+                )
+            length, overlap = timing.window_settings(context_length, context_overlap)
+            if timing.window_count(frames, length, overlap) <= 1:
+                return io.NodeOutput(
+                    model,
+                    f"H3 context windows: skipped for {frames}-frame clip (fits in 1 window of {length} frames).",
+                )
         model, used = apply(model, context_length, context_overlap, fuse_method, freenoise, split_conds_to_windows)
         return io.NodeOutput(model, f"H3 context windows: {used['context_length']} frames, "
                                     f"{used['context_overlap']} overlap")

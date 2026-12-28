@@ -312,5 +312,128 @@ class ObjectGridTest(unittest.TestCase):
         self.assertIn('A long steel pry bar, sharpened at one end.', prompt)
 
 
+class PrepareReuseRegressionTest(unittest.TestCase):
+    def _scene_fixture(self):
+        saved = document()
+        saved['bible']['entities'][2]['pictures'] = ['image17']
+        for idx, (eid, name, desc) in enumerate((
+            ('e4', 'Brass key', 'A small brass key.'),
+            ('e5', 'Stone lantern', 'A weathered stone lantern.'),
+            ('e6', 'Iron gate', 'A wrought-iron garden gate.'),
+        ), start=18):
+            saved['bible']['entities'].append(dict(
+                entity(eid, 'prop', name, desc),
+                pictures=[f'image{idx}'],
+            ))
+        saved['boxes'][0]['schedule']['entities'].extend(['e4', 'e5', 'e6'])
+        saved['pictures'] = [
+            {'slot': f'image{slot}', 'file': {'type': 'output', 'subfolder': 'h3_previews', 'filename': f'src_{slot}.png'}}
+            for slot in range(17, 21)
+        ]
+        return saved
+
+    @staticmethod
+    def _fake_pin(file):
+        num = int(file['filename'].split('_')[1].split('.')[0])
+        return {'file': dict(file), 'sha256': f'{num:02x}' * 32}
+
+    @staticmethod
+    def _fake_pixel_refs(selection, parsed, index, frame, api):
+        out = []
+        for kind, slot in reference_assets.rules.mentions(selection.get('prompt', '')):
+            if kind == 'image':
+                num = int(slot.replace('image', ''))
+                out.append({
+                    'slot': slot,
+                    'file': {'type': 'output', 'subfolder': 'h3_previews', 'filename': f'src_{num}.png'},
+                    'sha256': f'{num:02x}' * 32,
+                })
+        return out
+
+    def test_scene_layout_prepare_builds_catalog_and_parses_timeline_once(self):
+        saved = self._scene_fixture()
+        body = {'timeline': json.dumps(saved), 'recipe': {'version': 2, 'adapter': 'pixels'}, 'workflow': {'api': {}}}
+        with mock.patch.object(stills, 'pin_image', side_effect=self._fake_pin), \
+             mock.patch.object(stills, '_pixel_references', side_effect=self._fake_pixel_refs):
+            rows = reference_assets.catalog(saved, body)
+        scene_row = next(r for r in rows if r['key'] == 'scene:b1')
+        self.assertEqual(len(scene_row['sources']), 4)
+        body.update(asset_key=scene_row['key'], input_fingerprint=scene_row['input_fingerprint'], prompt=scene_row['prompt'])
+
+        with mock.patch.object(stills, 'pin_image', side_effect=self._fake_pin), \
+             mock.patch.object(stills, '_pixel_references', side_effect=self._fake_pixel_refs), \
+             mock.patch.object(image_recipe, 'prepare', return_value={'ok': True}) as prepared, \
+             mock.patch.object(reference_assets, 'catalog', wraps=reference_assets.catalog) as spy_catalog, \
+             mock.patch.object(reference_assets.rules, 'parse', wraps=reference_assets.rules.parse) as spy_parse, \
+             mock.patch.object(reference_assets, 'resolve_parts', wraps=reference_assets.resolve_parts) as spy_parts:
+            answer = reference_assets.prepare(body)
+
+        self.assertEqual(answer, {'ok': True})
+        self.assertEqual(spy_catalog.call_count, 1)
+        self.assertEqual(spy_parse.call_count, 1)
+        self.assertEqual(spy_parts.call_count, len(rows))
+        planned_body, refs = prepared.call_args.args[2], prepared.call_args.args[3]
+        self.assertEqual(len(refs), 4)
+        self.assertTrue(planned_body['prompt'].startswith('An unoccupied location, with no people.'))
+        self.assertIn(scene_row['prompt'], planned_body['prompt'])
+        self.assertIn('Visual style: Soft graphite shading and diffuse light.', planned_body['prompt'])
+
+    def test_appearance_fallback_prepare_builds_catalog_and_parses_timeline_once(self):
+        saved = document()
+        saved['reference_preparation'] = {
+            'version': 1,
+            'generate': {'cast': False, 'locations': False, 'props': False},
+            'assets': [],
+            'requests': [],
+        }
+        base_row = next(r for r in reference_assets.catalog(saved) if r['key'] == 'entity:e1')
+        saved['reference_preparation']['assets'].append({
+            'key': 'entity:e1',
+            'category': 'cast',
+            'role': 'identity',
+            'slot': 'image17',
+            'input_fingerprint': base_row['input_fingerprint'],
+            'candidates': [{
+                'id': 'p1:0',
+                'file': {'type': 'output', 'subfolder': 'h3_previews', 'filename': 'src_17.png'},
+                'sha256': f'{17:02x}' * 32,
+                'input_fingerprint': base_row['input_fingerprint'],
+            }],
+            'approved': {'candidate_id': 'p1:0', 'revision': 1},
+        })
+        body = {'timeline': json.dumps(saved), 'recipe': {'version': 2, 'adapter': 'pixels'}, 'workflow': {'api': {}}}
+        with mock.patch.object(stills, 'pin_image', side_effect=self._fake_pin), \
+             mock.patch.object(stills, '_pixel_references', side_effect=self._fake_pixel_refs):
+            rows = reference_assets.catalog(saved, body)
+        look_row = next(r for r in rows if r['key'] == 'entity:e1:look:b2')
+        self.assertEqual(look_row['identity_pictures'], [])
+        body.update(asset_key=look_row['key'], input_fingerprint=look_row['input_fingerprint'], prompt=look_row['prompt'])
+
+        with mock.patch.object(stills, 'pin_image', side_effect=self._fake_pin), \
+             mock.patch.object(stills, '_pixel_references', side_effect=self._fake_pixel_refs), \
+             mock.patch.object(image_recipe, 'prepare', return_value={'ok': True}) as prepared, \
+             mock.patch.object(reference_assets, 'catalog', wraps=reference_assets.catalog) as spy_catalog, \
+             mock.patch.object(reference_assets.rules, 'parse', wraps=reference_assets.rules.parse) as spy_parse:
+            answer = reference_assets.prepare(body)
+
+        self.assertEqual(answer, {'ok': True})
+        self.assertEqual(spy_catalog.call_count, 1)
+        self.assertEqual(spy_parse.call_count, 1)
+        refs = prepared.call_args.args[3]
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0]['asset_key'], 'entity:e1')
+
+    def test_helpers_remain_backward_compatible_without_optional_kwargs(self):
+        saved = self._scene_fixture()
+        body = {'timeline': json.dumps(saved), 'recipe': {'version': 2, 'adapter': 'pixels'}, 'workflow': {'api': {}}}
+        with mock.patch.object(stills, 'pin_image', side_effect=self._fake_pin), \
+             mock.patch.object(stills, '_pixel_references', side_effect=self._fake_pixel_refs):
+            row = reference_assets._row(saved, 'entity:e3', body)
+            pixels = reference_assets._approved_pixels(saved, row, body)
+        self.assertEqual(row['key'], 'entity:e3')
+        self.assertEqual(len(pixels), 1)
+        self.assertEqual(pixels[0]['slot'], 'image17')
+
+
 if __name__ == '__main__':
     unittest.main()
