@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=a11e2135558c';
 import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=a11e2135558c';
 import {icon,iconButton} from './h3c_icons.mjs?v=27484b0db9a3';
 import {replaceChanged} from './h3c_dom.mjs?v=3674cfc74770';
-import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
+import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=6b2787a76c17';
 import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=772a0df808d0';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
