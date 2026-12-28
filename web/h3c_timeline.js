@@ -29,10 +29,10 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
-import { studio } from './h3c_studio.mjs?v=36f51c5fc6c8';
+import { studio } from './h3c_studio.mjs?v=12a0de75cae6';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=60c5215d2603';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=3fae196eeadc';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=ae81c740a9d5';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=1074229308d0';
 import { pictureRefs } from './h3c_pictures.mjs?v=04a89ca57c21';
