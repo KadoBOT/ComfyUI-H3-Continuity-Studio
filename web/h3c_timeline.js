@@ -1,11 +1,16 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=5043f061cb9d';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=d2b4d5307851';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=b42c733a6f9b';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=2a30dfef51b1';
+import {
+  ProjectStoreClient,
+  bindPersistenceUnloadGuard,
+  formatPersistenceError,
+  isProjectNotFoundError,
+} from './h3c_project_store.mjs?v=dc98c42d248b';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
 import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=7a0ce54141c4';
@@ -29,22 +34,22 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=a551a8022215';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
-import { studio } from './h3c_studio.mjs?v=f1a20842e437';
+import { studio } from './h3c_studio.mjs?v=ed78ea9af01d';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=7b09e8b2703a';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=86734ebe8dc6';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=fb6ce5ddcecb';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=368cf386ba7a';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=24c7e25a9128';
-import { pictureRefs } from './h3c_pictures.mjs?v=a414dbfde1cf';
+import { pictureRefs } from './h3c_pictures.mjs?v=ec7bdb65846d';
 import { voiceRefs } from './h3c_voices.mjs?v=0ec4dc4ae8b2';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=2c1e25f31c33';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=7a5596721c37';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=590fb4ab5030';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=dfd5d108fb43';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=a1404ddb5788';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=24273827fce1';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {registerProjectAssets} from './h3c_project_assets.mjs?v=ea57ddf0c798';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=9cb6d9c92b67';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=06a787ec04ac';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
 import {
@@ -1055,10 +1060,15 @@ export class TimelineHost {
     const bar = document.createElement('div');
     bar.style.cssText = 'font-size:11px;padding:4px 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap';
     const label = document.createElement('span');
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'h3ct-button h3ct-persistence-retry';
+    retryBtn.textContent = 'Retry save';
+    retryBtn.hidden = true;
     const choices = document.createElement('span');
     choices.className = 'h3ct-conflict-actions';
     choices.hidden = true;
-    bar.append(label, choices);
+    bar.append(label, retryBtn, choices);
     container.append(bar);
     const updateLabel = (status) => {
       setText(label, status);
@@ -1068,6 +1078,7 @@ export class TimelineHost {
 
     let mismatchProject = null;
     let conflictMode = 'workflow';
+    let persistenceError = null;
     let loadToken = 0;
     let dirty = false;
     let pollTimer = null;
@@ -1151,6 +1162,72 @@ export class TimelineHost {
       syncNotifier.notify(project);
     };
 
+    const notifyStudioError = () => {
+      const shown = studio();
+      if (shown.host !== this || shown.root.hidden) return;
+      if (persistenceError) {
+        shown.showPersistenceErrorBanner?.({
+          kind: persistenceError.kind,
+          message: persistenceError.message,
+          retryLabel: persistenceError.kind === 'load' ? 'Retry load' : 'Retry save',
+          onRetry: () => (persistenceError?.kind === 'load' ? retryLoad() : retrySave()),
+        });
+      } else {
+        shown.hidePersistenceErrorBanner?.();
+      }
+    };
+
+    const clearPersistenceError = () => {
+      persistenceError = null;
+      retryBtn.hidden = true;
+      retryBtn.disabled = false;
+      const shown = studio();
+      if (shown.host === this) shown.hidePersistenceErrorBanner?.();
+    };
+
+    const setPersistenceError = (kind, error) => {
+      const reason = formatPersistenceError(error);
+      const isLoad = kind === 'load';
+      const message = isLoad
+        ? `Failed to load project: ${reason}.`
+        : `Autosave failed: ${reason}. Your unsaved changes are still in memory.`;
+      const barStatus = isLoad ? `Load failed: ${reason}` : `Save failed: ${reason}`;
+      persistenceError = {kind: isLoad ? 'load' : 'save', message, reason, error};
+      setText(retryBtn, isLoad ? 'Retry load' : 'Retry save');
+      retryBtn.hidden = false;
+      retryBtn.disabled = false;
+      setStatusLabel(barStatus);
+      notifyStudioError();
+    };
+
+    const retrySave = async () => {
+      if (this.removed) return;
+      this.editor?.flushTyping?.();
+      retryBtn.disabled = true;
+      try {
+        await saveNow();
+      } catch (err) {
+        if (!this.removed) setPersistenceError('save', err);
+      } finally {
+        if (persistenceError) retryBtn.disabled = false;
+      }
+    };
+
+    const retryLoad = async () => {
+      if (this.removed) return;
+      retryBtn.disabled = true;
+      try {
+        await handle.sync();
+      } finally {
+        if (persistenceError) retryBtn.disabled = false;
+      }
+    };
+
+    retryBtn.onclick = () => {
+      if (persistenceError?.kind === 'load') retryLoad().catch(() => {});
+      else retrySave().catch(() => {});
+    };
+
     const keepBtn = document.createElement('button');
     keepBtn.type = 'button';
     keepBtn.className = 'h3ct-button h3ct-primary';
@@ -1163,6 +1240,7 @@ export class TimelineHost {
       mismatchProject = null;
       dirty = false;
       choices.hidden = true;
+      clearPersistenceError();
       this.applyLoadedProject(accepted, {preserveSelection: true, resetHistory: true});
       const shown = studio();
       if (shown.host === this) shown.hideConflictBanner();
@@ -1188,7 +1266,10 @@ export class TimelineHost {
           }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
-      }).catch((err) => setStatusLabel(err.message));
+        clearPersistenceError();
+      }).catch((err) => {
+        if (!this.removed) setPersistenceError('save', err);
+      });
     };
     choices.append(keepBtn, loadBtn);
 
@@ -1207,6 +1288,7 @@ export class TimelineHost {
     };
 
     const showConflict = (project, mode = 'workflow') => {
+      clearPersistenceError();
       mismatchProject = project;
       conflictMode = mode;
       const copy = conflictCopy(mode);
@@ -1277,11 +1359,18 @@ export class TimelineHost {
       return (async () => {
         try {
           const loaded = await this.projectStore.loadProject(pid);
-          applyInitialLoadedProject(loaded, token);
-        } catch {
           if (this.removed || token !== loadToken) return;
-          // First time this project_id is opened: not yet persisted on disk.
-          setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+          clearPersistenceError();
+          applyInitialLoadedProject(loaded, token);
+        } catch (err) {
+          if (this.removed || token !== loadToken) return;
+          if (isProjectNotFoundError(err)) {
+            // First time this project_id is opened: not yet persisted on disk.
+            clearPersistenceError();
+            setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+          } else {
+            setPersistenceError('load', err);
+          }
         }
       })();
     };
@@ -1393,7 +1482,13 @@ export class TimelineHost {
         const revNow = this.node.properties?.h3c_project_revision ?? null;
         this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
       }
-      const res = await this.projectStore.saveNow(this.projectPayload());
+      let res;
+      try {
+        res = await this.projectStore.saveNow(this.projectPayload());
+      } catch (err) {
+        if (!this.removed) setPersistenceError('save', err);
+        throw err;
+      }
       if (res?.conflict && res.project && sameExternalProjectState(this, res.project)) {
         const appliedId = res.project.id || pidNow;
         this.projectStore.bind(appliedId, res.project.revision, res.project.disk_sig);
@@ -1407,6 +1502,7 @@ export class TimelineHost {
           }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+        clearPersistenceError();
         setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
       } else if (res?.conflict && res.project) {
         showConflict(res.project, 'external');
@@ -1419,12 +1515,17 @@ export class TimelineHost {
           this._pendingFolder = null;
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+        clearPersistenceError();
       }
     };
 
     const onBlur = () => {
       if (!this.isAutosaveEnabled() || this.removed || mismatchProject) return;
-      if (this.projectStore._pendingPayload) saveNow().catch(() => {});
+      if (this.projectStore._pendingPayload) {
+        saveNow().catch((err) => {
+          if (!this.removed) setPersistenceError('save', err);
+        });
+      }
     };
     const onProjectUpdated = (event) => {
       if (this.removed || this.project) return;
@@ -1457,6 +1558,21 @@ export class TimelineHost {
         schedulePoll();
       }
     };
+    const unloadGuard = bindPersistenceUnloadGuard({
+      target: window,
+      isDirty: () => !this.removed && isLocallyDirty(),
+      hasSaveError: () => !this.removed && persistenceError?.kind === 'save',
+      canFlushKeepalive: () => !this.removed && !mismatchProject && this.isAutosaveEnabled(),
+      onKeepaliveFlush: () => {
+        this.editor?.flushTyping?.();
+        const pidNow = this.ensureProjectId();
+        if (this.projectStore.projectId !== pidNow) {
+          const revNow = this.node.properties?.h3c_project_revision ?? null;
+          this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
+        }
+        this.projectStore.flushKeepalive?.(this.projectPayload());
+      },
+    });
     document.addEventListener('focusout', onBlur, true);
     api.addEventListener('h3c-project-updated', onProjectUpdated);
     window.addEventListener('focus', onWindowFocus);
@@ -1466,6 +1582,8 @@ export class TimelineHost {
       bar,
       get ready() { return ready; },
       get hasConflict() { return Boolean(mismatchProject); },
+      get hasError() { return Boolean(persistenceError); },
+      get persistenceError() { return persistenceError; },
       get isDirty() { return isLocallyDirty(); },
       hasUnsavedChanges: () => isLocallyDirty(),
       hasPersistedProject,
@@ -1475,6 +1593,8 @@ export class TimelineHost {
       },
       statusText: () => label.textContent,
       syncConflictBanner: () => notifyStudioConflict(),
+      syncErrorBanner: () => notifyStudioError(),
+      clearError: () => clearPersistenceError(),
       syncNoticeBanner: () => {
         if (syncNotifier.activeMessage) showStudioSyncNotice(syncNotifier.activeMessage);
       },
@@ -1495,6 +1615,7 @@ export class TimelineHost {
         mismatchProject = null;
         dirty = false;
         choices.hidden = true;
+        clearPersistenceError();
         const shown = studio();
         if (shown.host === this) shown.hideConflictBanner();
       },
@@ -1502,6 +1623,7 @@ export class TimelineHost {
         mismatchProject = null;
         dirty = false;
         choices.hidden = true;
+        clearPersistenceError();
         setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
         const shown = studio();
         if (shown.host === this) shown.hideConflictBanner();
@@ -1559,6 +1681,7 @@ export class TimelineHost {
               }
             }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+            clearPersistenceError();
             setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
           } else if (res?.conflict && res.project) {
             showConflict(res.project, 'external');
@@ -1570,8 +1693,12 @@ export class TimelineHost {
               this._pendingFolder = null;
             }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+            clearPersistenceError();
           }
-        }).catch(() => {});
+        }).catch((err) => {
+          if (this.removed) return;
+          setPersistenceError('save', err);
+        });
       },
       flush: async ({ifDirty = false, throwOnConflict = true} = {}) => {
         await ready;
@@ -1591,6 +1718,8 @@ export class TimelineHost {
         clearPoll();
         syncNotifier.destroy();
         hideStudioSyncNotice();
+        clearPersistenceError();
+        unloadGuard.destroy();
         syncQueued = false;
         syncQueuedForce = false;
         syncQueuedTargetId = null;
@@ -2354,6 +2483,7 @@ export class TimelineHost {
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
     this.saved?.syncConflictBanner?.();
+    this.saved?.syncErrorBanner?.();
     this.saved?.syncNoticeBanner?.();
     this.saved?.syncPolling?.();
     const ensureFreshStatus = () => {
