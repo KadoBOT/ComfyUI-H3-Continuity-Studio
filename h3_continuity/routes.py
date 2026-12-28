@@ -663,6 +663,14 @@ def _continuous_export_preflight_sync(body: dict) -> dict:
         first_segment=first_segment,
         last_segment=last_segment,
         output_suffix=str(body.get("output_suffix") or "_continuous"),
+        timeline=body.get("timeline"),
+        profile=body.get("profile"),
+        codec=body.get("codec") if body.get("codec") is not None else body.get("video_codec"),
+        container=body.get("container"),
+        crf=body.get("crf"),
+        video_bitrate=body.get("video_bitrate"),
+        audio_format=body.get("audio_format"),
+        audio_bitrate=body.get("audio_bitrate"),
     )
 
 
