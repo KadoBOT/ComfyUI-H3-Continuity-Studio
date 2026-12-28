@@ -1022,4 +1022,287 @@ test('updatePatch rebases spatial_mask.keyframes on span trims and preserves str
   assert.deepEqual(state.boxes[0].patches[0].spatial_mask, beforeConflict);
 });
 
+test('PatchInspector preserves dilation_px and keyframes on saveSpatialMask and uploadSpatialMaskFile, keeping canvas bbox and omitting stale upload bbox', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const stageEl = document.createElement('div');
+  stageEl.classList.add('h3c-stage');
+  document.body.append(stageEl);
+
+  const overrideFile = { filename: 'mask_override.png', subfolder: 'h3_previews', type: 'output' };
+  const initialKeyframes = [
+    { frame: 10, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0, file: overrideFile },
+    { frame: 24, tx: 16, ty: -8, sx: 1.25, sy: 0.9, rot_deg: 12 },
+  ];
+  const patch = {
+    id: 'p_anim',
+    kind: 'ai_chunk',
+    in_frame: 10,
+    out_frame: 40,
+    prompt: 'Track moving lantern',
+    audio_mode: 'keep_original',
+    bypass: false,
+    spatial_mask: {
+      file: { filename: 'lantern_mask.png', subfolder: 'h3_previews', type: 'output' },
+      feather_px: 8,
+      dilation_px: 4,
+      invert: false,
+      bbox: [0.1, 0.2, 0.3, 0.4],
+      keyframes: structuredClone(initialKeyframes),
+    },
+  };
+  const clip = { id: 'b1', frames: 60, patches: [patch] };
+  const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+
+  const editor = {
+    state,
+    status: {},
+    host: {
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+    },
+    commit: () => {},
+    sync: () => {},
+    _isPatchStale: () => false,
+  };
+  const studio = { stage: stageEl, editor, refresh: () => {} };
+
+  const origFetch = globalThis.fetch;
+  let uploadIdx = 0;
+  globalThis.fetch = async () => {
+    uploadIdx += 1;
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        file: { filename: `mask_v${uploadIdx}.png`, subfolder: 'h3_previews', type: 'output' },
+      }),
+    };
+  };
+
+  try {
+    const inspector = new PatchInspector({ editor, studio });
+    document.body.append(inspector.root);
+    inspector.show('b1', 'p_anim');
+
+    // Initial status line reports feather, non-zero dilation, and keyframe count
+    assert.equal(
+      inspector.maskStatusEl.textContent,
+      'Mask active: lantern_mask.png (feather 8px, dilation 4px, 2 keyframes).',
+    );
+    assert.equal(inspector.maskStatusEl.hidden, false);
+
+    // 1. Canvas save preserves dilation_px, keyframes (with file override), and computed bbox
+    inspector.openMaskEditor();
+    await inspector.saveSpatialMask();
+    assert.equal(clip.patches[0].spatial_mask.file.filename, 'mask_v1.png');
+    assert.equal(clip.patches[0].spatial_mask.feather_px, 8);
+    assert.equal(clip.patches[0].spatial_mask.dilation_px, 4);
+    assert.deepEqual(clip.patches[0].spatial_mask.bbox, [0.1, 0.2, 0.3, 0.4]);
+    assert.deepEqual(clip.patches[0].spatial_mask.keyframes, initialKeyframes);
+
+    // 2. Replacement file upload preserves dilation_px and keyframes, and omits stale bbox
+    const fakeFile = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+    await inspector.uploadSpatialMaskFile(fakeFile);
+    assert.equal(clip.patches[0].spatial_mask.file.filename, 'mask_v2.png');
+    assert.equal(clip.patches[0].spatial_mask.dilation_px, 4);
+    assert.equal('bbox' in clip.patches[0].spatial_mask, false);
+    assert.deepEqual(clip.patches[0].spatial_mask.keyframes, initialKeyframes);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('PatchInspector Dilation px input and inline Mask keyframes controls add, edit, validate, and remove keyframes', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const { MAX_MASK_DILATION_PX } = await import('../../web/h3c_timeline_model.mjs');
+
+  const stageEl = document.createElement('div');
+  stageEl.classList.add('h3c-stage');
+  document.body.append(stageEl);
+
+  const overrideFile = { filename: 'custom_kf.png', subfolder: 'h3_previews', type: 'output' };
+  const unmaskedPatch = {
+    id: 'p_empty',
+    kind: 'ai_chunk',
+    in_frame: 0,
+    out_frame: 10,
+    prompt: 'No mask yet',
+    audio_mode: 'keep_original',
+    bypass: false,
+  };
+  const maskedPatch = {
+    id: 'p_masked',
+    kind: 'ai_chunk',
+    in_frame: 10,
+    out_frame: 40,
+    prompt: 'Animate mask',
+    audio_mode: 'keep_original',
+    bypass: false,
+    spatial_mask: {
+      file: { filename: 'lantern_mask.png', subfolder: 'h3_previews', type: 'output' },
+      feather_px: 8,
+      invert: false,
+    },
+  };
+  const clip = { id: 'b1', frames: 60, patches: [unmaskedPatch, maskedPatch] };
+  const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+
+  let playheadFrame = 55; // deliberately past out_frame to verify clamping to out_frame - 1
+  const editor = {
+    state,
+    status: {},
+    readOnly: [],
+    get playheadFrame() { return playheadFrame; },
+    host: {
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+    },
+    commit: () => {},
+    sync: () => {},
+    _isPatchStale: () => false,
+  };
+  const studio = {
+    stage: stageEl,
+    editor,
+    currentPlayheadFrame: () => playheadFrame,
+    refresh: () => {},
+  };
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+
+  // 1. Without a base spatial_mask, dilation and keyframe controls are disabled
+  inspector.show('b1', 'p_empty');
+  assert.equal(inspector.maskDilationInput.getAttribute('aria-label'), null);
+  assert.equal(inspector.maskDilationInput.getAttribute('aria-description'), 'Mask dilation radius in pixels');
+  assert.equal(inspector.maskKfRotInput.getAttribute('aria-label'), null);
+  assert.equal(inspector.maskKfRotInput.getAttribute('aria-description'), 'Mask keyframe rotation degrees');
+  assert.equal(inspector.maskDilationInput.disabled, true);
+  assert.equal(inspector.maskKfAddBtn.disabled, true);
+  assert.equal(inspector.maskKfRemoveBtn.disabled, true);
+  assert.equal(inspector.maskKfEditorEl.hidden, true);
+
+  // 2. Switch to masked patch -> dilation and + Add keyframe enabled, Remove disabled until a keyframe exists
+  inspector.show('b1', 'p_masked');
+  assert.equal(inspector.maskDilationInput.disabled, false);
+  assert.equal(inspector.maskKfAddBtn.disabled, false);
+  assert.equal(inspector.maskKfRemoveBtn.disabled, true);
+  assert.equal(inspector.maskStatusEl.textContent, 'Mask active: lantern_mask.png (feather 8px).');
+
+  // 3. Edit Dilation px (and test clamping to MAX_MASK_DILATION_PX)
+  inspector.maskDilationInput.value = '4';
+  inspector.maskDilationInput.dispatchEvent({ type: 'change', target: inspector.maskDilationInput });
+  assert.equal(clip.patches[1].spatial_mask.dilation_px, 4);
+  assert.equal(inspector.maskStatusEl.textContent, 'Mask active: lantern_mask.png (feather 8px, dilation 4px).');
+
+  inspector.maskDilationInput.value = String(MAX_MASK_DILATION_PX + 50);
+  inspector.maskDilationInput.dispatchEvent({ type: 'change', target: inspector.maskDilationInput });
+  assert.equal(clip.patches[1].spatial_mask.dilation_px, MAX_MASK_DILATION_PX);
+  inspector.maskDilationInput.value = '4';
+  inspector.maskDilationInput.dispatchEvent({ type: 'change', target: inspector.maskDilationInput });
+
+  // 4. Add first keyframe with playhead=55 -> clamped to out_frame - 1 = 39
+  inspector.maskKfAddBtn.click();
+  assert.equal(clip.patches[1].spatial_mask.keyframes.length, 1);
+  assert.equal(clip.patches[1].spatial_mask.keyframes[0].frame, 39);
+  assert.equal(inspector.maskKfEditorEl.hidden, false);
+  assert.equal(inspector.maskKfRemoveBtn.disabled, false);
+  assert.equal(
+    inspector.maskStatusEl.textContent,
+    'Mask active: lantern_mask.png (feather 8px, dilation 4px, 1 keyframe).',
+  );
+
+  // 5. Add second keyframe with playhead=2 (below in_frame=10) -> clamped to in_frame = 10, chips sorted [f10, f39]
+  playheadFrame = 2;
+  inspector.maskKfAddBtn.click();
+  assert.deepEqual(clip.patches[1].spatial_mask.keyframes.map((k) => k.frame), [10, 39]);
+  const chips = [...inspector.maskKfListEl.childNodes];
+  assert.deepEqual(chips.map((c) => c.textContent), ['f10', 'f39']);
+  assert.equal(chips[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(
+    inspector.maskStatusEl.textContent,
+    'Mask active: lantern_mask.png (feather 8px, dilation 4px, 2 keyframes).',
+  );
+
+  // 6. Attach a custom file override to f10, re-render, and verify badge + preservation across affine edits
+  clip.patches[1].spatial_mask.keyframes[0].file = structuredClone(overrideFile);
+  inspector.render();
+  assert.equal(inspector.maskKfFileBadgeEl.hidden, false);
+  assert.equal(inspector.maskKfFileBadgeEl.textContent, 'File override: custom_kf.png');
+
+  inspector.maskKfTxInput.value = '14';
+  inspector.maskKfTxInput.dispatchEvent({ type: 'change', target: inspector.maskKfTxInput });
+  inspector.maskKfTyInput.value = '-6';
+  inspector.maskKfTyInput.dispatchEvent({ type: 'change', target: inspector.maskKfTyInput });
+  inspector.maskKfSxInput.value = '1.25';
+  inspector.maskKfSxInput.dispatchEvent({ type: 'change', target: inspector.maskKfSxInput });
+  inspector.maskKfSyInput.value = '0.85';
+  inspector.maskKfSyInput.dispatchEvent({ type: 'change', target: inspector.maskKfSyInput });
+  inspector.maskKfRotInput.value = '15';
+  inspector.maskKfRotInput.dispatchEvent({ type: 'change', target: inspector.maskKfRotInput });
+
+  assert.deepEqual(clip.patches[1].spatial_mask.keyframes[0], {
+    frame: 10,
+    tx: 14,
+    ty: -6,
+    sx: 1.25,
+    sy: 0.85,
+    rot_deg: 15,
+    file: overrideFile,
+  });
+
+  // 7. Validation: reject sx <= 0, sy <= 0, and duplicate frame; clamp out-of-range frame
+  inspector.maskKfSxInput.value = '0';
+  inspector.maskKfSxInput.dispatchEvent({ type: 'change', target: inspector.maskKfSxInput });
+  assert.equal(clip.patches[1].spatial_mask.keyframes[0].sx, 1.25);
+  assert.equal(inspector.maskStatusEl.classList.contains('problem'), true);
+
+  inspector.maskKfSyInput.value = '-2';
+  inspector.maskKfSyInput.dispatchEvent({ type: 'change', target: inspector.maskKfSyInput });
+  assert.equal(clip.patches[1].spatial_mask.keyframes[0].sy, 0.85);
+  assert.equal(inspector.maskStatusEl.classList.contains('problem'), true);
+
+  inspector.maskKfFrameInput.value = '39';
+  inspector.maskKfFrameInput.dispatchEvent({ type: 'change', target: inspector.maskKfFrameInput });
+  assert.deepEqual(clip.patches[1].spatial_mask.keyframes.map((k) => k.frame), [10, 39]);
+  assert.equal(inspector.maskStatusEl.classList.contains('problem'), true);
+
+  // Move f10 to 24 -> re-sorts cleanly and preserves file override
+  inspector.maskKfFrameInput.value = '24';
+  inspector.maskKfFrameInput.dispatchEvent({ type: 'change', target: inspector.maskKfFrameInput });
+  assert.deepEqual(clip.patches[1].spatial_mask.keyframes.map((k) => k.frame), [24, 39]);
+  assert.deepEqual(clip.patches[1].spatial_mask.keyframes[0].file, overrideFile);
+
+  // Out-of-range frame 999 clamps to 39 (duplicate -> rejected), 5 clamps to 10 (valid)
+  inspector.maskKfFrameInput.value = '5';
+  inspector.maskKfFrameInput.dispatchEvent({ type: 'change', target: inspector.maskKfFrameInput });
+  assert.deepEqual(clip.patches[1].spatial_mask.keyframes.map((k) => k.frame), [10, 39]);
+
+  // 8. Read-only mode disables dilation and keyframe controls
+  editor.readOnly = ['future-feature'];
+  inspector.render();
+  assert.equal(inspector.maskDilationInput.disabled, true);
+  assert.equal(inspector.maskKfAddBtn.disabled, true);
+  assert.equal(inspector.maskKfRemoveBtn.disabled, true);
+  assert.equal(inspector.maskKfTxInput.disabled, true);
+  editor.readOnly = [];
+  inspector.render();
+
+  // 9. Remove both keyframes -> keyframes property is deleted when list becomes empty
+  inspector.maskKfRemoveBtn.click();
+  assert.deepEqual(clip.patches[1].spatial_mask.keyframes.map((k) => k.frame), [39]);
+  inspector.maskKfRemoveBtn.click();
+  assert.equal('keyframes' in clip.patches[1].spatial_mask, false);
+  assert.equal(inspector.maskKfEditorEl.hidden, true);
+  assert.equal(inspector.maskKfRemoveBtn.disabled, true);
+});
+
+
 

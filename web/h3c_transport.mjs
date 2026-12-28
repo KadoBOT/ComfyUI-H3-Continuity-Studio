@@ -7,6 +7,27 @@ import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c16454
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
+export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.5, 2, 4];
+
+function clampPlaybackRate(rate, fallback = 1) {
+  if (rate == null || rate === '') return fallback;
+  const num = Number(rate);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(4, Math.max(0.25, num));
+}
+
+function closestPresetRate(rate) {
+  let best = PLAYBACK_RATES[0];
+  let bestDiff = Math.abs(rate - best);
+  for (const preset of PLAYBACK_RATES) {
+    const diff = Math.abs(rate - preset);
+    if (diff < bestDiff) {
+      best = preset;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
 
 const CSS = `
 .h3c-transport { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 5px 8px; padding: 4px 8px; margin-bottom: 6px;
@@ -33,6 +54,15 @@ const CSS = `
 .h3c-tr-timecode { display: inline-flex; align-items: center; margin-left: 3px; padding: 3px 8px; border-radius: 4px;
   background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
+.h3cx-studio .h3c-transport .h3c-tr-rate, .h3c-transport .h3c-tr-rate { min-height: 26px; padding: 2px 6px; border-radius: 4px;
+  background: #111318; border: 1px solid #2c313c; color: #e6ecf5;
+  font: 500 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; cursor: pointer; }
+.h3cx-studio .h3c-transport .h3c-tr-rate:hover:not(:disabled), .h3c-transport .h3c-tr-rate:hover:not(:disabled) {
+  border-color: #526078; background: #1a1e27; }
+.h3cx-studio .h3c-transport .h3c-tr-rate:focus-visible, .h3c-transport .h3c-tr-rate:focus-visible {
+  outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cx-studio .h3c-transport .h3c-tr-rate:disabled, .h3c-transport .h3c-tr-rate:disabled {
+  opacity: 0.45; cursor: default; }
 .h3c-tr-range-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 3px 1px 7px; border-radius: 4px;
   background: #23334c; border: 1px solid #496fa8; color: #d6e5ff; font: 500 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -69,6 +99,9 @@ const CSS = `
   }
   .h3cx-studio .h3c-transport .h3c-tr-timecode {
     margin-left: 0; padding: 2px 6px; font-size: 11px;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-rate {
+    min-height: 32px; padding: 2px 5px; font-size: 11px;
   }
 }
 @media (pointer: coarse) {
@@ -134,6 +167,7 @@ export class StageTransport {
     this.playing = false;
     this._playIconPlaying = false;
     this.shuttleSpeed = 0;
+    this.playbackRate = 1;
     this.range = null;
     this.rangeIn = null;
     this.rangeOut = null;
@@ -207,8 +241,25 @@ export class StageTransport {
     this.timecodeEl = el('span', 'h3c-tr-timecode', formatTimecode(0, this.fps));
     this.timecodeEl.title = 'Playhead timecode and frame';
 
+    this.rateSelect = el('select', 'h3c-tr-rate');
+    this.rateSelect.setAttribute('aria-label', 'Playback speed');
+    this.rateSelect.title = 'Playback speed';
+    for (const rate of PLAYBACK_RATES) {
+      const opt = el('option', null, `${rate}x`);
+      opt.value = String(rate);
+      if (rate === this.playbackRate) opt.selected = true;
+      this.rateSelect.append(opt);
+    }
+    this.rateSelect.value = String(this.playbackRate);
+    this.rateSelect.addEventListener('change', () => {
+      const rate = clampPlaybackRate(this.rateSelect.value, 1);
+      this.playbackRate = rate;
+      this.rateSelect.value = String(closestPresetRate(rate));
+      emit('h3c-transport-rate', { rate });
+    });
+
     const playbackGroup = el('div', 'h3c-tr-group h3c-tr-playback');
-    playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl);
+    playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl, this.rateSelect);
 
     // 2. Range [In, Out] & Loop controls
     this.inButton = iconBtn('markIn', 'Mark In', 'Mark In at playhead (I)', () => {
@@ -275,6 +326,7 @@ export class StageTransport {
       frame: this.frame,
       playing: this.playing,
       shuttleSpeed: this.shuttleSpeed,
+      playbackRate: this.playbackRate,
       range: this.range ? { ...this.range } : null,
       rangeIn: this.rangeIn,
       rangeOut: this.rangeOut,
@@ -317,6 +369,7 @@ export class StageTransport {
     if (Object.hasOwn(state, 'frame')) this.frame = Number.isFinite(state.frame) ? state.frame : null;
     if (Object.hasOwn(state, 'playing')) this.playing = Boolean(state.playing);
     if (Object.hasOwn(state, 'shuttleSpeed')) this.shuttleSpeed = Number(state.shuttleSpeed) || 0;
+    if (Object.hasOwn(state, 'playbackRate')) this.playbackRate = clampPlaybackRate(state.playbackRate, this.playbackRate || 1);
     if (Object.hasOwn(state, 'range')) this.range = state.range ?? null;
     if (Object.hasOwn(state, 'rangeIn')) this.rangeIn = Number.isFinite(state.rangeIn) ? state.rangeIn : null;
     if (Object.hasOwn(state, 'rangeOut')) this.rangeOut = Number.isFinite(state.rangeOut) ? state.rangeOut : null;
@@ -350,6 +403,8 @@ export class StageTransport {
     this.playButton.disabled = !hasMedia;
     this.revButton.disabled = !hasMedia;
     this.fwdButton.disabled = !hasMedia;
+    this.rateSelect.value = String(closestPresetRate(this.playbackRate));
+    this.rateSelect.disabled = !hasMedia;
 
     const rangeText = formatRangeBadge(this.range, this.rangeIn, this.rangeOut, this.fps);
     setText(this.rangeTextEl, rangeText);

@@ -1047,6 +1047,91 @@ class VisionContinuityTest(unittest.TestCase):
         self.assertEqual(res, {"facts": "", "conflicting_phrases": []})
         self.assertTrue(any("Unexpected error" in msg for msg in logs.output))
 
+    def test_run_local_textgen_vl_interrupt_and_ownership_loss_guards(self):
+        import comfy.model_management
+        import nodes
+
+        png = _png_bytes((110, 95, 80))
+        model_name = "qwen3.5_9b_int8_convrot.safetensors"
+        events = []
+
+        class _FakePatcher:
+            def detach(self):
+                events.append("patcher_detach")
+
+        class _FakeClip:
+            def __init__(self):
+                self.patcher = _FakePatcher()
+
+        class FakeCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("load", clip_name))
+                return (_FakeClip(),)
+
+        class FakeTextGen:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("exec",))
+                return ('{"continuity_facts": "Fact.", "conflicting_phrases": []}', "")
+
+        # 1. Interrupted before CLIPLoader -> exits early without loading, inference, or global unload
+        pre_interrupted = story_vram.Turn()
+        pre_interrupted.owns_gpu.set()
+        pre_interrupted.interrupted.set()
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGen}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+        ):
+            out = image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user", turn=pre_interrupted)
+        self.assertEqual(out, "")
+        self.assertEqual(events, [])
+
+        # 2. Interrupted during CLIPLoader while turn still owns GPU -> skips TextGenerateV2, still unloads cleanly
+        mid_load_turn = story_vram.Turn()
+        mid_load_turn.owns_gpu.set()
+
+        class InterruptingCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("load", clip_name))
+                mid_load_turn.interrupted.set()
+                return (_FakeClip(),)
+
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": InterruptingCLIPLoader, "TextGenerateV2": FakeTextGen}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+            mock.patch.object(comfy.model_management, "cleanup_ephemeral_models", side_effect=lambda: events.append("ephemeral"), create=True),
+        ):
+            out = image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user", turn=mid_load_turn)
+        self.assertEqual(out, "")
+        self.assertEqual(events, [("load", model_name), "unload", "cache", "ephemeral"])
+
+        # 3. Ownership lost during TextGenerateV2 -> skips global unload, releases only local clip patcher
+        events.clear()
+        lost_owner_turn = story_vram.Turn()
+        lost_owner_turn.owns_gpu.set()
+
+        class OwnershipLosingTextGen:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("exec",))
+                lost_owner_turn.interrupted.set()
+                lost_owner_turn.owns_gpu.clear()
+                return ('{"continuity_facts": "Late.", "conflicting_phrases": []}', "")
+
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": OwnershipLosingTextGen}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+            mock.patch.object(comfy.model_management, "cleanup_ephemeral_models", side_effect=lambda: events.append("ephemeral"), create=True),
+            self.assertLogs(image_descriptions._log, level="WARNING") as logs,
+        ):
+            out = image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user", turn=lost_owner_turn)
+        self.assertIn("Late.", out)
+        self.assertEqual(events, [("load", model_name), ("exec",), "patcher_detach"])
+        self.assertTrue(any("lost GPU ownership" in msg for msg in logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()
