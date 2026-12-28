@@ -298,11 +298,12 @@ export function formatSwitchReconcileNotice(summary) {
 }
 export function retargetSplitOverlapSwitches(state, originalId, leftId, rightId, { duration = length } = {}) {
   if (!enabled(state) || !Array.isArray(state.overlap_switches) || !state.overlap_switches.length) return 0;
-  if (!originalId || !rightId || originalId === rightId) return 0;
+  if (!originalId || (!leftId && !rightId)) return 0;
+  if ((leftId ?? originalId) === originalId && (rightId ?? originalId) === originalId) return 0;
   const byId = new Map(placements(state, duration).map((p) => [p.id, p]));
   const leftSpan = leftId ? byId.get(leftId) : null;
-  const rightSpan = byId.get(rightId);
-  if (!rightSpan) return 0;
+  const rightSpan = rightId ? byId.get(rightId) : null;
+  if (!leftSpan && !rightSpan) return 0;
   let retargeted = 0;
   for (const sw of state.overlap_switches) {
     if (!sw || (sw.from !== originalId && sw.to !== originalId)) continue;
@@ -312,19 +313,23 @@ export function retargetSplitOverlapSwitches(state, originalId, leftId, rightId,
     const leftOverlap = leftSpan && leftSpan.track !== partner.track
       ? Math.min(leftSpan.end, partner.end) - Math.max(leftSpan.start, partner.start)
       : 0;
-    const rightOverlap = rightSpan.track !== partner.track
+    const rightOverlap = rightSpan && rightSpan.track !== partner.track
       ? Math.min(rightSpan.end, partner.end) - Math.max(rightSpan.start, partner.start)
       : 0;
-    let targetId = leftId ?? originalId;
-    if (rightOverlap >= 2) {
+    let targetId = originalId;
+    if (rightId && rightSpan && rightOverlap >= 2) {
       if (leftOverlap < 2 || (Number.isInteger(sw.at) && sw.at >= rightSpan.start)) {
         targetId = rightId;
+      } else if (leftId && leftOverlap >= 2) {
+        targetId = leftId;
       }
+    } else if (leftId && leftOverlap >= 2) {
+      targetId = leftId;
     }
-    if (targetId === rightId) {
-      if (sw.from === originalId) sw.from = rightId;
-      if (sw.to === originalId) sw.to = rightId;
-      if (sw.sound === originalId) sw.sound = rightId;
+    if (targetId && targetId !== originalId) {
+      if (sw.from === originalId) sw.from = targetId;
+      if (sw.to === originalId) sw.to = targetId;
+      if (sw.sound === originalId) sw.sound = targetId;
       retargeted += 1;
     }
   }

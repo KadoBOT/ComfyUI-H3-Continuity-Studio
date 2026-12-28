@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=56a4c61b14e8';
+import * as tracks from './h3c_tracks.mjs?v=e98b57061338';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=020c144d9d8c';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a3b724de26d3';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a3b724de26d3';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=234622ec2091';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=9d075bc9044f';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=234622ec2091';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -3898,6 +3898,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     };
     setTrimFields(box, tIn, f, rendered);
     setTrimFields(rightBox, f, tOut, rendered);
+    splitWindows(state, box.id, box.id, rightId, f / FPS, { preserveOffset: true });
     state.boxes.splice(index + 1, 0, rightBox);
     if (tracks.enabled(state)) {
       tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
@@ -3928,6 +3929,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     setTrimFields(rightBox, f, tOut, rendered);
     if (leftPatches.length) box.patches = leftPatches;
     else delete box.patches;
+    splitWindows(state, box.id, box.id, rightId, f / FPS, { preserveOffset: true });
     state.boxes.splice(index + 1, 0, rightBox);
     if (tracks.enabled(state)) {
       tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
@@ -3999,6 +4001,8 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   else delete box.patches;
   delete box.trim_in;
   delete box.trim_out;
+  if (tIn > 0) splitWindows(state, box.id, null, box.id, tIn / FPS);
+  splitWindows(state, box.id, box.id, rightId, (f - tIn) / FPS);
   state.boxes.splice(index + 1, 0, rightBox);
   if (tracks.enabled(state)) {
     tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
@@ -4107,8 +4111,10 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
     }
   }
 
-  if (tailBox) state.boxes.splice(index + 1, 0, branchBox, tailBox);
-  else state.boxes.splice(index + 1, 0, branchBox);
+  if (tailBox) {
+    splitWindows(state, box.id, box.id, tailBox.id, branchFrame / FPS, { preserveOffset: true });
+    state.boxes.splice(index + 1, 0, branchBox, tailBox);
+  } else state.boxes.splice(index + 1, 0, branchBox);
   if (tracks.enabled(state)) {
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
@@ -4469,7 +4475,16 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     setTrimFields(afterBox, sOut, tOut, rendered);
     if (splitIn.left.length) box.patches = splitIn.left;
     else delete box.patches;
+    splitWindows(state, box.id, box.id, middleBox.id, sIn / FPS, { preserveOffset: true });
+    splitWindows(state, middleBox.id, middleBox.id, afterBox.id, sOut / FPS, { preserveOffset: true });
     state.boxes.splice(boxIndex + 1, 0, middleBox, afterBox);
+    if (tracks.enabled(state)) {
+      const duration = (_, i) => visibleFrames(state, i);
+      tracks.retargetSplitOverlapSwitches(state, box.id, box.id, afterBox.id, { duration });
+      tracks.retargetSplitOverlapSwitches(state, box.id, box.id, middleBox.id, { duration });
+      tracks.retargetSplitOverlapSwitches(state, afterBox.id, middleBox.id, afterBox.id, { duration });
+      tracks.reconcileOverlapSwitches(state, { duration });
+    }
     clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1, boxIndex + 2] };
   }
@@ -4484,7 +4499,13 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     setTrimFields(box, tIn, sIn, rendered);
     if (splitIn.left.length) box.patches = splitIn.left;
     else delete box.patches;
+    splitWindows(state, box.id, box.id, middleBox.id, sIn / FPS, { preserveOffset: true });
     state.boxes.splice(boxIndex + 1, 0, middleBox);
+    if (tracks.enabled(state)) {
+      const duration = (_, i) => visibleFrames(state, i);
+      tracks.retargetSplitOverlapSwitches(state, box.id, box.id, middleBox.id, { duration });
+      tracks.reconcileOverlapSwitches(state, { duration });
+    }
     clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
   }
@@ -4501,7 +4522,19 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   if (tracks.enabled(state)) box.start = origStart + (sOut - tIn);
   if (splitOut.right.length) box.patches = splitOut.right;
   else delete box.patches;
+  splitWindows(state, box.id, middleBox.id, box.id, sOut / FPS, { preserveOffset: true });
   state.boxes.splice(boxIndex, 0, middleBox);
+  for (const bridge of state.bridges ?? []) {
+    if (bridge?.before === box.id) bridge.before = middleBox.id;
+  }
+  for (const transition of state.cut_transitions ?? []) {
+    if (transition?.before === box.id) transition.before = middleBox.id;
+  }
+  if (tracks.enabled(state)) {
+    const duration = (_, i) => visibleFrames(state, i);
+    tracks.retargetSplitOverlapSwitches(state, box.id, middleBox.id, box.id, { duration });
+    tracks.reconcileOverlapSwitches(state, { duration });
+  }
   clearNonLastLoop(state);
   return { promotedIndex: boxIndex, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
 }
