@@ -1,6 +1,6 @@
 # Nodes
 
-All **28 registered nodes** appear under the **H3 Continuity** category.
+All **29 registered nodes** appear under the **H3 Continuity** category.
 
 ## H3 Timeline
 
@@ -251,5 +251,6 @@ Internal media loader (`H3C_ChunkMediaSource`) that supplies exact sub-clip fram
 ## Internal and deprecated nodes
 
 - **H3 Story turn** (`H3C_StoryTurn`, dev-only): internal queue-holder node used while local Story writes wait for GPU turn-taking.
+- **H3 Release local AI** (`H3C_ReleaseLocalAI`, dev-only): internal gate node scheduled ahead of GPU jobs to free VRAM held by a local AI server when headroom is tight.
 - **H3 Story (Deprecated)** (`H3C_Story`): no-op compatibility shim so legacy workflows load and migrate their Story settings into Studio automatically once. Story authoring now lives directly in Studio, driven by `H3C_Timeline.text_generator` or an HTTP endpoint; see [The H3 Story writer](../story/writer.md).
 - **H3 Sequence** (`H3C_Sequence`) and **H3 Continue** (`H3C_Continue`): earlier chain-based way of continuing a sequence. Use **H3 Timeline** instead; they remain so old workflows load.

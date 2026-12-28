@@ -1,6 +1,6 @@
 ---
 title: Feature Wizard
-description: Interactive Feature Wizard for H3 Continuity Studio — guided project recipes, all 28 custom ComfyUI nodes, Views/Joins/Memory matrix, and all 67 MCP tools.
+description: Interactive Feature Wizard for H3 Continuity Studio — guided project recipes, all 29 custom ComfyUI nodes, Views/Joins/Memory matrix, and all 70 MCP tools.
 hide:
   - navigation
   - toc
@@ -8,7 +8,7 @@ hide:
 
 # Feature Wizard
 
-Choose what you are building, explore all **28 ComfyUI nodes**, compare **Studio views, joins, bridges, and visual memory**, or configure **MCP automation** across all **67 `h3_*` tools**.
+Choose what you are building, explore all **29 ComfyUI nodes**, compare **Studio views, joins, bridges, and visual memory**, or configure **MCP automation** across all **70 `h3_*` tools**.
 
 <link rel="stylesheet" href="../assets/wizard/wizard.css">
 
@@ -17,7 +17,7 @@ Choose what you are building, explore all **28 ComfyUI nodes**, compare **Studio
 </div>
 
 <noscript>
-  <p><strong>JavaScript is required for the interactive wizard.</strong> Browse the <a href="../getting-started/">Getting started guide</a>, the <a href="../reference/nodes/">28-node reference</a>, or <a href="../automation/mcp/">MCP for AI agents</a>.</p>
+  <p><strong>JavaScript is required for the interactive wizard.</strong> Browse the <a href="../getting-started/">Getting started guide</a>, the <a href="../reference/nodes/">29-node reference</a>, or <a href="../automation/mcp/">MCP for AI agents</a>.</p>
 </noscript>
 
 <script type="module" src="../assets/wizard/wizard.js"></script>
