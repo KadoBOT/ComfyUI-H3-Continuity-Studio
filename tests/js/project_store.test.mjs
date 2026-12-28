@@ -2,7 +2,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {ProjectStoreClient} from '../../web/h3c_project_store.mjs';
+import {
+  ProjectStoreClient,
+  bindPersistenceUnloadGuard,
+  formatPersistenceError,
+  isProjectNotFoundError,
+} from '../../web/h3c_project_store.mjs';
 
 function mockFetch(handlers) {
   const calls = [];
@@ -1082,3 +1087,172 @@ test('test_bind_cancelPending_and_captured_expected_revision_guard_stale_edits',
   assert.equal(calls[0].body.expected_revision, 4);
   client.dispose();
 });
+
+test('test_request_attaches_typed_http_status_and_network_error_flag', async () => {
+  const {fetchImpl: httpFetch} = mockFetch(({url}) => {
+    if (url.endsWith('/missing')) return {status: 404, data: {error: 'Project not found'}};
+    if (url.endsWith('/broken')) return {status: 500, data: {error: 'disk write failed\n    at writeFile (/app/server.py:42)'}};
+    return {status: 400, data: {error: 'invalid payload'}};
+  });
+  const httpClient = new ProjectStoreClient({fetchImpl: httpFetch});
+
+  await assert.rejects(
+    () => httpClient.loadProject('missing'),
+    (err) => {
+      assert.equal(err.status, 404);
+      assert.equal(err.isNetworkError, false);
+      assert.equal(isProjectNotFoundError(err), true);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => httpClient.loadProject('broken'),
+    (err) => {
+      assert.equal(err.status, 500);
+      assert.equal(err.isNetworkError, false);
+      assert.equal(isProjectNotFoundError(err), false);
+      assert.equal(err.message, 'disk write failed');
+      assert.doesNotMatch(err.message, /at writeFile/);
+      assert.equal(formatPersistenceError(err), 'Server error 500 (disk write failed)');
+      return true;
+    },
+  );
+
+  const offlineClient = new ProjectStoreClient({
+    fetchImpl: async () => { throw new TypeError('Failed to fetch'); },
+  });
+  await assert.rejects(
+    () => offlineClient.loadProject('proj-offline'),
+    (err) => {
+      assert.equal(err.status, 0);
+      assert.equal(err.isNetworkError, true);
+      assert.equal(isProjectNotFoundError(err), false);
+      assert.equal(formatPersistenceError(err), 'Network error (server unreachable)');
+      return true;
+    },
+  );
+});
+
+test('test_executeSave_exposes_failure_reason_instead_of_static_save_failed', async () => {
+  const statuses = [];
+  const metaEvents = [];
+  const {fetchImpl} = mockFetch(() => ({
+    status: 500,
+    data: {error: 'disk write failed'},
+  }));
+  const client = new ProjectStoreClient({
+    fetchImpl,
+    onStatus: (status, meta) => {
+      statuses.push(status);
+      if (meta) metaEvents.push(meta);
+    },
+  });
+  client.bind('proj-err', 2);
+
+  await assert.rejects(
+    () => client.saveNow({title: 'Draft', sequence: 's1', timeline: {boxes: []}}),
+    (err) => err.status === 500 && err.isNetworkError === false,
+  );
+
+  assert.equal(statuses.at(-1), 'Save failed: Server error 500 (disk write failed)');
+  assert.equal(metaEvents.length, 1);
+  assert.equal(metaEvents[0].kind, 'save-error');
+  assert.equal(metaEvents[0].reason, 'Server error 500 (disk write failed)');
+  client.dispose();
+});
+
+test('test_flushKeepalive_sends_keepalive_post_and_swallows_errors', async () => {
+  const calls = [];
+  const client = new ProjectStoreClient({
+    clientId: 'tab-keepalive',
+    fetchImpl: async (url, init) => {
+      calls.push({url, init});
+      throw new Error('teardown aborted');
+    },
+  });
+  client.bind('proj-ka', 7);
+
+  const ok = client.flushKeepalive({title: 'Unsaved', sequence: 'seq_ka', timeline: {boxes: [{id: 'c1'}]}});
+  assert.equal(ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/h3c/projects/proj-ka/save');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.keepalive, true);
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.expected_revision, 7);
+  assert.equal(body.client_id, 'tab-keepalive');
+  assert.equal(body.title, 'Unsaved');
+
+  const unbound = new ProjectStoreClient({fetchImpl: async () => ({ok: true, status: 200, text: async () => '{}'})});
+  assert.equal(unbound.flushKeepalive({title: 'None'}), false);
+});
+
+test('test_bindPersistenceUnloadGuard_beforeunload_pagehide_and_destroy_cleanup', () => {
+  const listeners = new Map();
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type, event = {}) {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn(event);
+    },
+  };
+
+  let dirty = false;
+  let saveError = false;
+  let autosave = true;
+  let keepaliveFlushes = 0;
+
+  const guard = bindPersistenceUnloadGuard({
+    target: fakeWindow,
+    isDirty: () => dirty,
+    hasSaveError: () => saveError,
+    canFlushKeepalive: () => autosave,
+    onKeepaliveFlush: () => { keepaliveFlushes += 1; },
+  });
+
+  // Clean and saved: beforeunload does nothing, pagehide does not flush.
+  const cleanEvent = {prevented: false, preventDefault() { this.prevented = true; }};
+  fakeWindow.dispatch('beforeunload', cleanEvent);
+  assert.equal(cleanEvent.prevented, false);
+  assert.equal('returnValue' in cleanEvent, false);
+  fakeWindow.dispatch('pagehide');
+  assert.equal(keepaliveFlushes, 0);
+
+  // Dirty: beforeunload prevents default and sets returnValue; pagehide triggers keepalive flush.
+  dirty = true;
+  const dirtyEvent = {prevented: false, preventDefault() { this.prevented = true; }};
+  fakeWindow.dispatch('beforeunload', dirtyEvent);
+  assert.equal(dirtyEvent.prevented, true);
+  assert.equal(dirtyEvent.returnValue, '');
+  fakeWindow.dispatch('pagehide');
+  assert.equal(keepaliveFlushes, 1);
+
+  // Dirty with autosave off: pagehide does not flush, but beforeunload still warns.
+  autosave = false;
+  fakeWindow.dispatch('pagehide');
+  assert.equal(keepaliveFlushes, 1);
+
+  // Clean but save-error active: beforeunload still warns.
+  dirty = false;
+  saveError = true;
+  const errorEvent = {prevented: false, preventDefault() { this.prevented = true; }};
+  fakeWindow.dispatch('beforeunload', errorEvent);
+  assert.equal(errorEvent.prevented, true);
+  assert.equal(errorEvent.returnValue, '');
+
+  // Destroy removes both listeners cleanly.
+  guard.destroy();
+  assert.equal(listeners.get('beforeunload')?.size ?? 0, 0);
+  assert.equal(listeners.get('pagehide')?.size ?? 0, 0);
+
+  const afterDestroyEvent = {prevented: false, preventDefault() { this.prevented = true; }};
+  fakeWindow.dispatch('beforeunload', afterDestroyEvent);
+  assert.equal(afterDestroyEvent.prevented, false);
+});
+
