@@ -508,7 +508,7 @@ export function progressText(watch, box, titleOf = () => '', feed = null, option
     const eta = etaMs != null && etaMs >= 500 ? ` · ~${formatDuration(etaMs)} left` : '';
     const waiting = Math.max(0, watch.remaining - 1);
     const note = feed?.note ? ` · ${feed.note}` : '';
-    return `Rendering${box ? ` box ${box}` : ''}${stage ? ` · ${stage}` : ''}${steps(watch.step, watch.total)}${elapsed}${eta}${waiting ? ` · ${waiting} more queued` : ''}${held}${note}`;
+    return `Rendering${box ? ` clip ${box}` : ''}${stage ? ` · ${stage}` : ''}${steps(watch.step, watch.total)}${elapsed}${eta}${waiting ? ` · ${waiting} more queued` : ''}${held}${note}`;
   }
   if (watch.failure) {
     const { node, type, message } = watch.failure;
@@ -530,5 +530,5 @@ export function liveBadge(watch, box) {
   if (!preview) return '';
   const etaMs = estimateRemainingMs(watch, preview);
   const time = etaMs != null && etaMs >= 500 ? ` · about ${formatDuration(etaMs)} left` : '';
-  return `Live${box ? ` · box ${box}` : ''}${steps(preview.step, preview.total)}${time}`;
+  return `Live${box ? ` · clip ${box}` : ''}${steps(preview.step, preview.total)}${time}`;
 }

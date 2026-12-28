@@ -43,5 +43,5 @@ test('typed lengths reach a long Timeline’s limit', () => {
 
 test('conflicts say a length change moves every later box', () => {
   const state = timeline([box('a', 30, {exact: true}), box('b', 51)]);
-  assert.match(model.dropConflict(state, 1, 39), /make box 2 a cut, .* which moves every later box\.$/);
+  assert.match(model.dropConflict(state, 1, 39), /make clip 2 a cut, .* which moves every later clip\.$/);
 });

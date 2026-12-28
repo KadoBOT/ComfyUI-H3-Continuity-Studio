@@ -155,8 +155,8 @@ test('an emptied queue is checked with ComfyUI before the feed gives up', async 
 test('the progress text counts runs the feed has not queued', () => {
   let watch = watchEvent(idleWatch(), 'execution_start', {});
   watch = watchEvent(watch, 'status', {exec_info: {queue_remaining: 3}});
-  assert.equal(progressText(watch, 4, () => '', {held: 60}), 'Rendering box 4 · 2 more queued · 60 more to queue');
-  assert.equal(progressText(watch, 4), 'Rendering box 4 · 2 more queued');
+  assert.equal(progressText(watch, 4, () => '', {held: 60}), 'Rendering clip 4 · 2 more queued · 60 more to queue');
+  assert.equal(progressText(watch, 4), 'Rendering clip 4 · 2 more queued');
   const idle = idleWatch();
   assert.equal(progressText(idle, null, () => '', {held: 0, note: 'Render stopped after a failed run.'}),
     'Render stopped after a failed run.');
@@ -325,7 +325,7 @@ test('progressText appends feed.note even while watch.running is true', () => {
   );
   assert.equal(
     text,
-    `Rendering box 1 · step 5 of 20 · 1 more queued · ${note}`,
+    `Rendering clip 1 · step 5 of 20 · 1 more queued · ${note}`,
   );
 });
 

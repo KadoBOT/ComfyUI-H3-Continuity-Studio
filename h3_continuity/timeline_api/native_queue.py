@@ -8,7 +8,7 @@ import socket
 import time
 import uuid
 
-from .. import story_vram, timeline_node
+from .. import interrupt, story_vram, timeline_node
 from .contracts import APIError, digest
 from .service import authorize_sequence, sequence_identity
 
@@ -79,11 +79,8 @@ def _creative(graph):
 
 class NativeQueue:
     def cancel(self, prompt_id):
-        queue = self.instance.prompt_queue
-        removed = queue.delete_queue_item(lambda row: row[1] == prompt_id)
-        if hasattr(queue, "interrupt_if_running"):
-            queue.interrupt_if_running(prompt_id)
-        return bool(removed)
+        removed, _interrupted = interrupt.cancel_prompt(self.instance.prompt_queue, prompt_id)
+        return removed
 
     def __init__(self, instance):
         self.instance = instance

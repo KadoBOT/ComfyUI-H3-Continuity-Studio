@@ -47,7 +47,7 @@ for (const source of ['kj', 'core']) {
       source === 'kj' ? {image: 'frame', mime: 'image/webp', step: 2, total: 8} : new Blob(['frame'], {type: 'image/jpeg'}));
     studio.refreshPlayer(watch);
     assert.equal(studio.screen.firstElementChild.className, 'h3cx-live');
-    assert.match(studio.badge.textContent, /^Live · box 1/);
+    assert.match(studio.badge.textContent, /^Live · clip 1/);
 
     editor.selected = 1;
     studio.refreshPlayer(watch);

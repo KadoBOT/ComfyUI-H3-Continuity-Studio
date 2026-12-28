@@ -1,5 +1,6 @@
 // Pure client and status-copy helpers for /h3c/timeline/batches*. Zero DOM and zero ComfyUI imports.
-import { estimateRemainingMs, formatDuration, stageLabel } from './h3c_render_watch.mjs?v=dd30d03f7270';
+import { estimateRemainingMs, formatDuration, stageLabel } from './h3c_render_watch.mjs?v=7ba14195c728';
+import { formatUserError } from './h3c_copy.mjs?v=b1a75346ebe4';
 
 export const BATCHES_URL = '/h3c/timeline/batches';
 
@@ -106,7 +107,10 @@ async function request(fetchImpl, path, {method = 'GET', headers = {}, body} = {
     data = await response.json();
   }
   if (!response.ok || data?.ok === false) {
-    const error = new Error(data?.error || rawText || `HTTP ${response.status}`);
+    const error = new Error(formatUserError(
+      { message: data?.error || rawText || '', status: response.status },
+      'Batch request failed. Try again or check the ComfyUI console.',
+    ));
     error.status = response.status;
     if (data?.code !== undefined) error.code = data.code;
     if (data?.batch !== undefined) error.batch = data.batch;
@@ -191,7 +195,10 @@ async function assertOk(response, label) {
       message = '';
     }
   }
-  const error = new Error(message || `${label} failed (HTTP ${response.status})`);
+  const error = new Error(formatUserError(
+    { message, status: response.status },
+    `${label} failed. Try again or check the ComfyUI console.`,
+  ));
   error.status = response.status;
   throw error;
 }
