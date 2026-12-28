@@ -434,6 +434,163 @@ class ProtectionSamplingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Context Windows'):
             protection.patch_model(model,prepared,segment,original,front,{})
 
+    def test_auto_policy_strips_unused_context_windows_on_short_continuing_clip(self):
+        latent, segment, front = carried()
+        base = patcher()
+        handler = object()
+        base.model_options['context_handler'] = handler
+        base.model_options['h3c_context_windows'] = {'context_length': 124, 'context_overlap': 39}
+        descriptor = dict(method=protection.METHOD, source_box='a', source_stamp=[1, 2])
+        with (mock.patch.object(protection, 'load_anchors', return_value=(front, front, descriptor)),
+              mock.patch.object(protection, '_current_source')):
+            model, prepared, owned, info = protection.H3C_ContinuityProtection.execute(base, latent, segment).args
+            self.assertIsNot(model, base)
+            self.assertIs(base.model_options.get('context_handler'), handler)
+            self.assertIn('h3c_context_windows', base.model_options)
+            self.assertNotIn('context_handler', model.model_options)
+            self.assertNotIn('h3c_context_windows', model.model_options)
+            self.assertIn('Stripped unused Context Windows handler', info)
+            outputs, _ = run(model, prepared, steps=4)
+        self.assertTrue(owned.protection_receipt.complete)
+        self.assertGreater(owned.protection_receipt.post_cfg_calls, 0)
+        for output in outputs:
+            self.assertTrue(torch.equal(output['samples'].tensors[0][:, :, :12], segment.carried_video))
+            self.assertIn(disk_cache.content_digest(output['samples']), owned.protection_receipt.accepted)
+
+    def test_auto_policy_strips_unused_context_windows_on_short_cut_memory_clip(self):
+        from h3_continuity import nodes, timing
+        tokens = timing.tokens_for_frames(90)
+        video = torch.randn(1, 24, tokens, 4, 4)
+        audio = torch.randn(1, 32, 2, timing.ticks_for_frames(90))
+        latent = dict(samples=NestedTensor((video, audio)))
+        front = torch.randn(1, 24, 1, 4, 4) * 0.4 + 0.5
+        plan = nodes.SegmentPlan(None, 0, 0, 90, (4, 4), None, None,
+                                 protection_source=dict(status='ready', mode='cut_memory', context_noise=False))
+        base = patcher()
+        handler = object()
+        base.model_options['context_handler'] = handler
+        descriptor = dict(method=protection.METHOD, mode='cut_memory', source_box='a', source_stamp=[1, 2])
+        with (mock.patch.object(protection, 'load_anchors', return_value=(front, None, descriptor)),
+              mock.patch.object(protection, '_current_source')):
+            model, prepared, owned, info = protection.H3C_ContinuityProtection.execute(base, latent, plan).args
+            self.assertIs(base.model_options.get('context_handler'), handler)
+            self.assertNotIn('context_handler', model.model_options)
+            self.assertIn('Stripped unused Context Windows handler', info)
+            outputs, _ = run(model, prepared, steps=4)
+        self.assertTrue(owned.protection_receipt.complete)
+        for output in outputs:
+            self.assertIn(disk_cache.content_digest(output['samples']), owned.protection_receipt.accepted)
+
+    def test_auto_policy_passes_through_long_continuing_clip_with_warning(self):
+        latent, segment, front = carried()
+        segment.frames = 400
+        base = patcher()
+        handler = object()
+        base.model_options['context_handler'] = handler
+        base.model_options['h3c_context_windows'] = {'context_length': 124, 'context_overlap': 39}
+        with mock.patch.object(protection, 'load_anchors', side_effect=AssertionError('should not read anchors')):
+            out_model, out_latent, out_segment, info = protection.H3C_ContinuityProtection.execute(
+                base, latent, segment, on_context_windows='auto',
+            ).args
+        self.assertIs(out_model, base)
+        self.assertIs(out_latent, latent)
+        self.assertIs(out_segment, segment)
+        self.assertIs(base.model_options.get('context_handler'), handler)
+        self.assertIn('passed through', info)
+        self.assertIn('Context Windows took precedence', info)
+        self.assertIn('400-frame', info)
+
+    def test_error_policy_rejects_context_windows_on_short_and_long_clips(self):
+        for frames in (124, 400):
+            with self.subTest(frames=frames):
+                latent, segment, _ = carried()
+                segment.frames = frames
+                base = patcher()
+                base.model_options['context_handler'] = object()
+                base.model_options['h3c_context_windows'] = {'context_length': 124, 'context_overlap': 39}
+                with self.assertRaisesRegex(ValueError, 'Context Windows'):
+                    protection.H3C_ContinuityProtection.execute(
+                        base, latent, segment, on_context_windows='error',
+                    )
+
+    def test_segment_gated_context_windows_and_mixed_timeline_handoff(self):
+        from h3_continuity import nodes, windows
+        core_calls = []
+
+        class FakeCore:
+            @staticmethod
+            def execute(model, length, overlap, fuse_method, freenoise, split_conds_to_windows=False):
+                core_calls.append((length, overlap))
+                cloned = model.clone()
+                cloned.model_options['context_handler'] = types.SimpleNamespace(
+                    context_length=length, context_overlap=overlap,
+                )
+                return types.SimpleNamespace(args=(cloned,))
+
+        base = patcher()
+        # 1. Long fresh clip (400f): H3C_ContextWindows applies windowing; H3C_ContinuityProtection passes through fresh.
+        fresh_400 = nodes.SegmentPlan(None, 0, 0, 400, (4, 4), None, None)
+        with mock.patch.object(windows, '_core', return_value=FakeCore):
+            m_long, info_long = windows.H3C_ContextWindows.execute(
+                base, 124, 39, 'pyramid', True, False, segment=fresh_400, min_frames=0,
+            ).args
+        self.assertEqual(len(core_calls), 1)
+        self.assertNotIn('context_handler', base.model_options)
+        self.assertIsNotNone(m_long.model_options.get('context_handler'))
+        self.assertEqual(m_long.model_options.get('h3c_context_windows'), {'context_length': 124, 'context_overlap': 39})
+        self.assertIn('124 frames', info_long)
+        fresh_out = protection.H3C_ContinuityProtection.execute(m_long, {'samples': object()}, fresh_400).args
+        self.assertIs(fresh_out[0], m_long)
+        self.assertIn('Fresh clip', fresh_out[3])
+
+        # 2. Short continuing clip (124f) with segment wired: H3C_ContextWindows skips; protection runs cleanly.
+        latent, seg_124, front = carried()
+        descriptor = dict(method=protection.METHOD, source_box='a', source_stamp=[1, 2])
+        with (mock.patch.object(windows, '_core', return_value=FakeCore),
+              mock.patch.object(protection, 'load_anchors', return_value=(front, front, descriptor)),
+              mock.patch.object(protection, '_current_source')):
+            m_short, info_short = windows.H3C_ContextWindows.execute(
+                base, 124, 39, 'pyramid', True, False, segment=seg_124, min_frames=0,
+            ).args
+            self.assertEqual(len(core_calls), 1)
+            self.assertIs(m_short, base)
+            self.assertIn('skipped', info_short)
+            self.assertIn('124-frame', info_short)
+            prot_model, prepared, owned, prot_info = protection.H3C_ContinuityProtection.execute(
+                m_short, latent, seg_124,
+            ).args
+            self.assertNotIn('Stripped unused Context Windows', prot_info)
+            run(prot_model, prepared, steps=4)
+        self.assertTrue(owned.protection_receipt.complete)
+
+        # 3. min_frames threshold bypasses a 209-frame clip when min_frames=362.
+        seg_209 = nodes.SegmentPlan(None, 39, 65, 209, (4, 4), front, None)
+        with mock.patch.object(windows, '_core', return_value=FakeCore):
+            m_thresh, info_thresh = windows.H3C_ContextWindows.execute(
+                base, 124, 39, 'pyramid', True, False, segment=seg_209, min_frames=362,
+            ).args
+        self.assertEqual(len(core_calls), 1)
+        self.assertIs(m_thresh, base)
+        self.assertIn('<= min_frames 362', info_thresh)
+
+        # 4. Existing workflow without segment wired into H3C_ContextWindows: protection strips handler for 124f clip.
+        with (mock.patch.object(windows, '_core', return_value=FakeCore),
+              mock.patch.object(protection, 'load_anchors', return_value=(front, front, descriptor)),
+              mock.patch.object(protection, '_current_source')):
+            m_unwired, _ = windows.H3C_ContextWindows.execute(
+                base, 124, 39, 'pyramid', True, False,
+            ).args
+            self.assertEqual(len(core_calls), 2)
+            self.assertIsNotNone(m_unwired.model_options.get('context_handler'))
+            prot_model2, prepared2, owned2, prot_info2 = protection.H3C_ContinuityProtection.execute(
+                m_unwired, latent, seg_124,
+            ).args
+            self.assertIsNotNone(m_unwired.model_options.get('context_handler'))
+            self.assertNotIn('context_handler', prot_model2.model_options)
+            self.assertIn('Stripped unused Context Windows handler', prot_info2)
+            run(prot_model2, prepared2, steps=4)
+        self.assertTrue(owned2.protection_receipt.complete)
+
     def test_preserves_frozen_ending_in_both_outputs(self):
         _,model,prepared,segment,original,receipt=self.setup_run(capstone=False,ending=True)
         with mock.patch.object(protection,'_current_source'):

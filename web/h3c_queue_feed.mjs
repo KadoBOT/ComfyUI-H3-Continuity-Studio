@@ -36,6 +36,51 @@ export async function lookupRunState(id, fetchFn = globalThis.fetch) {
   return entry?.status?.status_str === 'error' ? 'error' : 'success';
 }
 
+// Batched variant of lookupRunState: fetches /queue once for all tracked IDs, marks active ones as 'queued',
+// and checks /history/<id> with bounded concurrency only for IDs absent from /queue (strictly after /queue resolves).
+export async function lookupRunStates(ids, fetchFn = globalThis.fetch, {concurrency = 4} = {}) {
+  const uniqueIds = [...new Set(ids ?? [])];
+  const results = new Map();
+  if (!uniqueIds.length) return results;
+
+  const queueRes = await fetchFn('/queue');
+  if (!queueRes.ok) throw new Error(`Queue lookup HTTP ${queueRes.status}`);
+  const queue = await queueRes.json();
+  const active = new Set();
+  for (const row of [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])]) {
+    if (row?.[1] != null) active.add(row[1]);
+  }
+
+  const missing = [];
+  for (const id of uniqueIds) {
+    if (active.has(id)) results.set(id, 'queued');
+    else missing.push(id);
+  }
+  if (!missing.length) return results;
+
+  const limit = Math.max(1, Math.floor(Number(concurrency)) || 1);
+  const workerCount = Math.min(limit, missing.length);
+  let cursor = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && cursor < missing.length) {
+      const id = missing[cursor++];
+      try {
+        const histRes = await fetchFn(`/history/${encodeURIComponent(id)}`);
+        if (!histRes.ok) throw new Error(`History lookup HTTP ${histRes.status}`);
+        const history = await histRes.json();
+        const entry = history?.[id];
+        results.set(id, !entry ? 'gone' : (entry?.status?.status_str === 'error' ? 'error' : 'success'));
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({length: workerCount}, () => worker()));
+  return results;
+}
+
 const clip = (text, length = 240) => {
   const line = String(text ?? '').replace(/\s+/g, ' ').trim();
   return line.length > length ? `${line.slice(0, length - 1)}…` : line;
@@ -52,6 +97,7 @@ export class QueueFeed {
     post,
     cancel,
     lookup,
+    lookupBatch = null,
     listen,
     onEnd = () => {},
     onChange = () => {},
@@ -63,6 +109,7 @@ export class QueueFeed {
     this.post = post;
     this.cancel = cancel;
     this.lookup = lookup;
+    this.lookupBatch = lookupBatch;
     this.onEnd = onEnd;
     this.onChange = onChange;
     this.goneConfirmMs = Number.isFinite(goneConfirmMs) && goneConfirmMs >= 0 ? goneConfirmMs : DEFAULT_GONE_CONFIRM_MS;
@@ -210,15 +257,26 @@ export class QueueFeed {
 
   async _reconcileLoop() {
     const struckThisCall = new Set();
+    const useBatch = typeof this.lookupBatch === 'function';
     do {
       this.reconcileAgain = false;
       let needsConfirm = false;
-      for (const id of [...this.ids]) {
+      const tracked = [...this.ids];
+      let batchStates = null;
+      if (useBatch && tracked.length) {
+        try { batchStates = await this.lookupBatch(tracked); } catch { return; }
+        if (this.ended) return;
+      }
+      for (const id of tracked) {
         if (this.ended) return;
         if (!this.ids.has(id)) continue;
         let state;
-        try { state = await this.lookup(id); } catch { return; }
-        if (this.ended || !this.ids.has(id)) continue;
+        if (useBatch) {
+          state = batchStates instanceof Map ? batchStates.get(id) : batchStates?.[id];
+        } else {
+          try { state = await this.lookup(id); } catch { return; }
+          if (this.ended || !this.ids.has(id)) continue;
+        }
         if (state === 'queued') {
           this.goneStrikes.delete(id);
           continue;

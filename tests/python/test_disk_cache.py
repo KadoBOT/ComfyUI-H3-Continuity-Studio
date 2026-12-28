@@ -288,7 +288,8 @@ class ProtectionSchedulerTest(unittest.TestCase):
             patch.start();self.addCleanup(patch.stop)
 
     def graph(self, *, enabled=True, fresh=False, manifest='a', mode='use', key=None, kind='',
-              strength=0.70, prot_mode='full', feature_guard=0.0, tail_noise_aug=0.0):
+              strength=0.70, prot_mode='full', feature_guard=0.0, tail_noise_aug=0.0,
+              seam_adapter_strength=0.0):
         graph=prompt(manifest=manifest,mode=mode)
         graph['tl']['class_type']='TestProtectionTimeline'
         graph['tl']['inputs']['fresh']=fresh
@@ -296,7 +297,8 @@ class ProtectionSchedulerTest(unittest.TestCase):
         graph['model']=dict(class_type='TestProtectionModel',inputs={})
         graph['protect']=dict(class_type='H3C_ContinuityProtection',inputs=dict(
             model=['model',0],latent=['tl',1],segment=['tl',3],enabled=enabled,
-            strength=strength,mode=prot_mode,feature_guard=feature_guard,tail_noise_aug=tail_noise_aug))
+            strength=strength,mode=prot_mode,feature_guard=feature_guard,tail_noise_aug=tail_noise_aug,
+            seam_adapter_strength=seam_adapter_strength))
         graph['s1']['class_type']='TestProtectedSampler'
         graph['s1']['inputs'].update(model=['protect',0],latent=['protect',1])
         if key is not None:graph['cache']['inputs']['keys.key3']=['protect',key]
@@ -327,9 +329,9 @@ class ProtectionSchedulerTest(unittest.TestCase):
             with mock.patch.object(disk_cache,'save',wraps=disk_cache.save) as save, \
                     mock.patch.object(disk_cache,'load',wraps=disk_cache.load) as load:
                 run(self.graph(enabled=enabled,fresh=fresh,strength=0.70,prot_mode='full',
-                               feature_guard=0.0,tail_noise_aug=0.0))
+                               feature_guard=0.0,tail_noise_aug=0.0,seam_adapter_strength=0.0))
                 run(self.graph(enabled=enabled,fresh=fresh,manifest='next',strength=0.35,prot_mode='contrast_only',
-                               feature_guard=0.55,tail_noise_aug=0.08))
+                               feature_guard=0.55,tail_noise_aug=0.08,seam_adapter_strength=0.5))
             self.assertNotIn('TestProtectedSampler',RAN)
             self.assertEqual(save.call_count,1)
             self.assertEqual(load.call_count,1)
@@ -472,10 +474,15 @@ class WeightFingerprintTest(unittest.TestCase):
 
 
 class ContinuationModelTest(unittest.TestCase):
-    def _graph(self, *, base_strength=0.5, cont_strength=1.0, link_continuation=True):
+    def _graph(self, *, base_strength=0.5, cont_strength=1.0, link_continuation=True,
+               seam_lora_strength=None, seam_lora_scoped=None):
         cont_inputs = {"model": ["base", 0], "segment": ["tl", 3]}
         if link_continuation:
             cont_inputs["continuation_model"] = ["cont", 0]
+        if seam_lora_strength is not None:
+            cont_inputs["seam_lora_strength"] = seam_lora_strength
+        if seam_lora_scoped is not None:
+            cont_inputs["seam_lora_scoped"] = seam_lora_scoped
         return DynamicPrompt({
             "base": {"class_type": "LoraLoaderModelOnly",
                      "inputs": {"lora_name": "base.safetensors", "strength_model": base_strength}},
@@ -511,6 +518,48 @@ class ContinuationModelTest(unittest.TestCase):
             self.assertEqual(key_for(continuing, link_continuation=False, base_strength=0.5),
                              key_for(fresh, link_continuation=False, base_strength=0.5))
 
+    def test_seam_lora_settings_and_bundled_weights_affect_continuing_hash_only_when_active(self):
+        from h3_continuity import continuity_resolution
+
+        weights_dir = tempfile.mkdtemp(prefix="h3c-seam-lora-")
+        self.addCleanup(shutil.rmtree, weights_dir, True)
+        seam_path = os.path.join(weights_dir, continuity_resolution.SEAM_LORA_FILENAME)
+        with open(seam_path, "wb") as handle:
+            handle.write(b"seam-lora-v1" * 16)
+
+        fresh = types.SimpleNamespace(carried_video=None)
+        continuing = types.SimpleNamespace(carried_video=torch.zeros(1))
+        with mock.patch.object(disk_cache, "node_class", lambda name: None), \
+                mock.patch.object(continuity_resolution, "seam_lora_path", return_value=seam_path):
+            def key_for(segment, **kw):
+                return disk_cache.describe_key(self._graph(**kw), "cache", "ns", {"key0": latent_for(1)},
+                                               self._exec_list(segment))[0]
+
+            # Fresh clip ignores seam_lora_strength and seam_lora_scoped.
+            self.assertEqual(
+                key_for(fresh, seam_lora_strength=0.0, seam_lora_scoped=False),
+                key_for(fresh, seam_lora_strength=0.8, seam_lora_scoped=True),
+            )
+            # Continuing clip with strength 0.0 ignores seam_lora_scoped and matches omitted default.
+            k_zero_off = key_for(continuing, seam_lora_strength=0.0, seam_lora_scoped=False)
+            k_zero_on = key_for(continuing, seam_lora_strength=0.0, seam_lora_scoped=True)
+            k_omitted = key_for(continuing)
+            self.assertEqual(k_omitted, k_zero_off)
+            self.assertEqual(k_zero_off, k_zero_on)
+
+            # Continuing clip with strength > 0 invalidates on strength, scoped toggle, and file bytes.
+            k_active_global = key_for(continuing, seam_lora_strength=0.8, seam_lora_scoped=False)
+            k_active_scoped = key_for(continuing, seam_lora_strength=0.8, seam_lora_scoped=True)
+            self.assertNotEqual(k_zero_off, k_active_global)
+            self.assertNotEqual(k_active_global, k_active_scoped)
+
+            with open(seam_path, "wb") as handle:
+                handle.write(b"seam-lora-v2" * 16)
+            st = os.stat(seam_path)
+            os.utime(seam_path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+            k_active_v2 = key_for(continuing, seam_lora_strength=0.8, seam_lora_scoped=False)
+            self.assertNotEqual(k_active_global, k_active_v2)
+
     def test_missing_or_invalid_segment_raises_uncacheable(self):
         with mock.patch.object(disk_cache, "node_class", lambda name: None):
             with self.assertRaises(disk_cache.Uncacheable):
@@ -518,6 +567,123 @@ class ContinuationModelTest(unittest.TestCase):
             with self.assertRaises(disk_cache.Uncacheable):
                 disk_cache.describe_key(self._graph(), "cache", "ns", {"key0": latent_for(1)},
                                         self._exec_list(object()))
+
+
+class ClipLoraRouterTest(unittest.TestCase):
+    def setUp(self):
+        self.weights = tempfile.mkdtemp(prefix="h3c-router-weights-")
+        self.addCleanup(shutil.rmtree, self.weights, True)
+
+    def _write_lora(self, name, payload, bump_ns=0):
+        path = os.path.join(self.weights, "loras", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(payload)
+        if bump_ns:
+            st = os.stat(path)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + bump_ns))
+        return path
+
+    def _resolve(self, folder, filename):
+        path = os.path.join(self.weights, folder, filename)
+        return path if os.path.isfile(path) else None
+
+    def _graph(self, *, base_strength=0.5, cont_strength=1.0, clip_name="t5.safetensors",
+               stack_tag="s1", link_continuation=True):
+        router_inputs = {
+            "model": ["base", 0],
+            "segment": ["tl", 3],
+            "clip": ["clip_loader", 0],
+            "lora_stack": ["stack_loader", 0],
+        }
+        if link_continuation:
+            router_inputs["continuation_model"] = ["cont", 0]
+        return DynamicPrompt({
+            "base": {"class_type": "LoraLoaderModelOnly",
+                     "inputs": {"lora_name": "base.safetensors", "strength_model": base_strength}},
+            "cont": {"class_type": "LoraLoaderModelOnly",
+                     "inputs": {"model": ["base", 0], "lora_name": "cont.safetensors", "strength_model": cont_strength}},
+            "clip_loader": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name}},
+            "stack_loader": {"class_type": "LoraStacker", "inputs": {"tag": stack_tag}},
+            "tl": {"class_type": "TestTimeline", "inputs": {}},
+            "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
+            "s1": {"class_type": "Sampler", "inputs": {"model": ["router", 0], "latent": ["tl", 1]}},
+            "cache": {"class_type": "H3C_DiskCache", "inputs": {"result": ["s1", 0], "keys.key0": ["tl", 1]}},
+        })
+
+    def _exec_list(self, segment):
+        entry = types.SimpleNamespace(outputs=(None, None, None, [segment]))
+        return types.SimpleNamespace(output_cache=types.SimpleNamespace(get_local=lambda nid: entry if nid == "tl" else None))
+
+    def test_hashes_active_branch_preserved_links_and_normalized_lora_overrides(self):
+        self._write_lora("clip_style.safetensors", b"style-v1" * 16)
+        self._write_lora("disabled.safetensors", b"off-v1" * 16)
+
+        fresh_empty = types.SimpleNamespace(carried_video=None, lora_overrides=[])
+        fresh_ignored = types.SimpleNamespace(
+            carried_video=None,
+            lora_overrides=[
+                {"name": "disabled.safetensors", "enabled": False, "strength_model": 1.0},
+                {"name": "clip_style.safetensors", "enabled": True, "strength_model": 0.0, "strength_clip": 0.0},
+                {"name": "None", "enabled": True, "strength_model": 0.5},
+            ],
+        )
+        fresh_active = types.SimpleNamespace(
+            carried_video=None,
+            lora_overrides=[{"name": "clip_style.safetensors", "enabled": True, "strength_model": 0.7, "strength_clip": 0.3}],
+        )
+        cont_active = types.SimpleNamespace(
+            carried_video=torch.zeros(1),
+            lora_overrides=[{"name": "clip_style.safetensors", "enabled": True, "strength_model": 0.7, "strength_clip": 0.3}],
+        )
+
+        with mock.patch.object(disk_cache, "node_class", lambda name: None), \
+                mock.patch.object(disk_cache.folder_paths, "get_full_path", side_effect=self._resolve):
+            def key_for(segment, **kw):
+                return disk_cache.describe_key(self._graph(**kw), "cache", "ns", {"key0": latent_for(1)},
+                                               self._exec_list(segment))[0]
+
+            k_empty = key_for(fresh_empty)
+            self.assertEqual(k_empty, key_for(fresh_ignored))
+            self.assertEqual(k_empty, key_for(fresh_empty, cont_strength=0.2))
+            self.assertNotEqual(k_empty, key_for(fresh_empty, clip_name="clip_l.safetensors"))
+            self.assertNotEqual(k_empty, key_for(fresh_empty, stack_tag="s2"))
+
+            k_active = key_for(fresh_active)
+            self.assertNotEqual(k_empty, k_active)
+            self.assertNotEqual(k_active, key_for(cont_active))
+
+            self._write_lora("clip_style.safetensors", b"style-v2" * 16, bump_ns=2_000_000)
+            self.assertNotEqual(k_active, key_for(fresh_active))
+
+    def test_missing_or_invalid_segment_raises_uncacheable(self):
+        with mock.patch.object(disk_cache, "node_class", lambda name: None):
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(self._graph(), "cache", "ns", {"key0": latent_for(1)}, execution_list=None)
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(self._graph(), "cache", "ns", {"key0": latent_for(1)},
+                                        self._exec_list(object()))
+
+
+class ContinuitySchemaDriftTest(unittest.TestCase):
+    def test_every_continuity_node_schema_input_is_classified_by_shared_resolver(self):
+        from h3_continuity import continuity_resolution, protection
+
+        node_classes = {
+            "H3C_ContinuationModel": continuity.H3C_ContinuationModel,
+            "H3C_ClipLoraRouter": continuity.H3C_ClipLoraRouter,
+            "H3C_ContinuityProtection": protection.H3C_ContinuityProtection,
+        }
+        for node_id, cls in node_classes.items():
+            schema = cls.define_schema()
+            schema_inputs = {inp.id for inp in schema.inputs}
+            classified_inputs = set(continuity_resolution.CONTINUITY_NODE_INPUTS[node_id].keys())
+            self.assertEqual(
+                schema_inputs,
+                classified_inputs,
+                f"Schema drift on {node_id}: unclassified={sorted(schema_inputs - classified_inputs)}, "
+                f"stale={sorted(classified_inputs - schema_inputs)}",
+            )
 
 
 class ContinuationModelSchedulerTest(unittest.TestCase):
