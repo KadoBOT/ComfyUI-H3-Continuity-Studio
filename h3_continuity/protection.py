@@ -1864,7 +1864,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
 
     @classmethod
     def validate_inputs(cls, strength=None, mode=None, attention_balance=None, attention_blocks=None,
-                        feature_guard=None, tail_noise_aug=None, on_context_windows=None, **kwargs):
+                        feature_guard=None, tail_noise_aug=None, seam_adapter_strength=None,
+                        on_context_windows=None, **kwargs):
         checks = [
             validation.validate_float_range(strength, label='strength', min_value=0.0, max_value=1.0, node=WHO),
             validation.validate_choice(mode, MODES, label='mode', node=WHO),
@@ -1874,6 +1875,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                             node=WHO),
             validation.validate_float_range(tail_noise_aug, label='tail_noise_aug', min_value=0.0,
                                             max_value=MAX_TAIL_NOISE_AUG, node=WHO),
+            validation.validate_float_range(seam_adapter_strength, label='seam_adapter_strength', min_value=0.0,
+                                            max_value=1.0, node=WHO),
             validation.validate_choice(on_context_windows, CONTEXT_WINDOWS_POLICIES,
                                        label='on_context_windows', node=WHO),
         ]

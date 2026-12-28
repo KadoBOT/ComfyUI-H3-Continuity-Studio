@@ -23,7 +23,7 @@ import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from '
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=a960c8a2044d';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=84135f660095';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=326cd03d176f';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a7f3e6ee9e61';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
@@ -3905,6 +3905,37 @@ export class Studio {
       }
     };
 
+    const resolveMarkedRange = () => {
+      const active = editor?.activeRange?.();
+      if (active && Number.isFinite(active.inFrame) && Number.isFinite(active.outFrame) && active.outFrame > active.inFrame) {
+        return {inFrame: Math.max(0, Math.round(active.inFrame)), outFrame: Math.max(0, Math.round(active.outFrame))};
+      }
+      const rawIn = editor?.rangeIn;
+      const rawOut = editor?.rangeOut;
+      if (Number.isFinite(rawIn) && Number.isFinite(rawOut)) {
+        const a = Math.max(0, Math.round(Math.min(rawIn, rawOut)));
+        const b = Math.max(0, Math.round(Math.max(rawIn, rawOut)));
+        if (b > a) return {inFrame: a, outFrame: b};
+      }
+      return null;
+    };
+    const markedRange = resolveMarkedRange();
+    const scopeSelect = el('select');
+    scopeSelect.setAttribute('data-export-field', 'export_scope');
+    if (markedRange) {
+      scopeSelect.dataset.rangeIn = String(markedRange.inFrame);
+      scopeSelect.dataset.rangeOut = String(markedRange.outFrame);
+    }
+    const rangeFrames = markedRange ? (markedRange.outFrame - markedRange.inFrame) : 0;
+    const rangeOptionLabel = markedRange
+      ? `Marked In/Out range (f${markedRange.inFrame}–f${markedRange.outFrame}, ${rangeFrames}f · ${(rangeFrames / 24).toFixed(2)}s)`
+      : 'Marked In/Out range (mark I/O first)';
+    addOptions(scopeSelect, [
+      ['full', 'Full timeline'],
+      ['range', rangeOptionLabel, !markedRange],
+    ]);
+    scopeSelect.value = 'full';
+
     const profileSelect = el('select');
     profileSelect.setAttribute('data-export-field', 'profile');
     addOptions(profileSelect, Object.entries(profiles).map(([key, p]) => [
@@ -3984,6 +4015,7 @@ export class Studio {
 
     const videoGrid = el('div', 'h3cx-export-grid');
     videoGrid.append(
+      makeField('Export scope', scopeSelect, 'h3cx-export-field-wide'),
       makeField('Delivery preset', profileSelect),
       makeField('Container', containerSelect),
       makeField('Video codec', codecSelect),
@@ -4055,6 +4087,10 @@ export class Studio {
       };
       if (!crfInput.disabled && crfInput.value !== '') {
         opts.crf = Number(crfInput.value);
+      }
+      if (scopeSelect.value === 'range' && markedRange) {
+        opts.in_frame = markedRange.inFrame;
+        opts.out_frame = markedRange.outFrame;
       }
       return opts;
     };
