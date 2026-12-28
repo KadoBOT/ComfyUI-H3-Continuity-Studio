@@ -220,6 +220,12 @@ export function editLabel(before, after) {
       return clearing ? (idx >= 0 ? `Clear bridge ${idx + 1} take` : 'Clear bridge take')
         : (idx >= 0 ? `Switch bridge ${idx + 1} take` : 'Switch bridge take');
     }
+    if (takeKey.startsWith('layer:')) {
+      const layerId = takeKey.slice('layer:'.length);
+      const idx = b.findIndex(box => (box.layers ?? []).some(layer => layer?.id === layerId));
+      return clearing ? (idx >= 0 ? `Clear clip ${idx + 1} layer take` : 'Clear layer take')
+        : (idx >= 0 ? `Switch clip ${idx + 1} layer take` : 'Switch layer take');
+    }
     if (takeKey.startsWith('patch:')) return clearing ? 'Clear patch take' : 'Switch patch take';
     const idx = b.findIndex(box => box.id === takeKey);
     return clearing ? (idx >= 0 ? `Clear clip ${idx + 1} take` : 'Clear take')
