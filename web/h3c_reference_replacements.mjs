@@ -1,7 +1,8 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=6fe0103688ad';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=9130e14dff74';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {referenceChip} from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 
 const ACCEPT = {image:'image/*',video:'video/*,.mkv,.mov,.webm,.mp4',audio:'audio/*,.wav,.flac,.mp3,.ogg,.m4a',video_audio:'audio/*,video/*,.wav,.flac,.mp3,.mp4'};
 const element = (tag,text) => { const node=document.createElement(tag); if(text)node.textContent=text; return node; };
@@ -23,12 +24,15 @@ export class ReferenceReplacements {
       if(file)this.upload(file);
     });
     ensureFocusStyle();
+    ensureThemeStyle();
     if(!document.getElementById('h3cr-replacement-style')) {
       const style=element('style',`
-        .h3cr-replacement{width:min(560px,calc(100vw - 48px));max-height:calc(100vh - 48px);overflow:auto;padding:20px;color:#e7edfa;background:#1a1c22;border:1px solid #526078;border-radius:12px;font:14px system-ui;}
-        .h3cr-replacement::backdrop{background:#0009;}
-        .h3cr-replacement-head{display:flex;align-items:center;justify-content:space-between;gap:12px;}
-        .h3cr-replacement-head h2{margin:0;font-size:18px;}
+        .h3cr-replacement{width:min(560px,calc(100vw - 48px));max-height:calc(100vh - 48px);overflow:auto;padding:20px;color:var(--h3c-text,#dfe3ea);background:var(--h3c-surface,#1d2027);border:1px solid var(--h3c-border-strong,#414754);border-radius:var(--h3c-dialog-radius,12px);box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,0.6));font:14px/1.45 system-ui,sans-serif;}
+        .h3cr-replacement::backdrop{background:var(--h3c-backdrop,rgba(10,14,21,0.75));backdrop-filter:var(--h3c-backdrop-blur,blur(2px));}
+        .h3cr-replacement-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--h3c-border-strong,#414754);}
+        .h3cr-replacement-head h2{margin:0;font-size:16px;font-weight:600;color:var(--h3c-text-strong,#f0f3f8);}
+        .h3cr-replacement-close{border-color:transparent;background:transparent;color:var(--h3b-muted,#aab1bd);min-width:30px;min-height:30px;padding:0 6px;border-radius:var(--h3c-control-radius,6px);font-size:18px;line-height:1;}
+        .h3cr-replacement-close:hover:not(:disabled){background:var(--h3b-hover,#2e343f);border-color:transparent;color:var(--h3c-text-strong,#f0f3f8);}
         .h3cr-replacement-actions{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0;}
         .h3cr-replacement-choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;}
         .h3cr-replacement-choices button{padding:10px;min-width:0;text-align:left;}
@@ -58,7 +62,8 @@ export class ReferenceReplacements {
     this.original=JSON.stringify(this.state.reference_replacements?.[slot] ?? null);
     this.input.accept=ACCEPT[referenceType(slot)];
     const heading=element('div');heading.className='h3cr-replacement-head';
-    heading.append(element('h2',`${preview?'Reference':'Replace'} @${slot}`),button('Close',()=>this.close()));
+    const closeBtn=button('×',()=>this.close());closeBtn.className='h3c-dialog-close h3cr-replacement-close';closeBtn.setAttribute('aria-label','Close');
+    heading.append(element('h2',`${preview?'Reference':'Replace'} @${slot}`),closeBtn);
     const media=element('div');media.className='h3cr-replacement-media';
     const ref=this.editor.referenceOptions().find(value=>value.name===slot);
     this.originalSource=this.sourceSignature(slot);
@@ -95,6 +100,7 @@ export class ReferenceReplacements {
     const description=this.descriptionControls(ref);
     this.dialog.replaceChildren(heading,media,this.message,...description?[description]:[],actions,choices,this.input);
     ensureFocusStyle();
+    ensureThemeStyle();
     if(!this.dialog.isConnected)document.body.append(this.dialog);
     this.dialog.showModal();
     if(description)this.readDescription(ref);

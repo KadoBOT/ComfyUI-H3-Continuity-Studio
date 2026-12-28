@@ -24,7 +24,9 @@ const CSS = `
 .h3cet-range-handle:focus-visible,
 .h3cet-ruler-edge:focus-visible,
 .h3cet-audio-handle:focus-visible,
-.h3ct-audio-handle:focus-visible {
+.h3ct-audio-handle:focus-visible,
+.h3ct-audio-gain-bar:focus-visible,
+.h3ct-audio-fade-handle:focus-visible {
   outline: 2px solid #ffd166 !important;
   outline-offset: 1px;
   z-index: 20 !important;
@@ -154,6 +156,14 @@ export const HANDLE_HINTS = {
   audio: {
     id: 'h3c-handle-hint-audio',
     text: 'Use Left or Right Arrow to trim audio edge by 1 frame, Shift with Arrow or Page Up and Page Down for 10 frames, Home or End for bounds, or click for single-pointer stepper buttons.',
+  },
+  audioGain: {
+    id: 'h3c-handle-hint-audio-gain',
+    text: 'Use Up or Right Arrow to raise clip gain by 1 dB, Down or Left Arrow to lower by 1 dB, Shift with Arrow or Page Up and Page Down for 6 dB, Home or End for bounds, or click for single-pointer stepper buttons.',
+  },
+  audioFade: {
+    id: 'h3c-handle-hint-audio-fade',
+    text: 'Use Left or Right Arrow to adjust clip fade by 0.1 s, Shift with Arrow or Page Up and Page Down for 1.0 s, Home or End for bounds, or click for single-pointer stepper buttons.',
   },
   range: {
     id: 'h3c-handle-hint-range',
@@ -550,7 +560,7 @@ export function attachAccessibleSlider(element, config = {}) {
       }
       return;
     }
-    if (!['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(key)) return;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(key)) return;
     event.preventDefault();
     event.stopPropagation();
     if (fullConfig.isDisabled?.()) return;
@@ -574,7 +584,7 @@ export function attachAccessibleSlider(element, config = {}) {
         if (curVal !== curMax) fullConfig.onStep(curMax - curVal, { source: 'keyboard', key });
       }
     } else {
-      const dir = (key === 'ArrowRight' || key === 'PageUp') ? 1 : -1;
+      const dir = (key === 'ArrowRight' || key === 'ArrowUp' || key === 'PageUp') ? 1 : -1;
       const isPage = key === 'PageUp' || key === 'PageDown';
       if (event.shiftKey && typeof fullConfig.onShiftStep === 'function') {
         const slideDelta = dir * (isPage ? coarse : fine);

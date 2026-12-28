@@ -1263,7 +1263,7 @@ test('PromptFormPanel atomic Camera block Accept adds, updates, clears cues in 1
       });
     },
   });
-  h.advancedSwitch().click();
+  if (h.advancedSwitch().getAttribute('aria-checked') !== 'true') h.advancedSwitch().click();
   h.openTab('Camera');
   h.trigger('Shot 1 Camera block').click();
   buttonNamed(h.region(), 'Enhance').click();
@@ -1302,7 +1302,7 @@ test('PromptFormPanel atomic Action block Accept handles repeatable Action singl
       });
     },
   });
-  h.advancedSwitch().click();
+  if (h.advancedSwitch().getAttribute('aria-checked') !== 'true') h.advancedSwitch().click();
   h.openTab('Action');
   buttonNamed(h.panel.root, 'Add Shot 1 action').click();
   h.trigger('Shot 1 Action block').click();

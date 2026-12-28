@@ -118,8 +118,10 @@ with sync_playwright() as p:
     before=prompt.input_value()
     if not prompt.is_disabled():
         prompt.click();page.keyboard.type('xy')
-    else:
-                assert page.locator('.h3pf').evaluate('(form)=>form.disabled'), 'the whole prompt form must be disabled'
+    structure_btn = page.get_by_role('button', name='Structure prompt')
+    if structure_btn.count() and structure_btn.is_visible():
+        structure_btn.click()
+    assert page.locator('.h3pf').evaluate('(form)=>form.disabled'), 'the whole prompt form must be disabled'
     typed={'kept':page.evaluate('stored()===NEWER'),'field':prompt.input_value()==before}
     page.evaluate("()=>{studio.openFocus('story');studio._storyInputs.title.value='Edited';studio._storyInputs.title.dispatchEvent(new Event('change'));studio.backToViewer();}")
     story_kept=page.evaluate('stored()===NEWER')

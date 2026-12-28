@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=6fe0103688ad';
+import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=27012eb71a6d';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=77fbb327b39c';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -424,7 +424,15 @@ class Section {
       if (details) inUseNodes.push(details);
     }
     this.inUseEl.hidden = !inUse;
-    const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before));
+    const boxId = this.panel.list?.box ?? this.panel.editor.box()?.id ?? null;
+    const boxObj = boxId ? this.panel.editor.state?.boxes?.find((b) => b.id === boxId) : this.panel.editor.box?.();
+    const fallbackInUse = this.bridge
+      ? (boxId ? this.panel.editor.bridgeStatusOf?.(boxId)?.video : null)
+      : this.patch ? null : (boxObj ? this.panel.editor.statusOf?.(boxObj)?.video : null);
+    const rawInUseVideo = inUse?.video ?? fallbackInUse ?? null;
+    this.inUseTake = inUse ?? null;
+    this.inUseVideo = rawInUseVideo?.file ?? (rawInUseVideo?.filename ? rawInUseVideo : null);
+    const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before, Boolean(this.inUseVideo)));
     // The rows' listeners hold the list's takes; while it is the same list, equal markup keeps them.
     if (part !== this.drawnPart || !drawsSame(this.inUseEl, inUseNodes)) this.inUseEl.replaceChildren(...inUseNodes);
     let shown = [...this.rowsEl.children].filter((node) => node !== this.confirmEl);
@@ -458,7 +466,7 @@ class Section {
     this.noteEl.hidden = !note;
   }
 
-  row(take, off, before = null) {
+  row(take, off, before = null, hasInUse = false) {
     const panel = this.panel;
     const row = el('div', 'h3ctk-row');
     const why = el('span', 'h3ctk-why', take.usable ? 'Can be used' : `Can’t be used: ${take.why}`);
@@ -466,6 +474,15 @@ class Section {
     const play = withIcon(button('Play', take.video ? 'Play this take in the player' : 'This take has no video',
       () => panel.play(this, take)), 'play', 'Play', {text: true});
     play.disabled = !take.video;
+    const compare = withIcon(button(
+      'Compare',
+      !take.video ? 'This take has no video'
+        : !hasInUse ? 'No active take to compare against'
+        : 'Compare this take against the active take in split-wipe or side-by-side mode',
+      () => panel.compare(this, take),
+      'h3ctk-compare',
+    ), 'panelLeft', 'Compare', {text: true});
+    compare.disabled = !take.video || !hasInUse;
     let addToComp = null;
     if (this.kind === 'box') {
       addToComp = withIcon(button(
@@ -499,7 +516,7 @@ class Section {
     if (panel.editor.host.projectAttached !== true) top.append(this.marks(take));
     const bottom = el('div', 'h3ctk-card-bottom');
     const cardActions = el('div', 'h3ctk-card-actions');
-    cardActions.append(play, ...(addToComp ? [addToComp] : []), use, remove);
+    cardActions.append(play, compare, ...(addToComp ? [addToComp] : []), use, remove);
     bottom.append(why, cardActions);
     row.append(top, bottom);
     const details = generationLine(take.generation);
@@ -742,6 +759,41 @@ export class TakesPanel {
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
         take: take.folder ?? null, created: take.created ?? null,
         video: take.video, label, autoplay: true}}));
+  }
+
+  compare(section, take) {
+    if (!take?.video) return;
+    const boxId = this.list?.box ?? this.editor.box()?.id ?? null;
+    const idx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+    const number = (idx >= 0 ? idx : this.editor.selected) + 1;
+    const label = section.patch
+      ? `Clip ${number} · patch ${this.list.patch} · take rendered ${when(take.created)} · ${seedText(take.seed)}`
+      : take.imported
+        ? `Clip ${number} · ${importedLabel(take)} · ${when(take.created)}`
+        : `${section.bridge ? `Bridge before clip ${number}` : `Clip ${number}`} · take rendered ${when(take.created)}`
+          + ` · ${seedText(take.seed)}`;
+    const inUseTake = section.inUseTake ?? null;
+    const inUseLabel = inUseTake
+      ? (inUseTake.imported ? `A · Active (${importedLabel(inUseTake)})`
+        : `A · Active · ${seedText(inUseTake.seed)}`)
+      : 'A · Active';
+    section.root.dispatchEvent(new CustomEvent('h3c-compare-take', {
+      bubbles: true,
+      detail: {
+        box: boxId,
+        bridge: Boolean(section.bridge),
+        ...(section.patch ? {patch: this.list.patch} : {}),
+        take: take.folder ?? null,
+        created: take.created ?? null,
+        seed: take.seed,
+        usable: Boolean(take.usable),
+        video: take.video,
+        inUseVideo: section.inUseVideo ?? null,
+        label,
+        inUseLabel,
+        autoplay: false,
+      },
+    }));
   }
 
   // Adds a saved clip take as a non-destructive `kind: 'take'` patch over the active [In, Out] range (or the full clip)
