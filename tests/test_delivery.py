@@ -418,6 +418,242 @@ class ArtifactsMultiFormatTest(unittest.TestCase):
             self.assertEqual(ctx.exception.details.get("details", ctx.exception.details).get("current_revision"), 4)
 
 
+def _count_distinct_10bit_luma_levels(rgb_float):
+    """Count distinct 10-bit luma steps in a float32 [H, W, 3] RGB image in [0, 1]."""
+    import numpy as np
+    luma = 0.2126 * rgb_float[..., 0] + 0.7152 * rgb_float[..., 1] + 0.0722 * rgb_float[..., 2]
+    quantized_10bit = np.rint(np.clip(luma, 0.0, 1.0) * 1023.0).astype(np.int32)
+    return int(np.unique(quantized_10bit).size)
+
+
+class TenBitSdrPrecisionTest(unittest.TestCase):
+    def _load_video_modules(self):
+        """Load media, color, and continuous_decode, restoring any temporary sys.modules stubs on cleanup."""
+        try:
+            import numpy as np
+            import torch
+        except ImportError as exc:
+            self.skipTest(f"numpy/torch required for 10-bit precision tests: {exc}")
+
+        import contextlib
+        import types
+
+        saved = {}
+
+        def _set_mod(name, mod):
+            if name not in saved:
+                saved[name] = sys.modules.get(name)
+            sys.modules[name] = mod
+
+        def _load_saved(name, rel_path):
+            if name not in saved:
+                saved[name] = sys.modules.get(name)
+            return _load_module(name, rel_path)
+
+        def _restore():
+            for name, prev in saved.items():
+                if prev is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = prev
+
+        self.addCleanup(_restore)
+
+        # Provide minimal ComfyUI stubs only when running outside a full ComfyUI checkout.
+        if "comfy.model_management" not in sys.modules:
+            comfy_pkg = types.ModuleType("comfy")
+            comfy_pkg.__path__ = []
+            mm = types.ModuleType("comfy.model_management")
+            mm.throw_exception_if_processing_interrupted = lambda: None
+            mm.soft_empty_cache = lambda *a, **kw: None
+            comfy_pkg.model_management = mm
+            nt = types.ModuleType("comfy.nested_tensor")
+
+            class _NestedTensor:
+                is_nested = True
+
+                def __init__(self, tensors):
+                    self.tensors = tuple(tensors)
+
+            nt.NestedTensor = _NestedTensor
+            comfy_pkg.nested_tensor = nt
+            _set_mod("comfy", comfy_pkg)
+            _set_mod("comfy.model_management", mm)
+            _set_mod("comfy.nested_tensor", nt)
+        if "comfy_api.latest" not in sys.modules:
+            capi = types.ModuleType("comfy_api")
+            capi.__path__ = []
+            latest = types.ModuleType("comfy_api.latest")
+            latest.__path__ = []
+            latest.io = types.SimpleNamespace(
+                ComfyNode=object,
+                Custom=lambda name: types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
+                String=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
+                Int=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
+                Boolean=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
+                Combo=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
+                Vae=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
+                Image=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
+                Audio=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
+                NodeOutput=lambda *a, **kw: a,
+                Schema=lambda **kw: kw,
+            )
+            latest.ui = types.SimpleNamespace()
+            input_impl = types.ModuleType("comfy_api.latest._input_impl")
+            input_impl.__path__ = []
+            video_types = types.ModuleType("comfy_api.latest._input_impl.video_types")
+
+            def _set_color_props(target, color_space="sRGB"):
+                if hasattr(target, "colorspace"):
+                    target.colorspace = 9 if color_space in ("HDR", "HDR PQ") else 1
+
+            video_types.set_video_color_properties = _set_color_props
+            video_types.video_stream_color_space = lambda *_a, **_kw: None
+            _set_mod("comfy_api", capi)
+            _set_mod("comfy_api.latest", latest)
+            _set_mod("comfy_api.latest._input_impl", input_impl)
+            _set_mod("comfy_api.latest._input_impl.video_types", video_types)
+
+        media_mod = _load_saved("h3_continuity.media", "h3_continuity/media.py")
+        color_mod = _load_saved("h3_continuity.color", "h3_continuity/color.py")
+
+        if "h3_continuity.nodes" not in sys.modules or not hasattr(sys.modules["h3_continuity.nodes"], "sequence_read_lock"):
+            nodes_stub = types.ModuleType("h3_continuity.nodes")
+            nodes_stub.CATEGORY = "H3 Continuity"
+            nodes_stub.SegmentType = types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None)
+            nodes_stub.sequence_read_lock = lambda _folder: contextlib.nullcontext()
+            nodes_stub.sequences_root = lambda: tempfile.gettempdir()
+            _set_mod("h3_continuity.nodes", nodes_stub)
+
+        if "h3_continuity.store" not in sys.modules or not hasattr(sys.modules["h3_continuity.store"], "save_segment"):
+            _load_saved("h3_continuity.store", "h3_continuity/store.py")
+        for mod_name, rel_path in (
+            ("h3_continuity.interrupt", "h3_continuity/interrupt.py"),
+            ("h3_continuity.latents", "h3_continuity/latents.py"),
+            ("h3_continuity.audio_halo", "h3_continuity/audio_halo.py"),
+            ("h3_continuity.validation", "h3_continuity/validation.py"),
+        ):
+            if mod_name not in sys.modules:
+                _load_saved(mod_name, rel_path)
+
+        cont_mod = _load_saved("h3_continuity.continuous_decode", "h3_continuity/continuous_decode.py")
+        return np, torch, media_mod, color_mod, cont_mod
+
+    def test_is_high_bit_depth_pix_fmt(self):
+        _np, _torch, media_mod, _color_mod, _cont_mod = self._load_video_modules()
+        for fmt in ("yuv422p10le", "yuv420p10le", "rgb48le", av.VideoFormat("yuv422p10le")):
+            self.assertTrue(media_mod._is_high_bit_depth_pix_fmt(fmt), msg=f"Expected >8-bit for {fmt!r}")
+        for fmt in ("yuv420p", "yuv422p", "rgb24", av.VideoFormat("yuv420p"), None, "", "not_a_real_pix_fmt"):
+            self.assertFalse(media_mod._is_high_bit_depth_pix_fmt(fmt), msg=f"Expected 8-bit/False for {fmt!r}")
+
+    def test_write_segment_video_and_frame_helpers_preserve_10bit_sdr_gradient(self):
+        np, torch, media_mod, color_mod, _cont_mod = self._load_video_modules()
+        width, height = 512, 64
+        ramp = np.linspace(0.0, 1.0, width, dtype=np.float32)
+        gradient = np.broadcast_to(ramp[None, :, None], (height, width, 3)).copy()
+        tensor_frames = torch.from_numpy(np.stack([gradient, gradient], axis=0))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for codec, ext in (("FFV1", ".mkv"), ("ProRes 422 HQ", ".mov")):
+                with self.subTest(path="write_segment_video", codec=codec):
+                    out_path = os.path.join(tmp, f"seg_{codec.replace(' ', '_')}{ext}")
+                    media_mod.write_segment_video(out_path, tensor_frames, fps=24, crf=16, color_space="sRGB", codec=codec)
+                    with av.open(out_path) as container:
+                        frame = next(container.decode(video=0))
+                        self.assertTrue(media_mod._is_high_bit_depth_pix_fmt(frame.format))
+                        decoded = media_mod._frame_to_rgb(frame, "sRGB", "sRGB", width, height, color_mod)
+                        self.assertGreater(_count_distinct_10bit_luma_levels(decoded), 256)
+                        # Resizing a 10-bit SDR frame in _frame_to_rgb must also keep >8-bit precision.
+                        resized = media_mod._frame_to_rgb(frame, "sRGB", "sRGB", width, height // 2, color_mod)
+                        self.assertEqual(resized.shape, (height // 2, width, 3))
+                        self.assertGreater(_count_distinct_10bit_luma_levels(resized), 256)
+
+                with self.subTest(path="_rgb_to_frame", codec=codec):
+                    out_path = os.path.join(tmp, f"rgb_{codec.replace(' ', '_')}{ext}")
+                    with av.open(out_path, mode="w") as container:
+                        stream = media_mod._add_video_stream(container, 24, width, height, 16, color_space="sRGB", codec=codec)
+                        vframe = media_mod._rgb_to_frame(gradient, stream, "sRGB", hdr=False)
+                        vframe.pts = 0
+                        container.mux(stream.encode(vframe))
+                        container.mux(stream.encode(None))
+                    with av.open(out_path) as container:
+                        frame = next(container.decode(video=0))
+                        decoded = media_mod._frame_to_rgb(frame, "sRGB", "sRGB", width, height, color_mod)
+                        self.assertGreater(_count_distinct_10bit_luma_levels(decoded), 256)
+
+            # Verify 10-bit SDR decoding keeps itu709 colorspace (no shift toward bt2020).
+            pure_green = np.zeros((32, 32, 3), dtype=np.float32)
+            pure_green[..., 1] = 0.8
+            green_path = os.path.join(tmp, "green_ffv1.mkv")
+            with av.open(green_path, mode="w") as container:
+                stream = media_mod._add_video_stream(container, 24, 32, 32, 16, color_space="sRGB", codec="FFV1")
+                vframe = media_mod._rgb_to_frame(pure_green, stream, "sRGB", hdr=False)
+                vframe.pts = 0
+                container.mux(stream.encode(vframe))
+                container.mux(stream.encode(None))
+            with av.open(green_path) as container:
+                frame = next(container.decode(video=0))
+                frame.colorspace = 2  # unspecified colorspace on stream
+                decoded_green = media_mod._frame_to_rgb(frame, "sRGB", "sRGB", 32, 32, color_mod)
+                mean_rgb = decoded_green.mean(axis=(0, 1))
+                self.assertLess(float(mean_rgb[0]), 0.02)
+                self.assertAlmostEqual(float(mean_rgb[1]), 0.8, delta=0.02)
+                self.assertLess(float(mean_rgb[2]), 0.02)
+
+    def test_export_continuous_latent_preserves_10bit_sdr_gradient(self):
+        np, torch, media_mod, color_mod, cont_mod = self._load_video_modules()
+        store_mod = sys.modules["h3_continuity.store"]
+        width, height = 512, 64
+        n_frames = 22  # 17*1 + 5
+        ramp = np.linspace(0.0, 1.0, width, dtype=np.float32)
+        gradient = np.broadcast_to(ramp[None, :, None], (height, width, 3)).copy()
+        gradient_batch = torch.from_numpy(np.broadcast_to(gradient[None], (n_frames, height, width, 3)).copy())
+
+        class _GradientVAE:
+            def decode(self, z):
+                t_frames = int(z.shape[2])
+                expected_frames = timing.frames_for_tokens(t_frames)
+                if expected_frames == gradient_batch.shape[0]:
+                    return gradient_batch.clone()
+                return gradient_batch[:1].expand(expected_frames, -1, -1, -1).clone()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "seq")
+            os.makedirs(folder, exist_ok=True)
+            v_lat = torch.zeros((1, 24, timing.tokens_for_frames(n_frames), height // 16, width // 16), dtype=torch.float32)
+            a_lat = torch.zeros((1, 32, 2, timing.ticks_for_frames(n_frames)), dtype=torch.float32)
+            entry = {
+                "index": 1,
+                "stem": "seg_0001",
+                "frames": n_frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": width,
+                "latent_height": height,
+                "created": "2026-12-27T00:00:00",
+            }
+            store_mod.save_segment(folder, entry, v_lat, a_lat, None)
+            store_mod.write_manifest(folder, {"segments": [entry]})
+
+            vae = _GradientVAE()
+            for codec, container_name in (("FFV1", "mkv"), ("ProRes 422 HQ", "mov")):
+                with self.subTest(codec=codec):
+                    out_path, _info = cont_mod.export_continuous_latent(
+                        folder,
+                        "demo",
+                        vae,
+                        codec=codec,
+                        container=container_name,
+                        output_suffix=f"_10bit_{container_name}",
+                    )
+                    self.assertTrue(os.path.isfile(out_path))
+                    with av.open(out_path) as container:
+                        frame = next(container.decode(video=0))
+                        self.assertTrue(media_mod._is_high_bit_depth_pix_fmt(frame.format))
+                        decoded = media_mod._frame_to_rgb(frame, "sRGB", "sRGB", width, height, color_mod)
+                        self.assertGreater(_count_distinct_10bit_luma_levels(decoded), 256)
+
+
 class VectorizedAudioParityAndRegressionTest(unittest.TestCase):
     @staticmethod
     def _make_test_waveforms():
