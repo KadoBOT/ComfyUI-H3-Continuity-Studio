@@ -321,13 +321,13 @@ test('starter plain-text clips default to clean raw prompt without Legacy banner
   editor.stillsToggleButton.click();
   assert.equal(editor.stillsEl.hidden, true, 'Clicking Stills toolbar toggle again hides .h3ct-stills');
 
-  // 5. Clicking Structure prompt switches to Sections mode with Convert to Structured JSON
+  // 5. Clicking Structure prompt switches to Sections mode with Convert to Structured Prompt
   editor.structurePromptButton.click();
   assert.equal(editor.rawPrompt, false);
   assert.equal(editor.structureEl.hidden, false);
   assert.equal(editor.structurePromptButton.hidden, true);
   assert.equal(editor.promptModeEl.hidden, false);
-  assert.ok(buttonNamed(editor.structureEl, 'Convert to Structured JSON'), 'Sections mode exposes Convert to Structured JSON');
+  assert.ok(buttonNamed(editor.structureEl, 'Convert to Structured Prompt'), 'Sections mode exposes Convert to Structured Prompt');
 
   // 6. Selecting a clip with prompt_spec opens directly in Sections mode
   editor.select(1);

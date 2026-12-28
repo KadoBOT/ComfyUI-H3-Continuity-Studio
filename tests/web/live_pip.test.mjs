@@ -247,7 +247,7 @@ test('Studio Live PiP pins via h3c-live-pip, reports pipPinned to Expanded, and 
   assert.equal(studio._livePipPinned, true);
   assert.equal(studio.livePip.hidden, false, 'PiP is visible in Expanded Timeline once pinned');
   assert.equal(expandedLiveCalls.at(-1).pipPinned, true, 'Expanded Timeline receives pipPinned: true immediately');
-  assert.match(studio.livePipLabel.textContent, /Live · box 13 · step 5 of 8/);
+  assert.match(studio.livePipLabel.textContent, /Live · clip 13 · step 5 of 8/);
   const img = studio.livePipStage.querySelector('img');
   assert.ok(img);
   assert.equal(img.getAttribute('src'), 'data:image/webp;base64,Q0xJUDEz');
@@ -289,7 +289,7 @@ test('Studio Live PiP auto-follows Clip 13 -> inter-step waiting -> Bridge 3 -> 
   studio.refresh();
   const img1 = studio.livePipStage.querySelector('img');
   assert.ok(img1);
-  assert.match(studio.livePipLabel.textContent, /Live · box 13 · step 8 of 8/);
+  assert.match(studio.livePipLabel.textContent, /Live · clip 13 · step 8 of 8/);
   assert.equal(studio.livePip.classList.contains('is-live'), true);
 
   // Same frame re-sync reuses the exact DOM node without mutating src (zero reload flicker)
@@ -340,7 +340,7 @@ test('Studio Live PiP auto-follows Clip 13 -> inter-step waiting -> Bridge 3 -> 
   const img2 = studio.livePipStage.querySelector('img');
   assert.ok(img2);
   assert.equal(img2.getAttribute('src'), 'data:image/webp;base64,RlJBTUUxNA==');
-  assert.match(studio.livePipLabel.textContent, /Live · box 14 · step 2 of 10/);
+  assert.match(studio.livePipLabel.textContent, /Live · clip 14 · step 2 of 10/);
 });
 
 test('Studio Live PiP suppresses duplicate over full Viewer showing same render, reappears on other clips/screens, supports Viewer jump, drag/clamp, Stop, and auto-closes on Studio.close()', () => {

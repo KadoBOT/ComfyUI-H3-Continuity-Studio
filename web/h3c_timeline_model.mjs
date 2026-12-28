@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0c549fb90c70';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0c549fb90c70';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=868359bd8821';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=767f832d1666';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=868359bd8821';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -540,9 +540,10 @@ export function dropConflictBlocker(state, index, context) {
     const above = generatedFrames(state.boxes[source].frames, fresh);
     const validLengths = [above - GRID, above].filter((length) => min <= length && length <= max);
     const lengths = validLengths.join(' or ');
-    const message = `Box ${source + 1} drops ${dropped} generated frames, so box ${source + 2} can't continue it: `
-      + `make box ${source + 2} a cut, or give box ${source + 1} a length on the grid (${lengths} frames), `
-      + 'which moves every later box.';
+    const gridRule = fresh ? '17k+5' : '17k';
+    const message = `Clip ${source + 1} drops ${dropped} generated frames, so clip ${source + 2} can't continue it: `
+      + `make clip ${source + 2} a cut, or give clip ${source + 1} a length on the ${gridRule} frame grid (${lengths} frames), `
+      + 'which moves every later clip.';
     const cutAction = { id: 'set_cut', label: 'Switch to cut', params: { index: after, cut: true } };
     const actions = [cutAction];
     if (validLengths.length && !isImported(state, source)) {
@@ -572,8 +573,8 @@ export function carryConflictBlocker(state, index, context) {
   if (!isFresh(state,previous) && !box.freeze && !hasLeftTrim) return null;
   const played = visibleFrames(state, previous);
   if (!(played < context)) return null;
-  const message = `Box ${index + 1} continues box ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
-    + `make box ${index + 1} a cut, or give box ${previous + 1} at least ${context} frames, which moves every later box.`;
+  const message = `Clip ${index + 1} continues clip ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
+    + `make clip ${index + 1} a cut, or give clip ${previous + 1} at least ${context} frames, which moves every later clip.`;
   const cutAction = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
   const actions = [cutAction];
   if (!isImported(state, previous)) {
@@ -2040,38 +2041,38 @@ export function bridgeProblem(state, index, candidateMode = null) {
 
     if (mode === 'insert') {
       if (beforeVis < 5) {
-        return `Box ${before + 1} plays only ${beforeVis} visible ${beforeVis === 1 ? 'frame' : 'frames'}; `
-          + `the bridge before box ${index + 1} needs at least 5 frames before the cut.`;
+        return `Clip ${before + 1} plays only ${beforeVis} visible ${beforeVis === 1 ? 'frame' : 'frames'}; `
+          + `the bridge before clip ${index + 1} needs at least 5 frames before the cut.`;
       }
       if (afterVis < 5) {
-        return `Box ${index + 1} plays only ${afterVis} visible ${afterVis === 1 ? 'frame' : 'frames'}; `
-          + `the bridge before box ${index + 1} needs at least 5 frames after the cut.`;
+        return `Clip ${index + 1} plays only ${afterVis} visible ${afterVis === 1 ? 'frame' : 'frames'}; `
+          + `the bridge before clip ${index + 1} needs at least 5 frames after the cut.`;
       }
       if (prevEditRight > 0 && beforeVis - prevEditRight < 5) {
-        return `Box ${before + 1} has only ${Math.max(0, beforeVis - prevEditRight)} unreplaced frames after its preceding edit bridge; `
-          + `the insert bridge before box ${index + 1} needs at least 5 surviving frames.`;
+        return `Clip ${before + 1} has only ${Math.max(0, beforeVis - prevEditRight)} unreplaced frames after its preceding edit bridge; `
+          + `the insert bridge before clip ${index + 1} needs at least 5 surviving frames.`;
       }
       if (nextEditLeft > 0 && afterVis - nextEditLeft < 5) {
-        return `Box ${index + 1} has only ${Math.max(0, afterVis - nextEditLeft)} unreplaced frames before its following edit bridge; `
-          + `the insert bridge before box ${index + 1} needs at least 5 surviving frames.`;
+        return `Clip ${index + 1} has only ${Math.max(0, afterVis - nextEditLeft)} unreplaced frames before its following edit bridge; `
+          + `the insert bridge before clip ${index + 1} needs at least 5 surviving frames.`;
       }
     } else if (mode === 'flf2va') {
       if (beforeVis < 1) {
-        return `Box ${before + 1} has no visible frames before the cut.`;
+        return `Clip ${before + 1} has no visible frames before the cut.`;
       }
       if (afterVis < 1) {
-        return `Box ${index + 1} has no visible frames after the cut.`;
+        return `Clip ${index + 1} has no visible frames after the cut.`;
       }
       if (prevEditRight > 0 && beforeVis - prevEditRight < 1) {
-        return `Box ${before + 1} has no unreplaced surviving frame left after its preceding edit bridge.`;
+        return `Clip ${before + 1} has no unreplaced surviving frame left after its preceding edit bridge.`;
       }
       if (nextEditLeft > 0 && afterVis - nextEditLeft < 1) {
-        return `Box ${index + 1} has no unreplaced surviving frame left before its following edit bridge.`;
+        return `Clip ${index + 1} has no unreplaced surviving frame left before its following edit bridge.`;
       }
       if (existing && isFlf2vaBridge(existing)) {
         const frames = Number(existing.frames);
         if (!Number.isInteger(frames) || frames < BRIDGE_MIN_FRAMES || frames > BRIDGE_MAX_FRAMES) {
-          return `FLF2VA bridge length must be between ${BRIDGE_MIN_FRAMES} and ${BRIDGE_MAX_FRAMES} frames.`;
+          return `First-to-Last bridge length must be between ${BRIDGE_MIN_FRAMES} and ${BRIDGE_MAX_FRAMES} frames.`;
         }
       }
     } else if (mode === 'edit') {
@@ -2080,36 +2081,36 @@ export function bridgeProblem(state, index, candidateMode = null) {
         const right = Number(existing.right);
         const total = left + right;
         if (!Number.isInteger(left) || left < 1 || !Number.isInteger(right) || right < 1) {
-          return `In-place bridge before box ${index + 1} needs at least 1 frame on each side of the cut.`;
+          return `In-place bridge before clip ${index + 1} needs at least 1 frame on each side of the cut.`;
         }
         if (total < BRIDGE_MIN_FRAMES || total > BRIDGE_MAX_FRAMES) {
           return `In-place bridge length must be between ${BRIDGE_MIN_FRAMES} and ${BRIDGE_MAX_FRAMES} frames.`;
         }
         if (beforeVis - left < 1) {
-          return `Box ${before + 1} plays only ${beforeVis} visible frames; replacing ${left} before the cut leaves no surviving frame.`;
+          return `Clip ${before + 1} plays only ${beforeVis} visible frames; replacing ${left} before the cut leaves no surviving frame.`;
         }
         if (afterVis - right < minAfterSurvive) {
           return loopClosing
-            ? `Box ${index + 1} has Loop to start enabled and needs at least ${right + 2} visible frames (2 surviving frames after the edit).`
-            : `Box ${index + 1} plays only ${afterVis} visible frames; replacing ${right} after the cut leaves no surviving frame.`;
+            ? `Clip ${index + 1} has Loop to start enabled and needs at least ${right + 2} visible frames (2 surviving frames after the edit).`
+            : `Clip ${index + 1} plays only ${afterVis} visible frames; replacing ${right} after the cut leaves no surviving frame.`;
         }
         if (prevEditRight > 0 && beforeVis - prevEditRight - left < 1) {
-          return `In-place bridge before box ${index + 1} overlaps the preceding edit bridge on box ${before + 1} (needs at least 1 surviving frame between them).`;
+          return `In-place bridge before clip ${index + 1} overlaps the preceding edit bridge on clip ${before + 1} (needs at least 1 surviving frame between them).`;
         }
         if (prevActive && bridgeMode(prevActive) === 'insert' && beforeVis - left < 5) {
-          return `Box ${before + 1} needs at least 5 surviving frames for its preceding insert bridge.`;
+          return `Clip ${before + 1} needs at least 5 surviving frames for its preceding insert bridge.`;
         }
         if (nextEditLeft > 0 && afterVis - right - nextEditLeft < minAfterSurvive) {
-          return `In-place bridge before box ${index + 1} overlaps the following edit bridge on box ${index + 1} (needs at least ${minAfterSurvive} surviving ${minAfterSurvive === 1 ? 'frame' : 'frames'} between them).`;
+          return `In-place bridge before clip ${index + 1} overlaps the following edit bridge on clip ${index + 1} (needs at least ${minAfterSurvive} surviving ${minAfterSurvive === 1 ? 'frame' : 'frames'} between them).`;
         }
         if (nextActive && bridgeMode(nextActive) === 'insert' && afterVis - right < 5) {
-          return `Box ${index + 1} needs at least 5 surviving frames for its following insert bridge.`;
+          return `Clip ${index + 1} needs at least 5 surviving frames for its following insert bridge.`;
         }
       } else {
         const maxLeft = beforeVis - 1 - prevEditRight;
         const maxRight = afterVis - minAfterSurvive - nextEditLeft;
         if (maxLeft < 1 || maxRight < 1 || maxLeft + maxRight < BRIDGE_MIN_FRAMES) {
-          return `Boxes ${before + 1} and ${index + 1} need at least ${BRIDGE_MIN_FRAMES} replaceable frames across the cut while keeping surviving boundary frames.`;
+          return `Clips ${before + 1} and ${index + 1} need at least ${BRIDGE_MIN_FRAMES} replaceable frames across the cut while keeping surviving boundary frames.`;
         }
       }
     }
@@ -2123,13 +2124,13 @@ export function bridgeProblem(state, index, candidateMode = null) {
       const secDir = String(cam.secondary_direction ?? '').trim();
       const secVar = String(cam.secondary_variant_id ?? '').trim();
       if (secVar && !String(cam.secondary_movement_id ?? '').trim()) {
-        return `The bridge before box ${index + 1} camera secondary variant requires a secondary movement.`;
+        return `The bridge before clip ${index + 1} camera secondary variant requires a secondary movement.`;
       }
       if (secDir && !secondary) {
-        return `The bridge before box ${index + 1} camera secondary direction requires a secondary movement.`;
+        return `The bridge before clip ${index + 1} camera secondary direction requires a secondary movement.`;
       }
       if ((secondary || secDir) && !primary) {
-        return `The bridge before box ${index + 1} camera secondary movement requires a primary movement.`;
+        return `The bridge before clip ${index + 1} camera secondary movement requires a primary movement.`;
       }
       if (primary && secondary) {
         const compat = canCombineMovements(
@@ -2137,7 +2138,7 @@ export function bridgeProblem(state, index, candidateMode = null) {
           { movement_id: cam.secondary_movement_id ?? '', movement: cam.secondary_movement ?? '' },
         );
         if (!compat.ok) {
-          return `The bridge before box ${index + 1} camera secondary movement conflicts with primary: ${compat.reason}.`;
+          return `The bridge before clip ${index + 1} camera secondary movement conflicts with primary: ${compat.reason}.`;
         }
       }
     }
@@ -2146,10 +2147,10 @@ export function bridgeProblem(state, index, candidateMode = null) {
     const hasSeamCue = (mode === 'flf2va' || mode === 'edit') && Boolean(existing.seam_mode && existing.seam_mode !== 'auto');
     if (mode === 'flf2va' || mode === 'edit') {
       if (!state.prompt.trim() && !hasPrompt && !hasCamera && !hasSeamCue) {
-        return `The bridge before box ${index + 1} needs a prompt, camera movement, or seam cue.`;
+        return `The bridge before clip ${index + 1} needs a prompt, camera movement, or seam cue.`;
       }
     } else if (!state.prompt.trim() && !hasPrompt && !hasCamera) {
-      return `The bridge before box ${index + 1} has no prompt.`;
+      return `The bridge before clip ${index + 1} has no prompt.`;
     }
   }
   return '';
@@ -2389,7 +2390,7 @@ export function audioSourceDuration(clip) {
 }
 
 export function editAudioClip(clip, mode, delta) {
-  if(clip.box_windows)throw Error('Unlock audio from boxes before changing its placement.');
+  if(clip.box_windows)throw Error('Unlock audio from clips before changing its placement.');
   if (mode !== 'move' && audioSourceDuration(clip) === null) throw Error('Source duration unavailable; read the audio file before trimming.');
   const result = {...clip};
   const minimum = Math.min(1 / FPS, clip.source_duration);
@@ -3147,7 +3148,7 @@ function boxBoundRefmodProblem(state, replacements) {
   if (!bound.length) return;
   const active = new Set(effectiveRefmods({...state, reference_replacements: replacements}).map(ref => ref.slot));
   if (bound.some(clip => active.has(clip.slot))) {
-    throw new Error('Box-bound audio cannot use an aliased audio RefMod; unlock it first.');
+    throw new Error('Clip-locked audio cannot use an aliased audio RefMod; unlock it first.');
   }
 }
 
@@ -3190,7 +3191,7 @@ export function restoreReferenceReplacement(state, slot) {
 }
 
 export function switchReference(state, from, to, pools) {
-  if(audioSourceLocked(state,from)||audioSourceLocked(state,to))throw Error('Unlock audio from boxes before switching its source.');
+  if(audioSourceLocked(state,from)||audioSourceLocked(state,to))throw Error('Unlock audio from clips before switching its source.');
   if(from===to || !referenceType(from) || referenceType(from)!==referenceType(to))
     throw new Error('Replacement must have the same reference type.');
   const available=referencePools(state,pools);
@@ -3488,7 +3489,7 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
         code: 'continuation_framing_jump',
         previous: prevFrame.word,
         next: nextFrame.word,
-        message: `Continuation framing jump without a cut ('${prevFrame.word}' -> '${nextFrame.word}'); match the previous exit framing or mark this box as a cut.`,
+        message: `Continuation framing jump without a cut ('${prevFrame.word}' -> '${nextFrame.word}'); match the previous exit framing or mark this clip as a cut.`,
       });
     }
     const prevSpeed = prev.exitSpeed ??= speedPolarity(prev.last);
@@ -3511,7 +3512,7 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
         axis: 'brightness',
         previous: prevBright,
         next: nextBright,
-        message: `Same-scene lighting exposure flips from ${prevBright} to ${nextBright}; lock exposure and light sources across adjacent boxes of the same scene.`,
+        message: `Same-scene lighting exposure flips from ${prevBright} to ${nextBright}; lock exposure and light sources across adjacent clips of the same scene.`,
       });
     }
     const prevTemp = prev.temperature ??= polarity(prev.visual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
@@ -3556,9 +3557,9 @@ export function describeBox(state, index, connected, context, renderIndex = null
   const problems = [];
   for (const memory of memorySources(state, index, renderIndex, found)) {
     const source = ti ? (ti.indexById.get(memory.box) ?? -1) : state.boxes.findIndex(item => item.id === memory.box);
-    if (source < 0 || (tracks.enabled(state) ? tracks.startFrame(state,memory.box,ti)+memory.frame>=tracks.startFrame(state,box.id,ti) : source>=index)) problems.push('Visual memory needs an earlier source box; choose it again.');
+    if (source < 0 || (tracks.enabled(state) ? tracks.startFrame(state,memory.box,ti)+memory.frame>=tracks.startFrame(state,box.id,ti) : source>=index)) problems.push('Visual memory needs an earlier source clip; choose it again.');
     else if (!Number.isInteger(memory.frame) || memory.frame < 0 || memory.frame >= state.boxes[source].frames)
-      problems.push(`Visual memory is past the end of box ${source + 1}, which plays ${state.boxes[source].frames} `
+      problems.push(`Visual memory is past the end of clip ${source + 1}, which plays ${state.boxes[source].frames} `
         + 'frames; choose an earlier moment.');
   }
   const imported = isImported(state, index);
@@ -3790,7 +3791,7 @@ export function describeMention(name, refs, tags, boxNumber) {
     return { problem: true, title: `@${name} isn't connected, or its node is muted or bypassed.`, detail: null, preview: null };
   }
   const tag = boxNumber ? tags.find((item) => item.name === name)?.tag : null;
-  const where = tag ? `${tag} in box ${boxNumber}` : '';
+  const where = tag ? `${tag} in clip ${boxNumber}` : '';
   return {
     problem: false,
     title: ref.title || `@${name}`,
