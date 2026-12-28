@@ -4,6 +4,91 @@
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {canonicalJson} from './h3c_project_switch.mjs?v=e3bf5f286cd8';
 
+const MAX_ERROR_REASON_LEN = 160;
+
+function sanitizeErrorText(raw) {
+  const text = String(raw ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line && !/^at\s+\S+/i.test(line)) ?? '';
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (!compact) return '';
+  return compact.length > MAX_ERROR_REASON_LEN
+    ? `${compact.slice(0, MAX_ERROR_REASON_LEN - 1).trimEnd()}…`
+    : compact;
+}
+
+export function isProjectNotFoundError(error) {
+  return Boolean(error && error.status === 404 && !error.isNetworkError);
+}
+
+export function formatPersistenceError(error) {
+  if (!error) return 'Unknown error';
+  const status = typeof error.status === 'number' && error.status > 0 ? error.status : 0;
+  const isNetwork = Boolean(error.isNetworkError);
+  const rawMessage = sanitizeErrorText(error.reason ?? error.message ?? error);
+
+  if (isNetwork) {
+    if (!rawMessage || /^failed to fetch$/i.test(rawMessage) || /^networkerror/i.test(rawMessage) || /^load failed$/i.test(rawMessage)) {
+      return 'Network error (server unreachable)';
+    }
+    return /^network error/i.test(rawMessage) ? rawMessage : `Network error (${rawMessage})`;
+  }
+
+  if (status >= 500) {
+    if (!rawMessage || rawMessage === `HTTP ${status}` || rawMessage === `Server error ${status}`) {
+      return `Server error ${status}`;
+    }
+    if (new RegExp(`\\b${status}\\b`).test(rawMessage)) return rawMessage;
+    return `Server error ${status} (${rawMessage})`;
+  }
+
+  if (status > 0) {
+    if (!rawMessage || rawMessage === `HTTP ${status}`) return `HTTP ${status}`;
+    if (new RegExp(`\\b${status}\\b`).test(rawMessage)) return rawMessage;
+    return `HTTP ${status} (${rawMessage})`;
+  }
+
+  return rawMessage || 'Unexpected error';
+}
+
+export function bindPersistenceUnloadGuard({
+  target = globalThis.window,
+  isDirty = () => false,
+  hasSaveError = () => false,
+  canFlushKeepalive = () => false,
+  onKeepaliveFlush = () => {},
+} = {}) {
+  if (!target || typeof target.addEventListener !== 'function') {
+    return {destroy() {}};
+  }
+  const onBeforeUnload = (event) => {
+    if (!isDirty() && !hasSaveError()) return undefined;
+    event?.preventDefault?.();
+    if (event) event.returnValue = '';
+    return '';
+  };
+  const onPageHide = () => {
+    if (!canFlushKeepalive() || !isDirty()) return;
+    try {
+      onKeepaliveFlush();
+    } catch {
+      // Best-effort keepalive flush must never block page teardown.
+    }
+  };
+  target.addEventListener('beforeunload', onBeforeUnload);
+  target.addEventListener('pagehide', onPageHide);
+  return {
+    onBeforeUnload,
+    onPageHide,
+    destroy() {
+      target.removeEventListener?.('beforeunload', onBeforeUnload);
+      target.removeEventListener?.('pagehide', onPageHide);
+    },
+  };
+}
+
 export class ProjectStoreClient {
   constructor({
     fetchImpl = (...args) => globalThis.fetch(...args),
@@ -101,13 +186,26 @@ export class ProjectStoreClient {
     }
   }
 
-  async _request(path, {method = 'GET', body, allowConflict = false} = {}) {
+  async _request(path, {method = 'GET', body, allowConflict = false, keepalive = false} = {}) {
     const init = {method, headers: {}};
+    if (keepalive) {
+      init.keepalive = true;
+    }
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = stringifyJSON(body);
     }
-    const response = await this._fetch(`${this._baseUrl}${path}`, init);
+    let response;
+    try {
+      response = await this._fetch(`${this._baseUrl}${path}`, init);
+    } catch (cause) {
+      const reason = sanitizeErrorText(cause?.message) || 'Network error';
+      const error = new Error(reason);
+      error.status = 0;
+      error.isNetworkError = true;
+      error.cause = cause;
+      throw error;
+    }
     let data = null;
     let rawText = '';
     if (typeof response.text === 'function') {
@@ -123,7 +221,11 @@ export class ProjectStoreClient {
       data = await response.json();
     }
     if (!response.ok && !(allowConflict && response.status === 409)) {
-      throw new Error(data?.error || rawText || `HTTP ${response.status}`);
+      const detail = sanitizeErrorText(data?.error || rawText) || `HTTP ${response.status}`;
+      const error = new Error(detail);
+      error.status = response.status;
+      error.isNetworkError = false;
+      throw error;
     }
     return data;
   }
@@ -261,6 +363,31 @@ export class ProjectStoreClient {
     return this._saveEnvelope(this._makeSaveEnvelope(payload, this._saveEpoch));
   }
 
+  flushKeepalive(payload) {
+    const pid = this.projectId;
+    if (!pid) return false;
+    const envelope = this._makeSaveEnvelope(payload, this._saveEpoch);
+    const body = {...(envelope?.payload || {})};
+    if (body.expected_revision === undefined && !body.force && typeof envelope?.expectedRevision === 'number') {
+      body.expected_revision = envelope.expectedRevision;
+    }
+    if (body.client_id === undefined) {
+      body.client_id = this.clientId;
+    }
+    delete body.force;
+    try {
+      Promise.resolve(this._fetch(`${this._baseUrl}/${encodeURIComponent(pid)}/save`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: stringifyJSON(body),
+        keepalive: true,
+      })).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   _saveEnvelope(envelope) {
     const pid = this._requireProjectId();
     const gen = this._bindGen;
@@ -380,7 +507,8 @@ export class ProjectStoreClient {
       return result;
     } catch (error) {
       if (this._isCurrentSave(pid, gen, saveEpoch)) {
-        this._onStatus('Save failed');
+        const reason = formatPersistenceError(error);
+        this._onStatus(`Save failed: ${reason}`, {kind: 'save-error', error, reason});
       }
       extraWaiters.forEach(w => w.reject(error));
       this._drainQueuedSave(pid, gen, saveEpoch);
