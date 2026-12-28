@@ -1683,6 +1683,210 @@ def _list_unfinished_batches() -> list[dict[str, Any]]:
     return [public_summary(dict(row), include_steps=True) for row in rows]
 
 
+def _safe_memory_sources(parsed, idx: int) -> list[tuple[int, Any, Any]]:
+    try:
+        return list(rules.memory_sources(parsed, idx))
+    except ValueError:
+        return []
+
+
+def _parse_timeline_safely(base_timeline: dict[str, Any]):
+    try:
+        return rules.parse(_encode_json(base_timeline))
+    except (ValueError, TypeError):
+        return None
+
+
+def _continuing_follower_id(
+    box_id: str,
+    base_timeline: dict[str, Any],
+    box_meta: dict[str, Any] | None = None,
+) -> str | None:
+    if isinstance(box_meta, dict):
+        meta = box_meta.get(box_id)
+        if isinstance(meta, dict) and meta.get("following_id"):
+            return str(meta["following_id"])
+    boxes = base_timeline.get("boxes") if isinstance(base_timeline, dict) else None
+    if not isinstance(boxes, list):
+        return None
+    idx = next((i for i, b in enumerate(boxes) if isinstance(b, dict) and b.get("id") == box_id), -1)
+    if idx < 0:
+        return None
+    after = _tracks_following_index(base_timeline, idx)
+    if after is None or _is_fresh(base_timeline, after):
+        return None
+    after_box = boxes[after] if 0 <= after < len(boxes) else None
+    if isinstance(after_box, dict) and isinstance(after_box.get("id"), str):
+        return after_box["id"]
+    return None
+
+
+def _unrendered_step_for_prepare(
+    item: dict[str, Any],
+    window: list[dict[str, Any]],
+    base_timeline: dict[str, Any],
+    box_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    prepared_item = dict(item)
+    if prepared_item.get("kind") != "box" or not prepared_item.get("unfreeze_ending"):
+        prepared_item.pop("unfreeze_ending", None)
+        return prepared_item
+    box_id = prepared_item.get("id")
+    following_id = (
+        _continuing_follower_id(box_id, base_timeline, box_meta)
+        if isinstance(box_id, str) and box_id
+        else None
+    )
+    window_box_ids = {
+        s.get("id")
+        for s in window[1:]
+        if isinstance(s, dict) and s.get("kind") == "box" and isinstance(s.get("id"), str)
+    }
+    if following_id and following_id in window_box_ids:
+        prepared_item["unfreeze_ending"] = True
+    else:
+        prepared_item.pop("unfreeze_ending", None)
+    return prepared_item
+
+
+def _find_dependent_steps(
+    skipped_box_ids: set[str],
+    candidate_steps: list[dict[str, Any]],
+    base_timeline: dict[str, Any],
+    plan: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Return candidate steps that depend on any clip in `skipped_box_ids`."""
+    if not skipped_box_ids or not candidate_steps:
+        return []
+
+    box_deps: dict[str, list[tuple[str, str]]] = {}
+
+    def _add_dep(upstream_id: str, downstream_id: str, reason: str) -> None:
+        if not upstream_id or not downstream_id or upstream_id == downstream_id:
+            return
+        box_deps.setdefault(upstream_id, []).append((downstream_id, reason))
+
+    box_meta = (plan.get("box_meta") or {}) if isinstance(plan, dict) else {}
+    if isinstance(box_meta, dict):
+        for bid, meta in box_meta.items():
+            if not isinstance(meta, dict):
+                continue
+            for pre in meta.get("upstream_prerequisites") or ():
+                if isinstance(pre, dict) and isinstance(pre.get("id"), str):
+                    _add_dep(pre["id"], bid, str(pre.get("reason") or "upstream prerequisite"))
+            for dep_id in meta.get("required_continuations") or ():
+                if isinstance(dep_id, str):
+                    _add_dep(bid, dep_id, str(meta.get("incompatible_reason") or "required continuation"))
+            for dep in meta.get("memory_loop_dependents") or ():
+                if isinstance(dep, dict) and isinstance(dep.get("id"), str):
+                    _add_dep(bid, dep["id"], str(dep.get("reason") or dep.get("kind") or "dependent clip"))
+
+    parsed = _parse_timeline_safely(base_timeline)
+    bridge_prev_by_id: dict[str, str | None] = {}
+    if isinstance(plan, dict):
+        for bmeta in plan.get("bridges_meta") or ():
+            if isinstance(bmeta, dict) and isinstance(bmeta.get("id"), str):
+                bridge_prev_by_id[bmeta["id"]] = bmeta.get("prev_id")
+
+    if parsed is not None:
+        for idx, box in enumerate(parsed.boxes):
+            after = rules.following_index(parsed, idx)
+            if after is not None and not rules.is_fresh(parsed, after):
+                _add_dep(box.id, parsed.boxes[after].id, f"Continues from Clip {idx + 1}")
+            for src_idx, _, _ in _safe_memory_sources(parsed, idx):
+                _add_dep(parsed.boxes[src_idx].id, box.id, f"Uses visual memory from Clip {src_idx + 1}")
+        first_idx = rules.first_clip_index(parsed)
+        if first_idx is not None:
+            first_id = parsed.boxes[first_idx].id
+            for other_idx, other_box in enumerate(parsed.boxes):
+                if other_idx != first_idx and rules.is_loop_closing(parsed, other_idx):
+                    _add_dep(first_id, other_box.id, f"Loops to Clip {first_idx + 1}")
+        id_to_idx = {box.id: idx for idx, box in enumerate(parsed.boxes)}
+        for bridge in parsed.all_bridges:
+            if not isinstance(bridge, dict) or bridge.get("bypass") is True:
+                continue
+            before_id = bridge.get("before")
+            if not isinstance(before_id, str) or before_id in bridge_prev_by_id:
+                continue
+            b_idx = id_to_idx.get(before_id)
+            if b_idx is not None:
+                prev_idx = rules.previous_index(parsed, b_idx)
+                bridge_prev_by_id[before_id] = parsed.boxes[prev_idx].id if prev_idx is not None else None
+
+    # Compute transitive box dependency closure starting from skipped_box_ids.
+    affected_boxes: dict[str, str] = {}
+    queue = list(skipped_box_ids)
+    while queue:
+        cur = queue.pop(0)
+        for dep_id, reason in box_deps.get(cur, ()):
+            if dep_id in skipped_box_ids or dep_id in affected_boxes:
+                continue
+            affected_boxes[dep_id] = reason
+            queue.append(dep_id)
+
+    layer_owner_by_id: dict[str, str] = {}
+    if isinstance(plan, dict):
+        for lmeta in plan.get("layers_meta") or ():
+            if isinstance(lmeta, dict) and isinstance(lmeta.get("id"), str) and isinstance(lmeta.get("box_id"), str):
+                layer_owner_by_id[lmeta["id"]] = lmeta["box_id"]
+
+    blocked: list[dict[str, Any]] = []
+    for step in candidate_steps:
+        if not isinstance(step, dict):
+            continue
+        kind = step.get("resolved_kind") or step.get("kind")
+        sid = step.get("id")
+        if kind == "box" and isinstance(sid, str) and sid in affected_boxes:
+            blocked.append({
+                "kind": "box",
+                "id": sid,
+                "number": step.get("number"),
+                "label": str(step.get("label") or f"Clip {step.get('number') or sid}"),
+                "reason": affected_boxes[sid],
+            })
+        elif kind == "layer" and isinstance(sid, str):
+            owner_box_id = step.get("box_id") or layer_owner_by_id.get(sid)
+            if isinstance(owner_box_id, str) and (owner_box_id in skipped_box_ids or owner_box_id in affected_boxes):
+                box_label = f"Clip {step.get('box_number') or owner_box_id}"
+                reason = (
+                    f"Belongs to skipped {box_label}"
+                    if owner_box_id in skipped_box_ids
+                    else f"Belongs to dependent {box_label} ({affected_boxes[owner_box_id]})"
+                )
+                blocked.append({
+                    "kind": "layer",
+                    "id": sid,
+                    "box_id": owner_box_id,
+                    "box_number": step.get("box_number"),
+                    "label": str(step.get("label") or f"{box_label} · {sid}"),
+                    "reason": reason,
+                })
+        elif kind == "bridge" and isinstance(sid, str):
+            prev_id = bridge_prev_by_id.get(sid)
+            if prev_id is None and isinstance(base_timeline, dict):
+                boxes = base_timeline.get("boxes") or []
+                b_idx = next((i for i, b in enumerate(boxes) if isinstance(b, dict) and b.get("id") == sid), -1)
+                if b_idx >= 0:
+                    p_idx = (
+                        _tracks_previous_index(base_timeline, b_idx, adjacent=True)
+                        if _tracks_enabled(base_timeline)
+                        else (b_idx - 1 if b_idx > 0 else None)
+                    )
+                    if p_idx is not None and 0 <= p_idx < len(boxes) and isinstance(boxes[p_idx], dict):
+                        prev_id = boxes[p_idx].get("id")
+            touches_skipped = sid in skipped_box_ids or (prev_id is not None and prev_id in skipped_box_ids)
+            touches_affected = sid in affected_boxes or (prev_id is not None and prev_id in affected_boxes)
+            if touches_skipped or touches_affected:
+                blocked.append({
+                    "kind": "bridge",
+                    "id": sid,
+                    "number": step.get("number"),
+                    "label": str(step.get("label") or f"Bridge before Clip {step.get('number') or sid}"),
+                    "reason": "Connects to skipped clip" if touches_skipped else "Connects to dependent clip",
+                })
+    return blocked
+
+
 class StudioBatchRunner:
     """Server-owned FIFO coordinator for multi-step Studio batch renders."""
 
@@ -1814,14 +2018,16 @@ class StudioBatchRunner:
                 return _inspect_prompt_unlocked(queue, prompt_id)
         return _inspect_prompt_unlocked(queue, prompt_id)
 
-    def _resolve_unrendered_items(
+    def _request_batch_plan(
         self,
         graph: dict[str, Any],
         base_timeline: dict[str, Any],
         sequence: str,
         timeline_node: str,
         context_frames: int,
-    ) -> list[dict[str, Any]]:
+        *,
+        selected_outdated: list[str] | None = None,
+    ) -> dict[str, Any]:
         settings = {key: None for key in _SETTING_KEYS}
         target_node = (graph.get("prompt") or {}).get(timeline_node)
         target_inputs = target_node.get("inputs") if isinstance(target_node, dict) else None
@@ -1833,7 +2039,7 @@ class StudioBatchRunner:
             "settings": settings,
             "workflow": graph.get("prompt") or {},
             "timeline_node": timeline_node,
-            "selected_outdated": [],
+            "selected_outdated": [] if selected_outdated is None else list(selected_outdated),
         }
         plan = batch_plan.request(plan_body)
         if not isinstance(plan, dict) or not plan.get("ok"):
@@ -1843,8 +2049,258 @@ class StudioBatchRunner:
                 str(message or "Could not inspect unrendered items."),
                 status=400,
             )
+        return plan
+
+    def _resolve_unrendered_plan(
+        self,
+        graph: dict[str, Any],
+        base_timeline: dict[str, Any],
+        sequence: str,
+        timeline_node: str,
+        context_frames: int,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        plan = self._request_batch_plan(
+            graph,
+            base_timeline,
+            sequence,
+            timeline_node,
+            context_frames,
+            selected_outdated=[],
+        )
+        skip_blocked = plan.get("skip_outdated_blocked")
+        blockers = list(skip_blocked.get("blockers") or []) if isinstance(skip_blocked, dict) else []
+        if blockers:
+            reasons = "; ".join(
+                str(b.get("message") or f"Clip {b.get('number') or b.get('id')} must re-render first")
+                for b in blockers
+                if isinstance(b, dict)
+            )
+            raise BatchError(
+                "skip_outdated_blocked",
+                f"Cannot render unrendered clips while outdated prerequisites exist: {reasons}",
+                status=409,
+                details={
+                    "blockers": blockers,
+                    "skip_outdated_blocked": {"blocked": True, "blockers": blockers},
+                },
+            )
         steps = plan.get("steps") or []
-        return [s for s in steps if isinstance(s, dict) and s.get("role") == "unrendered"]
+        unrendered = [s for s in steps if isinstance(s, dict) and s.get("role") == "unrendered"]
+        return plan, unrendered
+
+    def _resolve_unrendered_items(
+        self,
+        graph: dict[str, Any],
+        base_timeline: dict[str, Any],
+        sequence: str,
+        timeline_node: str,
+        context_frames: int,
+    ) -> list[dict[str, Any]]:
+        _, unrendered = self._resolve_unrendered_plan(
+            graph,
+            base_timeline,
+            sequence,
+            timeline_node,
+            context_frames,
+        )
+        return unrendered
+
+    def _validate_steps_batch_plan(
+        self,
+        graph: dict[str, Any],
+        base_timeline: dict[str, Any],
+        sequence: str,
+        timeline_node: str,
+        context_frames: int,
+        steps: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Validate every step in an explicit `steps` batch against eligibility and planner rules."""
+        prepared0: dict[str, Any] | None = None
+        for idx, step in enumerate(steps):
+            prepared = prepare_batch_step(
+                base_timeline,
+                step,
+                context_frames=context_frames,
+            )
+            if idx == 0:
+                prepared0 = prepared
+
+        plan = self._request_batch_plan(
+            graph,
+            base_timeline,
+            sequence,
+            timeline_node,
+            context_frames,
+            selected_outdated=[],
+        )
+        box_meta = plan.get("box_meta") or {}
+        if not isinstance(box_meta, dict):
+            box_meta = {}
+        parsed = _parse_timeline_safely(base_timeline)
+        idx_by_box_id = (
+            {box.id: idx for idx, box in enumerate(parsed.boxes)}
+            if parsed is not None
+            else {}
+        )
+
+        box_first_pos: dict[str, int] = {}
+        box_last_pos: dict[str, int] = {}
+        for idx, step in enumerate(steps):
+            if step.get("kind") == "box" and isinstance(step.get("id"), str):
+                bid = step["id"]
+                box_first_pos.setdefault(bid, idx)
+                box_last_pos[bid] = idx
+
+        for idx, step in enumerate(steps):
+            if step.get("kind") != "box":
+                continue
+            box_id = step.get("id")
+            meta = box_meta.get(box_id) if isinstance(box_id, str) else None
+            if not isinstance(meta, dict):
+                continue
+            clip_num = meta.get("number") or step.get("number") or box_id
+
+            # 1) Planner-reported upstream prerequisites (outdated clips).
+            for pre in meta.get("upstream_prerequisites") or ():
+                if not isinstance(pre, dict):
+                    continue
+                pre_id = pre.get("id")
+                if not isinstance(pre_id, str):
+                    continue
+                if pre_id not in box_first_pos or box_first_pos[pre_id] >= idx:
+                    pre_num = pre.get("number") or (box_meta.get(pre_id) or {}).get("number") or pre_id
+                    reason = pre.get("reason") or "upstream prerequisite"
+                    raise BatchError(
+                        "batch_plan_invalid",
+                        f"Clip {clip_num} requires Clip {pre_num} to render before it ({reason}).",
+                        status=409,
+                        details={
+                            "step_index": idx,
+                            "box_id": box_id,
+                            "missing_prerequisite": {
+                                "id": pre_id,
+                                "number": pre_num,
+                                "reason": reason,
+                            },
+                        },
+                    )
+
+            # 2) Unrendered (pending) structural upstream prerequisites.
+            if parsed is not None and box_id in idx_by_box_id:
+                b_idx = idx_by_box_id[box_id]
+                if not rules.is_fresh(parsed, b_idx):
+                    prev_idx = rules.previous_index(parsed, b_idx)
+                    if prev_idx is not None:
+                        prev_id = parsed.boxes[prev_idx].id
+                        if (box_meta.get(prev_id) or {}).get("status") == "pending":
+                            if prev_id not in box_first_pos or box_first_pos[prev_id] >= idx:
+                                raise BatchError(
+                                    "batch_plan_invalid",
+                                    f"Clip {b_idx + 1} continues from unrendered Clip {prev_idx + 1}, which must render before it.",
+                                    status=409,
+                                    details={
+                                        "step_index": idx,
+                                        "box_id": box_id,
+                                        "missing_prerequisite": {
+                                            "id": prev_id,
+                                            "number": prev_idx + 1,
+                                            "reason": "Unrendered continuing predecessor",
+                                        },
+                                    },
+                                )
+                for src_idx, _, _ in _safe_memory_sources(parsed, b_idx):
+                    src_id = parsed.boxes[src_idx].id
+                    if (box_meta.get(src_id) or {}).get("status") == "pending":
+                        if src_id not in box_first_pos or box_first_pos[src_id] >= idx:
+                            raise BatchError(
+                                "batch_plan_invalid",
+                                f"Clip {b_idx + 1} uses visual memory from unrendered Clip {src_idx + 1}, which must render before it.",
+                                status=409,
+                                details={
+                                    "step_index": idx,
+                                    "box_id": box_id,
+                                    "missing_prerequisite": {
+                                        "id": src_id,
+                                        "number": src_idx + 1,
+                                        "reason": "Unrendered visual memory source",
+                                    },
+                                },
+                            )
+                if rules.is_loop_closing(parsed, b_idx):
+                    first_idx = rules.first_clip_index(parsed)
+                    if first_idx is not None and first_idx != b_idx:
+                        first_id = parsed.boxes[first_idx].id
+                        if (box_meta.get(first_id) or {}).get("status") == "pending":
+                            if first_id not in box_first_pos or box_first_pos[first_id] >= idx:
+                                raise BatchError(
+                                    "batch_plan_invalid",
+                                    f"Clip {b_idx + 1} loops to unrendered Clip {first_idx + 1}, which must render before it.",
+                                    status=409,
+                                    details={
+                                        "step_index": idx,
+                                        "box_id": box_id,
+                                        "missing_prerequisite": {
+                                            "id": first_id,
+                                            "number": first_idx + 1,
+                                            "reason": "Unrendered loop target",
+                                        },
+                                    },
+                                )
+
+            # 3) Required downstream continuations for incompatible rebuilds.
+            if meta.get("incompatible_rebuild"):
+                for dep_id in meta.get("required_continuations") or ():
+                    if not isinstance(dep_id, str):
+                        continue
+                    if dep_id not in box_last_pos or box_last_pos[dep_id] <= idx:
+                        dep_num = (box_meta.get(dep_id) or {}).get("number") or dep_id
+                        reason = meta.get("incompatible_reason") or "incompatible rebuild"
+                        raise BatchError(
+                            "batch_plan_invalid",
+                            f"Clip {clip_num} requires continuing follower Clip {dep_num} to render after it ({reason}).",
+                            status=409,
+                            details={
+                                "step_index": idx,
+                                "box_id": box_id,
+                                "missing_continuation": {
+                                    "id": dep_id,
+                                    "number": dep_num,
+                                    "reason": reason,
+                                },
+                            },
+                        )
+
+            # 4) unfreeze_ending consistency when a saved continuing follower exists.
+            following_id = meta.get("following_id")
+            if isinstance(following_id, str) and following_id:
+                follower_scheduled_after = following_id in box_last_pos and box_last_pos[following_id] > idx
+                step_unfreeze = bool(step.get("unfreeze_ending", False))
+                if step_unfreeze != follower_scheduled_after:
+                    f_num = (box_meta.get(following_id) or {}).get("number") or following_id
+                    if follower_scheduled_after:
+                        msg = (
+                            f"Clip {clip_num} must set unfreeze_ending=True because "
+                            f"continuing follower Clip {f_num} renders later in this batch."
+                        )
+                    else:
+                        msg = (
+                            f"Clip {clip_num} cannot set unfreeze_ending=True because "
+                            f"continuing follower Clip {f_num} is not scheduled after it in this batch."
+                        )
+                    raise BatchError(
+                        "batch_plan_invalid",
+                        msg,
+                        status=409,
+                        details={
+                            "step_index": idx,
+                            "box_id": box_id,
+                            "following_id": following_id,
+                            "expected_unfreeze_ending": follower_scheduled_after,
+                        },
+                    )
+
+        assert prepared0 is not None
+        return prepared0
 
     async def _validate_step_prompt(
         self,
@@ -2069,10 +2525,10 @@ class StudioBatchRunner:
                 details={"batch": existing_active},
             )
 
-        # Synchronous Step 0 preparation & validation without committing any mutations.
+        # Synchronous preflight preparation & validation without committing any mutations.
         if normalized["mode"] == "unrendered":
-            remaining = await asyncio.to_thread(
-                self._resolve_unrendered_items,
+            plan, remaining = await asyncio.to_thread(
+                self._resolve_unrendered_plan,
                 normalized["graph"],
                 normalized["base_timeline"],
                 normalized["sequence"],
@@ -2081,7 +2537,13 @@ class StudioBatchRunner:
             )
             if not remaining:
                 raise BatchError("nothing_to_render", "No unrendered items remain to render.", status=400)
-            step0 = {k: v for k, v in remaining[0].items() if k != "unfreeze_ending"}
+            window = remaining[: len(normalized["steps"])]
+            step0 = _unrendered_step_for_prepare(
+                remaining[0],
+                window,
+                normalized["base_timeline"],
+                plan.get("box_meta") if isinstance(plan, dict) else None,
+            )
             defer0 = len(remaining) > 1 and len(normalized["steps"]) > 1
             prepared0 = prepare_batch_step(
                 normalized["base_timeline"],
@@ -2090,10 +2552,14 @@ class StudioBatchRunner:
                 defer_full_video=defer0,
             )
         else:
-            prepared0 = prepare_batch_step(
+            prepared0 = await asyncio.to_thread(
+                self._validate_steps_batch_plan,
+                normalized["graph"],
                 normalized["base_timeline"],
-                normalized["steps"][0],
-                context_frames=normalized["context_frames"],
+                normalized["sequence"],
+                normalized["timeline_node"],
+                normalized["context_frames"],
+                normalized["steps"],
             )
 
         batch_id = uuid.uuid4().hex[:16]
@@ -2291,6 +2757,80 @@ class StudioBatchRunner:
                         f"Batch {batch_id!r} has no failed or interrupted step to skip.",
                         status=409,
                     )
+                failed_step = steps[idx]
+                failed_kind = failed_step.get("resolved_kind") or failed_step.get("kind")
+                failed_id = failed_step.get("id")
+                remaining_slots = max(0, min(total, len(steps)) - (idx + 1))
+                if failed_kind == "box" and isinstance(failed_id, str) and failed_id and remaining_slots > 0:
+                    graph = _decode_json(batch.get("graph_json"), {})
+                    plan_for_skip: dict[str, Any] | None = None
+                    if batch["mode"] == "unrendered":
+                        plan_for_skip = await asyncio.to_thread(
+                            self._request_batch_plan,
+                            graph,
+                            base_timeline,
+                            batch["sequence"],
+                            batch["timeline_node"],
+                            int(batch["context_frames"]),
+                            selected_outdated=[],
+                        )
+                        skipped_keys = {
+                            (s.get("resolved_kind") or s.get("kind"), s.get("id"))
+                            for s in steps[:idx]
+                            if isinstance(s, dict) and s.get("state") == "skipped" and s.get("id") is not None
+                        }
+                        skipped_keys.add((failed_kind, failed_id))
+                        raw_unrendered = [
+                            s
+                            for s in (plan_for_skip.get("steps") or [])
+                            if isinstance(s, dict) and s.get("role") == "unrendered"
+                        ]
+                        candidates = [
+                            item
+                            for item in raw_unrendered
+                            if (item.get("kind"), item.get("id")) not in skipped_keys
+                        ][:remaining_slots]
+                    else:
+                        try:
+                            plan_for_skip = await asyncio.to_thread(
+                                self._request_batch_plan,
+                                graph,
+                                base_timeline,
+                                batch["sequence"],
+                                batch["timeline_node"],
+                                int(batch["context_frames"]),
+                                selected_outdated=[],
+                            )
+                        except BatchError:
+                            plan_for_skip = None
+                        candidates = [
+                            s
+                            for s in steps[idx + 1 : min(total, len(steps))]
+                            if isinstance(s, dict) and s.get("state") not in ("succeeded", "skipped")
+                        ]
+                    blocked = _find_dependent_steps(
+                        {failed_id},
+                        candidates,
+                        base_timeline,
+                        plan_for_skip,
+                    )
+                    if blocked:
+                        names = ", ".join(item["label"] for item in blocked)
+                        failed_label = str(failed_step.get("label") or f"Clip {failed_step.get('number') or failed_id}")
+                        raise BatchError(
+                            "skip_blocked_by_dependents",
+                            f"Cannot skip {failed_label}: remaining steps depend on it ({names}).",
+                            status=409,
+                            details={
+                                "blocked_steps": blocked,
+                                "failed_step": {
+                                    "kind": failed_kind,
+                                    "id": failed_id,
+                                    "label": failed_label,
+                                },
+                            },
+                        )
+
                 steps[idx]["state"] = "skipped"
                 steps[idx]["prompt_id"] = None
                 idx += 1
@@ -2884,8 +3424,8 @@ class StudioBatchRunner:
         step = copy.deepcopy(steps[idx])
         try:
             if batch["mode"] == "unrendered" or step.get("kind") == "next":
-                remaining = await asyncio.to_thread(
-                    self._resolve_unrendered_items,
+                plan, remaining = await asyncio.to_thread(
+                    self._resolve_unrendered_plan,
                     graph,
                     base_timeline,
                     batch["sequence"],
@@ -2896,6 +3436,15 @@ class StudioBatchRunner:
                     (s.get("resolved_kind") or s.get("kind"), s.get("id"))
                     for s in steps[:idx]
                     if isinstance(s, dict) and s.get("state") == "skipped" and s.get("id") is not None
+                }
+                skipped_box_ids = {
+                    s.get("id")
+                    for s in steps[:idx]
+                    if isinstance(s, dict)
+                    and s.get("state") == "skipped"
+                    and (s.get("resolved_kind") or s.get("kind")) == "box"
+                    and isinstance(s.get("id"), str)
+                    and s.get("id")
                 }
                 if skipped_keys:
                     remaining = [
@@ -2925,7 +3474,33 @@ class StudioBatchRunner:
                     self._emit_updated(summary, step_completed=False)
                     return True
 
-                next_item = {k: v for k, v in remaining[0].items() if k != "unfreeze_ending"}
+                if skipped_box_ids:
+                    blocked_next = _find_dependent_steps(
+                        skipped_box_ids,
+                        [remaining[0]],
+                        base_timeline,
+                        plan,
+                    )
+                    if blocked_next:
+                        blocked_item = blocked_next[0]
+                        raise BatchError(
+                            "skipped_dependency_blocked",
+                            f"Cannot render {blocked_item['label']}: depends on a previously skipped clip ({blocked_item['reason']}).",
+                            status=409,
+                            details={
+                                "blocked_steps": blocked_next,
+                                "skipped_box_ids": sorted(skipped_box_ids),
+                            },
+                        )
+
+                remaining_slots = max(0, total - idx)
+                window = remaining[:remaining_slots]
+                next_item = _unrendered_step_for_prepare(
+                    remaining[0],
+                    window,
+                    base_timeline,
+                    plan.get("box_meta") if isinstance(plan, dict) else None,
+                )
                 defer_flag = len(remaining) > 1 and idx < total - 1
                 prepared = prepare_batch_step(
                     base_timeline,
@@ -2939,6 +3514,7 @@ class StudioBatchRunner:
                 step["number"] = next_item.get("number")
                 step["box_id"] = next_item.get("box_id")
                 step["box_number"] = next_item.get("box_number")
+                step["unfreeze_ending"] = bool(next_item.get("unfreeze_ending", False))
                 step["defer_full_video"] = defer_flag
             else:
                 prepared = prepare_batch_step(
@@ -3016,6 +3592,10 @@ class StudioBatchRunner:
                 error_obj = {**err.details["diagnostics"], "step_index": idx}
             elif isinstance(err, BatchError):
                 error_obj = {"code": err.code, "message": str(err), "step_index": idx}
+                if isinstance(err.details, dict):
+                    for detail_key in ("blockers", "blocked_steps", "skipped_box_ids"):
+                        if detail_key in err.details:
+                            error_obj[detail_key] = err.details[detail_key]
             else:
                 error_obj = {"code": "submit_failed", "message": str(err), "step_index": idx}
             step["state"] = "failed"
