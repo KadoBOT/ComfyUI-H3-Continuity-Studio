@@ -1,30 +1,30 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=7839f0d46cac';
-import {LibraryManager} from './h3c_library_manager.mjs?v=6851b3303c31';
+import {LibraryManager} from './h3c_library_manager.mjs?v=2a39b8583083';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=173172434044';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2f7f631425f5';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=672b4ada9c1c';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=f057fc7f589c';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=868359bd8821';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6fe0103688ad';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=4aa11a796fa3';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=6a92bfcb4da7';
-import {historyShortcut} from './h3c_history.mjs?v=efae2d75c974';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=db31c8e66003';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=872cc783f85d';
+import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=367f1fcd028a';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0d51ec3f29cf';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=04f1e81a637f';
+import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=cc20ef3a9dcd';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=27012eb71a6d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
@@ -56,6 +56,55 @@ export function shouldNativeSpacePassThrough(node) {
   if (role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'link') return true;
   return false;
 }
+
+// Single source of truth for keyboard shortcuts handled by Studio.key().
+export const STUDIO_SHORTCUTS = Object.freeze([
+  Object.freeze({
+    category: 'Playback and Shuttle',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Space']), description: 'Play or pause timeline playback' }),
+      Object.freeze({ keys: Object.freeze(['J']), description: 'Shuttle backward (tap repeatedly to speed up)' }),
+      Object.freeze({ keys: Object.freeze(['K']), description: 'Stop or pause shuttle playback' }),
+      Object.freeze({ keys: Object.freeze(['L']), description: 'Shuttle forward (tap repeatedly to speed up)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Navigation and 17-Frame Stepping',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['←']), description: 'Step backward 1 frame' }),
+      Object.freeze({ keys: Object.freeze(['→']), description: 'Step forward 1 frame' }),
+      Object.freeze({ keys: Object.freeze(['Shift', '←']), description: 'Jump backward 17 frames (H3 frame grid)' }),
+      Object.freeze({ keys: Object.freeze(['Shift', '→']), description: 'Jump forward 17 frames (H3 frame grid)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Editing and Marking',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['I']), description: 'Mark In point at playhead' }),
+      Object.freeze({ keys: Object.freeze(['O']), description: 'Mark Out point at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
+      Object.freeze({ keys: Object.freeze(['S']), description: 'Split clip at playhead' }),
+      Object.freeze({ keys: Object.freeze(['M']), description: 'Add or edit marker at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'History and Workspace',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
+      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Help',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['?']), description: 'Open or close keyboard shortcuts' }),
+    ]),
+  }),
+]);
 
 const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
 const CENTER = ['viewer', 'story', 'cast', 'assets'];
@@ -543,6 +592,22 @@ const CSS = `
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
 .h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
 .h3cx-history-list .h3cx-future { opacity:.65; }
+.h3cx-shortcuts { width:min(780px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; padding:18px 20px;
+  background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
+.h3cx-shortcuts::backdrop { background:#0009; }
+.h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:4px; }
+.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:18px 26px; margin-top:14px; }
+.h3cx-shortcuts-section { min-width:0; }
+.h3cx-shortcuts-cat { margin:0 0 8px; padding-bottom:5px; border-bottom:1px solid #2e3440; font-size:12px; font-weight:700;
+  letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
+.h3cx-shortcuts-list { margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+.h3cx-shortcuts-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; }
+.h3cx-shortcuts-keys { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; flex:0 1 auto; margin:0; }
+.h3cx-shortcuts-keys kbd { display:inline-flex; align-items:center; justify-content:center; min-width:22px; padding:2px 6px;
+  border:1px solid #535b6c; border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
+  font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; }
+.h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
+.h3cx-shortcuts-desc { margin:0; flex:1 1 150px; min-width:0; text-align:right; color:#d3d8e2; font-size:13px; overflow-wrap:break-word; }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
 @media(max-width:1320px) {
@@ -1128,6 +1193,8 @@ export class Studio {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
+    this.shortcutsButton = button('Keyboard shortcuts', 'Keyboard shortcuts (?)', () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
+    this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = innerWidth >= 900;
     this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
     this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
@@ -1144,14 +1211,15 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help','Keyboard shortcuts (?)'],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
-      this.newProjectButton, this.projectButton, this.downloadVideo);
+      this.newProjectButton, this.projectButton, this.downloadVideo, this.shortcutsButton);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
     bar.append(close, this.nameEl, this.workspaceNav, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
     this.bar = bar;
     this.buildHistory();
+    this.buildShortcutsDialog();
     this.conflictBanner = el('div', 'h3cx-conflict-banner');
     this.conflictBanner.setAttribute('role', 'alert');
     this.conflictBanner.hidden = true;
@@ -3039,6 +3107,97 @@ export class Studio {
     this.root.append(dialog);
   }
 
+  buildShortcutsDialog() {
+    const dialog = this.shortcutsDialog = el('dialog', 'h3cx-shortcuts');
+    dialog.setAttribute('aria-labelledby', 'h3cx-shortcuts-title');
+    const head = el('div', 'h3cx-shortcuts-head');
+    const title = el('h2', 'h3cx-title', 'Keyboard shortcuts');
+    title.id = 'h3cx-shortcuts-title';
+    const closeBtn = this._shortcutsCloseBtn = button('Close', 'Close keyboard shortcuts', () => this.closeShortcutsDialog());
+    head.append(title, closeBtn);
+
+    const note = el('p', 'h3cx-note', 'Shortcuts are active outside text inputs and modal dialogs. Press ? or Esc to close.');
+    const grid = el('div', 'h3cx-shortcuts-grid');
+    const appendKeySeq = (container, seq) => {
+      seq.forEach((keyLabel, index) => {
+        if (index > 0) container.append(el('span', 'h3cx-shortcuts-sep', '+'));
+        container.append(el('kbd', null, keyLabel));
+      });
+    };
+    for (const group of STUDIO_SHORTCUTS) {
+      const section = el('section', 'h3cx-shortcuts-section');
+      section.append(el('h3', 'h3cx-shortcuts-cat', group.category));
+      const list = el('dl', 'h3cx-shortcuts-list');
+      for (const item of group.items) {
+        const row = el('div', 'h3cx-shortcuts-row');
+        const dt = el('dt', 'h3cx-shortcuts-keys');
+        appendKeySeq(dt, item.keys);
+        if (item.altKeys?.length) {
+          dt.append(el('span', 'h3cx-shortcuts-or', '/'));
+          appendKeySeq(dt, item.altKeys);
+        }
+        const dd = el('dd', 'h3cx-shortcuts-desc', item.description);
+        row.append(dt, dd);
+        list.append(row);
+      }
+      section.append(list);
+      grid.append(section);
+    }
+
+    dialog.append(head, note, grid);
+    dialog.addEventListener?.('cancel', (event) => {
+      event.preventDefault?.();
+      this.closeShortcutsDialog();
+    });
+    dialog.addEventListener?.('keydown', (event) => {
+      event.stopPropagation?.();
+      if (event.key === 'Escape' || (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)) {
+        event.preventDefault?.();
+        this.closeShortcutsDialog();
+      }
+    });
+    dialog.addEventListener?.('click', (event) => {
+      if (event.target === dialog) this.closeShortcutsDialog();
+    });
+    dialog.addEventListener?.('close', () => {
+      if (this._shortcutsFocus?.isActive?.()) {
+        this._shortcutsFocus.deactivate({ restoreFocus: true });
+      }
+    });
+    this._shortcutsFocus = createModalFocusManager({
+      container: dialog,
+      inertSiblingsOf: dialog,
+      initialFocus: closeBtn,
+      fallbackFocus: () => this.shortcutsButton ?? this.root,
+    });
+    this.root.append(dialog);
+  }
+
+  openShortcutsDialog() {
+    const dialog = this.shortcutsDialog;
+    if (!dialog || dialog.open) return;
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.open = true;
+    this._shortcutsFocus?.activate?.({ initialFocus: this._shortcutsCloseBtn, previousFocus });
+  }
+
+  closeShortcutsDialog({ restoreFocus = true } = {}) {
+    const dialog = this.shortcutsDialog;
+    if (!dialog) return;
+    const wasOpen = Boolean(dialog.open);
+    try { dialog.close?.(); } catch {}
+    dialog.open = false;
+    if (wasOpen || this._shortcutsFocus?.isActive?.()) {
+      this._shortcutsFocus?.deactivate?.({ restoreFocus });
+    }
+  }
+
+  toggleShortcutsDialog() {
+    if (this.shortcutsDialog?.open) this.closeShortcutsDialog();
+    else this.openShortcutsDialog();
+  }
+
   openHistory() {
     if (!this.host) return;
     document.activeElement?.blur?.();
@@ -3078,6 +3237,7 @@ export class Studio {
     const closingHost = this.host;
     this.libraryManager?.close();
     this.datasetExportDialog?.close?.();
+    this.closeShortcutsDialog({ restoreFocus: false });
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
@@ -5948,6 +6108,14 @@ export class Studio {
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
+    if (this.shortcutsDialog?.open) {
+      event.stopPropagation();
+      if (event.key === 'Escape' || (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)) {
+        event.preventDefault();
+        this.closeShortcutsDialog();
+      }
+      return;
+    }
     if (this.datasetExportDialog?.isOpen) {
       event.stopPropagation();
       return;
@@ -5973,7 +6141,7 @@ export class Studio {
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
-    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
+    const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
@@ -6023,6 +6191,12 @@ export class Studio {
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
+      if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleShortcutsDialog();
+        return;
+      }
       if (!this.focusPage) {
         if (!event.ctrlKey && !event.metaKey && !event.altKey
           && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
