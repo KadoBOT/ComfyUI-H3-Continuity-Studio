@@ -1,8 +1,12 @@
-"""Read-only dataset extraction & deterministic sequence-level splitting for H3 training.
+"""Read-only dataset loading, extraction & deterministic sequence-level splitting for H3 training.
 
-Extracts multi-clip 24-channel H3 video latents and continuation seam pairs from a ComfyUI
-``output/h3_sequences/`` directory without modifying any source file or touching the local GPU.
-Guarantees zero sequence overlap between ``train`` and ``test`` splits.
+Supports:
+- Studio curated ``h3c-dataset-v1`` bundles (single bundle directory or parent directory of bundles)
+- Legacy raw ComfyUI ``output/h3_sequences/`` directories (containing ``<seq>/manifest.json``)
+- Pre-extracted ``.pt`` dataset bundles
+
+Never modifies source files or touches the local GPU. Guarantees zero sequence overlap between
+``train`` and ``test`` splits whenever at least two unique sequences are present.
 """
 
 from __future__ import annotations
@@ -12,28 +16,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
-DEFAULT_SEQUENCES: tuple[tuple[str, int], ...] = (
-    ("generation_2701108ee2f34004be88fe6fbf18f6e9", 14),
-    ("generation_64933481474b4b2abef0f94d0afaff08", 10),
-    ("ps-pf11-bf16base", 6),
-    ("ps-s1-base", 6),
-    ("ps-s1-noguide", 6),
-    ("orixas_ep01_the_11_pm_street", 5),
-    ("paper_moon_tutorial", 8),
-    ("one_more_bowl", 6),
-    ("lantern_pier_19b12075", 3),
-    ("viral_01_kira_busy", 6),
-)
-
-DEFAULT_HELD_OUT_SEQUENCES: frozenset[str] = frozenset(
-    {
-        "generation_64933481474b4b2abef0f94d0afaff08",
-        "orixas_ep01_the_11_pm_street",
-        "lantern_pier_19b12075",
-    }
-)
+H3C_DATASET_FORMAT = "h3c-dataset-v1"
+H3C_METADATA_FILENAME = "dataset.json"
+H3C_MANIFEST_FILENAME = "manifest.jsonl"
+H3C_SAMPLES_DIRNAME = "samples"
 
 
 def tokens_for_frames(frames: int) -> int:
@@ -85,25 +73,500 @@ def assign_sequence_splits(
     return {s: ("test" if s in test_set else "train") for s in unique}
 
 
+def is_h3c_dataset_bundle(path: str | Path) -> bool:
+    """Return ``True`` if ``path`` is a valid ``h3c-dataset-v1`` bundle directory."""
+    p = Path(path)
+    meta_path = p / H3C_METADATA_FILENAME
+    manifest_path = p / H3C_MANIFEST_FILENAME
+    if not (p.is_dir() and meta_path.is_file() and manifest_path.is_file()):
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get("format") == H3C_DATASET_FORMAT
+
+
+def discover_h3c_bundles(root: str | Path) -> list[Path]:
+    """Discover one or more ``h3c-dataset-v1`` bundle directories at or under ``root``."""
+    p = Path(root)
+    if not p.is_dir():
+        return []
+    if is_h3c_dataset_bundle(p):
+        return [p]
+    return [child for child in sorted(p.iterdir(), key=lambda c: c.name) if is_h3c_dataset_bundle(child)]
+
+
 def discover_sequences(
     sequences_root: str | Path,
     *,
     max_per_sequence: int = 16,
-    only_defaults: bool = False,
 ) -> list[tuple[str, int]]:
-    """Discover sequence directories containing ``manifest.json`` under ``sequences_root``."""
+    """Discover raw sequence directories containing ``manifest.json`` under ``sequences_root``."""
     root = Path(sequences_root)
     if not root.is_dir():
         return []
-    if only_defaults:
-        return [(name, limit) for name, limit in DEFAULT_SEQUENCES if (root / name / "manifest.json").is_file()]
 
-    default_limits = dict(DEFAULT_SEQUENCES)
     found: list[tuple[str, int]] = []
     for child in sorted(root.iterdir(), key=lambda p: p.name):
         if child.is_dir() and (child / "manifest.json").is_file():
-            found.append((child.name, default_limits.get(child.name, int(max_per_sequence))))
+            found.append((child.name, int(max_per_sequence)))
     return found
+
+
+def detect_dataset_format(path: str | Path) -> str:
+    """Auto-detect whether ``path`` is a ``.pt`` bundle, ``h3c-dataset-v1`` dir(s), or raw sequences."""
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Dataset path not found: {p}")
+    if p.is_file():
+        return "pt"
+    if discover_h3c_bundles(p):
+        return H3C_DATASET_FORMAT
+    if discover_sequences(p):
+        return "raw-sequences"
+    raise ValueError(
+        f"Unrecognized dataset path {p}: expected a .pt file, an {H3C_DATASET_FORMAT} bundle "
+        f"(dataset.json + manifest.jsonl), a parent directory of bundles, or raw sequence folders with manifest.json."
+    )
+
+
+def _crop_video_latent(v: Any, *, crop_h: int, crop_w: int, max_tokens: int) -> tuple[Any, int, int, int, int, int, int, int]:
+    t_tok, lh, lw = int(v.shape[2]), int(v.shape[3]), int(v.shape[4])
+    ch = min(lh, crop_h) - (min(lh, crop_h) % 2)
+    cw = min(lw, crop_w) - (min(lw, crop_w) % 2)
+    y0, x0 = (lh - ch) // 2, (lw - cw) // 2
+
+    t_keep = min(t_tok, max_tokens)
+    if t_keep > 7:
+        t_keep = ((t_keep - 2) // 5) * 5 + 2
+    v_crop = v[:, :, :t_keep, y0 : y0 + ch, x0 : x0 + cw].clone()
+    return v_crop, t_tok, lh, lw, y0, x0, ch, cw
+
+
+def _build_continuation_pair(
+    *,
+    seq_name: str,
+    split_label: str,
+    prev_sample: dict[str, Any],
+    curr_sample: dict[str, Any],
+    lineage_verified: bool,
+) -> dict[str, Any] | None:
+    pv = prev_sample["video_full"]
+    v = curr_sample["video_full"]
+    ctx_frames = int(curr_sample["context_frames"])
+    if ctx_frames <= 0 or pv.shape[3:] != v.shape[3:]:
+        return None
+    ctx_tok = tokens_for_frames(ctx_frames)
+    if pv.shape[2] < ctx_tok + 5 or v.shape[2] < ctx_tok + 8:
+        return None
+
+    win_end = min(int(v.shape[2]), ctx_tok + 10)
+    if win_end > 7:
+        win_end = ((win_end - 2) // 5) * 5 + 2
+    if win_end <= ctx_tok + 3:
+        win_end = min(int(v.shape[2]), ctx_tok + 10)
+
+    y0, x0, ch, cw = curr_sample["crop_box"]
+    return {
+        "seq": seq_name,
+        "split": split_label,
+        "prev_index": int(prev_sample["index"]),
+        "curr_index": int(curr_sample["index"]),
+        "prev_sample_id": prev_sample.get("sample_id"),
+        "curr_sample_id": curr_sample.get("sample_id"),
+        "prev_created": prev_sample.get("created"),
+        "curr_created": curr_sample.get("created"),
+        "carried_from": curr_sample.get("carried_from"),
+        "lineage_verified": bool(lineage_verified),
+        "rating": int(curr_sample.get("rating", 0)),
+        "prev_rating": int(prev_sample.get("rating", 0)),
+        "context_frames": ctx_frames,
+        "ctx_tok": ctx_tok,
+        "prev_tail": pv[:, :, -(ctx_tok + 5) :, y0 : y0 + ch, x0 : x0 + cw].clone(),
+        "curr_window": v[:, :, :win_end, y0 : y0 + ch, x0 : x0 + cw].clone(),
+    }
+
+
+def _resolve_bundle_latent_path(bundle_dir: Path, rec: dict[str, Any], samples_dir: str) -> Path | None:
+    files_map = rec.get("files") if isinstance(rec.get("files"), dict) else {}
+    rel = files_map.get("latent")
+    if not isinstance(rel, str) or not rel.strip():
+        sample_id = rec.get("sample_id")
+        if not isinstance(sample_id, str) or not sample_id.strip():
+            return None
+        rel = f"{samples_dir}/{sample_id}.safetensors"
+    candidate = (bundle_dir / rel).resolve()
+    bundle_root = bundle_dir.resolve()
+    try:
+        candidate.relative_to(bundle_root)
+    except ValueError:
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _load_h3c_bundles(
+    bundle_dirs: list[Path],
+    *,
+    crop_h: int,
+    crop_w: int,
+    max_tokens: int,
+    held_out_sequences: Iterable[str] | None,
+    test_fraction: float,
+    split_seed: int,
+    max_per_sequence: int | None,
+) -> dict[str, Any]:
+    import torch
+    from safetensors import safe_open
+
+    bundle_specs: list[tuple[Path, dict[str, Any], str]] = []
+    for bdir in bundle_dirs:
+        meta = json.loads((bdir / H3C_METADATA_FILENAME).read_text(encoding="utf-8"))
+        proj = meta.get("project") if isinstance(meta.get("project"), dict) else {}
+        seq_name = str(proj.get("sequence") or proj.get("title") or bdir.name).strip() or bdir.name
+        bundle_specs.append((bdir, meta, seq_name))
+
+    splits = assign_sequence_splits(
+        [seq_name for _, _, seq_name in bundle_specs],
+        held_out_sequences=held_out_sequences,
+        test_fraction=test_fraction,
+        seed=split_seed,
+    )
+
+    clips: list[dict[str, Any]] = []
+    continuation_pairs: list[dict[str, Any]] = []
+    loaded_by_seq: dict[str, list[dict[str, Any]]] = {}
+
+    for bdir, meta, seq_name in bundle_specs:
+        split_label = splits.get(seq_name, "train")
+        manifest_name = str(meta.get("manifest_file") or H3C_MANIFEST_FILENAME)
+        samples_dir = str(meta.get("samples_dir") or H3C_SAMPLES_DIRNAME)
+        manifest_path = bdir / manifest_name
+        if not manifest_path.is_file():
+            continue
+
+        records: list[dict[str, Any]] = []
+        for raw_line in manifest_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            rec = json.loads(line)
+            if isinstance(rec, dict):
+                records.append(rec)
+
+        if max_per_sequence is not None:
+            records = records[: int(max_per_sequence)]
+
+        seq_samples = loaded_by_seq.setdefault(seq_name, [])
+        for rec in records:
+            st_path = _resolve_bundle_latent_path(bdir, rec, samples_dir)
+            if st_path is None:
+                continue
+            with safe_open(str(st_path), framework="pt", device="cpu") as f:
+                if "video" not in f.keys():
+                    continue
+                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
+
+            v_crop, t_tok, lh, lw, y0, x0, ch, cw = _crop_video_latent(
+                v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+            )
+            ctx_frames = int(rec.get("context_frames") or 0)
+            idx_val = int(rec["index"]) if rec.get("index") is not None else 0
+            sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
+            created = rec.get("created") if isinstance(rec.get("created"), str) and rec.get("created") else None
+            carried_from = (
+                rec.get("carried_from") if isinstance(rec.get("carried_from"), str) and rec.get("carried_from") else None
+            )
+            rating = int(rec.get("rating") or 0)
+            tag = str(rec.get("tag") or "")
+            source = str(rec.get("source") or "active")
+            prompt = str(rec.get("prompt") or "")
+            prompt_spec = rec.get("prompt_spec") if isinstance(rec.get("prompt_spec"), dict) else None
+
+            clip_rec = {
+                "seq": seq_name,
+                "bundle": bdir.name,
+                "split": split_label,
+                "sample_id": sample_id,
+                "index": idx_val,
+                "stem": str(rec.get("stem") or sample_id),
+                "frames": int(rec.get("frames") or 0),
+                "context_frames": ctx_frames,
+                "full_shape": (1, 24, t_tok, lh, lw),
+                "video": v_crop,
+                "rating": rating,
+                "tag": tag,
+                "source": source,
+                "prompt": prompt,
+                "prompt_spec": prompt_spec,
+                "created": created,
+                "carried_from": carried_from,
+            }
+            clips.append(clip_rec)
+            seq_samples.append(
+                {
+                    "sample_id": sample_id,
+                    "index": idx_val,
+                    "context_frames": ctx_frames,
+                    "created": created,
+                    "carried_from": carried_from,
+                    "rating": rating,
+                    "crop_box": (y0, x0, ch, cw),
+                    "video_full": v,
+                }
+            )
+
+    # Pass 2: Build lineage-verified continuation_pairs per sequence
+    for seq_name, seq_samples in loaded_by_seq.items():
+        split_label = splits.get(seq_name, "train")
+        by_created: dict[str, dict[str, Any]] = {
+            s["created"]: s for s in seq_samples if isinstance(s.get("created"), str) and s["created"]
+        }
+        for curr in seq_samples:
+            carried_from = curr.get("carried_from")
+            if curr["context_frames"] <= 0 or not carried_from:
+                continue
+            parent = by_created.get(carried_from)
+            if parent is None or parent is curr:
+                continue
+            pair = _build_continuation_pair(
+                seq_name=seq_name,
+                split_label=split_label,
+                prev_sample=parent,
+                curr_sample=curr,
+                lineage_verified=True,
+            )
+            if pair is not None:
+                continuation_pairs.append(pair)
+
+    train_seqs = sorted({c["seq"] for c in clips if c["split"] == "train"})
+    test_seqs = sorted({c["seq"] for c in clips if c["split"] == "test"})
+    return {
+        "clips": clips,
+        "continuation_pairs": continuation_pairs,
+        "meta": {
+            "dataset_format": H3C_DATASET_FORMAT,
+            "bundle_count": len(bundle_specs),
+            "num_clips": len(clips),
+            "num_train_clips": sum(1 for c in clips if c["split"] == "train"),
+            "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
+            "num_continuation_pairs": len(continuation_pairs),
+            "num_verified_continuation_pairs": sum(1 for p in continuation_pairs if p.get("lineage_verified")),
+            "train_sequences": train_seqs,
+            "held_out_test_sequences": test_seqs,
+            "split_assignments": dict(splits),
+            "split_seed": int(split_seed),
+        },
+    }
+
+
+def _load_raw_sequences(
+    root: Path,
+    *,
+    crop_h: int,
+    crop_w: int,
+    max_tokens: int,
+    held_out_sequences: Iterable[str] | None,
+    test_fraction: float,
+    split_seed: int,
+    max_per_sequence: int,
+) -> dict[str, Any]:
+    import torch
+    from safetensors import safe_open
+
+    seq_entries = discover_sequences(root, max_per_sequence=max_per_sequence)
+    splits = assign_sequence_splits(
+        [name for name, _ in seq_entries],
+        held_out_sequences=held_out_sequences,
+        test_fraction=test_fraction,
+        seed=split_seed,
+    )
+
+    clips: list[dict[str, Any]] = []
+    continuation_pairs: list[dict[str, Any]] = []
+
+    for seq_name, limit in seq_entries:
+        seq_dir = root / seq_name
+        mpath = seq_dir / "manifest.json"
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        segs = sorted(manifest.get("segments", []), key=lambda s: int(s.get("index", 0)))[:limit]
+        split_label = splits.get(seq_name, "train")
+
+        has_lineage_fields = any("carried_from" in s for s in segs if isinstance(s, dict))
+        seq_samples: list[dict[str, Any]] = []
+        loaded_by_idx: dict[int, dict[str, Any]] = {}
+        loaded_by_created: dict[str, dict[str, Any]] = {}
+
+        for s in segs:
+            stem = s.get("stem")
+            st_path = seq_dir / f"{stem}.safetensors"
+            if not st_path.is_file():
+                continue
+            with safe_open(str(st_path), framework="pt", device="cpu") as f:
+                if "video" not in f.keys():
+                    continue
+                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
+
+            v_crop, t_tok, lh, lw, y0, x0, ch, cw = _crop_video_latent(
+                v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+            )
+            ctx_frames = int(s.get("context_frames") or 0)
+            idx_val = int(s["index"])
+            created = s.get("created") if isinstance(s.get("created"), str) and s.get("created") else None
+            carried_from = (
+                s.get("carried_from") if isinstance(s.get("carried_from"), str) and s.get("carried_from") else None
+            )
+
+            clips.append(
+                {
+                    "seq": seq_name,
+                    "split": split_label,
+                    "sample_id": str(stem),
+                    "index": idx_val,
+                    "stem": stem,
+                    "frames": int(s.get("frames") or 0),
+                    "context_frames": ctx_frames,
+                    "full_shape": (1, 24, t_tok, lh, lw),
+                    "video": v_crop,
+                    "rating": int(s.get("rating") or 0),
+                    "tag": str(s.get("tag") or ""),
+                    "source": "active",
+                    "prompt": str(s.get("prompt") or ""),
+                    "prompt_spec": s.get("prompt_spec") if isinstance(s.get("prompt_spec"), dict) else None,
+                    "created": created,
+                    "carried_from": carried_from,
+                }
+            )
+            sample_entry = {
+                "sample_id": str(stem),
+                "index": idx_val,
+                "context_frames": ctx_frames,
+                "created": created,
+                "carried_from": carried_from,
+                "has_carried_from_key": "carried_from" in s,
+                "rating": int(s.get("rating") or 0),
+                "crop_box": (y0, x0, ch, cw),
+                "video_full": v,
+            }
+            seq_samples.append(sample_entry)
+            loaded_by_idx[idx_val] = sample_entry
+            if created:
+                loaded_by_created[created] = sample_entry
+
+        for curr in seq_samples:
+            if curr["context_frames"] <= 0:
+                continue
+            if has_lineage_fields or curr["has_carried_from_key"]:
+                cf = curr.get("carried_from")
+                parent = loaded_by_created.get(cf) if cf else None
+                if parent is None or parent is curr:
+                    continue
+                pair = _build_continuation_pair(
+                    seq_name=seq_name,
+                    split_label=split_label,
+                    prev_sample=parent,
+                    curr_sample=curr,
+                    lineage_verified=True,
+                )
+            else:
+                parent = loaded_by_idx.get(curr["index"] - 1)
+                if parent is None:
+                    continue
+                pair = _build_continuation_pair(
+                    seq_name=seq_name,
+                    split_label=split_label,
+                    prev_sample=parent,
+                    curr_sample=curr,
+                    lineage_verified=False,
+                )
+            if pair is not None:
+                continuation_pairs.append(pair)
+
+    train_seqs = sorted({c["seq"] for c in clips if c["split"] == "train"})
+    test_seqs = sorted({c["seq"] for c in clips if c["split"] == "test"})
+    return {
+        "clips": clips,
+        "continuation_pairs": continuation_pairs,
+        "meta": {
+            "dataset_format": "raw-sequences",
+            "bundle_count": len(seq_entries),
+            "num_clips": len(clips),
+            "num_train_clips": sum(1 for c in clips if c["split"] == "train"),
+            "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
+            "num_continuation_pairs": len(continuation_pairs),
+            "num_verified_continuation_pairs": sum(1 for p in continuation_pairs if p.get("lineage_verified")),
+            "train_sequences": train_seqs,
+            "held_out_test_sequences": test_seqs,
+            "split_assignments": dict(splits),
+            "split_seed": int(split_seed),
+        },
+    }
+
+
+def build_dataset_bundle(
+    dataset_path: str | Path,
+    *,
+    crop_h: int = 16,
+    crop_w: int = 24,
+    max_tokens: int = 22,
+    held_out_sequences: Iterable[str] | None = None,
+    test_fraction: float = 0.25,
+    split_seed: int = 42,
+    max_per_sequence: int | None = None,
+) -> dict[str, Any]:
+    """Load or build an in-memory training bundle from a ``.pt`` file, ``h3c-dataset-v1`` bundle(s), or raw sequences."""
+    fmt = detect_dataset_format(dataset_path)
+    p = Path(dataset_path)
+
+    if fmt == "pt":
+        import torch
+
+        bundle = torch.load(str(p), map_location="cpu", weights_only=False)
+        meta = dict(bundle.get("meta") or {})
+        clips = bundle.get("clips", [])
+        cont_pairs = bundle.get("continuation_pairs", [])
+        meta.setdefault("dataset_format", "pt")
+        meta.setdefault("bundle_count", 1)
+        meta.setdefault("num_clips", len(clips))
+        meta.setdefault("num_train_clips", sum(1 for c in clips if c.get("split", "train") == "train"))
+        meta.setdefault("num_test_clips", sum(1 for c in clips if c.get("split") == "test"))
+        meta.setdefault("num_continuation_pairs", len(cont_pairs))
+        meta.setdefault(
+            "num_verified_continuation_pairs",
+            sum(1 for cp in cont_pairs if cp.get("lineage_verified", True)),
+        )
+        if "split_assignments" not in meta:
+            assignments: dict[str, str] = {}
+            for c in clips:
+                seq = c.get("seq")
+                if seq:
+                    assignments[str(seq)] = str(c.get("split", "train"))
+            meta["split_assignments"] = assignments
+        bundle["meta"] = meta
+        return bundle
+
+    if fmt == H3C_DATASET_FORMAT:
+        return _load_h3c_bundles(
+            discover_h3c_bundles(p),
+            crop_h=crop_h,
+            crop_w=crop_w,
+            max_tokens=max_tokens,
+            held_out_sequences=held_out_sequences,
+            test_fraction=test_fraction,
+            split_seed=split_seed,
+            max_per_sequence=max_per_sequence,
+        )
+
+    return _load_raw_sequences(
+        p,
+        crop_h=crop_h,
+        crop_w=crop_w,
+        max_tokens=max_tokens,
+        held_out_sequences=held_out_sequences,
+        test_fraction=test_fraction,
+        split_seed=split_seed,
+        max_per_sequence=16 if max_per_sequence is None else int(max_per_sequence),
+    )
 
 
 def extract_bundle(
@@ -116,108 +579,21 @@ def extract_bundle(
     held_out_sequences: Iterable[str] | None = None,
     test_fraction: float = 0.25,
     split_seed: int = 42,
-    max_per_sequence: int = 16,
-    only_defaults: bool = False,
-) -> dict:
+    max_per_sequence: int | None = None,
+) -> dict[str, Any]:
     """Extract a compact CPU-only ``.pt`` dataset bundle with deterministic train/test splits."""
     import torch
-    from safetensors import safe_open
 
-    root = Path(sequences_root)
-    seq_entries = discover_sequences(root, max_per_sequence=max_per_sequence, only_defaults=only_defaults)
-    splits = assign_sequence_splits(
-        [name for name, _ in seq_entries],
-        held_out_sequences=held_out_sequences if held_out_sequences is not None else DEFAULT_HELD_OUT_SEQUENCES,
+    bundle = build_dataset_bundle(
+        sequences_root,
+        crop_h=crop_h,
+        crop_w=crop_w,
+        max_tokens=max_tokens,
+        held_out_sequences=held_out_sequences,
         test_fraction=test_fraction,
-        seed=split_seed,
+        split_seed=split_seed,
+        max_per_sequence=max_per_sequence,
     )
-
-    clips: list[dict] = []
-    continuation_pairs: list[dict] = []
-
-    for seq_name, limit in seq_entries:
-        seq_dir = root / seq_name
-        mpath = seq_dir / "manifest.json"
-        manifest = json.loads(mpath.read_text(encoding="utf-8"))
-        segs = sorted(manifest.get("segments", []), key=lambda s: int(s.get("index", 0)))[:limit]
-        loaded_by_idx: dict[int, tuple[dict, torch.Tensor, torch.Tensor | None]] = {}
-        split_label = splits.get(seq_name, "train")
-
-        for s in segs:
-            stem = s.get("stem")
-            st_path = seq_dir / f"{stem}.safetensors"
-            if not st_path.is_file():
-                continue
-            with safe_open(str(st_path), framework="pt", device="cpu") as f:
-                if "video" not in f.keys():
-                    continue
-                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
-                a = f.get_tensor("audio")[:1].to(torch.float16).contiguous() if "audio" in f.keys() else None
-
-            t_tok, lh, lw = int(v.shape[2]), int(v.shape[3]), int(v.shape[4])
-            ctx_frames = int(s.get("context_frames") or 0)
-            ch = min(lh, crop_h) - (min(lh, crop_h) % 2)
-            cw = min(lw, crop_w) - (min(lw, crop_w) % 2)
-            y0, x0 = (lh - ch) // 2, (lw - cw) // 2
-
-            t_keep = min(t_tok, max_tokens)
-            if t_keep > 7:
-                t_keep = ((t_keep - 2) // 5) * 5 + 2
-            v_crop = v[:, :, :t_keep, y0 : y0 + ch, x0 : x0 + cw].clone()
-
-            clips.append(
-                {
-                    "seq": seq_name,
-                    "split": split_label,
-                    "index": int(s["index"]),
-                    "stem": stem,
-                    "frames": int(s.get("frames") or 0),
-                    "context_frames": ctx_frames,
-                    "full_shape": (1, 24, t_tok, lh, lw),
-                    "video": v_crop,
-                }
-            )
-            loaded_by_idx[int(s["index"])] = (s, v, a)
-
-            prev_idx = int(s["index"]) - 1
-            if ctx_frames > 0 and prev_idx in loaded_by_idx:
-                _, pv, _ = loaded_by_idx[prev_idx]
-                if pv.shape[3:] == v.shape[3:]:
-                    ctx_tok = tokens_for_frames(ctx_frames)
-                    if pv.shape[2] >= ctx_tok + 5 and v.shape[2] >= ctx_tok + 8:
-                        win_end = min(int(v.shape[2]), ctx_tok + 10)
-                        if win_end > 7:
-                            win_end = ((win_end - 2) // 5) * 5 + 2
-                        if win_end <= ctx_tok + 3:
-                            win_end = min(int(v.shape[2]), ctx_tok + 10)
-                        continuation_pairs.append(
-                            {
-                                "seq": seq_name,
-                                "split": split_label,
-                                "prev_index": prev_idx,
-                                "curr_index": int(s["index"]),
-                                "context_frames": ctx_frames,
-                                "ctx_tok": ctx_tok,
-                                "prev_tail": pv[:, :, -(ctx_tok + 5) :, y0 : y0 + ch, x0 : x0 + cw].clone(),
-                                "curr_window": v[:, :, :win_end, y0 : y0 + ch, x0 : x0 + cw].clone(),
-                            }
-                        )
-
-    train_seqs = sorted({c["seq"] for c in clips if c["split"] == "train"})
-    test_seqs = sorted({c["seq"] for c in clips if c["split"] == "test"})
-    bundle = {
-        "clips": clips,
-        "continuation_pairs": continuation_pairs,
-        "meta": {
-            "num_clips": len(clips),
-            "num_train_clips": sum(1 for c in clips if c["split"] == "train"),
-            "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
-            "num_continuation_pairs": len(continuation_pairs),
-            "train_sequences": train_seqs,
-            "held_out_test_sequences": test_seqs,
-            "split_seed": int(split_seed),
-        },
-    }
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save(bundle, str(out))
@@ -225,8 +601,16 @@ def extract_bundle(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Extract compact H3 latent dataset bundle for local or Colab training.")
-    parser.add_argument("--sequences-root", required=True, help="Read-only path to ComfyUI output/h3_sequences")
+    parser = argparse.ArgumentParser(
+        description="Extract compact H3 latent dataset bundle from h3c-dataset-v1 exports or raw output/h3_sequences."
+    )
+    parser.add_argument(
+        "--sequences-root",
+        "--dataset",
+        dest="sequences_root",
+        required=True,
+        help="Read-only path to an h3c-dataset-v1 bundle, parent dir of bundles, or raw output/h3_sequences",
+    )
     parser.add_argument("--output", required=True, help="Destination .pt bundle path")
     parser.add_argument("--config", help="Optional YAML recipe in configs/training/ for crop/split defaults")
     parser.add_argument("--crop-h", type=int, default=None)
@@ -234,7 +618,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-tokens", type=int, default=None)
     parser.add_argument("--test-fraction", type=float, default=None)
     parser.add_argument("--split-seed", type=int, default=None)
-    parser.add_argument("--only-defaults", action="store_true", help="Restrict extraction to DEFAULT_SEQUENCES")
+    parser.add_argument("--max-per-sequence", type=int, default=None)
     return parser
 
 
@@ -257,7 +641,7 @@ def main(argv: list[str] | None = None) -> int:
         held_out_sequences=ds_cfg.get("held_out_sequences"),
         test_fraction=args.test_fraction if args.test_fraction is not None else float(ds_cfg.get("test_fraction", 0.25)),
         split_seed=args.split_seed if args.split_seed is not None else int(ds_cfg.get("split_seed", 42)),
-        only_defaults=bool(args.only_defaults),
+        max_per_sequence=args.max_per_sequence,
     )
     sz_mb = os.path.getsize(args.output) / 1e6
     print(json.dumps({"output": args.output, "size_mb": round(sz_mb, 2), **meta}, indent=2))
