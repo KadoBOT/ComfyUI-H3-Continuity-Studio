@@ -21,6 +21,7 @@ ALLOWED_STARTER_NODE_TYPES = {
     "VAEDecode",
     "VAEDecodeAudio",
     "H3C_Timeline",
+    "H3C_ClipLoraRouter",
     "H3C_SaveSegment",
 }
 

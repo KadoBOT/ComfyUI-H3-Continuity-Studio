@@ -412,6 +412,66 @@ class RunRecordClipLorasTest(unittest.TestCase):
             [{"name": "clip_style.safetensors", "strength": 0.7}],
         )
 
+    def test_generation_omits_per_clip_overrides_and_warns_when_no_router_upstream(self):
+        prompt_no_router = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_base.safetensors"}},
+            "5": {"class_type": "H3C_Timeline", "inputs": {}},
+            "6": {"class_type": "H3C_SaveSegment", "inputs": {"model": ["1", 0], "segment": ["5", 3]}},
+        }
+        with mock.patch.object(run_record, "_weight_fingerprint", side_effect=lambda name, _f: f"fp:{name}"):
+            with self.assertLogs("h3_continuity.run_record", level="WARNING") as logs:
+                gen = run_record.generation(
+                    prompt_no_router,
+                    node_id="6",
+                    continues=False,
+                    lora_overrides=[
+                        {"name": "clip_style.safetensors", "strength_model": 0.8, "enabled": True},
+                    ],
+                )
+        self.assertEqual(gen["models"], ["ltx_base.safetensors"])
+        self.assertEqual(gen["loras"], [])
+        self.assertNotIn("clip_style.safetensors", gen.get("fingerprints", {}))
+        self.assertTrue(any("H3C_ClipLoraRouter" in msg for msg in logs.output))
+
+    def test_generation_omits_per_clip_overrides_when_router_is_not_upstream(self):
+        prompt_disconnected_router = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_base.safetensors"}},
+            "4": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["5", 3]}},
+            "5": {"class_type": "H3C_Timeline", "inputs": {}},
+            # SaveSegment reads directly from node 1, bypassing node 4.
+            "6": {"class_type": "H3C_SaveSegment", "inputs": {"model": ["1", 0], "segment": ["5", 3]}},
+        }
+        with mock.patch.object(run_record, "_weight_fingerprint", side_effect=lambda name, _f: f"fp:{name}"):
+            with self.assertLogs("h3_continuity.run_record", level="WARNING") as logs:
+                gen = run_record.generation(
+                    prompt_disconnected_router,
+                    node_id="6",
+                    continues=False,
+                    lora_overrides=[
+                        {"name": "clip_style.safetensors", "strength_model": 0.8, "enabled": True},
+                    ],
+                )
+        self.assertEqual(gen["loras"], [])
+        self.assertNotIn("clip_style.safetensors", gen.get("fingerprints", {}))
+        self.assertTrue(any("H3C_ClipLoraRouter" in msg for msg in logs.output))
+
+    def test_generation_does_not_warn_without_router_when_overrides_are_inactive(self):
+        prompt_no_router = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_base.safetensors"}},
+            "6": {"class_type": "H3C_SaveSegment", "inputs": {"model": ["1", 0]}},
+        }
+        with self.assertNoLogs("h3_continuity.run_record", level="WARNING"):
+            gen = run_record.generation(
+                prompt_no_router,
+                node_id="6",
+                continues=False,
+                lora_overrides=[
+                    {"name": "clip_style.safetensors", "strength_model": 0.8, "enabled": False},
+                    {"name": "zero.safetensors", "strength_model": 0.0, "enabled": True},
+                ],
+            )
+        self.assertEqual(gen["loras"], [])
+
 
 class ProfilesClipLorasTest(unittest.TestCase):
     def setUp(self):

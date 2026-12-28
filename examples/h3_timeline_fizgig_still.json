@@ -1,8 +1,8 @@
 {
   "id": "b5c20a98-e3db-4b0b-bb84-82dc9af6c695",
   "revision": 0,
-  "last_node_id": 35,
-  "last_link_id": 78,
+  "last_node_id": 36,
+  "last_link_id": 80,
   "nodes": [
     {
       "id": 1,
@@ -772,7 +772,8 @@
           "type": "H3C_SEGMENT",
           "links": [
             70,
-            78
+            78,
+            79
           ]
         },
         {
@@ -845,7 +846,7 @@
           "localized_name": "model",
           "name": "model",
           "type": "MODEL",
-          "link": 56
+          "link": 80
         },
         {
           "localized_name": "shift_video",
@@ -1584,6 +1585,75 @@
         "tail_noise_aug": 0.0,
         "seam_adapter_strength": 0.0
       }
+    },
+    {
+      "id": 36,
+      "type": "H3C_ClipLoraRouter",
+      "pos": [
+        2140,
+        -160
+      ],
+      "size": [
+        300,
+        126
+      ],
+      "flags": {},
+      "order": 20,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 56
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 79
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "continuation_model",
+          "name": "continuation_model",
+          "type": "MODEL",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "lora_stack",
+          "name": "lora_stack",
+          "type": "LORA_STACK",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            80
+          ]
+        },
+        {
+          "localized_name": "clip",
+          "name": "clip",
+          "type": "CLIP",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3C_ClipLoraRouter"
+      }
     }
   ],
   "links": [
@@ -1679,7 +1749,7 @@
       56,
       2,
       0,
-      25,
+      36,
       0,
       "MODEL"
     ],
@@ -1850,6 +1920,22 @@
       31,
       3,
       "H3C_SEGMENT"
+    ],
+    [
+      79,
+      24,
+      3,
+      36,
+      1,
+      "H3C_SEGMENT"
+    ],
+    [
+      80,
+      36,
+      0,
+      25,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [],
