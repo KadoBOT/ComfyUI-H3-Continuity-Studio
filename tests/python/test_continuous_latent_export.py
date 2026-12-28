@@ -1143,7 +1143,117 @@ class ContinuousLatentExportTest(unittest.TestCase):
                 )
             self.assertIsNone(spy_auto.call_args.kwargs.get("container"))
             self.assertIsNone(spy_auto.call_args.kwargs.get("audio_format"))
+            self.assertIsNone(spy_auto.call_args.kwargs.get("profile"))
+            self.assertIsNone(spy_auto.call_args.kwargs.get("codec"))
             self.assertEqual(out_auto.ui["h3c_continuous_export"][0]["file"]["filename"], "tl_deliv_auto.mp4")
+
+            # profile forwarding: profile="prores_422_hq_mov" matches preflight .mov instead of falling back to H.264 .mp4
+            pf_prores = continuous_decode.preflight_continuous_export(
+                folder, "tl_deliv", profile="prores_422_hq_mov", output_suffix="_prores"
+            )
+            self.assertTrue(pf_prores["eligible"])
+            self.assertEqual(pf_prores["output_filename"], "tl_deliv_prores.mov")
+
+            tl_profile = json.dumps({
+                "version": 1,
+                "boxes": [{"id": "a", "frames": 73, "prompt": "test"}],
+                "render_continuous_export": {
+                    "profile": "prores_422_hq_mov",
+                    "output_suffix": "_prores",
+                },
+            })
+            with mock.patch.object(nodes, "sequences_root", return_value=seq_root), \
+                 mock.patch.object(folder_paths, "get_output_directory", return_value=tmp), \
+                 mock.patch.object(
+                     continuous_decode,
+                     "export_continuous_latent",
+                     wraps=continuous_decode.export_continuous_latent,
+                 ) as spy_profile:
+                out_profile = timeline_node.H3C_Timeline.execute(
+                    clip=None,
+                    vae=_MockTemporalVAE(),
+                    audio_vae=_StubAudioVAE(),
+                    name="tl_deliv",
+                    timeline=tl_profile,
+                )
+            self.assertEqual(spy_profile.call_args.kwargs.get("profile"), "prores_422_hq_mov")
+            self.assertIsNone(spy_profile.call_args.kwargs.get("codec"))
+            self.assertEqual(
+                out_profile.ui["h3c_continuous_export"][0]["file"]["filename"],
+                pf_prores["output_filename"],
+            )
+            self.assertTrue(os.path.isfile(out_profile.ui["h3c_continuous_export"][0]["video_path"]))
+
+            # video_codec alias forwarding: matches preflight .mov
+            tl_vcodec = json.dumps({
+                "version": 1,
+                "boxes": [{"id": "a", "frames": 73, "prompt": "test"}],
+                "render_continuous_export": {
+                    "video_codec": "ProRes 422",
+                    "output_suffix": "_vcodec",
+                },
+            })
+            with mock.patch.object(nodes, "sequences_root", return_value=seq_root), \
+                 mock.patch.object(folder_paths, "get_output_directory", return_value=tmp), \
+                 mock.patch.object(
+                     continuous_decode,
+                     "export_continuous_latent",
+                     wraps=continuous_decode.export_continuous_latent,
+                 ) as spy_vcodec:
+                out_vcodec = timeline_node.H3C_Timeline.execute(
+                    clip=None,
+                    vae=_MockTemporalVAE(),
+                    audio_vae=_StubAudioVAE(),
+                    name="tl_deliv",
+                    timeline=tl_vcodec,
+                )
+            self.assertIsNone(spy_vcodec.call_args.kwargs.get("profile"))
+            self.assertEqual(spy_vcodec.call_args.kwargs.get("codec"), "ProRes 422")
+            self.assertEqual(out_vcodec.ui["h3c_continuous_export"][0]["file"]["filename"], "tl_deliv_vcodec.mov")
+            self.assertTrue(os.path.isfile(out_vcodec.ui["h3c_continuous_export"][0]["video_path"]))
+
+            # Bypassed patches do not emit a "patches" warning, while active patches do
+            tl_bypassed_patch = json.dumps({
+                "version": 1,
+                "boxes": [{
+                    "id": "a", "frames": 73, "prompt": "test",
+                    "patches": [{
+                        "id": "p_bypassed",
+                        "kind": "audio_patch",
+                        "in_frame": 0,
+                        "out_frame": 24,
+                        "audio_mode": "mute",
+                        "bypass": True,
+                    }],
+                }],
+            })
+            pf_bypassed = continuous_decode.preflight_continuous_export(
+                folder, "tl_deliv", timeline=tl_bypassed_patch
+            )
+            self.assertTrue(pf_bypassed["eligible"])
+            self.assertNotIn("patches", pf_bypassed["warnings"])
+            self.assertFalse(pf_bypassed["has_warnings"])
+
+            tl_active_patch = json.dumps({
+                "version": 1,
+                "boxes": [{
+                    "id": "a", "frames": 73, "prompt": "test",
+                    "patches": [{
+                        "id": "p_active",
+                        "kind": "audio_patch",
+                        "in_frame": 0,
+                        "out_frame": 24,
+                        "audio_mode": "mute",
+                        "bypass": False,
+                    }],
+                }],
+            })
+            pf_active = continuous_decode.preflight_continuous_export(
+                folder, "tl_deliv", timeline=tl_active_patch
+            )
+            self.assertTrue(pf_active["eligible"])
+            self.assertIn("patches", pf_active["warnings"])
+            self.assertTrue(pf_active["has_warnings"])
 
     def test_bundled_h3_video_examples_wire_context_av_decode(self):
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

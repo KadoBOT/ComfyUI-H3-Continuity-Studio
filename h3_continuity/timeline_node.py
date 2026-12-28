@@ -3320,13 +3320,16 @@ class H3C_Timeline(io.ComfyNode):
                     raise ValueError(f"H3 Export Continuous Latent: {key} must be a positive integer.")
                 return int(val)
 
+            opt_profile = _opt_delivery_str("profile")
+            opt_codec = _opt_delivery_str("codec") or _opt_delivery_str("video_codec")
             video_path, info = continuous_decode.export_continuous_latent(
                 folder,
                 seq_name,
                 vae,
                 audio_vae=audio_vae,
                 crf=int(opts["crf"]) if opts.get("crf") is not None else 16,
-                codec=_opt_delivery_str("codec") or "H.264",
+                codec=opt_codec,
+                profile=opt_profile,
                 audio_normalize=str(opts["audio_normalize"]) if opts.get("audio_normalize") is not None else "raw",
                 first_segment=int(opts["first_segment"]) if opts.get("first_segment") is not None else 1,
                 last_segment=int(opts["last_segment"]) if opts.get("last_segment") is not None else 0,

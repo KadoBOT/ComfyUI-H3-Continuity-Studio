@@ -625,7 +625,8 @@ def _timeline_non_latent_constructs(parsed, entries: list[dict]) -> list[str]:
         add("layers")
 
     if any(
-        i < len(parsed.patches) and bool(parsed.patches[i])
+        i < len(parsed.patches)
+        and any(isinstance(p, dict) and p.get("bypass") is not True for p in (parsed.patches[i] or ()))
         for i in selected_indices
     ):
         add("patches")
@@ -947,7 +948,8 @@ def export_continuous_latent(
     *,
     audio_vae=None,
     crf: int = 16,
-    codec: str = "H.264",
+    codec: str | None = None,
+    profile: str | None = None,
     audio_normalize: str = "raw",
     first_segment: int = 1,
     last_segment: int = 0,
@@ -963,9 +965,14 @@ def export_continuous_latent(
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
     """Stream scene-partitioned stitched H3 latents directly to a PyAV container in bounded RAM."""
+    norm_profile = _normalize_auto(profile)
+    norm_codec = _normalize_auto(codec)
+    if norm_codec is None and norm_profile is None:
+        norm_codec = "H.264"
     spec = media.resolve_delivery_spec(
         {
-            "codec": _normalize_auto(codec),
+            "profile": norm_profile,
+            "codec": norm_codec,
             "container": _normalize_auto(container),
             "crf": crf,
             "video_bitrate": video_bitrate,
