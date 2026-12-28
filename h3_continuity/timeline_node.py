@@ -4538,7 +4538,8 @@ class H3C_Timeline(io.ComfyNode):
             negative, _ = latents.drop_guides_before(negative, 0, end_frame)
 
         spatial_mask = patch.get("spatial_mask")
-        if spatial_mask is not None:
+        has_spatial_mask = spatial_mask is not None
+        if has_spatial_mask:
             base_run_v, _ = latents.window(
                 base_video, base_audio, window.output_start_l - latents_origin_l, run_frames
             )
@@ -4593,6 +4594,7 @@ class H3C_Timeline(io.ComfyNode):
                 folder=folder,
                 has_prefix_pin=window.has_prefix_pin,
                 has_suffix_pin=window.has_suffix_pin,
+                has_spatial_mask=has_spatial_mask,
             ),
             audio_vae=audio_vae,
             patch_meta={
@@ -4619,6 +4621,8 @@ class H3C_Timeline(io.ComfyNode):
             "mode": patch_slots.mode,
             "seed": effective_seed,
         }
+        if has_spatial_mask:
+            segment.timeline["has_spatial_mask"] = True
         if norm_triggers:
             segment.timeline["trigger_words"] = norm_triggers
         if defer_full_video:

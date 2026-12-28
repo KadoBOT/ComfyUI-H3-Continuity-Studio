@@ -289,7 +289,14 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None)
                 source=copy.deepcopy(source), context_noise=parsed.context_noise, capstone_suppressed=reason)
 
 
-def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, has_prefix_pin=True, has_suffix_pin=False):
+def _has_spatial_mask(segment):
+    info = getattr(segment, 'protection_source', None) or {}
+    record = getattr(segment, 'timeline', None) or {}
+    return bool(info.get('has_spatial_mask') or record.get('has_spatial_mask'))
+
+
+def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, has_prefix_pin=True,
+                      has_suffix_pin=False, has_spatial_mask=False):
     """Build `protection_source` for a chunk patch rooted directly at its host clip's own `seg_NNNN` latent."""
     import os
     if not has_prefix_pin:
@@ -304,6 +311,8 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
     reason = 'Chunk patch holds the ending.' if has_suffix_pin else ''
     info = dict(status='ready', mode='continuation', same_shot=True, source=copy.deepcopy(base_entry),
                 context_noise=False, capstone_suppressed=reason)
+    if has_spatial_mask:
+        info['has_spatial_mask'] = True
     if base_dir is not None and (
         folder is None or os.path.normcase(os.path.abspath(base_dir)) != os.path.normcase(os.path.abspath(folder))
     ):
@@ -360,6 +369,8 @@ def load_anchors(segment):
                       source_layout=(source.get('timeline') or {}).get('layout'), source_stamp=stamp,
                       source_digest=content_digest((front, back)).hex(), context_frames=segment.context_frames,
                       capstone_suppressed=reason)
+    if _has_spatial_mask(segment):
+        descriptor['spatial_mask'] = True
     _current_source(segment, descriptor)
     return front, back, descriptor
 
@@ -492,8 +503,13 @@ def prepare_latent(latent, segment, front=None):
         raise ValueError(f'{WHO}: expected the native Timeline AV noise mask.')
     vm, am = masks.tensors
     end_start = video.shape[2] - (segment.ending_video.shape[2] if segment.ending_video is not None else 0)
+    edit_vm = vm[:, :, count:end_start]
+    if _has_spatial_mask(segment):
+        edit_mask_ok = bool(((edit_vm == 0) | (edit_vm == 1)).all())
+    else:
+        edit_mask_ok = bool((edit_vm == 1).all())
     if (tuple(vm.shape[2:]) != tuple(video.shape[2:]) or vm.shape[0] != video.shape[0] or vm.shape[1] not in (1, 24)
-            or not bool((vm[:, :, :count] == 0).all()) or not bool((vm[:, :, count:end_start] == 1).all())
+            or not bool((vm[:, :, :count] == 0).all()) or not edit_mask_ok
             or (end_start < video.shape[2] and not bool((vm[:, :, end_start:] == 0).all()))):
         raise ValueError(f'{WHO}: expected the native Timeline video noise mask.')
     originals = video[:, :, :count].clone()
@@ -523,7 +539,17 @@ def _flat_mask_from_smooth(smooth):
     return 0.25 + 0.75 * torch.exp(-1.0 * (grad / g_med - 1.25).clamp_min(0.0))
 
 
-def _compute_rgb_photometric_stats(z):
+def _spatial_bool_mask(spatial_mask, target):
+    """Normalize binary 5D spatial mask to boolean [B, 1, T, H, W] matching `target`."""
+    m = spatial_mask.to(device=target.device) > 0.5
+    if m.shape[1] > 1:
+        m = m.any(dim=1, keepdim=True)
+    if m.shape[0] == 1 and target.shape[0] > 1:
+        m = m.expand(target.shape[0], -1, -1, -1, -1)
+    return m
+
+
+def _compute_rgb_photometric_stats(z, spatial_mask=None):
     """Project 24ch H3 video latent into [-1, +1] linear RGB subspace -> (rgb_mid[3], y_p15[1], rgb_std).
 
     `rgb_mid` is the mean linear RGB over the trimmed [p20, p80] luminance band, so highlights
@@ -534,6 +560,11 @@ def _compute_rgb_photometric_stats(z):
     a = _H3_LATENT_RGB_FACTORS.to(device=z.device, dtype=torch.float32)
     bias = _H3_LATENT_RGB_BIAS.to(device=z.device, dtype=torch.float32)
     flat = z.float().permute(0, 2, 3, 4, 1).reshape(-1, 24)
+    if spatial_mask is not None:
+        m_flat = _spatial_bool_mask(spatial_mask, z).permute(0, 2, 3, 4, 1).reshape(-1)
+        if not bool(m_flat.any()):
+            return None, None, 0.0
+        flat = flat[m_flat]
     rgb = flat @ a + bias
     y = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
     q = torch.tensor([0.15, 0.20, 0.80], device=y.device, dtype=torch.float32)
@@ -545,7 +576,7 @@ def _compute_rgb_photometric_stats(z):
     return rgb_mid, y_p15, rgb_std
 
 
-def _compute_per_token_rgb_mid(x_sub):
+def _compute_per_token_rgb_mid(x_sub, spatial_mask=None):
     """Compute per-token trimmed [p20, p80] midtone linear RGB ([T, 3]) and global rgb_std."""
     a = _H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
     bias = _H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
@@ -553,6 +584,25 @@ def _compute_per_token_rgb_mid(x_sub):
     # [B, C, T, H, W] -> [T, B*H*W, 24]
     tok_flat = x_sub.float().permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
     rgb = tok_flat @ a + bias  # [T, N_tok, 3]
+    if spatial_mask is not None:
+        m_tok = _spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
+        m_all = m_tok.reshape(-1)
+        if not bool(m_all.any()):
+            return torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32), 0.0
+        rgb_std = float(rgb.reshape(-1, 3)[m_all].std(dim=0, unbiased=False).mean().item())
+        y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
+        q = torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32)
+        rgb_mid = torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32)
+        for k in range(t_len):
+            mk = m_tok[k]
+            if not bool(mk.any()):
+                continue
+            yk = y[k, mk]
+            rk = rgb[k, mk]
+            qsk = torch.quantile(yk, q)
+            mid_k = (yk >= qsk[0] - 1e-6) & (yk <= qsk[1] + 1e-6)
+            rgb_mid[k] = rk[mid_k].mean(dim=0) if bool(mid_k.any()) else rk.mean(dim=0)
+        return rgb_mid, rgb_std
     rgb_std = float(rgb.reshape(-1, 3).std(dim=0, unbiased=False).mean().item())
     y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
     q = torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32)
@@ -565,7 +615,7 @@ def _compute_per_token_rgb_mid(x_sub):
 
 
 def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
-                                  ramp_sub=None, shadow_alpha=PHOTO_SHADOW_ALPHA):
+                                  ramp_sub=None, shadow_alpha=PHOTO_SHADOW_ALPHA, spatial_mask=None):
     """Anchor 3D linear RGB subspace ([-1, +1]) to trimmed [p20, p80] midtone and post-lift y_p15 shadow floor.
 
     Uses the Tikhonov ridge pseudoinverse so all 21 orthogonal geometry/texture/motion channels remain
@@ -576,22 +626,32 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
             or int(x_sub.shape[1]) != 24 or x_sub.shape[2] == 0):
         return x_sub
     t_len = int(x_sub.shape[2])
+    m_sp = _spatial_bool_mask(spatial_mask, x_sub) if spatial_mask is not None else None
+    if m_sp is not None and not bool(m_sp.any()):
+        return x_sub
+    m_f = m_sp.to(dtype=torch.float32) if m_sp is not None else None
     per_token = root_mid.ndim == 2 and int(root_mid.shape[0]) == t_len and int(root_mid.shape[1]) == 3
     if per_token:
-        curr_mid, rgb_std = _compute_per_token_rgb_mid(x_sub)
+        curr_mid, rgb_std = _compute_per_token_rgb_mid(x_sub, spatial_mask=m_sp)
         if rgb_std < PHOTO_MIN_RGB_STD:
             return x_sub
+        tok_has_active = (
+            m_sp.permute(2, 0, 1, 3, 4).reshape(t_len, -1).any(dim=-1)
+            if m_sp is not None else
+            torch.ones(t_len, device=x_sub.device, dtype=torch.bool)
+        )
         target_mid = root_mid.to(device=x_sub.device, dtype=torch.float32)  # [T, 3]
         d_rgb = target_mid - curr_mid  # [T, 3]
         norm_d = d_rgb.norm(dim=-1)  # [T]
         gate = ((PHOTO_GATE_ZERO - norm_d) / max(1e-5, PHOTO_GATE_ZERO - PHOTO_GATE_FULL)).clamp(0.0, 1.0)  # [T]
+        gate = torch.where(tok_has_active, gate, torch.zeros_like(gate))
         if bool((gate <= 0.0).all()):
             return x_sub
         eff_alpha = float(alpha) * gate  # [T]
         pinv = _H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
 
         out = x_sub.float()
-        active_shift = (norm_d >= 1e-4) & (eff_alpha > 1e-5)
+        active_shift = tok_has_active & (norm_d >= 1e-4) & (eff_alpha > 1e-5)
         if bool(active_shift.any()):
             d_clamped = torch.where(
                 active_shift.unsqueeze(-1),
@@ -599,23 +659,35 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
                 torch.zeros_like(d_rgb),
             )  # [T, 3]
             dz = (d_clamped @ pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
-            out = out + (dz * ramp_sub if ramp_sub is not None else dz)
+            step_dz = dz * ramp_sub if ramp_sub is not None else dz
+            if m_f is not None:
+                step_dz = step_dz * m_f
+            out = out + step_dz
 
         if root_y_p15 is not None and shadow_alpha > 1e-4 and bool((gate > PHOTO_SHADOW_MIN_GATE).any()):
             a = _H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
             bias = _H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
             rgb_map = torch.einsum('bcthw,cd->bdthw', out, a) + bias.view(1, 3, 1, 1, 1)
             y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
-            post_y_p15 = torch.quantile(
-                y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1), 0.15, dim=-1
-            )  # [T]
+            if m_sp is not None:
+                y_tok = y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
+                m_tok = m_sp.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
+                post_y_p15 = torch.zeros(t_len, device=out.device, dtype=torch.float32)
+                for k in range(t_len):
+                    mk = m_tok[k]
+                    if bool(mk.any()):
+                        post_y_p15[k] = torch.quantile(y_tok[k, mk], 0.15)
+            else:
+                post_y_p15 = torch.quantile(
+                    y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1), 0.15, dim=-1
+                )  # [T]
             r_y15 = root_y_p15.to(device=out.device, dtype=torch.float32).flatten()
             if r_y15.numel() == 1:
                 r_y15 = r_y15.expand(t_len)
             else:
                 r_y15 = r_y15[:t_len]
             crush = (r_y15 - post_y_p15 - PHOTO_SHADOW_MARGIN).clamp_min(0.0)
-            active_shadow = (gate > PHOTO_SHADOW_MIN_GATE) & (crush > 0.0)
+            active_shadow = tok_has_active & (gate > PHOTO_SHADOW_MIN_GATE) & (crush > 0.0)
             if bool(active_shadow.any()):
                 dy = torch.where(
                     active_shadow,
@@ -626,10 +698,13 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
                 w_dark = ((PHOTO_SHADOW_Y_MID - y_map) / denom).clamp(0.0, 1.0)
                 dz_gray = (dy.unsqueeze(-1).expand(-1, 3) @ pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
                 delta_dark = dz_gray * w_dark
-                out = out + (delta_dark * ramp_sub if ramp_sub is not None else delta_dark)
+                step_dark = delta_dark * ramp_sub if ramp_sub is not None else delta_dark
+                if m_f is not None:
+                    step_dark = step_dark * m_f
+                out = out + step_dark
         return out.to(dtype=x_sub.dtype)
 
-    curr_mid, _, rgb_std = _compute_rgb_photometric_stats(x_sub)
+    curr_mid, _, rgb_std = _compute_rgb_photometric_stats(x_sub, spatial_mask=m_sp)
     if curr_mid is None or rgb_std < PHOTO_MIN_RGB_STD:
         return x_sub
     target_mid = root_mid.to(device=x_sub.device, dtype=torch.float32).flatten()[:3]
@@ -646,14 +721,18 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
     if norm_d >= 1e-4 and eff_alpha > 1e-5:
         d_clamped = d_rgb.clamp(-PHOTO_MAX_RGB_STEP, PHOTO_MAX_RGB_STEP) * eff_alpha
         dz = (d_clamped @ pinv).view(1, 24, 1, 1, 1)
-        out = out + (dz * ramp_sub if ramp_sub is not None else dz)
+        step_dz = dz * ramp_sub if ramp_sub is not None else dz
+        if m_f is not None:
+            step_dz = step_dz * m_f
+        out = out + step_dz
 
     if root_y_p15 is not None and shadow_alpha > 1e-4 and gate > PHOTO_SHADOW_MIN_GATE:
         a = _H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
         bias = _H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
         rgb_map = torch.einsum('bcthw,cd->bdthw', out, a) + bias.view(1, 3, 1, 1, 1)
         y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
-        post_y_p15 = float(torch.quantile(y_map.flatten(), 0.15).item())
+        y_vals = y_map[m_sp] if m_sp is not None else y_map.flatten()
+        post_y_p15 = float(torch.quantile(y_vals, 0.15).item())
         r_y15 = float(root_y_p15.flatten()[0].item())
         crush = r_y15 - post_y_p15 - PHOTO_SHADOW_MARGIN
         if crush > 0.0:
@@ -661,7 +740,10 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
             w_dark = ((PHOTO_SHADOW_Y_MID - y_map) / max(0.50, PHOTO_SHADOW_Y_MID - post_y_p15)).clamp(0.0, 1.0)
             dz_gray = (torch.tensor([dy, dy, dy], device=out.device, dtype=torch.float32) @ pinv).view(1, 24, 1, 1, 1)
             delta_dark = dz_gray * w_dark
-            out = out + (delta_dark * ramp_sub if ramp_sub is not None else delta_dark)
+            step_dark = delta_dark * ramp_sub if ramp_sub is not None else delta_dark
+            if m_f is not None:
+                step_dark = step_dark * m_f
+            out = out + step_dark
     return out.to(dtype=x_sub.dtype)
 
 
@@ -670,17 +752,23 @@ def _weighted_hf_rms(high, flat_mask):
     return torch.sqrt(((high * high) * flat_mask).sum(dim=(2, 3, 4), keepdim=True) / w_den).clamp_min(1e-5)
 
 
-def _soft_knee_hf_damp(x, anc_hf, flat_mask, *, kernel_size, overshoot_ratio, knee_headroom):
+def _soft_knee_hf_damp(x, anc_hf, flat_mask, *, kernel_size, overshoot_ratio, knee_headroom, spatial_mask=None):
     """One-sided C1 tanh soft-knee HF overshoot damper weighted by flat_mask with exact per-frame mean preservation."""
     _, high = _split_hf(x, kernel_size=kernel_size)
-    cur_hf = _weighted_hf_rms(high, flat_mask)
+    eff_flat = flat_mask * spatial_mask if spatial_mask is not None else flat_mask
+    cur_hf = _weighted_hf_rms(high, eff_flat)
     cap = anc_hf * float(overshoot_ratio)
     excess = (cur_hf - cap).clamp_min(0.0)
     hcap = (cap * float(knee_headroom)).clamp_min(1e-5)
     target_hf = cap + hcap * torch.tanh(excess / hcap)
     raw_scale = (target_hf / cur_hf).clamp(0.0, 1.0)
-    spatial_scale = 1.0 - (1.0 - raw_scale) * flat_mask
+    spatial_scale = 1.0 - (1.0 - raw_scale) * eff_flat
     delta = high * (spatial_scale - 1.0)
+    if spatial_mask is not None:
+        delta = delta * spatial_mask
+        tok_count = spatial_mask.sum(dim=(3, 4), keepdim=True).clamp_min(1.0)
+        delta_mean = delta.sum(dim=(3, 4), keepdim=True) / tok_count
+        return x + (delta - delta_mean) * spatial_mask
     return x + delta - delta.mean(dim=(3, 4), keepdim=True)
 
 
@@ -780,10 +868,25 @@ def _soft_clamp_delta(delta, cap):
     return cap * torch.tanh(delta / cap)
 
 
+def _smooth_temporal_mean_masked(tok_mean, tok_has_active, fallback_mean):
+    """Mask-aware 3-tap [0.25, 0.50, 0.25] temporal smoothing that ignores empty tokens."""
+    if tok_mean.shape[2] <= 1:
+        return tok_mean
+    w = tok_has_active.to(dtype=tok_mean.dtype).squeeze(-1).squeeze(-1)
+    flat = tok_mean.squeeze(-1).squeeze(-1) * w
+    padded_v = F.pad(flat, (1, 1), mode='replicate')
+    padded_w = F.pad(w, (1, 1), mode='replicate')
+    num = 0.25 * padded_v[:, :, :-2] + 0.50 * padded_v[:, :, 1:-1] + 0.25 * padded_v[:, :, 2:]
+    den = 0.25 * padded_w[:, :, :-2] + 0.50 * padded_w[:, :, 1:-1] + 0.25 * padded_w[:, :, 2:]
+    smoothed = (num / den.clamp_min(1e-6)).unsqueeze(-1).unsqueeze(-1)
+    return torch.where(den.unsqueeze(-1).unsqueeze(-1) > 0, smoothed, fallback_mean)
+
+
 def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=True,
                      mean_strength=None, tail_stats=None, end_stats=None, same_shot=True,
                      seam_feather=0, end_feather=0, seam_ramp=0, end_ramp=0,
-                     local_mean=False, phase1_std_headroom=1.0, photometric=False):
+                     local_mean=False, phase1_std_headroom=1.0, photometric=False,
+                     spatial_mask=None):
     """Phase-aware per-channel upper-clamped std, seam-feathered mean/photometric anchor, and dual-scale HF damping."""
     orig_dtype = video.dtype
     z = video.float()
@@ -792,6 +895,13 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
     mean_w = detail_w if mean_strength is None else float(mean_strength)
     if detail_w <= 0.0 and ((not match_mean and not photometric) or mean_w <= 0.0):
         return video
+    active = None
+    if spatial_mask is not None:
+        active = spatial_mask.to(device=z.device) > 0.5
+        if active.shape[0] == 1 and z.shape[0] > 1:
+            active = active.expand(z.shape[0], -1, -1, -1, -1)
+        if not bool(active.any()):
+            return video
     p0 = [k for k in range(t) if (abs_offset + k) % 5 == 0]
     p1 = [k for k in range(t) if (abs_offset + k) % 5 != 0]
     out = z.clone()
@@ -803,13 +913,39 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
         anc_mean, anc_std, anc_hf3 = ph_stats[0], ph_stats[1], ph_stats[2]
         anc_hf5 = ph_stats[3] if len(ph_stats) > 3 else None
         cur = z[:, :, idx]
-        if local_mean:
-            tok_mean = cur.mean(dim=(3, 4), keepdim=True)
-            cur_mean = _smooth_temporal_mean(tok_mean) if (phase == 1 and cur.shape[2] >= 2) else tok_mean
+        cur_active = active[:, :, idx] if active is not None else None
+        if cur_active is not None:
+            if not bool(cur_active.any()):
+                continue
+            cur_m = cur_active.to(dtype=torch.float32)
+            tok_count = cur_m.sum(dim=(3, 4), keepdim=True)
+            tok_has_active = tok_count > 0
+            phase_count = cur_m.sum(dim=(2, 3, 4), keepdim=True).clamp_min(1.0)
+            phase_mean = (cur * cur_m).sum(dim=(2, 3, 4), keepdim=True) / phase_count
+            if local_mean:
+                tok_mean = torch.where(
+                    tok_has_active,
+                    (cur * cur_m).sum(dim=(3, 4), keepdim=True) / tok_count.clamp_min(1.0),
+                    phase_mean,
+                )
+                cur_mean = (
+                    _smooth_temporal_mean_masked(tok_mean, tok_has_active, phase_mean)
+                    if (phase == 1 and cur.shape[2] >= 2) else tok_mean
+                )
+            else:
+                cur_mean = phase_mean
+            centered = (cur - cur_mean) * cur_m
+            cur_var = (centered * centered).sum(dim=(2, 3, 4), keepdim=True) / phase_count
+            cur_std = torch.sqrt(cur_var.clamp_min(0.0)).clamp_min(1e-5)
         else:
-            cur_mean = cur.mean(dim=(2, 3, 4), keepdim=True)
-        centered = cur - cur_mean
-        cur_std = centered.std(dim=(2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
+            cur_m = None
+            if local_mean:
+                tok_mean = cur.mean(dim=(3, 4), keepdim=True)
+                cur_mean = _smooth_temporal_mean(tok_mean) if (phase == 1 and cur.shape[2] >= 2) else tok_mean
+            else:
+                cur_mean = cur.mean(dim=(2, 3, 4), keepdim=True)
+            centered = cur - cur_mean
+            cur_std = centered.std(dim=(2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
         std_cap = anc_std * (float(phase1_std_headroom) if phase == 1 else 1.0)
         target_std = torch.minimum(cur_std, std_cap)
         std_aligned = centered * (target_std / cur_std)
@@ -818,11 +954,13 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
         flat_mask = _flat_mask_from_smooth(low3)
         detail_aligned = _soft_knee_hf_damp(
             std_aligned, anc_hf3, flat_mask,
-            kernel_size=3, overshoot_ratio=HF3_OVERSHOOT_RATIO, knee_headroom=HF3_SOFT_KNEE_HEADROOM)
+            kernel_size=3, overshoot_ratio=HF3_OVERSHOOT_RATIO, knee_headroom=HF3_SOFT_KNEE_HEADROOM,
+            spatial_mask=cur_m)
         if anc_hf5 is not None and min(int(std_aligned.shape[3]), int(std_aligned.shape[4])) >= 5:
             detail_aligned = _soft_knee_hf_damp(
                 detail_aligned, anc_hf5, flat_mask,
-                kernel_size=5, overshoot_ratio=HF5_OVERSHOOT_RATIO, knee_headroom=HF5_SOFT_KNEE_HEADROOM)
+                kernel_size=5, overshoot_ratio=HF5_OVERSHOOT_RATIO, knee_headroom=HF5_SOFT_KNEE_HEADROOM,
+                spatial_mask=cur_m)
 
         idx_t = torch.tensor(idx, device=z.device, dtype=torch.float32).view(1, 1, -1, 1, 1)
         open_ramp = torch.ones_like(idx_t)
@@ -983,11 +1121,14 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                 photo_ramp = detail_ramp
             phase_out = _apply_rgb_photometric_anchor(
                 phase_out, t_mid, t_y15, alpha=mean_w, ramp_sub=photo_ramp,
-                shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w))
+                shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w), spatial_mask=cur_active)
 
-        out[:, :, idx] = phase_out
+        out[:, :, idx] = torch.where(cur_active, phase_out, cur) if cur_active is not None else phase_out
 
-    return out.to(dtype=orig_dtype)
+    result = out.to(dtype=orig_dtype)
+    if active is not None:
+        result = torch.where(active, result, video)
+    return result
 
 
 def _schedule_weight(strength, u):
@@ -1171,7 +1312,8 @@ def _streams(value, shapes):
     return list(value.tensors) if getattr(value, 'is_nested', False) else list(unpack_latents(value, shapes))
 
 
-def _restored(value, shapes, segment, originals, core, *, internal=False):
+def _restored(value, shapes, segment, originals, core, *, internal=False,
+              spatial_mask=None, spatial_base=None):
     from comfy.nested_tensor import NestedTensor
     from comfy.utils import pack_latents
     parts = _streams(value, shapes)
@@ -1190,6 +1332,14 @@ def _restored(value, shapes, segment, originals, core, *, internal=False):
         video[:, :, :originals.shape[2]] = converted(originals, video)
     if segment.ending_video is not None:
         video[:, :, -segment.ending_video.shape[2]:] = converted(segment.ending_video, video)
+    if spatial_mask is not None and spatial_base is not None:
+        ctx_tok = originals.shape[2] if originals is not None else 0
+        end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
+        gen_end = video.shape[2] - end_tok
+        if ctx_tok < gen_end:
+            edit_mask = spatial_mask[:, :, ctx_tok:gen_end].to(device=video.device) > 0.5
+            base_slice = converted(spatial_base[:, :, ctx_tok:gen_end], video).expand_as(video[:, :, ctx_tok:gen_end])
+            video[:, :, ctx_tok:gen_end] = torch.where(edit_mask, video[:, :, ctx_tok:gen_end], base_slice)
     if segment.carried_audio is not None:
         start = segment.carried_audio_start
         audio[..., start:start + segment.carried_audio.shape[-1]] = converted(segment.carried_audio, audio, sound=True)
@@ -1247,12 +1397,24 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     previous = m.model_options.get('model_function_wrapper')
 
     masks = prepared.get('noise_mask')
+    has_spatial_mask = _has_spatial_mask(segment)
     if masks is not None:
         video_mask = masks.tensors[0]
         held = ([s for s in range(1, originals.shape[2]) if float(video_mask[0, 0, s].max()) < .5]
                 if originals is not None else [])
     else:
         held = []
+    spatial_video_mask = masks.tensors[0].clone() if (has_spatial_mask and masks is not None) else None
+    spatial_base_video = prepared['samples'].tensors[0].clone() if (has_spatial_mask and masks is not None) else None
+    if spatial_video_mask is not None:
+        _ctx_tok = originals.shape[2] if originals is not None else 0
+        _end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
+        _gen_end = spatial_video_mask.shape[2] - _end_tok
+        spatial_edit_has_active = bool(
+            _ctx_tok < _gen_end and (spatial_video_mask[:, :, _ctx_tok:_gen_end] > 0.5).any()
+        )
+    else:
+        spatial_edit_has_active = True
 
     balancing = balance != 1 and bool(blocks) and bool(held)
     if balancing:
@@ -1327,6 +1489,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     def _stabilize_packed(packed, sigma, shapes):
         if anc_stats is None or strength <= 0 or receipt.schedule is None:
             return packed
+        if spatial_video_mask is not None and not spatial_edit_has_active:
+            return packed
         sched = receipt.schedule
         n_steps = max(1, len(sched) - 1)
         step_idx = min(range(n_steps), key=lambda k: abs(sched[k] - sigma))
@@ -1342,6 +1506,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
         gen_end = video_x0.shape[2] - end_tok
         if ctx_tok < gen_end:
+            edit_spatial_mask = (
+                spatial_video_mask[:, :, ctx_tok:gen_end] if spatial_video_mask is not None else None
+            )
             dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
             dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
             dev_end = _stats_on_device(end_stats, video_x0.device, dev_end_cache) if end_stats is not None else None
@@ -1354,7 +1521,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
                 end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
-                photometric=photometric,
+                photometric=photometric, spatial_mask=edit_spatial_mask,
             )
             parts = ([video_x0[:, :, :ctx_tok]] if ctx_tok > 0 else []) + [gen] + (
                 [video_x0[:, :, gen_end:]] if end_tok > 0 else [])
@@ -1392,7 +1559,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         shapes = c.get('latent_shapes')
         conditions = dict(c, transformer_options=dict(c_options))
 
-        if anc_stats is not None and strength > 0 and 'minimax_payload' in conditions:
+        if (anc_stats is not None and strength > 0 and spatial_edit_has_active
+                and 'minimax_payload' in conditions):
             payload = conditions['minimax_payload']
             refs = payload.get('refs') or ()
             kfs = payload.get('keyframes') or ()
@@ -1472,14 +1640,20 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
 
             def restored_callback(step, x0, x, total):
                 nonlocal last_restored
-                restored = _restored(x0, latent_shapes, segment, originals, core, internal=True)
+                restored = _restored(
+                    x0, latent_shapes, segment, originals, core, internal=True,
+                    spatial_mask=spatial_video_mask, spatial_base=spatial_base_video,
+                )
                 last_restored = restored
                 if callback:
                     callback(step, restored, x, total)
 
             result = executor(noise, latent_image, sampler, sigmas, denoise_mask, restored_callback,
                               disable_pbar, seed, latent_shapes=latent_shapes)
-            result = _restored(result, latent_shapes, segment, originals, core)
+            result = _restored(
+                result, latent_shapes, segment, originals, core,
+                spatial_mask=spatial_video_mask, spatial_base=spatial_base_video,
+            )
             if seam_adapter_strength > 0.0 and originals is not None:
                 from comfy.nested_tensor import NestedTensor
                 from comfy.utils import pack_latents
@@ -1492,6 +1666,17 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     ending_tokens=end_tok,
                     strength=seam_adapter_strength,
                 )
+                if spatial_video_mask is not None and spatial_base_video is not None:
+                    ctx_tok = int(originals.shape[2])
+                    gen_end = vid_s.shape[2] - end_tok
+                    if ctx_tok < gen_end:
+                        edit_mask = spatial_video_mask[:, :, ctx_tok:gen_end].to(device=vid_s.device) > 0.5
+                        base_slice = spatial_base_video[:, :, ctx_tok:gen_end].to(vid_s).expand_as(
+                            vid_s[:, :, ctx_tok:gen_end]
+                        )
+                        vid_s[:, :, ctx_tok:gen_end] = torch.where(
+                            edit_mask, vid_s[:, :, ctx_tok:gen_end], base_slice
+                        )
                 wrapped = NestedTensor((vid_s, aud_s))
                 result = wrapped if getattr(result, 'is_nested', False) else pack_latents(wrapped.tensors)[0]
             if not receipt.calls:
@@ -1502,14 +1687,19 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             receipt.accepted = {_sample_digest(result, latent_shapes)}
             if last_restored is not None:
                 receipt.accepted.add(_sample_digest(core.process_latent_out(last_restored.cpu()), latent_shapes))
-            receipt.descriptor = dict(descriptor, strength=strength, protection_mode=mode,
-                                      anchor_offset=int(anchor_offset),
-                                      sampling_steps=len(schedule) - 1,
-                                      attention_balance=float(balance) if balancing else None,
-                                      attention_blocks=sorted(blocks) if balancing else None,
-                                      feature_guard=float(feature_guard) if receipt.feature_guard_calls > 0 else 0.0,
-                                      feature_guard_blocks=list(active_fg_blocks) if receipt.feature_guard_calls > 0 else None,
-                                      tail_noise_aug=float(tail_noise_aug) if receipt.tail_noise_calls > 0 else 0.0)
+            final_descriptor = dict(descriptor, strength=strength, protection_mode=mode,
+                                    anchor_offset=int(anchor_offset),
+                                    sampling_steps=len(schedule) - 1,
+                                    attention_balance=float(balance) if balancing else None,
+                                    attention_blocks=sorted(blocks) if balancing else None,
+                                    feature_guard=float(feature_guard) if receipt.feature_guard_calls > 0 else 0.0,
+                                    feature_guard_blocks=list(active_fg_blocks) if receipt.feature_guard_calls > 0 else None,
+                                    tail_noise_aug=float(tail_noise_aug) if receipt.tail_noise_calls > 0 else 0.0)
+            if has_spatial_mask:
+                final_descriptor['spatial_mask'] = True
+                if not spatial_edit_has_active:
+                    final_descriptor['spatial_mask_empty'] = True
+            receipt.descriptor = final_descriptor
             receipt.complete = True
             return result
         finally:
@@ -1754,6 +1944,15 @@ class H3C_ContinuityProtection(io.ComfyNode):
                    f'Disk sampling cache bypassed.')
         if stripped_windows:
             message += ' Stripped unused Context Windows handler (clip fits in 1 window).'
+        if _has_spatial_mask(owned):
+            vm_edit = prepared['noise_mask'].tensors[0]
+            ctx_tok = originals.shape[2] if originals is not None else 0
+            end_tok = owned.ending_video.shape[2] if owned.ending_video is not None else 0
+            gen_end = vm_edit.shape[2] - end_tok
+            if ctx_tok < gen_end and not bool((vm_edit[:, :, ctx_tok:gen_end] > 0.5).any()):
+                message += ' Spatial mask empty: stabilization bypassed, frozen pixels preserved.'
+            else:
+                message += ' Spatial mask active: stabilizing active pixels only, frozen pixels preserved.'
         t_opts = model.model_options.get('transformer_options', {})
         if hasattr(t_opts.get('optimized_attention_override'), 'h3c_balance'):
             message += f' Attention balance {attention_balance:g} on {len(blocks)} blocks.'
