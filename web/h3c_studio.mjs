@@ -10,7 +10,7 @@ import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBa
 import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=672b4ada9c1c';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
-import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
+import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6fe0103688ad';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
@@ -22,6 +22,7 @@ import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=cc20ef3a9dcd';
@@ -2882,79 +2883,111 @@ export class Studio {
     }
   }
 
+  _projectBusyLock() {
+    if (!this._projectLock) {
+      this._projectLock = createAsyncLock();
+      this._projectLock.subscribe(() => this._syncProjectMutationButtons());
+    }
+    return this._projectLock;
+  }
+
+  _syncProjectMutationButtons() {
+    const busy = Boolean(this._projectLock?.busy);
+    for (const btn of this._projectMutationButtons ?? []) {
+      if (btn) btn.disabled = busy;
+    }
+    for (const btn of this._checkpointMutationButtons ?? []) {
+      if (btn) btn.disabled = busy;
+    }
+  }
+
   async refreshProjectActions() {
     const host = this.host;
     if (!host?.projectStore) return;
+    const projectLock = this._projectBusyLock();
     this.projectFiles.replaceChildren();
     const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
     const libraryBtn = button('Manage library…', 'Browse, search, organize, and switch saved projects (Ctrl/Cmd+K)', () => {
       this.openLibrary();
     }, 'h3ct-primary');
     libraryBtn.hidden = attached;
-    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', async () => {
+    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', () => {
+      if (projectLock.busy) return;
       const name = globalThis.prompt?.('Checkpoint name:', host.title?.() || 'Checkpoint');
       if (!name || !name.trim()) return;
-      try {
-        await host.saved.flush();
-        await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
-        this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
-        await this.refreshCheckpoints();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
-    });
-    const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', async () => {
-      try {
-        await host.saved.flush();
-        const res = await host.projectStore.duplicate();
-        if (res?.project) {
-          host.applyLoadedProject(res.project);
-          this.projectActionNote.textContent = `Duplicated into “${res.project.title}” (${res.project.sequence}).`;
-          this.refreshProjectTrigger();
+      return runAsyncAction({button: saveCp, busyLabel: 'Saving…', lock: projectLock}, async () => {
+        try {
+          await host.saved.flush();
+          await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
+          this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
           await this.refreshCheckpoints();
-        }
-      } catch (err) { this.projectActionNote.textContent = err.message; }
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
     });
-    const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', async () => {
-      try {
-        await host.saved.flush();
-        const archive = await host.projectStore.exportJson();
-        const blob = new Blob([stringifyJSON(archive)], {type: 'application/json'});
-        const url = URL.createObjectURL(blob);
-        const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
-        document.body.append(link); link.click(); link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        this.projectActionNote.textContent = 'Exported lightweight project JSON.';
-      } catch (err) { this.projectActionNote.textContent = err.message; }
+    const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', () => {
+      return runAsyncAction({button: dupBtn, busyLabel: 'Duplicating…', lock: projectLock}, async () => {
+        try {
+          await host.saved.flush();
+          const res = await host.projectStore.duplicate();
+          if (res?.project) {
+            host.applyLoadedProject(res.project);
+            this.projectActionNote.textContent = `Duplicated into “${res.project.title}” (${res.project.sequence}).`;
+            this.refreshProjectTrigger();
+            await this.refreshCheckpoints();
+          }
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
+    });
+    const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', () => {
+      return runAsyncAction({button: exportBtn, busyLabel: 'Exporting…'}, async () => {
+        try {
+          await host.saved.flush();
+          const archive = await host.projectStore.exportJson();
+          const blob = new Blob([stringifyJSON(archive)], {type: 'application/json'});
+          const url = URL.createObjectURL(blob);
+          const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
+          document.body.append(link); link.click(); link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          this.projectActionNote.textContent = 'Exported lightweight project JSON.';
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
     });
     const exportDatasetBtn = button('Export dataset', DATASET_EXPORT_COPY.buttonTooltip, () => {
       this.openDatasetExportDialog();
     });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
+      if (projectLock.busy) return;
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
-      picker.onchange = async () => {
+      picker.onchange = () => {
         const file = picker.files?.[0];
         if (!file) return;
-        try {
-          const parsed = parseJSON(await file.text());
-          const res = await host.projectStore.importJson(parsed);
-          if (res?.project) {
-            host.applyLoadedProject(res.project);
-            this.projectActionNote.textContent = `Imported “${res.project.title}”.`;
-            this.refreshProjectTrigger();
-            await this.refreshCheckpoints();
-          }
-        } catch (err) { this.projectActionNote.textContent = err.message; }
+        return runAsyncAction({button: importBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
+          try {
+            const parsed = parseJSON(await file.text());
+            const res = await host.projectStore.importJson(parsed);
+            if (res?.project) {
+              host.applyLoadedProject(res.project);
+              this.projectActionNote.textContent = `Imported “${res.project.title}”.`;
+              this.refreshProjectTrigger();
+              await this.refreshCheckpoints();
+            }
+          } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+        });
       };
       picker.click();
     });
-    const migrateBtn = button('Import legacy stories', 'Read-only import of legacy h3c_state entries', async () => {
-      try {
-        const res = await host.projectStore.migrateLegacy();
-        const count = res?.imported?.length ?? 0;
-        this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
-        this.refreshProjectTrigger();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
+    const migrateBtn = button('Import legacy stories', 'Read-only import of legacy h3c_state entries', () => {
+      return runAsyncAction({button: migrateBtn, busyLabel: 'Importing…'}, async () => {
+        try {
+          const res = await host.projectStore.migrateLegacy();
+          const count = res?.imported?.length ?? 0;
+          this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
+          this.refreshProjectTrigger();
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
     });
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
+      if (projectLock.busy) return;
       if (host.project) return;
       const busy = host.newProjectBusy?.();
       if (busy) { this.projectActionNote.textContent = busy; return; }
@@ -2970,16 +3003,20 @@ export class Studio {
         container: this.root,
         fallbackFocus: () => deleteStoryBtn,
       });
-      if (!confirmed) return;
-      try {
-        host.saved?.cancelPending?.();
-        await host.projectStore.deleteProject(currentId);
-        await host.handleCurrentProjectRemoved?.([currentId], 'delete');
-        this.projectActionNote.textContent = `Deleted “${title}”.`;
-        this.refreshProjectTrigger();
-        await this.refreshCheckpoints();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
+      if (!confirmed || projectLock.busy) return;
+      return runAsyncAction({button: deleteStoryBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
+        try {
+          host.saved?.cancelPending?.();
+          await host.projectStore.deleteProject(currentId);
+          await host.handleCurrentProjectRemoved?.([currentId], 'delete');
+          this.projectActionNote.textContent = `Deleted “${title}”.`;
+          this.refreshProjectTrigger();
+          await this.refreshCheckpoints();
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
     });
+    this._projectMutationButtons = [saveCp, dupBtn, importBtn, deleteStoryBtn];
+    this._syncProjectMutationButtons();
     this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
   }
@@ -3016,11 +3053,13 @@ export class Studio {
     const host = this.host;
     const expectedPid = host?.projectStore?.projectId;
     if (!expectedPid) return;
+    const projectLock = this._projectBusyLock();
     try {
       const list = Array.isArray(prefetched)
         ? prefetched
         : ((await host.projectStore.loadProject(expectedPid, {bind: false}))?.checkpoints ?? []);
       if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      const cpButtons = [];
       const renderInto = (container) => {
         container.replaceChildren();
         if (!list.length) {
@@ -3030,28 +3069,53 @@ export class Studio {
         for (const cp of list) {
           const row = el('div', 'h3ct-row');
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
-          row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
-            try {
-              host.saved?.cancelPending?.();
-              const res = await host.projectStore.restoreCheckpoint(cp.id);
-              if (res?.project) host.applyLoadedProject(res.project);
-              this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
-              await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = err.message; }
-          }));
-          row.append(button('Delete', 'Delete this checkpoint', async () => {
-            try {
-              await host.projectStore.deleteCheckpoint(cp.id);
-              await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = err.message; }
-          }));
+          const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
+            return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
+              try {
+                host.saved?.cancelPending?.();
+                const res = await host.projectStore.restoreCheckpoint(cp.id);
+                if (res?.project) host.applyLoadedProject(res.project);
+                this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
+                await this.refreshCheckpoints();
+              } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+            });
+          });
+          const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
+            return runAsyncAction({button: deleteBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
+              try {
+                await host.projectStore.deleteCheckpoint(cp.id);
+                await this.refreshCheckpoints();
+              } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+            });
+          });
+          restoreBtn.disabled = projectLock.busy;
+          deleteBtn.disabled = projectLock.busy;
+          cpButtons.push(restoreBtn, deleteBtn);
+          row.append(restoreBtn, deleteBtn);
           container.append(row);
         }
       };
       renderInto(this.checkpointList);
       if (this.storySavedList) renderInto(this.storySavedList);
-    } catch {
-      this.checkpointList.replaceChildren();
+      this._checkpointMutationButtons = cpButtons;
+    } catch (err) {
+      if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      this._checkpointMutationButtons = [];
+      const detail = err?.message ? `: ${err.message}` : '';
+      const message = `Could not load checkpoints${detail}`;
+      const renderErrorInto = (container) => {
+        container.replaceChildren();
+        const row = el('div', 'h3ct-row h3cx-checkpoint-error');
+        const alertEl = el('p', 'h3cx-note', message);
+        alertEl.setAttribute('role', 'alert');
+        const retryBtn = button('Retry', 'Retry loading checkpoints', () => {
+          return runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => this.refreshCheckpoints());
+        });
+        row.append(alertEl, retryBtn);
+        container.append(row);
+      };
+      renderErrorInto(this.checkpointList);
+      if (this.storySavedList) renderErrorInto(this.storySavedList);
     }
   }
 
@@ -5408,6 +5472,8 @@ export class Studio {
     const cancelBtn = button('Cancel', 'Cancel running story job', () => host.cancelStoryJob?.());
     cancelBtn.hidden = true;
 
+    let checkBtn = null;
+
     const syncActionButtons = () => {
       const locked = Boolean(host.editor.readOnly?.length);
       const busy = Boolean(this._storyBusy);
@@ -5415,6 +5481,7 @@ export class Studio {
       outlineBtn.disabled = locked || busy;
       expandAllBtn.disabled = locked || busy;
       rippleBtn.disabled = locked || busy;
+      if (checkBtn) checkBtn.disabled = locked || busy;
       cancelBtn.hidden = !busy;
       cancelBtn.disabled = !busy;
     };
@@ -5878,12 +5945,24 @@ export class Studio {
     notesInput.value = story.continuity_notes;
     notesInput.addEventListener('input', () => this._updateStoryField('continuity_notes', notesInput.value, {typing: true}));
     notesInput.addEventListener('change', () => this._updateStoryField('continuity_notes', notesInput.value));
-    const checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', async () => {
-      setStatus('Checking rendered clips…', {running: true});
-      try {
-        await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…', {running: true}));
-        setStatus('Continuity check finished.', {running: false});
-      } catch (err) { setStatus(err.message, {running: false}); }
+    checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', () => {
+      if (this._storyBusy) return;
+      return runAsyncAction({
+        button: checkBtn,
+        busyLabel: 'Checking…',
+        onBusyChange: (active) => {
+          this._storyBusy = active;
+          syncActionButtons();
+        },
+      }, async () => {
+        setStatus('Checking rendered clips…', {running: true});
+        try {
+          await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…', {running: true}));
+          setStatus('Continuity check finished.', {running: false});
+        } catch (err) {
+          setStatus(err?.message ?? String(err), {running: false, error: true});
+        }
+      });
     });
     this.storyContinuityResultsEl = el('div', 'h3cx-story-results');
     this.storyContinuityResultsEl.hidden = true;
