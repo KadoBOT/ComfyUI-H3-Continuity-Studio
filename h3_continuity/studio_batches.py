@@ -16,7 +16,7 @@ import uuid
 from typing import Any, Callable
 
 from . import batch_plan, nodes as continuity
-from . import project_store, store, story_vram, studio_db, timeline as rules
+from . import project_store, store, story_vram, studio_db, timeline as rules, tracks
 
 logger = logging.getLogger(__name__)
 
@@ -817,19 +817,22 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
         box.pop(key, None)
     if was_trimmed or next_frames != rendered:
         _rebase_after_length_change(box, t_in, next_frames, fresh)
-    if _tracks_enabled(state) and next_frames > visible:
-        track_id = box.get("track")
-        items = [
-            (i, item)
-            for i, item in enumerate(state.get("boxes") or [])
-            if isinstance(item, dict) and item.get("track") == track_id and _is_int(item.get("start")) and item["start"] >= 0
-        ]
-        items.sort(key=lambda pair: (pair[1]["start"], pair[0]))
-        cursor = 0
-        for _, item in items:
-            if item["start"] < cursor:
-                item["start"] = cursor
-            cursor = item["start"] + max(0, _visible_length_raw(item))
+    if _tracks_enabled(state):
+        if next_frames > visible:
+            track_id = box.get("track")
+            items = [
+                (i, item)
+                for i, item in enumerate(state.get("boxes") or [])
+                if isinstance(item, dict) and item.get("track") == track_id and _is_int(item.get("start")) and item["start"] >= 0
+            ]
+            items.sort(key=lambda pair: (pair[1]["start"], pair[0]))
+            cursor = 0
+            for _, item in items:
+                if item["start"] < cursor:
+                    item["start"] = cursor
+                cursor = item["start"] + max(0, _visible_length_raw(item))
+        if next_frames != visible:
+            tracks.reconcile_overlap_switches(state, duration=lambda item, _i: _visible_length_raw(item))
     return True
 
 
@@ -1143,6 +1146,9 @@ def merge_step_mutation_to_project(project_id: str, sequence: str, mutation: dic
                 if _is_int(current_start) and current_start >= shifted_start:
                     continue
                 shifted_box["start"] = shifted_start
+
+        if kind == "box" and _tracks_enabled(tl):
+            tracks.reconcile_overlap_switches(tl, duration=lambda item, _i: _visible_length_raw(item))
 
         res = project_store.save_current(
             project_id,
