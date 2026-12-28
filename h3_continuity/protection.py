@@ -1589,16 +1589,17 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                         "(leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). "
                                                         "'contrast_only' caps contrast/HF overshoot without pulling exposure."),
                                  io.Float.Input('attention_balance', default=1.0, min=0.0, max=1000.0, step=0.1,
-                                                optional=True,
+                                                optional=True, advanced=True,
                                                 tooltip='Experimental (native attention only). 1 = unchanged.'),
                                  io.String.Input('attention_blocks', default=LIGHTING_BLOCKS, optional=True,
+                                                 advanced=True,
                                                  tooltip='Transformer blocks (0-49) attention_balance applies to.'),
                                  io.Float.Input('feature_guard', default=DEFAULT_FEATURE_GUARD, min=0.0, max=1.0,
-                                                step=0.05, optional=True,
+                                                step=0.05, optional=True, advanced=True,
                                                 tooltip='Veda-compatible DiT mid-late double_block spatial HF damping on '
                                                         'carried prefix hidden tokens only (default 0.55; 0 = off).'),
                                  io.Float.Input('tail_noise_aug', default=DEFAULT_TAIL_NOISE_AUG, min=0.0,
-                                                max=MAX_TAIL_NOISE_AUG, step=0.01, optional=True,
+                                                max=MAX_TAIL_NOISE_AUG, step=0.01, optional=True, advanced=True,
                                                 tooltip='Opt-in zero-VAE in-loop tapered Flow-Matching noise augmentation '
                                                         'on carried prefix tokens (0 = off; try 0.04-0.10 on long chains).'),
                                  io.Float.Input('seam_adapter_strength', default=0.0, min=0.0, max=1.0,
