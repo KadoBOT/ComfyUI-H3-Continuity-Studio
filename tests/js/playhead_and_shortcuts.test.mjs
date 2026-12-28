@@ -410,6 +410,219 @@ test('steady-state 60Hz setPlayhead ticks skip layout reads and unchanged CSS va
   editor.destroy();
 });
 
+test('renderTrack performs zero synchronous layout reads across 100 drag frames and coalesces deferred playhead bounds sync', async () => {
+  setupDom();
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const tracks = await import('../../web/h3c_tracks.mjs');
+
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  let nextRafId = 1;
+  const pendingRafs = new Map();
+  const cancelledIds = [];
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    pendingRafs.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelledIds.push(id);
+    pendingRafs.delete(id);
+  };
+
+  try {
+    const doc = {
+      version: 1,
+      requires: [tracks.FEATURE],
+      tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+      boxes: [{
+        id: 'a',
+        track: 'v1',
+        start: 0,
+        frames: 96,
+        cut: true,
+        prompt: 'Tracked clip.',
+        patches: [{ id: 'p1', start: 0, frames: 24, prompt: 'Patch.' }],
+      }],
+    };
+    const editor = new TimelineEditor({
+      text: JSON.stringify(doc),
+      read() { return this.text; },
+      write(value) { this.text = value; },
+      context: () => 22,
+      connected: () => ({ images: [], audios: [] }),
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      changed() {},
+    });
+
+    let trackEditorHeight = 48;
+    const targets = [
+      ['rulerEl', editor.rulerEl, () => 74, () => 16],
+      ['trackEl', editor.trackEl, () => 90, () => 48],
+      ['trackEditor.root', editor.trackEditor.root, () => 90, () => trackEditorHeight],
+      ['stackEl', editor.stackEl, () => 138, () => 24],
+      ['audioLanes.lanes', editor.audioLanes.lanes, () => 162, () => 40],
+    ];
+    let layoutGetterReads = 0;
+    const elementsRead = new Set();
+    for (const [name, node, getTop, getHeight] of targets) {
+      Object.defineProperty(node, 'offsetParent', {
+        configurable: true,
+        get() { layoutGetterReads += 1; elementsRead.add(name); return editor.laneEl; },
+      });
+      Object.defineProperty(node, 'offsetTop', {
+        configurable: true,
+        get() { layoutGetterReads += 1; elementsRead.add(name); return getTop(); },
+      });
+      Object.defineProperty(node, 'offsetHeight', {
+        configurable: true,
+        get() { layoutGetterReads += 1; elementsRead.add(name); return getHeight(); },
+      });
+    }
+
+    editor.span = 200;
+    // Hidden -> visible transition still syncs bounds synchronously
+    editor.setPlayhead(50);
+    assert.ok(layoutGetterReads > 0, 'hidden -> visible transition measures bounds synchronously');
+    assert.equal(editor.playheadOverlay.style.top, '74px');
+    assert.equal(editor.playheadOverlay.style.height, '128px');
+
+    // Simulate 100 interactive drag redraws: 0 synchronous layout reads and 1 coalesced rAF
+    layoutGetterReads = 0;
+    elementsRead.clear();
+    pendingRafs.clear();
+    for (let i = 0; i < 100; i++) {
+      editor.span = 200 + i;
+      editor.renderTrack();
+    }
+    assert.equal(layoutGetterReads, 0, '100 renderTrack() drag frames must perform zero synchronous layout reads');
+    assert.equal(elementsRead.size, 0, 'no elements may be layout-read synchronously during renderTrack()');
+    assert.equal(pendingRafs.size, 1, '100 renderTrack() calls must coalesce into a single rAF bounds sync');
+    const expectedLeft = `calc(var(--h3ct-playhead-offset, 0px) + ${(50 / 299).toFixed(6)} * (100% - var(--h3ct-playhead-offset, 0px)))`;
+    assert.equal(editor.playheadEl.style.left, expectedLeft, 'horizontal playhead position updates synchronously');
+
+    // Flushing the single coalesced rAF syncs updated vertical bounds
+    trackEditorHeight = 160;
+    const [[rafId, rafCb]] = [...pendingRafs.entries()];
+    pendingRafs.delete(rafId);
+    rafCb();
+    assert.ok(layoutGetterReads > 0, 'deferred rAF callback measures overlay bounds');
+    assert.equal(editor.playheadOverlay.style.height, '176px');
+
+    // Hidden playhead does not schedule rAF on renderTrack()
+    editor.setPlayhead(null);
+    pendingRafs.clear();
+    layoutGetterReads = 0;
+    editor.renderTrack();
+    assert.equal(pendingRafs.size, 0, 'hidden playhead must not schedule deferred bounds sync');
+    assert.equal(layoutGetterReads, 0, 'hidden playhead renderTrack() performs zero layout reads');
+
+    // destroy() cancels pending rAF and guards against stale callback execution
+    editor.setPlayhead(50);
+    pendingRafs.clear();
+    cancelledIds.length = 0;
+    editor.renderTrack();
+    assert.equal(pendingRafs.size, 1);
+    const [[staleId, staleCb]] = [...pendingRafs.entries()];
+    editor.destroy();
+    assert.deepEqual(cancelledIds, [staleId], 'destroy() must cancel pending playhead bounds sync rAF');
+    layoutGetterReads = 0;
+    staleCb();
+    assert.equal(layoutGetterReads, 0, 'stale rAF callback after destroy() must not touch layout');
+
+    // Headless environment without requestAnimationFrame does not throw
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    const headlessEditor = new TimelineEditor({
+      text: JSON.stringify(doc),
+      read() { return this.text; },
+      write(value) { this.text = value; },
+      context: () => 22,
+      connected: () => ({ images: [], audios: [] }),
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      changed() {},
+    });
+    headlessEditor.span = 200;
+    headlessEditor.setPlayhead(25);
+    assert.doesNotThrow(() => headlessEditor.renderTrack());
+    headlessEditor.destroy();
+  } finally {
+    if (origRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = origRaf;
+    if (origCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = origCancelRaf;
+  }
+});
+
+test('renderTrack measures stillsWidth and audioLanes.width before toggling h3ct-independent and skips unchanged classList writes', async () => {
+  setupDom();
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const tracks = await import('../../web/h3c_tracks.mjs');
+
+  const doc = {
+    version: 1,
+    requires: [tracks.FEATURE],
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [{ id: 'a', track: 'v1', start: 0, frames: 96, cut: true, prompt: 'Tracked clip.' }],
+  };
+  const editor = new TimelineEditor({
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+  });
+
+  const events = [];
+  const origStillsWidth = editor.stillsWidth.bind(editor);
+  const origAudioWidth = editor.audioLanes.width.bind(editor.audioLanes);
+  const origTrackEditorRender = editor.trackEditor.render.bind(editor.trackEditor);
+  const protoClassList = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor.laneEl), 'classList');
+
+  editor.stillsWidth = () => { events.push('stillsWidth'); return origStillsWidth(); };
+  editor.audioLanes.width = () => { events.push('audioLanes.width'); return origAudioWidth(); };
+  editor.trackEditor.render = (...args) => { events.push('trackEditor.render'); return origTrackEditorRender(...args); };
+  Object.defineProperty(editor.laneEl, 'classList', {
+    configurable: true,
+    get() {
+      const list = protoClassList.get.call(this);
+      const origToggle = list.toggle.bind(list);
+      list.toggle = (cls, force) => {
+        if (cls === 'h3ct-independent') events.push(`toggle:${Boolean(force)}`);
+        return origToggle(cls, force);
+      };
+      return list;
+    },
+  });
+
+  // Steady state: h3ct-independent already set -> zero pre-draw classList.toggle writes in renderTrack
+  assert.equal(editor.laneEl.classList.contains('h3ct-independent'), true);
+  events.length = 0;
+  editor.renderTrack();
+  const steadyBeforeTrackEditor = events.slice(0, events.indexOf('trackEditor.render'));
+  assert.deepEqual(
+    steadyBeforeTrackEditor,
+    ['stillsWidth', 'audioLanes.width'],
+    'unchanged h3ct-independent must not call classList.toggle in renderTrack',
+  );
+
+  // Transition state: reads must happen strictly before classList.toggle
+  editor.laneEl.classList.remove('h3ct-independent');
+  events.length = 0;
+  editor.renderTrack();
+  const transitionBeforeTrackEditor = events.slice(0, events.indexOf('trackEditor.render'));
+  assert.deepEqual(
+    transitionBeforeTrackEditor,
+    ['stillsWidth', 'audioLanes.width', 'toggle:true'],
+    'stillsWidth and audioLanes.width must run before mutating laneEl.classList',
+  );
+  assert.equal(editor.laneEl.classList.contains('h3ct-independent'), true);
+
+  editor.destroy();
+});
+
 // --- Task 7: Multi-Take Batching (1..6) 4-Trap Fixes & Unblocked Insertion Bridges ---
 
 test('Task 7: allocateBatchSeeds yields 1..6 unique seeds, preserves fixed seed on run 0 without mutating it, and clamps MAX_TAKES = 6', async () => {

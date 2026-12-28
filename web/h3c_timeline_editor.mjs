@@ -1764,6 +1764,8 @@ export class TimelineEditor {
   }
 
   destroy() {
+    this._destroyed = true;
+    this.cancelPlayheadBoundsSync();
     if (this.promptForm?.dispose) this.promptForm.dispose();
     else this.promptForm?.destroy?.();
     clearTimeout(this.typingTimer);
@@ -4524,7 +4526,11 @@ export class TimelineEditor {
     const hidden = left == null;
     if (this.playheadOverlay) {
       if (this.playheadOverlay.hidden !== hidden) this.playheadOverlay.hidden = hidden;
-      if (!hidden && syncBounds) this.syncPlayheadOverlayBounds();
+      if (hidden) this.cancelPlayheadBoundsSync();
+      else if (syncBounds) {
+        this.cancelPlayheadBoundsSync();
+        this.syncPlayheadOverlayBounds();
+      }
     }
     for (const line of this.playheads) {
       if (line.hidden !== hidden) line.hidden = hidden;
@@ -4576,6 +4582,23 @@ export class TimelineEditor {
     const nextHeight = `${Math.max(0, bottom - top)}px`;
     if (overlay.style.top !== nextTop) overlay.style.top = nextTop;
     if (overlay.style.height !== nextHeight) overlay.style.height = nextHeight;
+  }
+
+  schedulePlayheadBoundsSync() {
+    if (this._destroyed || !this.playheadOverlay || this.playheadOverlay.hidden) return;
+    if (this._playheadBoundsRaf != null) return;
+    if (typeof requestAnimationFrame !== 'function') return;
+    this._playheadBoundsRaf = requestAnimationFrame(() => {
+      this._playheadBoundsRaf = null;
+      if (this._destroyed || !this.playheadOverlay || this.playheadOverlay.hidden) return;
+      this.syncPlayheadOverlayBounds();
+    });
+  }
+
+  cancelPlayheadBoundsSync() {
+    if (this._playheadBoundsRaf == null) return;
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._playheadBoundsRaf);
+    this._playheadBoundsRaf = null;
   }
 
   // The Timeline frame nearest `frame` on a detected beat of an audio clip, within `reach` frames, or null.
@@ -5068,9 +5091,12 @@ export class TimelineEditor {
     const connectedObj = this.host.connected();
     const connected = this.connectedSets(connectedObj);
     const span = this.span ?? this.defaultSpan();
-    this.laneEl.classList.toggle('h3ct-independent', tracks.enabled(this.state));
-    // Measured before drawing: a size read after the track is redrawn restyles the whole ComfyUI page once more.
+    // Measured before drawing: a size read after class/DOM writes restyles the whole ComfyUI page once more.
     const stillsWidth = this.stillsWidth(), laneWidth = this.audioLanes.width();
+    const independent = tracks.enabled(this.state);
+    if (this.laneEl.classList.contains('h3ct-independent') !== independent) {
+      this.laneEl.classList.toggle('h3ct-independent', independent);
+    }
     const nodes = [];
     let start = 0;
     const starts = [];
@@ -5469,7 +5495,8 @@ export class TimelineEditor {
     this.trackEditor.render(span, cache);
     this.trackEditor.decorateAudio();
     if (this.playheadOverlay.parentNode !== this.laneEl) this.laneEl.append(this.playheadOverlay);
-    this.placePlayhead(span);
+    this.placePlayhead(span, {syncBounds: false});
+    if (this.playheadFrame != null) this.schedulePlayheadBoundsSync();
     this.dialogue.render();
     this.chain.render();
     if (this.expandedTimeline?.active) this.expandedTimeline.render();
